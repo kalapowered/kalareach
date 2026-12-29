@@ -357,6 +357,9 @@ impl Follow {
                 .flatten()
                 .filter(|skill| skill["enabled"] != false)
                 .filter(|skill| skill["scope"] == "user" || skill["scope"] == "repo")
+                // A signed-in account brings plugins of Codex's own with dozens of skills, which
+                // would bury the person's own buttons.
+                .filter(|skill| skill["pluginId"].is_null())
                 .collect();
             // As the screen's own list: not those of another account.
             let params = json!({ "cwd": folder, "limit": 20, "currentAccountOnly": true });
