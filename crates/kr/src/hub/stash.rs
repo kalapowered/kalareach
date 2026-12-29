@@ -18,6 +18,8 @@ pub struct Parts {
     pub offset: u64,
     pub size: TermSize,
     pub front: u64,
+    /// The process id of the program in front, or zero when it is the shell.
+    pub program: u32,
     pub marked: bool,
     /// The command that runs, and since when.
     pub command: Option<(String, u64)>,
@@ -40,6 +42,7 @@ pub struct Kept {
 /// What the next task goes on with.
 pub struct Resumed {
     pub front: u64,
+    pub program: u32,
     pub marked: bool,
     pub command: Option<(String, u64)>,
     pub shell: Option<Vec<u8>>,
@@ -52,6 +55,7 @@ struct Head {
     cols: u16,
     rows: u16,
     front: u64,
+    program: u32,
     marked: bool,
     command: Option<(String, u64)>,
     state: SessionState,
@@ -72,6 +76,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         cols: parts.size.cols,
         rows: parts.size.rows,
         front: parts.front,
+        program: parts.program,
         marked: parts.marked,
         command: parts.command.clone(),
         state: kept.state,
@@ -146,6 +151,7 @@ pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
         },
         resumed: Resumed {
             front: head.front,
+            program: head.program,
             marked: head.marked,
             command: head.command,
             shell,

@@ -85,8 +85,12 @@ impl Client {
         let (news, hear) = mpsc::channel(64);
         let (typing, typed) = mpsc::channel(64);
         let (calls, called) = mpsc::channel(16);
-        tokio::spawn(listen(read, news));
-        tokio::spawn(write_all(write, typed));
+        let (listening, listened) = oneshot::channel();
+        tokio::spawn(async move {
+            listen(read, news).await;
+            drop(listening);
+        });
+        tokio::spawn(write_all(write, typed, listened));
         tokio::spawn(answer(session.to_owned(), screen.id, called));
         Ok((Client { typing, calls, instance: welcome.instance }, hear))
     }
@@ -182,14 +186,18 @@ async fn listen(mut from: ReadHalf<Stream>, news: mpsc::Sender<News>) {
     }
 }
 
-async fn write_all(mut to: WriteHalf<Stream>, mut frames: mpsc::Receiver<Vec<u8>>) {
+async fn write_all(
+    mut to: WriteHalf<Stream>,
+    mut frames: mpsc::Receiver<Vec<u8>>,
+    listened: oneshot::Receiver<()>,
+) {
     while let Some(frame) = frames.recv().await {
         if to.write_all(&frame).await.is_err() {
             return;
         }
     }
     // Keep the connection open for whoever still listens: half a close would end the news.
-    std::future::pending::<()>().await;
+    let _ = listened.await;
 }
 
 /// Asks the holder one thing at a time.

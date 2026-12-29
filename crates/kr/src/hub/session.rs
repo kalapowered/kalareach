@@ -8,6 +8,7 @@ use crate::agents::{self, Front, Shell};
 use crate::hold::{self, Client, Desk, News};
 use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
+use kr_hold::holder::WINDOW_DUE;
 use kr_wire::{
     Ask, AskWhat, Got, InstalledApp, Item, PaletteCommand, ScreenText, Session, SessionKind,
     SessionState, Spot, TermSize, What, When, Why,
@@ -223,6 +224,8 @@ pub(super) struct Task {
     shell: Front,
     over: Option<Front>,
     program: Option<Program>,
+    /// Which program was in front before the main process restarted, until it has looked.
+    kept: Option<u32>,
     /// Goes up with every change of the program in front.
     number: u64,
     full_screen: bool,
@@ -237,6 +240,12 @@ pub(super) struct Task {
     startup_at: Option<Instant>,
     last_output: Instant,
     look: Option<Instant>,
+    /// Once the output has stopped. A shell without our marks says no other way that a command
+    /// started or ended.
+    settled: Option<Instant>,
+    /// A holder says that there is a window while it still waits for one, and nothing when it
+    /// stops waiting.
+    recheck: Option<Instant>,
     /// Looks left after a command started, until its program is in front.
     tries: u8,
     save: Option<Instant>,
@@ -259,7 +268,9 @@ impl Task {
         let mut command = None;
         let mut marked = false;
         let mut resume = None;
+        let mut kept = None;
         if let Some(resumed) = start.resumed {
+            kept = Some(resumed.program);
             if let Some(blob) = resumed.shell {
                 shell.restore(&cx, &blob);
             }
@@ -287,6 +298,7 @@ impl Task {
             shell,
             over: None,
             program: None,
+            kept,
             number: task_number,
             full_screen: false,
             command,
@@ -298,6 +310,8 @@ impl Task {
             startup_at,
             last_output: now,
             look: Some(now),
+            settled: None,
+            recheck: None,
             tries: 0,
             save: None,
             unsaved: None,
@@ -308,6 +322,9 @@ impl Task {
 
     pub async fn run(mut self) {
         if let Ok(info) = self.cx.hold.info().await {
+            if self.from_window && info.desk.window {
+                self.recheck = Some(Instant::now() + WINDOW_DUE + Duration::from_millis(500));
+            }
             self.at_the_desk(info.desk);
         }
         self.describe();
@@ -331,6 +348,11 @@ impl Task {
                     self.look = None;
                     self.look_in_front().await;
                 }
+                () = at(self.settled) => {
+                    self.settled = None;
+                    self.look_in_front().await;
+                }
+                () = at(self.recheck) => self.recheck().await,
                 () = at(self.save) => self.save().await,
                 () = at(self.leave) => self.leave().await,
                 () = at(self.startup_at) => self.start_program().await,
@@ -371,6 +393,7 @@ impl Task {
         let now = Instant::now();
         let after_pause = now.duration_since(self.last_output) > PAUSE;
         self.last_output = now;
+        self.settled = Some(now + PAUSE);
         if after_pause {
             let at = self::now();
             self.cx.hub.update(&self.cx.session, |live| {
@@ -463,6 +486,13 @@ impl Task {
         });
     }
 
+    async fn recheck(&mut self) {
+        self.recheck = None;
+        if let Ok(info) = self.cx.hold.info().await {
+            self.at_the_desk(info.desk);
+        }
+    }
+
     fn resized(&mut self, size: TermSize) {
         self.size = size;
         self.view.size(size);
@@ -514,9 +544,17 @@ impl Task {
     /// The window has been closed for a while.
     async fn leave(&mut self) {
         self.leave = None;
+        // What finished and was never looked at stays to be looked at.
+        let unseen = self.cx.info().is_some_and(|info| {
+            matches!(info.state, SessionState::Finished { .. } | SessionState::NeedsYou { .. })
+        });
         let Ok(info) = self.cx.hold.info().await else { return };
         // With anything else in it, or when in doubt, it stays.
-        if info.alone && !info.desk.window && self.cx.hub.lookers(&self.cx.session).is_empty() {
+        if info.alone
+            && !unseen
+            && !info.desk.window
+            && self.cx.hub.lookers(&self.cx.session).is_empty()
+        {
             let _ = self.cx.hold.close().await;
         }
     }
@@ -545,6 +583,10 @@ impl Task {
             self.look = Some(Instant::now() + Duration::from_millis(wait));
         }
         let same = program == self.program;
+        // After a restart of the main process, what was in front may still be there. It keeps its
+        // number, and what is known about it stays.
+        let pid = program.as_ref().map_or(0, |program| program.pid);
+        let as_before = self.kept.take() == Some(pid);
         if same && (full_screen == self.full_screen || self.is_agent()) {
             self.full_screen = full_screen;
             return;
@@ -556,13 +598,17 @@ impl Task {
             .and_then(|program| agents::for_program(&self.cx, program, full_screen));
         if !same {
             self.program = program;
-            self.number += 1;
+            if !as_before {
+                self.number += 1;
+            }
             if had {
                 self.cx.commands(Vec::new());
                 self.cx.can_queue(false);
             }
         }
-        self.settle();
+        if !as_before {
+            self.settle();
+        }
         self.describe();
         match &mut self.over {
             Some(over) => {
@@ -579,6 +625,10 @@ impl Task {
         }
         self.consider_leaving();
         self.changed();
+        // A phone names the program it means by its number, so the number is kept at once.
+        if !same && !as_before {
+            self.save().await;
+        }
     }
 
     /// The state after another program came in front. An agent's module says more itself.
@@ -650,6 +700,7 @@ impl Task {
             offset: self.view.offset(),
             size: self.size,
             front: self.number,
+            program: self.program.as_ref().map_or(0, |program| program.pid),
             marked: self.marked,
             command,
             snapshot: self.view.snapshot(),

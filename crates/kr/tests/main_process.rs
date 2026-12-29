@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! `kr main` with real holders and shells: sessions start and end, survive the main process being
+//! killed, leave with their window, and come back after a restart of the computer.
+
+#![cfg(unix)]
+
+use kr_hold::{Conn, Start};
+use kr_wire::TermSize;
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const KR: &str = env!("CARGO_BIN_EXE_kr");
+
+/// A `KR_HOME` of its own. Its sessions end with it.
+struct Home(PathBuf);
+
+impl Home {
+    fn new(name: &str) -> Home {
+        // Short, because a socket path has about 100 characters at most.
+        let path = PathBuf::from(format!("/tmp/krt-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(path.join("work")).unwrap();
+        Home(std::fs::canonicalize(path).unwrap())
+    }
+
+    fn work(&self) -> String {
+        self.0.join("work").to_string_lossy().into_owned()
+    }
+
+    fn kr(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(KR);
+        command.args(args).env("KR_HOME", &self.0).env("SHELL", "/bin/sh").env("ENV", "/dev/null");
+        command.env_remove("KR_SESSION").env_remove("KR_TTY");
+        command
+    }
+
+    fn socket(&self, session: &str) -> PathBuf {
+        self.0.join("run/s").join(session)
+    }
+
+    fn holder(&self, session: &str) -> Conn {
+        Conn::connect(&self.socket(session), "test", false).unwrap()
+    }
+
+    fn type_into(&self, session: &str, text: &str) {
+        self.holder(session).sender().unwrap().input(0, text.as_bytes()).unwrap();
+    }
+
+    fn list(&self) -> Value {
+        let json = std::fs::read(self.0.join("sessions.json")).unwrap_or_default();
+        serde_json::from_slice(&json).unwrap_or(Value::Null)
+    }
+
+    /// A holder such as a window at the desk starts, but with no window on it.
+    fn window_session(&self, id: &str) {
+        let env = vec![("PATH".into(), "/usr/bin:/bin".into())];
+        let mut start = Start::new(id, self.socket(id), "/bin/sh".into(), self.work().into(), env);
+        start.from_window = true;
+        start.size = TermSize { cols: 80, rows: 24 };
+        let mut holder =
+            self.kr(&["hold"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        holder.stdin.take().unwrap().write_all(&serde_json::to_vec(&start).unwrap()).unwrap();
+        let mut said = String::new();
+        holder.stdout.take().unwrap().read_to_string(&mut said).unwrap();
+        holder.wait().unwrap();
+        assert_eq!(said.trim(), "ok");
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        for socket in std::fs::read_dir(self.0.join("run/s")).into_iter().flatten().flatten() {
+            if let Ok(mut holder) = Conn::connect(&socket.path(), "test", false) {
+                let _ = holder.close();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A running `kr main`, killed without a word when dropped.
+struct Main(Child);
+
+impl Main {
+    fn start(home: &Home) -> Main {
+        let child = home.kr(&["main"]).stdin(Stdio::null()).spawn().unwrap();
+        let main = Main(child);
+        until("the main process answers", || UnixStream::connect(home.0.join("run/main")).is_ok());
+        main
+    }
+}
+
+impl Drop for Main {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Socket(UnixStream);
+
+impl Socket {
+    fn open(home: &Home) -> Socket {
+        let stream = UnixStream::connect(home.0.join("run/main")).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut socket = Socket(stream);
+        assert_eq!(socket.hear()["from"], "hello");
+        socket
+    }
+
+    fn hear(&mut self) -> Value {
+        let mut len = [0; 4];
+        self.0.read_exact(&mut len).unwrap();
+        let mut json = vec![0; u32::from_be_bytes(len) as usize];
+        self.0.read_exact(&mut json).unwrap();
+        serde_json::from_slice(&json).unwrap()
+    }
+
+    fn ask(&mut self, to: Value) -> Value {
+        self.0.write_all(&kr_wire::frame(&to)).unwrap();
+        self.hear()
+    }
+}
+
+fn status(home: &Home) -> Vec<Value> {
+    let answer = Socket::open(home).ask(json!({ "to": "status" }));
+    answer["status"]["sessions"].as_array().unwrap().clone()
+}
+
+fn call(home: &Home, call: Value, key: Option<&str>) -> Value {
+    Socket::open(home).ask(json!({ "to": "call", "call": call, "key": key }))["got"].clone()
+}
+
+fn start(home: &Home, key: &str) -> String {
+    let start = json!({ "do": "start", "folder": home.work(), "window": false });
+    let got = call(home, start, Some(key));
+    assert_eq!(got["got"], "started", "{got}");
+    got["session"].as_str().unwrap().to_owned()
+}
+
+#[track_caller]
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(20), "waited too long until {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_session_outlives_the_main_process() {
+    let home = Home::new("outlive");
+    let main = Main::start(&home);
+    let id = start(&home, "one");
+    assert_eq!(start(&home, "one"), id, "a repeated request gives the same session");
+    assert_eq!(status(&home).len(), 1);
+
+    home.type_into(&id, "sleep 4 && echo slept\r");
+    until("the command is seen", || status(&home)[0]["session"]["title"] == "sleep");
+    let before = status(&home)[0].clone();
+    assert_eq!(before["session"]["state"]["is"], "working");
+    assert_eq!(before["session"]["folder"], home.work());
+    // What it knows is saved with the session in a moment.
+    std::thread::sleep(Duration::from_millis(300));
+
+    drop(main);
+    let _main = Main::start(&home);
+    until("the program is found again", || {
+        status(&home).first().is_some_and(|listed| listed["session"]["title"] == "sleep")
+    });
+    let after = status(&home)[0].clone();
+    assert_eq!(after["number"], before["number"]);
+    assert_eq!(after["session"]["id"], id);
+    assert_eq!(after["session"]["front"], before["session"]["front"], "the same program");
+    assert_eq!(after["session"]["state"], before["session"]["state"]);
+    until("the command ends", || status(&home)[0]["session"]["title"] == "sh");
+
+    assert_eq!(call(&home, json!({ "do": "close", "session": id }), None)["got"], "done");
+    until("the session is gone", || status(&home).is_empty());
+    until("the list says so", || home.list()["sessions"] == json!([]));
+    assert_eq!(start(&home, "one"), id, "the same request after the end is the same answer");
+    assert!(status(&home).is_empty());
+}
+
+#[test]
+fn a_shell_that_ends_takes_its_session_along() {
+    let home = Home::new("ends");
+    let _main = Main::start(&home);
+    let id = start(&home, "two");
+    home.type_into(&id, "exit\r");
+    until("the session is gone", || status(&home).is_empty());
+    until("the list says so", || home.list()["sessions"] == json!([]));
+}
+
+#[test]
+fn sessions_come_back_after_a_restart_of_the_computer() {
+    let home = Home::new("reboot");
+    let main = Main::start(&home);
+    let ids = [start(&home, "three"), start(&home, "four")];
+    until("both are listed", || home.list()["sessions"].as_array().map_or(0, Vec::len) == 2);
+    drop(main);
+    // As after a reboot: the holders are gone, and the list is from another start of the computer.
+    for id in &ids {
+        home.holder(id).close().unwrap();
+        until("the holder is gone", || !home.socket(id).exists());
+    }
+    let mut list = home.list();
+    list["boot"] = json!("an earlier one");
+    std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+
+    let _main = Main::start(&home);
+    until("both are back", || status(&home).len() == 2);
+    let back = status(&home);
+    for (number, listed) in back.iter().enumerate() {
+        assert_eq!(listed["number"], number + 1);
+        assert_eq!(listed["session"]["folder"], home.work());
+        assert!(!ids.contains(&listed["session"]["id"].as_str().unwrap().to_owned()));
+        assert_eq!(listed["session"]["window"], false);
+    }
+    let older = json!({ "do": "older", "session": back[0]["session"]["id"], "before": u64::MAX, "limit": 10 });
+    let items = call(&home, older, None);
+    let note = items["items"][0]["what"]["text"].as_str().unwrap_or_default();
+    assert!(note.starts_with("Started again after"), "{items}");
+    until("the list is new", || home.list()["boot"] != "an earlier one");
+
+    // Once per restart.
+    drop(_main);
+    let _main = Main::start(&home);
+    until("both are found", || status(&home).len() == 2);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(status(&home).len(), 2);
+}
+
+#[test]
+fn a_session_leaves_with_its_window_when_nothing_runs_in_it() {
+    let home = Home::new("leave");
+    let _main = Main::start(&home);
+    home.window_session("alone1");
+    home.window_session("busy01");
+    home.type_into("busy01", "sleep 90 &\r");
+    for id in ["alone1", "busy01"] {
+        Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
+    }
+    assert_eq!(status(&home).len(), 2);
+    let start = Instant::now();
+    while status(&home).len() == 2 {
+        assert!(
+            start.elapsed() < Duration::from_secs(45),
+            "the empty session stayed: {}",
+            std::fs::read_to_string(home.0.join("kr.log")).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(start.elapsed() > Duration::from_secs(25), "it left too soon");
+    std::thread::sleep(Duration::from_secs(3));
+    let left = status(&home);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["session"]["id"], "busy01", "a background job keeps its session");
+}
+
+#[test]
+fn a_hook_never_holds_up_its_agent() {
+    let home = Home::new("hook");
+    let hook = |session: &str| {
+        let start = Instant::now();
+        let mut hook = home
+            .kr(&["hook", "claude"])
+            .env("KR_SESSION", session)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        hook.stdin.take().unwrap().write_all(br#"{"hook_event_name":"Stop"}"#).unwrap();
+        let out = hook.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    };
+    // With no main process, and it doesn't start one.
+    hook("nobody");
+    assert!(!home.0.join("run/main").exists());
+    let _main = Main::start(&home);
+    hook("nobody");
+    let id = start(&home, "five");
+    hook(&id);
+}
