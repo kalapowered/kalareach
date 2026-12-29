@@ -768,6 +768,26 @@ async fn a_phone_that_wakes_up_is_back_within_two_seconds() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_is_off_does_not_move_the_connection_to_the_other() {
+    let (one, other) = (Fake::start().await, Fake::start().await);
+    let phone = paired("two", &one).await;
+    let id = phone.core.pair(other.code().await, phone.screen.clone()).await.expect("paired");
+    let link = |id: &str| {
+        let cards = phone.screen.cards.lock().unwrap();
+        cards.iter().find(|card| card.machine.id == id).map(|card| card.link.clone())
+    };
+    wait("both", || link(&id) == Some(MachineLink::Connected)).await;
+    other.off().await;
+    wait("it to be gone", || link(&id) != Some(MachineLink::Connected)).await;
+    let taken = one.connections();
+    for _ in 0..3 {
+        phone.core.network_changed();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    assert_eq!(one.connections(), taken, "it replied, and was moved all the same");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_whose_reply_got_lost_is_saved_once() {
     let fake = Fake::start().await;
     let phone = paired("upload-once", &fake).await;

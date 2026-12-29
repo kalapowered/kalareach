@@ -115,6 +115,16 @@ impl Fake {
         }
     }
 
+    /// How many connections from a phone it has taken.
+    pub fn connections(&self) -> usize {
+        self.connections.lock().unwrap().len()
+    }
+
+    /// Switched off: what is open ends, and nothing answers from now on.
+    pub async fn off(&self) {
+        self.endpoint.close().await;
+    }
+
     /// The connections that are open stay open and say nothing more.
     pub fn go_deaf(&self) {
         let open = self.connections.lock().unwrap().iter().map(Connection::stable_id).collect();

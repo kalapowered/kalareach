@@ -4,12 +4,15 @@
 //! the back. After a change of the network a connection that no longer replies is made anew on a
 //! new one: fresh sockets and a fresh line to the relay are there in a second, while the old ones
 //! can sit dead for many seconds. The relay knows only the newest endpoint of a key, so then every
-//! connection goes over to it, and an old one closes once nothing is connected on it.
+//! connection goes over to it, and an old one closes once nothing is connected on it. A computer
+//! that is off says nothing about the endpoint: while another is connected, it is that one's
+//! replies that count.
 
 use crate::trouble::Trouble;
 use kr_net::iroh::{Endpoint, SecretKey};
 use std::ops::Deref;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard, watch};
 
@@ -20,6 +23,17 @@ pub(crate) struct Net {
     held: RwLock<()>,
     /// How many endpoints have given way to a newer one.
     renewals: watch::Sender<u64>,
+    /// The connections to computers that are in use.
+    lines: Arc<AtomicUsize>,
+}
+
+/// Counts one connection for as long as it is kept.
+pub(crate) struct Connected(Arc<AtomicUsize>);
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 struct Held {
@@ -61,7 +75,8 @@ impl Drop for Bound {
 impl Net {
     pub(crate) fn new(key: SecretKey) -> Net {
         let renewals = watch::Sender::new(0);
-        Net { key, endpoint: Mutex::new(None), held: RwLock::new(()), renewals }
+        let lines = Arc::default();
+        Net { key, endpoint: Mutex::new(None), held: RwLock::new(()), renewals, lines }
     }
 
     /// Keeps the endpoint from being thrown away for as long as the result is held. Pairing does:
@@ -101,6 +116,19 @@ impl Net {
         });
         if let Some(endpoint) = endpoint {
             endpoint.network_change().await;
+        }
+    }
+
+    pub(crate) fn connected(&self) -> Connected {
+        self.lines.fetch_add(1, Ordering::SeqCst);
+        Connected(self.lines.clone())
+    }
+
+    /// Before a computer is dialled: renews only while no other is connected. One that replies
+    /// stays where it is, and one that doesn't renews for all of them.
+    pub(crate) async fn renew_unused(&self) {
+        if self.lines.load(Ordering::SeqCst) == 0 {
+            self.renew().await;
         }
     }
 

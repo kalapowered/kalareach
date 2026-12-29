@@ -235,8 +235,9 @@ impl Actor {
     }
 
     async fn dial(&mut self) -> Result<Line, End> {
-        // After a change of the network it goes by a new endpoint.
-        self.shared.net.renew().await;
+        // After a change of the network it goes by a new endpoint, if none is in use.
+        self.shared.net.renew_unused().await;
+        let mut renewals = self.shared.net.renewals();
         let began = Instant::now();
         let attempt = connect(self.shared.clone(), self.machine);
         tokio::pin!(attempt);
@@ -248,6 +249,8 @@ impl Actor {
                     return open;
                 }
                 _ = self.active.changed() => if !*self.active.borrow() { return Err(End::Back) },
+                // Another computer didn't reply, and the relay knows only the new endpoint now.
+                Ok(()) = renewals.changed() => return Err(End::Restart),
                 tell = self.inbox.recv() => match tell {
                     // What is being tried may be on a network that is gone.
                     Some(Tell::Moved) => {
@@ -276,6 +279,7 @@ impl Actor {
             self.calls.welcomed(*wire);
         }
         self.shared.welcomed(&self.id, welcome);
+        let _counted = self.shared.net.connected();
         self.set_link(MachineLink::Connected);
         self.connection.send_replace(Some(connection.clone()));
         // Only now, so that what reads the old one finds the new one, with its welcome applied.
