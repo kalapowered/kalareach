@@ -23,6 +23,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -37,13 +39,15 @@ enum class Signal { NeedsYou, Working, Finished, Failed, Idle, Offline }
 @Composable
 fun SignalMark(signal: Signal, label: String?, modifier: Modifier = Modifier) {
     val p = kala
+    // The drawn marks say their state too, so that TalkBack hears what the eye sees.
+    val said = if (label.isNullOrEmpty()) modifier else modifier.semantics { contentDescription = label }
     when (signal) {
-        Signal.NeedsYou -> Leaf(modifier)
+        Signal.NeedsYou -> Leaf(said)
         Signal.Working -> {
             val still = LocalReducedMotion.current
             val turn by rememberInfiniteTransition(label = "ring").animateFloat(
                 0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart), label = "turn")
-            Canvas(modifier.size(13.dp)) {
+            Canvas(said.size(13.dp)) {
                 drawArc(
                     color = p.sageText, startAngle = if (still) -90f else turn - 90f, sweepAngle = 260f,
                     useCenter = false, style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round))
@@ -51,7 +55,7 @@ fun SignalMark(signal: Signal, label: String?, modifier: Modifier = Modifier) {
         }
         Signal.Finished -> Icon(Icons.Rounded.Check, label, modifier.size(16.dp), tint = p.ok)
         Signal.Failed -> Icon(Icons.Rounded.Close, label, modifier.size(16.dp), tint = p.danger)
-        Signal.Idle -> Canvas(modifier.size(9.dp)) { drawCircle(p.inkThird, style = Stroke(1.5.dp.toPx())) }
+        Signal.Idle -> Canvas(said.size(9.dp)) { drawCircle(p.inkThird, style = Stroke(1.5.dp.toPx())) }
         Signal.Offline -> Icon(Icons.Rounded.Bedtime, label, modifier.size(14.dp), tint = p.inkThird)
     }
 }
