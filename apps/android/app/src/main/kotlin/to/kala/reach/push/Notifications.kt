@@ -5,6 +5,7 @@
 
 package to.kala.reach.push
 
+import android.util.Log
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -89,6 +90,7 @@ object Notifications {
             if (note.session.isNotEmpty()) putString("push.${note.machine}/${note.session}", push)
         }
         post(context, id(push), build(context, opened, sealed, push, loud, prefs).build())
+        Log.i("kalareach", "notification shown")
     }
 
     /** The person is looking at this session now, or has answered in the app. */

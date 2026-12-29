@@ -5,6 +5,7 @@
 
 package to.kala.reach.push
 
+import android.util.Log
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -93,6 +94,7 @@ class AnswerService : Service() {
             getString(R.string.didnt_reach, note?.machine ?: getString(R.string.your_computer)) to false
         }
         val (words, final) = outcome
+        Log.i("kalareach", "tap ${tap.act}: ${if (final) "answered" else "did not reach"}")
         val result = Notifications.builder(applicationContext)
             .setContentTitle(note?.note?.title ?: getString(R.string.app_name))
             .setContentText(words)

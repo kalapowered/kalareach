@@ -2,6 +2,7 @@
 
 package to.kala.reach.push
 
+import android.util.Log
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import to.kala.reach.ReachApp
@@ -11,6 +12,7 @@ import to.kala.reach.model.onMain
 class PushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         val sealed = message.data["kr"] ?: return
+        Log.i("kalareach", "push received")
         val push = message.data["id"] ?: sealed.takeLast(24)
         Notifications.show(this, sealed, push, loud = message.data["loud"] != "0")
     }
