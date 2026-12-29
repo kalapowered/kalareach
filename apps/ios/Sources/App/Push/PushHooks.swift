@@ -87,8 +87,9 @@ enum PushHooks {
             // The system gives a button about twenty seconds, and saying what happened needs some of it.
             try await answerFromPush(note: note, answer: answer, seconds: 15, keep: KeychainStore())
             await say(words, on: press, failed: false)
-        } catch Trouble.Refused(_, let text), Trouble.NotPaired(let text) {
-            // The machine said no, mostly because somebody else was faster. Its words say who.
+        } catch Trouble.Refused(_, let text), Trouble.NotPaired(let text), Trouble.NoAnswer(let text) {
+            // The machine said no, mostly because somebody else was faster, or didn't answer and may
+            // still have done it. Its words say which, so a second try isn't asked for.
             await say(text, on: press, failed: true)
         } catch {
             await say("That didn't reach \(opened.machine). Open the app to try again.", on: press, failed: true)
