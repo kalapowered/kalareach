@@ -41,7 +41,7 @@ jobs:
       - if: matrix.do == 'test' && runner.os == 'macOS'
         run: sudo chsh -s /bin/zsh "$USER"
       - if: matrix.do == 'test'
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
   # Both apps are built and started, because one can compile and still stop at its first screen.
   iphone:
