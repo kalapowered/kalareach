@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+[package]
+name = "kr-bindgen"
+description = "Makes the Swift and Kotlin files that the phone apps build against"
+license-file = "../../LICENSE"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+uniffi = { version = "0.33", features = ["cli"] }
+
+[lints]
+workspace = true
