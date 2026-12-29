@@ -73,7 +73,6 @@ targets:
         KRPushEnvironment: $(APS_ENVIRONMENT)
         NSCameraUsageDescription: The camera reads the pairing code on your computer's screen and takes photos that you attach.
         NSLocalNetworkUsageDescription: KalaReach connects straight to your computers when they are on this network.
-        NSFaceIDUsageDescription: Face ID confirms that it is you who allows it.
         # Web apps from a machine are served on this phone's own localhost.
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
     entitlements:
@@ -92,6 +91,8 @@ targets:
       - Sources/Push
       - Sources/Shared
       - Core/Swift
+      # The extension is a bundle of its own to Apple, so it carries the statement too.
+      - Resources/PrivacyInfo.xcprivacy
     dependencies:
       - framework: Core/KrCore.xcframework
         embed: false
