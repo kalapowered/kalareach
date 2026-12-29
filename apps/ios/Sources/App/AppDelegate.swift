@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             return
         }
         do {
-            let core = try Core(setup: Self.setup(), keep: KeychainStore())
+            let core = try Core(setup: try Self.setup(), keep: KeychainStore())
             PushHooks.started(core: core)
             launch = .ready(AppModel(core: core))
         } catch {
@@ -46,13 +46,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         }
     }
 
-    private static func setup() -> CoreSetup {
+    private static func setup() throws -> CoreSetup {
         var folder = URL.applicationSupportDirectory.appending(path: "core", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // It holds the last items of each conversation, which don't belong in a backup.
         var kept = URLResourceValues()
         kept.isExcludedFromBackup = true
-        try? folder.setResourceValues(kept)
+        try folder.setResourceValues(kept)
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "0"
         let build = info?["CFBundleVersion"] as? String ?? "0"

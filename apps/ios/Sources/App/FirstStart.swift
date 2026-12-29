@@ -18,8 +18,10 @@ enum FirstStart {
     /// False if the marker couldn't be written. Nothing may be stored then, or the next start would
     /// wipe it as an earlier app's.
     static func wipeIfNew() -> Bool {
-        // Only "not found" means new. A locked keychain says something else, and nothing is touched.
-        guard SecItemCopyMatching(marker as CFDictionary, nil) == errSecItemNotFound else { return true }
+        // Only "not found" means new. A locked keychain says something else: then nothing is touched,
+        // and nothing is stored either.
+        let found = SecItemCopyMatching(marker as CFDictionary, nil)
+        guard found == errSecItemNotFound else { return found == errSecSuccess }
         for kind in [kSecClassGenericPassword, kSecClassInternetPassword, kSecClassKey,
                      kSecClassCertificate, kSecClassIdentity] {
             SecItemDelete([kSecClass as String: kind,
