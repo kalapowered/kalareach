@@ -59,6 +59,26 @@ pub struct Program {
     pub args: Vec<String>,
 }
 
+/// A path on another computer, or what only looks like a path. Windows logs the person in at a
+/// server just to look at a file there, which hands it something to break the password with.
+pub fn elsewhere(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        match path.components().next() {
+            Some(Component::Prefix(start)) => {
+                !matches!(start.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            }
+            _ => path.as_os_str().to_string_lossy().starts_with(r"\??\"),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 pub fn os() -> Os {
     if cfg!(target_os = "macos") {
         Os::Mac

@@ -296,6 +296,9 @@ fn open(path: &str) -> Result<(File, FileRef), Failure> {
     if !path.is_absolute() {
         return Err(gone());
     }
+    if system::elsewhere(&path) {
+        return Err(failure(Why::Other, "That file is on another computer."));
+    }
     let mut options = OpenOptions::new();
     options.read(true);
     // A pipe would otherwise hold the open until somebody writes into it.
@@ -322,7 +325,8 @@ fn open(path: &str) -> Result<(File, FileRef), Failure> {
 /// How a phone sees a file of this computer. A file that is gone has no size.
 pub fn file_ref(path: &str) -> FileRef {
     let name = Path::new(path).file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let size = std::fs::metadata(path).map_or(0, |found| found.len());
+    let found = (!system::elsewhere(Path::new(path))).then(|| std::fs::metadata(path));
+    let size = found.and_then(Result::ok).map_or(0, |found| found.len());
     FileRef { mime: mime(&name).into(), path: path.to_owned(), name, size }
 }
 

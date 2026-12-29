@@ -3,7 +3,9 @@
 //! What the escape sequences that aren't drawing mean: our shells' marks, the folder, the title,
 //! and the known ways for a program to hand somebody a file.
 
+use crate::system;
 use data_encoding::BASE64;
+use std::path::Path;
 
 /// Something in the output that isn't text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,7 +98,9 @@ fn local_path(address: &str) -> Option<String> {
     let path = percent(&rest[rest.find('/')?..]);
     // Windows: `/C:/Users` is `C:/Users`.
     let drive = path.as_bytes().get(2) == Some(&b':');
-    Some(if drive { path[1..].to_owned() } else { path })
+    let path = if drive { path[1..].to_owned() } else { path };
+    // Any program can print one of these, so none may lead to another computer.
+    (!system::elsewhere(Path::new(&path))).then_some(path)
 }
 
 /// An OSC 8 hyperlink to a file, or a file that iTerm's way sends (OSC 1337 `File=`).

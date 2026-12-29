@@ -29,7 +29,10 @@ impl Files {
         let wanted = ["image/", "video/", "application/pdf", "application/zip"]
             .iter()
             .any(|kind| file.mime.starts_with(kind));
-        if !wanted || !path.is_absolute() || !path.is_file() || !self.shown.insert(path) {
+        if !wanted || !path.is_absolute() || system::elsewhere(&path) {
+            return;
+        }
+        if !path.is_file() || !self.shown.insert(path) {
             return;
         }
         cx.put(format!("file-{at}"), What::File { file });
