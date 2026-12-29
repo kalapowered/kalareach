@@ -152,7 +152,7 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
         val name = account.devices.firstOrNull { it.id == device }?.name ?: "Riley’s iPad"
         var stopped = false
         later { listener.step(JoinStep.Connecting) }
-        later(700) { if (!stopped) listener.step(JoinStep.Pick(name, listOf("408 113", "271 828", "930 562"))) }
+        later(700) { if (!stopped) listener.step(JoinStep.Pick(listOf("408 113", "271 828", "930 562"))) }
         return object : Joining(NoHandle) {
             override fun pick(number: String) {
                 listener.step(JoinStep.Confirming)

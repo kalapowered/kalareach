@@ -58,10 +58,11 @@ struct JoinSheet: View {
             }
             ProgressView().controlSize(.large)
             Button("Cancel") { dismiss() }.buttonStyle(.plainLink)
-        case .pick(let name, let numbers):
-            // A computer shows one number. Two phones show three each, with one in common.
+        case .pick(let numbers):
+            // A computer shows one number. Two phones show three each, with one in common. No name
+            // beside the numbers: whoever picked it could have written a number into it.
             if case .computer = request.kind {
-                title("Which number does \(name) show?")
+                title("Which number does the computer show?")
                 note("Tap the same one here. If you see none of these, tap Cancel.")
             } else {
                 title("Tap the number that both phones show")
@@ -97,10 +98,10 @@ struct JoinSheet: View {
                 .font(.system(size: 56))
                 .foregroundStyle(Color.ok)
             title(request.kind == .waiting ? "This phone is in" : "\(name) is added")
-        case .failed(let text):
+        case .failed(let text, let again):
             title("Not added")
             note(text)
-            Button("Try again", action: start).buttonStyle(.primary)
+            if again { Button("Try again", action: start).buttonStyle(.primary) }
             Button("Close") { dismiss() }.buttonStyle(.plainLink)
         }
     }

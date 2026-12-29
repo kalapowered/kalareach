@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.kala.reach.ReachApp
+import to.kala.reach.model.onMain
 
 /** Data messages only: the app opens each note and writes the notification itself. */
 class PushService : FirebaseMessagingService() {
@@ -17,8 +18,10 @@ class PushService : FirebaseMessagingService() {
         message.data["kr_joined"]?.let { kind ->
             // Looks at once if the app is up; the person opens it otherwise.
             onMain {
-                val model = (application as ReachApp).model(null)
-                model.attempt { model.core.refreshAccount() }
+                runCatching {
+                    val model = (application as ReachApp).model(null)
+                    model.attempt { model.core.refreshAccount() }
+                }
             }
             Notifications.joined(this, computer = kind == "machine", push = message.data["id"] ?: kind)
             return

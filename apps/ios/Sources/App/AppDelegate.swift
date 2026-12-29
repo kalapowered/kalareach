@@ -100,6 +100,8 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
             try? await model.core.refreshAccount()
             return []
         }
+        // A push's words come from outside and could name a number, so none shows over numbers.
+        if case .ready(let model) = launch, model.comparing { return [] }
         // What is on screen needs no banner over it. What became of a button always does.
         if info["outcome"] == nil, case .ready(let model) = launch,
            let machine = info["machine"] as? String, let session = info["session"] as? String,
@@ -118,9 +120,9 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
         }
         let info = response.notification.request.content.userInfo
         if info["kr_joined"] != nil, case .ready(let model) = launch {
-            // Its sheet rises on the first screen.
-            model.path = []
-            model.tab = .machines
+            // The account page has the new one, with its button.
+            model.accountShown = true
+            if model.hasMachines { model.path = [.account] } else { model.accountSheet = true }
             try? await model.core.refreshAccount()
             return
         }

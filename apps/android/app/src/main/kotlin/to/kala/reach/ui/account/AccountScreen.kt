@@ -7,6 +7,7 @@ package to.kala.reach.ui.account
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -26,14 +27,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -63,7 +65,6 @@ import uniffi.kr_core.Trouble
 @Composable
 fun AccountScreen(model: AppModel) {
     val p = kala
-    val scope = rememberCoroutineScope()
     var email by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
     // The address that a code went to.
@@ -82,7 +83,8 @@ fun AccountScreen(model: AppModel) {
         if (busy) return
         busy = true
         problem = null
-        scope.launch {
+        // On the app's own scope: leaving the page must not stop a call half way, with the code spent.
+        model.scope.launch {
             try {
                 work()
             } catch (e: Trouble) {
@@ -247,17 +249,30 @@ fun AccountEnd(model: AppModel) {
 @Composable
 private fun Device(model: AppModel, device: AccountDevice, remove: () -> Unit) {
     val p = kala
-    PlainRow(
-        trailing = {
-            Row {
-                if (!device.here && (device.computer || device.newer)) {
-                    TextAction(stringResource(R.string.add), {
-                        val kind = if (device.computer) JoinKind.Computer(device) else JoinKind.NewPhone(device)
-                        model.join = JoinRequest(kind)
-                    }, Modifier.testTag("add-${device.name}"))
-                }
-                TextAction(stringResource(R.string.remove), remove, color = p.danger)
+    // TalkBack says which device a button is for.
+    val add = stringResource(R.string.add_named, device.name)
+    val take = stringResource(R.string.remove_named, device.name)
+    val actions: @Composable () -> Unit = {
+        Row {
+            if (!device.here && (device.computer || device.newer)) {
+                TextAction(stringResource(R.string.add), {
+                    val kind = if (device.computer) JoinKind.Computer(device) else JoinKind.NewPhone(device)
+                    model.join = JoinRequest(kind)
+                }, Modifier.testTag("add-${device.name}").semantics { contentDescription = add })
             }
-        },
-    ) { TitleAndNote(device.name, if (device.here) stringResource(R.string.added) else null) }
+            TextAction(
+                stringResource(R.string.remove), remove,
+                Modifier.semantics { contentDescription = take }, color = p.danger,
+            )
+        }
+    }
+    // With large text the buttons go under the name, so that the name stays whole.
+    val under = LocalDensity.current.fontScale > 1.3f
+    val beside: (@Composable RowScope.() -> Unit)? = if (under) null else { { actions() } }
+    PlainRow(trailing = beside) {
+        Column {
+            TitleAndNote(device.name, if (device.here) stringResource(R.string.added) else null)
+            if (under) actions()
+        }
+    }
 }

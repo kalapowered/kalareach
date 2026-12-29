@@ -131,9 +131,10 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
                     Cancel(::close)
                 }
                 is JoinStep.Pick -> {
-                    // A computer shows one number. Two phones show three each, with one in common.
+                    // A computer shows one number. Two phones show three each, with one in common. No
+                    // name beside the numbers: whoever picked it could have written a number into it.
                     if (request.kind is JoinKind.Computer) {
-                        Title(stringResource(R.string.which_number, now.name))
+                        Title(stringResource(R.string.which_number))
                         Note(stringResource(R.string.which_number_note))
                     } else {
                         Title(stringResource(R.string.number_on_both))
@@ -170,7 +171,7 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
                 is JoinStep.Failed -> {
                     Title(stringResource(R.string.not_added))
                     Note(now.text)
-                    Primary(stringResource(R.string.try_again), ::start)
+                    if (now.again) Primary(stringResource(R.string.try_again), ::start)
                     KalaButton(stringResource(R.string.close), ::close, Modifier.fillMaxWidth(), kind = ButtonKind.Plain)
                 }
             }

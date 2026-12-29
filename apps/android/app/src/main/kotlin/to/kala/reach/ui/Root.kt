@@ -116,8 +116,10 @@ fun Root(model: AppModel) {
         }
 
         val route = entry?.destination?.route.orEmpty()
-        // An offer to add something waits for what needs an answer, and for the typing to be done.
-        val join = model.join?.takeIf { !it.offered || (model.asksToShow.isEmpty() && !WindowInsets.isImeVisible) }
+        // An offer to add something waits for what needs an answer, for the typing and for other sheets.
+        val calm = model.asksToShow.isEmpty() && !WindowInsets.isImeVisible && !route.startsWith("pair") &&
+            model.newSession == null && !model.offerNotifications
+        val join = model.join?.takeIf { !it.offered || calm }
         if (!route.startsWith("pair") && !WindowInsets.isImeVisible && join == null) NeedsYouHost(model)
         join?.let { JoinSheet(model, it) }
         model.newSession?.let { NewSessionSheet(model, it) }

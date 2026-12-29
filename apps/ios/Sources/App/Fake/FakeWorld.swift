@@ -56,7 +56,7 @@ final class FakeWorld {
         let name = account.devices.first { $0.id == device }?.name ?? "Riley's iPad"
         listener.step(step: .connecting)
         after(700) {
-            joining.listener?.step(step: .pick(name: name, numbers: ["408 113", "271 828", "930 562"]))
+            joining.listener?.step(step: .pick(numbers: ["408 113", "271 828", "930 562"]))
         }
         joining.done = { [weak self] in
             if let index = self?.account.devices.firstIndex(where: { $0.id == device }) {

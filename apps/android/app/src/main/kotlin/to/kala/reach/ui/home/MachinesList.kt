@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -164,10 +165,11 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
                     Text(device.name, style = Type.title, color = kala.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(stringResource(R.string.signed_in_to_your_account), style = Type.footnote, color = kala.inkThird)
                 }
+                val add = stringResource(R.string.add_named, device.name)
                 TextAction(
                     stringResource(R.string.add),
                     { model.join = JoinRequest(JoinKind.Computer(device)) },
-                    Modifier.testTag("add-account-${device.name}"),
+                    Modifier.testTag("add-account-${device.name}").semantics { contentDescription = add },
                 )
             }
         }
