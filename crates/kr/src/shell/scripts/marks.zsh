@@ -46,6 +46,8 @@ __kr_path() {
   [[ $path[1] == "$shims" || ! -d $shims ]] || path=("$shims" ${path:#"$shims"})
 }
 
+__kr_return() { return $1 }
+
 # At the first prompt, when everything in the person's start files has run.
 __kr_first_prompt() {
   local code=$?
@@ -63,7 +65,9 @@ __kr_first_prompt() {
   found=${(j.:.)path:#@ROOT@/shims}
   [[ -r $file ]] && old=$(<$file)
   [[ $old == $found ]] || print -r -- $found >|$file 2>/dev/null
-  (exit $code)
+  # The status back for the mark. Not `(exit $code)`: zsh runs exit hooks in a subshell, and
+  # Terminal's one saves the shell's state.
+  __kr_return $code
   __kr_precmd
 }
 
