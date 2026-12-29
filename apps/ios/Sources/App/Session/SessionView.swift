@@ -51,14 +51,7 @@ struct SessionView: View {
             .animation(Motion.fade, value: pane)
         }
         .background(Color.ground.ignoresSafeArea())
-        .environment(\.openURL, OpenURLAction { url in
-            if let port = url.computerPort {
-                web = WebTarget(port: port, address: url.absoluteString)
-                return .handled
-            }
-            return url.opensOutside ? .systemAction : .discarded
-        })
-        .fullScreenCover(item: $web) { WebAppView(machine: ref.machine, port: $0.port, address: $0.address) }
+        .opensLinks(of: ref.machine, web: $web)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             model.onScreen = ref

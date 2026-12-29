@@ -7,6 +7,8 @@
 import SwiftUI
 
 struct DialogAnswer: View {
+    /// The computer whose screen it is.
+    let machine: String
     let rows: [String]
     let keys: [String]
     /// Which picture of the screen `rows` is.
@@ -27,6 +29,8 @@ struct DialogAnswer: View {
     /// Words that don't fit the card were scrolled to their start.
     @State private var scrolled = false
     @State private var readAll = false
+    @State private var copied: String?
+    @State private var web: WebTarget?
 
     var body: some View {
         let choices = menuChoices(rows: rows, keys: keys)
@@ -47,6 +51,7 @@ struct DialogAnswer: View {
             } else if !rows.isEmpty {
                 screen(menu: nil, id: "ask-rows")
             }
+            ForEach(Array(codes.enumerated()), id: \.offset) { codeRow($1) }
             VStack(spacing: Space.xs) {
                 ForEach(choices, id: \.key) { button($0).disabled(!read) }
                 if !numbered { keypad(others, menu: false) }
@@ -74,6 +79,13 @@ struct DialogAnswer: View {
                     .accessibilityIdentifier("ask-terminal")
             }
         }
+        .opensLinks(of: machine, web: $web)
+        .sensoryFeedback(.success, trigger: copied) { _, now in now != nil }
+        .task(id: copied) {
+            guard copied != nil else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            copied = nil
+        }
         // What was said about the screen before is over once it shows something else.
         .onChange(of: seen) { _, _ in failure = nil }
         .onChange(of: words) { _, _ in
@@ -88,6 +100,30 @@ struct DialogAnswer: View {
     }
 
     private static let window: CGFloat = 200
+
+    /// One-time codes that stand alone on their rows, as in "ABCD-12345": they are typed elsewhere.
+    private var codes: [String] {
+        rows.map { Ansi.plain($0).trimmingCharacters(in: CharacterSet(charactersIn: " │┃║")) }
+            .filter { $0.wholeMatch(of: /[A-Z0-9]{4,8}(-[A-Z0-9]{4,8}){1,2}/) != nil }
+    }
+
+    private func codeRow(_ code: String) -> some View {
+        Button {
+            UIPasteboard.general.string = code
+            copied = code
+        } label: {
+            HStack(spacing: Space.s) {
+                Text(code).font(.system(.title3, design: .monospaced).weight(.semibold)).foregroundStyle(.ink)
+                Spacer(minLength: 0)
+                Text(copied == code ? "Copied" : "Copy").font(Type.secondStrong).foregroundStyle(.sageText)
+            }
+            .padding(.horizontal, Space.s)
+            .frame(minHeight: 46)
+            .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+        }
+        .buttonStyle(PressStyle(scale: 0.99))
+        .accessibilityIdentifier("copy-code")
+    }
 
     /// The row that the menu's first choice stands on.
     private var menuRow: Int? {
@@ -116,7 +152,8 @@ struct DialogAnswer: View {
     /// It opens at the end, which is what stands next to the choices.
     private func question(_ words: String) -> some View {
         ScrollView {
-            Text(verbatim: words)
+            Text(Links.linked(AttributedString(words)))
+                .textSelection(.enabled)
                 .font(Type.second)
                 .foregroundStyle(.inkSecond)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -142,9 +179,11 @@ struct DialogAnswer: View {
     /// `menu` is the row where a menu starts whose choices are on buttons.
     private func screen(menu: Int?, id: String) -> some View {
         ScrollView([.horizontal, .vertical]) {
-            Text(Ansi.attributed(rows.joined(separator: "\n")))
+            Text(Links.linked(Ansi.attributed(rows.joined(separator: "\n"))))
+                .textSelection(.enabled)
                 .font(Type.monoNote)
                 .foregroundStyle(Color.blockText)
+                .tint(Color.blockText)
                 .fixedSize()
                 .padding(Space.s)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }

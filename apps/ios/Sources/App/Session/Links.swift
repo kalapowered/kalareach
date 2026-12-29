@@ -18,6 +18,20 @@ extension URL {
     var opensOutside: Bool { ["http", "https", "mailto"].contains(scheme?.lowercased() ?? "") }
 }
 
+extension View {
+    /// An address tapped inside opens in the browser, or here where it means the computer itself.
+    func opensLinks(of machine: String, web: Binding<WebTarget?>) -> some View {
+        environment(\.openURL, OpenURLAction { url in
+            if let port = url.computerPort {
+                web.wrappedValue = WebTarget(port: port, address: url.absoluteString)
+                return .handled
+            }
+            return url.opensOutside ? .systemAction : .discarded
+        })
+        .fullScreenCover(item: web) { WebAppView(machine: machine, port: $0.port, address: $0.address) }
+    }
+}
+
 enum Links {
     /// An address of the computer as programs print it, with or without "http://".
     private nonisolated(unsafe) static let local =
@@ -70,6 +84,20 @@ enum Links {
             first = last + 1
         }
         return found
+    }
+
+    /// Those addresses in a screen's words, tappable and underlined.
+    static func linked(_ text: AttributedString) -> AttributedString {
+        var text = text
+        let plain = String(text.characters)
+        for (range, url) in addresses(in: plain) {
+            let start = text.characters.index(
+                text.startIndex, offsetBy: plain.distance(from: plain.startIndex, to: range.lowerBound))
+            let end = text.characters.index(start, offsetBy: plain.distance(from: range.lowerBound, to: range.upperBound))
+            text[start..<end].link = url
+            text[start..<end].underlineStyle = .single
+        }
+        return text
     }
 
     /// Makes those addresses in agent text tappable, also in code within a line. Code blocks stay as

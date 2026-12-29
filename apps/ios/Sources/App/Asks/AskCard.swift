@@ -98,7 +98,9 @@ struct AskCard: View {
                     }
                 } else {
                     // The card goes when the screen is back to normal, so a key doesn't put it away.
-                    DialogAnswer(rows: rows, keys: keys, seen: seen, openTerminal: openTerminal) { [core = model.core] key in
+                    DialogAnswer(
+                        machine: open.machine.id, rows: rows, keys: keys, seen: seen, openTerminal: openTerminal
+                    ) { [core = model.core] key in
                         try await core.answer(
                             machine: open.machine.id, ask: open.ask.id, answer: .key(key: key, seen: seen))
                     }

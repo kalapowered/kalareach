@@ -120,6 +120,21 @@ enum FakeData {
                 keys: ["1", "2", "up", "down", "enter", "esc"], seen: 1))
     }
 
+    /// Signing in on another device: a link to open and a code to type there. The last row is the
+    /// computer's own address, to open through the computer.
+    static var login: Ask {
+        var ask = trust
+        ask.appName = "Codex"
+        ask.what = .inTerminal(
+            text: "Open the link and enter the code. Codex goes on by itself.",
+            rows: ["  Finish signing in via your browser", "", "  1. Open this link in your browser and sign in", "",
+                   "  https://auth.openai.com/codex/device", "",
+                   "  2. Enter this one-time code after you are signed in (expires in 15 minutes)", "",
+                   "  TVEK-GOSV9", "", "  Or open http://localhost:1455/device on this computer"],
+            keys: ["esc"], seen: 1)
+        return ask
+    }
+
     /// A list without numbers: nothing on it can be a button of its own, so it gets keys.
     static var list: Ask {
         var ask = trust
@@ -275,6 +290,8 @@ enum FakeData {
             var ask = edit(seeFirst: false)
             ask.partlyShown = true
             cards[0].asks = [ask]
+        case "dialog-code":
+            cards[0].asks = [login]
         case "dialog-long":
             cards[0].asks = [picker]
         case "dialog-tall":

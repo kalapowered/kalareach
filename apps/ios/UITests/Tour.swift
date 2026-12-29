@@ -305,6 +305,22 @@ class Screens: XCTestCase {
         shot("61-dialog-many-end")
     }
 
+    func testDialogWithACode() {
+        open("dialog-code")
+        XCTAssertTrue(exists("ask-rows"))
+        tap("copy-code")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Copied'")).firstMatch
+            .waitForExistence(timeout: 3), "nothing says it was copied")
+        shot("62-dialog-code")
+        // The computer's own address opens here, and a tap on it presses no key.
+        let link = app.links.matching(NSPredicate(format: "label CONTAINS 'localhost'")).firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 6), "no link to tap")
+        link.tap()
+        XCTAssertTrue(app.navigationBars.buttons["Close"].waitForExistence(timeout: 6))
+        button("Close")
+        XCTAssertTrue(exists("ask-rows"), "the card is gone")
+    }
+
     func testDialogWithoutNumbers() {
         open("dialog-list")
         XCTAssertTrue(exists("ask-rows"))
