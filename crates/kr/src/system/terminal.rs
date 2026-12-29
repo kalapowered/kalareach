@@ -106,7 +106,11 @@ pub fn can_open_windows() -> bool {
 
 /// Somebody will log in at a screen: this computer has a login screen.
 pub fn expects_screen() -> bool {
-    cfg!(target_os = "linux") && Path::new("/etc/systemd/system/display-manager.service").exists()
+    // Most systems link the one in use in /etc; openSUSE ships a unit of that name itself.
+    cfg!(target_os = "linux")
+        && ["/etc", "/usr/lib"]
+            .iter()
+            .any(|at| Path::new(at).join("systemd/system/display-manager.service").exists())
 }
 
 /// A window that runs `kr window <session> --new --folder <folder>`. False if no terminal app was
