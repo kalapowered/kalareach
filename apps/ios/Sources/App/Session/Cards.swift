@@ -201,24 +201,27 @@ struct AskedItem: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Image(systemName: symbol)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(tint)
                     .frame(width: 18)
-                Text(title).font(Type.secondStrong).foregroundStyle(.ink).lineLimit(2)
-                Spacer(minLength: Space.xs)
-                Text(reply ?? "Waiting").font(Type.noteStrong).foregroundStyle(tint).lineLimit(1)
+                Text(title).font(Type.secondStrong).foregroundStyle(.ink).lineLimit(3)
             }
-            if !detail.isEmpty {
-                Text(detail)
-                    .font(Type.monoSmall)
-                    .foregroundStyle(.inkSecond)
-                    .lineLimit(3)
-                    .textSelection(.enabled)
-                    .padding(.leading, 28)
+            Group {
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(Type.monoSmall)
+                        .foregroundStyle(.inkSecond)
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                }
+                // Under the question, where neither squeezes the other.
+                Text(reply ?? "Waiting").font(Type.noteStrong).foregroundStyle(tint)
             }
+            .padding(.leading, 28)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 
