@@ -89,6 +89,7 @@
     <string name="held">Held for the next key</string>
     <string name="hidden">Hidden</string>
     <string name="hide">Hide</string>
+    <string name="function_keys">Function keys</string>
     <string name="hide_keyboard">Hide the keyboard</string>
     <string name="hold_to_change">Hold one to pin, move or hide it.</string>
     <string name="idle">Idle</string>

@@ -6,6 +6,7 @@
 
 package to.kala.reach.ui.terminal
 
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -171,8 +172,19 @@ fun KeyRow(
             Key("~", { text("~") }, modifier = Modifier.wholeIn(row))
             Key("-", { text("-") }, modifier = Modifier.wholeIn(row))
             Box {
-                Key("⋯", { more = true }, label = stringResource(R.string.more_keys), modifier = Modifier.wholeIn(row))
+                // The function keys are a list of their own, which takes the menu's place.
+                var functions by remember { mutableStateOf(false) }
+                Key(
+                    "⋯", { functions = false; more = true }, label = stringResource(R.string.more_keys),
+                    modifier = Modifier.wholeIn(row),
+                )
                 DropdownMenu(more, { more = false }) {
+                    if (functions) {
+                        FUNCTION_KEYS.forEachIndexed { n, keys ->
+                            DropdownMenuItem({ Text("F${n + 1}") }, { more = false; mods.used(); send(keys.toByteArray()) })
+                        }
+                        return@DropdownMenu
+                    }
                     val extra = listOf(
                         "Home" to VTermKey.HOME, "End" to VTermKey.END,
                         "Page Up" to VTermKey.PAGEUP, "Page Down" to VTermKey.PAGEDOWN, "Delete" to VTermKey.DEL,
@@ -182,6 +194,10 @@ fun KeyRow(
                     DropdownMenuItem({ Text("Ctrl+D") }, { more = false; send(byteArrayOf(4)) })
                     DropdownMenuItem({ Text("Ctrl+Z") }, { more = false; send(byteArrayOf(26)) })
                     DropdownMenuItem({ Text("Ctrl+R") }, { more = false; send(byteArrayOf(18)) })
+                    DropdownMenuItem(
+                        { Text(stringResource(R.string.function_keys)) }, { functions = true },
+                        trailingIcon = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+                    )
                 }
             }
         }
@@ -200,6 +216,10 @@ fun KeyRow(
         }
     }
 }
+
+/** F1 to F12, as xterm sends them. */
+private val FUNCTION_KEYS = listOf("OP", "OQ", "OR", "OS", "[15~", "[17~", "[18~", "[19~", "[20~", "[21~", "[23~", "[24~")
+    .map { "\u001B$it" }
 
 @Composable
 private fun Key(
