@@ -97,6 +97,9 @@ async fn answer(
             say(write, &FromMain::Done).await
         }
         ToMain::Status => {
+            // Who is signed in and which phones can get in is known once the link is up. Right
+            // after a start `kr sign-in` would otherwise ask for a second code.
+            let _ = link(hub, read).await?;
             attach::all(hub).await;
             say(write, &FromMain::Status { status: Box::new(hub.status()) }).await
         }
