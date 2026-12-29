@@ -348,3 +348,27 @@ async fn the_next_start_and_the_notifications() {
     let _talk = core.watch_conversation(fake.id.clone(), SESSION.into(), screen.clone());
     wait("the last screenful", || said(&screen) == ["remember me"]).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_that_is_paired_again_gets_a_new_pass() {
+    let fake = Fake::start().await;
+    let phone = paired("passes", &fake).await;
+    let token = PushToken::Apns { token: "ab12".into(), sandbox: true, topic: "app".into() };
+    phone.core.set_push_token(Some(token.clone())).await.expect("registered");
+    wait("the pass", || fake.done(|d| d.passes.len() == 1)).await;
+
+    // Registering again changes nothing: the machine has what it needs.
+    phone.core.set_push_token(Some(token)).await.expect("registered");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(fake.done(|d| d.passes.len()), 1);
+
+    // Paired again, the machine has forgotten the pass.
+    let again = phone.core.pair(fake.code().await, phone.screen.clone()).await.expect("paired");
+    assert_eq!(again, fake.id);
+    wait("another pass", || fake.done(|d| d.passes.len() == 2)).await;
+    let pass = fake.done(|d| d.passes[1].clone()).expect("a pass");
+    assert_eq!(pass.pass, format!("pass-{}", fake.id));
+
+    phone.core.set_push_token(None).await.expect("unregistered");
+    wait("no pass", || fake.done(|d| d.passes.last() == Some(&None))).await;
+}

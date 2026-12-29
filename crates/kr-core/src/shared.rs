@@ -8,7 +8,7 @@ use crate::machines::{MachineLink, MachinesNews};
 use crate::model::{Model, Record, now};
 use crate::net::Net;
 use crate::palette::Order;
-use crate::push::Push;
+use crate::push::{self, Push};
 use crate::remote::{self, Remote, Tell};
 use crate::store::{Folder, Secrets};
 use crate::talk::{Talk, TalkNews};
@@ -281,11 +281,12 @@ impl Shared {
 
     // What machines say.
 
-    pub(crate) fn welcomed(&self, machine: &str, welcome: Event) {
+    pub(crate) fn welcomed(self: &Arc<Self>, machine: &str, welcome: Event) {
         let Event::Welcome { pairing, machine: info, sessions, asks, apps, .. } = welcome else {
             return;
         };
         let live: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
+        let confirmed = self.model().machine(machine).is_some_and(|record| record.unsure);
         self.update(|model| {
             let Some(record) = model.machine(machine) else { return };
             // Asks that went while the phone was away.
@@ -322,6 +323,10 @@ impl Shared {
         });
         self.forget_files(machine, &live);
         self.name_machine(machine, &info.name);
+        // A pairing whose last step got no answer turns out to have happened: it gets its pass.
+        if confirmed {
+            push::retry(self);
+        }
     }
 
     pub(crate) fn name_machine(&self, machine: &str, name: &str) {

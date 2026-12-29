@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! A relay and a pairing server on this computer, for tests. The relay is the released
-//! `iroh-relay` without TLS. The server does what ours does for pairing, signatures included.
+//! `iroh-relay` without TLS. The server does what ours does for pairing and for a phone's passes,
+//! signatures included.
 
 use crate::intro::signed_text;
 use data_encoding::BASE64URL_NOPAD;
 use iroh::{PublicKey, Signature};
 use iroh_relay::server::{RelayConfig, RelayUrls, Server, ServerConfig};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -62,7 +63,15 @@ pub async fn relay() -> (String, Server) {
     (url, Server::spawn(config).await.expect("the relay starts"))
 }
 
-type Entries = Arc<Mutex<HashMap<String, Vec<(String, u64)>>>>;
+#[derive(Default)]
+struct Kept {
+    /// What machines show under each label, and until when.
+    shown: HashMap<String, Vec<(String, u64)>>,
+    /// The phones and the machines that have a pass from them.
+    passes: HashSet<(String, String)>,
+}
+
+type Entries = Arc<Mutex<Kept>>;
 
 /// The pairing server. It runs on the current runtime.
 pub async fn api() -> String {
@@ -125,11 +134,11 @@ async fn answer(mut socket: TcpStream, entries: Entries) {
 
 fn handle(request: &Request, entries: &Entries) -> (&'static str, String) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-    let Some(label) = request.path.strip_prefix("/api/v1/pair/") else {
-        return ("404 Not Found", r#"{"error":"not_found"}"#.into());
-    };
     let mut entries = entries.lock().expect("no test holds this across a panic");
-    let shown = entries.entry(label.to_owned()).or_default();
+    let Some(label) = request.path.strip_prefix("/api/v1/pair/") else {
+        return pass(request, now, &mut entries.passes);
+    };
+    let shown = entries.shown.entry(label.to_owned()).or_default();
     shown.retain(|(_, until)| *until > now);
     if request.method == "GET" {
         let list: Vec<String> = shown
@@ -153,6 +162,39 @@ fn handle(request: &Request, entries: &Entries) -> (&'static str, String) {
         _ => return ("400 Bad Request", r#"{"error":"bad"}"#.into()),
     }
     ("200 OK", "{}".into())
+}
+
+/// A phone's registration and the passes that it gets for its machines.
+fn pass(
+    request: &Request,
+    now: u64,
+    passes: &mut HashSet<(String, String)>,
+) -> (&'static str, String) {
+    let Some((phone, _)) = signed(request, now) else {
+        return ("401 Unauthorized", r#"{"error":"signature"}"#.into());
+    };
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
+    let machine = body["machine"].as_str().unwrap_or_default().to_owned();
+    match (request.method.as_str(), request.path.as_str()) {
+        ("POST", "/api/v1/phones") => {
+            let have = passes.iter().filter(|(of, _)| *of == phone);
+            let machines: Vec<&str> = have.map(|(_, machine)| machine.as_str()).collect();
+            ("200 OK", serde_json::json!({ "machines": machines }).to_string())
+        }
+        ("DELETE", "/api/v1/phones") => {
+            passes.retain(|(of, _)| *of != phone);
+            ("200 OK", "{}".into())
+        }
+        ("POST", "/api/v1/passes") => {
+            passes.insert((phone, machine.clone()));
+            ("200 OK", serde_json::json!({ "pass": format!("pass-{machine}") }).to_string())
+        }
+        ("DELETE", "/api/v1/passes") => {
+            passes.remove(&(phone, machine));
+            ("200 OK", "{}".into())
+        }
+        _ => ("404 Not Found", r#"{"error":"not_found"}"#.into()),
+    }
 }
 
 /// The key in the body and `until`, if the request is signed with that key and fresh.

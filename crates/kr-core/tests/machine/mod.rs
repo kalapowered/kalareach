@@ -25,6 +25,7 @@ pub struct Done {
     pub seen: u64,
     pub uploads: Vec<(String, Vec<u8>)>,
     pub left: Vec<String>,
+    pub passes: Vec<Option<kr_wire::push::PushPass>>,
 }
 
 #[derive(Default)]
@@ -325,6 +326,10 @@ impl Fake {
             }
             Call::Leave { pairing } => {
                 self.state.lock().unwrap().done.left.push(pairing.clone());
+                Got::Done
+            }
+            Call::SetPush { pass } => {
+                self.state.lock().unwrap().done.passes.push(pass.clone());
                 Got::Done
             }
             Call::Output { .. } => Got::Text { text: "all of it".into() },

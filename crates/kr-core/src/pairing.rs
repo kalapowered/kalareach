@@ -28,6 +28,8 @@ pub trait PairListener: Send + Sync {
 /// Writes down a machine that this phone is about to be paired with, and gives what was there.
 fn keep(shared: &Shared, paired: &Paired) -> Option<Record> {
     let id = paired.machine.to_string();
+    // A machine that is paired again drops what it had for the old pairing.
+    shared.push.lost(&shared.folder, &id);
     let mut record = Record::new(id.clone(), paired.name.clone(), paired.pairing.clone());
     record.unsure = true;
     let before = shared.update(|model| match model.machine(&id) {

@@ -13,7 +13,7 @@ use crate::shared::Shared;
 use crate::store::{Folder, Secrets, random};
 use crate::trouble::{Trouble, done};
 use data_encoding::{BASE64, BASE64URL_NOPAD, HEXLOWER};
-use kr_net::iroh::{EndpointId, SecretKey};
+use kr_net::iroh::{Endpoint, EndpointId};
 use kr_net::{Frames, send};
 use kr_wire::push::{Note, NoteWhat, PushPass, SEAL_AAD, SEAL_VERSION};
 use kr_wire::{Answer, Call, Event, Got, Hello, Open, Request};
@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 /// Where Apple or Google deliver this phone's notifications.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -97,6 +97,11 @@ impl Push {
             written.delivered.push(machine.to_owned());
         });
     }
+
+    /// The machine has lost its pass, or never had it: it gets one at the next registration.
+    pub(crate) fn lost(&self, folder: &Folder, machine: &str) {
+        self.change(folder, |written| written.delivered.retain(|m| m != machine));
+    }
 }
 
 /// Makes up what didn't work before: a server that couldn't be reached, a machine that is new.
@@ -157,7 +162,7 @@ async fn register(shared: &Arc<Shared>, token: &PushToken) -> Result<(), Trouble
         shared.secrets.change_machines(|list| {
             list.iter_mut().filter(|k| k.id == machine).for_each(|k| k.seal = Some(key.clone()));
         })?;
-        shared.push.change(&shared.folder, |written| written.delivered.retain(|m| *m != machine));
+        shared.push.lost(&shared.folder, &machine);
         let call = Call::SetPush { pass: Some(PushPass { pass, key }) };
         shared.tell(&machine, Tell::Call(Waiting { call, until: None, done: Done::Push }));
     }
@@ -183,7 +188,7 @@ async fn unregister(shared: &Arc<Shared>) -> Result<(), Trouble> {
 /// Takes back the pass of a machine that was removed.
 pub(crate) async fn forget(shared: &Arc<Shared>, machine: &str) {
     let on = shared.push.written.lock().unwrap_or_else(|p| p.into_inner()).on;
-    shared.push.change(&shared.folder, |written| written.delivered.retain(|m| m != machine));
+    shared.push.lost(&shared.folder, machine);
     if on {
         let _ = request(shared, "DELETE", "/passes", json!({ "machine": machine })).await;
     }
@@ -277,7 +282,7 @@ pub fn open_note(sealed: String, keep: Arc<dyn SecretStore>) -> Result<OpenedNot
 }
 
 /// Connects to the machine, answers, and returns when the machine has said yes or no.
-/// Gives up after `seconds`.
+/// Gives up after `seconds`. Closing the connection can take a second more.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn answer_from_push(
     note: Note,
@@ -313,32 +318,38 @@ pub async fn answer_from_push(
         system: phone.map(|p| p.system).unwrap_or_default(),
     };
     let machine: EndpointId = note.machine.parse().map_err(|_| Trouble::not_paired(&name))?;
-    // The same answer to the same ask has the same key, so a retry can't count twice.
-    let body = serde_json::to_vec(&answer).expect("wire types always serialise");
+    // The same answer to the same ask has the same key, so a retry can't count twice. A digest,
+    // because a key has a limit and an ask's id has none.
+    let body = serde_json::to_vec(&(&ask, &answer)).expect("wire types always serialise");
     let digest = ring::digest::digest(&ring::digest::SHA256, &body);
     let request = Request {
         id: 1,
-        key: Some(format!("push-{ask}-{}", HEXLOWER.encode(&digest.as_ref()[..8]))),
+        key: Some(format!("push-{}", HEXLOWER.encode(&digest.as_ref()[..16]))),
         call: Call::Answer { ask, answer },
     };
     let deadline = Instant::now() + limit;
-    timeout(limit, deliver(key, machine, &name, &hello, &request, deadline))
+    let endpoint = kr_net::endpoint(key, &[])
         .await
-        .unwrap_or_else(|_| Err(Trouble::unreachable(&name)))
+        .map_err(|_| Trouble::here("This phone couldn't open a connection."))?;
+    let result =
+        timeout_at(deadline, deliver(&endpoint, machine, &name, &hello, &request, deadline))
+            .await
+            .unwrap_or_else(|_| Err(Trouble::unreachable(&name)));
+    // Outside the limit: an answer that was confirmed at the last moment has arrived.
+    let _ = timeout(Duration::from_secs(1), endpoint.close()).await;
+    result
 }
 
+/// Tries until the machine has replied or there is no time for another try.
 async fn deliver(
-    key: SecretKey,
+    endpoint: &Endpoint,
     machine: EndpointId,
     name: &str,
     hello: &Hello,
     request: &Request,
     deadline: Instant,
 ) -> Result<(), Trouble> {
-    let endpoint = kr_net::endpoint(key, &[])
-        .await
-        .map_err(|_| Trouble::here("This phone couldn't open a connection."))?;
-    let result = loop {
+    loop {
         let attempt = async {
             let connection =
                 endpoint.connect(kr_net::address(machine), kr_wire::ALPN).await.ok()?;
@@ -365,13 +376,11 @@ async fn deliver(
             }
         };
         if let Ok(Some(result)) = timeout(Duration::from_secs(8), attempt).await {
-            break result;
+            return result;
         }
         if Instant::now() + Duration::from_secs(1) >= deadline {
-            break Err(Trouble::unreachable(name));
+            return Err(Trouble::unreachable(name));
         }
         sleep(Duration::from_millis(500)).await;
-    };
-    let _ = timeout(Duration::from_secs(1), endpoint.close()).await;
-    result
+    }
 }
