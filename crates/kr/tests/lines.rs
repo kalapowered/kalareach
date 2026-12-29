@@ -364,9 +364,24 @@ fn check(shell: &str) {
     a_slow_answer(&home, shell);
 }
 
+/// How long the lines take the computer to have been up. A machine that runs tests has often
+/// only just started, when they wait longer. Returns the lines as they were, and where they are.
+fn up_for(home: &Home, shell: &str, seconds: u32) -> (PathBuf, String) {
+    let name = Path::new(shell).file_name().unwrap().to_string_lossy().into_owned();
+    let lines = home.0.join(".kalareach/shell").join(format!("join.{name}"));
+    let was = fs::read_to_string(&lines).unwrap();
+    let uptime = home.0.join("uptime");
+    fs::write(&uptime, format!("{seconds}.00 1.00\n")).unwrap();
+    fs::write(&lines, was.replace("/proc/uptime", uptime.to_str().unwrap())).unwrap();
+    (lines, was)
+}
+
+const DAYS: u32 = 100_000;
+
 /// `kr` gone, stuck or broken: the window keeps its own shell, also in the folder of a session.
-/// `kr` and its folders are as they were afterwards.
+/// `kr`, its lines and its folders are as they were afterwards.
 fn without_kr(home: &Home, shell: &str) {
+    let (lines, was) = up_for(home, shell, DAYS);
     let folder = home.0.join(".kalareach/run/open/abc234");
     fs::create_dir_all(&folder).unwrap();
     let kr = fs::read_link(home.kr()).unwrap();
@@ -408,24 +423,19 @@ fn without_kr(home: &Home, shell: &str) {
     symlink(kr, home.kr()).unwrap();
     // Fresh, it would still stand for a window that is on its way.
     fs::remove_dir(&folder).unwrap();
+    fs::write(lines, was).unwrap();
 }
 
 /// Just after the computer has started everything is slow: a `kr` that answers late is waited for,
 /// with a word about it. On any other day it isn't, and the session that it still starts ends.
 /// `kr` and the lines are as they were afterwards.
 fn a_slow_answer(home: &Home, shell: &str) {
-    let name = Path::new(shell).file_name().unwrap().to_string_lossy().into_owned();
-    let lines = home.0.join(".kalareach/shell").join(format!("join.{name}"));
-    let was = fs::read_to_string(&lines).unwrap();
-    // How long the computer has been up, as the lines read it.
-    let uptime = home.0.join("uptime");
-    fs::write(&lines, was.replace("/proc/uptime", uptime.to_str().unwrap())).unwrap();
+    let (lines, was) = up_for(home, shell, 30);
     let (kr, real) = (fs::read_link(home.kr()).unwrap(), fs::canonicalize(home.kr()).unwrap());
     fs::remove_file(home.kr()).unwrap();
     let late = format!("[ \"$1\" = new ] && sleep 4; exec {} \"$@\"", real.display());
     script(&home.kr(), &late);
 
-    fs::write(&uptime, "30.00 1.00\n").unwrap();
     let mut window = Window::open(home, shell);
     window.expect("Starting KalaReach ...");
     window.expect("PS>");
@@ -435,7 +445,7 @@ fn a_slow_answer(home: &Home, shell: &str) {
     window.closed();
     no_session_stays(home, shell);
 
-    fs::write(&uptime, "100000.00 1.00\n").unwrap();
+    fs::write(home.0.join("uptime"), format!("{DAYS}.00 1.00\n")).unwrap();
     let mut window = Window::open(home, shell);
     window.expect(DID_NOT);
     plain(&mut window);
