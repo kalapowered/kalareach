@@ -183,6 +183,8 @@ pub struct Follow {
     pub(super) model: String,
     pub(super) effort: String,
     pub(super) mode: String,
+    /// The mode that the last plan was made from, which a plain yes to it goes back to.
+    pub(super) before_plan: String,
     pub(super) bypass: bool,
     pub(super) catalog: Catalog,
     asked_catalog: bool,
@@ -234,6 +236,7 @@ impl Follow {
             model: String::new(),
             effort: String::new(),
             mode: String::new(),
+            before_plan: String::new(),
             bypass: false,
             catalog: Catalog::default(),
             asked_catalog: false,
@@ -460,7 +463,6 @@ impl Follow {
         let news = [
             (event["model"].as_str(), &mut self.model),
             (event["effort"]["level"].as_str(), &mut self.effort),
-            (event["permission_mode"].as_str(), &mut self.mode),
         ];
         for (new, old) in news {
             if let Some(new) = new.filter(|new| !new.is_empty() && new != old) {
@@ -468,10 +470,25 @@ impl Follow {
                 changed = true;
             }
         }
-        self.bypass |= self.mode == "bypassPermissions";
+        if let Some(mode) = event["permission_mode"].as_str().filter(|mode| !mode.is_empty()) {
+            changed |= self.set_mode(mode);
+        }
         if changed {
             self.palette();
         }
+    }
+
+    /// Notes the permission mode. True if it is another one now.
+    pub(super) fn set_mode(&mut self, mode: &str) -> bool {
+        if mode == self.mode {
+            return false;
+        }
+        if mode == "plan" {
+            self.before_plan = std::mem::take(&mut self.mode);
+        }
+        mode.clone_into(&mut self.mode);
+        self.bypass |= mode == "bypassPermissions";
+        true
     }
 
     fn ask_catalog(&self, folder: PathBuf) {
@@ -682,6 +699,9 @@ impl Follow {
     /// Reads a transcript from the start of its end. Lines before `shown` have their items already.
     fn load(&mut self, path: PathBuf, shown: u64) {
         self.reading = Reading::default();
+        // Where Claude Code keeps its plans, beside its conversations.
+        let config = path.ancestors().nth(3);
+        self.reading.plans = config.map(|config| config.join("plans")).unwrap_or_default();
         self.outputs.clear();
         let length = std::fs::metadata(&path).map_or(0, |file| file.len());
         let start = lines::start_of(&path, length.saturating_sub(TAIL));

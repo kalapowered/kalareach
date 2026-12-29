@@ -243,7 +243,10 @@ fn keys(rows: &[String]) -> Vec<String> {
     let mut keys: Vec<String> =
         ["up", "down", "left", "right", "enter", "esc"].map(str::to_owned).to_vec();
     let text: Vec<char> = rows.join("\n").to_lowercase().chars().collect();
-    let digits = (0..text.len()).filter(|&at| {
+    // A screen that only waits for Enter numbers its notes, not its choices.
+    let words: String = text.iter().filter(|c| !c.is_whitespace()).collect();
+    let numbered = if words.contains("pressentertocontinue") { 0 } else { text.len() };
+    let digits = (0..numbered).filter(|&at| {
         let starts = at == 0 || " \n❯›([".contains(text[at - 1]);
         let marked = text.get(at + 1).is_some_and(|c| ".):]".contains(*c));
         let ends = text.get(at + 2).is_none_or(|c| c.is_whitespace());
@@ -299,6 +302,14 @@ mod tests {
         assert!(buys(&rows("   Free limit reached        esc\n\n   Subscribe to OpenCode Go for")));
         assert!(!buys(&rows("Free usage limit reached. Subscribe to OpenCode Go to keep going")));
         assert!(!buys(&rows(" Select model\n ❯ 1. Haiku\n enter to confirm")));
+    }
+
+    #[test]
+    fn numbered_notes_that_only_wait_for_enter_are_no_choices() {
+        let notes = rows(
+            " Security notes:\n\n 1. It can make mistakes.\n 2. Only code you trust\n\n Press Enter to continue",
+        );
+        assert_eq!(keys(&notes), ["up", "down", "left", "right", "enter", "esc"]);
     }
 
     #[test]

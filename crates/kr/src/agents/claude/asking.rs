@@ -68,6 +68,13 @@ impl Follow {
         let shown = ask::shown(&tool, &input, &mut files);
         let what = ask::what(&tool, &shown, &suggestions);
         let (title, detail) = ask::headline(&what);
+        // Claude Code can write the plan before this one into its transcript's line for the call.
+        if tool == "ExitPlanMode"
+            && let Some(call) = &call
+            && let Some(plan) = input["plan"].as_str()
+        {
+            self.cx.put(call.clone(), What::Plan { text: plan.to_owned() });
+        }
         // A question and its answer are one line of the conversation: the tool's own.
         let item = match &call {
             Some(call) if tool == "AskUserQuestion" => {
@@ -98,7 +105,8 @@ impl Follow {
             settle: Some(settle),
         };
         self.asks.insert(id.clone(), open);
-        let asking = Asking { tool, input, suggestions };
+        let back = self.before_plan.clone();
+        let asking = Asking { tool, input, suggestions, back };
         tokio::spawn(wait(ticket, hook, settled, asking, id, self.me.clone()));
         self.palette();
     }
@@ -216,6 +224,8 @@ struct Asking {
     tool: String,
     input: Value,
     suggestions: Value,
+    /// The permission mode before a plan.
+    back: String,
 }
 
 /// Waits for whoever decides first: a phone, or somebody at the desk.
@@ -240,8 +250,8 @@ async fn wait(
     };
     let reply = match end {
         End::Phone(Some(reply)) => {
-            let Asking { tool, input, suggestions } = &asking;
-            match ask::output(&reply.answer, tool, input, suggestions) {
+            let Asking { tool, input, suggestions, back } = &asking;
+            match ask::output(&reply.answer, tool, input, suggestions, back) {
                 Some(output) => {
                     let words = ask::in_words(&reply.answer);
                     if hook.send(output).await {

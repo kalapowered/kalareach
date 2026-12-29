@@ -197,8 +197,18 @@ fn always(suggestions: &Value) -> Vec<Choice> {
         .collect()
 }
 
-/// What the `PermissionRequest` hook prints for this answer.
-pub fn output(answer: &Answer, tool: &str, input: &Value, suggestions: &Value) -> Option<Value> {
+fn set_mode(mode: &str) -> Value {
+    json!({ "type": "setMode", "mode": mode, "destination": "session" })
+}
+
+/// What the `PermissionRequest` hook prints for this answer. `back`: the mode before a plan.
+pub fn output(
+    answer: &Answer,
+    tool: &str,
+    input: &Value,
+    suggestions: &Value,
+    back: &str,
+) -> Option<Value> {
     let decision = match answer {
         Answer::Allow { always } => {
             let mut decision = json!({ "behavior": "allow" });
@@ -206,12 +216,16 @@ pub fn output(answer: &Answer, tool: &str, input: &Value, suggestions: &Value) -
             if matches!(tool, "ExitPlanMode" | "AskUserQuestion") {
                 decision["updatedInput"] = input.clone();
             }
-            let also = always.as_deref().and_then(|id| match id {
-                EDITS if tool == "ExitPlanMode" => Some(json!(
-                    { "type": "setMode", "mode": "acceptEdits", "destination": "session" }
-                )),
-                id => suggestions.get(id.parse::<usize>().ok()?).cloned(),
-            });
+            let also = match always.as_deref() {
+                // After a plan, Claude Code takes a plain yes for "and accept edits": say which
+                // mode follows.
+                None if tool == "ExitPlanMode" => {
+                    Some(set_mode(if back.is_empty() { "default" } else { back }))
+                }
+                Some(EDITS) if tool == "ExitPlanMode" => Some(set_mode("acceptEdits")),
+                Some(id) => id.parse::<usize>().ok().and_then(|at| suggestions.get(at)).cloned(),
+                None => None,
+            };
             if let Some(also) = also {
                 decision["updatedPermissions"] = json!([also]);
             }
@@ -267,6 +281,18 @@ pub fn in_words(answer: &Answer) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_yes_to_a_plan_goes_back_to_the_mode_before_it() {
+        let mode = |always: Option<&str>, back| {
+            let answer = Answer::Allow { always: always.map(str::to_owned) };
+            let out = output(&answer, "ExitPlanMode", &json!({}), &Value::Null, back).unwrap();
+            out["hookSpecificOutput"]["decision"]["updatedPermissions"][0]["mode"].clone()
+        };
+        assert_eq!(mode(None, "auto"), "auto");
+        assert_eq!(mode(None, ""), "default");
+        assert_eq!(mode(Some("edits"), "default"), "acceptEdits");
+    }
 
     #[test]
     fn says_which_files_a_tool_would_change() {

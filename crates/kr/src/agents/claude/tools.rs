@@ -41,6 +41,7 @@ pub fn title(name: &str, input: &Value) -> (String, String) {
         "WebFetch" => (format!("Open {}", line(field("url"))), String::new()),
         "WebSearch" => (format!("Search the web for {}", line(field("query"))), String::new()),
         "Agent" | "Task" => (format!("Subagent: {}", line(field("description"))), String::new()),
+        "ExitPlanMode" => ("Show the plan".to_owned(), String::new()),
         "Skill" => (format!("Use the skill {}", field("skill")), String::new()),
         _ => match name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
             Some((server, tool)) => {

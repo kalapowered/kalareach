@@ -9,6 +9,7 @@ use crate::link::file_ref;
 use kr_wire::{FileRef, RunState, TodoEntry, TodoState, What};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// The end of a run's output that goes with its item. The rest is asked for.
 const OUTPUT: usize = 4 * 1024;
@@ -43,6 +44,8 @@ struct Call {
 
 #[derive(Default)]
 pub struct Reading {
+    /// Where Claude Code writes its plans. A plan shows as one, not as a change to a file.
+    pub plans: PathBuf,
     /// Tool calls that have no result yet.
     open: BTreeMap<String, Call>,
     /// The ask that stands for a question or a plan, by tool call.
@@ -321,7 +324,7 @@ impl Reading {
                 let text = input["plan"].as_str().unwrap_or_default().to_owned();
                 out.push(entry(id, at, What::Plan { text }));
             }
-            _ if tools::hidden(name) => {}
+            _ if tools::hidden(name) || self.writes_a_plan(input) => {}
             _ => {
                 let (title, detail) = tools::title(name, input);
                 out.push(entry(id, at, tools::ran(title, detail, RunState::Running)));
@@ -356,8 +359,14 @@ impl Reading {
                 let reply = if answers.is_empty() { "Not answered".to_owned() } else { answers };
                 out.push(entry(id, at, self.question(id, &call.input, Some(reply))));
             }
-            "ExitPlanMode" | "TodoWrite" | "TaskUpdate" => {}
-            name if tools::hidden(name) => {}
+            // The plan that was approved, which the call's own line may not have.
+            "ExitPlanMode" => {
+                if let Some(text) = tool["plan"].as_str().filter(|text| !text.is_empty()) {
+                    out.push(entry(id, at, What::Plan { text: text.to_owned() }));
+                }
+            }
+            "TodoWrite" | "TaskUpdate" => {}
+            name if tools::hidden(name) || self.writes_a_plan(&call.input) => {}
             name => {
                 if !failed && let Some(edited) = tools::edited(name, tool) {
                     return out.push(entry(id, at, edited));
@@ -394,6 +403,11 @@ impl Reading {
                 out.push(Entry { output_at: more.then_some(place), ..entry(id, at, what) });
             }
         }
+    }
+
+    fn writes_a_plan(&self, input: &Value) -> bool {
+        let file = input["file_path"].as_str().map(Path::new);
+        !self.plans.as_os_str().is_empty() && file.is_some_and(|file| file.starts_with(&self.plans))
     }
 
     fn question(&self, call: &str, input: &Value, reply: Option<String>) -> What {

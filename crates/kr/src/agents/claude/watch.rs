@@ -40,10 +40,8 @@ impl Follow {
         self.watch_shown();
         self.watch_rest();
         if let Some(mode) = screen::mode(&rows)
-            && mode != self.mode
+            && self.set_mode(mode)
         {
-            mode.clone_into(&mut self.mode);
-            self.bypass |= mode == "bypassPermissions";
             self.palette();
         }
         if self.links.due() {
