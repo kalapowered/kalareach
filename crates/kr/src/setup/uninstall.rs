@@ -114,8 +114,12 @@ pub fn remove_all() -> bool {
     }
     let made = traces::read();
     let root = paths::root();
+    #[cfg(unix)]
+    let remove_tree = std::fs::remove_dir_all::<&Path>;
+    #[cfg(windows)]
+    let remove_tree = super::windows::remove_tree;
     if is_ours(&root)
-        && let Err(error) = std::fs::remove_dir_all(&root)
+        && let Err(error) = remove_tree(&root)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         println!("Couldn't remove {}: {error}", root.display());

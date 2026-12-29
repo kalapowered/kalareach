@@ -130,6 +130,16 @@ fn place(test: bool) -> anyhow::Result<String> {
 fn add_lines() -> (Vec<String>, bool) {
     let mut joins = Vec::new();
     let mut on_path = false;
+    #[cfg(windows)]
+    match super::windows::add_to_path() {
+        Ok(added) => {
+            on_path = true;
+            if added {
+                traces::note_path();
+            }
+        }
+        Err(error) => println!("Couldn't add kr to your PATH: {error}"),
+    }
     for shell in shell::shells() {
         match shell::add(shell) {
             Ok(()) => {
@@ -204,7 +214,7 @@ fn pair() {
 fn shown(path: &std::path::Path) -> String {
     let home = std::env::home_dir().unwrap_or_default();
     match path.strip_prefix(&home) {
-        Ok(rest) => format!("~/{}", rest.display()),
+        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         Err(_) => path.display().to_string(),
     }
 }

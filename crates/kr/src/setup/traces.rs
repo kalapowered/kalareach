@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! What setup changes outside its own folder and the start files: folders that it had to make for
-//! the service and the shell lines, and on Linux that services keep running after logout. It is
-//! written down, so that uninstall can put it back.
+//! the service and the shell lines, on Linux that services keep running after logout, and on
+//! Windows the entry in PATH. It is written down, so that uninstall can put it back.
 
 use crate::paths;
 use std::path::PathBuf;
@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 
 /// In the line of a folder otherwise.
 const LINGER: &str = "linger";
+const PATH: &str = "path";
 
 /// Call before anything is added.
 pub fn note_folders() {
@@ -50,9 +51,19 @@ pub fn lingers() -> bool {
 
 /// Call if setup is what made them stay.
 pub fn note_linger() {
+    note(LINGER);
+}
+
+/// Call if setup put `kr` on the person's PATH.
+#[cfg(windows)]
+pub fn note_path() {
+    note(PATH);
+}
+
+fn note(what: &str) {
     let mut said = read();
-    if !said.lines().any(|line| line == LINGER) {
-        said.push_str(LINGER);
+    if !said.lines().any(|line| line == what) {
+        said.push_str(what);
         said.push('\n');
         let _ = std::fs::write(file(), said);
     }
@@ -72,8 +83,12 @@ pub fn undo(said: &str) {
             .stderr(Stdio::null())
             .status();
     }
+    #[cfg(windows)]
+    if said.lines().any(|line| line == PATH) {
+        let _ = super::windows::remove_from_path();
+    }
     // The inner ones were listed last.
-    for folder in said.lines().rev().filter(|line| *line != LINGER) {
+    for folder in said.lines().rev().filter(|line| *line != LINGER && *line != PATH) {
         let _ = std::fs::remove_dir(folder);
     }
 }

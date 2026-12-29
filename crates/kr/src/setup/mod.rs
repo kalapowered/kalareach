@@ -6,6 +6,8 @@
 mod install;
 mod traces;
 mod uninstall;
+#[cfg(windows)]
+mod windows;
 
 pub use install::run;
 pub use uninstall::run as uninstall;
@@ -23,8 +25,20 @@ mod interrupt {
         ASKED.load(Ordering::SeqCst)
     }
 
+    /// Ctrl-C, Ctrl-Break, the window's close button, logoff and shutdown.
+    #[cfg(windows)]
+    unsafe extern "system" fn note(_: u32) -> i32 {
+        ASKED.store(true, Ordering::SeqCst);
+        1
+    }
+
     /// From now on Ctrl-C only sets the flag.
     pub fn hold() {
+        #[cfg(windows)]
+        // SAFETY: the handler only stores to an atomic.
+        unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(note), 1);
+        }
         #[cfg(unix)]
         for signal in SIGNALS {
             extern "C" fn note(_: libc::c_int) {
@@ -37,6 +51,11 @@ mod interrupt {
 
     /// Ctrl-C ends the program again.
     pub fn release() {
+        #[cfg(windows)]
+        // SAFETY: takes away the handler that `hold` added.
+        unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(note), 0);
+        }
         #[cfg(unix)]
         for signal in SIGNALS {
             // SAFETY: this restores what every program starts with.
