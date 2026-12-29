@@ -6,7 +6,8 @@
 #   release/release.sh [--channel test|stable] [--windows <folder>] [--dry-run] [<commit>]
 #   release/release.sh --promote <version>     make a published test version the stable one
 #
-# <commit> is origin/main by default. --dry-run builds, signs, notarises and checks, and publishes
+# <commit> is origin/main by default. It has to be on main, or be a fix: one change that main has,
+# picked on top of a commit of main. --dry-run builds, signs, notarises and checks, and publishes
 # nothing. A published version is never replaced. The version is the one in Cargo.toml with the
 # number of commits as its last part. Run again for the same commit, it uses the programs that it
 # finished building before, because what comes after the build can fail on its own.
@@ -161,9 +162,14 @@ fi
 
 git -C "$repo" fetch -q origin main
 commit=$(git -C "$repo" rev-parse --verify "$commit^{commit}")
-if [ -z "$dry_run" ]; then
-    git -C "$repo" merge-base --is-ancestor "$commit" origin/main || die "only commits on main are published"
-fi
+on_main() {
+    git -C "$repo" merge-base --is-ancestor "$commit" origin/main && return
+    # Or a fix: one change that main has, on top of a commit of main.
+    ! git -C "$repo" rev-parse -q --verify "$commit^2" >/dev/null &&
+        git -C "$repo" merge-base --is-ancestor "$commit^" origin/main &&
+        [ "$(git -C "$repo" cherry origin/main "$commit" "$commit^" | cut -c1)" = - ]
+}
+[ -n "$dry_run" ] || on_main || die "only what is on main is published"
 series=$(git -C "$repo" show "$commit:Cargo.toml" | sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"$/\1/p' | head -1)
 [ -n "$series" ] || die "no version in Cargo.toml"
 version=$series.$(git -C "$repo" rev-list --count "$commit")

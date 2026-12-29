@@ -23,6 +23,8 @@ trap 'rm -rf "${work:?}"' EXIT
 git -C "$repo" archive --format=tar.gz -o "$work/src.tar.gz" "$commit"
 remote <<EOF
 New-Item -ItemType Directory -Force '$dir' | Out-Null
+# A build that was left behind would be taken for this one.
+Stop-ScheduledTask kalareach-release -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force '$dir/src', '$dir/out', '$dir/done', '$dir/log' -ErrorAction SilentlyContinue
 EOF
 pause
