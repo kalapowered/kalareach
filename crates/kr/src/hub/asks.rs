@@ -83,6 +83,19 @@ impl Drop for AskTicket {
     }
 }
 
+/// Ends an ask that is being answered, also when whoever answers stops waiting.
+struct Ending<'a> {
+    hub: &'a Hub,
+    id: &'a str,
+    over: AskOver,
+}
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        self.hub.ask_over(self.id, std::mem::replace(&mut self.over, AskOver::Gone));
+    }
+}
+
 impl Hub {
     /// Puts something in front of the person on all their phones.
     pub fn ask(self: &Arc<Self>, ask: Ask) -> AskTicket {
@@ -126,14 +139,14 @@ impl Hub {
         else {
             return self.too_late(id);
         };
+        let mut ending = Ending { hub: self, id, over: AskOver::Gone };
         let (taken, wait) = oneshot::channel();
         if asker.send(Reply { answer, who: who.clone(), taken }).is_ok()
             && matches!(timeout(TAKE, wait).await, Ok(Ok(())))
         {
-            self.ask_over(id, over);
+            ending.over = over;
             return Got::Done;
         }
-        self.ask_over(id, AskOver::Gone);
         no(Why::Gone, "It doesn't wait for an answer any more.")
     }
 
@@ -164,5 +177,50 @@ fn in_words(answer: &Answer) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         Answer::Unknown => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_wire::{AskWhat, Machine, MachineSettings, Os};
+
+    /// The asker is done with its ticket as soon as it has passed the answer on, before `answer`
+    /// runs again. The other phones must still hear who answered.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_ticket_dropped_at_once_keeps_the_answer() {
+        let machine = Machine {
+            id: String::new(),
+            name: "test".into(),
+            os: Os::Linux,
+            system: String::new(),
+            version: String::new(),
+            home: String::new(),
+            can_show_windows: false,
+            updating: false,
+            settings: MachineSettings::default(),
+        };
+        let hub = Hub::new(machine);
+        let (_, mut events) = hub.watch();
+        let mut ticket = hub.ask(Ask {
+            id: "a".into(),
+            session: "s".into(),
+            app: String::new(),
+            app_name: String::new(),
+            folder: String::new(),
+            since: 0,
+            what: AskWhat::Unknown,
+        });
+        let asker = tokio::spawn(async move {
+            ticket.reply().await.expect("an answer").taken();
+        });
+        let got = hub.answer(&Who::Here, "a", Answer::Allow { always: None }).await;
+        asker.await.unwrap();
+        assert_eq!(got, Got::Done);
+        let over = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+            Event::AskOver { over, .. } => Some(over),
+            _ => None,
+        });
+        assert_eq!(over, Some(AskOver::Answered { by: None, reply: "Allowed".into() }));
     }
 }
