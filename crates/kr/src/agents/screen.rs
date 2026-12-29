@@ -14,6 +14,10 @@ use crate::term::{Mark, Marked, View, key_bytes};
 use kr_wire::{Got, PaletteCommand, SessionKind, Spot, When, Why};
 use std::io::Read as _;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// How long after typed words their Enter follows.
+const BEFORE_ENTER: Duration = Duration::from_millis(200);
 
 pub struct Screen {
     /// The command of the program in front.
@@ -178,7 +182,14 @@ impl Screen {
                 }
                 bytes.extend(typed(&words, self.paste));
                 if plugin.is_none_or(|plugin| plugin.submit == Submit::Line) {
-                    bytes.push(b'\r');
+                    // Enter goes by itself a moment later, as from a person: Codex and others
+                    // take one that comes with the words for a line of a paste.
+                    let got = agents::type_in(cx, &bytes).await;
+                    if got != Got::Done {
+                        return got;
+                    }
+                    tokio::time::sleep(BEFORE_ENTER).await;
+                    bytes = vec![b'\r'];
                 }
             }
         }
