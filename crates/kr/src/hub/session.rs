@@ -237,6 +237,11 @@ impl Cx {
         self.hub.update(&self.session, |live| live.info.can_queue = can_queue);
     }
 
+    /// The program in front takes attached files that a message doesn't name.
+    pub fn takes_files(&self, takes: bool) {
+        self.hub.update(&self.session, |live| live.info.takes_files = takes);
+    }
+
     /// How Conversation shows the session.
     pub fn kind(&self, kind: SessionKind) {
         self.hub.kind(&self.session, kind);
@@ -1144,6 +1149,13 @@ impl Task {
             _ if self.over.is_none() && self.shell.shows_screen() => SessionKind::Screen,
             _ => SessionKind::Shell,
         };
+        let takes_files = match &self.over {
+            Some(Front::Screen(screen)) => screen.takes_files(),
+            // An agent's own module types or attaches every file.
+            Some(_) => true,
+            None => false,
+        };
+        self.cx.takes_files(takes_files);
         let number = self.number;
         self.cx.hub.update(&self.cx.session, |live| {
             live.info.app = app;

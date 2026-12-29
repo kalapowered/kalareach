@@ -183,8 +183,19 @@ final class ConversationStore {
     // MARK: Saying
 
     var canSend: Bool {
-        let text = typed(in: session)
-        return !uploading && (!text.isEmpty || files.contains { if case .ready = $0.state { true } else { false } })
+        !uploading && (!typed(in: session).isEmpty || files.contains { goes($0, to: session) })
+    }
+
+    /// An agent and nano take files that the text doesn't name. Anything else would lose them, so
+    /// those stay in the bar.
+    private func takesUnnamed(_ session: Session?) -> Bool {
+        guard let session else { return false }
+        return session.takesFiles || session.isAgent || session.app == "nano"
+    }
+
+    private func goes(_ file: PendingFile, to session: Session?) -> Bool {
+        guard case .ready = file.state else { return false }
+        return takesUnnamed(session) || draft.contains("[\(file.name)]")
     }
 
     /// An editor takes the text as it is, also the space at its start and the new lines at its end.
@@ -195,7 +206,8 @@ final class ConversationStore {
     /// Notes what a draft is written over. While an app that was started isn't in front yet, the draft
     /// is for that app and nothing is noted.
     func noteDraft(over screen: Session?, ready: Bool) {
-        if draft.isEmpty, files.isEmpty {
+        // A file that waits in the bar for its name pins no program.
+        if draft.isEmpty, files.isEmpty || !takesUnnamed(screen) {
             begunOver = nil
         } else if begunOver == nil, let screen, ready || screen.isAgent {
             begunOver = screen.front
@@ -209,14 +221,15 @@ final class ConversationStore {
         guard canSend, let screen else { return }
         let front = begunOver ?? screen.front
         begunOver = nil
+        let gone = Set(files.filter { goes($0, to: screen) }.map(\.id))
         let attached = files.compactMap { file -> Attachment? in
-            if case .ready(let attachment) = file.state { return attachment }
+            if gone.contains(file.id), case .ready(let attachment) = file.state { return attachment }
             return nil
         }
         let text = typed(in: screen)
         if !screen.isAgent, case .working = screen.state { concealed.insert(text) }
         draft = ""
-        files = files.filter { if case .failed = $0.state { true } else { false } }
+        files.removeAll { gone.contains($0.id) }
         core.say(machine: ref.machine, session: ref.session, front: front, text: text, files: attached, when: when)
     }
 }

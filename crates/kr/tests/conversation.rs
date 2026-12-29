@@ -163,6 +163,18 @@ termios.tcsetattr(0, termios.TCSADRAIN, before)
 print("\npicked " + items[at])
 "#;
 
+/// A program that a plugin file calls an agent, and that keeps what it was told.
+const ECHO: &str = r#"#!/usr/bin/env python3
+import sys
+print("echo agent ready", flush=True)
+for line in sys.stdin:
+    with open("got.txt", "a") as got:
+        got.write(line)
+    if line.strip() == "bye":
+        break
+    print("noted", flush=True)
+"#;
+
 struct Shell {
     core: Arc<Core>,
     phone: Arc<Phone>,
@@ -972,6 +984,44 @@ async fn a_phone_follows_a_real_shell() {
     .await;
     assert_eq!(done.0, format!("cat '{uploaded}' '[other]'"));
     assert!(done.1.contains("from the phone"), "{done:?}");
+    let _ = std::fs::remove_file(&uploaded);
+
+    // A program that a plugin file calls an agent is given the path of a file that the text
+    // doesn't name, and takes it as it is shown as its screen.
+    let plugins = machine.home.join(".kalareach/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    let plugin = "version = 1\nname = 'Echo'\ncommands = ['echoagent']\nagent = true\n";
+    std::fs::write(plugins.join("echoagent.toml"), plugin).unwrap();
+    let echo = work.join("echoagent");
+    std::fs::write(&echo, ECHO).unwrap();
+    std::fs::set_permissions(&echo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // The plugin files are looked at again when a command ends.
+    shell.run("true").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.start_program("./echoagent").await;
+    shell.kind(SessionKind::Screen).await;
+    shell.shows("echo agent ready").await;
+    wait("files", || shell.now().takes_files.then_some(())).await;
+    let file = shell
+        .core
+        .upload(
+            shell.machine.clone(),
+            shell.session.clone(),
+            photo.to_string_lossy().into_owned(),
+            "photo.txt".into(),
+            shell.phone.clone(),
+        )
+        .await
+        .expect("uploaded");
+    let uploaded = file.file.path.clone();
+    shell.say("what is in this?", vec![file]);
+    shell.shows("noted").await;
+    let got = std::fs::read_to_string(work.join("got.txt")).unwrap();
+    assert_eq!(got, format!("what is in this? {uploaded}\n"));
+    shell.say("bye", Vec::new());
+    shell.done("./echoagent").await;
+    shell.prompt().await;
+    assert!(!shell.now().takes_files, "a shell would lose it");
     let _ = std::fs::remove_file(&uploaded);
 
     // An update restarts the main process. With no session left, the list for a new one still

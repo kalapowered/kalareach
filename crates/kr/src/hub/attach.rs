@@ -188,6 +188,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         can_queue: false,
         detail: String::new(),
         password: None,
+        takes_files: false,
     };
     let (mail, letters) = mpsc::channel(64);
     let wake = Arc::new(Notify::new());

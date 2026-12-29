@@ -6,7 +6,7 @@
 mod nano;
 pub mod text;
 
-use crate::agents::{self, button, choice, fill, pick, quoter, typed};
+use crate::agents::{self, button, choice, fill, pick, plain, quoter, typed};
 use crate::hub::Cx;
 use crate::plugins::{self, Plugin, Submit};
 use crate::system;
@@ -51,6 +51,7 @@ impl Screen {
             self.look(cx, view);
             if self.nano != before {
                 cx.commands(self.palette());
+                cx.takes_files(self.takes_files());
             }
         }
     }
@@ -60,6 +61,7 @@ impl Screen {
         cx.kind(SessionKind::Screen);
         self.look(cx, view);
         cx.commands(self.palette());
+        cx.takes_files(self.takes_files());
     }
 
     fn look(&mut self, cx: &Cx, view: &View) {
@@ -87,7 +89,14 @@ impl Screen {
     pub fn new_buttons(&self, cx: &Cx) {
         if !self.shell {
             cx.commands(self.palette());
+            cx.takes_files(self.takes_files());
         }
+    }
+
+    /// nano opens every file and an agent is given their paths. Anything else would lose those
+    /// that the text doesn't name.
+    pub fn takes_files(&self) -> bool {
+        self.nano.is_some() || self.plugin().is_some_and(|plugin| plugin.agent)
     }
 
     fn palette(&self) -> Vec<PaletteCommand> {
@@ -131,6 +140,9 @@ impl Screen {
                 return agents::no(Why::NotNow, "Close the help first.");
             }
             Some(_) => {
+                if files.iter().any(|file| agents::mention(text, file).is_none()) {
+                    return agents::no(Why::NotNow, "Answer nano first, then send the file.");
+                }
                 bytes.extend(typed(&agents::with_files(text, files, str::to_owned), false));
                 bytes.push(b'\r');
             }
@@ -138,8 +150,24 @@ impl Screen {
                 // The program may be a tmux, with the account's shell in it.
                 let shell = system::login_shell();
                 let write = quoter(&shell.file_name().unwrap_or_default().to_string_lossy());
-                bytes.extend(typed(&agents::with_files(text, files, write), self.paste));
-                if self.plugin().is_none_or(|plugin| plugin.submit == Submit::Line) {
+                let plugin = self.plugin();
+                let mut words = agents::with_files(text, files, write);
+                // An agent reads the paths it is given, so it gets those that aren't named too.
+                if plugin.as_ref().is_some_and(|plugin| plugin.agent) {
+                    for path in files {
+                        if words.contains(&write(path)) {
+                            continue;
+                        }
+                        if !words.is_empty() {
+                            // Without pastes a new line would send each on its own.
+                            words.push(if self.paste { '\n' } else { ' ' });
+                        }
+                        let path = if plain(path) { path.clone() } else { write(path) };
+                        words.push_str(&path);
+                    }
+                }
+                bytes.extend(typed(&words, self.paste));
+                if plugin.is_none_or(|plugin| plugin.submit == Submit::Line) {
                     bytes.push(b'\r');
                 }
             }

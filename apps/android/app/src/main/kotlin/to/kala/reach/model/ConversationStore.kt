@@ -252,10 +252,18 @@ class ConversationStore(
     /** What is typed into a full-screen program goes as it is: spaces and new lines count there. */
     private val asTyped get() = session?.kind == SessionKind.SCREEN
 
+    /** An agent and nano take files that the text doesn't name. Anything else would lose them. */
+    private val takesUnnamed: Boolean
+        get() = session?.let { it.takesFiles || it.isAgent || it.app == "nano" } == true
+
+    /** Whether a file goes with the message. One that doesn't stays in the bar. */
+    private fun goes(file: PendingFile) =
+        file.state is PendingFile.State.Ready && (takesUnnamed || "[${file.name}]" in draft)
+
     val canSend: Boolean
         get() {
             val words = if (asTyped) draft.isNotEmpty() else draft.isNotBlank()
-            return !uploading && naming == 0 && (words || files.any { it.state is PendingFile.State.Ready })
+            return !uploading && naming == 0 && (words || files.any(::goes))
         }
 
     /** For what goes on when the screen is gone. */
@@ -267,7 +275,7 @@ class ConversationStore(
     fun send(how: When): Boolean {
         val front = front ?: return false
         if (!canSend) return false
-        val gone = files.filter { it.state is PendingFile.State.Ready }
+        val gone = files.filter(::goes)
         val attached = gone.map { (it.state as PendingFile.State.Ready).attachment }
         val text = if (asTyped) draft else draft.trim()
         draft = ""

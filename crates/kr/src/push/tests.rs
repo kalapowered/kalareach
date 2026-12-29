@@ -158,6 +158,7 @@ fn session(kind: SessionKind, state: SessionState) -> Session {
         can_queue: false,
         detail: String::new(),
         password: None,
+        takes_files: false,
     }
 }
 

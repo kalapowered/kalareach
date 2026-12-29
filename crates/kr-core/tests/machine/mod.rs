@@ -215,6 +215,7 @@ impl Fake {
             can_queue: false,
             detail: String::new(),
             password: None,
+            takes_files: false,
         }
     }
 
