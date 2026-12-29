@@ -8,17 +8,22 @@
 use crate::paths;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::Write;
+use std::io::{self, Write};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
     /// The person asked for test versions.
     pub test: bool,
+    /// The server has had a tried version for this computer, so no more test ones without asking.
+    pub stable_seen: bool,
     pub trial: Option<Trial>,
     /// Versions that didn't start here. They are not tried again.
     pub bad: Vec<String>,
-    /// When it last looked, in seconds since 1970.
+    /// A version that failed its own check, and when.
+    pub failed: Option<Failed>,
+    /// When it last tried to look, and when the server last answered, in seconds since 1970.
+    pub tried: u64,
     pub checked: u64,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -33,6 +38,12 @@ pub struct Trial {
     pub starts: u32,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Failed {
+    pub version: String,
+    pub at: u64,
+}
+
 impl State {
     pub fn channel(&self) -> &'static str {
         if self.test { "test" } else { "stable" }
@@ -40,20 +51,26 @@ impl State {
 }
 
 pub fn load() -> State {
-    std::fs::read(paths::root().join("update.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    read().unwrap_or_default()
+}
+
+/// A file that can't be read right now is not an empty one: writing over it would forget a trial.
+fn read() -> io::Result<State> {
+    match std::fs::read(paths::root().join("update.json")) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(State::default()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Changes the file. One process at a time, and a power cut leaves the old or the new one.
-pub fn change<T>(change: impl FnOnce(&mut State) -> T) -> std::io::Result<T> {
+pub fn change<T>(change: impl FnOnce(&mut State) -> T) -> io::Result<T> {
     let root = paths::root();
     std::fs::create_dir_all(&root)?;
     let lock =
         File::options().create(true).truncate(false).write(true).open(root.join("state.lock"))?;
     lock.lock()?;
-    let mut state = load();
+    let mut state = read()?;
     let result = change(&mut state);
     let new = root.join("update.json.new");
     let mut file = File::create(&new)?;
@@ -68,4 +85,9 @@ pub fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
+}
+
+/// How long ago that was. A clock that was set back counts as long ago rather than as never.
+pub fn since(then: u64) -> u64 {
+    now().abs_diff(then)
 }

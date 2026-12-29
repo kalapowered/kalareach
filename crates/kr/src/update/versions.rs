@@ -10,6 +10,7 @@ use crate::paths;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const PROGRAM: &str = if cfg!(windows) { "kr.exe" } else { "kr" };
 const IN_USE: &str = ".running";
@@ -109,15 +110,31 @@ pub fn mark_in_use() {
 /// Held while something changes the versions, so there are never two updates at once. `None` if
 /// another process holds it.
 pub fn lock_updates() -> io::Result<Option<File>> {
-    let root = paths::root();
-    std::fs::create_dir_all(&root)?;
-    let lock =
-        File::options().create(true).truncate(false).write(true).open(root.join("update.lock"))?;
+    let lock = update_lock()?;
     match lock.try_lock() {
         Ok(()) => Ok(Some(lock)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(error)) => Err(error),
     }
+}
+
+/// The same lock, waiting a while for whoever has it.
+pub fn wait_for_updates(at_most: Duration) -> Option<File> {
+    let start = Instant::now();
+    loop {
+        match lock_updates() {
+            Ok(None) if start.elapsed() < at_most => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            got => return got.ok().flatten(),
+        }
+    }
+}
+
+fn update_lock() -> io::Result<File> {
+    let root = paths::root();
+    std::fs::create_dir_all(&root)?;
+    File::options().create(true).truncate(false).write(true).open(root.join("update.lock"))
 }
 
 /// Deletes the versions that nothing runs from any more, and what a broken off update left.
@@ -134,7 +151,10 @@ pub fn remove_unused(_updates: &File) {
         }
         let path = entry.path();
         let lock = File::options().create(true).truncate(false).write(true).open(path.join(IN_USE));
-        if lock.is_ok_and(|lock| lock.try_lock().is_ok()) {
+        // Held until the folder is gone.
+        if let Ok(lock) = lock
+            && lock.try_lock().is_ok()
+        {
             let _ = std::fs::remove_dir_all(path);
         }
     }

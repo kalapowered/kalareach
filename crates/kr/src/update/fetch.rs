@@ -12,6 +12,8 @@ use std::time::Duration;
 
 /// A download that takes longer than this is stuck.
 const LONGEST: Duration = Duration::from_secs(15 * 60);
+/// The list of versions is small, so one that trickles in is stuck too.
+const LIST: Duration = Duration::from_secs(60);
 const MANIFEST_SIZE: usize = 64 << 10;
 
 /// Where the downloads are. Tests serve their own. Whatever is there, only our signature counts.
@@ -21,6 +23,12 @@ pub fn downloads() -> String {
 
 /// The newest version of a channel, or nothing if the channel has none yet.
 pub async fn manifest(client: &reqwest::Client, channel: &str) -> anyhow::Result<Option<Manifest>> {
+    tokio::time::timeout(LIST, list(client, channel))
+        .await
+        .context("The download server takes too long to answer.")?
+}
+
+async fn list(client: &reqwest::Client, channel: &str) -> anyhow::Result<Option<Manifest>> {
     let url = format!("{}/{channel}.manifest", downloads());
     let mut response =
         client.get(url).send().await.context("Couldn't reach the download server.")?;

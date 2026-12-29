@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The signed file that says what the newest `kr` of a channel is. The first line is the signature,
-//! the rest is JSON. Nothing in it is believed until the signature fits one of the release keys.
+//! The signed file that says what the newest `kr` of a channel is. The first line holds its
+//! signatures with a space between them, the rest is JSON. Nothing in it is believed until one of
+//! the signatures fits one of the release keys. More than one signature lets a later release change
+//! keys without leaving the versions that are out behind.
 //!
 //! Fields are only added: every version of `kr` that is out has to read the newest file.
 
@@ -37,11 +39,16 @@ const LARGEST: u64 = 100 << 20;
 /// Reads a manifest that one of `keys` signed.
 pub fn open(bytes: &[u8], keys: &[&str]) -> anyhow::Result<Manifest> {
     let newline = bytes.iter().position(|byte| *byte == b'\n').context("this is no manifest")?;
-    let (signature, body) = (&bytes[..newline], &bytes[newline + 1..]);
-    let signature = BASE64.decode(signature).context("this is no manifest")?;
+    let (signatures, body) = (&bytes[..newline], &bytes[newline + 1..]);
+    let signatures: Vec<_> = signatures
+        .split(|byte| *byte == b' ')
+        .filter_map(|signature| BASE64.decode(signature).ok())
+        .collect();
+    ensure!(!signatures.is_empty(), "this is no manifest");
     let signed = keys.iter().any(|key| {
         let Ok(key) = HEXLOWER.decode(key.as_bytes()) else { return false };
-        UnparsedPublicKey::new(&ED25519, key).verify(body, &signature).is_ok()
+        let key = UnparsedPublicKey::new(&ED25519, key);
+        signatures.iter().any(|signature| key.verify(body, signature).is_ok())
     });
     if !signed {
         bail!("its signature isn't ours");
@@ -118,6 +125,13 @@ mod tests {
         changed[at] ^= 1;
         assert!(open(&changed, &[GOLDEN_KEY.trim()]).is_err());
         assert!(open(GOLDEN, &kr_brand::RELEASE_KEYS).is_err());
+    }
+
+    #[test]
+    fn one_good_signature_among_several_is_enough() {
+        let mut several = format!("{} ", BASE64.encode(&[7; 64])).into_bytes();
+        several.extend_from_slice(GOLDEN);
+        assert!(open(&several, &[GOLDEN_KEY.trim()]).is_ok());
     }
 
     #[test]

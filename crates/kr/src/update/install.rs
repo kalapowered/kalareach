@@ -12,6 +12,8 @@ use std::time::Duration;
 
 /// How long the new version has to test itself.
 const SELFTEST: Duration = Duration::from_secs(60);
+/// A version that failed its own check isn't downloaded again for this long.
+const LATER: u64 = 6 * 60 * 60;
 
 pub enum Outcome {
     /// Nothing to do. The version that is installed.
@@ -29,39 +31,48 @@ pub enum Outcome {
     Busy,
 }
 
-/// Looks for a newer version on this computer's channel and installs it. `updating` hears `true`
-/// when a download begins and `false` if it came to nothing.
-pub async fn install_newest(updating: &(dyn Fn(bool) + Sync)) -> anyhow::Result<Outcome> {
+/// Looks for a newer version on this computer's channel and installs it.
+pub async fn install_newest() -> anyhow::Result<Outcome> {
+    // Never anything new where KalaReach was taken off, also not while waiting for the lock.
+    let installed_here = || {
+        ensure!(crate::paths::versions().is_dir(), "KalaReach isn't installed.");
+        Ok(())
+    };
+    installed_here()?;
     let Some(lock) = versions::lock_updates()? else { return Ok(Outcome::Busy) };
+    installed_here()?;
     versions::remove_unused(&lock);
     let state = state::change(|state| {
-        state.checked = state::now();
+        state.tried = state::now();
         state.clone()
     })?;
     let client = crate::web::client()?;
     let mut found = fetch::manifest(&client, state.channel()).await?;
+    let stable_seen = state.stable_seen || (!state.test && found.is_some());
     // Until there is a first tried version, everybody gets the test ones.
-    if found.is_none() && !state.test {
+    if found.is_none() && !state.test && !state.stable_seen {
         found = fetch::manifest(&client, "test").await?;
     }
+    state::change(|state| {
+        state.checked = state::now();
+        state.stable_seen = stable_seen;
+    })?;
     let current = versions::installed().unwrap_or_else(|| VERSION.to_owned());
     let Some(found) = found.filter(|found| manifest::is_newer(&found.version, &current)) else {
         return Ok(Outcome::Newest(current));
     };
-    if state.bad.contains(&found.version) {
+    let failed = state
+        .failed
+        .as_ref()
+        .is_some_and(|failed| failed.version == found.version && state::since(failed.at) < LATER);
+    if failed || state.bad.contains(&found.version) {
         return Ok(Outcome::Skipped { newest: found.version, kept: current });
     }
     let file = found
         .files
         .get(&manifest::this_system())
         .context("The new version has nothing for this kind of computer.")?;
-
-    updating(true);
-    let taken = take(&client, file, &found.version, &current).await;
-    if taken.is_err() {
-        updating(false);
-    }
-    taken?;
+    take(&client, file, &found.version, &current, state.test).await?;
     Ok(Outcome::Updated { from: current, to: found.version })
 }
 
@@ -70,6 +81,7 @@ async fn take(
     file: &File,
     version: &str,
     current: &str,
+    test_channel: bool,
 ) -> anyhow::Result<()> {
     let beside = versions::folder(&format!(".new-{version}"));
     let remove = |folder: &Path| match std::fs::remove_dir_all(folder) {
@@ -80,7 +92,12 @@ async fn take(
     std::fs::create_dir_all(&beside).map_err(fetch::disk)?;
     let ready = async {
         fetch::program(client, file, &beside).await?;
-        test(&beside.join("kr"), version).await
+        let tested = selftest(&beside.join("kr"), version).await;
+        if tested.is_err() {
+            let failed = state::Failed { version: version.to_owned(), at: state::now() };
+            state::change(|state| state.failed = Some(failed))?;
+        }
+        tested
     }
     .await;
     if let Err(error) = ready {
@@ -88,22 +105,32 @@ async fn take(
         return Err(error);
     }
 
+    // Somebody may have changed their mind during the download.
+    ensure!(state::load().test == test_channel, "The setting changed. Run kr update again.");
     let folder = versions::folder(version);
     remove(&folder)?;
+    versions::sync_folder(&beside);
     std::fs::rename(&beside, &folder).map_err(fetch::disk)?;
     versions::sync_folder(&crate::paths::versions());
     // On trial before it takes over, so a power cut can't leave it in charge without one.
-    state::change(|state| {
-        let trial =
-            state::Trial { version: version.to_owned(), previous: current.to_owned(), starts: 0 };
-        state.trial = Some(trial);
-    })
-    .map_err(fetch::disk)?;
+    put_on_trial(version, current).map_err(fetch::disk)?;
     versions::point_to(version).map_err(fetch::disk)
 }
 
+/// Marks a version that is about to take over from `current`.
+pub fn put_on_trial(version: &str, current: &str) -> std::io::Result<()> {
+    state::change(|state| {
+        // While one is on trial, the one to go back to is still the one that was proven.
+        let previous = match state.trial.take() {
+            Some(trial) if trial.version == current => trial.previous,
+            _ => current.to_owned(),
+        };
+        state.trial = Some(state::Trial { version: version.to_owned(), previous, starts: 0 });
+    })
+}
+
 /// Runs the new program's own test, in an empty home of its own.
-async fn test(program: &Path, version: &str) -> anyhow::Result<()> {
+async fn selftest(program: &Path, version: &str) -> anyhow::Result<()> {
     let home = Scratch::new()?;
     let output = home.0.join("selftest.out");
     let mut command = tokio::process::Command::new(program);

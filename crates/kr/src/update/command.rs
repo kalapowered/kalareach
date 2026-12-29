@@ -2,7 +2,8 @@
 
 //! `kr update`: looks now and says what happened.
 
-use super::{Outcome, VERSION, fetch, install_newest, run, state, versions};
+use super::install::{Outcome, install_newest};
+use super::{VERSION, fetch, run, state, versions};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -50,14 +51,19 @@ pub fn command(args: &[String]) -> ExitCode {
         });
     }
     let before = versions::installed();
+    // A person who asks gets another try at once.
+    if !quiet {
+        let _ = state::change(|state| state.failed = None);
+    }
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(anyhow::Error::from)
         .and_then(|runtime| {
             runtime.block_on(async {
-                let first = install_newest(&|_| {}).await?;
-                if !matches!(first, Outcome::Busy) {
+                let first = install_newest().await?;
+                // A look in the background leaves it to whoever is at it.
+                if quiet || !matches!(first, Outcome::Busy) {
                     return Ok(first);
                 }
                 // The main process looks as it starts, so it may well be at it.
@@ -87,7 +93,7 @@ pub fn command(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Outcome::Skipped { newest, kept }) => {
-            say(&format!("Version {newest} didn't start on this computer, so you stay on {kept}."));
+            say(&format!("Version {newest} didn't work on this computer, so you stay on {kept}."));
             ExitCode::SUCCESS
         }
         Ok(Outcome::Busy) => {
@@ -119,7 +125,7 @@ async fn wait_for_the_other() -> anyhow::Result<Outcome> {
     let mut outcome = Outcome::Busy;
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        outcome = install_newest(&|_| {}).await?;
+        outcome = install_newest().await?;
         if !matches!(outcome, Outcome::Busy) {
             break;
         }

@@ -25,8 +25,8 @@ pub mod versions;
 
 pub use command::command;
 pub use guard::{healthy, on_start};
-pub use install::{Outcome, install_newest};
-pub use run::{end, follow, main_process, nudge, restart};
+pub use install::{Outcome, put_on_trial};
+pub use run::{ask, end, follow, main_process, nudge, restart};
 pub use selftest::run as selftest;
 pub use versions::mark_in_use;
 

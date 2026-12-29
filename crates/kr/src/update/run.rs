@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! When to look: in the main process at its start, every few hours and when a person runs `kr`,
-//! and from a new window when the main process can't start at all.
+//! When to look: in the main process at its start and every few hours, and from a window. Each
+//! look is `kr update --quiet` in a process of its own, so it gets through also when whoever asked
+//! for it doesn't live long.
 //!
 //! The main process holds a lock on `run/update.pid` with its number in it, so others can ask it to
 //! look, or to move to a newer version, with SIGHUP.
 
-use super::{Outcome, VERSION, install_newest, state, versions};
+use super::{VERSION, state, versions};
 use crate::paths;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::process::Stdio;
-use std::time::{Duration, SystemTime};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
-const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const EVERY: u64 = 6 * 60 * 60;
 /// Added by chance, so not every machine asks at the same moment.
 const SPREAD: u64 = 60 * 60;
 /// After a failure: the network may just not be up yet.
-const AGAIN: Duration = Duration::from_secs(20 * 60);
+const AGAIN: u64 = 20 * 60;
 /// Wakes this often to compare the clock, because timers stand still while a laptop sleeps.
 const TICK: Duration = Duration::from_secs(10 * 60);
 
@@ -28,36 +29,64 @@ pub async fn follow(updating: impl Fn(bool) + Sync) {
     if !versions::running_installed() {
         return std::future::pending().await;
     }
-    let _announced = announce();
+    // Before anybody can know the number: an early SIGHUP must not end the process.
     #[cfg(unix)]
     let mut asked = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
-    let mut next = SystemTime::now();
+    let _announced = announce();
+    let spread = chance() % SPREAD;
     loop {
         if versions::installed().is_some_and(|installed| installed != VERSION) {
             updating(true);
             return;
         }
-        if SystemTime::now() >= next {
-            let wait = match install_newest(&updating).await {
-                Ok(Outcome::Updated { .. }) => continue,
-                Ok(_) => EVERY + Duration::from_secs(chance() % SPREAD),
-                Err(error) => {
-                    tracing::info!("no update: {error:#}");
-                    AGAIN
-                }
-            };
-            next = SystemTime::now() + wait;
+        let state = state::load();
+        if state::since(state.checked) >= EVERY + spread && state::since(state.tried) >= AGAIN {
+            look();
         }
-        let left = next.duration_since(SystemTime::now()).unwrap_or_default();
         #[cfg(unix)]
         if let Some(asked) = &mut asked {
             tokio::select! {
-                _ = tokio::time::sleep(left.min(TICK)) => {}
-                _ = asked.recv() => next = SystemTime::now(),
+                _ = tokio::time::sleep(TICK) => {}
+                _ = asked.recv() => {
+                    if versions::installed().is_none_or(|installed| installed == VERSION) {
+                        look();
+                    }
+                }
             }
             continue;
         }
-        tokio::time::sleep(left.min(TICK)).await;
+        tokio::time::sleep(TICK).await;
+    }
+}
+
+/// Looks for a newer version in a process of its own, unless one looked a moment ago. It doesn't
+/// wait for it.
+pub fn look() {
+    if !versions::running_installed() || state::since(state::load().tried) < 60 {
+        return;
+    }
+    let mut look = Command::new(paths::bin());
+    look.args(["update", "--quiet"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    look.env_remove("KR_SESSION").env_remove("KR_TTY");
+    #[cfg(unix)]
+    // SAFETY: setsid, fork and _exit are safe to call between fork and exec.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut look, || {
+            // Off this terminal and on its own: closing the window neither ends it nor makes the
+            // terminal ask about it. The second fork leaves nobody who has to wait for it.
+            libc::setsid();
+            match libc::fork() {
+                -1 => Err(std::io::Error::last_os_error()),
+                0 => Ok(()),
+                _ => libc::_exit(0),
+            }
+        });
+    }
+    if let Ok(mut first) = look.spawn() {
+        let _ = first.wait();
     }
 }
 
@@ -72,34 +101,16 @@ pub fn restart() -> std::io::Error {
     std::io::ErrorKind::Unsupported.into()
 }
 
-/// A person ran `kr`, or opened a window: has the main process look, or looks itself if there is
-/// none. It never waits.
+/// A person ran `kr`, or opened a window: looks if nobody has for a while. It never waits.
 pub fn nudge() {
     if !versions::running_installed() {
         return;
     }
-    let since = state::now().saturating_sub(state::load().checked);
-    match main_process() {
-        Some(main) if since > 10 * 60 => ask(main),
-        None if since > 60 * 60 => {
-            let mut look = std::process::Command::new(paths::bin());
-            look.args(["update", "--quiet"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            // In a session of its own, off this terminal: closing the window neither ends it
-            // nor makes the terminal ask about it.
-            #[cfg(unix)]
-            // SAFETY: setsid is safe to call between fork and exec.
-            unsafe {
-                std::os::unix::process::CommandExt::pre_exec(&mut look, || {
-                    libc::setsid();
-                    Ok(())
-                });
-            }
-            let _ = look.spawn();
-        }
-        _ => {}
+    // Sooner while the main process runs. Without one, at most once an hour.
+    let patience = if main_process().is_some() { 10 * 60 } else { 60 * 60 };
+    let state = state::load();
+    if state::since(state.checked) > patience && state::since(state.tried) > patience {
+        look();
     }
 }
 
@@ -137,7 +148,8 @@ fn pid_file() -> std::io::Result<File> {
 
 fn announce() -> Option<File> {
     let mut file = pid_file().ok()?;
-    file.try_lock().ok()?;
+    // Somebody who is looking at it lets go in a moment. There is only one main process.
+    file.lock().ok()?;
     file.set_len(0).ok()?;
     write!(file, "{}", std::process::id()).ok()?;
     Some(file)
@@ -146,7 +158,8 @@ fn announce() -> Option<File> {
 /// The number of the main process, if one runs.
 pub fn main_process() -> Option<u32> {
     let mut file = pid_file().ok()?;
-    if file.try_lock().is_ok() {
+    // Shared, so that two who look at once don't take each other for the main process.
+    if file.try_lock_shared().is_ok() {
         return None;
     }
     let mut number = String::new();

@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! A new version is on trial until its main process says that it is healthy. If it fails to start
-//! three times in a row, or comes up and doesn't get there, the version before comes back and the
-//! new one isn't tried again.
+//! A new version is on trial until its main process has run well for a moment. If it fails to get
+//! there three times in a row, or comes up and doesn't say that it is healthy, the version before
+//! comes back and the new one isn't tried again.
 //!
 //! This has to work in a version that has a bug anywhere else, so it runs before everything else
 //! and uses nothing but files.
 
-use super::{VERSION, state, versions};
+use super::{VERSION, run, state, versions};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const TRIES: u32 = 3;
 /// A main process that isn't healthy after this long won't be.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// One that is healthy and still there after this long has made it. A crash sooner counts.
+const PROVEN: Duration = Duration::from_secs(30);
 
 static HEALTHY: AtomicBool = AtomicBool::new(false);
 
@@ -28,33 +30,35 @@ pub fn on_start() {
     if let Ok(Some(previous)) = worn_out {
         go_back(&previous);
     }
+    // Early, and in a process of its own: whatever is broken further on, the next version gets in.
+    run::look();
     if on_trial().is_some() {
         std::thread::spawn(|| {
             std::thread::sleep(PATIENCE);
-            if !HEALTHY.load(Ordering::SeqCst)
-                && let Some(previous) = on_trial()
-            {
+            if let Some(previous) = on_trial() {
                 go_back(&previous);
             }
         });
     }
 }
 
-/// `kr main` listens and has found every session. The update has worked.
+/// `kr main` listens and has found every session.
 pub fn healthy() {
     HEALTHY.store(true, Ordering::SeqCst);
-    let _ = state::change(|state| {
-        if state.trial.as_ref().is_some_and(|trial| trial.version == VERSION) {
-            state.trial = None;
-        }
-    });
     // What the shells load matches the version that runs, also after going back.
     if let Err(error) = crate::shell::write_files() {
         tracing::warn!("shell files: {error}");
     }
-    if let Ok(Some(lock)) = versions::lock_updates() {
+    std::thread::spawn(|| {
+        std::thread::sleep(PROVEN);
+        let Some(lock) = versions::wait_for_updates(Duration::from_secs(20 * 60)) else { return };
+        let _ = state::change(|state| {
+            if state.trial.as_ref().is_some_and(|trial| trial.version == VERSION) {
+                state.trial = None;
+            }
+        });
         versions::remove_unused(&lock);
-    }
+    });
 }
 
 /// The version before this one, while this one is on trial.
@@ -64,7 +68,13 @@ fn on_trial() -> Option<String> {
 }
 
 fn go_back(previous: &str) {
-    if !versions::program(previous).exists() {
+    // Nothing else moves versions meanwhile. Somebody who holds on too long doesn't stop this.
+    let _lock = versions::wait_for_updates(Duration::from_secs(10));
+    // Things may have changed while waiting.
+    if HEALTHY.load(Ordering::SeqCst)
+        || on_trial().is_none()
+        || !versions::program(previous).exists()
+    {
         return;
     }
     // Marked first: whatever happens after this, it isn't installed again.
@@ -78,6 +88,6 @@ fn go_back(previous: &str) {
     }
     let _ = state::change(|state| state.trial = None);
     eprintln!("kr {VERSION} didn't start, so kr {previous} is back.");
-    let error = super::restart();
+    let error = run::restart();
     eprintln!("Couldn't start it: {error}");
 }

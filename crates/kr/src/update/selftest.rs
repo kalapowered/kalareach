@@ -43,12 +43,18 @@ mod unix {
     use std::io::{Read, Write};
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
+    use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicI32, Ordering};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     /// Each step has this long.
     const STEP: Duration = Duration::from_secs(15);
+    /// The updater gives the whole test a minute. What it started has to be gone before that.
+    const ALL: Duration = Duration::from_secs(45);
+    /// The main process of the test, for the deadline.
+    static MAIN: AtomicI32 = AtomicI32::new(0);
 
     pub fn session() -> anyhow::Result<()> {
         for folder in [paths::root(), paths::run(), paths::sockets()] {
@@ -73,14 +79,31 @@ mod unix {
                 env.into(),
             )
         };
+        deadline(paths::session_socket(&session));
         hold::start(&start).context("no holder")?;
         let _session = Holder(paths::session_socket(&session));
 
         let mut main = Command::new(std::env::current_exe()?);
         main.arg("main").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let _main = Running(main.spawn().context("no main process")?);
+        let main = Running(main.spawn().context("no main process")?);
+        MAIN.store(main.0.id() as i32, Ordering::SeqCst);
         wait_for_main(&session).context("the main process doesn't find the session")?;
         window(&session).context("the window doesn't work")
+    }
+
+    /// A test that hangs ends itself. A holder is a process of its own, so nobody else would.
+    fn deadline(socket: PathBuf) {
+        std::thread::spawn(move || {
+            std::thread::sleep(ALL);
+            drop(Holder(socket));
+            let main = MAIN.load(Ordering::SeqCst);
+            if main > 0 {
+                // SAFETY: a plain system call on our own child. This test is over.
+                unsafe { libc::kill(main, libc::SIGKILL) };
+            }
+            eprintln!("not done within {ALL:?}");
+            std::process::exit(1);
+        });
     }
 
     fn wait_for_main(session: &str) -> anyhow::Result<()> {
@@ -187,7 +210,7 @@ mod unix {
     }
 
     /// Closes the session, and with it its shell.
-    struct Holder(std::path::PathBuf);
+    struct Holder(PathBuf);
 
     impl Drop for Holder {
         fn drop(&mut self) {
