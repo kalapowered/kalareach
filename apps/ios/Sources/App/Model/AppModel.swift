@@ -75,6 +75,7 @@ final class AppModel {
 
     @ObservationIgnored private var watch: Watch?
     @ObservationIgnored private var tidied: [String] = []
+    @ObservationIgnored private var tidying: Task<Void, Never>?
     @ObservationIgnored private var stores: [SessionRef: ConversationStore] = [:]
 
     init(core: any CoreProtocol) {
@@ -142,13 +143,21 @@ final class AppModel {
         for (ref, app) in starting where session(ref)?.app == app { starting[ref] = nil }
     }
 
-    /// When what waits on a machine changes, the notifications that are over go.
+    /// When what waits on a machine changes, the notifications that are over go. After a moment:
+    /// right after a connection a machine may not have all of what waits back yet, if its kr has
+    /// only just started again.
     private func tidy() {
-        let cards = machines
-        let waiting = cards.map { "\($0.machine.id) \($0.link == .connected) \($0.asks.map(\.id))" }
+        let waiting = machines.map {
+            "\($0.machine.id) \($0.link == .connected) \($0.link == .removed) \($0.asks.map(\.id))"
+        }
         guard waiting != tidied else { return }
         tidied = waiting
-        Task { await PushHooks.tidy(cards) }
+        tidying?.cancel()
+        tidying = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled, let self else { return }
+            await PushHooks.tidy(machines)
+        }
     }
 
     // MARK: Conversations

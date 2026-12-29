@@ -46,7 +46,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let again = Self.seenBefore(sealed)
         let stale = Self.isOld(note)
         nonisolated(unsafe) let ready = content
-        nonisolated(unsafe) let quiet = plain
+        // Not `plain`: that one stays as it is for when the time runs out.
+        nonisolated(unsafe) let quiet = Self.unopened(request.content)
         let identifier = request.identifier
         Task {
             // Apple hands a push over twice now and then. While the first one shows, it stays.
@@ -84,16 +85,23 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         return Date().timeIntervalSince1970 - Double(from) / 1000 > most * 24 * 60 * 60
     }
 
+    /// Two pushes can be at work at once.
+    private static let seen = NSLock()
+
     /// Whether these bytes came before, and keeps that they did. `kr` seals every send anew.
     private static func seenBefore(_ sealed: String) -> Bool {
-        let key = SHA256.hash(data: Data(sealed.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        // The sealed bytes, not the text: space around it changes nothing for the seal.
+        let bytes = Data(base64Encoded: sealed, options: .ignoreUnknownCharacters) ?? Data(sealed.utf8)
+        let key = SHA256.hash(data: bytes).prefix(16).map { String(format: "%02x", $0) }.joined()
+        seen.lock()
+        defer { seen.unlock() }
         let now = Date().timeIntervalSince1970
-        var seen = UserDefaults.standard.dictionary(forKey: "seen") as? [String: Double] ?? [:]
-        let before = seen[key] != nil
+        var kept = UserDefaults.standard.dictionary(forKey: "seen") as? [String: Double] ?? [:]
+        let before = kept[key] != nil
         // Anything older is turned away by its age.
-        seen = seen.filter { now - $0.value < 9 * 24 * 60 * 60 }
-        seen[key] = now
-        UserDefaults.standard.set(seen, forKey: "seen")
+        kept = kept.filter { now - $0.value < 32 * 24 * 60 * 60 }
+        kept[key] = now
+        UserDefaults.standard.set(kept, forKey: "seen")
         return before
     }
 

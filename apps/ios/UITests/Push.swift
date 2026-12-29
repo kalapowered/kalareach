@@ -97,10 +97,10 @@ final class PushRound: XCTestCase {
         shot("remove\(round)-buttons")
         button.tap()
         guard app.wait(for: .runningForeground, timeout: 20) else { return note("no-outcome-remove", round) }
-        _ = board.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Removed'")).firstMatch
-            .waitForExistence(timeout: 20)
+        let removed = board.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Removed'")).firstMatch
+        let said = removed.waitForExistence(timeout: 20)
         shot("remove\(round)-outcome")
-        note("outcome-remove", round)
+        note(said ? "outcome-remove" : "no-outcome-remove", round)
         Thread.sleep(forTimeInterval: 3)
     }
 

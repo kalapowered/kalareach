@@ -35,8 +35,9 @@ enum Delivered {
     static func keep(_ note: Note) async {
         guard let open = note.open else { return }
         await remove(machine: note.machine) { ask, shown in
-            let at = shown.request.content.userInfo["at"] as? NSNumber
-            return !open.contains(ask) && (at?.uint64Value ?? 0) < note.sent
+            // One that doesn't say when it was asked may be newer than this word: it stays.
+            guard let at = shown.request.content.userInfo["at"] as? NSNumber else { return false }
+            return !open.contains(ask) && at.uint64Value < note.sent
         }
     }
 }

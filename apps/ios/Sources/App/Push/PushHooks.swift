@@ -13,6 +13,16 @@ enum PushHooks {
     private static var core: (any CoreProtocol)?
     private static let log = Logger(subsystem: "to.kala.reach", category: "push")
 
+    /// Buttons that are still at work. The connections stay open for them.
+    private(set) static var answering = 0
+
+    /// One pressed button, and whether anything was said about what became of it.
+    @MainActor private final class Press {
+        let request: UNNotificationRequest
+        var spoke = false
+        init(_ request: UNNotificationRequest) { self.request = request }
+    }
+
     static func started(core: any CoreProtocol) {
         self.core = core
     }
@@ -37,19 +47,21 @@ enum PushHooks {
     /// said yes or no, and the notification says which.
     static func handle(_ response: UNNotificationResponse) async {
         guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
-        let request = response.notification.request
+        let press = Press(response.notification.request)
+        answering += 1
+        defer { answering -= 1 }
         let more = BackgroundTime("answer") {
-            // The system is about to stop the app. What became of the button has to be said first.
-            let words = outcome("That didn't work. Open the app to try again.", on: request, failed: true)
+            // The system is about to stop the app. With no word from the machine, nobody knows.
+            guard !press.spoke else { return }
+            let words = outcome("Your answer may not have arrived. Open the app to check.", on: press.request, failed: true)
             UNUserNotificationCenter.current().add(words)
         }
-        await press(response)
+        await run(response, press)
         more.end()
     }
 
-    private static func press(_ response: UNNotificationResponse) async {
-        let request = response.notification.request
-        let shown = request.content
+    private static func run(_ response: UNNotificationResponse, _ press: Press) async {
+        let shown = press.request.content
         // What a button does comes from the sealed note, and only if the notification shows that note:
         // whoever delivers a push could put other words over it.
         guard let sealed = shown.userInfo["kr"] as? String,
@@ -57,7 +69,7 @@ enum PushHooks {
               shown.title == opened.note.title, shown.body == opened.note.body, shown.subtitle.isEmpty,
               shown.categoryIdentifier == PushCategories.identifier(for: opened.note.what)
         else {
-            await say("That didn't work. Open the app to try again.", on: request, failed: true)
+            await say("That didn't work. Open the app to try again.", on: press, failed: true)
             return
         }
         let note = opened.note
@@ -65,21 +77,21 @@ enum PushHooks {
             if response.actionIdentifier == PushCategories.remove, case .paired(let phone, let name) = note.what {
                 guard let core else { throw Trouble.Here(text: "Open the app to remove it.") }
                 try await core.removePhone(machine: note.machine, phone: phone)
-                await say("Removed \(name)", on: request, failed: false)
+                await say("Removed \(name)", on: press, failed: false)
                 return
             }
             guard let (answer, words) = answer(to: response, note: note) else {
-                await say("That didn't work. Open the app to try again.", on: request, failed: true)
+                await say("That didn't work. Open the app to try again.", on: press, failed: true)
                 return
             }
             // The system gives a button about twenty seconds, and saying what happened needs some of it.
             try await answerFromPush(note: note, answer: answer, seconds: 15, keep: KeychainStore())
-            await say(words, on: request, failed: false)
+            await say(words, on: press, failed: false)
         } catch Trouble.Refused(_, let text), Trouble.NotPaired(let text) {
             // The machine said no, mostly because somebody else was faster. Its words say who.
-            await say(text, on: request, failed: true)
+            await say(text, on: press, failed: true)
         } catch {
-            await say("That didn't reach \(opened.machine). Open the app to try again.", on: request, failed: true)
+            await say("That didn't reach \(opened.machine). Open the app to try again.", on: press, failed: true)
         }
     }
 
@@ -107,8 +119,10 @@ enum PushHooks {
     }
 
     /// Shows the outcome in place of the question. One that didn't take effect (`failed`) is loud.
-    private static func say(_ words: String, on request: UNNotificationRequest, failed: Bool) async {
+    private static func say(_ words: String, on press: Press, failed: Bool) async {
         let center = UNUserNotificationCenter.current()
+        let request = press.request
+        press.spoke = true
         do {
             try await center.add(outcome(words, on: request, failed: failed))
         } catch {
@@ -160,7 +174,8 @@ enum PushHooks {
     /// Takes away what a machine that is connected doesn't ask any more, and everything that a machine
     /// that was removed from this phone asked.
     static func tidy(_ cards: [MachineCard]) async {
-        let known = Set(cards.map(\.machine.id))
+        // A machine that removed this phone asks nothing any more, like one that this phone removed.
+        let known = Set(cards.filter { $0.link != .removed }.map(\.machine.id))
         // The machine's word comes before its push, so only a new notification can be ahead of it.
         let settled = Date().addingTimeInterval(-10)
         await Delivered.remove {

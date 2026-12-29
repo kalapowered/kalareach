@@ -39,8 +39,13 @@ struct SettingsView: View {
                     } else {
                         LabeledContent("When something needs you", value: "On")
                         ForEach(unreached) { card in
-                            Text("\(card.machine.name) can't send notifications yet. Open KalaReach while that computer is on.")
+                            Text(card.link == .connected
+                                ? "\(card.machine.name) can't send notifications yet."
+                                : "\(card.machine.name) can't send notifications yet. Open KalaReach while that computer is on.")
                                 .foregroundStyle(.inkSecond)
+                        }
+                        if unreached.contains(where: { $0.link == .connected }) {
+                            Button("Try again") { Task { await Notifications.refresh(core: model.core) } }
                         }
                     }
                     Button("Change in iOS Settings") { openSystemSettings() }
@@ -86,10 +91,11 @@ struct SettingsView: View {
         .task(id: phase) { await check() }
     }
 
-    /// Machines that don't have what they need to send notifications, and can't be reached to get it.
+    /// Machines that don't have what they need to send notifications, and aren't getting it now.
     private var unreached: [MachineCard] {
         let waiting = Set(model.core.pushWaiting())
-        return model.machines.filter { waiting.contains($0.machine.id) && $0.link != .connected }
+        let busy = model.core.pushBusy()
+        return model.machines.filter { waiting.contains($0.machine.id) && !(busy && $0.link == .connected) }
     }
 
     private var version: String {

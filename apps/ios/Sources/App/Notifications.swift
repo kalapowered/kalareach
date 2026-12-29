@@ -37,7 +37,8 @@ enum Notifications {
     /// The app is going away. Somebody who closes it right after pairing still gets notifications:
     /// what is left of setting them up is done before the connections close.
     static func leave(core: any CoreProtocol) {
-        guard Registration.shared.busy || core.pushBusy() else { return core.active(active: false) }
+        let busy = { @MainActor in Registration.shared.busy || core.pushBusy() || PushHooks.answering > 0 }
+        guard busy() else { return core.active(active: false) }
         // Unless the app is back in front meanwhile.
         let close = { @MainActor in
             if UIApplication.shared.applicationState == .background { core.active(active: false) }
@@ -46,11 +47,12 @@ enum Notifications {
         // The system gives about half a minute.
         let until = ContinuousClock.now + .seconds(20)
         Task {
-            while ContinuousClock.now < until, UIApplication.shared.applicationState == .background,
-                  Registration.shared.busy || core.pushBusy() {
+            while ContinuousClock.now < until, UIApplication.shared.applicationState == .background, busy() {
                 try? await Task.sleep(for: .milliseconds(200))
             }
             close()
+            // The machines are told goodbye first, which takes a moment.
+            try? await Task.sleep(for: .milliseconds(600))
             more.end()
         }
     }
