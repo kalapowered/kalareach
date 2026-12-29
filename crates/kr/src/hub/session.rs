@@ -75,8 +75,6 @@ pub enum Act {
 
 /// An agent's hook command (`kr hook <agent>`) passed this on and waits.
 pub struct Hook {
-    /// "claude", "codex".
-    pub agent: String,
     /// Made by the hook process and never used again: the id for an ask. It is the same when the
     /// hook connects again after the main process restarted.
     pub id: String,

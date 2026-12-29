@@ -3,7 +3,7 @@
 //! OpenCode's own HTTP API, on the private server that `kr opencode` started.
 
 use reqwest::{Method, Url};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::time::Duration;
 
 /// Marks the main process's requests, so the proxy doesn't take them for the screen's.
@@ -19,10 +19,9 @@ pub struct Api {
     folder: String,
 }
 
-/// What OpenCode said no with: the name of its error and its words.
+/// What OpenCode said no with, in its words.
 #[derive(Debug)]
 pub struct Refused {
-    pub tag: String,
     pub words: String,
 }
 
@@ -60,8 +59,7 @@ impl Api {
     }
 
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<Value, Refused> {
-        let unreachable =
-            || Refused { tag: String::new(), words: "OpenCode isn't reachable right now.".into() };
+        let unreachable = || Refused { words: "OpenCode isn't reachable right now.".into() };
         let response = request.timeout(ANSWER).send().await.map_err(|_| unreachable())?;
         let fine = response.status().is_success();
         let body = response.bytes().await.map_err(|_| unreachable())?;
@@ -72,9 +70,8 @@ impl Api {
                 None => value,
             });
         }
-        let tag = value["_tag"].as_str().unwrap_or_default().to_owned();
         let words = value["message"].as_str().unwrap_or("OpenCode said no.").to_owned();
-        Err(Refused { tag, words })
+        Err(Refused { words })
     }
 
     /// The `data` of a reply, or the whole reply when it has none.
@@ -108,10 +105,12 @@ impl Api {
     }
 
     /// A POST that is per folder.
+    #[cfg(unix)]
     pub async fn post_here(&self, path: &str) -> Result<Value, Refused> {
-        self.send(self.with(Method::POST, self.url(path, true), &json!({}))).await
+        self.send(self.with(Method::POST, self.url(path, true), &serde_json::json!({}))).await
     }
 
+    #[cfg(unix)]
     pub async fn put(&self, path: &str, body: &Value) -> Result<Value, Refused> {
         self.send(self.with(Method::PUT, self.url(path, false), body)).await
     }

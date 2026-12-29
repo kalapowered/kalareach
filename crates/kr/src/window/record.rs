@@ -4,7 +4,9 @@
 //! shell and its terminal, so that the session is what this window would have been.
 
 use super::tty;
-use crate::hold::{self, Start};
+#[cfg(unix)]
+use crate::hold;
+use crate::hold::Start;
 use crate::paths;
 use std::ffi::OsString;
 use std::path::PathBuf;

@@ -2,9 +2,6 @@
 
 //! `kr`: remote control for your terminals. See `docs/architecture.md`.
 
-// Until every part is in.
-#![allow(dead_code, unused_imports)]
-
 mod agents;
 mod cli;
 mod hold;

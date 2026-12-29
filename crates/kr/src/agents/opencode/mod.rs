@@ -10,6 +10,7 @@
 
 mod act;
 mod api;
+#[cfg(unix)]
 mod args;
 mod asks;
 mod follow;

@@ -19,7 +19,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
-use tokio::time::{Instant, sleep, sleep_until, timeout};
+use tokio::time::{Instant, sleep, sleep_until};
 
 /// How often text that is being written reaches the phones.
 const FLUSH: Duration = Duration::from_millis(150);
@@ -178,7 +178,7 @@ async fn connect(
             sleep(Duration::from_millis(100)).await;
         }
     };
-    timeout(Duration::from_secs(10), trying).await.ok()
+    tokio::time::timeout(Duration::from_secs(10), trying).await.ok()
 }
 
 #[cfg(windows)]

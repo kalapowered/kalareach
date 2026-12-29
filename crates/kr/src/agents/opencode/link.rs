@@ -7,11 +7,11 @@
 //! The main process talks to the server itself, through the proxy.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 /// Where the main process finds the `kr opencode` that runs in front of a terminal, by its
 /// process group. The OpenCode screen is in the same group, so either process leads here.
-pub fn socket(group: u32) -> PathBuf {
+#[cfg(unix)]
+pub fn socket(group: u32) -> std::path::PathBuf {
     crate::paths::run().join("opencode").join(group.to_string())
 }
 

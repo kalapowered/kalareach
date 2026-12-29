@@ -400,6 +400,7 @@ impl View {
         self.mode().intersects(TermMode::MOUSE_MODE) && self.mode().contains(TermMode::SGR_MOUSE)
     }
 
+    #[cfg(test)]
     pub fn title(&self) -> Option<&str> {
         self.extra.title.as_deref()
     }

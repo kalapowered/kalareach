@@ -7,7 +7,7 @@ use super::Link;
 use crate::system;
 use kr_net::iroh::Endpoint;
 use kr_net::iroh::endpoint::Connection;
-use kr_net::{Intro, IntroError, LIVES, NewPhone, Offer, Tried};
+use kr_net::{Intro, LIVES, NewPhone, Offer, Tried};
 use kr_wire::closed;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;

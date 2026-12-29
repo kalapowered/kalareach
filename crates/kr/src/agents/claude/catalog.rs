@@ -27,7 +27,6 @@ pub struct Model {
 #[derive(Clone, Default, Debug)]
 pub struct Own {
     pub name: String,
-    pub about: String,
     /// What it takes after its name, if anything.
     pub takes: String,
 }
@@ -101,11 +100,7 @@ fn read(reply: &Value) -> Catalog {
             let plugin = source.is_none() && command.get("builtin").is_none();
             plugin || matches!(source, Some("user" | "project"))
         })
-        .map(|command| Own {
-            name: text(&command["name"]),
-            about: text(&command["description"]),
-            takes: text(&command["argumentHint"]),
-        })
+        .map(|command| Own { name: text(&command["name"]), takes: text(&command["argumentHint"]) })
         .filter(|command| !command.name.is_empty())
         .collect();
     Catalog { models, commands }

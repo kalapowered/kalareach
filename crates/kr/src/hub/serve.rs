@@ -90,10 +90,10 @@ async fn answer(
                 None => say(write, &FromMain::Nothing).await,
             }
         }
-        ToMain::Hook { agent, session, id, event } => {
+        ToMain::Hook { session, id, event, .. } => {
             attach::attach(hub, &session).await;
             let (reply, mut printing) = HookReply::new();
-            let hook = Hook { agent, id, event, reply };
+            let hook = Hook { id, event, reply };
             let delivered = match hub.mail_of(&session) {
                 Some(mail) => mail.send(Mail::Hook(hook)).await.is_ok(),
                 None => false,

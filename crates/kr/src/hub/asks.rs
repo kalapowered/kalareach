@@ -17,10 +17,9 @@ use tokio::time::timeout;
 /// How long the agent has to take an answer before the phone hears that it didn't work.
 const TAKE: Duration = Duration::from_secs(8);
 
-/// An answer and who gave it. Call [`Reply::taken`] when the agent really has it.
+/// An answer. Call [`Reply::taken`] when the agent really has it.
 pub struct Reply {
     pub answer: Answer,
-    pub who: Who,
     taken: oneshot::Sender<()>,
 }
 
@@ -179,7 +178,7 @@ impl Hub {
         let how = AskOver::Answered { by, reply: in_words(&answer) };
         let mut ending = Ending { hub: self, id, how: AskOver::Gone, from: None };
         let (taken, wait) = oneshot::channel();
-        if asker.send(Reply { answer, who: who.clone(), taken }).is_ok()
+        if asker.send(Reply { answer, taken }).is_ok()
             && matches!(timeout(TAKE, wait).await, Ok(Ok(())))
         {
             (ending.how, ending.from) = (how, from);

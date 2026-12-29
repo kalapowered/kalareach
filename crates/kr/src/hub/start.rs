@@ -8,7 +8,6 @@ use crate::agents::{apps, no};
 use crate::hold;
 use crate::{paths, system};
 use kr_wire::{Got, TermSize, Why};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

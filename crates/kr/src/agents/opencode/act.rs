@@ -8,7 +8,6 @@ use super::link::Down;
 use super::shared::Shared;
 use crate::agents::no;
 use crate::hub::{Cx, now};
-use crate::link::file_ref;
 use kr_wire::{Got, When, Why};
 use serde_json::{Value, json};
 use std::path::Path;

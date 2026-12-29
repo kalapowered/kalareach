@@ -34,15 +34,6 @@ impl Settler {
         *self = Settler::new(self.cols);
     }
 
-    pub fn resize(&mut self, cols: u16) {
-        if cols != self.cols {
-            self.cols = cols;
-            if contained(|| self.emulator.resize(TermSize { cols, rows: ROWS })).is_none() {
-                self.start_over();
-            }
-        }
-    }
-
     /// The last `most` lines, and whether there is more above them.
     pub fn tail(&mut self, most: usize) -> (String, bool) {
         let read = || self.emulator.with_primary(|grid, _| draw::lines(grid, most));

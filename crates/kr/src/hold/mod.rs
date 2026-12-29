@@ -11,7 +11,7 @@ mod client;
 #[cfg_attr(unix, path = "unix.rs")]
 mod transport;
 
-pub use client::{Client, Closed, Desk, From, Info, News, Screen};
+pub use client::{Client, Closed, Desk, From, News, Screen};
 #[cfg(unix)]
 pub use kr_hold::user;
 pub use kr_hold::{Start, Started, new_id, run};
