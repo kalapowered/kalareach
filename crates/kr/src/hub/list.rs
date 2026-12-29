@@ -5,6 +5,7 @@
 use super::Hub;
 use crate::{paths, system};
 use serde::{Deserialize, Serialize};
+use std::io::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,9 +45,11 @@ pub fn load() -> Saved {
 pub fn write(saved: &Saved) -> std::io::Result<()> {
     let file = paths::sessions();
     let new = file.with_extension("new");
-    std::fs::write(&new, serde_json::to_vec_pretty(saved)?)?;
+    let mut out = std::fs::File::create(&new)?;
+    out.write_all(&serde_json::to_vec_pretty(saved)?)?;
+    out.sync_all()?;
     system::make_private(&new)?;
-    std::fs::rename(new, file)
+    system::replace(&new, &file)
 }
 
 /// Writes the list whenever it changed.
