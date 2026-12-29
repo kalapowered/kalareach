@@ -36,7 +36,7 @@ internal class NoteFit(private val width: Int, scale: Float) {
     /** Whether any two of [names] can stand side by side in a row, each read whole. */
     fun pairs(names: List<String>): Boolean = names.all { cells(it) * letter <= (width - 72) / 2 - 24 }
 
-    /** Characters as wide as they are drawn: a Chinese or Japanese one, or an emoji, takes two. */
+    /** Characters as wide as they are drawn: a Chinese or Japanese one, an emoji, M or W takes two. */
     private fun cells(text: String): Int =
-        text.length + text.count { it >= '\u2E80' || it in '\u1100'..'\u115F' }
+        text.length + text.count { it >= '\u2E80' || it in '\u1100'..'\u115F' || it in "MW@%" }
 }

@@ -372,6 +372,18 @@ object Notifications {
             .setAuthenticationRequired(!ownPrompt)
             .build()
 
+        /**
+         * The note that drops in from the top has one line of text above its buttons. A longer text
+         * stands there whole and without them: opening the note brings them.
+         */
+        fun dropWhole() {
+            if (fit.text(note.body, 1)) return
+            val whole = RemoteViews(context.packageName, R.layout.notification_whole)
+            whole.setTextViewText(R.id.title, note.title)
+            whole.setTextViewText(R.id.body, note.body)
+            b.setCustomHeadsUpContentView(whole)
+        }
+
         fun openButton() {
             b.addAction(NotificationCompat.Action.Builder(0, context.getString(R.string.open), open(context, note.machine, session, asked)).build())
         }
@@ -382,14 +394,7 @@ object Notifications {
                     NotificationCompat.Action.Builder(0, context.getString(R.string.deny), tap(Tap.DENY).service(context)).build())
                 if (fit.allows(note.body, note.cutOk, TEXT_LINES)) {
                     b.addAction(guarded(context.getString(R.string.allow), tap(Tap.ALLOW)))
-                    // The note that drops in from the top has one line of text above these buttons. A
-                    // longer text stands there whole and without them: opening the note brings them.
-                    if (!fit.text(note.body, 1)) {
-                        val whole = RemoteViews(context.packageName, R.layout.notification_whole)
-                        whole.setTextViewText(R.id.title, note.title)
-                        whole.setTextViewText(R.id.body, note.body)
-                        b.setCustomHeadsUpContentView(whole)
-                    }
+                    dropWhole()
                 } else {
                     openButton()
                 }
@@ -410,6 +415,7 @@ object Notifications {
                 } else {
                     if (choices.size <= spare) {
                         for (choice in choices) b.addAction(guarded(choice.name, tap(Tap.CHOICE, choice.id, what.question)))
+                        dropWhole()
                     } else {
                         val view = RemoteViews(
                             context.packageName,
