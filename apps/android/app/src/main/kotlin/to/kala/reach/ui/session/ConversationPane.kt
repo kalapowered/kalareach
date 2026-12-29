@@ -112,10 +112,13 @@ fun ConversationPane(
     LaunchedEffect(nearTop, store.older, store.items.size) { if (nearTop) store.loadOlder() }
     LaunchedEffect(store.changes) { store.seen() }
 
+    // Nothing yet: the Start buttons take the conversation's place.
+    val empty = store.loaded && store.items.isEmpty() && store.sending.isEmpty()
+
     Column(modifier) {
         Column(Modifier.weight(1f).fillMaxWidth()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (store.loaded && store.items.isEmpty() && store.sending.isEmpty()) {
+                if (empty) {
                     Empty(session, commands)
                 } else {
                     LazyColumn(
@@ -159,7 +162,7 @@ fun ConversationPane(
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
-            CommandRow(commands, session.working && cards.isEmpty(), openPalette)
+            CommandRow(commands, session.working && cards.isEmpty(), shell && empty, openPalette)
         }
         // Nothing typed here would reach a computer that has removed this phone.
         if (model.card(store.ref.machine)?.link != MachineLink.Removed) {

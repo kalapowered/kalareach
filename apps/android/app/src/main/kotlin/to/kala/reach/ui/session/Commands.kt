@@ -156,14 +156,22 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     }
 }
 
-/** Stop while something works, then the commands by use, and at the end the whole palette. */
+/** A Start button, or a shell alias that starts an agent. */
+private val PaletteCommand.starting get() = start || id.startsWith("start/")
+
+private val PaletteCommand.alias get() = id.startsWith("alias/")
+
+/**
+ * Stop while something works, then the commands by use, and at the end the whole palette.
+ * [bigStarts] says that the Start buttons are on screen, so the row leaves them out.
+ */
 @Composable
-fun CommandRow(commands: Commands, working: Boolean, openAll: () -> Unit) {
+fun CommandRow(commands: Commands, working: Boolean, bigStarts: Boolean, openAll: () -> Unit) {
     val p = kala
     val tap = rememberTap(commands)
     // While something works our own Stop comes first, so the machine's is not shown twice.
     val chips = commands.shown.map { it.command }
-        .filter { !it.id.startsWith("start/") && !(working && it.id.endsWith("/stop")) }
+        .filter { !(bigStarts && it.id.startsWith("start/")) && !(working && it.id.endsWith("/stop")) }
     Row(Modifier.fillMaxWidth().padding(start = Space.xs), verticalAlignment = Alignment.CenterVertically) {
         if (working) {
             Chip(stringResource(R.string.stop), commands::stop, Modifier.padding(end = 6.dp).testTag("stop"), icon = Icons.Rounded.Stop, tinted = true)
