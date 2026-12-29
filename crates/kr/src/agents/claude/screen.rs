@@ -137,11 +137,30 @@ pub fn prompt(rows: &[String]) -> Option<String> {
 /// True while the line that takes what a person types is on the screen, with its footer or
 /// between its two rules. Without it, Claude Code waits for something else.
 pub fn input(rows: &[String]) -> bool {
-    mode(rows).is_some()
-        || !list(rows)
-            && box_of(rows).is_some_and(|(top, bottom)| {
-                packed(&rows[top + 1..bottom]).starts_with(['❯', '!', '#'])
-            })
+    panel(rows).is_none()
+        && (mode(rows).is_some()
+            || !list(rows)
+                && box_of(rows).is_some_and(|(top, bottom)| {
+                    packed(&rows[top + 1..bottom]).starts_with(['❯', '!', '#'])
+                }))
+}
+
+/// A dialog that Claude Code draws above its prompt while a turn goes on, such as the list of
+/// models: it takes the keys, though the prompt and its footer stay below it. Its rows, from the
+/// rule above it.
+pub fn panel(rows: &[String]) -> Option<&[String]> {
+    let (top, _) = box_of(rows)?;
+    let width = rows[top].trim().chars().count();
+    let end = rows[..top].iter().rposition(|row| !row.trim().is_empty())? + 1;
+    // It ends by saying how to close it, maybe over two rows of a narrow terminal.
+    let hint = packed(&rows[end.saturating_sub(2)..end]);
+    let closes = ["esctocancel", "esctoclose", "esctogoback", "esctoexit"];
+    if !closes.iter().any(|words| hint.contains(words)) {
+        return None;
+    }
+    // A rule as wide as the prompt's: what is said in the conversation has none above it.
+    let rule = |row: &String| row.starts_with("────") && row.trim_end().chars().count() >= width;
+    Some(&rows[rows[..end].iter().rposition(rule)?..end])
 }
 
 /// Claude Code is on its way out: it says how to come back, and waits for nothing.
@@ -337,6 +356,17 @@ mod tests {
         );
         assert_eq!(trust_facts(&rows("Trust this folder?\n/tmp/x\n\u{276f} No, exit")), "");
         assert!(dialog(&rows("❯ a prompt")).is_none());
+        // As 2.1.358 draws them while a turn runs.
+        let rule = "─".repeat(100);
+        let open = format!(
+            "● Bash(sleep 90)\n✶ Misting…\n{rule}\n   Submit feedback\n   >\n \
+             enter to continue · esc to cancel\n{rule}\n❯\n{rule}\n  manual mode on"
+        );
+        assert_eq!(panel(&rows(&open)).map(<[String]>::len), Some(4));
+        // Words of the conversation, and a box of the side that takes no keys.
+        let said = format!("● Press esc to cancel it.\n{rule}\n❯\n{rule}\n  manual mode on");
+        let side = format!("╭──╮\n│ esc to close │\n╰──╯\n{rule}\n❯\n{rule}\n  manual mode on");
+        assert!(input(&rows(&said)) && input(&rows(&side)));
         assert!(leaving(&rows("Resume this session with:\nclaude --resume 40f2a499\n\n")));
         assert!(!leaving(&rows("Resume this session with:\none\ntwo\nthree")));
     }

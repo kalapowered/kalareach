@@ -76,7 +76,8 @@ pub async fn message(
     // Neither the words nor the footer of the prompt: something else is in front, and Enter would
     // answer it.
     let rows = screen.rows();
-    if !(drawn && held(&rows)) && screen::mode(&rows).is_none() {
+    if !(drawn && held(&rows)) && (screen::mode(&rows).is_none() || screen::panel(&rows).is_some())
+    {
         return Ok(Said::Kept);
     }
     if !screen.type_in(cx, b"\r").await? {
@@ -86,7 +87,8 @@ pub async fn message(
     let sent = |rows: &[String]| !held(rows) || !system::alive(screen.program);
     let mut taken = until(screen, TAKE, sent).await;
     // Once more, if the prompt is still there with the words in it: no dialog is in front then.
-    if !taken && screen::mode(&screen.rows()).is_some() {
+    let rows = screen.rows();
+    if !taken && screen::mode(&rows).is_some() && screen::panel(&rows).is_none() {
         taken = screen.type_in(cx, b"\r").await? && until(screen, TAKE, sent).await;
     }
     if taken && now {
