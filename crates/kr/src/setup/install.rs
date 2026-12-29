@@ -133,8 +133,16 @@ fn place(test: bool, chosen: bool) -> anyhow::Result<String> {
     }
     let this = std::env::current_exe()?;
     let program = std::fs::read(&this).context("Couldn't read the program.")?;
+    let same = std::fs::read(versions::program(VERSION)).ok() == Some(program);
+    // What takes over from an installation has to pass the same test as an update first, also
+    // where it has the number of what is there.
+    if let Some(before) = &before
+        && (before != VERSION || !same)
+    {
+        update::check(&this, VERSION).with_context(|| format!("You keep version {before}."))?;
+    }
     // The same program stays as it is: what runs from it starts new sessions with it.
-    if std::fs::read(versions::program(VERSION)).ok() != Some(program) {
+    if !same {
         versions::add(VERSION, &this).context("Couldn't copy the program.")?;
     }
     state::change(|state| {
@@ -148,13 +156,10 @@ fn place(test: bool, chosen: bool) -> anyhow::Result<String> {
             .take()
             .filter(|trial| trial.version == VERSION || Some(&trial.version) == before.as_ref());
     })?;
-    // Over another version it has to pass the same test as an update, and the one that worked
-    // stays as the one to go back to.
+    // The one that worked stays as the one to go back to.
     if let Some(before) = before
         && before != VERSION
     {
-        update::check(&versions::program(VERSION), VERSION)
-            .with_context(|| format!("You keep version {before}."))?;
         update::put_on_trial(VERSION, &before)?;
     }
     versions::point_to(VERSION).context("Couldn't set up the kr command.")?;

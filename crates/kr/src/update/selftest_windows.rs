@@ -102,8 +102,9 @@ fn window(session: &str) -> anyhow::Result<()> {
     let root = paths::root();
     let size = TermSize { cols: 80, rows: 24 };
     let (console, mut keyboard, mut screen) = Pseudoconsole::open(&root, size)?;
-    let env: Vec<(OsString, OsString)> =
+    let mut env: Vec<(OsString, OsString)> =
         std::env::vars_os().filter(|(name, _)| !name.eq_ignore_ascii_case("KR_SESSION")).collect();
+    env.push((crate::update::IN_SELFTEST.into(), "1".into()));
     let args = ["window".as_ref(), session.as_ref()];
     let (window, _) = console.spawn(&std::env::current_exe()?, &args, &env, &root)?;
 

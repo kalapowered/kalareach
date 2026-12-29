@@ -45,6 +45,9 @@ pub const RELEASED: bool = option_env!("KR_VERSION").is_some();
 /// Said after the version of a build that doesn't update itself.
 pub const FROM_SOURCE: &str = if RELEASED { "" } else { " (built from source, updates are off)" };
 
+/// Set for the window that the self-test opens.
+pub const IN_SELFTEST: &str = "KR_IN_SELFTEST";
+
 /// Whether this program is one that updates itself.
 fn updates() -> bool {
     RELEASED && versions::running_installed()

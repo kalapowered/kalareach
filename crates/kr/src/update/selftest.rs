@@ -148,6 +148,7 @@ mod unix {
         let mut command = Command::new(std::env::current_exe()?);
         command
             .args(["window", session])
+            .env(crate::update::IN_SELFTEST, "1")
             .env_remove("KR_SESSION")
             .env_remove("KR_TTY")
             // A window in the Mac's Terminal tidies up after itself. This one is not in it.

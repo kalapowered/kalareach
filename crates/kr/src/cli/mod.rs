@@ -137,8 +137,12 @@ fn prepare() {
     update::nudge();
     // Claude Code may be typed before the main process is up.
     let _ = agents::claude::prepare();
-    // Without a service that keeps it running, the first window starts the main process.
-    std::thread::spawn(|| {
-        let _ = system::ensure_main();
-    });
+    // Without a service that keeps it running, the first window starts the main process. Not the
+    // window of a new version's own test: that one has a main process of its own, and one that is
+    // started here would outlive the test.
+    if std::env::var_os(update::IN_SELFTEST).is_none() {
+        std::thread::spawn(|| {
+            let _ = system::ensure_main();
+        });
+    }
 }
