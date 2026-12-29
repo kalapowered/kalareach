@@ -638,7 +638,9 @@ impl Task {
             if !as_before {
                 self.number += 1;
             }
-            if had {
+            // The shell's palette stays while the shell runs a command, but not under a program that
+            // brings its own: a phone would offer "Start Claude Code" in a session that says Claude Code.
+            if had || self.over.is_some() {
                 self.cx.commands(Vec::new());
                 self.cx.can_queue(false);
             }
