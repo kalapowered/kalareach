@@ -5,7 +5,7 @@
 use kr_net::Code;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -39,22 +39,9 @@ impl Machine {
         machine
     }
 
-    fn spawn(home: &PathBuf) -> Child {
-        let local = kr_net::testing::local();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kr"));
-        command.arg("main").env_clear();
-        // Windows doesn't work without some of its own.
-        #[cfg(windows)]
-        for name in ["SystemRoot", "SystemDrive", "ComSpec", "TEMP", "TMP", "LOCALAPPDATA"] {
-            command.envs(std::env::var_os(name).map(|value| (name, value)));
-        }
-        command
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", home)
-            .env("USERPROFILE", home)
-            .env("KR_HOME", home.join(".kalareach"))
-            .env("KR_TEST_RELAY", &local.relay)
-            .env("KR_TEST_API", &local.api)
+    fn spawn(home: &Path) -> Child {
+        kr(home)
+            .arg("main")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -144,6 +131,26 @@ impl Drop for Machine {
         let _ = self.main.wait();
         let _ = std::fs::remove_dir_all(&self.home);
     }
+}
+
+/// `kr` in this home, with our own relay and server.
+pub fn kr(home: &Path) -> Command {
+    let local = kr_net::testing::local();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kr"));
+    command.env_clear();
+    // Windows doesn't work without some of its own.
+    #[cfg(windows)]
+    for name in ["SystemRoot", "SystemDrive", "ComSpec", "TEMP", "TMP", "LOCALAPPDATA"] {
+        command.envs(std::env::var_os(name).map(|value| (name, value)));
+    }
+    command
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("KR_HOME", home.join(".kalareach"))
+        .env("KR_TEST_RELAY", &local.relay)
+        .env("KR_TEST_API", &local.api);
+    command
 }
 
 pub fn write(socket: &mut Socket, value: &Value) {

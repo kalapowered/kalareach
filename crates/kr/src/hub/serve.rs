@@ -10,7 +10,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 pub async fn accept(hub: Arc<Hub>, mut listener: Listener) {
     loop {
@@ -118,7 +118,16 @@ async fn answer(
             }
         }
         ToMain::Pair => {
-            let Some(link) = hub.link() else { return say(write, &FromMain::Nothing).await };
+            // Right after a start this socket answers before there is anything for phones.
+            let link = loop {
+                if let Some(link) = hub.link() {
+                    break link;
+                }
+                tokio::select! {
+                    () = sleep(Duration::from_millis(50)) => {}
+                    () = gone(read) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                }
+            };
             let mut news = link.pair();
             loop {
                 tokio::select! {
