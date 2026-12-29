@@ -1,0 +1,612 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+"""walk <ubuntu|debian> --phone <program> [--only <part>] [--builds <folder>] [--pictures <folder>]
+
+Goes through what a person does with KalaReach on a clean Linux machine of `vmk`, from the install
+line to `kr uninstall`, and says how long each step took. `ubuntu` is a desktop, `debian` a server
+that is reached over ssh only. The phone is the test phone of kr-core
+(cargo build -p kr-core --example phone), so the walk goes through the real pairing server and relay.
+
+Without `--builds` it installs what the public install line installs. The updates are walked only
+with `--builds`, a folder that `builds` made: then it installs those and updates twice.
+
+`--only` walks one part on a fresh machine:
+  install  the install line shows a QR code within a minute and asks nothing; then a new terminal
+           still gives a prompt with `kr` deleted, broken or stuck
+  phone    the phone starts a session with a window and one without, changes folder, types and closes
+  restart  the sessions come back in their folders after a restart
+  updates  a job runs through a killed main process and two updates; without `--builds` it starts
+           from the published version two before the newest and updates to that, one at a time
+"""
+
+import argparse
+import fcntl
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pty
+import re
+import select
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def load_vmk():
+    loader = importlib.machinery.SourceFileLoader("vmk", str(HERE / "vmk"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("vmk", loader))
+    loader.exec_module(module)
+    return module
+
+
+vmk = load_vmk()
+
+INSTALL = {
+    # A clean Ubuntu desktop has wget and no curl.
+    "ubuntu": "wget -qO- https://reach.kala.to/install | sh",
+    "debian": "curl -fsSL https://reach.kala.to/install | sh",
+}
+PUBLISHED = "https://reach.kala.to/dl"
+# The first published version that the walk can start from and follow through an update.
+OLDEST = (0, 1, 115)
+
+
+class Failed(Exception):
+    pass
+
+
+class Terminal:
+    """A login to the machine over ssh, with a terminal, as a person or a terminal window has."""
+
+    def __init__(self, vm, command=None, user="riley"):
+        args = vmk.ssh_args(vm, user)
+        args.insert(1, "-tt")
+        if command:
+            args.append(command)
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.environ["TERM"] = "xterm-256color"
+            os.execvp(args[0], args)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 100, 0, 0))
+        self.seen = b""
+        self.started = time.time()
+
+    def read(self, wait=0.05):
+        if select.select([self.fd], [], [], wait)[0]:
+            try:
+                data = os.read(self.fd, 65536)
+            except OSError:
+                return False
+            self.seen += data
+            return bool(data)
+        return True
+
+    def until(self, pattern, seconds=30):
+        end = time.time() + seconds
+        while True:
+            found = re.search(pattern, self.seen)
+            if found:
+                return found
+            if time.time() > end or not self.read():
+                tail = self.text()[-1500:]
+                raise Failed(f"waited {seconds} s for {pattern!r}, saw:\n{tail}")
+
+    def text(self):
+        plain = re.sub(rb"\x1b(\][^\x07\x1b]*(\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~]|.)", b"", self.seen)
+        return plain.decode(errors="replace").replace("\r", "")
+
+    def send(self, line):
+        os.write(self.fd, (line + "\n").encode())
+
+    def ready(self, seconds=30):
+        """The shell runs what is typed."""
+        mark = int(time.time() * 1000) % 100000
+        self.send(f"echo ready-$(({mark}+1))")
+        self.until(rf"ready-{mark + 1}\r".encode(), seconds)
+
+    def close(self):
+        """The connection breaks: nothing gets to say goodbye."""
+        try:
+            os.kill(self.pid, signal.SIGKILL)
+            os.waitpid(self.pid, 0)
+        except (ProcessLookupError, ChildProcessError):
+            pass
+        os.close(self.fd)
+
+
+class Walk:
+    def __init__(self, vm, phone, builds, pictures):
+        self.vm = vm
+        self.desktop = vmk.MACHINES[vm]["desktop"]
+        self.phone_program = phone
+        self.builds = builds
+        self.pictures = pictures
+        self.times = []
+        self.picture = 0
+        self.kept = tempfile.TemporaryDirectory(prefix="walk-phone-")
+
+    # ------------------------------------------------------------ small things
+
+    def said(self, what, seconds=None):
+        took = "" if seconds is None else f"  {seconds:.1f} s"
+        print(f"  {what}{took}", flush=True)
+        if seconds is not None:
+            self.times.append((what, seconds))
+
+    def check(self, truth, what):
+        if not truth:
+            self.shot("failed")
+            raise Failed(what)
+
+    def guest(self, command, user="riley", ok=False):
+        done = subprocess.run([*vmk.ssh_args(self.vm, user), command], capture_output=True,
+                              text=True, timeout=120)
+        if done.returncode and not ok:
+            raise Failed(f"{command!r} failed: {done.stdout}{done.stderr}")
+        return done.stdout.strip()
+
+    def until_guest(self, command, seconds=30):
+        start = time.time()
+        while True:
+            out = self.guest(command, ok=True)
+            if out:
+                return out, time.time() - start
+            if time.time() - start > seconds:
+                raise Failed(f"nothing from {command!r} after {seconds} s")
+            time.sleep(0.3)
+
+    def shot(self, name):
+        if not self.desktop or not self.pictures:
+            return
+        self.picture += 1
+        path = self.pictures / f"{self.vm}-{self.picture:02}-{name}.png"
+        time.sleep(1)
+        vmk.shot(self.vm, path)
+
+    def keep_text(self, name, text):
+        if self.pictures:
+            self.picture += 1
+            (self.pictures / f"{self.vm}-{self.picture:02}-{name}.txt").write_text(text)
+
+    def keys(self, *chords):
+        qmp = vmk.Qmp(self.vm)
+        for chord in chords:
+            vmk.chord(qmp, chord.split("-"))
+            time.sleep(0.3)
+
+    def type_line(self, line):
+        vmk.type_text(self.vm, line)
+        self.keys("ret")
+
+    # ------------------------------------------------------------ the phone
+
+    def phone(self, *args, ok=False):
+        done = subprocess.run([self.phone_program, self.kept.name, *args], capture_output=True,
+                              text=True, timeout=120)
+        lines = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
+        if done.returncode and not ok:
+            raise Failed(f"phone {args[0]}: {done.stdout[-600:]}{done.stderr[-600:]}")
+        return lines
+
+    def sessions(self):
+        return {line["session"]: line for line in self.phone("list") if "session" in line}
+
+    def until_sessions(self, what, holds, seconds=60):
+        start = time.time()
+        while True:
+            now = self.sessions()
+            if holds(now):
+                return now, time.time() - start
+            if time.time() - start > seconds:
+                raise Failed(f"{what}: still {json.dumps(now)} after {seconds} s")
+            time.sleep(1)
+
+    def pair(self, code):
+        lines = self.phone("pair", code)
+        self.check(any("paired" in line for line in lines), f"didn't pair: {lines}")
+
+    # ------------------------------------------------------------ 1: install
+
+    def install(self, local):
+        print("Install")
+        vmk.revert(self.vm)
+        self.fingerprint_before = self.fingerprint()
+        line = self.local_install() if local else INSTALL[self.vm]
+        if self.desktop:
+            self.keys("ctrl-alt-t")
+            time.sleep(4)
+            vmk.type_text(self.vm, line)
+            self.keys("ret")
+            start = time.time()
+            code = self.read_qr(60)
+            self.said("a QR code and a code on the screen", time.time() - start)
+            took = time.time() - start
+            self.shot("install-code")
+        else:
+            terminal = Terminal(self.vm)
+            terminal.ready()
+            start = time.time()
+            terminal.send(line)
+            code = terminal.until(rb"Code: (\S{4}-\S{4})", 90).group(1).decode()
+            self.said("a QR code and a code on the screen", time.time() - start)
+            took = time.time() - start
+            self.keep_text("install-code", terminal.text())
+            for asked in ("sudo", "password", "[y/n]"):
+                self.check(asked not in terminal.text().lower(), f"the install asked: {asked}")
+        start = time.time()
+        self.pair(code)
+        self.said("the phone is paired", time.time() - start)
+        self.check(took < 60, f"the code took {took:.0f} s")
+        self.said(f"installed: {self.guest('~/.kalareach/bin/kr --version')}")
+        self.shot("paired")
+        if not self.desktop:
+            terminal.close()
+
+    def read_qr(self, seconds):
+        shot = vmk.home(self.vm) / "qr.png"
+        end = time.time() + seconds
+        while time.time() < end:
+            vmk.shot(self.vm, shot)
+            found = subprocess.run(["zbarimg", "-q", "--raw", shot], capture_output=True, text=True)
+            if found.returncode == 0:
+                return found.stdout.strip().removeprefix("kalareach:")
+            time.sleep(0.3)
+        raise Failed("no QR code that can be read")
+
+    # ------------------------------------------------------------ kr gone, broken, stuck
+
+    def broken(self):
+        print("A new terminal when kr is gone, broken or stuck")
+        kr = "~/.kalareach/bin/kr"
+        self.guest("cp -P ~/.kalareach/bin/kr ~/kr.kept")
+        cases = [
+            ("gone", f"rm -f {kr}"),
+            ("broken", f"printf 'junk\\0junk' > {kr}; chmod 755 {kr}"),
+            ("stuck", f"printf '#!/bin/sh\\nexec sleep 30\\n' > {kr}; chmod 755 {kr}"),
+        ]
+        for name, breaking in cases:
+            self.guest(f"rm -f {kr}; {breaking}")
+            # What a terminal window starts: a shell, interactive, not a login.
+            terminal = Terminal(self.vm, "exec bash -i")
+            terminal.ready(10)
+            took = time.time() - terminal.started
+            terminal.close()
+            self.said(f"a prompt with kr {name}", took)
+            self.check(took < 3, f"the prompt took {took:.1f} s with kr {name}")
+        self.guest(f"rm -f {kr}; mv ~/kr.kept {kr}")
+
+    # ------------------------------------------------------------ 2: sessions
+
+    def new_window(self):
+        """Opens a terminal window at the desk and returns its session."""
+        before = self.sessions()
+        self.keys("ctrl-alt-t")
+        now, took = self.until_sessions("a new window", lambda now: len(now) == len(before) + 1)
+        time.sleep(2)
+        return next(iter(set(now) - set(before))), took
+
+    def ssh_login(self):
+        before = self.sessions()
+        login = Terminal(self.vm)
+        login.ready()
+        now, _ = self.until_sessions("an ssh login", lambda now: len(now) == len(before) + 1)
+        return login, next(iter(set(now) - set(before)))
+
+    def at_the_desk(self):
+        print("Sessions at the desk")
+        mine, took = self.new_window()
+        self.said("a new terminal window is a session", took)
+        self.shot("new-window")
+        self.type_line("exit")
+        self.until_sessions("exit", lambda now: mine not in now)
+
+        idle, _ = self.new_window()
+        self.keys("alt-f4")
+        _, took = self.until_sessions("closing an idle window", lambda now: idle not in now, 60)
+        self.said("an idle window closed at the desk ends its session", took)
+
+        busy, _ = self.new_window()
+        self.type_line("cd /usr/lib && sleep 3000")
+        time.sleep(2)
+        self.shot("job")
+        self.keys("alt-f4")
+        time.sleep(40)
+        now = self.sessions()
+        self.check(busy in now and not now[busy]["window"], f"the job's session: {now}")
+        self.check(self.guest("pgrep -f '[s]leep 3000'", ok=True), "the job ended with its window")
+        self.shot("job-window-closed")
+        self.said("a window with a job closed at the desk: it goes on")
+
+    def over_ssh(self):
+        print("Sessions over ssh")
+        login, mine = self.ssh_login()
+        self.said("an ssh login is a session")
+        login.send("cd /usr/lib && sleep 3000")
+        time.sleep(2)
+        login.close()
+        time.sleep(5)
+        now = self.sessions()
+        self.check(mine in now and not now[mine]["window"], f"after the line broke: {now}")
+        self.check(self.guest("pgrep -f '[s]leep 3000'", ok=True), "the job ended with the line")
+        self.said("the connection broke, and the job goes on")
+
+        start = time.time()
+        again, idle = self.ssh_login()
+        self.said("the next login is a session, with its prompt", time.time() - start)
+        self.keep_text("next-login", again.text())
+        again.close()
+        _, took = self.until_sessions("an idle login's end", lambda now: idle not in now, 60)
+        self.said("an idle login that broke ends its session", took)
+
+    def from_the_phone(self):
+        print("Sessions from the phone")
+        if self.desktop:
+            start = time.time()
+            started = self.phone("start", "--window", "/usr/share")[0]["started"]
+            now = self.sessions()
+            self.said("the phone's session with a window", time.time() - start)
+            self.check(now.get(started, {}).get("window"), f"no window for it: {now}")
+            self.shot("phone-window")
+            self.use_and_close(started, "/etc")
+            left = self.guest(f"pgrep -f '[k]r window {started}'", ok=True)
+            self.check(not left, "its window stayed")
+            self.shot("phone-closed")
+        start = time.time()
+        started = self.phone("start", "/tmp")[0]["started"]
+        self.said("the phone's session without a window", time.time() - start)
+        self.use_and_close(started, "/var")
+
+    def use_and_close(self, started, folder):
+        """The phone changes folder, types and closes, and nothing of the session stays."""
+        told = f"~/phone-{started}"
+        self.phone("type", started, f"cd {folder} && echo $$ $PWD ${{DISPLAY:-none}} > {told}")
+        out, _ = self.until_guest(f"cat {told}")
+        shell, where, display = out.split()
+        self.check(where == folder, f"typed from the phone, got {out!r}")
+        if self.desktop:
+            self.check(display != "none", "the session can't reach the screen")
+        self.until_sessions("the folder", lambda now: now[started]["folder"] == folder, 10)
+        self.said(f"changed to {folder} and typed from the phone")
+        self.shot("phone-typed")
+        start = time.time()
+        self.phone("close", started)
+        self.until_sessions("close", lambda now: started not in now, 10)
+        self.until_guest(f"test -e /proc/{shell} || echo gone", 10)
+        self.said("closed from the phone: gone from the phone and the machine", time.time() - start)
+
+    def open_two(self):
+        """Sessions to come back: one that the person opened and one that the phone did."""
+        print("Two sessions open")
+        if self.desktop:
+            self.new_window()
+            self.type_line("cd /usr/lib")
+        else:
+            self.login, _ = self.ssh_login()
+            self.login.send("cd /usr/lib")
+        self.phone("start", "/var")
+        self.until_sessions(
+            "their folders",
+            lambda now: sorted(line["folder"] for line in now.values()) == ["/usr/lib", "/var"], 30)
+        self.said("one in /usr/lib and one, from the phone, in /var")
+
+    # ------------------------------------------------------------ 3: reboot
+
+    def reboot(self):
+        print("Restart")
+        before = sorted(line["folder"] for line in self.sessions().values())
+        self.check(before, "nothing is open to come back")
+        start = time.time()
+        vmk.reboot(self.vm)
+        down = time.time() - start
+        now, took = self.until_sessions(
+            "after the restart",
+            lambda now: sorted(line["folder"] for line in now.values()) == before, 90)
+        self.said(f"sessions back in {before}", down + took)
+        time.sleep(20)
+        now = self.sessions()
+        self.check(sorted(line["folder"] for line in now.values()) == before,
+                   f"something came back twice: {now}")
+        if self.desktop:
+            vmk.wait_desktop(self.vm)
+            shown = self.guest(
+                "for p in $(pgrep -f '[k]r hold'); do for c in $(pgrep -P $p); do "
+                "tr '\\0' '\\n' < /proc/$c/environ | grep -c '^WAYLAND_DISPLAY=' || :; done; done")
+            self.check(shown and "0" not in shown.split(), f"without the screen: {shown!r}")
+            self.shot("after-restart")
+        else:
+            self.check("riley" not in self.guest("who", user="root"), "somebody had logged in")
+            self.said("before anybody logged in")
+
+    # ------------------------------------------------------------ 4: updates
+
+    def local_install(self):
+        """A download server on this computer for the builds, reached from inside the machine."""
+        folder = self.builds or self.published()
+        self.builds = folder
+        self.server = subprocess.Popen(
+            [sys.executable, "-I", str(HERE.parent.parent / "release/test/serve.py"),
+             str(folder / "dl")], stdout=subprocess.PIPE, text=True)
+        self.port = int(self.server.stdout.readline())
+        self.versions = sorted((path.name for path in (folder / "signed").iterdir()), key=number)
+        self.offer(self.versions[0])
+        first = self.versions[0]
+        program = folder / "dl" / first / "kr-linux-x86_64.gz"
+        with open(program, "rb") as data:
+            vmk.run(*vmk.ssh_args(self.vm, "riley"), "gzip -dc > kr-first && chmod 755 kr-first",
+                    stdin=data)
+        # So that the first version doesn't update itself before the walk does it.
+        downloads = f"KR_DOWNLOADS=http://10.0.2.2:{self.port}"
+        return (f"systemctl --user set-environment {downloads}; {downloads} ./kr-first setup --test; "
+                "rm kr-first")
+
+    def published(self):
+        """The newest published version and up to two before it, with their signed lists."""
+        def fetch(*args):
+            return subprocess.run(["curl", "-sS", "--fail", "--max-time", "120", *args],
+                                  capture_output=True, check=True).stdout
+
+        folder = Path(self.kept.name) / "published"
+        newest = fetch(f"{PUBLISHED}/test.manifest").split(b"\n", 1)[1]
+        newest = number(json.loads(newest)["version"])
+        found = subprocess.run(
+            ["curl", "-sZI", "--max-time", "120", "-o", "/dev/null", "-w",
+             "%{http_code} %{url_effective}\n",
+             f"{PUBLISHED}/{newest[0]}.{newest[1]}.[1-{newest[2]}]/manifest"],
+            capture_output=True, text=True).stdout
+        versions = [line.split("/")[-2] for line in found.splitlines() if line.startswith("200 ")]
+        versions = sorted((v for v in versions if number(v) >= OLDEST), key=number)[-3:]
+        if len(versions) < 2:
+            raise Failed(f"there is nothing published to update from: {versions}")
+        if len(versions) < 3:
+            self.said("only one update can be walked: there are two published versions to use")
+        (folder / "signed").mkdir(parents=True)
+        for version in versions:
+            (folder / "dl" / version).mkdir(parents=True)
+            (folder / "signed" / version).write_bytes(fetch(f"{PUBLISHED}/{version}/manifest"))
+            program = f"{version}/kr-linux-x86_64.gz"
+            fetch("-o", folder / "dl" / program, f"{PUBLISHED}/{program}")
+        return folder
+
+    def offer(self, version):
+        data = (self.builds / "signed" / version).read_bytes()
+        (self.builds / "dl" / "test.manifest").write_bytes(data)
+
+    def updates(self):
+        print("Updates")
+        job = "for i in $(seq 900); do echo line-$i | tee ~/job-at; sleep 0.2; done"
+        if self.desktop:
+            busy, _ = self.new_window()
+            self.type_line(job)
+            time.sleep(2)
+            self.shot("update-job")
+            self.keys("alt-f4")
+        else:
+            login, busy = self.ssh_login()
+            login.send(job)
+            time.sleep(2)
+            login.close()
+        started = time.time()
+        self.guest("kill -9 $(cat ~/.kalareach/run/update.pid)")
+        self.said("the job runs, its window is closed, the main process is killed")
+        for version in self.versions[1:3]:
+            self.offer(version)
+            start = time.time()
+            out = self.guest(f"KR_DOWNLOADS=http://10.0.2.2:{self.port} ~/.kalareach/bin/kr update")
+            self.until_guest(
+                f"readlink /proc/$(cat ~/.kalareach/run/update.pid)/exe | grep /{version}/")
+            took = time.time() - start
+            self.said(f"updated to {version}: {out.splitlines()[-1]}", took)
+            self.check(took < 30, "the update took 30 s or more")
+        now = self.sessions()
+        self.check(busy in now, f"the phone lost the session: {now}")
+        at = self.guest("cat ~/job-at")
+        time.sleep(3)
+        self.check(self.guest("cat ~/job-at") != at, f"the job stopped at {at}")
+        self.said(f"the job still runs and the phone has it, {time.time() - started:.0f} s on")
+        screen = "".join(line.get("terminal", "") for line in self.phone("type", busy, "", "3"))
+        self.check("line-" in screen, f"the phone sees no output: {screen[-300:]!r}")
+
+    # ------------------------------------------------------------ 5: uninstall
+
+    def fingerprint(self):
+        """What KalaReach may change, as it is now."""
+        return {
+            "start files": self.guest(
+                "cd; for f in .bashrc .profile .bash_profile .bash_login .zshrc .zshenv .zprofile; "
+                "do [ -f $f ] && sha256sum $f; done; ls .config/fish/conf.d 2>/dev/null || :"),
+            "folders": self.guest(
+                "cd; ls -d .kalareach .config/systemd .config/systemd/user .config/fish "
+                "2>/dev/null || :"),
+            "services": self.guest("ls -R ~/.config/systemd/user 2>/dev/null || :"),
+            "lingering": self.guest("ls /var/lib/systemd/linger"),
+        }
+
+    def uninstall(self):
+        print("Uninstall")
+        terminal = Terminal(self.vm)
+        terminal.ready()
+        terminal.send("kr uninstall")
+        terminal.until(rb"\[y/N\] ", 30)
+        start = time.time()
+        terminal.send("y")
+        terminal.until(rb"KalaReach is removed[^\n]*\n", 60)
+        self.said("kr uninstall", time.time() - start)
+        self.keep_text("uninstall", terminal.text())
+        terminal.send("exit")
+        time.sleep(3)
+        terminal.close()
+        if self.desktop:
+            self.guest("pkill -f '[k]r window' || :")
+        time.sleep(5)
+        left = self.guest("ps -ax -o args= | grep -E '(^|/)kr( |$)|kalareach' | grep -v grep || :")
+        self.check(not left, f"processes stayed:\n{left}")
+        after = self.fingerprint()
+        for name, was in self.fingerprint_before.items():
+            self.check(after[name] == was, f"{name} isn't as it was:\n{was!r}\nnow {after[name]!r}")
+        self.said("nothing is left: no service, lingering as before, start files as before")
+
+    def run(self, only):
+        start = time.time()
+        sessions = self.at_the_desk if self.desktop else self.over_ssh
+        steps = {
+            "install": [self.broken],
+            "phone": [self.from_the_phone],
+            "restart": [self.open_two, self.reboot],
+            "updates": [self.updates],
+            None: ([self.updates] if self.builds else [])
+                  + [self.broken, sessions, self.from_the_phone, self.reboot, self.uninstall],
+        }[only]
+        name = f"{only} on {self.vm}" if only else self.vm
+        failed = []
+        try:
+            # The updates start from a version that can still be updated twice.
+            self.install(local=bool(self.builds) or only == "updates")
+            # A step that fails doesn't hide what the later ones find.
+            for step in steps:
+                try:
+                    step()
+                except (Failed, subprocess.TimeoutExpired) as failure:
+                    print(f"FAILED: {failure}", flush=True)
+                    failed.append(step.__name__)
+        finally:
+            if hasattr(self, "server"):
+                self.server.kill()
+        took = time.time() - start
+        if failed:
+            raise Failed(f"{name}: {', '.join(failed)} failed, {took:.0f} s")
+        print(f"{name}: all well, {took:.0f} s")
+
+
+def number(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+def main():
+    arguments = argparse.ArgumentParser(description=__doc__,
+                                        formatter_class=argparse.RawDescriptionHelpFormatter)
+    arguments.add_argument("vm", choices=["ubuntu", "debian"])
+    arguments.add_argument("--phone", required=True, type=Path)
+    arguments.add_argument("--only", choices=["install", "phone", "restart", "updates"])
+    arguments.add_argument("--builds", type=Path)
+    arguments.add_argument("--pictures", type=Path)
+    args = arguments.parse_args()
+    if args.pictures:
+        args.pictures.mkdir(parents=True, exist_ok=True)
+    walk = Walk(args.vm, args.phone, args.builds and args.builds.resolve(), args.pictures)
+    try:
+        walk.run(args.only)
+    except Failed as failure:
+        print(f"FAILED: {failure}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
