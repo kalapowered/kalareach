@@ -6,6 +6,7 @@
 use super::{AskTicket, Hub, stash};
 use crate::agents::{self, Front, Shell};
 use crate::hold::{self, Client, Desk, News};
+use crate::paths;
 use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_hold::holder::WINDOW_DUE;
@@ -775,7 +776,14 @@ impl Task {
             }
             Mail::Close { done } => {
                 let got = match self.cx.hold.close().await {
-                    Ok(()) | Err(hold::Closed) => Got::Done,
+                    Ok(()) => Got::Done,
+                    // It may have left before it could say so.
+                    Err(hold::Closed) if !paths::session_socket(&self.cx.session).exists() => {
+                        Got::Done
+                    }
+                    Err(hold::Closed) => {
+                        agents::no(Why::Other, "The session doesn't answer. Try again in a moment.")
+                    }
                 };
                 let _ = done.send(got);
             }

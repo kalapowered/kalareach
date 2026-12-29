@@ -224,7 +224,7 @@ async fn answer(session: String, screen: String, mut calls: mpsc::Receiver<Call>
         if stream.is_none() {
             stream = connect(&session, &screen).await.ok().map(|(stream, _)| stream);
         }
-        let Some(open) = stream.as_mut() else { return };
+        let Some(open) = stream.as_mut() else { continue };
         last += 1;
         call.request.id = last;
         let frame = proto::with_blob(proto::REQUEST, &call.request, &call.blob);
@@ -232,9 +232,8 @@ async fn answer(session: String, screen: String, mut calls: mpsc::Receiver<Call>
             Ok(Ok(reply)) => {
                 let _ = call.answer.send(reply);
             }
-            Ok(Err(_)) => return,
             // Whoever asked hears that there is no answer. The next question tries anew.
-            Err(_) => stream = None,
+            _ => stream = None,
         }
     }
 }
