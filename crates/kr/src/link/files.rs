@@ -130,7 +130,22 @@ fn safe_name(name: &str) -> String {
         end -= 1;
     }
     let stem = &stem[..end];
-    if stem.is_empty() { format!("file{extension}") } else { format!("{stem}{extension}") }
+    if stem.is_empty() {
+        format!("file{extension}")
+    } else if cfg!(windows) && is_device(stem) {
+        format!("_{stem}{extension}")
+    } else {
+        format!("{stem}{extension}")
+    }
+}
+
+/// Windows takes these names for devices, whatever the folder.
+fn is_device(stem: &str) -> bool {
+    let stem = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit()))
 }
 
 fn split(name: &str) -> (&str, &str) {
