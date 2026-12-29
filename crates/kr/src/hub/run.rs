@@ -25,18 +25,16 @@ pub fn main() -> ExitCode {
 }
 
 fn run() -> anyhow::Result<()> {
-    for folder in [paths::root(), paths::run(), paths::sockets()] {
-        std::fs::create_dir_all(&folder)?;
-        system::make_private(&folder)?;
-    }
-    let lock = File::options().create(true).truncate(false).write(true).open(paths::main_lock())?;
-    // Windows can't turn one main process into its successor, so that one waits for the lock.
-    if cfg!(windows) && std::env::args().any(|arg| arg == "--replace") {
-        lock.lock()?;
-    } else if lock.try_lock().is_err() {
+    let lock = match prepare() {
         // One is running already, and that is what was wanted.
-        return Ok(());
-    }
+        Ok(None) => return Ok(()),
+        Ok(Some(lock)) => lock,
+        Err(error) => {
+            // A version that doesn't even get this far has to give way too.
+            update::on_start();
+            return Err(error);
+        }
+    };
     // Before anything else: a new version that can't start gives way to the old one. Only the one
     // that got the lock counts as a start.
     update::on_start();
@@ -55,6 +53,22 @@ fn run() -> anyhow::Result<()> {
     }
     drop(lock);
     Ok(())
+}
+
+/// The folders, and the lock that says who the main process is. Nothing if another one has it.
+fn prepare() -> anyhow::Result<Option<File>> {
+    for folder in [paths::root(), paths::run(), paths::sockets()] {
+        std::fs::create_dir_all(&folder)?;
+        system::make_private(&folder)?;
+    }
+    let lock = File::options().create(true).truncate(false).write(true).open(paths::main_lock())?;
+    // Windows can't turn one main process into its successor, so that one waits for the lock.
+    if cfg!(windows) && std::env::args().any(|arg| arg == "--replace") {
+        lock.lock()?;
+    } else if lock.try_lock().is_err() {
+        return Ok(None);
+    }
+    Ok(Some(lock))
 }
 
 /// Runs until somebody wants it to end. True if a new version was installed and takes over now.
