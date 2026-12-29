@@ -5,11 +5,15 @@
 
 use super::sys::owned;
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0,
+    ERROR_GEN_FAILURE, ERROR_INVALID_FUNCTION, FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -24,15 +28,23 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcessId, GetCurrentThread, GetProcessTimes, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
-    THREAD_PRIORITY_NORMAL, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, SetThreadPriority, THREAD_PRIORITY_NORMAL,
+    THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject,
 };
 
-/// The longest that `follow` stays before it gives others a turn at the console.
-const LONGEST: Duration = Duration::from_millis(200);
+/// The longest that `follow` stays with a program that doesn't read.
+const LONGEST: Duration = Duration::from_secs(5);
 
-/// A process can use one console at a time, so one look at a time.
-static LOOKING: Mutex<()> = Mutex::new(());
+/// The longest that a console is asked again when it refuses to be taken. It does so for some
+/// milliseconds now and then, above all to one that has only just left it.
+const REFUSES: Duration = Duration::from_millis(500);
+
+/// The console that this process has taken to look at it, and how many looks hold it now. A
+/// process can use one console at a time.
+static TAKEN: Mutex<(u32, usize)> = Mutex::new((0, 0));
+
+/// Set once the console is being closed: no look stays with it then.
+static CLOSING: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn stay(_event: u32) -> i32 {
     1
@@ -51,11 +63,67 @@ pub fn keep_running() {
 /// Leaves the console that this process has and takes the one that `member` uses. Windows forgets
 /// the handlers whenever that changes, so ours goes in again: a Ctrl-C there mustn't end us.
 fn attach(member: u32) -> bool {
-    // SAFETY: no pointers, and a handler that only returns.
-    unsafe {
-        FreeConsole();
-        AttachConsole(member) != 0 && SetConsoleCtrlHandler(Some(stay), 1) != 0
+    let since = Instant::now();
+    loop {
+        // SAFETY: no pointers, and a handler that only returns.
+        unsafe {
+            FreeConsole();
+            if AttachConsole(member) != 0 {
+                return SetConsoleCtrlHandler(Some(stay), 1) != 0;
+            }
+        }
+        let code = io::Error::last_os_error().raw_os_error().map(|code| code as u32);
+        let refused = matches!(code, Some(ERROR_GEN_FAILURE | ERROR_INVALID_FUNCTION));
+        if !refused || since.elapsed() >= REFUSES {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// A hold on the console that a process uses, for as long as it lives. Looks share it, so that a
+/// long one doesn't keep the others waiting.
+struct Look;
+
+impl Look {
+    fn at(member: u32) -> Option<Look> {
+        let mut taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let (at, looks) = &mut *taken;
+        if *looks == 0 {
+            if !attach(member) {
+                return None;
+            }
+            *at = member;
+        } else if *at != member {
+            return None;
+        }
+        *looks += 1;
+        Some(Look)
+    }
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        let mut taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
+        taken.1 -= 1;
+        if taken.1 == 0 {
+            // SAFETY: no pointers.
+            unsafe { FreeConsole() };
+        }
+    }
+}
+
+/// Runs `close`, which closes the console that this process looks at, while nothing has it taken:
+/// closing a console ends whoever is attached to it.
+pub fn closing(close: impl FnOnce()) {
+    CLOSING.store(true, Ordering::SeqCst);
+    let mut taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
+    while taken.1 > 0 {
+        drop(taken);
+        thread::sleep(Duration::from_millis(1));
+        taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
+    }
+    close();
 }
 
 /// The processes that use the console of this process.
@@ -75,26 +143,17 @@ pub fn mine() -> Vec<u32> {
 /// The processes that use the console that `member` uses, without this one. Only for a process
 /// that has no console of its own.
 pub fn users(member: u32) -> Option<Vec<u32>> {
-    let _one = LOOKING.lock().unwrap_or_else(PoisonError::into_inner);
-    if !attach(member) {
-        return None;
-    }
+    let _look = Look::at(member)?;
     let mut list = mine();
     // SAFETY: no pointers.
-    unsafe {
-        FreeConsole();
-        list.retain(|&process| process != GetCurrentProcessId());
-    }
+    list.retain(|&process| process != unsafe { GetCurrentProcessId() });
     (!list.is_empty()).then_some(list)
 }
 
 /// Runs `look` with the input of the console that `member` uses.
 fn input<T>(member: u32, look: impl FnOnce(HANDLE) -> T) -> Option<T> {
-    let _one = LOOKING.lock().unwrap_or_else(PoisonError::into_inner);
     let name: Vec<u16> = "CONIN$\0".encode_utf16().collect();
-    if !attach(member) {
-        return None;
-    }
+    let _look = Look::at(member)?;
     // SAFETY: a name that ends in zero, and a handle that is closed before the console is left.
     unsafe {
         let both = GENERIC_READ | GENERIC_WRITE;
@@ -102,9 +161,7 @@ fn input<T>(member: u32, look: impl FnOnce(HANDLE) -> T) -> Option<T> {
         let none = std::ptr::null_mut();
         let opened =
             CreateFileW(name.as_ptr(), both, shared, std::ptr::null(), OPEN_EXISTING, 0, none);
-        let looked = owned(opened).ok().map(|input| look(input.as_raw_handle()));
-        FreeConsole();
-        looked
+        owned(opened).ok().map(|input| look(input.as_raw_handle()))
     }
 }
 
@@ -142,21 +199,22 @@ pub fn unread(member: u32) -> usize {
     input(member, keys).unwrap_or(1)
 }
 
-/// Waits while `program` has keys to read on the console that `member` uses: until it has read
-/// them, or, where none show, for `arrives`, and never longer than a moment. If it ends meanwhile,
+/// Stays while `program` has keys to read on the console that `member` uses: until it has read
+/// them, or, where none show, for `arrives`, or until the console is closed. If it ends meanwhile,
 /// what it left is thrown away at once: the input is open already, so one call does that, before a
-/// shell that waited for the program reads.
+/// shell that waited for the program reads. It doesn't come back in between, as the program could
+/// end just then and the shell be first.
 pub fn follow(member: u32, program: &OwnedHandle, arrives: Duration) {
     input(member, |input| {
         // Ahead of the shell, which the end of the program wakes at the same moment.
         // SAFETY: this thread.
-        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
         let (start, mut seen) = (Instant::now(), false);
         loop {
             let left = keys(input);
             seen |= left > 0;
             let read = left == 0 && (seen || start.elapsed() >= arrives);
-            if read || start.elapsed() >= LONGEST {
+            if read || start.elapsed() >= LONGEST || CLOSING.load(Ordering::SeqCst) {
                 break;
             }
             // SAFETY: handles that live through the calls.
@@ -224,7 +282,9 @@ pub fn front(shell: u32) -> u32 {
 }
 
 fn front_of(shell: u32, users: &[u32], all: &HashMap<u32, (u32, String)>) -> u32 {
-    let others: HashSet<u32> = users.iter().copied().filter(|&process| process != shell).collect();
+    // The list can still hold one that has gone.
+    let there = users.iter().copied().filter(|process| all.contains_key(process));
+    let others: HashSet<u32> = there.filter(|&process| process != shell).collect();
     let born = started(shell);
     let newest = |these: Vec<u32>| these.into_iter().max_by_key(|&process| started(process));
     let by = |process: &u32| all.get(process).map(|&(parent, _)| parent);

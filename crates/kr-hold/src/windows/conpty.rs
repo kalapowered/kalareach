@@ -3,6 +3,7 @@
 //! The pseudoconsole: the one that came inside this program, if it carries one, otherwise the one
 //! in Windows. The newer one passes on pictures and more, and echoes keys ten times sooner.
 
+use super::console;
 use super::spawn::{Attributes, command_line, environment};
 use super::sys::{check, owned, wide};
 use kr_wire::TermSize;
@@ -216,7 +217,7 @@ impl Pseudoconsole {
         let handle = self.handle().take();
         if let Some(handle) = handle {
             // SAFETY: taken out, so it is closed once.
-            unsafe { (self.api.close)(handle) };
+            console::closing(|| unsafe { (self.api.close)(handle) });
         }
     }
 }
