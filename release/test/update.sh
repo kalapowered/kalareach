@@ -44,6 +44,10 @@ text, found = re.subn(r"pub const RELEASE_KEYS: \[&str; 2\] = \[.*?\];", keys, o
 assert found == 1
 open(path, "w").write(text)
 PY
+# One run at a time: cargo gives two copies of the source the same files in the target folder, and
+# one run would take the other's program.
+exec 9>'$BUILD_DIR/test-builds.lock'
+flock 9
 export CARGO_TARGET_DIR='$BUILD_DIR/target-update-test' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
 build() {
     KR_VERSION=\$1 cargo zigbuild --quiet --release --locked -p kr --target x86_64-unknown-linux-musl
