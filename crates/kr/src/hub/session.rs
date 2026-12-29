@@ -6,6 +6,7 @@
 use super::password::{self, Asker, Question};
 use super::{AskTicket, Hub, attach, ran, stash};
 use crate::agents::aliases::Alias;
+use crate::agents::screen::reopen::Reopen;
 use crate::agents::{self, Front, Shell};
 use crate::change::{self, Files};
 use crate::hold::{self, Client, Desk, News};
@@ -19,7 +20,7 @@ use kr_wire::{
     SessionKind, SessionState, Spot, TermSize, What, When, Why,
 };
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
@@ -150,11 +151,29 @@ pub struct Cx {
     hold: Client,
     /// The program in front that what is typed now is meant for. None for the shell.
     to: Option<u32>,
+    /// pico was left to be started again with a file, once the shell is back.
+    reopen: Arc<Mutex<Option<Reopen>>>,
 }
 
 impl Cx {
     pub(super) fn new(hub: Arc<Hub>, session: String, hold: Client) -> Cx {
-        Cx { hub, session, hold, to: None }
+        Cx { hub, session, hold, to: None, reopen: Arc::default() }
+    }
+
+    pub fn reopen_at_prompt(&self, reopen: Reopen) {
+        *self.reopens() = Some(reopen);
+    }
+
+    pub fn forget_reopen(&self) {
+        *self.reopens() = None;
+    }
+
+    fn take_reopen(&self) -> Option<Reopen> {
+        self.reopens().take().filter(|reopen| !reopen.late())
+    }
+
+    fn reopens(&self) -> MutexGuard<'_, Option<Reopen>> {
+        self.reopen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn session(&self) -> &str {
@@ -409,6 +428,8 @@ pub(super) struct Task {
     number: u64,
     full_screen: bool,
     command: Option<Running>,
+    /// The line that starts a new pico for a file, and the words that came with the file.
+    words: Option<(String, String)>,
     /// The shell prints our marks.
     marked: bool,
     old: u64,
@@ -520,6 +541,7 @@ impl Task {
             overdue: (!marked).then(|| now + OVERDUE),
             recheck: None,
             tries: 0,
+            words: None,
             save: None,
             unsaved: None,
             saved: None,
@@ -620,6 +642,14 @@ impl Task {
         }
         self.shell.output(&self.cx, &self.view, offset, bytes, &marks);
         self.marks(&marks);
+        // The shell reads again, so pico is gone and the next one can be started.
+        if marks.iter().any(|marked| marked.mark == Mark::Ready)
+            && let Some(reopen) = self.cx.take_reopen()
+            && let Front::Shell(shell) = &mut self.shell
+        {
+            let line = shell.reopen(&self.cx, &reopen.command, &reopen.file).await;
+            self.words = (!reopen.words.is_empty()).then_some((line, reopen.words));
+        }
         if self.view.full_screen() || self.view.reads_lines() {
             self.opened();
         }
@@ -681,8 +711,11 @@ impl Task {
             match &marked.mark {
                 Mark::Started { line } => {
                     self.marked = true;
+                    // Something else was run first, so that prompt is past.
+                    self.cx.forget_reopen();
                     let whole = line.as_deref().unwrap_or_default();
                     let line = whole.lines().next().unwrap_or_default().trim().to_owned();
+                    self.words.take_if(|(ours, _)| *ours != line);
                     let since = now();
                     self.cx.hub.update(&self.cx.session, |live| {
                         live.state = SessionState::Working { since };
@@ -1109,6 +1142,14 @@ impl Task {
             true => agents::from_screen(program, full_screen),
             false => agents::for_program(&self.cx, program, full_screen),
         });
+        if let Some(Front::Screen(screen)) = &mut self.over {
+            let line = self.command.as_ref().map(|command| command.line.as_str());
+            screen.started_by(line);
+            // The words that came with the file a new pico was started for.
+            if let Some((_, words)) = self.words.take_if(|(ours, _)| line == Some(ours.as_str())) {
+                screen.then_type(words);
+            }
+        }
         if !same {
             self.program = program;
             if !as_before {

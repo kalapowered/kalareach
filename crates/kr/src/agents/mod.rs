@@ -18,7 +18,7 @@ pub mod claude;
 pub mod codex;
 pub mod made;
 pub mod opencode;
-mod screen;
+pub mod screen;
 mod shell;
 mod terminal_card;
 mod typing;
@@ -29,7 +29,9 @@ pub use codex::Codex;
 pub use opencode::OpenCode;
 pub use screen::Screen;
 pub use shell::Shell;
-pub use typing::{mention, plain, quoter, to_run, type_in, typed, with_files};
+pub use typing::{
+    NAME_THE_FILE, mention, plain, quoter, to_run, type_in, typed, unnamed, with_files,
+};
 
 use crate::hub::{Cx, Done, Hook};
 use crate::system::{self, Program};
@@ -236,7 +238,7 @@ pub fn from_screen(program: &Program, full_screen: bool) -> Option<Front> {
         || apps::known(program).is_some()
         || system::is_pager(&program.name)
         || reads_itself(program);
-    shows.then(|| Front::Screen(Screen::new(&program.name)))
+    shows.then(|| Front::Screen(Screen::new(program.pid, &program.name)))
 }
 
 /// A shell or a file transfer on another computer, or a plain shell as somebody else or in a

@@ -1125,14 +1125,17 @@ async fn pico_is_started_again_for_a_second_file() {
     let Some(pico) = pico() else { return };
     let mut machine = Machine::start();
     start_files(&machine.home);
-    let (shell, _talk, _watch) = start(&mut machine).await;
+    let (shell, talk, _watch) = start(&mut machine).await;
     let work = machine.home.join("work");
     std::os::unix::fs::symlink(pico, work.join("nano")).unwrap();
-    for (name, holds) in [("a.txt", "first file\n"), ("b.txt", "second file\n"), ("c", "third\n")] {
+    // The first one's name is no sign of changes, though nano writes "Modified" after such a name.
+    for (name, holds) in
+        [("lastModified", "first file\n"), ("b.txt", "second file\n"), ("c", "third\n")]
+    {
         std::fs::write(work.join(name), holds).unwrap();
     }
     shell.run("export PATH=\"$PWD:$PATH\"").await;
-    shell.start_program("nano a.txt").await;
+    shell.start_program("nano lastModified").await;
     shell.shows("first file").await;
     shell.offers("nano/save").await;
 
@@ -1141,16 +1144,23 @@ async fn pico_is_started_again_for_a_second_file() {
     let second_at = second.file.path.clone();
     shell.say("[b.txt] typed", vec![second]);
     shell.shows("typedsecond file").await;
-    shell.done("nano a.txt").await;
+    shell.done("nano lastModified").await;
 
     // With changes it says so, and saves them only on the person's word.
     *shell.phone.refused.lock().unwrap() = Some(Vec::new());
     let third = shell.upload(&work.join("c"), "c.txt").await;
-    shell.say("", vec![third]);
-    let (_, why) =
-        wait("the refusal", || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned())
-            .await;
+    shell.say("", vec![third.clone()]);
+    let refusal = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
+    let (said, why) = wait("the refusal", refusal).await;
     assert_eq!(why, "The open file has unsaved changes.");
+    shell.offers("nano/save-open").await;
+    // A message that the person deletes takes the offer with it.
+    talk.cancel(said);
+    let offered = || shell.now().commands.iter().any(|command| command.id == "nano/save-open");
+    wait("the offer to go", || (!offered()).then_some(())).await;
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("", vec![third]);
+    wait("the refusal again", refusal).await;
     shell.offers("nano/save-open").await;
     shell.button("nano/save-open", None).await;
     shell.shows("third").await;
@@ -1160,5 +1170,14 @@ async fn pico_is_started_again_for_a_second_file() {
     assert_eq!(std::fs::read_to_string(&second_at).unwrap(), "typedsecond file\n");
     shell.button("nano/exit", None).await;
     shell.prompt().await;
+
+    // At the shell a file that the text doesn't name isn't dropped without a word.
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    let unnamed = shell.upload(&work.join("c"), "d.txt").await;
+    let third_at = unnamed.file.path.clone();
+    shell.say("echo what is this", vec![unnamed]);
+    let (_, why) = wait("the refusal of an unnamed file", refusal).await;
+    assert_eq!(why, "Put the file's name in [brackets] in your text, where it goes.");
     let _ = std::fs::remove_file(&second_at);
+    let _ = std::fs::remove_file(&third_at);
 }

@@ -130,6 +130,14 @@ pub fn mention(text: &str, file: &str) -> Option<String> {
     text.contains(&original).then_some(original)
 }
 
+/// Whether one of the files that came with these words has no name in brackets among them.
+pub fn unnamed(text: &str, files: &[String]) -> bool {
+    files.iter().any(|file| mention(text, file).is_none())
+}
+
+/// Said where such a file would be dropped without a word.
+pub const NAME_THE_FILE: &str = "Put the file's name in [brackets] in your text, where it goes.";
+
 /// Puts the path of each attached file where its name stands in brackets. Other brackets stay.
 pub fn with_files(text: &str, files: &[String], write: fn(&str) -> String) -> String {
     let mut text = text.to_owned();

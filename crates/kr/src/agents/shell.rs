@@ -10,7 +10,7 @@ mod palette;
 mod run;
 
 use crate::agents::aliases::Alias;
-use crate::agents::{self, apps, quoter, screen, to_run};
+use crate::agents::{self, NAME_THE_FILE, apps, quoter, screen, to_run, unnamed};
 use crate::hub::Cx;
 use crate::paths;
 use crate::plugins;
@@ -405,8 +405,19 @@ impl Shell {
         cx.commands(self.palette(cx));
     }
 
+    /// Starts pico again with a file, once it was left for that. Gives the line it typed.
+    pub async fn reopen(&mut self, cx: &Cx, command: &str, file: &str) -> String {
+        let line = format!("{command} {}", quoter(&self.reads())(file));
+        // Nobody waits to hear of it: nano is there to be seen.
+        let _ = self.say(cx, &line, &[], When::Queue).await;
+        line
+    }
+
     /// Types the line and submits it. While a command runs, it goes to that command.
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
+        if unnamed(text, files) {
+            return agents::no(Why::Unsupported, NAME_THE_FILE);
+        }
         let mut bytes = Vec::new();
         if self.run.is_none() && self.marked {
             bytes.extend_from_slice(SET_ASIDE);
