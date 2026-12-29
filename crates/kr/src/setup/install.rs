@@ -65,7 +65,8 @@ pub fn run(args: &[String]) -> ExitCode {
 
     println!("KalaReach {installed} is installed in {}.", shown(&paths::root()));
     if !joins.is_empty() {
-        println!("New terminals ({}) show up on your phone.", joins.join(", "));
+        let shells = joins.join(", ");
+        println!("Open a new terminal to use kr. New ones ({shells}) show up on your phone.");
     } else if on_path {
         println!("Open a new terminal to use the kr command.");
     } else {
