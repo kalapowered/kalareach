@@ -16,6 +16,8 @@ pub enum MachineLink {
     },
     /// Somebody removed this phone on the machine.
     Removed,
+    /// The machine's KalaReach is too new for this app. The app has to be updated.
+    UpdateApp,
 }
 
 /// A machine on the first screen.

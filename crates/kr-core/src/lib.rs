@@ -15,10 +15,10 @@ mod terminal;
 mod trouble;
 mod web;
 
-pub use crate::core::{Core, CoreSetup, SecretStore};
+pub use crate::core::{Core, CoreSetup, SecretStore, Unreadable};
 pub use machines::{MachineCard, MachineLink, MachinesListener, Watch};
 pub use pairing::{PairListener, PairStep};
-pub use push::{OpenedNote, answer_from_push, open_note};
+pub use push::{OpenedNote, PushToken, answer_from_push, open_note};
 pub use session::{
     Attachment, Conversation, ConversationListener, PaletteEntry, Sending, TransferProgress,
 };

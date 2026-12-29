@@ -9,6 +9,22 @@ use kr_wire::Answer;
 use kr_wire::push::Note;
 use std::sync::Arc;
 
+/// Where Apple or Google deliver this phone's notifications.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PushToken {
+    Apns {
+        /// The device token in hex.
+        token: String,
+        /// True for builds that Xcode signed for development, and for the simulator.
+        sandbox: bool,
+        /// The app's bundle id.
+        topic: String,
+    },
+    Fcm {
+        token: String,
+    },
+}
+
 /// A push that this phone could open.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct OpenedNote {

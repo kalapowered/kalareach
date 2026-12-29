@@ -2,23 +2,39 @@
 
 use crate::machines::{MachineCard, MachinesListener, Watch};
 use crate::pairing::PairListener;
+use crate::push::PushToken;
 use crate::session::{
     Attachment, Conversation, ConversationListener, PaletteEntry, TransferProgress,
 };
 use crate::terminal::{RemoteTerminal, TerminalScreen};
 use crate::trouble::{Trouble, not_built};
 use crate::web::WebApp;
-use kr_wire::push::PushPass;
 use kr_wire::{Answer, MachineSettings, Phone, TermSize, When};
 use std::sync::Arc;
 
 /// Small secrets, kept by the Keychain or the Keystore. The notification extensions read them too.
 #[uniffi::export(with_foreign)]
 pub trait SecretStore: Send + Sync {
-    fn load(&self, name: String) -> Option<Vec<u8>>;
+    /// Nothing only when there is certainly no such secret, because the core then makes a new one.
+    /// Throw when the store can't be read now.
+    fn load(&self, name: String) -> Result<Option<Vec<u8>>, Unreadable>;
     /// False if it couldn't be kept.
     fn save(&self, name: String, value: Vec<u8>) -> bool;
     fn delete(&self, name: String);
+}
+
+/// The Keychain or the Keystore can't be read now, for example before the first unlock after the
+/// phone started.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum Unreadable {
+    #[error("This phone's storage can't be read yet. Unlock the phone and try again.")]
+    Locked,
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for Unreadable {
+    fn from(_: uniffi::UnexpectedUniFFICallbackError) -> Unreadable {
+        Unreadable::Locked
+    }
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -241,13 +257,10 @@ impl Core {
 
     // Notifications.
 
-    /// This phone's public key as text, and a signature with it, for registering with our server.
-    pub fn sign(&self, _text: Vec<u8>) -> Vec<u8> {
-        Vec::new()
-    }
-
-    /// Gives a machine what it needs to push to this phone, or takes it back.
-    pub async fn set_push(&self, _machine: String, _pass: Option<PushPass>) -> Result<(), Trouble> {
+    /// What Apple or Google gave the app, or nothing when the person turns notifications off. Call
+    /// it at every start. The core registers it with our server and gives every machine its own
+    /// pass and key, also machines that are paired later.
+    pub async fn set_push_token(&self, _token: Option<PushToken>) -> Result<(), Trouble> {
         Err(not_built())
     }
 }

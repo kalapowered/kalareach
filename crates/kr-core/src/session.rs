@@ -68,7 +68,8 @@ pub struct Attachment {
     pub file: FileRef,
 }
 
-/// A command with its place in this phone's palette.
+/// A command with its place in this phone's palette. `Core::palette` gives the pinned ones first in
+/// the person's order, then by recent use, and the hidden ones last.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct PaletteEntry {
     pub command: PaletteCommand,
