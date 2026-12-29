@@ -25,7 +25,7 @@ const SCRIPTS: [(&str, &str); 10] = [
 
 /// The programs that `kr` stands in front of, to connect them. A name goes in here only together
 /// with `kr` acting as that program when it is run by it, or the program stops working.
-const SHIMS: &[&str] = &["codex", "opencode"];
+const SHIMS: &[&str] = &["claude", "codex", "opencode"];
 
 /// Writes the files as this version of `kr` has them. A shell may be reading one right now, so
 /// each is replaced whole.

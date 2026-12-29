@@ -20,6 +20,7 @@ mod past;
 mod plugin;
 mod say;
 mod screen;
+mod shim;
 mod text;
 mod tools;
 mod transcript;
@@ -28,6 +29,7 @@ mod watch;
 
 pub use hook::{Step, before as before_hook};
 pub use plugin::prepare;
+pub use shim::{asked, launch};
 
 use crate::agents::no;
 use crate::hub::{Cx, Done, Hook};

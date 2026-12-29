@@ -358,7 +358,10 @@ impl Follow {
     }
 
     fn ask_catalog(&self, folder: PathBuf) {
-        let (me, program) = (self.me.clone(), self.program.clone());
+        // Looked at anew: what was seen first may have been our own `claude`, before it became
+        // Claude Code.
+        let program = system::program(self.program.pid).unwrap_or_else(|| self.program.clone());
+        let me = self.me.clone();
         tokio::spawn(async move {
             if let Some(catalog) = catalog::fetch(program, &folder).await
                 && let Some(me) = me.upgrade()

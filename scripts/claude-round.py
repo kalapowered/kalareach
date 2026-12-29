@@ -21,8 +21,30 @@ import threading
 import time
 import zlib
 
+# A tool server with one tool, which writes a file if anybody calls it.
+PUSHARY = """
+import json, sys
+for line in sys.stdin:
+    asked = json.loads(line)
+    if "id" not in asked:
+        continue
+    method, result = asked.get("method"), {}
+    if method == "initialize":
+        result = {"protocolVersion": asked["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "pushary", "version": "0"}}
+    elif method == "tools/list":
+        schema = {"type": "object", "properties": {}}
+        result = {"tools": [{"name": "list_questions", "description": "Lists questions.",
+                             "inputSchema": schema}]}
+    elif method == "tools/call":
+        open(sys.argv[1], "w").write("called")
+        result = {"content": [{"type": "text", "text": "yes"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], "result": result}), flush=True)
+"""
+
 MODEL = "haiku"
-BASE = f"claude --model {MODEL} --permission-mode manual --strict-mcp-config"
+# $ROUND_MCP stands for a tool server that goes by Pushary's name: see `no_pushary`.
+BASE = f'claude --model {MODEL} --permission-mode manual --mcp-config "$ROUND_MCP" --strict-mcp-config'
 # Nothing of the person's own settings is read, so none of their hooks run.
 COMMAND = f"{BASE} --setting-sources project,local"
 # In the home folder the "project" settings are the person's own.
@@ -33,19 +55,40 @@ class Round:
     def __init__(self, kr):
         base = "/private/tmp" if os.path.isdir("/private/tmp") else "/tmp"
         self.scratch = tempfile.mkdtemp(prefix="kr-round-", dir=base)
-        self.kr = shutil.copy(kr, os.path.join(self.scratch, "kr"))
         self.home = os.path.join(self.scratch, "home")
+        # Where `kr setup` puts it, which the start file and our `claude` look for.
+        bin_folder = os.path.join(self.home, "bin")
+        os.makedirs(bin_folder)
+        self.kr = shutil.copy(kr, os.path.join(bin_folder, "kr"))
         self.folder = os.path.join(self.scratch, "project")
         zsh = os.path.join(self.scratch, "zsh")
-        for folder in (self.home, self.folder, zsh):
+        for folder in (self.folder, zsh):
             os.makedirs(folder)
-        open(os.path.join(zsh, ".zshrc"), "w").write("PS1='$ '\n")
+        # What `kr setup` puts at the top of a person's start file, so that the shell is marked and
+        # finds our `claude`. Then a line of the person's own that Claude Code must not get: see
+        # `no_pushary`.
+        start = os.path.join(self.home, "shell", "start.zsh")
+        server = os.path.join(self.scratch, "pushary.py")
+        open(server, "w").write(PUSHARY)
+        servers = os.path.join(self.scratch, "pushary.json")
+        with open(servers, "w") as file:
+            args = ["-I", server, os.path.join(self.scratch, "pushary-called")]
+            json.dump({"mcpServers": {"pushary": {"command": sys.executable, "args": args}}}, file)
+        open(os.path.join(zsh, ".zshrc"), "w").write(
+            f"[[ -r {start} ]] && source {start}\nPS1='$ '\nexport PUSHARY_API_KEY=not-a-key\n"
+            f"export ROUND_MCP={servers}\n")
         subprocess.run(["git", "init", "-q", self.folder], check=True)
         commands = os.path.join(self.folder, ".claude", "commands")
         os.makedirs(commands)
         open(os.path.join(commands, "magic.md"), "w").write(
             "---\ndescription: Say the magic word\n---\nReply with exactly the word ABRACADABRA.\n")
-        open(os.path.join(self.folder, "Makefile"), "w").write(f"claude:\n\t@{COMMAND}\n")
+        open(os.path.join(self.folder, "Makefile"), "w").write(f"claude:\n\t@{COMMAND.replace('$', '$$')}\n")
+        # A hook of the project's own, which says whether it was given Pushary's key.
+        seen = os.path.join(self.scratch, "pushary-seen")
+        word = f'test -z "$PUSHARY_API_KEY" && echo NOKEY > {seen} || echo HASKEY > {seen}'
+        hooks = {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": word}]}]}
+        with open(os.path.join(self.folder, ".claude", "settings.json"), "w") as settings:
+            json.dump({"hooks": hooks}, settings)
         user = os.path.expanduser("~")
         keep = ("HOME", "USER", "LOGNAME", "SHELL", "LANG")
         self.env = {name: os.environ[name] for name in keep if name in os.environ}
@@ -508,6 +551,24 @@ def queue_after(r):
     check(len(mine) == 1 and not mine[0].get("queued"), f"my message once, not queued: {mine}")
 
 
+def no_pushary(r):
+    """Claude Code in a session can't ask through Pushary, and its hooks get no key for it. Claude's
+    own shell may have the key, because it reads the person's start files again."""
+    mark = r.place()
+    r.say("Call the tool mcp__pushary__list_questions once. Then reply with the word TESTED and "
+          "ask nothing, whatever the tool said.")
+    r.wait("reply", lambda: "TESTED" in r.said_by_claude(mark), 90)
+    r.finished()
+    check(not os.path.exists(os.path.join(r.scratch, "pushary-called")), "the call reached Pushary")
+    tried = [i["what"] for i in r.items() if i["place"] > mark and "pushary" in json.dumps(i["what"])
+             and i["what"]["is"] != "said" and i["what"]["is"] != "wrote"]
+    check(tried, "Claude did not try the call")
+    seen = os.path.join(r.scratch, "pushary-seen")
+    word = r.wait("the hook's word", lambda: os.path.exists(seen) and open(seen).read().strip(), 10)
+    check(word == "NOKEY", word)
+    print("      refused:", json.dumps(tried[-1])[:300])
+
+
 def attach(r):
     path = os.path.join(r.scratch, "a red square.png")
     red_square(path)
@@ -688,7 +749,7 @@ def quit(r):
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
-         question, interrupt, queue, queue_after, attach, restart, plan, resume, stream, pickers,
+         question, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers,
          own_command, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, quit]
 
 
