@@ -33,7 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import to.kala.reach.R
 import to.kala.reach.design.IconAction
 import to.kala.reach.design.KalaButton
@@ -87,13 +88,18 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
             model.wantTerminal = null
         }
     }
-    DisposableEffect(store) {
+    // Only while the screen is in front: a followed session gets no push, and an answer from a
+    // notification brings the connection up while the app is away.
+    LifecycleStartEffect(store) {
         store.show()
-        onDispose {
+        onStopOrDispose {
             store.seen()
             store.hide()
         }
     }
+    SideEffect { store.front = session?.front }
+    val listed = model.session(ref) != null
+    LaunchedEffect(listed) { if (listed && store.ended) store.watch() }
     // The terminal shows no card, so a question for this session comes up as a sheet there.
     LaunchedEffect(ref, terminal) { model.inTerminal = if (terminal) ref else null }
     ReportDrawnWhen { store.loaded }

@@ -5,14 +5,16 @@
 
 package to.kala.reach.ui.session
 
+import android.icu.lang.UCharacter
+import android.icu.lang.UProperty
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -87,7 +90,7 @@ fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, comm
             }
             // A card taller than the room scrolls, so that the field below keeps its place.
             model.cards(store.ref).firstOrNull()?.let {
-                AskCard(model, it, Modifier.verticalScroll(rememberScrollState()).padding(bottom = Space.xs))
+                AskCard(model, it, Modifier.verticalScroll(key(it.id) { rememberScrollState() }).padding(bottom = Space.xs))
             }
         }
         ProblemLine(model)
@@ -101,14 +104,18 @@ fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, comm
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = Space.xs), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            IconAction(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.left), { press("left") }, ground = p.fill)
-            IconAction(Icons.Rounded.ArrowUpward, stringResource(R.string.up), { press("up") }, ground = p.fill)
-            IconAction(Icons.Rounded.ArrowDownward, stringResource(R.string.down), { press("down") }, ground = p.fill)
-            IconAction(Icons.AutoMirrored.Rounded.ArrowForward, stringResource(R.string.right), { press("right") }, ground = p.fill)
-            Spacer(Modifier.weight(1f))
-            Chip(stringResource(R.string.previous_word), { press("ctrl+left") })
-            Chip(stringResource(R.string.next_word), { press("ctrl+right") })
+        // The words go under the arrows where there is no room beside them.
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = Space.xs), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                IconAction(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.left), { press("left") }, ground = p.fill)
+                IconAction(Icons.Rounded.ArrowUpward, stringResource(R.string.up), { press("up") }, ground = p.fill)
+                IconAction(Icons.Rounded.ArrowDownward, stringResource(R.string.down), { press("down") }, ground = p.fill)
+                IconAction(Icons.AutoMirrored.Rounded.ArrowForward, stringResource(R.string.right), { press("right") }, ground = p.fill)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Chip(stringResource(R.string.previous_word), { press("ctrl+left") })
+                Chip(stringResource(R.string.next_word), { press("ctrl+right") })
+            }
         }
         val name = screen?.title?.takeIf { it.isNotBlank() } ?: Words.name(LocalContext.current.resources, session)
         // Nothing typed here would reach a computer that has removed this phone.
@@ -134,25 +141,61 @@ private fun Rows(model: AppModel, store: ConversationStore, front: ULong, screen
                 )
                 val styled = ansi(raw, p.dark, p.ink, p.ground)
                 val text = if (cursor == null) styled else buildAnnotatedString {
-                    val col = cursor.col.toInt()
+                    val at = offsetOf(styled.text, cursor.col.toInt())
                     append(styled)
-                    while (length < col + 1) append(' ')
-                    addStyle(androidx.compose.ui.text.SpanStyle(background = p.sageText, color = p.ground), col, col + 1)
+                    while (length < at + 1) append(' ')
+                    val end = at + Character.charCount(Character.codePointAt(toAnnotatedString(), at))
+                    addStyle(androidx.compose.ui.text.SpanStyle(background = p.sageText, color = p.ground), at, end)
                 }
                 Text(
                     text,
                     Modifier
                         .weight(1f)
                         .heightIn(min = 20.dp)
-                        .pointerInput(row, front) {
+                        .pointerInput(row, front, styled.text) {
                             detectTapGestures { at ->
                                 val offset = layout?.getOffsetForPosition(at) ?: return@detectTapGestures
-                                model.core.moveCursor(store.ref.machine, store.ref.session, front, row.toUInt(), offset.toUInt())
+                                val column = columnOf(styled.text, offset)
+                                model.core.moveCursor(store.ref.machine, store.ref.session, front, row.toUInt(), column.toUInt())
                             }
                         },
                     style = Type.mono, onTextLayout = { layout = it },
                 )
             }
         }
+    }
+}
+
+/** Where a column of the terminal is in a line's text: a wide character takes two, a mark none. */
+private fun offsetOf(line: String, column: Int): Int {
+    var at = 0
+    var reached = 0
+    while (at < line.length) {
+        val point = line.codePointAt(at)
+        val width = columns(point)
+        if (width > 0 && reached + width > column) return at
+        reached += width
+        at += Character.charCount(point)
+    }
+    return at + (column - reached)
+}
+
+private fun columnOf(line: String, offset: Int): Int {
+    var at = 0
+    var reached = 0
+    while (at < offset && at < line.length) {
+        val point = line.codePointAt(at)
+        reached += columns(point)
+        at += Character.charCount(point)
+    }
+    return reached + (offset - at).coerceAtLeast(0)
+}
+
+private fun columns(point: Int): Int {
+    val type = Character.getType(point).toByte()
+    if (type == Character.NON_SPACING_MARK || type == Character.ENCLOSING_MARK || type == Character.FORMAT) return 0
+    return when (UCharacter.getIntPropertyValue(point, UProperty.EAST_ASIAN_WIDTH)) {
+        UCharacter.EastAsianWidth.WIDE, UCharacter.EastAsianWidth.FULLWIDTH -> 2
+        else -> 1
     }
 }

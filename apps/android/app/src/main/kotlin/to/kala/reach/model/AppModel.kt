@@ -28,6 +28,7 @@ import uniffi.kr_wire.Ask
 import uniffi.kr_wire.AskOver
 import uniffi.kr_wire.Machine
 import uniffi.kr_wire.Session
+import uniffi.kr_wire.SessionKind
 
 data class SessionRef(val machine: String, val session: String)
 
@@ -246,7 +247,8 @@ class AppModel(
     /** What ending a session would stop, or nothing if nothing runs in it. */
     fun wouldStop(session: Session): String? {
         val name = Words.name(context.resources, session)
-        if (session.isAgent) return name
+        // A full-screen program waits idle with what isn't saved.
+        if (session.isAgent || session.kind == SessionKind.SCREEN) return name
         if (!session.working) return null
         return session.line.ifEmpty { name }
     }
@@ -277,19 +279,21 @@ class AppModel(
     fun startSession(machine: String, app: String?, folder: String?, window: Boolean) {
         if (starting) return
         starting = true
+        // The sheet that asked, if one did. What comes of this moves nobody who has gone on since.
+        val asked = newSession
         scope.launch {
             try {
                 val session = core.start(machine, app, folder, window)
                 folder?.let { prefs.setLastFolder(machine, it) }
                 prefs.setLastApp(machine, app.orEmpty())
                 // Whoever put the sheet away meanwhile finds the session in the list.
-                if (newSession != null) {
+                if (newSession === asked) {
                     newSession = null
                     go(Go.Open(SessionRef(machine, session)))
                 }
             } catch (e: Trouble) {
                 problem = words(e)
-                newSession = null
+                if (newSession === asked) newSession = null
             } finally {
                 starting = false
             }

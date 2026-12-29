@@ -115,10 +115,17 @@ fun FileScreen(model: AppModel, machine: String, path: String, name: String, mim
     var failed by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
     val transfer = remember(attempt) { TransferRelay { done = it } }
+    // The copy that was looked at, kept when the system ends the app, as it may while a file picker
+    // is up: what Save writes is what was seen.
+    var kept by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(attempt) {
         failed = null
+        kept?.let(::File)?.takeIf { it.isFile }?.let {
+            file = it
+            return@LaunchedEffect
+        }
         try {
-            file = File(model.core.download(machine, path, transfer))
+            file = File(model.core.download(machine, path, transfer)).also { kept = it.path }
         } catch (e: Exception) {
             failed = model.words(e)
         }

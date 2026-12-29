@@ -72,11 +72,24 @@ class ConversationStore(
     private var screens = 0
 
     /**
+     * The program in front of the session, as the screen shows it. What the person sends goes to
+     * that one or to none: another program may have taken its place before the screen says so.
+     */
+    var front: ULong? = session?.front
+
+    /**
      * A screen shows it. The machine takes a followed session for one that the person is looking
      * at, and sends no push for it, so it is followed only while a screen is up.
      */
     fun show() {
-        if (screens++ == 0) handle = core.watchConversation(ref.machine, ref.session, ConversationRelay(::take))
+        if (screens++ == 0) watch()
+    }
+
+    /** Also after an end: a session that is back under the same name is followed again. */
+    fun watch() {
+        stop()
+        ended = false
+        handle = core.watchConversation(ref.machine, ref.session, ConversationRelay(::take))
     }
 
     fun hide() {
@@ -149,7 +162,7 @@ class ConversationStore(
     }
 
     fun retry(id: String) {
-        val front = session?.front ?: return
+        val front = front ?: return
         handle?.retry(id, front)
     }
 
@@ -215,6 +228,12 @@ class ConversationStore(
         val file = files.firstOrNull { it.key == key } ?: return
         draft = draft.replace("[${file.name}]", "")
         files.removeAll { it.key == key }
+        discard(file)
+    }
+
+    /** Each copy sits in a folder of its own. */
+    private fun discard(file: PendingFile) {
+        file.local?.parentFile?.deleteRecursively()
     }
 
     private fun set(key: String, state: PendingFile.State) {
@@ -226,18 +245,28 @@ class ConversationStore(
 
     val uploading get() = files.any { it.state is PendingFile.State.Uploading }
 
+    /** How many of the chosen files have no name yet, so that a message can't leave without them. */
+    var naming by mutableIntStateOf(0)
+
     val canSend: Boolean
-        get() = !uploading && (draft.isNotBlank() || files.any { it.state is PendingFile.State.Ready })
+        get() = !uploading && naming == 0 && (draft.isNotBlank() || files.any { it.state is PendingFile.State.Ready })
+
+    /** For what goes on when the screen is gone. */
+    fun launch(work: suspend CoroutineScope.() -> Unit) {
+        scope.launch(block = work)
+    }
 
     /** Clears the bar at once; the core shows the message as on its way. */
     fun send(how: When): Boolean {
-        val front = session?.front ?: return false
+        val front = front ?: return false
         if (!canSend) return false
-        val attached = files.mapNotNull { (it.state as? PendingFile.State.Ready)?.attachment }
+        val gone = files.filter { it.state is PendingFile.State.Ready }
+        val attached = gone.map { (it.state as PendingFile.State.Ready).attachment }
         val text = draft.trim()
         draft = ""
-        files.removeAll { it.state !is PendingFile.State.Failed }
+        files.removeAll(gone)
         core.say(ref.machine, ref.session, front, text, attached, how)
+        gone.forEach(::discard)
         return true
     }
 }

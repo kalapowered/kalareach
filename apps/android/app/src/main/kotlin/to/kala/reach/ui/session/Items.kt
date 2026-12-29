@@ -89,7 +89,12 @@ import uniffi.kr_wire.What
 private const val SHORT = 12
 
 /** How the question about a run stands, said on the run's own row. */
-enum class RunAsk { Waiting, Denied }
+sealed interface RunAsk {
+    data object Waiting : RunAsk
+
+    /** With what the person said to do instead, if they did. */
+    data class Denied(val said: String?) : RunAsk
+}
 
 /**
  * The rows of a conversation, and what was asked about the runs among them. Allowing a run and the
@@ -106,7 +111,7 @@ fun oneRowEach(items: List<Item>, inCard: String?): Pair<List<Item>, Map<String,
             if (asked.reply == null) {
                 asks[run] = RunAsk.Waiting
             } else if (asked.reply?.startsWith("Denied") == true) {
-                asks[run] = RunAsk.Denied
+                asks[run] = RunAsk.Denied(asked.reply?.substringAfter("Denied: ", "")?.ifBlank { null })
             }
             false
         } else {
@@ -142,10 +147,14 @@ fun ItemView(
                 val folder = what.folder
                 Column {
                     if (folder != null && before != null && folder != before) FolderDivider(Words.folder(folder, home))
-                    if (shell) Command(model, store, item, what) else Tool(store, item, what, asked)
+                    if (shell) Command(model, store, item, what, asked) else Tool(store, item, what, asked)
+                    Instead(asked)
                 }
             }
-            is What.Edited -> Edited(model, store.ref, what, asked)
+            is What.Edited -> Column {
+                Edited(model, store.ref, what, asked)
+                Instead(asked)
+            }
             is What.File -> FileCard(model, store.ref, what.file)
             is What.Link -> Card(
                 icon = Icons.Outlined.Language,
@@ -205,7 +214,8 @@ fun openLink(model: AppModel, ref: SessionRef, url: String) {
 @Composable
 private fun Said(model: AppModel, ref: SessionRef, text: String, files: List<FileRef>, note: String?) {
     val p = kala
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+    // My words open a turn.
+    Column(Modifier.fillMaxWidth().padding(top = Space.s), horizontalAlignment = Alignment.End) {
         if (text.isNotBlank()) {
             SelectionContainer {
                 Text(
@@ -293,19 +303,25 @@ private fun ToolRow(
             Modifier
                 .fillMaxWidth()
                 .then(if (content != null) Modifier.clickable(role = Role.Button) { open = !open } else Modifier)
-                .heightIn(min = TouchTarget),
+                // Lower than a finger: what is tapped reaches past the row, and the rows of one turn
+                // stand as close as its text does.
+                .heightIn(min = 32.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(icon, null, Modifier.size(18.dp), tint = p.inkThird)
             Spacer(Modifier.width(Space.s))
-            Text(title, style = Type.secondaryStrong, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!detail.isNullOrBlank()) {
+            // A long title gives way to the mark after it, which would otherwise be squeezed to nothing
+            // and wrap letter by letter.
+            val alone = detail.isNullOrBlank()
+            Text(
+                title, if (alone) Modifier.weight(1f) else Modifier.widthIn(max = 200.dp), style = Type.secondaryStrong,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (!alone) {
                 Text(
-                    detail, Modifier.padding(start = 6.dp).weight(1f), style = Type.monoSmall, color = p.inkSecond,
+                    detail.orEmpty(), Modifier.padding(start = 6.dp).weight(1f), style = Type.monoSmall, color = p.inkSecond,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-            } else {
-                Spacer(Modifier.weight(1f))
             }
             Spacer(Modifier.width(Space.xs))
             trailing()
@@ -318,6 +334,13 @@ private fun ToolRow(
         }
         if (open) content?.invoke()
     }
+}
+
+/** What was said when a run was denied. */
+@Composable
+private fun Instead(asked: RunAsk?) {
+    val said = (asked as? RunAsk.Denied)?.said ?: return
+    Text("“$said”", style = Type.footnote, color = kala.inkSecond, modifier = Modifier.padding(bottom = Space.xxs))
 }
 
 @Composable
@@ -357,7 +380,7 @@ private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, asked: Run
 
 /** A command and what it printed. */
 @Composable
-private fun Command(model: AppModel, store: ConversationStore, item: Item, ran: What.Ran) {
+private fun Command(model: AppModel, store: ConversationStore, item: Item, ran: What.Ran, asked: RunAsk?) {
     val p = kala
     val context = LocalContext.current
     val failed = ran.state == RunState.FAILED
@@ -371,7 +394,7 @@ private fun Command(model: AppModel, store: ConversationStore, item: Item, ran: 
                 Spacer(Modifier.width(Space.xs))
                 if (ran.state == RunState.GOOD) Icon(Icons.Rounded.Check, stringResource(R.string.done), Modifier.size(14.dp), tint = p.ok)
                 Spacer(Modifier.width(4.dp))
-                RunMark(ran.state, ran.exit, ran.took)
+                if (asked != null) AskMark(asked) else RunMark(ran.state, ran.exit, ran.took)
                 Spacer(Modifier.width(Space.xs))
                 Text(Words.clock(context, item.at), style = Type.caption, color = p.inkThird)
             }

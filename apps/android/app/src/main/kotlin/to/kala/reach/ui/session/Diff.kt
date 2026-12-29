@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,30 +41,43 @@ private fun parse(diff: String): List<Line> {
     val all = diff.trimEnd('\n').split('\n')
     // A unified diff names its files before the first hunk of each. A change without hunks has
     // no such lines, and then "++count;" is a line that was added, not a name.
-    var header = all.any { it.startsWith("@@") }
-    for (raw in all) {
+    val hunks = all.any { it.startsWith("@@") }
+    var header = hunks
+    // The lines that the hunk still has on each side, by its header.
+    var left = 0
+    var right = 0
+    for ((i, raw) in all.withIndex()) {
         when {
             raw.startsWith("diff ") -> header = true
             header && !raw.startsWith("@@") -> {}
             raw.startsWith("@@") -> {
                 header = false
-                val m = Regex("""@@ -(\d+)(?:,\d+)? \+(\d+)""").find(raw)
+                val m = Regex("""@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))?""").find(raw)
                 old = m?.groupValues?.get(1)?.toIntOrNull()
-                new = m?.groupValues?.get(2)?.toIntOrNull()
+                new = m?.groupValues?.get(3)?.toIntOrNull()
+                left = m?.let { it.groupValues[2].toIntOrNull() ?: 1 } ?: Int.MAX_VALUE
+                right = m?.let { it.groupValues[4].toIntOrNull() ?: 1 } ?: Int.MAX_VALUE
                 if (lines.isNotEmpty()) lines.add(Line(null, '@', "⋯"))
             }
+            // The next file of a change that has no "diff" line: its two names, after the hunk.
+            hunks && left <= 0 && right <= 0 && raw.startsWith("--- ") &&
+                all.getOrNull(i + 1)?.startsWith("+++ ") == true -> header = true
             raw.startsWith("+") -> {
                 lines.add(Line(new, '+', raw.substring(1)))
                 new = new?.inc()
+                right--
             }
             raw.startsWith("-") -> {
                 lines.add(Line(old, '-', raw.substring(1)))
                 old = old?.inc()
+                left--
             }
             else -> {
                 lines.add(Line(new, ' ', raw.removePrefix(" ")))
                 new = new?.inc()
                 old = old?.inc()
+                left--
+                right--
             }
         }
     }
@@ -71,7 +85,7 @@ private fun parse(diff: String): List<Line> {
 }
 
 @Composable
-fun DiffView(diff: String, modifier: Modifier = Modifier) {
+fun DiffView(diff: String, modifier: Modifier = Modifier, down: ScrollState = rememberScrollState()) {
     val p = kala
     val lines = remember(diff) { parse(diff) }
     val numbered = lines.any { it.number != null }
@@ -81,7 +95,7 @@ fun DiffView(diff: String, modifier: Modifier = Modifier) {
         modifier
             .clip(RoundedCornerShape(Radius.small))
             .background(p.fill)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(down)
             .horizontalScroll(rememberScrollState())
             .padding(vertical = Space.xs),
     ) {

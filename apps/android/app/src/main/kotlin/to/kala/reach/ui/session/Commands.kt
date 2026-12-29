@@ -73,6 +73,9 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     var filling by mutableStateOf<PaletteCommand?>(null)
     var picking by mutableStateOf<PaletteCommand?>(null)
 
+    /** The program that was in front when that was asked: the answer is for it and no other. */
+    private var askedOf: ULong? = null
+
     fun reload() {
         entries = model.core.palette(ref.machine, ref.session)
     }
@@ -83,15 +86,13 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     val starts get() = shown.map { it.command }.filter { it.id.startsWith("start/") }
 
     fun run(command: PaletteCommand, value: String? = null) {
-        if (value == null && command.does is Does.Fill) {
-            filling = command
+        val shown = model.session(ref)?.front ?: model.conversation(ref).session?.front
+        if (value == null && (command.does is Does.Fill || command.does is Does.Pick)) {
+            askedOf = shown
+            if (command.does is Does.Fill) filling = command else picking = command
             return
         }
-        if (value == null && command.does is Does.Pick) {
-            picking = command
-            return
-        }
-        val front = model.session(ref)?.front ?: model.conversation(ref).session?.front ?: return
+        val front = (if (value == null) shown else askedOf ?: shown) ?: return
         model.attempt {
             model.core.run(ref.machine, ref.session, front, command.id, value)
             reload()

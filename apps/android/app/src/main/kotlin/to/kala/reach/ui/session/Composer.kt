@@ -4,6 +4,7 @@
 
 package to.kala.reach.ui.session
 
+import android.content.ContentResolver
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -37,7 +38,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
@@ -52,7 +52,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +74,6 @@ import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import to.kala.reach.R
 import to.kala.reach.design.ButtonKind
@@ -87,8 +87,26 @@ import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.PendingFile
 import uniffi.kr_wire.When
 
-/** Copies what the person chose or pasted into the app's cache, and starts bringing it over. */
-suspend fun attach(context: Context, store: ConversationStore, uri: Uri) {
+/**
+ * Copies what the person chose or pasted into the app's cache, and starts bringing it over. Only
+ * what another app hands out is taken: a path could name one of this app's own files.
+ */
+fun attach(context: Context, store: ConversationStore, uris: List<Uri>) {
+    val offered = uris.filter { it.scheme == ContentResolver.SCHEME_CONTENT }
+    // All are counted before the first is asked for its name, so that none is left behind by Send.
+    store.naming += offered.size
+    store.launch {
+        for (uri in offered) {
+            try {
+                attach(context.applicationContext, store, uri)
+            } finally {
+                store.naming--
+            }
+        }
+    }
+}
+
+private suspend fun attach(context: Context, store: ConversationStore, uri: Uri) {
     val name = withContext(Dispatchers.IO) {
         runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -120,11 +138,10 @@ fun Composer(
 ) {
     val p = kala
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val field = rememberTextFieldState(store.draft)
+    val field = rememberSaveable(store.ref, saver = SavedText) { TextFieldState(store.draft) }
     Sync(store, field)
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        scope.launch { uris.forEach { attach(context, store, it) } }
+        attach(context, store, uris)
     }
     Column(Modifier.fillMaxWidth()) {
         Attachments(store)
@@ -150,8 +167,9 @@ fun Composer(
                         .semantics { contentDescription = placeholder }
                         .contentReceiver { content ->
                             content.consume { item ->
-                                val uri = item.uri ?: return@consume false
-                                scope.launch { attach(context, store, uri) }
+                                val uri = item.uri?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT }
+                                    ?: return@consume false
+                                attach(context, store, listOf(uri))
                                 true
                             }
                         },
@@ -201,6 +219,17 @@ fun Composer(
         }
     }
 }
+
+/**
+ * The field's text, kept through the end of the process unless it is so long that the system, which
+ * has to keep it, would end the app instead.
+ */
+private val SavedText = Saver<TextFieldState, Any>(
+    save = { if (it.text.length <= SAVED) with(TextFieldState.Saver) { save(it) } else null },
+    restore = { TextFieldState.Saver.restore(it) },
+)
+
+private const val SAVED = 20_000
 
 /** Keeps the field and the draft the same: the draft outlives the screen. */
 @Composable

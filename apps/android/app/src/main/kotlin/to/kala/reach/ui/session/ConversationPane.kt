@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -118,7 +119,8 @@ fun ConversationPane(
                         Modifier.fillMaxSize().testTag("conversation"),
                         state = list,
                         reverseLayout = true,
-                        verticalArrangement = Arrangement.spacedBy(Space.s, Alignment.Top),
+                        // One rhythm within a turn; more air only before what the person says.
+                        verticalArrangement = Arrangement.spacedBy(Space.xs, Alignment.Top),
                         contentPadding = PaddingValues(vertical = Space.s),
                     ) {
                         items(store.sending.asReversed(), key = { "sending-${it.id}" }) { SendingView(store, it) }
@@ -137,7 +139,7 @@ fun ConversationPane(
                 }
             }
             // A card taller than the room scrolls, so that the field below keeps its place.
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScroll(key(inCard) { rememberScrollState() })) {
                 cards.firstOrNull()?.let { AskCard(model, it, Modifier.padding(bottom = Space.xs)) }
                 if (cards.size > 1) {
                     Text(
