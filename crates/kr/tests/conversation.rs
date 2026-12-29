@@ -865,6 +865,12 @@ async fn a_phone_follows_a_real_shell() {
     shell.open("python3 -q").await;
     shell.say("6*7", Vec::new());
     shell.shows("42").await;
+    // A pull has nothing to scroll here, and brings no old line back.
+    let front = shell.now().front;
+    shell.core.scroll(shell.machine.clone(), shell.session.clone(), front, -3);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.say("100+1", Vec::new());
+    shell.shows(">>> 100+1").await;
     shell.button("screen/quit", None).await;
     shell.done("python3 -q").await;
     shell.prompt().await;

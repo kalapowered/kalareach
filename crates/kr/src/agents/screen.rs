@@ -259,6 +259,9 @@ impl Screen {
                 let step = if back { "\x1b[<64;1;1M" } else { "\x1b[<65;1;1M" };
                 step.repeat(count.div_ceil(3)).into()
             }
+            // What only reads lines has nothing above to scroll, and an arrow would bring back an
+            // old command.
+            None if !view.full_screen() => return Got::Done,
             None if page => key(if back { "pageup" } else { "pagedown" }),
             _ => key(if back { "up" } else { "down" }).repeat(count),
         };
