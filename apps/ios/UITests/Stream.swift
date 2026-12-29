@@ -12,7 +12,8 @@ final class StreamedReply: XCTestCase {
         app.launchArguments = ["-fake", "stream"]
         app.launch()
         let any = app.descendants(matching: .any)
-        any.matching(identifier: "not-now").firstMatch.tap()
+        let later = any.matching(identifier: "not-now").firstMatch
+        if later.waitForExistence(timeout: 3) { later.tap() }
         any.matching(identifier: "session-claude").firstMatch.tap()
         any.matching(identifier: "message-field").firstMatch.tap()
         app.typeText("Keep the totals in one place")
