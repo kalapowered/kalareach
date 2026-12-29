@@ -112,19 +112,21 @@ fn left(until: Option<Instant>) {
     let Some(until) = until else { return };
     let seconds = until.saturating_duration_since(Instant::now()).as_secs();
     let (minutes, seconds) = (seconds / 60, seconds % 60);
-    print!("\r\x1b[2K  It works once, for {minutes}:{seconds:02}. Press Ctrl+C to stop.");
+    print!(
+        "\r\x1b[2K  This code works once and expires in {minutes}:{seconds:02}. Press Ctrl+C to stop."
+    );
     let _ = stdout().flush();
 }
 
 /// For a person who starts at the computer, without the app.
 pub fn get_the_app() -> String {
-    format!("No app yet? Get it at {}", kr_brand::SITE.trim_start_matches("https://"))
+    format!("No app yet? Get it at {}/app", kr_brand::SITE.trim_start_matches("https://"))
 }
 
 fn block(code: &str, link: &str, again: bool, first: bool) -> String {
     let mut block = String::new();
     let intro = if again {
-        "That code is over. Scan this one in KalaReach, or type it."
+        "That code has expired. Here is a new one."
     } else {
         "Open KalaReach on your phone, then scan this or type the code."
     };

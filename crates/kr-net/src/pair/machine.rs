@@ -67,8 +67,6 @@ struct Tries {
     over: bool,
     /// The phone that was paired with this code.
     used_by: Option<EndpointId>,
-    /// Exchanges since then.
-    late: u8,
 }
 
 /// What a connection gets when its turn comes.
@@ -157,7 +155,7 @@ impl Offer {
             return Tried::Nothing;
         }
         named();
-        let Ok(_turn) = timeout(TURN, self.turn.lock()).await else {
+        let Ok(turn) = timeout(TURN, self.turn.lock()).await else {
             refuse(connection, &mut to, PairRefused::Busy).await;
             return Tried::Nothing;
         };
@@ -168,6 +166,9 @@ impl Offer {
         let started = match self.turn_of(connection.remote_id()) {
             Turn::Try(started) => started,
             Turn::Late => {
+                // There is nothing left to guess, so these are not counted and take no turns.
+                // Nobody can use them up to keep the next phone from hearing what happened.
+                drop(turn);
                 let proved = self.exchange(connection, &mut to, &mut from, &spake).await.is_ok();
                 let why = if proved { PairRefused::Used } else { PairRefused::Over };
                 refuse(connection, &mut to, why).await;
@@ -208,10 +209,7 @@ impl Offer {
         match tries.used_by {
             _ if expired => Turn::Nothing,
             // The phone that has the code already is nobody to warn of.
-            Some(used_by) if used_by != phone && tries.late < TRIES => {
-                tries.late += 1;
-                Turn::Late
-            }
+            Some(used_by) if used_by != phone => Turn::Late,
             Some(_) => Turn::Nothing,
             None if tries.over || tries.started >= TRIES => Turn::Nothing,
             None => {
