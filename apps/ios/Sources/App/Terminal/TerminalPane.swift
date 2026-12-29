@@ -9,6 +9,7 @@ struct TerminalPane: View {
     let session: Session?
 
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
     @AppStorage(TerminalText.key) private var textSize = TerminalText.usual
     @State private var terminal: TerminalController?
 
@@ -26,12 +27,9 @@ struct TerminalPane: View {
         .background(Color.tty)
         .onAppear {
             if terminal == nil {
-                terminal = TerminalController(core: model.core, ref: ref, front: session?.front ?? 0) {
-                    model.problem = $0
-                }
+                terminal = TerminalController(core: model.core, ref: ref) { model.problem = $0 } open: { openURL($0) }
             }
         }
         .onDisappear { terminal?.stop() }
-        .onChange(of: session?.front) { _, front in terminal?.front = front ?? 0 }
     }
 }

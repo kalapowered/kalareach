@@ -18,6 +18,7 @@ struct SessionView: View {
     /// Which way the last move between sessions went, so the pages slide that way.
     @State private var forward = true
     @State private var closing = false
+    @State private var web: WebTarget?
 
     init(ref: SessionRef) { _ref = State(initialValue: ref) }
 
@@ -50,10 +51,23 @@ struct SessionView: View {
             .animation(Motion.fade, value: pane)
         }
         .background(Color.ground.ignoresSafeArea())
+        .environment(\.openURL, OpenURLAction { url in
+            if let port = url.computerPort {
+                web = WebTarget(port: port, address: url.absoluteString)
+                return .handled
+            }
+            return url.opensOutside ? .systemAction : .discarded
+        })
+        .fullScreenCover(item: $web) { WebAppView(machine: ref.machine, port: $0.port, address: $0.address) }
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             model.onScreen = ref
             store.follow()
+        }
+        .onChange(of: model.terminalWanted, initial: true) { _, wanted in
+            guard wanted == ref else { return }
+            model.terminalWanted = nil
+            pane = .terminal
         }
         .onDisappear {
             if model.onScreen == ref { model.onScreen = nil }

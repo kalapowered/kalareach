@@ -15,10 +15,7 @@ final class TerminalController {
     private(set) var alt = Stick.off
     /// The size the session has now, from the machine.
     private(set) var size: TermSize?
-    /// The program that typing is meant for.
-    var front: UInt64 = 0
-
-    @ObservationIgnored let view = TerminalView(frame: .zero)
+    @ObservationIgnored let view = PhoneTerminalView(frame: .zero)
     @ObservationIgnored private var remote: RemoteTerminal?
     @ObservationIgnored private let core: any CoreProtocol
     @ObservationIgnored private var feeding = false
@@ -27,15 +24,20 @@ final class TerminalController {
     @ObservationIgnored private var lastTap: (key: String, at: Date)?
     /// Says something to the person.
     @ObservationIgnored fileprivate let tell: (String) -> Void
+    /// Opens an address that was tapped in the output.
+    @ObservationIgnored fileprivate let open: (URL) -> Void
 
-    init(core: any CoreProtocol, ref: SessionRef, front: UInt64, tell: @escaping (String) -> Void) {
+    init(
+        core: any CoreProtocol, ref: SessionRef, tell: @escaping (String) -> Void, open: @escaping (URL) -> Void
+    ) {
         self.tell = tell
+        self.open = open
         self.core = core
         self.ref = ref
-        self.front = front
         let delegate = Delegate(self)
         self.delegate = delegate
         view.terminalDelegate = delegate
+        view.pasting = { [weak self] in self?.paste() }
         view.inputAccessoryView = nil
         view.keyboardAppearance = .default
         view.allowMouseReporting = true
@@ -142,7 +144,9 @@ final class TerminalController {
     }
 
     func paste() {
-        guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+        // An escape in pasted text could end the paste and type a command of its own.
+        guard let text = UIPasteboard.general.string?.filter({ $0 != "\u{1B}" && $0 != "\u{9B}" }), !text.isEmpty
+        else { return }
         let bracketed = view.getTerminal().bracketedPasteMode
         let body = bracketed ? "\u{1B}[200~\(text)\u{1B}[201~" : text
         remote?.typeIn(bytes: Data(body.utf8))
@@ -193,8 +197,14 @@ final class TerminalController {
         func clipboardCopy(source: TerminalView, content: Data) {}
         func clipboardRead(source: TerminalView) -> Data? { nil }
         func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-            guard let url = URL(string: link), ["http", "https"].contains(url.scheme) else { return }
-            UIApplication.shared.open(url)
+            guard let url = URL(string: link), url.opensOutside else { return }
+            controller?.open(url)
         }
     }
+}
+
+/// The system's own Paste goes the same way as the key row's.
+final class PhoneTerminalView: TerminalView {
+    var pasting: () -> Void = {}
+    override func paste(_ sender: Any?) { pasting() }
 }

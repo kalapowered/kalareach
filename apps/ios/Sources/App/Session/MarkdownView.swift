@@ -131,6 +131,8 @@ enum Markdown {
             parsed[run.range].backgroundColor = Color.fill
         }
 
+        Links.link(&parsed)
+
         var blocks: [Block] = []
         /// The block that the last run went into.
         var last: Int?
