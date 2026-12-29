@@ -404,6 +404,24 @@ async fn the_next_start_and_the_notifications() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_app_that_was_deleted_starts_again_with_a_new_key() {
+    let fake = Fake::start().await;
+    let Phone { core, keep, folder, _watch, .. } = paired("reinstall", &fake).await;
+    drop((core, _watch));
+    let key = || keep.load("key".into()).ok().flatten().expect("a key");
+    let before = key();
+    let core = Core::new(setup(&folder), keep.clone()).expect("a core");
+    assert_eq!((key(), core.machines().len()), (before.clone(), 1));
+    drop(core);
+    // The app is deleted: its files go, and what the phone keeps for it stays.
+    std::fs::remove_dir_all(&folder).expect("removed");
+    let core = Core::new(setup(&folder), keep.clone()).expect("a core");
+    assert_ne!(key(), before);
+    assert!(core.machines().is_empty());
+    assert!(keep.load("machines".into()).ok().flatten().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_machine_that_is_paired_again_gets_a_new_pass() {
     let fake = Fake::start().await;
     let phone = paired("passes", &fake).await;

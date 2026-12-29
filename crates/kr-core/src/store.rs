@@ -37,6 +37,11 @@ impl Folder {
         self.path(name).exists()
     }
 
+    /// Certainly not there. Anything that only hides the file doesn't count.
+    pub(crate) fn lacks(&self, name: &str) -> bool {
+        matches!(self.path(name).try_exists(), Ok(false))
+    }
+
     /// The whole file or the old one, never half of one. Whoever writes a file writes it from one
     /// thread at a time.
     pub(crate) fn write(&self, name: &str, value: &impl Serialize) -> bool {
@@ -163,6 +168,16 @@ impl Secrets {
         let key = random::<32>();
         self.save(KEY, key.to_vec())?;
         Ok(SecretKey::from_bytes(&key))
+    }
+
+    /// Forgets what an earlier install left here. Nothing is touched while it can't be read.
+    pub(crate) fn forget(&self) -> Result<(), Trouble> {
+        if self.load(KEY)?.is_some() {
+            for name in [KEY, MACHINES, PHONE] {
+                self.keep.delete(name.into());
+            }
+        }
+        Ok(())
     }
 
     /// The key, without making one.

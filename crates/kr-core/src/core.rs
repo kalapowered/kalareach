@@ -13,7 +13,7 @@ use crate::remote::Tell;
 use crate::session::{
     Attachment, Conversation, ConversationListener, PaletteEntry, TransferProgress,
 };
-use crate::shared::Shared;
+use crate::shared::{self, Shared};
 use crate::store::{Folder, KeptPhone, Secrets, random_name};
 use crate::talk::TalkNews;
 use crate::terminal::{self, RemoteTerminal, TerminalScreen};
@@ -103,7 +103,7 @@ impl Core {
     pub fn new(setup: CoreSetup, keep: Arc<dyn SecretStore>) -> Result<Arc<Core>, Trouble> {
         let folder = Folder::new(&setup.folder)?;
         let secrets = Secrets::new(keep);
-        let key = secrets.key()?;
+        let key = shared::install_key(&folder, &secrets)?;
         let (name, system) = (setup.phone.clone(), setup.system.clone());
         // Only an answer from a notification needs this, and it can do without.
         let _ = secrets.set_phone(&KeptPhone { name, system, version: setup.version.clone() });

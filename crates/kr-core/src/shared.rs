@@ -16,6 +16,7 @@ use crate::store::{Folder, KeptMachine, Secrets};
 use crate::talk::{Talk, TalkNews};
 use crate::terminal::drawable;
 use crate::trouble::Trouble;
+use kr_net::iroh::SecretKey;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::plain_name;
 use kr_wire::{AskOver, Call, Event, Failure, Got, Machine, SessionKind};
@@ -73,6 +74,20 @@ pub(crate) struct Shared {
     save: Notify,
     /// Held while the files are written, so that an older state never follows a newer one.
     saving: Mutex<()>,
+}
+
+/// This phone's key, a new one with each install. A phone can keep secrets after its app is
+/// deleted, but never the app's files, so an app without the list of machines is a new one.
+pub(crate) fn install_key(folder: &Folder, secrets: &Secrets) -> Result<SecretKey, Trouble> {
+    let new = folder.lacks(MACHINES);
+    if new {
+        secrets.forget()?;
+    }
+    let key = secrets.key()?;
+    if new {
+        folder.write(MACHINES, &Saved::default());
+    }
+    Ok(key)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
