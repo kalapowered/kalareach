@@ -538,7 +538,9 @@ impl Task {
                     self.cx.hub.update(&self.cx.session, |live| {
                         live.state = SessionState::Working { since };
                         live.line.clone_from(&line);
-                        live.ran = ran::shown(whole);
+                        if !ran::leaves(whole) {
+                            live.ran = ran::shown(whole);
+                        }
                         live.info.active = since;
                         live.restored = false;
                     });

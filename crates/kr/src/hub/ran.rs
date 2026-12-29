@@ -24,6 +24,11 @@ pub fn shown(command: &str) -> String {
     }
 }
 
+/// Leaving a shell inside the shell says nothing about what was done there.
+pub fn leaves(command: &str) -> bool {
+    matches!(command.trim(), "exit" | "logout")
+}
+
 /// Whether this word of a command gives a secret away, or says that the next one does.
 fn secret(word: &str) -> bool {
     let word = word.to_lowercase();
