@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// A dialog that only the program's screen shows. With a numbered menu: what stands above it, and a
+// A dialog that only the program's screen shows. With a numbered menu: the dialog's own words, and a
 // button for each choice; the screen and its other keys are behind "More". Without one: its rows as
 // they stand, and a button for each key. The card stays until the screen is back to normal.
 
@@ -24,19 +24,31 @@ struct DialogAnswer: View {
     /// A numbered menu shows its choices; this shows the screen and the other keys as well.
     @State private var more = false
     @State private var wordsHeight: CGFloat = 0
+    /// Words that don't fit the card were scrolled to their start.
+    @State private var scrolled = false
+    @State private var readAll = false
 
     var body: some View {
         let choices = menuChoices(rows: rows, keys: keys)
         let numbered = !choices.isEmpty
         let others = keys.filter { key in !choices.contains { $0.key == key } }
+        let words = numbered ? menuRow.map { words(above: $0) } ?? "" : ""
+        // A choice is taken by somebody who had all of the question before them.
+        let read = words.isEmpty || wordsHeight > 0 && wordsHeight <= Self.window || readAll
         VStack(alignment: .leading, spacing: Space.s) {
             if numbered {
-                if let menuRow, case let words = words(above: menuRow), !words.isEmpty { question(words) }
+                if !words.isEmpty { question(words) }
+                if !read, wordsHeight > 0 {
+                    Text("Scroll up to read it all first")
+                        .font(Type.noteStrong)
+                        .foregroundStyle(.amberText)
+                        .accessibilityIdentifier("ask-cut")
+                }
             } else if !rows.isEmpty {
                 screen(menu: nil, id: "ask-rows")
             }
             VStack(spacing: Space.xs) {
-                ForEach(choices, id: \.key) { button($0) }
+                ForEach(choices, id: \.key) { button($0).disabled(!read) }
                 if !numbered { keypad(others, menu: false) }
             }
             .allowsHitTesting(still)
@@ -64,6 +76,10 @@ struct DialogAnswer: View {
         }
         // What was said about the screen before is over once it shows something else.
         .onChange(of: seen) { _, _ in failure = nil }
+        .onChange(of: words) { _, _ in
+            scrolled = false
+            readAll = false
+        }
         .task(id: seen) {
             still = false
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
@@ -82,6 +98,8 @@ struct DialogAnswer: View {
     }
 
     /// What stands above the menu, as words: the frames and rules drawn around them say nothing.
+    /// Every row with words stays. Where a dialog begins is not for the phone to guess: a cut could
+    /// lose its title, or the price of what Enter buys.
     private func words(above menu: Int) -> String {
         var lines: [String] = []
         for row in rows[..<menu] {
@@ -95,6 +113,7 @@ struct DialogAnswer: View {
         return lines.joined(separator: "\n")
     }
 
+    /// It opens at the end, which is what stands next to the choices.
     private func question(_ words: String) -> some View {
         ScrollView {
             Text(verbatim: words)
@@ -104,10 +123,17 @@ struct DialogAnswer: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wordsHeight = $0 }
         }
-        // What stands nearest to the choices is what they answer.
         .defaultScrollAnchor(.bottom)
         .scrollBounceBehavior(.basedOnSize)
         .fadingEdges()
+        .onScrollPhaseChange { _, phase, context in
+            if phase != .idle { scrolled = true }
+            if scrolled, context.geometry.visibleRect.minY < 1 { readAll = true }
+        }
+        // Where it stands before anyone scrolled says nothing about what was read.
+        .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.minY < 1 } action: { _, atStart in
+            if scrolled, atStart { readAll = true }
+        }
         .frame(height: min(wordsHeight == 0 ? 80 : wordsHeight, Self.window))
         .accessibilityIdentifier("ask-rows")
     }

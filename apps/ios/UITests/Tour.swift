@@ -274,6 +274,19 @@ class Screens: XCTestCase {
             .waitForNonExistence(timeout: 6), "the card stayed")
     }
 
+    func testDialogWithLongWords() {
+        open("dialog-tall")
+        XCTAssertTrue(exists("ask-rows"))
+        XCTAssertTrue(exists("ask-cut"))
+        XCTAssertFalse(app.buttons["key-1"].isEnabled, "a choice before its words were read")
+        shot("58-dialog-long-words")
+        let words = app.descendants(matching: .any).matching(identifier: "ask-rows").firstMatch
+        // One swipe too many would pull the sheet away.
+        for _ in 0..<6 where !app.buttons["key-1"].isEnabled { words.swipeDown() }
+        XCTAssertTrue(app.buttons["key-1"].wait(for: \.isEnabled, toEqual: true, timeout: 6))
+        shot("59-dialog-long-words-read")
+    }
+
     func testDialogWithoutNumbers() {
         open("dialog-list")
         XCTAssertTrue(exists("ask-rows"))

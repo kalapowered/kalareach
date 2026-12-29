@@ -168,6 +168,19 @@ enum FakeData {
         return ask
     }
 
+    /// A dialog whose own words don't fit above its choices, under older talk.
+    static var tall: Ask {
+        var ask = trust
+        let talk = (1...12).map { "● Older talk, line \($0)" }
+        let words = (1...16).map { "The tool will do step \($0) of its plan." }
+        ask.what = .inTerminal(
+            text: "Codex asks to use a tool",
+            rows: talk + [String(repeating: "─", count: 40), " Allow the tool to run?", ""] + words
+                + ["", "❯ 1. Yes", "  2. No"],
+            keys: ["1", "2", "up", "down", "enter", "esc"], seen: 1)
+        return ask
+    }
+
     /// A screen that only the computer may say yes to.
     static var sale: Ask {
         var ask = trust
@@ -254,6 +267,8 @@ enum FakeData {
             cards[0].asks = [ask]
         case "dialog-long":
             cards[0].asks = [picker]
+        case "dialog-tall":
+            cards[0].asks = [tall]
         case "dialog-esc":
             cards[0].asks = [sale]
         case "newapp":
