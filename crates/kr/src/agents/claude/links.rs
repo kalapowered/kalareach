@@ -3,11 +3,9 @@
 //! Web apps that Claude Code starts: a port that something of its listens on after a command of
 //! its shell, and didn't before.
 
-use super::text::short;
 use crate::system;
 use kr_wire::What;
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -20,9 +18,9 @@ const LATER: Duration = Duration::from_secs(5);
 pub struct Links {
     /// What listened before the command that is watched.
     before: BTreeSet<u16>,
-    /// The command whose ports are wanted, and until when.
-    watch: Option<(String, Instant)>,
-    up: BTreeMap<u16, String>,
+    /// Until when the ports of a command are wanted, and whether that command has run.
+    watch: Option<(Instant, bool)>,
+    up: BTreeSet<u16>,
     looked: Option<Instant>,
     looking: bool,
 }
@@ -32,19 +30,19 @@ impl Links {
     pub fn command_starts(&mut self) -> bool {
         let quiet = self.watch.is_none();
         if quiet {
-            self.watch = Some((String::new(), Instant::now() + AFTER_COMMAND));
+            self.watch = Some((Instant::now() + AFTER_COMMAND, false));
             self.looking = true;
         }
         quiet
     }
 
-    pub fn command_ran(&mut self, command: &str) {
-        self.watch = Some((short(command, 80), Instant::now() + AFTER_COMMAND));
+    pub fn command_ran(&mut self) {
+        self.watch = Some((Instant::now() + AFTER_COMMAND, true));
     }
 
     /// True when it is time to look.
     pub fn due(&mut self) -> bool {
-        if self.watch.as_ref().is_some_and(|(_, until)| Instant::now() > *until) {
+        if self.watch.is_some_and(|(until, _)| Instant::now() > until) {
             self.watch = None;
         }
         let every = match (&self.watch, self.up.is_empty()) {
@@ -67,24 +65,23 @@ impl Links {
     pub fn found(&mut self, ports: &BTreeSet<u16>) -> Vec<(String, What)> {
         self.looking = false;
         self.looked = Some(Instant::now());
-        let item = |port: u16, title: &str, up: bool| {
+        let item = |port: u16, up: bool| {
             let url = format!("http://localhost:{port}");
-            (format!("link:{port}"), What::Link { url, port, title: title.to_owned(), up })
+            (format!("link:{port}"), What::Link { url, port, title: String::new(), up })
         };
         let mut out = Vec::new();
-        self.up.retain(|&port, title| {
+        self.up.retain(|&port| {
             let still = ports.contains(&port);
             if !still {
-                out.push(item(port, title, false));
+                out.push(item(port, false));
             }
             still
         });
-        // A command that hasn't run yet has no name, and what is new then isn't its doing.
-        if let Some((title, _)) = self.watch.as_ref().filter(|(title, _)| !title.is_empty()) {
+        // Before the command has run, what is new isn't its doing.
+        if self.watch.is_some_and(|(_, ran)| ran) {
             for &port in ports.difference(&self.before) {
-                if let Entry::Vacant(new) = self.up.entry(port) {
-                    new.insert(title.clone());
-                    out.push(item(port, title, true));
+                if self.up.insert(port) {
+                    out.push(item(port, true));
                 }
             }
         }

@@ -316,8 +316,7 @@ impl Follow {
                 let call = event["tool_use_id"].as_str().unwrap_or_default();
                 self.settle_call(call, &agent, tool, &event["tool_input"], &how);
                 if tool == "Bash" {
-                    let command = event["tool_input"]["command"].as_str().unwrap_or_default();
-                    self.links.command_ran(command);
+                    self.links.command_ran();
                 }
             }
             "PermissionRequest" => self.ask(id, &event, reply),

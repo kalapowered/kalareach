@@ -102,6 +102,10 @@ impl Talk {
         })
     }
 
+    pub fn item(&self, id: &str) -> Option<&Item> {
+        self.items.iter().rev().find(|item| item.id == id)
+    }
+
     /// Items before a place, the nearest `limit` of them, and whether there are more.
     pub fn before(&self, place: u64, limit: usize) -> (Vec<Item>, bool) {
         let end = self.items.partition_point(|item| item.place < place);

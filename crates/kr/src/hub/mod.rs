@@ -35,7 +35,7 @@ use crate::link::Link;
 use crate::system;
 use kr_wire::{
     Ask, AskWhat, Call, Event, Got, InstalledApp, Item, Machine, ScreenText, Session, SessionKind,
-    SessionState, TermSize,
+    SessionState, TermSize, What,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -546,6 +546,28 @@ impl Hub {
         live.dirty = true;
         live.wake.notify_one();
         self.send(event);
+    }
+
+    /// What the card of a web app is called now.
+    fn link_title(&self, session: &str, id: &str) -> Option<String> {
+        let state = self.state();
+        match &state.sessions.get(session)?.talk.item(id)?.what {
+            What::Link { title, .. } => Some(title.clone()),
+            _ => None,
+        }
+    }
+
+    fn name_link(&self, session: &str, id: &str, name: String) {
+        let Some(mut item) = self.live(session, |live| live.talk.item(id).cloned()).flatten()
+        else {
+            return;
+        };
+        if let What::Link { title, .. } = &mut item.what
+            && *title != name
+        {
+            *title = name;
+            self.put(session, item);
+        }
     }
 
     fn written(&self, session: &str, id_start: &str) -> Vec<(String, String)> {

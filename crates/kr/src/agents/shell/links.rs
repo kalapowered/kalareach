@@ -44,7 +44,7 @@ async fn watch(cx: Cx, watched: Arc<Mutex<BTreeSet<u16>>>, url: String, port: u1
         return;
     }
     loop {
-        let link = What::Link { url: url.clone(), port, title: format!("localhost:{port}"), up };
+        let link = What::Link { url: url.clone(), port, title: String::new(), up };
         cx.put(format!("link-{port}"), link);
         loop {
             sleep(Duration::from_secs(2)).await;
