@@ -14,6 +14,8 @@ struct Message {
     id: String,
     parts: BTreeMap<u64, String>,
     writing: bool,
+    /// The last piece has come, so this is all of it.
+    whole: bool,
     /// The transcript has it, so pieces that come late change nothing.
     done: bool,
 }
@@ -42,9 +44,13 @@ impl Live {
         let id = event["message_id"].as_str()?;
         let delta = event["delta"].as_str()?;
         let at = self.messages.iter().position(|message| message.id == id).unwrap_or_else(|| {
-            let new =
-                Message { id: id.to_owned(), parts: BTreeMap::new(), writing: true, done: false };
-            self.messages.push(new);
+            self.messages.push(Message {
+                id: id.to_owned(),
+                parts: BTreeMap::new(),
+                writing: true,
+                whole: false,
+                done: false,
+            });
             if self.messages.len() > KEPT {
                 self.messages.remove(0);
             }
@@ -52,7 +58,8 @@ impl Live {
         });
         let message = &mut self.messages[at];
         message.parts.insert(event["index"].as_u64().unwrap_or(0), delta.to_owned());
-        message.writing &= event["final"] != true;
+        message.whole |= event["final"] == true;
+        message.writing &= !message.whole;
         let text = message.text();
         let told = self.told.iter().any(|told| told.starts_with(&text));
         (!message.done && !told && !text.is_empty()).then(|| message.item())
@@ -62,7 +69,8 @@ impl Live {
     pub fn taken(&mut self, text: &str) -> Option<String> {
         let shown = self.messages.iter_mut().filter(|message| !message.done).find(|message| {
             let shown = message.text();
-            shown == text || message.writing && !shown.is_empty() && text.starts_with(&shown)
+            // The turn may end, and the transcript be read, before the last piece is here.
+            shown == text || !message.whole && !shown.is_empty() && text.starts_with(&shown)
         });
         match shown {
             Some(message) => {
@@ -93,5 +101,19 @@ impl Live {
     /// A new turn may say again what an earlier one said.
     pub fn new_turn(&mut self) {
         self.told.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Live;
+    use serde_json::json;
+
+    #[test]
+    fn a_turn_that_ends_before_the_last_piece_leaves_one_message() {
+        let mut live = Live::default();
+        live.piece(&json!({ "message_id": "m", "index": 0, "delta": "Done.", "final": false }));
+        live.stop();
+        assert_eq!(live.taken("Done. All is well."), Some("live:m".to_owned()));
     }
 }
