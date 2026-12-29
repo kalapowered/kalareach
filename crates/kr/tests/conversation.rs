@@ -119,6 +119,14 @@ termios.tcsetattr(0, termios.TCSADRAIN, before)
 print(answer[5:-1].decode())
 "#;
 
+const WEB: &str = r#"
+import http.server, socketserver, sys
+at = ("127.0.0.1", int(sys.argv[1]))
+with socketserver.TCPServer(at, http.server.SimpleHTTPRequestHandler) as server:
+    print("http://127.0.0.1:%d/" % at[1])
+    server.serve_forever()
+"#;
+
 struct Shell {
     core: Arc<Core>,
     phone: Arc<Phone>,
@@ -501,7 +509,10 @@ async fn a_phone_follows_a_real_shell() {
 
     // A web app gets a link while it listens.
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let server = format!("python3 -u -m http.server {port} --bind 127.0.0.1");
+    // Not `python3 -m http.server`: it looks up the machine's own name before it listens, which
+    // takes half a minute on some Macs.
+    std::fs::write(work.join("web.py"), WEB).unwrap();
+    let server = format!("python3 -u web.py {port}");
     shell.say(&server, Vec::new());
     let link = |up: bool| {
         shell.items().into_iter().any(|item| {
