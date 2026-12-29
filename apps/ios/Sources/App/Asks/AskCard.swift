@@ -52,6 +52,7 @@ struct AskCard: View {
                             open: open, title: wants(title), detail: detail, why: why, diff: diff, always: always)
                     }
             case .question(let questions):
+                headline("\(open.ask.appName) asks")
                 QuestionAnswer(
                     open: open, questions: questions, answering: answering,
                     limit: roomy ? .infinity : screenHeight == .compact ? 100 : 280)

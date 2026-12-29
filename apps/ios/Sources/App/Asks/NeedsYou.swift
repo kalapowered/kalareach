@@ -103,7 +103,8 @@ private struct NeedsYouView: View {
                 Text("Needs you").font(Type.askTitle).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if queue.count > 1 {
-                    Text("\(queue.count) waiting").font(Type.note).foregroundStyle(.inkThird)
+                    // The one shown is the first of those still waiting.
+                    Text("1 of \(queue.count)").font(Type.note).foregroundStyle(.inkThird)
                 }
             }
             Button {
