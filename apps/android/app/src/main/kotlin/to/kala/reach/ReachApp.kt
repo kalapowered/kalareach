@@ -11,6 +11,9 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import java.io.File
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Prefs
 import to.kala.reach.model.WebStores
@@ -49,6 +52,20 @@ class ReachApp : Application() {
         model?.core?.active(front || held > 0)
     }
 
+    /**
+     * Somebody who leaves right after pairing still gets notifications: what is left of setting them
+     * up is done before the connections close, as far as Android lets an app that is away run on.
+     */
+    private fun finishPushSetup(model: AppModel) {
+        fun unfinished() = PushSetup.busy || model.core.pushBusy()
+        if (!unfinished()) return
+        val release = hold()
+        scope.launch {
+            withTimeoutOrNull(20_000) { while (!front && unfinished()) delay(200) }
+            release()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         CoreFactory.prepare(this)
@@ -77,6 +94,7 @@ class ReachApp : Application() {
 
             override fun onStop(owner: LifecycleOwner) {
                 front = false
+                finishPushSetup(model)
                 activate()
             }
         })

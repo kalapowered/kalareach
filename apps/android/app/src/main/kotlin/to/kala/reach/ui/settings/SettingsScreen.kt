@@ -56,6 +56,7 @@ import to.kala.reach.push.PushSetup
 import to.kala.reach.ui.home.PageTitle
 import to.kala.reach.ui.home.machineStanding
 import to.kala.reach.ui.rememberNow
+import uniffi.kr_core.MachineLink
 
 @Composable
 fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
@@ -68,6 +69,13 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
         allowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
         onPauseOrDispose {}
     }
+    // Machines that don't have what they need to send notifications, and aren't getting it now.
+    val waiting = remember(now) { model.core.pushWaiting().toSet() }
+    val settingUp = remember(now) { model.core.pushBusy() }
+    val told = allowed && (prefs.notifyNeeds || prefs.notifyFinished)
+    val unreached = model.machines.filter { it.machine.id in waiting && !(settingUp && it.link == MachineLink.Connected) }
+    val failure = PushSetup.failure
+    fun tryAgain() = PushSetup.refresh(context, model)
     LazyColumn(modifier.testTag("settings"), contentPadding = PaddingValues(bottom = Space.xl)) {
         item { PageTitle(stringResource(R.string.settings)) }
 
@@ -113,6 +121,27 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
             SwitchRow(stringResource(R.string.when_finishes), null, prefs.notifyFinished) {
                 prefs.notifyFinished = it
                 PushSetup.refresh(context, model)
+            }
+        }
+        if (told && failure != null) {
+            item {
+                PlainRow(trailing = { TextAction(stringResource(R.string.try_again), ::tryAgain) }) {
+                    TitleAndNote(failure, null, p.danger)
+                }
+            }
+        } else if (told) {
+            items(unreached, key = { "unreached-${it.machine.id}" }) { card ->
+                PlainRow(trailing = if (card.link == MachineLink.Connected) {
+                    { TextAction(stringResource(R.string.try_again), ::tryAgain) }
+                } else {
+                    null
+                }) {
+                    TitleAndNote(
+                        stringResource(R.string.push_waiting, card.machine.name),
+                        if (card.link == MachineLink.Connected) null else stringResource(R.string.push_waiting_note),
+                        p.inkSecond,
+                    )
+                }
             }
         }
 
