@@ -93,7 +93,7 @@ fn hold(start: Start) -> io::Result<()> {
     let closed = Arc::new(AtomicBool::new(false));
     let system = System { console: console.clone(), shell: pid, closed: closed.clone() };
     let holder = Holder::new(State::new(size, due), Box::new(system), crate::random(), facts);
-    holder.types(typed)?;
+    holder.types(Keys(typed))?;
     accept(&holder, listener)?;
     let last = Arc::new(AtomicU64::new(holder::now()));
     let (code, ended) = mpsc::channel();
@@ -280,6 +280,27 @@ fn watch(
     .map(drop)
 }
 
+/// The pseudoconsole keeps a lone Escape until more input comes, as it may start a sequence: a
+/// phone's Esc would do nothing until the next key. So it is sent the way Windows Terminal sends a
+/// key, as down and up.
+struct Keys<W>(W);
+
+const ESCAPE: &[u8] = b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_";
+
+impl<W: Write> Write for Keys<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes == b"\x1b" {
+            self.0.write_all(ESCAPE)?;
+            return Ok(1);
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 /// Puts everything the pseudoconsole prints into the ring, until it ends.
 fn read(
     holder: &Arc<Holder>,
@@ -381,8 +402,18 @@ fn quiet() -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::ShellTitle;
+    use super::{ESCAPE, Keys, ShellTitle};
+    use std::io::Write as _;
     use std::path::Path;
+
+    #[test]
+    fn a_lone_escape_goes_in_as_a_key_and_anything_else_as_it_is() {
+        let mut keys = Keys(Vec::new());
+        for typed in [b"\x1b".as_slice(), b"\x1b[A", b"a\x1b", b"\x1b"] {
+            keys.write_all(typed).unwrap();
+        }
+        assert_eq!(keys.0, [ESCAPE, b"\x1b[A", b"a\x1b", ESCAPE].concat());
+    }
 
     #[test]
     fn a_title_that_is_the_shells_path_is_left_out_and_then_named() {
