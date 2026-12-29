@@ -63,6 +63,7 @@ struct SessionView: View {
         .onAppear {
             model.onScreen = ref
             model.shown = ref
+            model.inTerminal = pane == .terminal ? ref : nil
             store.follow()
         }
         .onChange(of: model.terminalWanted, initial: true) { _, wanted in
@@ -71,7 +72,9 @@ struct SessionView: View {
             web = nil
             pane = .terminal
         }
+        .onChange(of: [pane == .terminal ? ref : nil], initial: true) { _, now in model.inTerminal = now[0] }
         .onDisappear {
+            if model.inTerminal == ref { model.inTerminal = nil }
             if model.onScreen == ref { model.onScreen = nil }
             model.typing = false
             store.stop()

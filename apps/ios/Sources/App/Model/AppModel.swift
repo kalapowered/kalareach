@@ -67,6 +67,11 @@ final class AppModel {
     var onScreen: SessionRef?
     /// The session of the screen at the top of the path, also while a web app covers it.
     @ObservationIgnored var shown: SessionRef?
+    /// The session whose Terminal is in front: its asks don't show there, so the sheet brings them.
+    var inTerminal: SessionRef?
+
+    /// Whether the screen shows what this session asks already, as a card in its conversation.
+    func hasCard(_ ref: SessionRef) -> Bool { ref == onScreen && ref != inTerminal }
     /// The keyboard is up for a session, so a sheet must not jump in front of the typing.
     var typing = false
     /// The session whose Terminal was asked for, until its screen has turned to it.
