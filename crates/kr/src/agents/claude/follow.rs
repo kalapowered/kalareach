@@ -57,8 +57,10 @@ const SETTLING: Duration = Duration::from_secs(20);
 const CHOSEN: Duration = Duration::from_secs(2);
 /// How much of the end of a long transcript is read when it is opened.
 const TAIL: u64 = 4 * 1024 * 1024;
+/// How far back a conversation that is opened anew is read, at most.
+const FURTHEST: u64 = 16 * TAIL;
 /// How many items of an earlier conversation are shown.
-const HISTORY: usize = 400;
+const HISTORY: usize = 1000;
 /// The most of one run's output that a phone gets.
 const OUTPUT: usize = 512 * 1024;
 /// How long a message waits for Claude Code to connect before it fails.
@@ -773,31 +775,18 @@ impl Follow {
 
     /// Reads a transcript from the start of its end. Lines before `shown` have their items already.
     fn load(&mut self, path: PathBuf, shown: u64) {
-        let before = std::mem::take(&mut self.reading);
-        self.reading.carry(before);
-        // Where Claude Code keeps its plans, beside its conversations.
-        let config = path.ancestors().nth(3);
-        self.reading.plans = config.map(|config| config.join("plans")).unwrap_or_default();
-        self.outputs.clear();
         let length = std::fs::metadata(&path).map_or(0, |file| file.len());
-        let start = lines::start_of(&path, length.saturating_sub(TAIL));
-        let (lines, end) = lines::after(&path, start, u64::MAX);
-        let mut entries: Vec<Entry> = Vec::new();
-        let mut places: BTreeMap<String, usize> = BTreeMap::new();
-        for (place, line) in lines {
-            for entry in self.reading.line(place, &line) {
-                if place < shown {
-                    if let Some(output) = entry.output_at {
-                        self.outputs.insert(entry.id, output);
-                    }
-                } else if let Some(&at) = places.get(&entry.id) {
-                    entries[at] = entry;
-                } else {
-                    places.insert(entry.id.clone(), entries.len());
-                    entries.push(entry);
-                }
+        // A conversation that is opened anew is read back until there is enough to scroll
+        // through: pictures and large results make a few entries of many bytes.
+        let mut back = TAIL;
+        let (entries, end) = loop {
+            let start = lines::start_of(&path, length.saturating_sub(back));
+            let (entries, end) = self.read_from(&path, start, shown);
+            if shown > 0 || start == 0 || back >= FURTHEST || entries.len() >= HISTORY {
+                break (entries, end);
             }
-        }
+            back *= 4;
+        };
         let mut entries = entries.split_off(entries.len().saturating_sub(HISTORY));
         // Messages that were shown while they were written keep the id that they got then. The
         // newest first: of two with the same words, the older one may be gone.
@@ -827,6 +816,41 @@ impl Follow {
         self.path = Some(path);
         self.read = end;
         self.keep();
+    }
+
+    /// What the lines from `start` on make, and where they end.
+    fn read_from(&mut self, path: &Path, start: u64, shown: u64) -> (Vec<Entry>, u64) {
+        let before = std::mem::take(&mut self.reading);
+        self.reading.carry(before);
+        // Where Claude Code keeps its plans, beside its conversations.
+        let config = path.ancestors().nth(3);
+        self.reading.plans = config.map(|config| config.join("plans")).unwrap_or_default();
+        self.outputs.clear();
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut places: BTreeMap<String, usize> = BTreeMap::new();
+        let mut place = start;
+        loop {
+            // A piece at a time, so that the whole of it is never in memory.
+            let (lines, end) = lines::after(path, place, 2 * TAIL);
+            if end == place {
+                return (entries, end);
+            }
+            for (at, line) in lines {
+                for entry in self.reading.line(at, &line) {
+                    if at < shown {
+                        if let Some(output) = entry.output_at {
+                            self.outputs.insert(entry.id, output);
+                        }
+                    } else if let Some(&known) = places.get(&entry.id) {
+                        entries[known] = entry;
+                    } else {
+                        places.insert(entry.id.clone(), entries.len());
+                        entries.push(entry);
+                    }
+                }
+            }
+            place = end;
+        }
     }
 
     /// The new lines of the transcript.
