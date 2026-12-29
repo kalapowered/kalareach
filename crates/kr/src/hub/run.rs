@@ -6,7 +6,7 @@
 use super::{Hub, Staying, attach, list, log, settings, start};
 use crate::{agents, link, paths, push, shell, system, update};
 use kr_wire::{Event, Machine, MachineSettings};
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,13 +39,13 @@ fn run() -> anyhow::Result<()> {
             return Err(error);
         }
     };
-    // Its pipe and the events that ask it for something have names that nobody can know before.
-    #[cfg(windows)]
-    renumber(&paths::main_socket())?;
     // Before anything else: a new version that can't start gives way to the old one. Only the one
     // that got the lock counts as a start.
     update::on_start();
     log::start();
+    // Its pipe and the events that ask it for something have names that nobody can know before.
+    #[cfg(windows)]
+    renumber(&paths::main_socket())?;
     #[cfg(unix)]
     system::room_for_files();
     #[cfg(windows)]
@@ -83,8 +83,13 @@ fn prepare() -> anyhow::Result<Option<File>> {
     // Windows can't turn one main process into its successor, so that one waits for the lock.
     if cfg!(windows) && std::env::args().any(|arg| arg == "--replace") {
         lock.lock()?;
-    } else if lock.try_lock().is_err() {
-        return Ok(None);
+    } else {
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            // Not a sign that one runs: it counts as a start that failed.
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
     }
     Ok(Some(lock))
 }
