@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::push::PushPass;
+use crate::{
+    Answer, App, Ask, AskOver, FileRef, Item, Machine, MachineSettings, Phone, Screen, Session,
+    Size, Spot,
+};
+use serde::{Deserialize, Serialize};
+
+/// The first frame on every stream that the app opens.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "open", rename_all = "snake_case")]
+pub enum Open {
+    Control {
+        hello: Hello,
+    },
+    Terminal {
+        session: String,
+        /// The next byte this screen needs. Nothing for a fresh start.
+        #[serde(default)]
+        from: Option<u64>,
+        /// The size that would fit this screen.
+        size: Size,
+        /// Stays the same when this screen reconnects, so its input isn't typed twice.
+        screen: String,
+    },
+    Upload {
+        session: String,
+        name: String,
+        size: u64,
+    },
+    Download {
+        path: String,
+    },
+    Forward {
+        port: u16,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hello {
+    pub wire: u32,
+    /// Version of the app, for example "0.1.0 (122700)".
+    pub app: String,
+    /// The phone's name, for example "Riley's iPhone".
+    pub name: String,
+    /// For example "iOS 27.2".
+    pub system: String,
+}
+
+/// The machine's first frame on a terminal, download or forward stream, and its last on an upload.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "opened", rename_all = "snake_case")]
+pub enum Opened {
+    /// [`term`](crate::term) frames follow.
+    Terminal {
+        size: Size,
+    },
+    /// The file's bytes follow.
+    Sending {
+        file: FileRef,
+    },
+    /// The file is on the machine at this path.
+    Uploaded {
+        file: FileRef,
+    },
+    /// The TCP connection's bytes follow.
+    Forwarding,
+    No {
+        failure: Failure,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// From the app on the control stream. The machine answers each with one [`Event::Reply`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    pub id: u64,
+    /// The same for a retry. The machine does a key once and gives a retry the first reply.
+    #[serde(default)]
+    pub key: Option<String>,
+    pub call: Call,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Call {
+    /// Send this session's conversation, from a revision that I have, and keep it coming.
+    Follow {
+        session: String,
+        /// The conversation my revision belongs to.
+        #[serde(default)]
+        epoch: String,
+        #[serde(default)]
+        after: u64,
+    },
+    Unfollow {
+        session: String,
+    },
+    /// Items before one that I have.
+    Older {
+        session: String,
+        before: u64,
+        limit: u32,
+    },
+    /// The whole output of a run.
+    Output {
+        session: String,
+        item: String,
+    },
+    Start {
+        /// Nothing for a plain shell.
+        #[serde(default)]
+        app: Option<String>,
+        #[serde(default)]
+        folder: Option<String>,
+        /// Open a window on the machine's screen.
+        #[serde(default)]
+        window: bool,
+    },
+    Close {
+        session: String,
+    },
+    /// Type this into the program in front and submit it.
+    Say {
+        session: String,
+        text: String,
+        /// Paths that uploads gave back.
+        #[serde(default)]
+        files: Vec<String>,
+        #[serde(default)]
+        when: When,
+    },
+    /// A button of the palette.
+    Run {
+        session: String,
+        command: String,
+        #[serde(default)]
+        value: Option<String>,
+    },
+    /// Keys for a full-screen program: "up", "ctrl+o", "alt+right", "enter", or a character.
+    Press {
+        session: String,
+        keys: Vec<String>,
+    },
+    MoveCursor {
+        session: String,
+        to: Spot,
+    },
+    Scroll {
+        session: String,
+        rows: i32,
+    },
+    Answer {
+        ask: String,
+        answer: Answer,
+    },
+    /// I have looked at it, so "finished" becomes "idle".
+    Seen {
+        session: String,
+    },
+    /// Folders to start in: recent ones, or those that begin with what I typed.
+    Folders {
+        #[serde(default)]
+        like: String,
+    },
+    Phones,
+    RemovePhone {
+        phone: String,
+    },
+    /// Forget me.
+    Leave,
+    SetPush {
+        #[serde(default)]
+        pass: Option<PushPass>,
+    },
+    SetSettings {
+        settings: MachineSettings,
+    },
+    Rename {
+        name: String,
+    },
+    /// I have seen that this program is new.
+    AppSeen {
+        app: String,
+    },
+    Ping,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum When {
+    /// Now if it is idle, otherwise after what it does now.
+    #[default]
+    Queue,
+    /// Interrupt what it does now.
+    Now,
+}
+
+/// From the machine on the control stream. `Welcome` is the first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    Welcome {
+        wire: u32,
+        machine: Machine,
+        sessions: Vec<Session>,
+        asks: Vec<Ask>,
+        apps: Vec<App>,
+    },
+    Reply {
+        id: u64,
+        got: Got,
+    },
+    Machine {
+        machine: Machine,
+    },
+    Apps {
+        apps: Vec<App>,
+    },
+    /// A new or changed session.
+    Session {
+        session: Session,
+    },
+    Ended {
+        session: String,
+    },
+    Ask {
+        ask: Ask,
+    },
+    AskOver {
+        ask: String,
+        over: AskOver,
+    },
+    Items {
+        session: String,
+        epoch: String,
+        /// Forget what you have, this starts again.
+        #[serde(default)]
+        fresh: bool,
+        /// There are older ones.
+        #[serde(default)]
+        older: bool,
+        items: Vec<Item>,
+    },
+    Screen {
+        session: String,
+        screen: Screen,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "got", rename_all = "snake_case")]
+pub enum Got {
+    Done,
+    Started {
+        session: String,
+    },
+    Items {
+        items: Vec<Item>,
+        older: bool,
+    },
+    Text {
+        text: String,
+    },
+    Folders {
+        folders: Vec<String>,
+    },
+    Phones {
+        phones: Vec<Phone>,
+    },
+    No {
+        failure: Failure,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why something didn't happen. `text` is for people.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Failure {
+    pub why: Why,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum Why {
+    /// The session, file or ask isn't there any more.
+    Gone,
+    /// Somebody answered before you.
+    AlreadyAnswered,
+    /// Nothing listens on that port.
+    NothingThere,
+    TooBig,
+    /// The program in front can't do that now.
+    NotNow,
+    /// This `kr` is too old for that.
+    Unsupported,
+    #[serde(other)]
+    Other,
+}
+
+/// Why the machine closed the connection, as the QUIC application error code.
+pub mod closed {
+    /// This phone isn't paired, or was removed.
+    pub const NOT_PAIRED: u32 = 1;
+    /// The app is too old for this `kr`.
+    pub const APP_TOO_OLD: u32 = 2;
+    /// The machine updates or stops. Try again in a second.
+    pub const RESTARTING: u32 = 3;
+}

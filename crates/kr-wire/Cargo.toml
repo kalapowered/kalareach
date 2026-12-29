@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "kr-wire"
+description = "What KalaReach's apps and machines say to each other"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[features]
+# Lets the phone apps use these types directly from Swift and Kotlin.
+uniffi = ["dep:uniffi"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uniffi = { version = "0.33", optional = true }
+
+[lints]
+workspace = true

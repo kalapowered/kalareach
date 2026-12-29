@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the KalaReach apps and `kr` say to each other.
+//!
+//! One iroh connection per machine. The app opens every stream. The first frame on a stream is an
+//! [`Open`] that says what the stream is for. A frame is a big-endian `u32` length and that many
+//! bytes of JSON. After its first frame:
+//!
+//! - a control stream carries [`Request`] frames from the app and [`Event`] frames from the machine;
+//! - a terminal stream carries [`term`] frames both ways;
+//! - an upload carries the file's bytes from the app, then one [`Uploaded`] frame from the machine;
+//! - a download carries one [`Sending`] frame, then the file's bytes from the machine;
+//! - a forward carries the raw bytes of one TCP connection both ways.
+//!
+//! Rules for changes: fields and variants are only ever added, new fields have a default, and
+//! readers ignore what they don't know. A new `kr` has to work with the app from the release before.
+
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();
+
+mod ask;
+mod frame;
+mod item;
+mod palette;
+pub mod push;
+mod session;
+mod talk;
+pub mod term;
+
+pub use ask::*;
+pub use frame::*;
+pub use item::*;
+pub use palette::*;
+pub use session::*;
+pub use talk::*;
+
+/// The protocol of a paired phone's connection.
+pub const ALPN: &[u8] = b"kalareach/1";
+/// The protocol of a phone that wants to pair with a code.
+pub const PAIR_ALPN: &[u8] = b"kalareach-pair/1";
+/// Goes up when something is added that the other side may want to know about.
+pub const WIRE: u32 = 1;
+
+/// Milliseconds since 1970.
+pub type Millis = u64;

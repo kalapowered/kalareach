@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use serde::{Deserialize, Serialize};
+
+/// One button of the command palette. The machine says what there is, the app orders it by use.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Command {
+    /// Stays the same between versions, because the app counts uses and keeps pins by it:
+    /// "claude/model", "nano/save", "start/claude".
+    pub id: String,
+    /// "Model", "Save", "Start Claude Code".
+    pub name: String,
+    /// What it is in the terminal: "/model", "^O".
+    #[serde(default)]
+    pub hint: String,
+    /// One name from a fixed list that the apps have pictures for. Empty for none.
+    #[serde(default)]
+    pub icon: String,
+    pub does: Does,
+    /// The order before the person has used anything. Lower comes first.
+    #[serde(default)]
+    pub order: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum Does {
+    /// Runs when it is tapped.
+    Run,
+    /// Shows these first and runs with the one that is picked.
+    Pick {
+        choices: Vec<PickChoice>,
+        #[serde(default)]
+        now: Option<String>,
+    },
+    /// Asks for a line of text first and runs with it.
+    Fill { hint: String },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PickChoice {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub detail: String,
+}
