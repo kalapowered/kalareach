@@ -8,9 +8,13 @@ struct WelcomeView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var type
     @State private var windows = false
+    /// Some computers, Ubuntu among them, come without curl.
+    @State private var wget = false
     @State private var copied = false
 
-    private var line: String { windows ? Brand.installWindows : Brand.installUnix }
+    private var line: String {
+        windows ? Brand.installWindows : wget ? Brand.installUnixWget : Brand.installUnix
+    }
 
     /// Broken before the address and nowhere else, so that the pipe stays with its command.
     private var shown: String {
@@ -37,7 +41,7 @@ struct WelcomeView: View {
                     .padding(.horizontal, Space.page)
 
                 VStack(alignment: .leading, spacing: Space.l) {
-                    step(1, "Run this on your computer") { install }
+                    step(1, "Run this in a terminal on your computer") { install }
                     step(2, "Scan the code it shows") {
                         Text("Or type its 8 characters.").font(Type.second).foregroundStyle(.inkSecond)
                     }
@@ -116,6 +120,14 @@ struct WelcomeView: View {
                 .accessibilityIdentifier("install-line")
 
             Text("Type it as one line.").font(Type.note).foregroundStyle(.inkThird)
+            if !windows {
+                Button(wget ? "Use curl instead" : "No curl? Use wget") { wget.toggle() }
+                    .font(Type.note)
+                    .foregroundStyle(.sageText)
+                    .buttonStyle(PressStyle())
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("no-curl")
+            }
 
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Space.l) { carry }

@@ -13,6 +13,7 @@ enum Brand {
     static let wordmarkFont = "KalaRegular"
 
     static let installUnix = "curl -fsSL https://reach.kala.to/install | sh"
+    static let installUnixWget = "wget -qO- https://reach.kala.to/install | sh"
     static let installWindows = "irm https://reach.kala.to/install.ps1 | iex"
     static let pairScheme = "kalareach"
 
