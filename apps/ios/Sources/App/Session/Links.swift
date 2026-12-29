@@ -23,6 +23,31 @@ enum Links {
     private nonisolated(unsafe) static let local =
         /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):[0-9]{2,5}(?:[\/?#][^\s"'`<>()\[\]]*)?/
 
+    /// A web address written out, or one of the computer without the "http://".
+    private nonisolated(unsafe) static let written =
+        /https?:\/\/[^\s"'`<>]+|(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):[0-9]{2,5}(?:[\/?#][^\s"'`<>]*)?/
+
+    /// The web addresses in a line of plain text, where each is and what it opens.
+    static func addresses(in line: String) -> [(range: Range<String.Index>, url: URL)] {
+        line.matches(of: written).compactMap { match in
+            var address = match.output
+            if !address.hasPrefix("http") {
+                let before = line[..<match.range.lowerBound].last
+                if let before, before.isLetter || before.isNumber || "-.@/:".contains(before) { return nil }
+            }
+            // A full stop or a bracket that only follows it in the sentence isn't part of it.
+            while let last = address.last,
+                  ".,;:!?]}*_".contains(last)
+                      || last == ")" && address.filter({ $0 == ")" }).count > address.filter({ $0 == "(" }).count
+            {
+                address.removeLast()
+            }
+            let scheme = address.hasPrefix("http") ? "" : "http://"
+            guard let url = URL(string: scheme + address) else { return nil }
+            return (match.range.lowerBound..<address.endIndex, url)
+        }
+    }
+
     /// Makes those addresses in agent text tappable, also in code within a line. Code blocks stay as
     /// they are.
     static func link(_ text: inout AttributedString) {

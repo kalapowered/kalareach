@@ -192,8 +192,16 @@ private fun address(found: String): String {
     return found.take(end)
 }
 
+private fun url(shown: String) = if (shown.startsWith("http")) shown else "http://$shown"
+
+/** The web addresses in a line of plain text, where each is and what it opens. */
+fun addresses(line: String): List<Pair<IntRange, String>> = ADDRESS.findAll(line).map {
+    val shown = address(it.value)
+    (it.range.first until it.range.first + shown.length) to url(shown)
+}.toList()
+
 private fun AnnotatedString.Builder.linked(shown: String, link: TextLinkStyles, onLink: (String) -> Unit) {
-    val url = if (shown.startsWith("http")) shown else "http://$shown"
+    val url = url(shown)
     withLink(LinkAnnotation.Clickable(url, link) { onLink(url) }) { append(shown) }
 }
 

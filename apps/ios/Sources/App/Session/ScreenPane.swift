@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// A full-screen program such as nano as its text: a tap moves the cursor there, a hold picks it up so
-// that it follows the finger, and pulling past the top or the bottom scrolls the program. The view
-// follows the cursor, unless a hand has just moved it.
+// A full-screen program such as nano as its text: a tap moves the cursor there, or opens the web
+// address under the finger. A hold picks the cursor up so that it follows the finger, and pulling past
+// the top or the bottom scrolls the program. The view follows the cursor, unless a hand has just
+// moved it.
 
 import SwiftUI
 
@@ -10,10 +11,13 @@ struct ScreenPane: View {
     let store: ConversationStore
     let screen: ScreenText
     let session: Session?
+    /// A file is being edited, where a tap on an address puts the cursor there as anywhere else.
+    let editing: Bool
     /// Counts what the person did that moves the cursor.
     let acted: Int
 
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
     @AppStorage(TerminalText.key) private var textSize = TerminalText.usual
     @ScaledMetric(relativeTo: .footnote) private var scale: CGFloat = 1
     /// The place the cursor was last sent to while a finger holds it.
@@ -38,7 +42,7 @@ struct ScreenPane: View {
                 ZStack(alignment: .topLeading) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(screen.rows.enumerated()), id: \.offset) { _, row in
-                            Text(Ansi.attributed(row.isEmpty ? " " : row))
+                            line(row)
                                 .font(Font(font))
                                 .lineLimit(1)
                                 .fixedSize()
@@ -58,7 +62,11 @@ struct ScreenPane: View {
                     alignment: .topLeading)
                 .contentShape(Rectangle())
                 .onTapGesture(coordinateSpace: .local) { point in
-                    if let spot = spot(point, cell: cell) { move(to: spot) }
+                    if let url = address(at: point, cell: cell) {
+                        openURL(url)
+                    } else if let spot = spot(point, cell: cell) {
+                        move(to: spot)
+                    }
                 }
                 .gesture(Hold(
                     began: { point in
@@ -109,6 +117,34 @@ struct ScreenPane: View {
             }
         }
         .background(Color.tty)
+    }
+
+    /// A row of the screen, its web addresses underlined.
+    private func line(_ row: String) -> some View {
+        var text = Ansi.attributed(row.isEmpty ? " " : row)
+        let plain = String(text.characters)
+        let found = editing ? [] : Links.addresses(in: plain)
+        for (range, _) in found {
+            let start = text.characters.index(
+                text.startIndex, offsetBy: plain.distance(from: plain.startIndex, to: range.lowerBound))
+            let end = text.characters.index(start, offsetBy: plain.distance(from: range.lowerBound, to: range.upperBound))
+            text[start..<end].underlineStyle = .single
+        }
+        return Text(text).accessibilityActions {
+            ForEach(found.map(\.url), id: \.self) { url in
+                Button("Open \(url.absoluteString)") { openURL(url) }
+            }
+        }
+    }
+
+    /// The web address drawn under a point.
+    private func address(at point: CGPoint, cell: CGSize) -> URL? {
+        let row = Int((point.y / cell.height).rounded(.down))
+        guard !editing, screen.rows.indices.contains(row) else { return nil }
+        let line = Ansi.plain(screen.rows[row])
+        // Measured as drawn: a wide character takes more than a column.
+        func x(_ end: String.Index) -> CGFloat { (String(line[..<end]) as NSString).size(withAttributes: [.font: font]).width }
+        return Links.addresses(in: line).first { (x($0.range.lowerBound)...x($0.range.upperBound)).contains(point.x) }?.url
     }
 
     private func spot(_ point: CGPoint, cell: CGSize) -> Spot? {

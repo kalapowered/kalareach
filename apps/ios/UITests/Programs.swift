@@ -89,6 +89,20 @@ extension Real {
         shot("s15-picked")
     }
 
+    /// A web address on a full-screen program's screen opens with a tap. The folder also holds
+    /// `urls.txt`, which names a page that is served on the machine at port 8765.
+    func testAddressOnScreenOpens() throws {
+        let folder = try desk()
+        say("less \(folder)/urls.txt")
+        let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'localhost:8765'")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 20), "no address on the screen")
+        shot("s20-address")
+        line.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)).tap()
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20), "the page didn't open")
+        Thread.sleep(forTimeInterval: 3)
+        shot("s21-page")
+    }
+
     private func attachPhoto() {
         tap("attach")
         app.buttons["Photo Library"].firstMatch.tap()

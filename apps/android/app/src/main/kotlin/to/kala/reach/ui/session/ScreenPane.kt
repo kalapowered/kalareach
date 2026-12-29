@@ -54,9 +54,14 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -95,6 +100,8 @@ fun ScreenPane(
     val p = kala
     val screen = store.screen
     val front = session.front
+    // A file is being edited, not only shown.
+    val editing = commands.entries.any { it.command.id.endsWith("/save") }
     val hand = remember { Hand() }
     // Counts what the person did that moves the cursor, after which the view follows again.
     var acted by remember { mutableIntStateOf(0) }
@@ -108,7 +115,7 @@ fun ScreenPane(
         Column(Modifier.weight(1f).fillMaxWidth()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (screen != null) {
-                    Rows(model, store, front, screen, hand, acted)
+                    Rows(model, store, front, screen, editing, hand, acted)
                 } else {
                     // Until the program's text arrives, say so and offer the terminal, which has it now.
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -134,7 +141,6 @@ fun ScreenPane(
         Unsent(store)
         // While something is being typed on a low screen, the program's text needs the room.
         if (!cramped()) {
-            val editing = commands.entries.any { it.command.id.endsWith("/save") }
             CommandRow(commands, working = false, bigStarts = false, openPalette) { keyElsewhere(it, editing) }
         }
         Row(
@@ -198,8 +204,9 @@ private fun keyElsewhere(id: String, editing: Boolean): Boolean {
 
 /**
  * The program's lines with their numbers; the cursor's line is tinted and the cursor shown. A tap
- * puts the cursor there, a long press picks it up to be dragged, and pulling past either end
- * scrolls the program.
+ * puts the cursor there, or opens the web address under the finger. A long press picks the cursor
+ * up to be dragged, and pulling past either end scrolls the program. In a file that is being edited
+ * a tap on an address puts the cursor there too.
  */
 @Composable
 private fun Rows(
@@ -207,6 +214,7 @@ private fun Rows(
     store: ConversationStore,
     front: ULong,
     screen: ScreenText,
+    editing: Boolean,
     hand: Hand,
     acted: Int,
 ) {
@@ -259,7 +267,10 @@ private fun Rows(
                         waitForUpOrCancellation().also { taken = it == null }
                     }
                     if (up != null) {
-                        lines.cell(up.position)?.let(::move)
+                        lines.cell(up.position)?.let { cell ->
+                            val address = lines.address(cell)
+                            if (address != null) openLink(model, store.ref, address) else move(cell)
+                        }
                     } else if (!taken) {
                         hand.holds = true
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -300,16 +311,28 @@ private fun Rows(
                     color = p.inkSecond, textAlign = TextAlign.End,
                 )
                 val styled = ansi(raw, p.dark, p.ink, p.ground)
-                val text = if (cursor == null) styled else buildAnnotatedString {
-                    val at = offsetOf(styled.text, cursor.col.toInt())
+                val links = remember(styled.text, editing) { if (editing) emptyList() else addresses(styled.text) }
+                lines.links[row] = links
+                val open = stringResource(R.string.open)
+                val text = buildAnnotatedString {
                     append(styled)
-                    while (length < at + 1) append(' ')
-                    val end = at + Character.charCount(Character.codePointAt(toAnnotatedString(), at))
-                    addStyle(androidx.compose.ui.text.SpanStyle(background = p.sageText, color = p.ground), at, end)
+                    links.forEach { (at, _) ->
+                        addStyle(SpanStyle(textDecoration = TextDecoration.Underline), at.first, at.last + 1)
+                    }
+                    if (cursor != null) {
+                        val at = offsetOf(styled.text, cursor.col.toInt())
+                        while (length < at + 1) append(' ')
+                        val end = at + Character.charCount(Character.codePointAt(toAnnotatedString(), at))
+                        addStyle(SpanStyle(background = p.sageText, color = p.ground), at, end)
+                    }
                 }
                 Text(
                     text,
-                    Modifier.weight(1f).heightIn(min = 20.dp).onPlaced { lines.places[row] = it },
+                    Modifier.weight(1f).heightIn(min = 20.dp).onPlaced { lines.places[row] = it }.semantics {
+                        customActions = links.map { (_, address) ->
+                            CustomAccessibilityAction("$open $address") { openLink(model, store.ref, address); true }
+                        }
+                    },
                     style = Type.mono, onTextLayout = { lines.layouts[row] = it },
                 )
             }
@@ -334,6 +357,14 @@ private class Lines {
     var count = 0
     val places = HashMap<Int, LayoutCoordinates>()
     val layouts = HashMap<Int, TextLayoutResult>()
+    val links = HashMap<Int, List<Pair<IntRange, String>>>()
+
+    /** The web address at a row and column. */
+    fun address(cell: Pair<Int, Int>): String? {
+        val line = layouts[cell.first]?.layoutInput?.text?.text ?: return null
+        val at = offsetOf(line, cell.second)
+        return links[cell.first]?.firstOrNull { at in it.first }?.second
+    }
 
     /** The top and the bottom of the line that a column of a row is drawn on, from the first row. */
     fun span(row: Int, col: Int): Pair<Int, Int>? {

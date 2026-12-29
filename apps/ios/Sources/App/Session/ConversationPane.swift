@@ -27,7 +27,8 @@ struct ConversationPane: View {
         Group {
             if let commands {
                 if let screen = store.screen {
-                    ScreenPane(store: store, screen: screen, session: session, acted: acted)
+                    let editing = commands.shown.contains { $0.command.id.hasSuffix("/save") }
+                    ScreenPane(store: store, screen: screen, session: session, editing: editing, acted: acted)
                 } else {
                     ItemList(
                         store: store, session: session, commands: commands, openTerminal: openTerminal,
