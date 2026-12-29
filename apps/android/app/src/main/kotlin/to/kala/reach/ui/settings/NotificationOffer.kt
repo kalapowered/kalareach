@@ -4,6 +4,14 @@
 
 package to.kala.reach.ui.settings
 
+import to.kala.reach.design.KalaSheet
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.size
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,9 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -43,12 +49,19 @@ fun NotificationOffer(model: AppModel) {
         done()
         PushSetup.refresh(context, model)
     }
-    ModalBottomSheet(onDismissRequest = ::done, sheetState = rememberModalBottomSheetState(), containerColor = p.sheet) {
-        Column(Modifier.navigationBarsPadding().padding(horizontal = Space.page).testTag("notification-offer")) {
-            Text(stringResource(R.string.notify_title), Modifier.semantics { heading() }, style = Type.sheetTitle)
+    KalaSheet(onDismiss = ::done) {
+        Column(
+            Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = Space.page).testTag("notification-offer"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(Icons.Rounded.NotificationsActive, null, Modifier.padding(vertical = Space.xs).size(40.dp), tint = p.amberText)
+            Text(
+                stringResource(R.string.notify_title), Modifier.padding(top = Space.xs).semantics { heading() },
+                style = Type.sheetTitle, textAlign = TextAlign.Center,
+            )
             Text(
                 stringResource(R.string.notify_why), Modifier.padding(top = Space.xs, bottom = Space.l),
-                style = Type.body, color = p.inkSecond,
+                style = Type.body, color = p.inkSecond, textAlign = TextAlign.Center,
             )
             KalaButton(stringResource(R.string.allow_notifications), {
                 if (Build.VERSION.SDK_INT >= 33) {

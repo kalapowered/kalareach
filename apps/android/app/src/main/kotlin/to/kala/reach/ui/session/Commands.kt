@@ -5,6 +5,7 @@
 
 package to.kala.reach.ui.session
 
+import to.kala.reach.design.KalaSheet
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -32,10 +33,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -151,7 +150,7 @@ fun PaletteSheet(commands: Commands, title: String, onDismiss: () -> Unit) {
     val pinned = commands.entries.filter { it.pinned && !it.hidden }
     val rest = commands.entries.filter { !it.pinned && !it.hidden }
     val hidden = commands.entries.filter { it.hidden }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(), containerColor = p.sheet) {
+    KalaSheet(onDismiss = onDismiss) {
         LazyColumn(Modifier.navigationBarsPadding()) {
             item {
                 Column(Modifier.padding(horizontal = Space.page)) {
@@ -234,7 +233,7 @@ fun CommandQuestions(commands: Commands) {
     val p = kala
     commands.picking?.let { command ->
         val pick = command.does as? Does.Pick ?: return@let
-        ModalBottomSheet(onDismissRequest = { commands.picking = null }, containerColor = p.sheet) {
+        KalaSheet(onDismiss = { commands.picking = null }) {
             Column(Modifier.navigationBarsPadding()) {
                 Text(command.name, Modifier.padding(horizontal = Space.page).semantics { heading() }, style = Type.sheetTitle)
                 if (command.hint.isNotBlank()) {

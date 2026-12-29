@@ -4,11 +4,8 @@
 
 package to.kala.reach.ui.asks
 
-import androidx.compose.foundation.background
+import to.kala.reach.design.KalaSheet
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,7 +13,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -27,8 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -76,19 +70,13 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
         is AskWhat.Question -> asked ?: stringResource(R.string.program_has_question, open.ask.appName)
         else -> stringResource(R.string.program_needs_you, open.ask.appName)
     }
-    ModalBottomSheet(
-        onDismissRequest = { model.putAside(open.id) },
-        sheetState = sheet,
-        containerColor = p.sheet,
-        // The handle is part of the washed column, so that the light starts at the top of the sheet.
-        dragHandle = null,
+    KalaSheet(
+        onDismiss = { model.putAside(open.id) },
+        state = sheet,
+        wash = sheetWash(),
         modifier = Modifier.semantics { paneTitle = title },
     ) {
-        Column(Modifier.background(sheetWash()).navigationBarsPadding().padding(horizontal = Space.page).testTag("needs-you")) {
-            Box(
-                Modifier.align(Alignment.CenterHorizontally).padding(top = Space.s, bottom = Space.m)
-                    .size(36.dp, 4.dp).clip(CircleShape).background(p.fillStrong),
-            )
+        Column(Modifier.navigationBarsPadding().padding(horizontal = Space.page).testTag("needs-you")) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                     Leaf()

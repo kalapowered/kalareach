@@ -4,6 +4,15 @@
 
 package to.kala.reach.design
 
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.focusable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -303,5 +312,34 @@ fun TitleAndNote(title: String, note: String?, titleColor: Color = kala.ink, mon
     Column {
         Text(title, style = if (mono) Type.mono else Type.body, color = titleColor)
         if (note != null) Text(note, style = Type.footnote, color = kala.inkThird)
+    }
+}
+
+/**
+ * A sheet from the bottom with a plain handle. The sheet itself takes the focus as it opens, so that
+ * neither the handle nor a button looks picked out; a keyboard's Tab moves on from there.
+ */
+@Composable
+fun KalaSheet(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    state: SheetState = rememberModalBottomSheetState(),
+    wash: Brush? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val p = kala
+    val own = remember { FocusRequester() }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss, sheetState = state, containerColor = p.sheet, dragHandle = null,
+        modifier = modifier,
+    ) {
+        Column((if (wash != null) Modifier.background(wash) else Modifier).focusRequester(own).focusable()) {
+            Box(
+                Modifier.align(Alignment.CenterHorizontally).padding(top = Space.s, bottom = Space.m)
+                    .size(36.dp, 4.dp).clip(CircleShape).background(p.fillStrong),
+            )
+            content()
+        }
+        LaunchedEffect(Unit) { runCatching { own.requestFocus() } }
     }
 }

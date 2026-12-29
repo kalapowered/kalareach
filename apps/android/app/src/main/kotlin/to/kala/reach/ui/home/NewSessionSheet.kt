@@ -4,6 +4,7 @@
 
 package to.kala.reach.ui.home
 
+import to.kala.reach.design.KalaSheet
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,7 +30,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -88,7 +88,7 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
     val card = machine?.let(model::card)
     val chosen = card?.apps?.firstOrNull { it.id == app }
 
-    ModalBottomSheet(onDismissRequest = { model.newSession = null }, sheetState = sheet, containerColor = p.sheet) {
+    KalaSheet(onDismiss = { model.newSession = null }, state = sheet) {
         Column(Modifier.navigationBarsPadding()) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Text(
@@ -205,7 +205,7 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
     val home = card.machine.home
     // With nothing used here before, the home folder is where a session starts.
     val usual = if (model.prefs.lastFolder(id) == null) listOf(home) else emptyList()
-    val rows = if (typing) found else (listOfNotNull(selected) + usual + recent).distinct().take(5)
+    val rows = if (typing) found else (listOfNotNull(selected) + usual + recent).distinct().take(4)
     if (typing) {
         OutlinedTextField(
             like, { like = it; onSelect(it.ifBlank { null }) },
