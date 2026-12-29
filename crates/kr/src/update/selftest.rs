@@ -29,8 +29,14 @@ fn check() -> anyhow::Result<()> {
     crate::web::client().context("no secure connections")?;
     #[cfg(unix)]
     unix::session()?;
+    #[cfg(windows)]
+    windows::session()?;
     Ok(())
 }
+
+#[cfg(windows)]
+#[path = "selftest_windows.rs"]
+mod windows;
 
 #[cfg(unix)]
 mod unix {
