@@ -53,6 +53,7 @@ import to.kala.reach.design.KalaButton
 import to.kala.reach.design.ButtonKind
 import to.kala.reach.design.Space
 import to.kala.reach.design.Type
+import to.kala.reach.design.fadeBottom
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.ConversationStore
@@ -117,7 +118,8 @@ fun ConversationPane(
 
     Column(modifier) {
         Column(Modifier.weight(1f).fillMaxWidth()) {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            // What runs on under a card fades out above it.
+            Box(Modifier.weight(1f).fillMaxWidth().fadeBottom(cards.isNotEmpty())) {
                 if (empty) {
                     Empty(session, commands)
                 } else {
@@ -127,7 +129,8 @@ fun ConversationPane(
                         reverseLayout = true,
                         // One rhythm within a turn; more air only before what the person says.
                         verticalArrangement = Arrangement.spacedBy(Space.xs, Alignment.Top),
-                        contentPadding = PaddingValues(vertical = Space.s),
+                        // Room for the fade, so that the newest line is never in it.
+                        contentPadding = PaddingValues(top = Space.s, bottom = if (cards.isEmpty()) Space.s else Space.l),
                     ) {
                         items(store.sending.asReversed(), key = { "sending-${it.id}" }) { SendingView(store, it) }
                         items(items, key = { it.id }, contentType = { it.what::class }) { item ->
@@ -146,13 +149,7 @@ fun ConversationPane(
             }
             // A card taller than the room scrolls, so that the field below keeps its place.
             Column(Modifier.verticalScroll(key(inCard) { rememberScrollState() })) {
-                cards.firstOrNull()?.let { AskCard(model, it, Modifier.padding(bottom = Space.xs)) }
-                if (cards.size > 1) {
-                    Text(
-                        stringResource(R.string.and_more_waiting, cards.size - 1),
-                        Modifier.fillMaxWidth(), style = Type.caption, color = kala.inkThird, textAlign = TextAlign.Center,
-                    )
-                }
+                cards.firstOrNull()?.let { AskCard(model, it, cards.size, Modifier.padding(bottom = Space.xs)) }
             }
         }
         ProblemLine(model)

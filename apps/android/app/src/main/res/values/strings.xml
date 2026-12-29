@@ -20,7 +20,6 @@
     <string name="too_long">Too long to show here</string>
     <string name="app_now_on">%1$s is now on %2$s</string>
     <string name="scroll_to_allow">Read to the end to allow</string>
-    <string name="and_more_waiting">and %1$d more waiting</string>
     <string name="another_folder">Another folder</string>
     <string name="answer_on_computer">Answer this one on the computer.</string>
     <string name="answer_title">Send this answer?</string>
@@ -136,6 +135,7 @@
     <string name="open">Open</string>
     <string name="open_conversation">Open the conversation</string>
     <string name="open_file">Open the file</string>
+    <string name="one_of">1 of %1$d</string>
     <string name="open_settings">Open settings</string>
     <string name="open_terminal">Open the terminal</string>
     <string name="open_window">Open a window on the computer</string>
@@ -275,10 +275,6 @@
     <plurals name="lines_show_all">
         <item quantity="one">%1$d line, show all</item>
         <item quantity="other">%1$d lines, show all</item>
-    </plurals>
-    <plurals name="more_waiting">
-        <item quantity="one">%1$d more waiting</item>
-        <item quantity="other">%1$d more waiting</item>
     </plurals>
     <plurals name="span_days">
         <item quantity="one">%1$d day</item>

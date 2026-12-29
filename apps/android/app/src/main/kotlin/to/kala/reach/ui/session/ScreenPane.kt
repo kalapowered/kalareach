@@ -106,8 +106,9 @@ fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, comm
                 )
             }
             // A card taller than the room scrolls, so that the field below keeps its place.
-            model.cards(store.ref).firstOrNull()?.let {
-                AskCard(model, it, Modifier.verticalScroll(key(it.id) { rememberScrollState() }).padding(bottom = Space.xs))
+            val cards = model.cards(store.ref)
+            cards.firstOrNull()?.let {
+                AskCard(model, it, cards.size, Modifier.verticalScroll(key(it.id) { rememberScrollState() }).padding(bottom = Space.xs))
             }
         }
         ProblemLine(model)

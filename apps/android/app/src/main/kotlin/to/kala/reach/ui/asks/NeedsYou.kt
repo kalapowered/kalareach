@@ -26,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
@@ -83,10 +82,15 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(key(open.id) { rememberScrollState() })) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                     Leaf()
+                    val span = Words.span(res, now - open.ask.since.toLong())
                     Text(
-                        stringResource(R.string.waiting_for, Words.span(res, now - open.ask.since.toLong())),
-                        style = Type.footnoteStrong, color = p.amberText,
+                        // A question's title is the question itself, so the line above says who asks.
+                        if (open.ask.what is AskWhat.Question) stringResource(
+                            R.string.waiting_line, stringResource(R.string.program_asks, open.ask.appName), span)
+                        else stringResource(R.string.waiting_for, span),
+                        Modifier.weight(1f), style = Type.footnoteStrong, color = p.amberText,
                     )
+                    if (others > 0) Text(stringResource(R.string.one_of, others + 1), style = Type.footnote, color = p.inkThird)
                 }
                 Text(title, Modifier.padding(top = Space.xs).semantics { heading() }, style = Type.sheetTitle)
                 Text(
@@ -103,12 +107,6 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
                     }
                     AskBody(model, open, compact = false)
                 }
-            }
-            if (others > 0) {
-                Text(
-                    pluralStringResource(R.plurals.more_waiting, others, others),
-                    Modifier.fillMaxWidth().padding(top = Space.xs), style = Type.footnote, color = p.inkThird,
-                )
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextAction(stringResource(R.string.not_now), { model.putAside(open.id) })

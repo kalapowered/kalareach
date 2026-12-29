@@ -7,6 +7,7 @@ package to.kala.reach.ui.asks
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -56,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import to.kala.reach.R
 import to.kala.reach.design.ButtonKind
 import to.kala.reach.design.CodeBlock
+import to.kala.reach.design.IconAction
 import to.kala.reach.design.KalaButton
 import to.kala.reach.design.Leaf
 import to.kala.reach.design.Radius
@@ -78,36 +81,40 @@ import uniffi.kr_wire.QuestionReply
 /** Whether the card can show a question as its headline, which has no place to scroll. */
 private fun headline(text: String) = text.length <= 140 && text.count { it == '\n' } < 3
 
-/** The card at the bottom of a conversation: as small as it can be. */
+/** The card at the bottom of a conversation: as small as it can be. [waiting] counts it too. */
 @Composable
-fun AskCard(model: AppModel, open: OpenAsk, modifier: Modifier = Modifier) {
+fun AskCard(model: AppModel, open: OpenAsk, waiting: Int, modifier: Modifier = Modifier) {
     val p = kala
+    val shape = RoundedCornerShape(Radius.block)
     Column(
         modifier
             .fillMaxWidth()
             .padding(horizontal = Space.s)
-            .clip(RoundedCornerShape(Radius.block))
+            .clip(shape)
             .background(p.surface)
             .background(washBrush())
-            .padding(start = Space.m, end = Space.m, top = Space.s, bottom = Space.xxs)
+            .border(1.dp, p.amber.copy(alpha = 0.55f), shape)
+            .padding(start = Space.m, end = Space.m, top = Space.s, bottom = Space.s)
             .testTag("ask-card"),
     ) {
         Overtaken(model, open)?.let {
-            Text(it, style = Type.secondaryStrong, modifier = Modifier.padding(vertical = Space.s))
+            Text(it, style = Type.secondaryStrong, modifier = Modifier.padding(vertical = Space.xxs))
             return@Column
         }
         val what = open.ask.what
         val line = when (what) {
             is AskWhat.Permission -> stringResource(R.string.program_wants, open.ask.appName, what.title.replaceFirstChar { it.lowercase() })
-            // A short question is its own headline.
-            is AskWhat.Question -> what.questions.singleOrNull()?.text?.takeIf(::headline)
-                ?: stringResource(R.string.program_asks, open.ask.appName)
+            is AskWhat.Question -> stringResource(R.string.program_asks, open.ask.appName)
             else -> stringResource(R.string.program_needs_you, open.ask.appName)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
             Leaf()
-            // A question is never cut: what is asked has to be there before it is answered.
-            Text(line, style = Type.secondaryStrong, maxLines = if (what is AskWhat.Question) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+            Text(line, Modifier.weight(1f), style = Type.secondaryStrong, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (waiting > 1) Text(stringResource(R.string.one_of, waiting), style = Type.footnote, color = p.inkThird)
+        }
+        // A short question is the headline, in full: what is asked has to be there before it is answered.
+        (what as? AskWhat.Question)?.questions?.singleOrNull()?.text?.takeIf(::headline)?.let {
+            Text(it, Modifier.padding(top = Space.xxs), style = Type.bodyStrong)
         }
         AskBody(model, open, compact = true)
     }
@@ -166,6 +173,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     // No fingerprint here: only an unlocked phone shows the app, and whoever has it could as well
     // type into the terminal. A notification's Allow still asks.
     fun allow(always: String?) = model.answer(open, Answer.Allow(always))
+    val still = remember(open.id) { Still() }
 
     // Nobody allows what they can't read: not what was cut, and not before the end of what
     // scrolls has been on screen.
@@ -181,15 +189,12 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
 
     if (what.detail.isNotBlank()) {
         // In full; a long one scrolls inside its own place.
-        if (compact) {
-            Box(Modifier.fillMaxWidth().heightIn(max = 112.dp).verticalScroll(detail).padding(vertical = 6.dp)) {
-                Text(what.detail, style = Type.mono)
-            }
-        } else {
-            CodeBlock(Modifier.fillMaxWidth().padding(vertical = Space.xs).heightIn(max = 200.dp), scroll = false) {
-                Box(Modifier.verticalScroll(detail)) {
-                    Text(what.detail, style = Type.mono, color = p.blockText)
-                }
+        CodeBlock(
+            Modifier.fillMaxWidth().padding(vertical = Space.xs).heightIn(max = if (compact) 128.dp else 200.dp),
+            scroll = false,
+        ) {
+            Box(Modifier.verticalScroll(detail)) {
+                Text(what.detail, style = Type.mono, color = p.blockText)
             }
         }
     }
@@ -222,38 +227,45 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     }
     val sending = answering?.state == Answering.State.Sending
     val done = answering?.state == Answering.State.Done
-    Row(horizontalArrangement = Arrangement.spacedBy(Space.xs), modifier = Modifier.fillMaxWidth()) {
+    Row(
+        Modifier.fillMaxWidth().watched(still),
+        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         val height = if (compact) 48.dp else 54.dp
         val denied = done && answering?.allows == false
         val allowed = done && answering?.allows == true
         KalaButton(
             stringResource(if (denied) R.string.denied else R.string.deny),
-            { model.answer(open, Answer.Deny(null)) },
+            { if (still.counts()) model.answer(open, Answer.Deny(null)) },
             Modifier.weight(1f).testTag("deny"), kind = ButtonKind.Quiet, height = height,
             enabled = !sending && !done, icon = if (denied) Icons.Rounded.Check else null,
         )
         if (!cut) {
             KalaButton(
                 stringResource(if (allowed) R.string.allowed else if (sending && answering?.allows == true) R.string.sending else R.string.allow),
-                { allow(null) },
+                { if (still.counts()) allow(null) },
                 Modifier.weight(1f).testTag("allow"), height = height,
                 enabled = read && !sending && !done, icon = if (allowed) Icons.Rounded.Check else null,
             )
         }
-    }
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        TextAction(stringResource(R.string.more), { more = true }, color = p.inkSecond, enabled = !sending && !done)
-        DropdownMenu(more, { more = false }) {
-            for (choice in if (read && !cut) what.always else emptyList()) {
-                // The detail says for how long and where, which the name alone may not.
-                DropdownMenuItem({
-                    Column {
-                        Text(choice.name)
-                        if (choice.detail.isNotBlank()) Text(choice.detail, style = Type.footnote, color = p.inkThird)
-                    }
-                }, { more = false; allow(choice.id) })
+        Box {
+            IconAction(
+                Icons.Rounded.MoreHoriz, stringResource(R.string.more), { more = true },
+                ground = p.fillStrong, size = 48.dp, enabled = !sending && !done,
+            )
+            DropdownMenu(more, { more = false }) {
+                for (choice in if (read && !cut) what.always else emptyList()) {
+                    // The detail says for how long and where, which the name alone may not.
+                    DropdownMenuItem({
+                        Column {
+                            Text(choice.name)
+                            if (choice.detail.isNotBlank()) Text(choice.detail, style = Type.footnote, color = p.inkThird)
+                        }
+                    }, { more = false; allow(choice.id) })
+                }
+                DropdownMenuItem({ Text(stringResource(R.string.tell_instead)) }, { more = false; say = "" })
             }
-            DropdownMenuItem({ Text(stringResource(R.string.tell_instead)) }, { more = false; say = "" })
         }
     }
 }

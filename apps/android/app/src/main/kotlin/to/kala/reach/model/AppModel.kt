@@ -209,6 +209,9 @@ class AppModel(
             is Answer.Deny -> false to R.string.denied
             else -> true to R.string.sent
         }
+        // A second tap in the same moment sends nothing.
+        val state = answering[open.id]?.state
+        if (state == Answering.State.Sending || state == Answering.State.Done) return
         answering[open.id] = Answering(open, allows, word, Answering.State.Sending)
         scope.launch {
             try {
