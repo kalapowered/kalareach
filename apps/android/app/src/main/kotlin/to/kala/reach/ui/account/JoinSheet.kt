@@ -49,6 +49,8 @@ import to.kala.reach.model.JoinRequest
 import to.kala.reach.model.decline
 import to.kala.reach.model.offerIfNew
 import to.kala.reach.push.Notifications
+import to.kala.reach.ui.asks.Still
+import to.kala.reach.ui.asks.watched
 import uniffi.kr_core.JoinStep
 import uniffi.kr_core.Joining
 
@@ -159,13 +161,17 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
                         Note(stringResource(R.string.number_on_both_note))
                     }
                     for (number in now.numbers) {
+                        // One in three is right: a tap on its way as they came up must not pick one.
+                        val still = remember(number) { Still() }
                         KalaButton(
                             number,
                             {
-                                tapped = true
-                                joining?.pick(number)
+                                if (still.counts()) {
+                                    tapped = true
+                                    joining?.pick(number)
+                                }
                             },
-                            Modifier.fillMaxWidth().testTag("number"),
+                            Modifier.fillMaxWidth().testTag("number").watched(still),
                             kind = ButtonKind.Quiet, enabled = !tapped, height = 64.dp,
                             style = Type.mono.copy(fontSize = Type.pageTitle.fontSize),
                         )
