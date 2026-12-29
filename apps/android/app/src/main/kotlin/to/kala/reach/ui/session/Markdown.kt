@@ -57,7 +57,6 @@ import org.commonmark.node.HardLineBreak
 import org.commonmark.node.Heading
 import org.commonmark.node.HtmlBlock
 import org.commonmark.node.HtmlInline
-import org.commonmark.node.Image
 import org.commonmark.node.IndentedCodeBlock
 import org.commonmark.node.Link
 import org.commonmark.node.ListItem
@@ -107,8 +106,8 @@ private fun Block(node: Node, onLink: (String) -> Unit) {
         }
         is BulletList -> ListBlock(node, onLink) { "•" }
         is OrderedList -> ListBlock(node, onLink) { i -> "${(node.markerStartNumber ?: 1) + i}." }
-        is FencedCodeBlock -> Code(node.literal)
-        is IndentedCodeBlock -> Code(node.literal)
+        is FencedCodeBlock -> Source(node.literal)
+        is IndentedCodeBlock -> Source(node.literal)
         is BlockQuote -> Row(Modifier.height(IntrinsicSize.Min)) {
             Box(Modifier.width(3.dp).fillMaxHeight().background(p.line))
             Column(Modifier.padding(start = Space.s), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
@@ -137,7 +136,7 @@ private fun ListBlock(list: Node, onLink: (String) -> Unit, mark: (Int) -> Strin
 }
 
 @Composable
-private fun Code(literal: String) {
+private fun Source(literal: String) {
     CodeBlock(Modifier.fillMaxWidth()) {
         Text(literal.trimEnd('\n'), style = Type.monoSmall, color = kala.blockText, softWrap = false)
     }
@@ -176,23 +175,65 @@ private fun Inline(node: Node, style: TextStyle, onLink: (String) -> Unit) {
     Text(text, style = style, color = p.ink)
 }
 
-private fun AnnotatedString.Builder.inline(node: Node, link: TextLinkStyles, code: SpanStyle, onLink: (String) -> Unit) {
+/** A web address written out, or one on the machine itself without the http. */
+private val ADDRESS = Regex("""https?://[^\s<>"'`]+|(?<![\w/.:@-])(?:localhost|127\.0\.0\.1):\d{2,5}(?:/[^\s<>"'`]*)?""")
+
+/** Without the full stop, comma or bracket that only follows it in the sentence. */
+private fun address(found: String): String {
+    var end = found.length
+    while (end > 0) {
+        val last = found[end - 1]
+        val closes = last == ')' && found.take(end).count { it == ')' } > found.take(end).count { it == '(' }
+        if (last !in ".,;:!?]}*_" && !closes) break
+        end--
+    }
+    return found.take(end)
+}
+
+private fun AnnotatedString.Builder.linked(shown: String, link: TextLinkStyles, onLink: (String) -> Unit) {
+    val url = if (shown.startsWith("http")) shown else "http://$shown"
+    withLink(LinkAnnotation.Clickable(url, link) { onLink(url) }) { append(shown) }
+}
+
+/** Plain text, with the addresses in it made tappable. */
+private fun AnnotatedString.Builder.prose(text: String, link: TextLinkStyles, onLink: (String) -> Unit) {
+    var at = 0
+    for (match in ADDRESS.findAll(text)) {
+        val shown = address(match.value)
+        append(text.substring(at, match.range.first))
+        linked(shown, link, onLink)
+        at = match.range.first + shown.length
+    }
+    append(text.substring(at))
+}
+
+/** [inLink] inside a link, where text is left as it is. */
+private fun AnnotatedString.Builder.inline(
+    node: Node,
+    link: TextLinkStyles,
+    code: SpanStyle,
+    onLink: (String) -> Unit,
+    inLink: Boolean = false,
+) {
+    fun deeper(child: Node) = inline(child, link, code, onLink, inLink)
     for (child in node.children()) {
         when (child) {
-            is TextNode -> append(child.literal)
+            is TextNode -> if (inLink) append(child.literal) else prose(child.literal, link, onLink)
             is SoftLineBreak -> append(' ')
             is HardLineBreak -> append('\n')
-            is Code -> withStyle(code) { append(child.literal) }
-            is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { inline(child, link, code, onLink) }
-            is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { inline(child, link, code, onLink) }
-            is Strikethrough -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { inline(child, link, code, onLink) }
+            // Agents often put an address in code: that one is tappable too.
+            is Code -> withStyle(code) {
+                if (!inLink && ADDRESS.matches(child.literal)) linked(child.literal, link, onLink) else append(child.literal)
+            }
+            is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { deeper(child) }
+            is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { deeper(child) }
+            is Strikethrough -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { deeper(child) }
             is Link -> {
                 val url = child.destination
-                withLink(LinkAnnotation.Clickable(url, link) { onLink(url) }) { inline(child, link, code, onLink) }
+                withLink(LinkAnnotation.Clickable(url, link) { onLink(url) }) { inline(child, link, code, onLink, inLink = true) }
             }
-            is Image -> inline(child, link, code, onLink)
             is HtmlInline -> append(child.literal)
-            else -> inline(child, link, code, onLink)
+            else -> deeper(child)
         }
     }
 }
