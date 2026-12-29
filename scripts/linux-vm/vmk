@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 """The clean Linux machines that KalaReach is tried on, in QEMU with KVM.
 
-    vmk build <ubuntu|debian|fedora|workstation>
-                                        make the clean machine, once
+    vmk build <vm>                      make the clean machine, once
     vmk up <vm>                         start it
     vmk down <vm>                       power it off
     vmk revert <vm>                     throw away all that happened since `build`, and start
@@ -21,6 +20,9 @@ The machines live in KR_VMS (~/kr-vms): ubuntu is a desktop with GNOME on Waylan
 without a desktop, fedora a desktop with KDE, workstation Fedora Workstation. All have one ordinary
 person, riley, who may use sudo with the password "kalareach". `up` needs no password and no root on
 the host.
+
+The others are what people also install on, each from its own cloud image and without a desktop:
+ubuntu2204, ubuntu2404, debian12, rocky9, arch, tumbleweed and alpine.
 """
 
 import base64
@@ -58,6 +60,25 @@ SOURCES = {
 
 
 SOURCES["workstation"] = SOURCES["fedora"]
+
+OTHERS = {
+    "ubuntu2204": "https://cloud-images.ubuntu.com/releases/jammy/release/"
+                  "ubuntu-22.04-server-cloudimg-amd64.img",
+    "ubuntu2404": "https://cloud-images.ubuntu.com/releases/noble/release/"
+                  "ubuntu-24.04-server-cloudimg-amd64.img",
+    "debian12": "https://cloud.debian.org/images/cloud/bookworm/latest/"
+                "debian-12-genericcloud-amd64.qcow2",
+    "rocky9": "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/"
+              "Rocky-9-GenericCloud-Base.latest.x86_64.qcow2",
+    "arch": "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2",
+    "tumbleweed": "https://download.opensuse.org/tumbleweed/appliances/"
+                  "openSUSE-Tumbleweed-Minimal-VM.x86_64-Cloud.qcow2",
+    "alpine": "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/cloud/"
+              "alpine-3.25.0-x86_64-cloudinit-r0.qcow2",
+}
+for number, (name, url) in enumerate(OTHERS.items()):
+    MACHINES[name] = {"port": 2240 + number, "desktop": False, "size": "20G"}
+    SOURCES[name] = (f"{name}.qcow2", url)
 
 
 def run(*args, **kwargs):
@@ -305,7 +326,9 @@ def build_cloud(vm, extra_commands=()):
     shutil.copy(source(vm), disk)
     run("qemu-img", "resize", "-q", disk, MACHINES[vm]["size"])
     public = Path(f"{key_file()}.pub").read_text().strip()
-    admin = "sudo" if vm == "debian" else "wheel"
+    admin = "sudo" if vm.startswith(("debian", "ubuntu")) else "wheel"
+    # Alpine has no bash, and its people use what it comes with.
+    shell = "/bin/ash" if vm == "alpine" else "/bin/bash"
     commands = [*extra_commands, "touch /etc/cloud/cloud-init.disabled", "sync", "poweroff"]
     listed = "".join(f"  - {json.dumps(command)}\n" for command in commands)
     user_data = f"""#cloud-config
@@ -315,7 +338,7 @@ ssh_pwauth: false
 users:
   - name: riley
     gecos: Riley
-    shell: /bin/bash
+    shell: {shell}
     groups: [{admin}]
     lock_passwd: false
     passwd: "{password_hash()}"
@@ -369,7 +392,7 @@ def build(vm):
     started = time.time()
     if vm == "ubuntu":
         build_ubuntu()
-    elif vm == "debian":
+    elif vm == "debian" or vm in OTHERS:
         build_cloud(vm)
     elif vm == "workstation":
         build_workstation()

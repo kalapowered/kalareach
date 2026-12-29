@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
-"""walk <ubuntu|debian|workstation> --phone <program> [--only <part>] [--builds <folder>] [--pictures <folder>]
+"""walk <vm> --phone <program> [--only <part>] [--builds <folder>] [--pictures <folder>]
 
 Goes through what a person does with KalaReach on a clean Linux machine of `vmk`, from the install
-line to `kr uninstall`, and says how long each step took. `ubuntu` and `workstation` (Fedora) are
-desktops, `debian` a server that is reached over ssh only. The phone is the test phone of kr-core
+line to `kr uninstall`, and says how long each step took. `ubuntu`, `workstation` (Fedora with
+GNOME) and `fedora` (Fedora with KDE) are desktops, all others servers reached over ssh only. The phone is the test phone of kr-core
 (cargo build -p kr-core --example phone), so the walk goes through the real pairing server and relay.
 
 Without `--builds` it installs what the public install line installs. The updates are walked only
@@ -50,12 +50,9 @@ def load_vmk():
 
 vmk = load_vmk()
 
-INSTALL = {
-    # A clean Ubuntu desktop has wget and no curl.
-    "ubuntu": "wget -qO- https://reach.kala.to/install | sh",
-    "debian": "curl -fsSL https://reach.kala.to/install | sh",
-    "workstation": "curl -fsSL https://reach.kala.to/install | sh",
-}
+INSTALL = "curl -fsSL https://reach.kala.to/install | sh"
+# For a system without curl, such as a clean Ubuntu desktop.
+INSTALL_WGET = "wget -qO- https://reach.kala.to/install | sh"
 PUBLISHED = "https://reach.kala.to/dl"
 # The first published version that the walk can start from and follow through an update.
 OLDEST = (0, 1, 115)
@@ -229,7 +226,10 @@ class Walk:
         print("Install")
         vmk.revert(self.vm)
         self.fingerprint_before = self.fingerprint()
-        line = self.local_install() if local else INSTALL[self.vm]
+        if local:
+            line = self.local_install()
+        else:
+            line = INSTALL if self.guest("command -v curl", ok=True) else INSTALL_WGET
         if self.desktop:
             self.keys("ctrl-alt-t")
             time.sleep(4)
@@ -262,6 +262,7 @@ class Walk:
         self.said("the phone is paired", time.time() - start)
         self.check(took < 60, f"the code took {took:.0f} s")
         self.said(f"installed: {self.guest('~/.kalareach/bin/kr --version')}")
+        self.keep_text("status", self.guest("~/.kalareach/bin/kr status --details"))
         self.shot("paired")
         if not self.desktop:
             terminal.close()
@@ -296,10 +297,11 @@ class Walk:
             ("broken", f"printf 'junk\\0junk' > {kr}; chmod 755 {kr}"),
             ("stuck", f"printf '#!/bin/sh\\nexec sleep 30\\n' > {kr}; chmod 755 {kr}"),
         ]
+        shell = "bash" if self.guest("command -v bash", ok=True) else "sh"
         for name, breaking in cases:
             self.guest(f"rm -f {kr}; {breaking}")
             # What a terminal window starts: a shell, interactive, not a login.
-            terminal = Terminal(self.vm, "exec bash -i")
+            terminal = Terminal(self.vm, f"exec {shell} -i")
             terminal.ready(10)
             took = time.time() - terminal.started
             terminal.close()
@@ -437,7 +439,9 @@ class Walk:
         self.check(before, "nothing is open to come back")
         if self.desktop:
             # As on most desktops: nobody is logged in until the password is typed.
-            self.guest("sed -i 's/Enable=true/Enable=false/' /etc/gdm*/custom.conf", user="root")
+            self.guest("rm -f /etc/sddm.conf.d/autologin.conf; "
+                       "for f in /etc/gdm*/custom.conf; do "
+                       "[ ! -f $f ] || sed -i 's/Enable=true/Enable=false/' $f; done", user="root")
         start = time.time()
         vmk.reboot(self.vm)
         if self.desktop:
@@ -446,8 +450,10 @@ class Walk:
             time.sleep(20)
             self.check(not self.sessions(), "sessions started before anybody logged in")
             self.check(not self.offers_windows(), "a window is offered with nobody logged in")
-            self.keys("ret")
-            time.sleep(3)
+            # GDM asks who first, KDE's login screen only for the password.
+            if self.vm != "fedora":
+                self.keys("ret")
+                time.sleep(3)
             vmk.type_text(self.vm, vmk.PASSWORD)
             self.keys("ret")
             start = time.time()
@@ -574,7 +580,7 @@ class Walk:
                 "cd; ls -d .kalareach .config/systemd .config/systemd/user .config/fish "
                 "2>/dev/null || :"),
             "services": self.guest("ls -R ~/.config/systemd/user 2>/dev/null || :"),
-            "lingering": self.guest("ls /var/lib/systemd/linger"),
+            "lingering": self.guest("ls /var/lib/systemd/linger 2>/dev/null || :"),
         }
 
     def uninstall(self):
@@ -641,7 +647,7 @@ def number(version):
 def main():
     arguments = argparse.ArgumentParser(description=__doc__,
                                         formatter_class=argparse.RawDescriptionHelpFormatter)
-    arguments.add_argument("vm", choices=list(INSTALL))
+    arguments.add_argument("vm", choices=list(vmk.MACHINES))
     arguments.add_argument("--phone", required=True, type=Path)
     arguments.add_argument("--only", choices=["install", "phone", "restart", "updates"])
     arguments.add_argument("--builds", type=Path)
