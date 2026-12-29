@@ -11,11 +11,14 @@ use kr_wire::{Got, TermSize, Why};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
 /// How long a terminal app has to show its window before the session starts without one.
 const WINDOW: Duration = Duration::from_secs(10);
+
+/// How long sessions that come back after a reboot wait for the person's desktop.
+const SCREEN: Duration = Duration::from_secs(20);
 
 pub async fn start(
     hub: &Arc<Hub>,
@@ -121,6 +124,18 @@ pub fn expand(folder: &str) -> PathBuf {
     }
 }
 
+/// A desktop logs in a little after the computer has started, and the sessions that come back
+/// should be able to open things on it. Nobody may log in, so this waits only so long.
+async fn screen() {
+    if !system::expects_screen() {
+        return;
+    }
+    let until = Instant::now() + SCREEN;
+    while !system::can_open_windows() && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 /// After a new start of the computer: the sessions that were open start again in their folders.
 ///
 /// The list with their new ids is written before the first one starts, so that a main process that
@@ -138,6 +153,9 @@ pub async fn restore(hub: &Arc<Hub>, mut saved: list::Saved) {
         }
     }
     let name = hub.machine().name;
+    if saved.sessions.iter().any(|entry| entry.start) {
+        screen().await;
+    }
     // A window that the system opened again after the restart stands for one of them.
     let mut taken = Vec::new();
     for entry in saved.sessions.into_iter().filter(|entry| entry.start) {

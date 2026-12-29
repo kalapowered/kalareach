@@ -39,6 +39,11 @@ pub fn remember_terminal() {
     }
 }
 
+/// There is a screen that a window can open on.
+fn has_screen(environment: &[(std::ffi::OsString, std::ffi::OsString)]) -> bool {
+    environment.iter().any(|(name, _)| name == "WAYLAND_DISPLAY" || name == "DISPLAY")
+}
+
 fn remembered() -> String {
     std::fs::read_to_string(paths::terminal()).unwrap_or_default().trim().to_owned()
 }
@@ -49,7 +54,7 @@ pub fn can_open_windows() -> bool {
         let manager = Command::new("/bin/launchctl").arg("managername").output();
         manager.is_ok_and(|out| out.stdout.starts_with(b"Aqua"))
     } else if cfg!(target_os = "linux") {
-        !display().is_empty()
+        has_screen(&environment())
     } else {
         #[cfg(windows)]
         let at_a_screen = in_a_logon_session();
@@ -57,6 +62,11 @@ pub fn can_open_windows() -> bool {
         let at_a_screen = false;
         at_a_screen
     }
+}
+
+/// Somebody will log in at a screen: this computer has a login screen.
+pub fn expects_screen() -> bool {
+    cfg!(target_os = "linux") && Path::new("/etc/systemd/system/display-manager.service").exists()
 }
 
 /// A window that runs `kr window <session> --new --folder <folder>`.
@@ -179,28 +189,6 @@ fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-/// The variables that a program needs to show a window. The main process may have been started
-/// before the desktop, so ask the user's systemd too.
-fn display() -> Vec<(String, String)> {
-    const NAMES: [&str; 3] = ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"];
-    let mut found: Vec<(String, String)> = NAMES
-        .iter()
-        .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
-        .collect();
-    if !found.iter().any(|(name, _)| name != "XAUTHORITY") {
-        let shown = Command::new("systemctl").args(["--user", "show-environment"]).output();
-        let shown = shown.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
-        found = shown
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.split_once('='))
-            .filter(|(name, _)| NAMES.contains(name))
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
-            .collect();
-    }
-    if found.iter().any(|(name, _)| name != "XAUTHORITY") { found } else { Vec::new() }
-}
-
 fn open_linux(kr: &Path, args: &[&str]) -> anyhow::Result<()> {
     // Each with what goes between its name and the program to run.
     const APPS: [(&str, &[&str]); 8] = [
@@ -213,8 +201,8 @@ fn open_linux(kr: &Path, args: &[&str]) -> anyhow::Result<()> {
         ("foot", &[]),
         ("xterm", &["-e"]),
     ];
-    let screen = display();
-    if screen.is_empty() {
+    let environment = environment();
+    if !has_screen(&environment) {
         bail!("nobody is logged in at a screen");
     }
     let mine = remembered();
@@ -225,8 +213,7 @@ fn open_linux(kr: &Path, args: &[&str]) -> anyhow::Result<()> {
         .min_by_key(|(app, _)| *app != mine)
         .context("no terminal app was found")?;
     let mut command = Command::new(app);
-    command.args(*before).arg(kr).args(args).env_clear().envs(environment());
-    command.envs(screen.iter().cloned());
+    command.args(*before).arg(kr).args(args).env_clear().envs(environment);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);

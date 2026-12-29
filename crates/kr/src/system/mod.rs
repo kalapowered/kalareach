@@ -30,7 +30,9 @@ pub use folders::{aside, ask_for_folders, why_no_folder};
 #[cfg(windows)]
 pub use service::replace_main;
 pub use service::{ensure_main, install_service, remove_service};
-pub use terminal::{can_open_windows, forget_window, open_window, remember_terminal};
+pub use terminal::{
+    can_open_windows, expects_screen, forget_window, open_window, remember_terminal,
+};
 #[cfg(unix)]
 pub use unix::{alive, folder_of, login_shell, make_private, program, random, replace};
 #[cfg(windows)]

@@ -5,6 +5,19 @@
 
 use crate::paths;
 use std::ffi::OsString;
+use std::process::Command;
+
+/// What a program needs to show something on the screen. A Linux desktop tells the person's
+/// systemd about these when somebody logs in, often after the main process has started.
+const SCREEN: [&str; 7] = [
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XAUTHORITY",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "XDG_SESSION_DESKTOP",
+    "DESKTOP_SESSION",
+];
 
 /// Names that belong to the program or the service that we run in, not to a new terminal. A name
 /// that ends in an underscore stands for all that start with it.
@@ -43,6 +56,9 @@ pub fn environment() -> Vec<(OsString, OsString)> {
         environment.retain(|(old, _)| old != name);
         environment.push((name.into(), value));
     };
+    for (name, value) in screen() {
+        set(&name, value.into());
+    }
     set("TERM", "xterm-256color".into());
     set("COLORTERM", "truecolor".into());
     set("HOME", paths::home().into());
@@ -51,4 +67,19 @@ pub fn environment() -> Vec<(OsString, OsString)> {
         set("LANG", if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" }.into());
     }
     environment
+}
+
+fn screen() -> Vec<(String, String)> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    let shown = Command::new("systemctl").args(["--user", "show-environment"]).output();
+    let shown = shown.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    shown
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(name, _)| SCREEN.contains(name))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
 }
