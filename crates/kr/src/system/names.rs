@@ -19,6 +19,30 @@ const PACKAGES: &[(&str, &str)] = &[
     ("@sourcegraph/amp", "amp"),
 ];
 
+/// A shell, by the name of what runs. A program that took a shell's place with `exec` is none.
+pub fn shell(name: &str) -> bool {
+    const SHELLS: &[&str] = &[
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "dash",
+        "ash",
+        "ksh",
+        "mksh",
+        "csh",
+        "tcsh",
+        "nu",
+        "xonsh",
+        "elvish",
+        "pwsh",
+        "powershell",
+        "cmd",
+        "busybox",
+    ];
+    SHELLS.contains(&name)
+}
+
 /// The command without the folder, also when a runtime runs it.
 pub fn name(path: &Path, args: &[String]) -> String {
     let first = args.first().map(String::as_str).unwrap_or_default();

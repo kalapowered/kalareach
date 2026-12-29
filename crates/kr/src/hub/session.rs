@@ -240,6 +240,8 @@ pub(super) struct Task {
     view: View,
     size: TermSize,
     desk: Desk,
+    /// When the last window on it was closed, in Unix milliseconds.
+    closed: u64,
     /// The shell is always there. Programs come in front of it and go.
     shell: Front,
     over: Option<Front>,
@@ -315,6 +317,7 @@ impl Task {
             view: start.view,
             size: start.size,
             desk: Desk::default(),
+            closed: 0,
             shell,
             over: None,
             program: None,
@@ -555,6 +558,9 @@ impl Task {
     }
 
     fn at_the_desk(&mut self, desk: Desk) {
+        if self.desk.window && !desk.window {
+            self.closed = now();
+        }
         self.desk = desk;
         self.cx.hub.update(&self.cx.session, |live| {
             live.info.window = desk.window;
@@ -600,17 +606,27 @@ impl Task {
     /// The window has been closed for a while.
     async fn leave(&mut self) {
         self.leave = None;
-        // What finished and was never looked at stays to be looked at.
-        let unseen = self.cx.info().is_some_and(|info| {
-            matches!(info.state, SessionState::Finished { .. } | SessionState::NeedsYou { .. })
+        // What finished after the window was closed stays to be looked at, and so does a question.
+        let unseen = self.cx.info().is_some_and(|info| match info.state {
+            SessionState::NeedsYou { .. } => true,
+            SessionState::Finished { at, .. } => at >= self.closed,
+            _ => false,
         });
-        let Ok(info) = self.cx.hold.info().await else { return };
-        // With anything else in it, or when in doubt, it stays.
-        if !info.alone {
-            // What else runs in it may end without a word.
+        let info = self.cx.hold.info().await;
+        let alone = info.as_ref().is_ok_and(|info| {
+            // With anything else in it, or a program that took the shell's place, it stays.
+            info.alone
+                && system::program(info.shell).is_some_and(|shell| system::is_shell(&shell.name))
+        });
+        let watched = info.is_ok_and(|info| info.desk.window)
+            || !self.cx.hub.lookers(&self.cx.session).is_empty();
+        if watched {
+            return;
+        }
+        // In doubt it stays, and it is looked at again: what runs in it may end, and what is unseen
+        // may be seen, without a word to us.
+        if !alone || unseen || self.cx.hold.close().await.is_err() {
             self.leave = Some(Instant::now() + LEAVE_AGAIN);
-        } else if !unseen && !info.desk.window && self.cx.hub.lookers(&self.cx.session).is_empty() {
-            let _ = self.cx.hold.close().await;
         }
     }
 
