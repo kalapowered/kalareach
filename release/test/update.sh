@@ -2,25 +2,29 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 #
 # A long job survives a closed window, a killed main process and two updates, with all of its
-# output. Then a version whose main process doesn't start is installed, and left behind again.
+# output. Then a version whose main process dies a moment after its start is installed, and left
+# behind again.
 #
 #   release/test/update.sh [<commit>]
 #
 # Builds four versions of the commit (HEAD by default) on $BUILD_HOST, the last one broken on
-# purpose, signs them with the release key and runs them in a container there. It needs
-# $KR_RELEASE_CONFIG, see release.sh.
+# purpose, and runs them in a container there. They trust only a key that is made for this run, so
+# nothing signed here means anything to an installed kr. It needs $KR_RELEASE_CONFIG for the build
+# machine, see release.sh.
 
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=/dev/null
 . "${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}"
-: "${BUILD_HOST:?}" "${BUILD_DIR:?}" "${ZIG:?}" "${SIGNING_KEY:?}"
+: "${BUILD_HOST:?}" "${BUILD_DIR:?}" "${ZIG:?}"
 
 remote=$BUILD_DIR/update-test
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 v1=0.1.90001 v2=0.1.90002 v3=0.1.90003 broken=0.1.90004
+openssl genpkey -algorithm ed25519 -out "$work/key.pem"
+key=$(openssl pkey -in "$work/key.pem" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
 
 echo "== Building four versions"
 # The names are of this computer, so they are filled in here.
@@ -32,6 +36,14 @@ ssh "$BUILD_HOST" bash -s <<EOF
 set -euo pipefail
 ${BUILD_SETUP:-}
 cd '$remote/src'
+python3 - "$key" <<'PY'
+import re, sys
+path = "brand/src/lib.rs"
+keys = 'pub const RELEASE_KEYS: [&str; 2] = ["%s"; 2];' % sys.argv[1]
+text, found = re.subn(r"pub const RELEASE_KEYS: \[&str; 2\] = \[.*?\];", keys, open(path).read(), flags=re.S)
+assert found == 1
+open(path, "w").write(text)
+PY
 export CARGO_TARGET_DIR='$BUILD_DIR/target-update-test' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
 build() {
     KR_VERSION=\$1 cargo zigbuild --quiet --release --locked -p kr --target x86_64-unknown-linux-musl
@@ -45,16 +57,17 @@ build() {
 build $v1
 build $v2
 build $v3
-# Its self-test passes, which runs with a KR_HOME, and its real main process stops at once.
-sed -i 's/^\( *\)update::on_start();/&\n\1assert!(std::env::var_os("KR_HOME").is_some(), "broken on purpose");/' crates/kr/src/hub/run.rs
-grep -q 'broken on purpose' crates/kr/src/hub/run.rs
+# Its self-test passes, which runs with a KR_HOME. Its real main process dies three seconds after
+# it said that it was healthy.
+sed -i 's/^\( *\)update::healthy();/&\n\1if std::env::var_os("KR_HOME").is_none() { tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_secs(3)).await; std::process::abort() }); }/' crates/kr/src/hub/run.rs
+grep -q 'process::abort' crates/kr/src/hub/run.rs
 build $broken
 EOF
 
 mkdir -p "$work/signed"
 for version in $v1 $v2 $v3 $broken; do
     scp -q "$BUILD_HOST:$remote/body/$version" "$work/body"
-    { openssl pkeyutl -sign -inkey "$SIGNING_KEY" -rawin -in "$work/body" | base64 | tr -d '\n'; printf '\n'; cat "$work/body"; } >"$work/signed/$version"
+    { openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$work/body" | base64 | tr -d '\n'; printf '\n'; cat "$work/body"; } >"$work/signed/$version"
 done
 scp -q -r "$work/signed" "$repo/release/test/serve.py" "$BUILD_HOST:$remote/"
 
@@ -106,6 +119,7 @@ for version in $v2 $v3; do
     echo "  updated to \$version: \$out"
 done
 
+in_box "test -x /root/.kalareach/versions/$v1/kr" || fail "the version that the job's session runs from is gone"
 screen=\$(look 2)
 grep -q 'line-[0-9]' <<<"\$screen" || fail "the window shows no output"
 grep -q 'job-is-over' <<<"\$screen" && fail "the job ended before the updates did"
@@ -120,12 +134,12 @@ echo "  the job finished and all 1200 lines are there"
 offer $broken
 out=\$(in_box "\$kr update") || fail "kr update: \$out"
 [ "\$(installed)" = "kr $broken" ] || fail "the broken version wasn't installed: \$out"
-echo "  installed $broken, whose main process doesn't start"
+echo "  installed $broken, whose main process dies soon after its start"
 # Each command that needs the main process starts it. After three failures the old one is back.
-for attempt in 1 2 3 4 5; do
+for attempt in 1 2 3 4 5 6; do
+    sleep 4
     in_box "\$kr status >/dev/null 2>&1" || true
     [ "\$(installed)" = "kr $v3" ] && break
-    sleep 1
 done
 [ "\$(installed)" = "kr $v3" ] || fail "still on \$(installed)"
 wait_main $v3
