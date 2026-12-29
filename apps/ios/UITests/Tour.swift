@@ -128,6 +128,8 @@ class Screens: XCTestCase {
         XCTAssertTrue(exists("number", timeout: 10))
         shot("44-account-computer-number")
         button("408 113")
+        XCTAssertTrue(exists("digits"))
+        shot("45-account-computer-digits")
         XCTAssertTrue(app.staticTexts["Riley's Mac mini is added"].waitForExistence(timeout: 6))
         shot("45-account-computer-added")
     }
