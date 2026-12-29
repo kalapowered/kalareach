@@ -141,11 +141,12 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
         progress = Progress(PairStep.Looking, busy = true)
         job = scope.launch {
             try {
-                val id = model.core.pair(text, PairRelay { progress = Progress(it, busy = true) })
+                model.core.pair(text, PairRelay { progress = Progress(it, busy = true) })
                 delay(700)
+                // To Machines, where the new one is, with the question about notifications over it.
                 if (!model.prefs.askedNotifications) model.offerNotifications = true
-                model.go(Go.Back)
-                model.go(Go.Machine(id))
+                model.homeTab = 0
+                model.go(Go.Home)
             } catch (e: Trouble) {
                 refused = text
                 progress = Progress(problem = model.words(e))

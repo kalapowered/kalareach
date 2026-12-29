@@ -19,10 +19,6 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -41,7 +37,7 @@ fun HomeScreen(model: AppModel) {
         return
     }
     val p = kala
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val tab = model.homeTab
     val colors = NavigationBarItemDefaults.colors(
         selectedIconColor = p.sageText, selectedTextColor = p.sageText, indicatorColor = p.sageTint,
         unselectedIconColor = p.inkSecond, unselectedTextColor = p.inkSecond,
@@ -53,12 +49,12 @@ fun HomeScreen(model: AppModel) {
                 ProblemLine(model)
                 NavigationBar(containerColor = p.ground, tonalElevation = androidx.compose.ui.unit.Dp(0f)) {
                     NavigationBarItem(
-                        tab == 0, { tab = 0 }, { Icon(Icons.Rounded.Computer, null) },
+                        tab == 0, { model.homeTab = 0 }, { Icon(Icons.Rounded.Computer, null) },
                         label = { Text(stringResource(R.string.machines)) }, colors = colors,
                         modifier = Modifier.testTag("tab-machines"),
                     )
                     NavigationBarItem(
-                        tab == 1, { tab = 1 }, { Icon(Icons.Rounded.Tune, null) },
+                        tab == 1, { model.homeTab = 1 }, { Icon(Icons.Rounded.Tune, null) },
                         label = { Text(stringResource(R.string.settings)) }, colors = colors,
                         modifier = Modifier.testTag("tab-settings"),
                     )

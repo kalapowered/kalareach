@@ -5,6 +5,7 @@
 
 package to.kala.reach.model
 
+import androidx.compose.runtime.mutableIntStateOf
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -102,6 +103,8 @@ class AppModel(
 
     /** Set after the first machine is paired, if the system has never been asked. */
     var offerNotifications by mutableStateOf(false)
+    /** The tab of the first screen: Machines or Settings. */
+    var homeTab by mutableIntStateOf(0)
 
     /** Asks that somebody else answered a moment ago. */
     val overtaken = mutableStateMapOf<String, Overtaken>()
