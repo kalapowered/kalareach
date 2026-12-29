@@ -4,6 +4,7 @@
 //! that the person uses. The window runs `kr`, so what runs in it has the app's environment and
 //! permissions.
 
+use super::environment;
 use crate::paths;
 use anyhow::{Context, bail};
 use std::path::{Path, PathBuf};
@@ -76,7 +77,7 @@ fn open_mac(kr: &Path, args: &[&str], session: &str) -> anyhow::Result<()> {
         _ => None,
     };
     if let Some((name, before)) = direct {
-        let mut open = Command::new("/usr/bin/open");
+        let mut open = open();
         open.args(["-na", name, "--args"]).args(before).arg(kr).args(args);
         if run(&mut open) {
             return Ok(());
@@ -94,17 +95,28 @@ fn open_mac(kr: &Path, args: &[&str], session: &str) -> anyhow::Result<()> {
         .chain(args.iter().copied())
         .map(quoted)
         .collect();
-    std::fs::write(&file, format!("#!/bin/sh\nexec {}\n", line.join(" ")))?;
+    // A home of its own is only for tests and development, but the window has to know it.
+    let home = std::env::var("KR_HOME")
+        .map(|home| format!("export KR_HOME={}\n", quoted(&home)))
+        .unwrap_or_default();
+    std::fs::write(&file, format!("#!/bin/sh\n{home}exec {}\n", line.join(" ")))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700))?;
     }
-    if !run(Command::new("/usr/bin/open").args(["-a", name]).arg(&file)) {
+    if !run(open().args(["-a", name]).arg(&file)) {
         forget_window(session);
         bail!("couldn't open a {name} window");
     }
     Ok(())
+}
+
+/// `open` hands its environment to an app that it starts, so it gets a clean one.
+fn open() -> Command {
+    let mut open = Command::new("/usr/bin/open");
+    open.env_clear().envs(environment());
+    open
 }
 
 /// While this file is there, `kr` knows that a new shell belongs to a window that it opened.
@@ -167,7 +179,8 @@ fn open_linux(kr: &Path, args: &[&str]) -> anyhow::Result<()> {
         .min_by_key(|(app, _)| *app != mine)
         .context("no terminal app was found")?;
     let mut command = Command::new(app);
-    command.args(*before).arg(kr).args(args).envs(screen.iter().cloned());
+    command.args(*before).arg(kr).args(args).env_clear().envs(environment());
+    command.envs(screen.iter().cloned());
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);

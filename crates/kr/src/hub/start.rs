@@ -82,44 +82,12 @@ async fn headless(hub: &Arc<Hub>, id: &str, folder: &Path) -> anyhow::Result<()>
         paths::session_socket(id),
         system::login_shell(),
         folder.to_path_buf(),
-        environment(),
+        system::environment(),
     );
     start.size = TermSize { cols: 100, rows: 32 };
     tokio::task::spawn_blocking(move || hold::start(&start)).await??;
     anyhow::ensure!(attach::attach(hub, id).await, "the new session doesn't answer");
     Ok(())
-}
-
-/// What a terminal window would give its shell. The main process has what the service manager
-/// gives it, and a login shell adds the rest.
-fn environment() -> Vec<(OsString, OsString)> {
-    const OURS: [&str; 8] = ["TERM", "SHLVL", "PWD", "OLDPWD", "_", "XPC_", "KR_", "NOTIFY_SOCKET"];
-    const SERVICE: [&str; 5] =
-        ["INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "MANAGERPID", "MEMORY_PRESSURE_"];
-    let mut environment: Vec<(OsString, OsString)> = std::env::vars_os()
-        .filter(|(name, _)| {
-            let name = name.to_string_lossy();
-            !OURS.iter().chain(&SERVICE).any(|ours| {
-                if ours.ends_with('_') && ours.len() > 1 {
-                    name.starts_with(ours)
-                } else {
-                    name == *ours
-                }
-            })
-        })
-        .collect();
-    let mut set = |name: &str, value: OsString| {
-        environment.retain(|(old, _)| old != name);
-        environment.push((name.into(), value));
-    };
-    set("TERM", "xterm-256color".into());
-    set("COLORTERM", "truecolor".into());
-    set("HOME", paths::home().into());
-    set("SHELL", system::login_shell().into());
-    if ["LANG", "LC_ALL", "LC_CTYPE"].iter().all(|name| std::env::var_os(name).is_none()) {
-        set("LANG", if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" }.into());
-    }
-    environment
 }
 
 /// The same id for the same request, also from a main process of another version.
