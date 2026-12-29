@@ -19,9 +19,25 @@ marker='<!-- cla -->'
 
 signatures() { gh api "repos/$repo/contents/signatures?ref=cla" --jq "$1"; }
 
+# Who opened the pull request, "<id> <login>", unless that is a maintainer or a bot.
+outsider() {
+    gh api "repos/$repo/pulls/$1" --jq '
+        select(.author_association | IN("OWNER", "MEMBER", "COLLABORATOR") | not)
+        | .user | select(.type != "Bot") | "\(.id) \(.login)"'
+}
+
+# In a pull request from outside, the commits whose address is nobody's on GitHub: they have no
+# author who could sign.
+unlinked() {
+    local opener
+    opener=$(outsider "$1")
+    [ -n "$opener" ] || return 0
+    gh api --paginate "repos/$repo/pulls/$1/commits" --jq '.[] | select(.author == null) | .sha[0:10]'
+}
+
 # The accounts that wrote the pull request, one "<id> <login>" a line.
 writers() {
-    local author count opener unlinked
+    local author count
     author=$(gh api "repos/$repo/pulls/$1" --jq .user.id)
     # GitHub lists no more than 250 commits of a pull request.
     count=$(gh api "repos/$repo/pulls/$1" --jq .commits)
@@ -29,20 +45,7 @@ writers() {
         echo "More than 250 commits are too many to check. Please split the pull request." >&2
         return 1
     fi
-    opener=$(gh api "repos/$repo/pulls/$1" --jq '
-        select(.author_association | IN("OWNER", "MEMBER", "COLLABORATOR") | not)
-        | .user | select(.type != "Bot") | "\(.id) \(.login)"')
-    printf '%s\n' "$opener"
-    # A commit whose address is nobody's on GitHub has no author who could sign.
-    if [ -n "$opener" ]; then
-        unlinked=$(gh api --paginate "repos/$repo/pulls/$1/commits" --jq '.[] | select(.author == null) | .sha[0:10]')
-        if [ -n "$unlinked" ]; then
-            echo "These commits have an email address that belongs to no GitHub account:" \
-                "$(tr '\n' ' ' <<<"$unlinked")" >&2
-            echo "Add the address to your account, or commit again with one that is in it." >&2
-            return 1
-        fi
-    fi
+    outsider "$1"
     # Others whose commits are in it. A maintainer among them is in the file already.
     gh api --paginate "repos/$repo/pulls/$1/commits" --jq "
         .[].author | select(. != null and .type != \"Bot\" and .id != $author)
@@ -92,6 +95,12 @@ record() { # account id, login, pull request, comment
 case ${1:-} in
     check)
         waiting=$(unsigned "$2")
+        nobody=$(unlinked "$2")
+        if [ -n "$nobody" ]; then
+            echo "These commits have an email address that belongs to no GitHub account: $(tr '\n' ' ' <<<"$nobody")"
+            echo "Add the address to your account, or commit again with one that is in it."
+            exit 1
+        fi
         [ -n "$waiting" ] || exit 0
         echo "Still to sign CLA.md: $(cut -d' ' -f2 <<<"$waiting" | tr '\n' ' ')"
         echo "Each posts this line as a comment on the pull request: $sentence"
