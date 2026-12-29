@@ -96,7 +96,7 @@ fn package(path: &str) -> Option<&'static str> {
 }
 
 /// A program's name without the ending that Windows gives it.
-fn plain(name: &str) -> &str {
+pub fn plain(name: &str) -> &str {
     let end = name.len().saturating_sub(4);
     match name.get(end..) {
         Some(ending) if ending.eq_ignore_ascii_case(".exe") => &name[..end],

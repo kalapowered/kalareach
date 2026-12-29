@@ -1365,7 +1365,9 @@ fn short(line: &str) -> String {
 
 fn shell_name() -> String {
     let shell = system::login_shell();
-    shell.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+    let name = shell.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+    // The apps know a shell by its name, and "pwsh.exe" is none of theirs.
+    system::plain_name(&name).to_owned()
 }
 
 async fn at(when: Option<Instant>) {
