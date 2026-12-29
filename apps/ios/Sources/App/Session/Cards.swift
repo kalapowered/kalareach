@@ -2,6 +2,7 @@
 
 // Files, pictures, web apps and past asks as they sit in a conversation.
 
+import ImageIO
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
@@ -15,6 +16,8 @@ struct FileCard: View {
     @Environment(AppModel.self) private var model
     @State private var progress: Double?
     @State private var local: URL?
+    /// The picture, small: in full, a huge one takes more memory than the app may have.
+    @State private var thumbnail: UIImage?
     @State private var preview: URL?
     /// The same for a web page, which has a view of its own.
     @State private var showsPage = false
@@ -40,8 +43,8 @@ struct FileCard: View {
             }
         } label: {
             VStack(alignment: .leading, spacing: 0) {
-                if picture, let local, let image = UIImage(contentsOfFile: local.path) {
-                    Image(uiImage: image)
+                if let thumbnail {
+                    Image(uiImage: thumbnail)
                         .resizable()
                         .scaledToFill()
                         .frame(maxWidth: .infinity, maxHeight: 200)
@@ -85,6 +88,23 @@ struct FileCard: View {
         .accessibilityLabel("\(picture ? "Picture" : "File") \(file.name)")
         .accessibilityHint("Opens it")
         .accessibilityIdentifier("file-\(file.name)")
+        .task(id: local) {
+            guard picture, let local else { return }
+            thumbnail = await Self.small(local)
+        }
+    }
+
+    /// No side longer than a card is wide in the phone's own dots.
+    @concurrent private nonisolated static func small(_ url: URL) async -> UIImage? {
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1300,
+        ] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options)
+        else { return nil }
+        return UIImage(cgImage: image)
     }
 
     private func show(_ url: URL) {
