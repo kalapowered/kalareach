@@ -24,6 +24,10 @@
 #   WRANGLER              how to call wrangler, with its account set in the environment
 #   BUILD_WRAPPER         a command to put before a heavy local build, or empty
 #   MAC_CHECK_HOST        a Mac reached over ssh where the Mac programs check themselves, or empty
+#   WINDOWS_HOST          a Windows computer reached over ssh that builds kr.exe, or empty
+#                         (windows-host.sh says what else it takes); --windows goes before it
+#   WINDOWS_SIGN_REPO     the repository on GitHub whose workflow signs kr.exe, or empty. Without
+#                         a signature kr.exe goes on the test channel only.
 
 set -euo pipefail
 
@@ -110,12 +114,15 @@ only_one() {
     lockf -s -t 0 9 || die "another release is being made"
 }
 
-# Writes <channel>.manifest and <channel>.txt from a manifest body and its files.
+# Writes <channel>.manifest and <channel>.txt from a manifest body and its files. The stable ones
+# never name a program for Windows that has no signature.
+unsigned_windows=''
 channel_files() { # channel body folder
-    local out=$3
-    jq -c --arg channel "$1" '.channel = $channel' "$2" >"$out/$1.body"
+    local out=$3 keep=.
+    [ "$1" != stable ] || [ -z "$unsigned_windows" ] || keep='del(.files["windows-x86_64"])'
+    jq -c --arg channel "$1" "$keep | .channel = \$channel" "$2" >"$out/$1.body"
     sign "$out/$1.body" "$out/$1.manifest"
-    jq -r '.version, (.files | to_entries[] | "kr-\(.key).gz \(.value.sha256) \(.value.path)")' "$2" >"$out/$1.txt"
+    jq -r '.version, (.files | to_entries[] | "kr-\(.key).gz \(.value.sha256) \(.value.path)")' "$out/$1.body" >"$out/$1.txt"
 }
 
 only_one
@@ -132,6 +139,14 @@ if [ -n "$promote" ]; then
     [ "$(jq -r .version "$out/body")" = "$promote" ] || die "the manifest at $promote is of another version"
     at=$(newest_of stable)
     newer "$promote" "$at" || die "the stable version is $at already"
+    windows_path=$(jq -r '.files["windows-x86_64"].path // empty' "$out/body")
+    if [ -n "$windows_path" ]; then
+        curl -sS -f "$downloads/$windows_path" | gzip -dc >"$out/kr.exe"
+        if ! python3 -I "$repo/release/check-signed.py" --has "$out/kr.exe" 2>/dev/null; then
+            unsigned_windows=1
+            echo "kr.exe of $promote isn't signed: the stable version has none for Windows"
+        fi
+    fi
     channel_files stable "$out/body" "$out"
     say "Publishing $promote as the stable version"
     put stable.manifest "$out/stable.manifest"
@@ -205,6 +220,12 @@ cargo zigbuild --release --locked -p kr --target x86_64-unknown-linux-musl --tar
 EOF
 scp -q "$BUILD_HOST:$BUILD_DIR/target/x86_64-unknown-linux-musl/release/kr" "$out/bin/linux-x86_64"
 scp -q "$BUILD_HOST:$BUILD_DIR/target/aarch64-unknown-linux-musl/release/kr" "$out/bin/linux-aarch64"
+if [ -z "$windows" ] && [ -n "${WINDOWS_HOST:-}" ]; then
+    say "Building for Windows"
+    windows=$out/windows
+    export WINDOWS_HOST WINDOWS_DIR WINDOWS_SETUP WINDOWS_PAUSE
+    "$repo/release/windows-host.sh" "$commit" "$version" "$windows"
+fi
 if [ -n "$windows" ]; then
     cp "$windows/kr.exe" "$out/bin/windows-x86_64"
     found=$(strings -a "$out/bin/windows-x86_64" | grep -cF "$version" || true)
@@ -217,6 +238,18 @@ for program in "$out"/bin/*; do
     found=$(strings -a "$program" | grep -E "/Users/|/Volumes/|/home/|\\\\Users\\\\|$BUILD_DIR" || true)
     [ -z "$found" ] || die "$(basename "$program") has a build folder in it: $(head -3 <<<"$found")"
 done
+
+if [ -n "$windows" ]; then
+    # A dry run asks nobody to approve anything.
+    if [ -n "${WINDOWS_SIGN_REPO:-}" ] && [ -z "$dry_run" ]; then
+        say "Signing for Windows"
+        export WINDOWS_HOST WINDOWS_DIR WINDOWS_PAUSE WINDOWS_SIGN_REPO BUCKET WRANGLER
+        DOWNLOADS=$downloads "$repo/release/sign-windows.sh" "$out/bin/windows-x86_64"
+    else
+        unsigned_windows=1
+        echo "  kr.exe isn't signed: it goes on the test channel only"
+    fi
+fi
 
 say "Signing for macOS"
 # The password goes to `security -i` on stdin, never onto a command line.
