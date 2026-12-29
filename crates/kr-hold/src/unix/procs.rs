@@ -28,6 +28,25 @@ pub fn session(leader: i32) -> Vec<Process> {
         .collect()
 }
 
+/// The process that started `pid`, or that took it over when that one ended.
+#[cfg(target_os = "linux")]
+pub fn parent(pid: u32) -> Option<u32> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let after = stat.iter().rposition(|&byte| byte == b')')? + 1;
+    let fields = std::str::from_utf8(&stat[after..]).ok()?;
+    fields.split_ascii_whitespace().nth(1)?.parse().ok()
+}
+
+#[cfg(target_os = "macos")]
+pub fn parent(pid: u32) -> Option<u32> {
+    Some(short_info(i32::try_from(pid).ok()?)?.parent)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn parent(_pid: u32) -> Option<u32> {
+    None
+}
+
 /// The process group of a process that still runs. Nothing for a dead one.
 #[cfg(target_os = "linux")]
 pub fn group(pid: u32) -> Option<u32> {

@@ -8,6 +8,7 @@ use crate::Start;
 use crate::holder::{self, Facts, Holder, State, WINDOW_DUE};
 use crate::proto::Ended;
 use kr_wire::TermSize;
+use std::any::Any;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
@@ -135,6 +136,14 @@ struct System {
     program: Option<String>,
 }
 
+impl System {
+    /// What the session started with still runs there, or a shell that was put in its place.
+    fn is_shell(&self) -> bool {
+        super::procs::program(self.shell)
+            .is_some_and(|now| Some(&now) == self.program.as_ref() || is_shell(&now))
+    }
+}
+
 impl holder::Pty for System {
     fn resize(&self, size: TermSize, pixels: (u16, u16)) {
         pty::set_size(self.master.as_raw_fd(), size, pixels);
@@ -169,13 +178,22 @@ impl holder::Pty for System {
         pty::line_mode(&self.tty)
     }
 
+    fn hold_back(&self, program: u32) -> Option<Box<dyn Any>> {
+        // Only the session's own shell, and only when it started the program itself. A shell in
+        // between is a job of the one before it, which takes the terminal back when it stops.
+        if super::procs::parent(program) != u32::try_from(self.shell).ok() || !self.takes(program) {
+            return None;
+        }
+        // `exec` can put a program where the shell was, which what it started may need to answer.
+        let stopped = self.is_shell().then(|| Stopped::new(self.shell))??;
+        Some(Box::new(stopped))
+    }
+
     fn alone(&self) -> bool {
         let shell = self.shell;
         let others = super::procs::session(shell).iter().any(|process| process.pid != shell);
         // `exec` can put a program where the shell was.
-        !others
-            && super::procs::program(shell)
-                .is_some_and(|now| Some(&now) == self.program.as_ref() || is_shell(&now))
+        !others && self.is_shell()
     }
 
     fn hang_up(&self) -> Option<JoinHandle<()>> {
@@ -183,6 +201,24 @@ impl holder::Pty for System {
         let thread = holder::spawn(move || close::hang_up(shell));
         // No room for a thread: here and now, then.
         thread.map_err(|_| close::hang_up(shell)).ok()
+    }
+}
+
+/// A process that doesn't run until this is dropped, for the few seconds that a phone's text may
+/// wait. Linux also wakes it when the holder is gone and the terminal hangs up with it.
+struct Stopped(i32);
+
+impl Stopped {
+    fn new(pid: i32) -> Option<Stopped> {
+        // SAFETY: takes no pointer.
+        (unsafe { libc::kill(pid, libc::SIGSTOP) } == 0).then(|| Stopped(pid))
+    }
+}
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        // SAFETY: takes no pointer.
+        unsafe { libc::kill(self.0, libc::SIGCONT) };
     }
 }
 

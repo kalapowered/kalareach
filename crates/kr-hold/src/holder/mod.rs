@@ -71,6 +71,11 @@ pub trait Pty: Send + Sync {
     }
     /// Throws those away.
     fn drop_unread(&self);
+    /// Keeps whoever started `program` from running until the returned value is dropped: once the
+    /// program ends, a shell behind it would read what it left before that can be thrown away.
+    fn hold_back(&self, _program: u32) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
     /// The terminal keeps what is typed until a line ends, and `unread` doesn't count a line that
     /// is half typed.
     fn line_mode(&self) -> bool {
@@ -482,6 +487,8 @@ impl Holder {
     fn hand(&self, terminal: &mut impl Write, only: &Only, bytes: &[u8]) {
         let since = Instant::now();
         let mut rest = bytes;
+        // Until the answer is known: before the first byte goes in and until the last is gone.
+        let behind = self.pty.hold_back(only.program);
         let read = loop {
             // In this order: a program that reads no more never does again.
             let unread = self.pty.unread();
@@ -525,6 +532,7 @@ impl Holder {
                 rest = after;
             }
         };
+        drop(behind);
         let error = (!read).then(|| "gone".to_owned());
         let reply = Reply { id: only.id, error, ..Reply::default() };
         self.state().tell(only.conn, proto::with_blob(proto::REPLY, &reply, &[]));

@@ -898,6 +898,23 @@ fn words_for_a_program_that_has_ended_never_reach_the_shell() {
         }
     }
 
+    // However quick the shell behind it is, it can't read first: it is held still while words wait.
+    #[cfg(target_os = "linux")]
+    {
+        let stat = format!("/proc/{}/stat", home.holder(&id).info().unwrap().shell);
+        let held = || std::fs::read_to_string(&stat).unwrap().contains(") T ");
+        let front = run("sleep 3", "sleep");
+        std::thread::scope(|scope| {
+            let sent = scope.spawn(|| call(&home, say(front, "touch held"), None));
+            until("the shell is held still", held);
+            assert_eq!(sent.join().unwrap()["got"], "no");
+        });
+        until("it goes on", || !held());
+        home.type_into(&id, "touch after-held\r");
+        until("the shell runs again", || work.join("after-held").exists());
+        assert!(!work.join("held").exists(), "the shell ran it");
+    }
+
     // An end of input that nobody read would end the shell, and the session with it.
     let front = run("sleep 3", "sleep");
     let got = call(&home, press(front, vec!["ctrl+d".into()]), None);
