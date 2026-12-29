@@ -22,8 +22,9 @@ const PACKAGES: &[(&str, &str)] = &[
 /// The command without the folder, also when a runtime runs it.
 pub fn name(path: &Path, args: &[String]) -> String {
     let first = args.first().map(String::as_str).unwrap_or_default();
-    // A login shell starts its name with "-".
+    // A login shell starts its name with "-". The Python of macOS frameworks calls itself "Python".
     let first = base(first.trim_start_matches('-'));
+    let first = if first == "Python" { "python3" } else { first };
     let exe = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
     if let Some(known) = package(path.to_string_lossy().as_ref()) {
         return known.to_owned();
@@ -78,6 +79,7 @@ mod tests {
             ("/u/.local/share/claude/versions/2.1.0", &["/u/.local/bin/sr-claude"], "claude"),
             ("/usr/bin/python3", &["python3", "-m", "aider"], "aider"),
             ("/usr/bin/python3", &["python3", "-c", "import time"], "python3"),
+            ("/opt/x/Python.app/Contents/MacOS/Python", &["/opt/x/MacOS/Python", "-q"], "python3"),
             ("/usr/bin/nano", &["nano", "notes.md"], "nano"),
         ];
         for (path, args, expected) in cases {

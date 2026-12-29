@@ -140,10 +140,10 @@ async fn the_apps_core_does_everything_against_a_real_kr() {
     terminal.type_in(b"echo Mark-a$((1+1))\n".to_vec());
     wait("the output", || screen.drawn("Mark-a2")).await;
 
-    // A shell takes no messages, and the person hears it.
+    // Something meant for a program that isn't in front any more is refused, and the person hears it.
     let _talk = core.watch_conversation(id.clone(), session.clone(), screen.clone());
     let front = screen.card().sessions[0].front;
-    core.say(id.clone(), session.clone(), front, "hello".into(), Vec::new(), When::Queue);
+    core.say(id.clone(), session.clone(), front + 1, "hello".into(), Vec::new(), When::Queue);
     wait("the refusal", || {
         screen.sending.lock().unwrap().first().is_some_and(|s| s.failed.is_some())
     })

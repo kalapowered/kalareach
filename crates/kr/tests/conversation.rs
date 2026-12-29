@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What a phone sees of a real shell: an item for each command and nothing else, full screens as
+//! text, nano, a REPL, web apps and files. It runs with the login shell of the account, so that zsh,
+//! bash and fish can each be tried. `KR_CLOCK_SECS` sets how long the prompt's clock runs.
+
+#![cfg(unix)]
+
+mod machine;
+
+use kr_core::*;
+use kr_wire::{Item, RunState, ScreenText, Session, SessionKind, TermSize, What, When};
+use machine::{Machine, SOON};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+struct Keychain(Mutex<HashMap<String, Vec<u8>>>);
+
+impl SecretStore for Keychain {
+    fn load(&self, name: String) -> Result<Option<Vec<u8>>, Unreadable> {
+        Ok(self.0.lock().unwrap().get(&name).cloned())
+    }
+    fn save(&self, name: String, value: Vec<u8>) -> bool {
+        self.0.lock().unwrap().insert(name, value);
+        true
+    }
+    fn delete(&self, name: String) {
+        self.0.lock().unwrap().remove(&name);
+    }
+}
+
+#[derive(Default)]
+struct Phone {
+    cards: Mutex<Vec<MachineCard>>,
+    /// By place.
+    items: Mutex<BTreeMap<u64, Item>>,
+    session: Mutex<Option<Session>>,
+    screen: Mutex<Option<ScreenText>>,
+}
+
+impl MachinesListener for Phone {
+    fn machines(&self, machines: Vec<MachineCard>) {
+        *self.cards.lock().unwrap() = machines;
+    }
+    fn ask_over(&self, _machine: String, _ask: String, _over: kr_wire::AskOver) {}
+}
+
+impl ConversationListener for Phone {
+    fn items(&self, items: Vec<Item>, fresh: bool, _older: bool) {
+        let mut all = self.items.lock().unwrap();
+        if fresh {
+            all.clear();
+        }
+        for item in items {
+            all.insert(item.place, item);
+        }
+    }
+    fn sending(&self, sending: Vec<Sending>) {
+        for failed in sending.iter().filter(|s| s.failed.is_some()) {
+            panic!("not sent: {failed:?}");
+        }
+    }
+    fn session(&self, session: Session) {
+        *self.session.lock().unwrap() = Some(session);
+    }
+    fn screen(&self, screen: Option<ScreenText>) {
+        *self.screen.lock().unwrap() = screen;
+    }
+    fn link(&self, _link: MachineLink) {}
+    fn ended(&self) {}
+}
+
+impl TransferProgress for Phone {
+    fn progress(&self, _done: u64, _total: u64) -> bool {
+        true
+    }
+}
+
+impl PairListener for Phone {
+    fn step(&self, _step: PairStep) {}
+}
+
+impl TerminalScreen for Phone {
+    fn clear(&self) {}
+    fn draw(&self, _bytes: Vec<u8>) {}
+    fn size(&self, _size: TermSize) {}
+    fn link(&self, _link: MachineLink) {}
+    fn ended(&self) {}
+}
+
+async fn wait<T>(what: &str, mut until: impl FnMut() -> Option<T>) -> T {
+    let started = Instant::now();
+    loop {
+        if let Some(found) = until() {
+            return found;
+        }
+        assert!(started.elapsed() < SOON, "waited too long for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+struct Shell {
+    core: Arc<Core>,
+    phone: Arc<Phone>,
+    machine: String,
+    session: String,
+}
+
+/// What a command's item said once it was done.
+#[derive(Debug)]
+struct Done {
+    id: String,
+    state: RunState,
+    output: String,
+    exit: Option<i32>,
+    more: bool,
+}
+
+impl Shell {
+    fn now(&self) -> Session {
+        self.phone.session.lock().unwrap().clone().expect("the session")
+    }
+
+    fn items(&self) -> Vec<Item> {
+        self.phone.items.lock().unwrap().values().cloned().collect()
+    }
+
+    fn say(&self, text: &str, files: Vec<Attachment>) {
+        let front = self.now().front;
+        let (machine, session) = (self.machine.clone(), self.session.clone());
+        self.core.say(machine, session, front, text.to_owned(), files, When::Queue);
+    }
+
+    async fn button(&self, command: &str, value: Option<&str>) {
+        let front = self.now().front;
+        let (machine, session) = (self.machine.clone(), self.session.clone());
+        let value = value.map(str::to_owned);
+        self.core.run(machine, session, front, command.to_owned(), value).await.expect(command);
+    }
+
+    fn press(&self, key: &str) {
+        let front = self.now().front;
+        let (machine, session) = (self.machine.clone(), self.session.clone());
+        self.core.press(machine, session, front, vec![key.to_owned()]);
+    }
+
+    /// The item of the command line `title`, once it is no longer running.
+    async fn done(&self, title: &str) -> Done {
+        wait(title, || {
+            self.items().into_iter().rev().find_map(|item| match item.what {
+                What::Ran { title: found, state, output, exit, more, .. }
+                    if found == title && state != RunState::Running =>
+                {
+                    Some(Done { id: item.id, state, output: plain(&output), exit, more })
+                }
+                _ => None,
+            })
+        })
+        .await
+    }
+
+    async fn run(&self, line: &str) -> Done {
+        self.say(line, Vec::new());
+        self.done(line).await
+    }
+
+    async fn kind(&self, kind: SessionKind) {
+        wait(&format!("{kind:?}"), || (self.now().kind == kind).then_some(())).await;
+    }
+
+    /// The screen once one of its rows holds `wanted`.
+    async fn shows(&self, wanted: &str) -> ScreenText {
+        wait(&format!("{wanted:?} on the screen"), || {
+            let screen = self.phone.screen.lock().unwrap().clone()?;
+            screen.rows.iter().any(|row| plain(row).contains(wanted)).then_some(screen)
+        })
+        .await
+    }
+
+    async fn offers(&self, command: &str) {
+        wait(command, || self.now().commands.iter().any(|c| c.id == command).then_some(())).await;
+    }
+
+    /// At the prompt again, with the buttons of a shell.
+    async fn prompt(&self) {
+        self.kind(SessionKind::Shell).await;
+        self.offers("shell/clear").await;
+    }
+}
+
+/// The text without colours.
+fn plain(styled: &str) -> String {
+    let mut out = String::new();
+    let mut rest = styled;
+    while let Some(at) = rest.find('\x1b') {
+        out.push_str(&rest[..at]);
+        rest = rest[at..].split_once('m').map_or("", |(_, after)| after);
+    }
+    out + rest
+}
+
+/// The lines that `kr setup` puts into the start files, without the rest of what it does.
+fn start_files(home: &Path) {
+    let root = home.join(".kalareach");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(home.join(".config/fish")).unwrap();
+    let quoted = format!("'{}'", root.display());
+    let marks = [
+        ("marks.zsh", include_str!("../src/shell/scripts/marks.zsh")),
+        ("marks.bash", include_str!("../src/shell/scripts/marks.bash")),
+        ("marks.fish", include_str!("../src/shell/scripts/marks.fish")),
+    ];
+    for (name, script) in marks {
+        std::fs::write(home.join(name), script.replace("@ROOT@", &quoted)).unwrap();
+    }
+    let at = home.display();
+    let write = |file: &str, lines: String| std::fs::write(home.join(file), lines).unwrap();
+    write(".zshrc", format!("PROMPT='$ '\nsource '{at}/marks.zsh'\n"));
+    write(".bashrc", format!("PS1='$ '\nsource '{at}/marks.bash'\n"));
+    write(".bash_profile", "source ~/.bashrc\n".to_owned());
+    write(".config/fish/config.fish", format!("set fish_greeting\nsource '{at}/marks.fish'\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_follows_a_real_shell() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let folder = machine.home.join("phone").to_string_lossy().into_owned();
+    let setup = CoreSetup {
+        folder,
+        phone: "Riley's iPhone".into(),
+        system: "iOS 27.2".into(),
+        version: "0.1.0 (1)".into(),
+    };
+    let core = Core::new(setup, Arc::new(Keychain::default())).expect("a core");
+    let phone = Arc::new(Phone::default());
+    let _watch = core.watch_machines(phone.clone());
+    core.active(true);
+    let (_socket, code) = machine.show_code();
+    let id = core.pair(code.link(), phone.clone()).await.expect("paired");
+    let card = || phone.cards.lock().unwrap().first().cloned();
+    wait("the machine", || card().filter(|c| c.link == MachineLink::Connected)).await;
+    let work = machine.home.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let folder = Some(work.to_string_lossy().into_owned());
+    let session = core.start(id.clone(), None, folder, false).await.expect("started");
+    machine.sessions.push(session.clone());
+    let talk = core.watch_conversation(id.clone(), session.clone(), phone.clone());
+    let shell = Shell { core, phone: phone.clone(), machine: id, session };
+    wait("the session", || phone.session.lock().unwrap().clone()).await;
+
+    // Buttons for what is installed: every machine that runs this has nano.
+    shell.offers("start/nano").await;
+    let name = shell.now().title;
+    assert!(shell.items().is_empty(), "{:?}", shell.items());
+
+    // A command is one item, with its output, exit status and time.
+    let done = shell.run("echo hello-\"from\"-kr").await;
+    assert_eq!(
+        (done.state, done.output.trim(), done.exit),
+        (RunState::Good, "hello-from-kr", Some(0))
+    );
+    let done = shell.run("sh -c 'exit 3'").await;
+    assert_eq!((done.state, done.exit), (RunState::Failed, Some(3)));
+
+    // Progress bars end as their last line.
+    let done = shell.run("printf '10%%\\r50%%\\r100%%\\n'").await;
+    assert_eq!(done.output.trim(), "100%");
+
+    // Long output keeps the end, and all of it can be asked for.
+    let done = shell.run("seq 1 3000").await;
+    assert!(done.more && done.output.trim_end().ends_with("\n3000"), "{done:?}");
+    let all = talk.output(done.id).await.expect("all of it");
+    assert!(plain(&all).starts_with("1\n2\n3\n"), "{}", &all[..40]);
+
+    // What is written while a command runs goes to it. A password is never kept.
+    let line = "sh -c 'printf \"Name? \"; read name; echo \"got $name\"'";
+    shell.say(line, Vec::new());
+    shell.offers("shell/enter").await;
+    shell.say("Bob", Vec::new());
+    let done = shell.done(line).await;
+    assert!(done.output.contains("Name? Bob") && done.output.contains("got Bob"), "{done:?}");
+    let line = "sh -c 'stty -echo; printf \"Password: \"; read p; stty echo; echo; echo in'";
+    shell.say(line, Vec::new());
+    shell.offers("shell/enter").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.say("sekret-9", Vec::new());
+    let done = shell.done(line).await;
+    assert!(done.output.contains("Password:") && done.output.contains("in"), "{done:?}");
+    assert!(!format!("{:?}", shell.items()).contains("sekret"));
+
+    // A half typed line at the desk is put aside for what comes from the phone.
+    let size = TermSize { cols: 80, rows: 24 };
+    let terminal = shell.core.terminal(
+        shell.machine.clone(),
+        shell.session.clone(),
+        size,
+        shell.phone.clone(),
+    );
+    terminal.type_in(b"echo half-a-li".to_vec());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let done = shell.run("echo whole").await;
+    assert_eq!(done.output.trim(), "whole");
+    // And it comes back.
+    terminal.type_in(b"ne\r".to_vec());
+    assert_eq!(shell.done("echo half-a-line").await.output.trim(), "half-a-line");
+
+    // Empty lines and a clock in the prompt add nothing.
+    let count = shell.items().len();
+    let clock = match name.as_str() {
+        "zsh" => "TMOUT=1; TRAPALRM() { zle && zle reset-prompt }; PROMPT='%* $ '; RPROMPT='%*'",
+        "fish" => {
+            "function fish_prompt; date '+%T > '; end; sh -c \"while sleep 1; do kill -WINCH $fish_pid; done\" &"
+        }
+        _ => "( while sleep 1; do printf '\\r%s $ ' \"$(date +%T)\"; done ) &",
+    };
+    shell.run(clock).await;
+    terminal.type_in(b"\r\r\r".to_vec());
+    let seconds = std::env::var("KR_CLOCK_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(5);
+    for second in 1..=seconds {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(shell.items().len(), count + 1, "after {second} s: {:?}", shell.items());
+    }
+    println!("{seconds} s of a clock in the {name} prompt: {} items before and after", count + 1);
+    assert_eq!(shell.now().kind, SessionKind::Shell);
+
+    // A web app gets a link while it listens.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let server = format!("python3 -u -m http.server {port} --bind 127.0.0.1");
+    shell.say(&server, Vec::new());
+    let link = |up: bool| {
+        shell.items().into_iter().any(|item| {
+            matches!(item.what, What::Link { port: at, up: now, .. } if at == port && now == up)
+        })
+    };
+    wait("the link", || link(true).then_some(())).await;
+    shell.press("ctrl+c");
+    wait("the link going", || link(false).then_some(())).await;
+    shell.done(&server).await;
+    shell.prompt().await;
+
+    // A REPL shows its screen.
+    shell.say("python3 -q", Vec::new());
+    shell.kind(SessionKind::Screen).await;
+    shell.shows(">>>").await;
+    shell.say("6*7", Vec::new());
+    shell.shows("42").await;
+    shell.button("screen/quit", None).await;
+    shell.done("python3 -q").await;
+    shell.prompt().await;
+
+    // nano: its text without its own rows, and buttons for its keys.
+    std::fs::write(work.join("notes.txt"), "first line\nsecond line\n").unwrap();
+    shell.say("nano notes.txt", Vec::new());
+    shell.kind(SessionKind::Screen).await;
+    let screen = shell.shows("second line").await;
+    assert_eq!(screen.title, "notes.txt");
+    let rows: Vec<String> = screen.rows.iter().map(|row| plain(row)).collect();
+    assert_eq!(rows, ["first line", "second line"], "no title and key rows");
+    shell.offers("nano/save").await;
+    // Tap after "second" and type there, with a line break.
+    let front = shell.now().front;
+    shell.core.move_cursor(shell.machine.clone(), shell.session.clone(), front, 1, 6);
+    wait("the cursor", || {
+        let screen = shell.phone.screen.lock().unwrap().clone()?;
+        screen.cursor.filter(|c| (c.row, c.col) == (1, 6))
+    })
+    .await;
+    shell.say(",\nthird and", Vec::new());
+    shell.shows("third and line").await;
+    shell.button("nano/save", None).await;
+    shell.shows("third and").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.button("nano/exit", None).await;
+    shell.done("nano notes.txt").await;
+    shell.prompt().await;
+    let done = shell.run("cat notes.txt").await;
+    assert_eq!(done.output.trim_end(), "first line\nsecond,\nthird and line");
+
+    // An attached file stands in brackets and arrives as its path.
+    let photo = machine.home.join("photo.txt");
+    std::fs::write(&photo, "from the phone\n").unwrap();
+    let file = shell
+        .core
+        .upload(
+            shell.machine.clone(),
+            shell.session.clone(),
+            photo.to_string_lossy().into_owned(),
+            "photo.txt".into(),
+            shell.phone.clone(),
+        )
+        .await
+        .expect("uploaded");
+    let uploaded = file.file.path.clone();
+    shell.say("cat [photo.txt] '[other]'", vec![file]);
+    let done = wait("the file", || {
+        shell.items().into_iter().find_map(|item| match item.what {
+            What::Ran { title, output, state, .. }
+                if title.starts_with("cat '") && state != RunState::Running =>
+            {
+                Some((title, plain(&output)))
+            }
+            _ => None,
+        })
+    })
+    .await;
+    assert_eq!(done.0, format!("cat '{uploaded}' '[other]'"));
+    assert!(done.1.contains("from the phone"), "{done:?}");
+    let _ = std::fs::remove_file(&uploaded);
+}
