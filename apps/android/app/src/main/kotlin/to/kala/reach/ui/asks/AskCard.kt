@@ -5,7 +5,6 @@
 
 package to.kala.reach.ui.asks
 
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -65,7 +63,6 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.OpenAsk
 import to.kala.reach.model.Words
-import to.kala.reach.push.Unlock
 import to.kala.reach.ui.session.DiffView
 import uniffi.kr_wire.Answer
 import uniffi.kr_wire.AskWhat
@@ -144,20 +141,13 @@ fun AskBody(model: AppModel, open: OpenAsk, compact: Boolean) {
 @Composable
 private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission, compact: Boolean) {
     val p = kala
-    val activity = LocalActivity.current
     val answering = model.answering[open.id]
     var more by remember(open.id) { mutableStateOf(false) }
     var say by remember(open.id) { mutableStateOf<String?>(null) }
-    val allowTitle = stringResource(R.string.allow_title)
 
-    fun allow(always: String?) {
-        val send = { model.answer(open, Answer.Allow(always)) }
-        if (model.prefs.unlockBeforeAllow && activity != null) {
-            Unlock.confirm(activity, allowTitle, what.detail, then = send)
-        } else {
-            send()
-        }
-    }
+    // No fingerprint here: only an unlocked phone shows the app, and whoever has it could as well
+    // type into the terminal. A notification's Allow still asks.
+    fun allow(always: String?) = model.answer(open, Answer.Allow(always))
 
     if (what.detail.isNotBlank()) {
         // In full; a long one scrolls inside its own place.
@@ -246,8 +236,6 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
     val picked = remember(open.id) { mutableStateMapOf<String, Set<String>>() }
     val typed = remember(open.id) { mutableStateMapOf<String, String>() }
     val answering = model.answering[open.id]
-    val activity = LocalActivity.current
-    val context = LocalContext.current
     Column(Modifier.heightIn(max = if (compact) 260.dp else 420.dp).verticalScroll(rememberScrollState())) {
         for (q in questions) {
             // A single question is already the headline of the sheet, and of the card if it is short.
@@ -308,12 +296,7 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
             val replies = questions.map { q ->
                 QuestionReply(q.id, q.choices.map { it.id }.filter { it in picked[q.id].orEmpty() }, typed[q.id]?.trim()?.ifEmpty { null })
             }
-            val send = { model.answer(open, Answer.Replies(replies)) }
-            if (model.prefs.unlockBeforeAllow && activity != null) {
-                Unlock.confirm(activity, context.getString(R.string.answer_title), open.ask.appName, then = send)
-            } else {
-                send()
-            }
+            model.answer(open, Answer.Replies(replies))
         },
         Modifier.fillMaxWidth().padding(top = Space.xs).testTag("send-answer"),
         enabled = complete && answering?.state != Answering.State.Sending && !done,

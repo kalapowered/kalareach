@@ -224,7 +224,7 @@
     <string name="type_or_start">Type a command, or start something.</string>
     <string name="type_the_code">Type the code</string>
     <string name="unlock_before_allow">Unlock before Allow</string>
-    <string name="unlock_before_allow_note">Fingerprint or screen lock</string>
+    <string name="unlock_before_allow_note">For Allow in a notification: fingerprint or screen lock</string>
     <string name="unpin">Unpin</string>
     <string name="up">Up</string>
     <string name="update_app">Update KalaReach to reach this machine.</string>
