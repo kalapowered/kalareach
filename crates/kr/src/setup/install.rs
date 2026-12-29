@@ -130,8 +130,16 @@ fn programs() -> Vec<&'static str> {
 
 /// Shows the code for the phone, which waits until a phone has used it.
 fn pair() {
-    if std::io::stdout().is_terminal() {
-        let _ = std::process::Command::new(paths::bin()).arg("pair").status();
+    let mut pair = std::process::Command::new(paths::bin());
+    pair.arg("pair");
+    // The install line is a pipe into a shell, so what a person types comes from the terminal.
+    let typing = std::io::stdin().is_terminal()
+        || std::fs::File::open("/dev/tty").is_ok_and(|terminal| {
+            pair.stdin(terminal);
+            true
+        });
+    if typing && std::io::stdout().is_terminal() {
+        let _ = pair.status();
     } else {
         println!("To add your phone: kr pair");
     }
