@@ -5,7 +5,8 @@
 
 /// Words on the screen, and what to call it.
 const KNOWN: [(&str, &str); 9] = [
-    ("Update available", "Codex offers an update."),
+    // Not its title, which a note in the conversation repeats.
+    ("Skip until next version", "Codex offers an update."),
     ("Trust this folder?", "Codex asks whether you trust this folder."),
     ("Sign in with", "Codex needs you to sign in."),
     ("Hooks need review", "Codex asks you to look at new hooks."),
@@ -35,9 +36,12 @@ mod tests {
     #[test]
     fn names_what_it_knows() {
         let rows = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
-        let update = rows("  Update available · 1 → 2\n› 1. Update now\n  enter continue");
+        let update =
+            rows("  Update available · 1 → 2\n› 1. Update now\n  3. Skip until next version");
         assert_eq!(name(&update), Some("Codex offers an update."));
         assert_eq!(name(&rows("› 1. Something new\n")), Some("Codex waits for you."));
+        let later = rows("Update available! 1 -> 2\n› 1. Something new\n");
+        assert_eq!(name(&later), Some("Codex waits for you."));
         assert_eq!(name(&rows("/ T R A N S C R I P T /\nhello")), None);
         assert_eq!(name(&rows("\n\n")), None);
     }
