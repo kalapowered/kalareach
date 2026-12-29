@@ -105,11 +105,11 @@ impl Turns {
                     };
                 }
             }
-            "permission.asked" => self.ask(&data["id"], session, asks::permission(data)),
+            "permission.asked" => self.permission(data, session),
             "form.created" => {
                 let form = &data["form"];
                 let session = form["sessionID"].as_str().unwrap_or_default();
-                self.ask(&form["id"], session, asks::form(form));
+                self.ask(&form["id"], session, asks::form(form), None);
             }
             "permission.replied" => {
                 self.answered(&data["requestID"], asks::words(&data["reply"]));
@@ -142,7 +142,23 @@ impl Turns {
         }
     }
 
-    fn ask(&mut self, request: &Value, session: &str, asked: (AskWhat, Wanted)) {
+    /// A permission for a tool call. Allowing it is about that call's row, and a phone shows the
+    /// two as one.
+    fn permission(&mut self, asked: &Value, session: &str) {
+        let source = &asked["source"];
+        let call = source["id"].as_str().filter(|_| source["type"] == "tool");
+        let item = call.map(|call| format!("{call}/ask"));
+        self.ask(&asked["id"], session, asks::permission(asked), item);
+    }
+
+    /// `item` is the line in the conversation, for one that has a place of its own there.
+    fn ask(
+        &mut self,
+        request: &Value,
+        session: &str,
+        asked: (AskWhat, Wanted),
+        item: Option<String>,
+    ) {
         let (Some(request), Some(api)) = (request.as_str(), self.shared.state().api.clone()) else {
             return;
         };
@@ -151,13 +167,15 @@ impl Turns {
         }
         let (what, wanted) = asked;
         let (desk, elsewhere) = oneshot::channel();
+        let ask = format!("opencode-{}-{request}", self.instance);
         let waiting = Waiting {
             cx: self.cx.clone(),
             api,
             shared: self.shared.clone(),
             session: session.to_owned(),
             request: request.to_owned(),
-            ask: format!("opencode-{}-{request}", self.instance),
+            item: item.unwrap_or_else(|| ask.clone()),
+            ask,
             wanted,
         };
         self.asks.insert(request.to_owned(), (session.to_owned(), desk));
@@ -248,11 +266,11 @@ impl Turns {
         }
         for permission in reload.permissions.iter().flatten() {
             let session = permission["sessionID"].as_str().unwrap_or_default();
-            self.ask(&permission["id"], session, asks::permission(permission));
+            self.permission(permission, session);
         }
         for form in reload.forms.iter().flatten() {
             let session = form["sessionID"].as_str().unwrap_or_default();
-            self.ask(&form["id"], session, asks::form(form));
+            self.ask(&form["id"], session, asks::form(form), None);
         }
         self.publish();
     }

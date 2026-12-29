@@ -31,6 +31,8 @@ pub struct Waiting {
     pub request: String,
     /// The ask's own id.
     pub ask: String,
+    /// The line of the conversation that says what was asked and answered.
+    pub item: String,
     pub wanted: Wanted,
 }
 
@@ -62,7 +64,7 @@ impl Waiting {
             };
             let show = |reply: Option<String>| {
                 let (ask, title, detail) = (ask.clone(), title.clone(), detail.clone());
-                self.cx.put(self.ask.clone(), What::Asked { ask, title, detail, reply });
+                self.cx.put(self.item.clone(), What::Asked { ask, title, detail, reply });
             };
             show(None);
             let mut ticket: AskTicket = self.cx.ask(ask.clone(), "OpenCode", what.clone());
@@ -99,7 +101,7 @@ impl Waiting {
         // The desk's answer is still to come.
         if let Ok(words) = elsewhere.await {
             let (ask, reply) = (self.ask.clone(), Some(words));
-            self.cx.put(self.ask.clone(), What::Asked { ask, title, detail, reply });
+            self.cx.put(self.item.clone(), What::Asked { ask, title, detail, reply });
         }
     }
 

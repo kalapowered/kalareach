@@ -325,6 +325,10 @@ def phone_allows(r):
     r.answer(ask, {"is": "allow"})
     wait("a.txt", lambda: r.there("a.txt"))
     assert r.reply_of(ask) == "Allowed"
+    # The command and what was asked about it are one row: the line's id is the row's with "/ask".
+    line = r.find("asked", lambda item: item["ask"] == ask["id"])
+    row = r.find("ran", lambda item: line["id"] == item["id"] + "/ask")
+    assert row and "a.txt" in row["title"] + row["detail"], (line, row)
     wait("the question at the desk to go", lambda: "Allow once" not in screen(), 15)
     r.settle()
 
