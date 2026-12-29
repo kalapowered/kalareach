@@ -1,5 +1,7 @@
 # KalaReach
 
+[![check](https://github.com/kalapowered/kalareach/actions/workflows/check.yml/badge.svg?branch=main&event=push)](https://github.com/kalapowered/kalareach/actions/workflows/check.yml?query=branch%3Amain)
+
 Remote control for your terminals.
 
 Claude Code and Codex run for hours at a time and may interrupt you with questions. With KalaReach, you receive notifications on your phone, even when it's locked, and you can allow or deny them to let the agent continue. You can also launch agents from your phone, chat with them, and view their outputs.
