@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What a program is called, when the command that started it says something else.
+
+use std::path::Path;
+
+/// Runtimes whose name says nothing about the program they run.
+const RUNTIMES: &[&str] = &["node", "nodejs", "bun", "deno", "python", "python3", "tsx"];
+
+/// Folders that only one program lives in, whatever the script in them is called.
+const PACKAGES: &[(&str, &str)] = &[
+    ("@anthropic-ai/claude-code", "claude"),
+    ("claude/versions/", "claude"),
+    ("@openai/codex", "codex"),
+    ("opencode-ai", "opencode"),
+    ("@google/gemini-cli", "gemini"),
+    ("@qwen-code/qwen-code", "qwen"),
+    ("@github/copilot", "copilot"),
+    ("@sourcegraph/amp", "amp"),
+];
+
+/// The command without the folder, also when a runtime runs it.
+pub fn name(path: &Path, args: &[String]) -> String {
+    let first = args.first().map(String::as_str).unwrap_or_default();
+    // A login shell starts its name with "-".
+    let first = base(first.trim_start_matches('-'));
+    let exe = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+    if let Some(known) = package(path.to_string_lossy().as_ref()) {
+        return known.to_owned();
+    }
+    let runtime = RUNTIMES.iter().any(|runtime| first == *runtime || *exe == **runtime);
+    if runtime && let Some(script) = args.iter().skip(1).find(|arg| !arg.starts_with('-')) {
+        if let Some(known) = package(script) {
+            return known.to_owned();
+        }
+        let script = base(script);
+        let stem = [".js", ".mjs", ".cjs", ".ts", ".py"]
+            .iter()
+            .find_map(|end| script.strip_suffix(end))
+            .unwrap_or(script);
+        return stem.to_owned();
+    }
+    if first.is_empty() { exe.into_owned() } else { first.to_owned() }
+}
+
+fn package(path: &str) -> Option<&'static str> {
+    PACKAGES.iter().find(|(part, _)| path.contains(part)).map(|(_, name)| *name)
+}
+
+fn base(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name;
+    use std::path::Path;
+
+    #[test]
+    fn says_which_program_it_is() {
+        let cases: &[(&str, &[&str], &str)] = &[
+            ("/bin/zsh", &["-zsh"], "zsh"),
+            (
+                "/usr/bin/node",
+                &["node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"],
+                "codex",
+            ),
+            ("/opt/homebrew/bin/node", &["node", "--no-warnings", "/opt/x/bin/claude"], "claude"),
+            ("/u/.local/share/claude/versions/2.1.0", &["claude"], "claude"),
+            ("/u/.local/share/claude/versions/2.1.0", &["/u/.local/bin/sr-claude"], "claude"),
+            ("/usr/bin/python3", &["python3", "-m", "aider"], "aider"),
+            ("/usr/bin/nano", &["nano", "notes.md"], "nano"),
+        ];
+        for (path, args, expected) in cases {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            assert_eq!(name(Path::new(path), &args), *expected, "{args:?}");
+        }
+    }
+}

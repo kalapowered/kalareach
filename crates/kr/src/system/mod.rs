@@ -2,8 +2,29 @@
 
 //! What differs between macOS, Linux and Windows.
 
+mod awake;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod mac;
+mod names;
+mod service;
+mod terminal;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+pub use awake::{Awake, keep_awake};
+pub use service::{ensure_main, install_service, remove_service};
+pub use terminal::{can_open_windows, open_window, remember_terminal};
+#[cfg(unix)]
+pub use unix::{folder_of, login_shell, make_private, program, random};
+#[cfg(windows)]
+pub use windows::{folder_of, login_shell, make_private, program, random};
+
 use kr_wire::Os;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// A program that runs in front of a terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,53 +34,6 @@ pub struct Program {
     pub name: String,
     pub path: PathBuf,
     pub args: Vec<String>,
-}
-
-/// The program that leads this process group.
-pub fn program(_front: u32) -> Option<Program> {
-    None
-}
-
-/// The folder that a process is in.
-pub fn folder_of(_pid: u32) -> Option<PathBuf> {
-    None
-}
-
-/// The person's own shell.
-pub fn login_shell() -> PathBuf {
-    PathBuf::new()
-}
-
-/// Opens a terminal window on this machine's screen that shows a session, in the terminal app that
-/// the person uses.
-pub fn open_window(_session: &str) -> anyhow::Result<()> {
-    anyhow::bail!("not built yet")
-}
-
-/// Somebody is logged in at a screen, so `open_window` can work.
-pub fn can_open_windows() -> bool {
-    false
-}
-
-/// Starts the main process at login and keeps it running.
-pub fn install_service() -> anyhow::Result<()> {
-    anyhow::bail!("not built yet")
-}
-
-pub fn remove_service() -> anyhow::Result<()> {
-    anyhow::bail!("not built yet")
-}
-
-/// Starts the main process if it isn't running.
-pub fn ensure_main() -> anyhow::Result<()> {
-    anyhow::bail!("not built yet")
-}
-
-/// Keeps the machine awake while this is alive.
-pub struct Awake {}
-
-pub fn keep_awake(_on_battery: bool) -> Option<Awake> {
-    None
 }
 
 pub fn os() -> Os {
@@ -74,15 +48,31 @@ pub fn os() -> Os {
 
 /// "Riley's Mac mini", or the host name.
 pub fn machine_name() -> String {
-    String::new()
+    #[cfg(target_os = "macos")]
+    let name = mac::machine_name();
+    #[cfg(target_os = "linux")]
+    let name = linux::machine_name();
+    #[cfg(windows)]
+    let name = windows::machine_name();
+    if name.is_empty() { "This computer".to_owned() } else { name }
 }
 
 /// "macOS 27.2.1".
 pub fn system_version() -> String {
-    String::new()
+    #[cfg(target_os = "macos")]
+    return mac::system_version();
+    #[cfg(target_os = "linux")]
+    return linux::system_version();
+    #[cfg(windows)]
+    return windows::system_version();
 }
 
-/// Only this person can read or change it.
-pub fn make_private(_path: &Path) -> std::io::Result<()> {
-    Ok(())
+/// Changes with every start of the computer.
+pub fn boot_id() -> String {
+    #[cfg(target_os = "macos")]
+    return mac::boot_id();
+    #[cfg(target_os = "linux")]
+    return linux::boot_id();
+    #[cfg(windows)]
+    return windows::boot_id();
 }

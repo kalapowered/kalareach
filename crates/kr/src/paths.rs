@@ -9,7 +9,12 @@ pub fn root() -> PathBuf {
     if let Some(home) = std::env::var_os("KR_HOME") {
         return home.into();
     }
-    std::env::home_dir().unwrap_or_else(|| PathBuf::from("/")).join(".kalareach")
+    home().join(".kalareach")
+}
+
+/// The person's home folder.
+pub fn home() -> PathBuf {
+    std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
 /// Sockets. Short names, because a Unix socket path has about 100 characters at most.
@@ -22,9 +27,19 @@ pub fn main_socket() -> PathBuf {
     run().join("main")
 }
 
+/// Held by the one main process for as long as it lives.
+pub fn main_lock() -> PathBuf {
+    run().join("main.lock")
+}
+
+/// The sockets of the holders.
+pub fn sockets() -> PathBuf {
+    run().join("s")
+}
+
 /// Where everybody reaches the holder of one session.
 pub fn session_socket(session: &str) -> PathBuf {
-    run().join("s").join(session)
+    sockets().join(session)
 }
 
 pub fn versions() -> PathBuf {
@@ -34,6 +49,12 @@ pub fn versions() -> PathBuf {
 /// The one path that never changes: start files, services and hooks point here.
 pub fn bin() -> PathBuf {
     root().join("bin").join(if cfg!(windows) { "kr.exe" } else { "kr" })
+}
+
+/// The `kr` to start another `kr` with. The fixed path, or this one while there is none.
+pub fn this_kr() -> PathBuf {
+    let bin = bin();
+    if bin.exists() { bin } else { std::env::current_exe().unwrap_or(bin) }
 }
 
 pub fn machine_key() -> PathBuf {
@@ -52,6 +73,11 @@ pub fn settings() -> PathBuf {
 /// Open sessions and their folders, for after a reboot.
 pub fn sessions() -> PathBuf {
     root().join("sessions.json")
+}
+
+/// The terminal app that `kr` was last run from, so that a new window opens in it.
+pub fn terminal() -> PathBuf {
+    root().join("terminal")
 }
 
 pub fn log() -> PathBuf {

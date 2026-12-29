@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Opening a terminal window on this computer's screen that shows a session, in the terminal app
+//! that the person uses. The window runs `kr`, so what runs in it has the app's environment and
+//! permissions.
+
+use crate::paths;
+use anyhow::{Context, bail};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// Which terminal app `kr` is running in, kept for the next window that a phone asks for.
+pub fn remember_terminal() {
+    // Over SSH the terminal is on another computer.
+    if std::env::var_os("SSH_CONNECTION").is_some() {
+        return;
+    }
+    let env = |name| std::env::var(name).unwrap_or_default();
+    let app = match env("TERM_PROGRAM").as_str() {
+        "Apple_Terminal" => "terminal",
+        "iTerm.app" => "iterm",
+        "ghostty" => "ghostty",
+        "WezTerm" => "wezterm",
+        "WarpTerminal" => "warp",
+        _ if !env("KITTY_PID").is_empty() => "kitty",
+        _ if !env("ALACRITTY_WINDOW_ID").is_empty() => "alacritty",
+        _ if !env("PTYXIS_VERSION").is_empty() => "ptyxis",
+        _ if !env("KONSOLE_VERSION").is_empty() => "konsole",
+        _ if !env("GNOME_TERMINAL_SCREEN").is_empty() => "gnome-terminal",
+        _ if env("TERM") == "foot" => "foot",
+        _ => return,
+    };
+    if std::fs::read_to_string(paths::terminal()).unwrap_or_default() != app {
+        let _ = std::fs::write(paths::terminal(), app);
+    }
+}
+
+fn remembered() -> String {
+    std::fs::read_to_string(paths::terminal()).unwrap_or_default().trim().to_owned()
+}
+
+/// Somebody is logged in at a screen, so `open_window` can work.
+pub fn can_open_windows() -> bool {
+    if cfg!(target_os = "macos") {
+        let manager = Command::new("/bin/launchctl").arg("managername").output();
+        manager.is_ok_and(|out| out.stdout.starts_with(b"Aqua"))
+    } else if cfg!(target_os = "linux") {
+        !display().is_empty()
+    } else {
+        false
+    }
+}
+
+/// A window that runs `kr window <session> --new --folder <folder>`.
+pub fn open_window(session: &str, folder: &Path) -> anyhow::Result<()> {
+    let kr = paths::this_kr();
+    let folder = folder.to_string_lossy();
+    let args = ["window", session, "--new", "--folder", &folder];
+    if cfg!(target_os = "macos") {
+        open_mac(&kr, &args, session)
+    } else if cfg!(target_os = "linux") {
+        open_linux(&kr, &args)
+    } else {
+        bail!("not built yet")
+    }
+}
+
+fn open_mac(kr: &Path, args: &[&str], session: &str) -> anyhow::Result<()> {
+    let app = remembered();
+    // These run a program in a new window themselves.
+    let direct: Option<(&str, &[&str])> = match app.as_str() {
+        "ghostty" => Some(("Ghostty", &["-e"])),
+        "kitty" => Some(("kitty", &[])),
+        "wezterm" => Some(("WezTerm", &["start", "--"])),
+        "alacritty" => Some(("Alacritty", &["-e"])),
+        _ => None,
+    };
+    if let Some((name, before)) = direct {
+        let mut open = Command::new("/usr/bin/open");
+        open.args(["-na", name, "--args"]).args(before).arg(kr).args(args);
+        if run(&mut open) {
+            return Ok(());
+        }
+    }
+    // Terminal, iTerm2 and Warp open a file that can be run, without asking for permission.
+    let name = match app.as_str() {
+        "iterm" => "iTerm",
+        "warp" => "Warp",
+        _ => "Terminal",
+    };
+    let folder = paths::run().join("open");
+    std::fs::create_dir_all(&folder)?;
+    let file = folder.join(format!("{session}.command"));
+    let line: Vec<String> = std::iter::once(kr.to_string_lossy().as_ref())
+        .chain(args.iter().copied())
+        .map(quoted)
+        .collect();
+    std::fs::write(&file, format!("#!/bin/sh\nexec {}\n", line.join(" ")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700))?;
+    }
+    if !run(Command::new("/usr/bin/open").args(["-a", name]).arg(&file)) {
+        bail!("couldn't open a {name} window");
+    }
+    Ok(())
+}
+
+fn quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// The variables that a program needs to show a window. The main process may have been started
+/// before the desktop, so ask the user's systemd too.
+fn display() -> Vec<(String, String)> {
+    const NAMES: [&str; 3] = ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"];
+    let mut found: Vec<(String, String)> = NAMES
+        .iter()
+        .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
+        .collect();
+    if !found.iter().any(|(name, _)| name != "XAUTHORITY") {
+        let shown = Command::new("systemctl").args(["--user", "show-environment"]).output();
+        let shown = shown.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+        found = shown
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(name, _)| NAMES.contains(name))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+    }
+    if found.iter().any(|(name, _)| name != "XAUTHORITY") { found } else { Vec::new() }
+}
+
+fn open_linux(kr: &Path, args: &[&str]) -> anyhow::Result<()> {
+    // Each with what goes between its name and the program to run.
+    const APPS: [(&str, &[&str]); 8] = [
+        ("ptyxis", &["--new-window", "--"]),
+        ("gnome-terminal", &["--"]),
+        ("konsole", &["-e"]),
+        ("kitty", &[]),
+        ("ghostty", &["-e"]),
+        ("alacritty", &["-e"]),
+        ("foot", &[]),
+        ("xterm", &["-e"]),
+    ];
+    let screen = display();
+    if screen.is_empty() {
+        bail!("nobody is logged in at a screen");
+    }
+    let mine = remembered();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let (app, before) = APPS
+        .iter()
+        .filter(|(app, _)| std::env::split_paths(&path).any(|dir| dir.join(app).is_file()))
+        .min_by_key(|(app, _)| *app != mine)
+        .context("no terminal app was found")?;
+    let mut command = Command::new(app);
+    command.args(*before).arg(kr).args(args).envs(screen.iter().cloned());
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.spawn()?;
+    // Some stay as long as their window does.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+fn run(command: &mut Command) -> bool {
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.status().is_ok_and(|status| status.success())
+}

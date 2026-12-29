@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Keeping the main process running: launchd on macOS, the user's systemd on Linux, and where there
+//! is neither, `kr` starts it itself.
+
+use crate::paths;
+use anyhow::{Context, bail};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Starts the main process at login, and now.
+pub fn install_service() -> anyhow::Result<()> {
+    if cfg!(target_os = "macos") {
+        install_launchd()
+    } else if cfg!(target_os = "linux") {
+        install_systemd()
+    } else {
+        bail!("not built yet")
+    }
+}
+
+pub fn remove_service() -> anyhow::Result<()> {
+    if cfg!(target_os = "macos") {
+        let _ = quiet(Command::new("/bin/launchctl").args(["bootout", &launchd_target()]));
+        remove(plist())
+    } else if cfg!(target_os = "linux") {
+        let _ = quiet(Command::new("systemctl").args(["--user", "disable", "--now", UNIT]));
+        remove(unit())?;
+        let _ = quiet(Command::new("systemctl").args(["--user", "daemon-reload"]));
+        Ok(())
+    } else {
+        bail!("not built yet")
+    }
+}
+
+/// Starts the main process if it isn't running, and waits until it answers.
+pub fn ensure_main() -> anyhow::Result<()> {
+    if answers() {
+        return Ok(());
+    }
+    // A test has a home of its own, which the installed service doesn't serve.
+    let service = std::env::var_os("KR_HOME").is_none();
+    let started = service
+        && if cfg!(target_os = "macos") {
+            plist().exists()
+                && quiet(Command::new("/bin/launchctl").args(["kickstart", &launchd_target()]))
+        } else if cfg!(target_os = "linux") {
+            unit().exists() && quiet(Command::new("systemctl").args(["--user", "start", UNIT]))
+        } else {
+            false
+        };
+    if !started || !wait(Duration::from_secs(2)) {
+        detach().context("KalaReach couldn't start its background part")?;
+        if !wait(Duration::from_secs(5)) {
+            bail!("KalaReach couldn't start its background part. Details are in {}", log());
+        }
+    }
+    Ok(())
+}
+
+fn log() -> String {
+    paths::log().display().to_string()
+}
+
+fn wait(for_at_most: Duration) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < for_at_most {
+        if answers() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+fn answers() -> bool {
+    #[cfg(unix)]
+    return std::os::unix::net::UnixStream::connect(paths::main_socket()).is_ok();
+    #[cfg(not(unix))]
+    false
+}
+
+/// The main process on its own, so that it outlives the terminal that started it.
+#[cfg(unix)]
+fn detach() -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    std::fs::create_dir_all(paths::root())?;
+    let log = std::fs::File::options().create(true).append(true).open(paths::log())?;
+    let mut command = Command::new(paths::this_kr());
+    command.arg("main").current_dir("/").stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    // The session of the terminal that this one happens to be in is none of its business.
+    command.env_remove("KR_SESSION").env_remove("KR_TTY");
+    // SAFETY: setsid is safe to call between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    command.spawn().map(drop)
+}
+
+#[cfg(not(unix))]
+fn detach() -> std::io::Result<()> {
+    Err(std::io::Error::other("not built yet"))
+}
+
+fn quiet(command: &mut Command) -> bool {
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.status().is_ok_and(|status| status.success())
+}
+
+fn remove(file: PathBuf) -> anyhow::Result<()> {
+    match std::fs::remove_file(&file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("couldn't remove {}", file.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn user() -> u32 {
+    #[cfg(unix)]
+    // SAFETY: getuid has no conditions.
+    return unsafe { libc::getuid() };
+    #[cfg(not(unix))]
+    0
+}
+
+fn plist() -> PathBuf {
+    paths::home().join("Library/LaunchAgents").join(format!("{}.plist", kr_brand::SERVICE))
+}
+
+fn launchd_target() -> String {
+    format!("gui/{}/{}", user(), kr_brand::SERVICE)
+}
+
+fn install_launchd() -> anyhow::Result<()> {
+    let text = |path: PathBuf| {
+        path.display().to_string().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    };
+    let (bin, log) = (text(paths::this_kr()), text(paths::log()));
+    let label = kr_brand::SERVICE;
+    // AbandonProcessGroup: sessions outlive the main process. Interactive: not slowed down while a
+    // phone waits. SuccessfulExit: a second copy that leaves at once isn't started again and again.
+    let content = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{label}</string>
+  <key>ProgramArguments</key><array><string>{bin}</string><string>main</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>AbandonProcessGroup</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>StandardOutPath</key><string>{log}</string>
+  <key>StandardErrorPath</key><string>{log}</string>
+</dict>
+</plist>
+"#
+    );
+    let file = plist();
+    std::fs::create_dir_all(file.parent().context("no home folder")?)?;
+    std::fs::write(&file, content)?;
+    let _ = quiet(Command::new("/bin/launchctl").args(["bootout", &launchd_target()]));
+    let _ = quiet(Command::new("/bin/launchctl").args(["enable", &launchd_target()]));
+    let domain = format!("gui/{}", user());
+    // Without a login at the screen there is no such domain, over SSH for example. It starts at the
+    // next login then.
+    if !quiet(Command::new("/bin/launchctl").args(["bootstrap", &domain]).arg(&file)) {
+        ensure_main()?;
+    }
+    Ok(())
+}
+
+const UNIT: &str = "kalareach.service";
+
+fn unit() -> PathBuf {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| paths::home().join(".config"));
+    config.join("systemd/user").join(UNIT)
+}
+
+fn install_systemd() -> anyhow::Result<()> {
+    // Containers, WSL and Alpine have no systemd for the user. There `kr` starts it itself.
+    if !quiet(Command::new("systemctl").args(["--user", "show-environment"])) {
+        return ensure_main();
+    }
+    let bin = paths::this_kr();
+    // KillMode=process: stopping or updating the main process never ends a session.
+    let content = format!(
+        "[Unit]\nDescription=KalaReach\n\n[Service]\nExecStart=\"{}\" main\nRestart=on-failure\n\
+         RestartSec=2\nKillMode=process\n\n[Install]\nWantedBy=default.target\n",
+        bin.display()
+    );
+    let file = unit();
+    std::fs::create_dir_all(file.parent().context("no home folder")?)?;
+    std::fs::write(&file, content)?;
+    let _ = quiet(Command::new("systemctl").args(["--user", "daemon-reload"]));
+    // So that it runs without a login. Allowed for oneself on an ordinary system.
+    let _ = quiet(Command::new("loginctl").arg("enable-linger"));
+    if !quiet(Command::new("systemctl").args(["--user", "enable", "--now", UNIT])) {
+        ensure_main()?;
+    }
+    Ok(())
+}

@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What macOS and Linux do the same way.
+
+#[cfg(target_os = "linux")]
+use super::linux as os;
+#[cfg(target_os = "macos")]
+use super::mac as os;
+use super::{Program, names};
+use crate::agents::apps;
+use std::ffi::CStr;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+/// The program that leads this process group. A coding agent in the group wins over its leader,
+/// so that one that a script or a wrapper runs is found too.
+pub fn program(front: u32) -> Option<Program> {
+    let mut leader = None;
+    let mut other = None;
+    for pid in os::members(front) {
+        let Some(path) = os::exe(pid) else { continue };
+        let args = os::args(pid);
+        let program = Program { pid, name: names::name(&path, &args), path, args };
+        if apps::known(&program).is_some_and(|app| app.agent) {
+            return Some(program);
+        }
+        if pid == front {
+            leader = Some(program);
+        } else {
+            other.get_or_insert(program);
+        }
+    }
+    leader.or(other)
+}
+
+/// The folder that a process is in.
+pub fn folder_of(pid: u32) -> Option<PathBuf> {
+    os::cwd(pid)
+}
+
+/// The person's own shell.
+pub fn login_shell() -> PathBuf {
+    // The account's record, because a service has no SHELL or an old one.
+    // SAFETY: getpwuid returns a pointer into static memory or null, and we copy out of it at once.
+    let account = unsafe {
+        let record = libc::getpwuid(libc::getuid());
+        if record.is_null() || (*record).pw_shell.is_null() {
+            None
+        } else {
+            CStr::from_ptr((*record).pw_shell).to_str().ok().map(PathBuf::from)
+        }
+    };
+    let shell = account
+        .filter(|shell| shell.is_file())
+        .or_else(|| std::env::var_os("SHELL").map(PathBuf::from).filter(|shell| shell.is_file()));
+    shell.unwrap_or_else(|| PathBuf::from("/bin/sh"))
+}
+
+/// Only this person can read or change it.
+pub fn make_private(path: &Path) -> std::io::Result<()> {
+    let mode = if path.is_dir() { 0o700 } else { 0o600 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+/// Bytes that nobody can guess.
+pub fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .expect("/dev/urandom can be read");
+    bytes
+}

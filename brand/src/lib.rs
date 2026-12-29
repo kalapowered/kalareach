@@ -26,4 +26,7 @@ pub const RELEASE_KEYS: [&str; 2] = [
 /// show the code to our web server when somebody scans it without the app.
 pub const PAIR_LINK: &str = "kalareach:";
 
+/// The name that launchd and systemd know the background part by.
+pub const SERVICE: &str = "to.kala.reach";
+
 pub const INSTALL: &str = "curl -fsSL https://reach.kala.to/install | sh";
