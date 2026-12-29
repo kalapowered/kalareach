@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception -->
-<!-- Only what was brought over from a machine can be handed to another app. -->
+<!-- Only what was brought over from a machine, and where the camera writes a photo to attach, can be
+     handed to another app. -->
 <paths>
     <files-path name="downloads" path="core/downloads/" />
+    <cache-path name="photos" path="photos/" />
 </paths>

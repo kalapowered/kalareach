@@ -9,8 +9,6 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -42,7 +40,6 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
@@ -137,19 +134,17 @@ fun Composer(
     canQueue: Boolean,
     /** False for a moment while a program starts: what is sent then would answer its first question. */
     ready: Boolean = true,
+    problem: (String) -> Unit,
 ) {
     val p = kala
     val context = LocalContext.current
     val field = rememberSaveable(store.ref, saver = SavedText) { TextFieldState(store.draft) }
     Sync(store, field)
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        attach(context, store, uris)
-    }
     Column(Modifier.fillMaxWidth()) {
         Attachments(store)
         FileSuggestions(store, field)
         Row(Modifier.fillMaxWidth().padding(horizontal = Space.xs, vertical = Space.xxs), verticalAlignment = Alignment.Bottom) {
-            IconAction(Icons.Rounded.AttachFile, stringResource(R.string.attach), { pick.launch(arrayOf("*/*")) }, ground = p.fill)
+            AttachButton(store, problem)
             Spacer(Modifier.width(6.dp))
             Box(
                 Modifier

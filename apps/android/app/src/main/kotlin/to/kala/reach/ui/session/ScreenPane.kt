@@ -157,7 +157,10 @@ fun ScreenPane(
             if (question != null) {
                 PasswordBar(model, store.ref, question)
             } else {
-                Composer(store, stringResource(R.string.type_into, name), mono = true, working = false, canQueue = false)
+                Composer(
+                    store, stringResource(R.string.type_into, name), mono = true, working = false, canQueue = false,
+                    problem = { model.problem = it },
+                )
             }
         }
     }

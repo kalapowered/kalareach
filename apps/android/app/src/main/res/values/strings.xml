@@ -30,6 +30,11 @@
     <string name="asleep">Offline</string>
     <string name="offline_reconnects">Offline, last seen %1$s. It reconnects by itself.</string>
     <string name="attach">Attach a picture or file</string>
+    <string name="take_photo">Take photo</string>
+    <string name="photo_library">Photo library</string>
+    <string name="choose_file">Choose file</string>
+    <string name="no_camera">No app on this phone takes photos.</string>
+    <string name="camera_for_photo">KalaReach needs the camera to take a photo.</string>
     <string name="attached_files">Attached files</string>
     <string name="awake_on_battery">Stay awake on battery</string>
     <string name="awake_on_battery_note">So you can reach it when it is not plugged in.</string>

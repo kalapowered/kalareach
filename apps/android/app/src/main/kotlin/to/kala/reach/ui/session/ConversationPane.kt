@@ -250,6 +250,7 @@ fun ConversationPane(
                         else -> stringResource(R.string.type_here)
                     },
                     mono = shell,
+                    problem = { model.problem = it },
                     working = session.working && session.isAgent,
                     canQueue = session.canQueue,
                     ready = !held,
