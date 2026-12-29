@@ -66,6 +66,8 @@ final class Commands {
                     machine: ref.machine, session: ref.session, front: front, command: command.id, value: value)
                 // Long enough that a second tap can't be taken for the first.
                 try? await Task.sleep(until: tapped + .seconds(1))
+                // What was said about one that failed is over.
+                model.problem = nil
                 self.reload()
             } catch {
                 model.problem = Trouble.words(error)
