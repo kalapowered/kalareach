@@ -33,6 +33,8 @@ const ANSWER: Duration = Duration::from_secs(20);
 /// Keys and scrolling are only worth something now.
 const NOW: Duration = Duration::from_secs(10);
 const ASKING: Duration = Duration::from_secs(20);
+/// For what a button does: the person waits on it, and it must not run long after they gave up.
+const TAPPED: Duration = Duration::from_secs(5);
 
 /// Small secrets, kept by the Keychain or the Keystore. The notification extensions read them too.
 #[uniffi::export(with_foreign)]
@@ -272,7 +274,7 @@ impl Core {
             self.shared.model().order.used(&button, 0, now());
         }
         let call = Call::Start { app, folder, window };
-        match self.shared.call(&machine, call, Duration::from_secs(30)).await? {
+        match self.shared.call(&machine, call, TAPPED).await? {
             Got::Started { session } => {
                 // The reply and the news of the session travel apart, and whoever opens it at
                 // once must find it.
@@ -435,7 +437,7 @@ impl Core {
             return Err(Trouble::Refused { why: Why::TooBig, text });
         }
         let call = Call::Run { session, front, command, value };
-        done(self.shared.call(&machine, call, ASKING).await?)
+        done(self.shared.call(&machine, call, TAPPED).await?)
     }
 
     /// Keys for a full-screen program: "up", "ctrl+o", "enter", "x".
