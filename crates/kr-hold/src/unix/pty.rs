@@ -112,11 +112,11 @@ pub fn shows(tty: &Path) -> bool {
 
 /// How many typed bytes wait in the terminal for somebody to read them.
 pub fn unread(tty: &Path) -> usize {
-    let Ok(line) = line(tty) else { return 0 };
+    let Ok(line) = line(tty) else { return 1 };
     let mut count: libc::c_int = 0;
     // SAFETY: a pointer to an int, which is what this request takes.
     let asked = unsafe { libc::ioctl(line.as_raw_fd(), libc::FIONREAD as _, &mut count) };
-    if asked == 0 { usize::try_from(count).unwrap_or(0) } else { 0 }
+    if asked == 0 { usize::try_from(count).unwrap_or(0) } else { 1 }
 }
 
 /// Throws away what waits there.

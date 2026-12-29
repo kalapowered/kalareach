@@ -114,12 +114,16 @@ fn keys(input: HANDLE) -> usize {
     let mut count = 0;
     // SAFETY: a handle that lives, and as many records as the call is told.
     unsafe {
-        if GetNumberOfConsoleInputEvents(input, &mut count) == 0 || count == 0 {
+        // A look that fails counts as a key: it is no proof that all was read.
+        if GetNumberOfConsoleInputEvents(input, &mut count) == 0 {
+            return 1;
+        }
+        if count == 0 {
             return 0;
         }
         let mut records: Vec<INPUT_RECORD> = vec![std::mem::zeroed(); count as usize];
         if PeekConsoleInputW(input, records.as_mut_ptr(), count, &mut count) == 0 {
-            return 0;
+            return 1;
         }
         records.truncate(count as usize);
         records

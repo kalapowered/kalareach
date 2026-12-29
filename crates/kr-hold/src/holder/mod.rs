@@ -54,7 +54,8 @@ pub trait Pty: Send + Sync {
     fn takes(&self, program: u32) -> bool;
     /// The terminal shows what is typed. False where the system doesn't say.
     fn shows(&self) -> bool;
-    /// How many typed bytes nothing has read yet. Zero where the system doesn't say.
+    /// How many typed bytes nothing has read yet. A look that fails counts as some: it is no proof
+    /// that all was read.
     fn unread(&self) -> usize;
     /// Returns once what was just written for `program` is there for `unread` to count, where that
     /// takes a moment.
