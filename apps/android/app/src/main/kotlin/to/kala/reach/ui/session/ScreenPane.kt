@@ -8,13 +8,17 @@ package to.kala.reach.ui.session
 import android.icu.lang.UCharacter
 import android.icu.lang.UProperty
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -31,12 +35,23 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -44,7 +59,9 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import to.kala.reach.R
 import to.kala.reach.design.Chip
 import to.kala.reach.design.IconAction
@@ -112,9 +129,12 @@ fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, comm
                 IconAction(Icons.Rounded.ArrowDownward, stringResource(R.string.down), { press("down") }, ground = p.fill)
                 IconAction(Icons.AutoMirrored.Rounded.ArrowForward, stringResource(R.string.right), { press("right") }, ground = p.fill)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Chip(stringResource(R.string.previous_word), { press("ctrl+left") })
-                Chip(stringResource(R.string.next_word), { press("ctrl+right") })
+            // A Mac's nano is pico, which can't move by words.
+            if (commands.entries.any { it.command.id == "nano/word-left" }) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Chip(stringResource(R.string.previous_word), { press("ctrl+left") })
+                    Chip(stringResource(R.string.next_word), { press("ctrl+right") })
+                }
             }
         }
         val name = screen?.title?.takeIf { it.isNotBlank() } ?: Words.name(LocalContext.current.resources, session)
@@ -125,15 +145,67 @@ fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, comm
     }
 }
 
-/** The program's lines with their numbers; the cursor's line is tinted and the cursor shown. */
+/**
+ * The program's lines with their numbers; the cursor's line is tinted and the cursor shown. A tap
+ * puts the cursor there, a long press picks it up to be dragged, and pulling past either end
+ * scrolls the program.
+ */
 @Composable
 private fun Rows(model: AppModel, store: ConversationStore, front: ULong, screen: ScreenText) {
     val p = kala
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = Space.xs)) {
-        val last = screen.rows.indexOfLast { it.isNotBlank() }.coerceAtLeast(screen.cursor?.row?.toInt() ?: 0)
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val last = screen.rows.indexOfLast { it.isNotBlank() }.coerceAtLeast(screen.cursor?.row?.toInt() ?: 0)
+    val lines = remember { Lines() }
+    lines.count = screen.rows.take(last + 1).size
+    var height by remember { mutableIntStateOf(0) }
+    val past = remember(front) {
+        PastEnd(with(density) { 44.dp.toPx() }) { direction ->
+            val half = (height / with(density) { 20.dp.toPx() } / 2).toInt().coerceAtLeast(1)
+            model.core.scroll(store.ref.machine, store.ref.session, front, direction * half)
+        }
+    }
+    fun move(cell: Pair<Int, Int>) =
+        model.core.moveCursor(store.ref.machine, store.ref.session, front, cell.first.toUInt(), cell.second.toUInt())
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .onSizeChanged { height = it.height }
+            .nestedScroll(past)
+            .verticalScroll(rememberScrollState())
+            .onPlaced { lines.all = it }
+            .pointerInput(front) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var taken = false
+                    val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        waitForUpOrCancellation().also { taken = it == null }
+                    }
+                    if (up != null) {
+                        lines.cell(up.position)?.let(::move)
+                    } else if (!taken) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        var sent = lines.cell(down.position)?.also(::move)
+                        var sentAt = 0L
+                        var wanted = sent
+                        drag(down.id) { change ->
+                            change.consume()
+                            wanted = lines.cell(change.position) ?: wanted
+                            // Not faster than the program draws: each move starts from where the cursor is.
+                            if (wanted != sent && change.uptimeMillis - sentAt >= 120) {
+                                sent = wanted?.also(::move)
+                                sentAt = change.uptimeMillis
+                            }
+                        }
+                        if (wanted != sent) wanted?.let(::move)
+                    }
+                }
+            }
+            .padding(vertical = Space.xs),
+    ) {
         screen.rows.take(last + 1).forEachIndexed { row, raw ->
             val cursor = screen.cursor?.takeIf { it.row.toInt() == row }
-            var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
             Row(Modifier.fillMaxWidth().background(if (cursor != null) p.sageTint else p.ground)) {
                 Text(
                     "${row + 1}", Modifier.widthIn(min = 40.dp).padding(end = 8.dp), style = Type.monoSmall,
@@ -149,20 +221,50 @@ private fun Rows(model: AppModel, store: ConversationStore, front: ULong, screen
                 }
                 Text(
                     text,
-                    Modifier
-                        .weight(1f)
-                        .heightIn(min = 20.dp)
-                        .pointerInput(row, front, styled.text) {
-                            detectTapGestures { at ->
-                                val offset = layout?.getOffsetForPosition(at) ?: return@detectTapGestures
-                                val column = columnOf(styled.text, offset)
-                                model.core.moveCursor(store.ref.machine, store.ref.session, front, row.toUInt(), column.toUInt())
-                            }
-                        },
-                    style = Type.mono, onTextLayout = { layout = it },
+                    Modifier.weight(1f).heightIn(min = 20.dp).onPlaced { lines.places[row] = it },
+                    style = Type.mono, onTextLayout = { lines.layouts[row] = it },
                 )
             }
         }
+    }
+}
+
+/** Where each line was drawn, to tell which row and column a finger is on. */
+private class Lines {
+    var all: LayoutCoordinates? = null
+    var count = 0
+    val places = HashMap<Int, LayoutCoordinates>()
+    val layouts = HashMap<Int, TextLayoutResult>()
+
+    fun cell(finger: Offset): Pair<Int, Int>? {
+        val column = all ?: return null
+        var found: Pair<Int, Offset>? = null
+        for (row in 0 until count) {
+            val place = places[row]?.takeIf { it.isAttached } ?: continue
+            val at = finger - column.localPositionOf(place, Offset.Zero)
+            // The first line that ends below the finger, else the last.
+            found = row to at
+            if (at.y < place.size.height) break
+        }
+        val (row, at) = found ?: return null
+        val layout = layouts[row] ?: return null
+        return row to columnOf(layout.layoutInput.text.text, layout.getOffsetForPosition(at))
+    }
+}
+
+/** Tells a pull past the top (-1) or the bottom (1) of what is shown, once for each pull. */
+private class PastEnd(private val enough: Float, private val scroll: (Int) -> Unit) : NestedScrollConnection {
+    private var beyond = 0f
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source == NestedScrollSource.UserInput) beyond += available.y
+        return Offset.Zero
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        if (abs(beyond) > enough) scroll(if (beyond > 0) -1 else 1)
+        beyond = 0f
+        return Velocity.Zero
     }
 }
 
