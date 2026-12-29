@@ -4,7 +4,7 @@
 //! it was, because what it knows about a session is kept by the session's holder.
 
 use super::{Hub, attach, list, log, settings, start};
-use crate::{agents, link, paths, push, system, update};
+use crate::{agents, link, paths, push, shell, system, update};
 use kr_wire::{Event, Machine, MachineSettings, SessionState};
 use std::fs::File;
 use std::process::ExitCode;
@@ -88,14 +88,35 @@ async fn serve() -> anyhow::Result<bool> {
     start::restore(&hub, saved).await;
     tokio::spawn(list::keep(hub.clone()));
     hub.list.notify_one();
-    match link::start(hub.clone()).await {
-        Ok(link) => hub.set_link(link),
-        Err(error) => tracing::error!("no connection for phones: {error:#}"),
-    }
+    let phones = match link::start(hub.clone()).await {
+        Ok(link) => {
+            hub.set_link(link.clone());
+            Some(link)
+        }
+        Err(error) => {
+            tracing::error!("no connection for phones: {error:#}");
+            None
+        }
+    };
     tokio::spawn(agents::apps::follow(hub.clone()));
     tokio::spawn(push::run(hub.clone()));
     tokio::spawn(stay_awake(hub.clone()));
-    update::healthy();
+    // A new version is on trial. It passes once phones can get in: otherwise the one before comes
+    // back.
+    match phones {
+        Some(link) => {
+            tokio::spawn(async move {
+                link.listening().await;
+                update::healthy();
+            });
+        }
+        // Not passing the trial doesn't excuse the shells from loading what fits this version.
+        None => {
+            if let Err(error) = shell::write_files() {
+                tracing::warn!("shell files: {error}");
+            }
+        }
+    }
     tracing::info!("kr {} runs", update::VERSION);
 
     let new_version = tokio::select! {

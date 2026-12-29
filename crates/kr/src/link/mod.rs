@@ -75,6 +75,14 @@ pub async fn start(hub: Arc<Hub>) -> anyhow::Result<Link> {
 }
 
 impl Link {
+    /// Returns once a phone could connect: at once while none is paired, because nothing listens
+    /// until then.
+    pub async fn listening(&self) {
+        if !self.inner.phones.is_empty() {
+            self.inner.net.endpoint().await;
+        }
+    }
+
     /// Tells the phones to connect again in a moment.
     pub async fn stopping(&self) {
         for connection in self.inner.phones.connections() {
