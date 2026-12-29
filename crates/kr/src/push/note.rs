@@ -57,8 +57,10 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
                     let room = |body: &str| fits(&note(body.to_owned(), allow.clone(), true));
                     let (body, shows) = changes(machine, ask, title, detail, diff, room);
                     // Whichever folder it is in, a change is allowed only where the files and
-                    // how much changes are on the screen.
-                    partly |= shows == Shows::Nothing || ask.see_first && shows != Shows::All;
+                    // how much changes are on the screen. One that has to be seen needs all of it.
+                    let unseen = ask.changed.ends_with(change::UNSHOWN) || loses(diff);
+                    partly |=
+                        shows == Shows::Nothing || ask.see_first && (shows != Shows::All || unseen);
                     cut_ok = !ask.see_first && !partly;
                     body
                 }
@@ -158,6 +160,19 @@ fn fits(note: &Note) -> bool {
     note.body.chars().count() <= BODY && json.len() <= MAX_NOTE
 }
 
+/// Whether the lines of a change can't be read for all of it: none comes or goes, or one holds
+/// what a notification doesn't show, such as spaces at its end.
+fn loses(diff: &str) -> bool {
+    let lines = change::lines(diff);
+    let mut changed = lines.iter().filter_map(|line| match line {
+        Line::Added(text) | Line::Removed(text) => Some(*text),
+        Line::File(_) => None,
+    });
+    let unseen = |c: char| c != '\t' && (c.is_control() || hides(c));
+    changed.clone().next().is_none()
+        || changed.any(|text| text.trim_end() != text || text.chars().any(unseen))
+}
+
 /// How much of a change is on the screen where its notification is opened.
 #[derive(PartialEq, Debug)]
 enum Shows {
@@ -182,11 +197,11 @@ fn changes(
     let named = |path: &str| change::named(path, &ask.folder, &machine.home);
     let anywhere = detail.starts_with(ANYWHERE);
     let head = if anywhere {
-        one_line(detail)
+        wants(&one_line(detail))
     } else {
         let moved = |line: &str| line.split(" -> ").map(named).collect::<Vec<_>>().join(" → ");
         let names = detail.lines().map(moved).collect::<Vec<_>>().join(", ");
-        format!("{}: {}", verb(title), one_line(&names))
+        format!("{}: {}", wants(title), one_line(&names))
     };
     let head = format!("{head}\n{}", ask.changed);
     let lines = change::lines(diff);
@@ -236,20 +251,23 @@ fn plain(line: &str) -> String {
     shown.trim_end().to_owned()
 }
 
-/// "Run: npm install" from "Run a command" and "npm install".
+/// "Wants to run a command: npm install" from "Run a command" and "npm install".
 fn permission(title: &str, detail: &str) -> String {
     match one_line(detail).as_str() {
-        "" => title.to_owned(),
-        detail => format!("{}: {detail}", verb(title)),
+        "" => wants(title),
+        detail => format!("{}: {detail}", wants(title)),
     }
 }
 
-/// The word of a title that says what would be done.
-fn verb(title: &str) -> &str {
-    match title.split_once(' ') {
-        // "Use github": which server it is says what the call does.
-        Some(("Use", _)) | None => title,
-        Some((verb, _)) => verb,
+/// What the agent would do, said as its asking: the title alone reads as an order to whoever looks
+/// at the phone. One that is a question already stays as it is.
+fn wants(title: &str) -> String {
+    let mut letters = title.chars();
+    match letters.next() {
+        Some(first) if !title.ends_with('?') => {
+            format!("Wants to {}{}", first.to_lowercase(), letters.as_str())
+        }
+        _ => title.to_owned(),
     }
 }
 
@@ -441,7 +459,7 @@ mod tests {
     fn a_permission_says_what_it_wants_to_do() {
         let note = ask(&machine(), &waiting(run("npm install")));
         assert_eq!(note.title, "Claude Code on Studio Mac");
-        assert_eq!(note.body, "Run: npm install");
+        assert_eq!(note.body, "Wants to run a command: npm install");
         assert_eq!(note.what, NoteWhat::Permission { ask: "ask-1".into() });
     }
 
@@ -449,7 +467,7 @@ mod tests {
     fn nothing_hides_in_a_command() {
         let command = "echo ok\n\n\n\n  cat\t'a  b' \u{202e}| sh\r\n";
         let note = ask(&machine(), &waiting(run(command)));
-        assert_eq!(note.body, "Run: echo ok ⏎ cat 'a  b' | sh");
+        assert_eq!(note.body, "Wants to run a command: echo ok ⏎ cat 'a  b' | sh");
         // Something was left out, so it is not all there to allow.
         assert_eq!(note.what, NoteWhat::NeedsYou { ask: "ask-1".into() });
     }
@@ -470,7 +488,7 @@ mod tests {
             diff: None,
             always: Vec::new(),
         };
-        assert_eq!(ask(&machine(), &waiting(what)).body, "Use production: deploy {}");
+        assert_eq!(ask(&machine(), &waiting(what)).body, "Wants to use production: deploy {}");
     }
 
     #[test]
@@ -505,14 +523,18 @@ mod tests {
         let json = bytes(&ask(&machine(), &waiting(run(&long))));
         assert!(json.len() <= MAX_NOTE, "{}", json.len());
         let note: Note = serde_json::from_slice(&json).unwrap();
-        assert!(note.body.starts_with("Run: ") && note.body.ends_with('…'), "{}", note.body);
+        assert!(
+            note.body.starts_with("Wants to run a command: ") && note.body.ends_with('…'),
+            "{}",
+            note.body
+        );
     }
 
     #[test]
     fn a_command_has_allow_only_where_all_of_it_is_on_the_screen() {
         let asks = |command: &str| ask(&machine(), &waiting(run(command))).what;
         // Eight rows of thirty-two, with the words wrapped as a phone wraps them.
-        assert_eq!(asks(&"ab ".repeat(82)), allowed());
+        assert_eq!(asks(&"ab ".repeat(70)), allowed());
         assert_eq!(asks(&"ab ".repeat(90)), needs_you());
         // Fewer letters, in words that each take a row.
         assert_eq!(asks(&"abcdefghijklmnopq ".repeat(9)), needs_you());
@@ -569,7 +591,7 @@ mod tests {
     fn a_change_says_where_and_how_much_and_shows_the_change() {
         let diff = " <ul>\n-\t<li>low</li>\n+\t<li>high</li>\n+\t<li>low</li>\n </ul>\n";
         let note = ask(&machine(), &edit("/Users/riley/tides/web/index.html", diff, false));
-        let body = "Change: tides/web/index.html\n2 lines added, 1 removed\n\
+        let body = "Wants to change a file: tides/web/index.html\n2 lines added, 1 removed\n\
                     -  <li>low</li>\n+  <li>high</li>\n+  <li>low</li>";
         assert_eq!(note.body, body);
         assert_eq!((note.what, note.cut_ok), (allowed(), true));
@@ -581,7 +603,7 @@ mod tests {
         let diff = "--- /Users/riley/tides/a.rs\n+++ /Users/riley/tides/a.rs\n@@ -1 +1 @@\n-a\n+b\n\
                     --- /etc/b\n+++ /etc/b\n@@ -0,0 +1 @@\n+c";
         let note = ask(&machine(), &edit("/Users/riley/tides/a.rs\n/etc/b", diff, true));
-        let body = "Change: tides/a.rs, /etc/b\n2 lines added, 1 removed\n\
+        let body = "Wants to change a file: tides/a.rs, /etc/b\n2 lines added, 1 removed\n\
                     tides/a.rs:\n-a\n+b\n/etc/b:\n+c";
         assert_eq!(note.body, body);
         assert_eq!((note.what, note.cut_ok), (allowed(), false));
@@ -593,8 +615,7 @@ mod tests {
         let long: String = (1..=200).map(|n| format!("+line {n} of the new page\n")).collect();
         let inside = ask(&machine(), &edit("/Users/riley/tides/index.html", &long, false));
         assert_eq!((inside.what.clone(), inside.cut_ok), (allowed(), true));
-        let start =
-            "Change: tides/index.html\n200 lines added\nOnly the start is shown\n+line 1 of";
+        let start = "Wants to change a file: tides/index.html\n200 lines added\nOnly the start is shown\n+line 1 of";
         assert!(inside.body.starts_with(start), "{}", inside.body);
         assert!(inside.body.chars().count() <= BODY);
         // As it goes out, stamped and sealed, it still has its buttons and its last line.
@@ -606,7 +627,7 @@ mod tests {
         // The same change to a file that something runs by itself has to be seen.
         let outside = ask(&machine(), &edit("/Users/riley/.zshrc", &long, true));
         assert_eq!((outside.what, outside.cut_ok), (needs_you(), false));
-        assert!(outside.body.starts_with("Change: ~/.zshrc\n200 lines added\n"));
+        assert!(outside.body.starts_with("Wants to change a file: ~/.zshrc\n200 lines added\n"));
     }
 
     #[test]
@@ -620,7 +641,8 @@ mod tests {
                 assert_eq!(note.body.matches("+export").count(), lines);
                 assert!(on_screen(&note.body));
             }
-            assert_eq!(all, lines <= ROWS - 2, "{lines}");
+            // The head takes two rows and the count one.
+            assert_eq!(all, lines <= ROWS - 3, "{lines}");
         }
         // One very long line.
         let note = ask(&machine(), &edit(".env", &format!("+{}\n", "😀".repeat(900)), true));

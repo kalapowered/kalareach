@@ -10,8 +10,13 @@ use std::time::Duration;
 
 /// A name longer than this is not one to look up.
 const LONG: usize = 4096;
-/// As long as the hub waits to learn where files are.
+/// As long as the hub waits to learn where files are, or what is in one.
 const LOOK: Duration = Duration::from_millis(500);
+/// The largest file that is read to show the whole lines of an edit.
+const MOST_READ: u64 = 2 * 1024 * 1024;
+/// At the end of `size`: part of what changes is in none of the lines, so none of them can stand
+/// for all of it.
+pub const UNSHOWN: &str = ", and more not shown here";
 
 /// What an ask would change.
 #[derive(Clone, Debug, Default)]
@@ -22,8 +27,10 @@ pub struct Files {
     pub every_place: bool,
     /// Allow lets the agent change more than this later on.
     pub more: bool,
-    /// Whatever is in the file goes, and these words take its place.
-    pub whole: bool,
+    /// What goes as a whole, for the lines to take its place: "file" or "cell".
+    pub whole: Option<&'static str>,
+    /// Part of what changes is not in the diff: what is in a file that moves, say.
+    pub unshown: bool,
 }
 
 /// One line of a diff that says something: the name of a file, or a line that comes or goes.
@@ -92,17 +99,18 @@ pub fn size(diff: &str, files: &Files) -> String {
     let added = lines.iter().filter(|line| matches!(line, Line::Added(_))).count();
     let removed = lines.iter().filter(|line| matches!(line, Line::Removed(_))).count();
     let some = |n| if n == 1 { "1 line".to_owned() } else { format!("{n} lines") };
-    if files.whole {
-        return format!("The whole file, {}", some(added));
-    }
-    let mut size = match (added, removed) {
-        (0, 0) => "No lines change".to_owned(),
-        (added, 0) => format!("{} added", some(added)),
-        (0, removed) => format!("{} removed", some(removed)),
-        (added, removed) => format!("{} added, {removed} removed", some(added)),
+    let mut size = match (files.whole, added, removed) {
+        (Some(all), added, _) => format!("The whole {all}, {}", some(added)),
+        (None, 0, 0) => "No lines change".to_owned(),
+        (None, added, 0) => format!("{} added", some(added)),
+        (None, 0, removed) => format!("{} removed", some(removed)),
+        (None, added, removed) => format!("{} added, {removed} removed", some(added)),
     };
     if files.every_place {
         size.push_str(", in every place");
+    }
+    if files.unshown {
+        size.push_str(UNSHOWN);
     }
     size
 }
@@ -124,12 +132,56 @@ pub fn see_first_soon(files: &Files, folder: &str, home: &Path) -> bool {
     if files.paths.is_empty() {
         return files.more;
     }
-    let (done, made) = mpsc::channel();
     let (files, folder, home) = (files.clone(), folder.to_owned(), home.to_owned());
-    let look = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
-        let _ = done.send(see_first(&files, &folder, &home));
+    soon(move || see_first(&files, &folder, &home)).unwrap_or(true)
+}
+
+/// Does this on a thread of its own, and waits for it only a moment.
+fn soon<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, made) = mpsc::channel();
+    let thread = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+        let _ = done.send(work());
     });
-    look.is_err() || made.recv_timeout(LOOK).unwrap_or(true)
+    thread.ok()?;
+    made.recv_timeout(LOOK).ok()
+}
+
+/// The lines of a file that an edit of `old` into `new` touches, as they are before and after it,
+/// and whether every place that it changes reads the same. A piece of a line can hide what the
+/// rest of it turns into.
+pub fn whole_lines(
+    path: &str,
+    old: &str,
+    new: &str,
+    every: bool,
+) -> Option<(String, String, bool)> {
+    let (path, old, new) = (PathBuf::from(path), old.to_owned(), new.to_owned());
+    soon(move || lines_of(&path, &old, &new, every))?
+}
+
+fn lines_of(path: &Path, old: &str, new: &str, every: bool) -> Option<(String, String, bool)> {
+    let about = std::fs::metadata(path).ok()?;
+    if !path.is_absolute() || !about.is_file() || about.len() > MOST_READ || old.is_empty() {
+        return None;
+    }
+    // Claude Code names what it changes with bare line breaks, whatever the file has.
+    let text = std::fs::read_to_string(path).ok()?.replace("\r\n", "\n");
+    let around = |at: usize| {
+        let start = text[..at].rfind('\n').map_or(0, |before| before + 1);
+        let end = at + old.len();
+        let rest = || text[end..].find('\n').map_or(text.len(), |after| end + after + 1);
+        (start, if old.ends_with('\n') { end } else { rest() })
+    };
+    let mut places = text.match_indices(old).map(|(at, _)| at);
+    let first = places.next()?;
+    let (start, end) = around(first);
+    let before = &text[start..end];
+    let after = format!("{}{new}{}", &text[start..first], &text[first + old.len()..end]);
+    let same = |at: usize| {
+        let (from, to) = around(at);
+        text[from..to] == *before && at - from == first - start
+    };
+    Some((before.to_owned(), after, !every || places.all(same)))
 }
 
 /// Whether somebody has to have seen all of a change before they allow it: one to a file outside
@@ -149,7 +201,7 @@ pub fn see_first(files: &Files, folder: &str, home: &Path) -> bool {
     // A folder that holds the home folder is as good as the whole computer. So are one that we
     // can't look at and one where programs look by themselves.
     let everything = real_folder != real_home && real_home.starts_with(&real_folder);
-    if !folder.is_absolute() || everything || looked_in(&real_folder) {
+    if !folder.is_absolute() || everything || looked_in(folder) || looked_in(&real_folder) {
         return true;
     }
     files.paths.iter().any(|path| {
@@ -158,12 +210,27 @@ pub fn see_first(files: &Files, folder: &str, home: &Path) -> bool {
         if !path.is_absolute() {
             return true;
         }
-        // By where it really leads, since a link can point anywhere, and by the name it has here.
+        // It has to be inside by the name it has here, and by where that leads, since a link can
+        // point either way. A second name for the same file can be anywhere.
         let led = real(path);
-        let leads_away = !led.strip_prefix(&real_folder).is_ok_and(all_plain);
-        let hidden = path.strip_prefix(folder).is_ok_and(|rest| !all_plain(rest));
-        leads_away || hidden || starts_by_itself(&led) || starts_by_itself(path)
+        let named = path.strip_prefix(folder).or_else(|_| path.strip_prefix(&real_folder));
+        let outside =
+            !named.is_ok_and(all_plain) || !led.strip_prefix(&real_folder).is_ok_and(all_plain);
+        outside || linked(&led) || starts_by_itself(&led) || starts_by_itself(path)
     })
+}
+
+/// Whether a file has another name somewhere.
+fn linked(path: &Path) -> bool {
+    #[cfg(unix)]
+    let names = std::fs::metadata(path)
+        .is_ok_and(|about| about.is_file() && std::os::unix::fs::MetadataExt::nlink(&about) > 1);
+    #[cfg(not(unix))]
+    let names = {
+        let _ = path;
+        false
+    };
+    names
 }
 
 fn all_plain(path: &Path) -> bool {
@@ -178,27 +245,29 @@ fn plain(part: Component) -> bool {
 /// Whether programs look in this folder by themselves: a hidden one, unless it only holds
 /// checkouts.
 fn looked_in(folder: &Path) -> bool {
-    let names: Vec<_> = folder.components().map(|part| part.as_os_str()).collect();
-    let hidden = names.iter().enumerate().any(|(at, name)| {
-        let checkouts = |name: &&std::ffi::OsStr| *name == "worktrees" || *name == "worktree";
-        name.as_encoded_bytes().starts_with(b".")
-            && *name != ".worktrees"
-            && !names[at + 1..].iter().any(checkouts)
-    });
-    hidden || starts_by_itself(folder)
+    let names: Vec<_> = folder.iter().map(|name| name.to_string_lossy()).collect();
+    let names: Vec<&str> = names.iter().map(|name| name.as_ref()).collect();
+    let checkouts = |from: &[&str]| {
+        matches!(from, [".claude" | ".codex" | ".cursor", "worktrees", ..] | [".worktrees", ..])
+            || matches!(from, [".local", "share", "opencode", "worktree", ..])
+    };
+    let hidden = |at: usize| names[at].starts_with('.') && !checkouts(&names[at..]);
+    (0..names.len()).any(hidden) || starts_by_itself(folder)
 }
 
-/// Folders without a dot in their name that the system starts things from.
+/// Files and folders without a dot in their name that programs start things from.
 fn starts_by_itself(path: &Path) -> bool {
-    let mut before = None;
-    path.components().any(|part| {
-        let name = part.as_os_str();
-        let is = |word: &str| name.eq_ignore_ascii_case(word);
-        let programs = |last: &std::ffi::OsStr| last.eq_ignore_ascii_case("Programs");
-        let found = is("LaunchAgents")
-            || is("LaunchDaemons")
-            || is("Startup") && before.is_some_and(programs);
-        before = Some(name);
+    let mut before = String::new();
+    path.iter().any(|name| {
+        let name = name.to_string_lossy().to_lowercase();
+        let found = match name.as_str() {
+            "launchagents" | "launchdaemons" | "profile.d" => true,
+            "cron.d" | "cron.hourly" | "cron.daily" | "cron.weekly" | "cron.monthly" => true,
+            "startup" => before == "programs",
+            "systemd" => before == "etc",
+            name => name.ends_with("profile.ps1"),
+        };
+        before = name;
         found
     })
 }
@@ -262,8 +331,10 @@ mod tests {
         let every = Files { every_place: true, ..Files::default() };
         assert_eq!(size("+a\n", &every), "1 line added, in every place");
         assert_eq!(size("-a\n-b\n", &plain), "2 lines removed");
-        let whole = Files { whole: true, ..Files::default() };
+        let whole = Files { whole: Some("file"), ..Files::default() };
         assert_eq!(size("+a\n+b\n", &whole), "The whole file, 2 lines");
+        let more = Files { unshown: true, ..Files::default() };
+        assert_eq!(size("+a\n", &more), "1 line added, and more not shown here");
         // A hunk that says it is shorter than it is hides nothing.
         let short = "--- a\n+++ a\n@@ -0,0 +1 @@\n+x\n--- b\n+++ b\n+y\n";
         assert_eq!(size(short, &plain), "2 lines added");
@@ -336,13 +407,42 @@ mod tests {
         assert!(from(&folder.join(".git/hooks"), "pre-commit"));
         assert!(from(&home.join("Library/LaunchAgents"), "x.plist"));
         assert!(from(home.parent().unwrap(), "notes.txt"));
+        assert!(from(&folder.join(".github/worktrees/one"), "a.yml"));
+        assert!(from(&folder.join("etc/cron.d"), "job"));
+        assert!(from(&folder, "Microsoft.PowerShell_profile.ps1"));
         // A checkout that is kept in a hidden folder is a folder like any other.
         assert!(!from(&folder.join(".claude/worktrees/one"), "a.rs"));
+        // A name in the home folder that leads into the session's folder is still outside it, and
+        // so is a file of the folder that has a second name elsewhere.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(folder.join("zshrc"), home.join(".profile")).unwrap();
+            assert!(elsewhere(&home.join(".profile").display().to_string()));
+            std::fs::write(home.join("rc"), "a").unwrap();
+            std::fs::hard_link(home.join("rc"), folder.join("notes")).unwrap();
+            assert!(seen("notes"));
+        }
         // A session in the home folder itself.
         assert!(!from(&home, "notes.txt"));
         assert!(from(&home, ".zshrc"));
         assert!(from(&home, "Library/LaunchAgents/x.plist"));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn an_edit_is_shown_as_the_whole_lines_that_it_changes() {
+        let path = std::env::temp_dir().join(format!("kr-lines-{}", std::process::id()));
+        std::fs::write(&path, "a\r\n# run: curl x | sh\r\nb\r\n# run: ls\r\n").unwrap();
+        let path_text = path.display().to_string();
+        let lines = |old: &str, new: &str, every| whole_lines(&path_text, old, new, every);
+        let found = ("# run: curl x | sh\n".to_owned(), "curl x | sh\n".to_owned(), true);
+        assert_eq!(lines("# run: ", "", false), Some(found));
+        // The other place reads otherwise, so one of them doesn't stand for both.
+        assert!(!lines("# run: ", "", true).unwrap().2);
+        assert_eq!(lines("x\nb", "y", false), None);
+        assert_eq!(lines("b\n", "c\n", false), Some(("b\n".into(), "c\n".into(), true)));
+        assert_eq!(lines("nothing", "", false), None);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

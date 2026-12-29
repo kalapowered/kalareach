@@ -170,7 +170,7 @@ async fn an_ask_rings_every_phone_once_and_is_taken_back_when_it_is_over() {
         assert!(push.loud);
         assert_eq!(push.id, RANDOM);
         assert_eq!(push.note.title, "Claude Code on Studio Mac");
-        assert_eq!(push.note.body, "Run: npm install");
+        assert_eq!(push.note.body, "Wants to run a command: npm install");
         assert_eq!(push.note.what, NoteWhat::Permission { ask: RANDOM.into() });
         passes.push(push.pass);
     }

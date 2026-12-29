@@ -151,7 +151,11 @@ impl Turns {
         let source = &asked["source"];
         let call = source["id"].as_str().filter(|_| source["type"] == "tool");
         let item = call.map(|call| format!("{call}/ask"));
-        self.ask(&asked["id"], session, asks::permission(asked, &self.folder), item);
+        // We know where the conversation on the screen works, and no other. Elsewhere a name that
+        // isn't in full has to be seen.
+        let shown = self.shared.state().session.as_deref() == Some(session);
+        let folder = if shown { self.folder.as_str() } else { "" };
+        self.ask(&asked["id"], session, asks::permission(asked, folder), item);
     }
 
     /// `item` is the line in the conversation, for one that has a place of its own there.

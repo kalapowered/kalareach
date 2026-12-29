@@ -54,13 +54,19 @@ pub fn permission(asked: &Value, folder: &str) -> (AskWhat, Wanted) {
     if action == "edit" {
         let full = |path: &str| resolved(path, folder);
         let resources: Vec<String> = list("resources").into_iter().map(full).collect();
-        shown = resources.join("\n");
+        let patched = files.clone().filter(|file| file["patch"].as_str().is_some());
+        let patched: Vec<String> =
+            patched.filter_map(|file| file["file"].as_str()).map(full).collect();
+        // A file that changes without a patch, such as one that moves, is in none of the lines.
+        changes.unshown =
+            !patched.is_empty() && resources.iter().any(|path| !patched.contains(path));
         let named = files.filter_map(|file| file["file"].as_str()).map(full);
         changes.paths = resources.into_iter().chain(named).collect();
         changes.paths.sort();
         changes.paths.dedup();
         // A change that we can't place has to be seen.
         changes.more = changes.paths.is_empty();
+        shown = changes.paths.join("\n");
     }
     let save = list("save");
     let always = match save.as_slice() {

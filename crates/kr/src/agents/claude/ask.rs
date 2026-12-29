@@ -73,13 +73,45 @@ pub fn files(tool: &str, input: &Value, from: &str) -> Files {
         _ => return Files::default(),
     };
     let path = input[key].as_str().map(|path| change::resolved(path, from));
+    // A cell that is replaced or deleted goes, and nothing here says what was in it.
+    let cell = tool == "NotebookEdit" && input["edit_mode"] != "insert";
     Files {
         // One that doesn't name its file can't be placed.
         more: path.is_none(),
         paths: path.into_iter().collect(),
         every_place: input["replace_all"] == true,
-        whole: tool == "Write",
+        whole: match tool {
+            "Write" => Some("file"),
+            _ if cell => Some("cell"),
+            _ => None,
+        },
+        unshown: cell,
     }
+}
+
+/// What the person is shown of a change: the file by its full name, and for an edit the whole
+/// lines that it changes.
+pub fn shown(tool: &str, input: &Value, files: &mut Files) -> Value {
+    let mut shown = input.clone();
+    let [path] = files.paths.as_slice() else { return shown };
+    for key in ["file_path", "notebook_path"] {
+        if shown[key].is_string() {
+            shown[key] = path.as_str().into();
+        }
+    }
+    let (old, new) = (input["old_string"].as_str(), input["new_string"].as_str());
+    if let ("Edit", Some(old), Some(new)) = (tool, old, new) {
+        match change::whole_lines(path, old, new, files.every_place) {
+            Some((old, new, same)) => {
+                shown["old_string"] = old.into();
+                shown["new_string"] = new.into();
+                files.unshown = !same;
+            }
+            // A new file has nothing around it.
+            None => files.unshown = !old.is_empty(),
+        }
+    }
+    shown
 }
 
 /// The ask as a line of the conversation.

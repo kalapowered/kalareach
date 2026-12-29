@@ -78,9 +78,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     /// What the computer allows from here, unless text on this phone is larger than usual: the
     /// computer counted what usual text shows, and there is no Allow for what is cut off.
     private static func buttons(for note: Note) -> NoteWhat {
-        // 17 points is the usual size of body text. A few words show at any size.
-        let large = UIFont.preferredFont(forTextStyle: .body).pointSize > 17
-        if case .permission(let ask) = note.what, !note.cutOk, large, note.body.count > 60 {
+        // 17 points is the usual size of body text. About 200 letters show at any size near it, and
+        // fewer by the square of how much larger the text is.
+        let size = UIFont.preferredFont(forTextStyle: .body).pointSize
+        // All of it has to show, or for a change that may be cut: its files and how much changes.
+        let told = note.cutOk ? note.body.split(separator: "\n").prefix(3).joined() : note.body
+        if case .permission(let ask) = note.what, size > 17, CGFloat(told.count) > 200 * 289 / (size * size) {
             return .needsYou(ask: ask)
         }
         return note.what

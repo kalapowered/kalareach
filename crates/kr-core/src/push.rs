@@ -52,6 +52,7 @@ pub struct OpenedNote {
     pub machine: String,
     /// For a note that says an ask is over: the ids that the pushes about it can have had. A
     /// notification that couldn't be opened has nothing but its id.
+    #[uniffi(default = [])]
     pub ids: Vec<String>,
 }
 
