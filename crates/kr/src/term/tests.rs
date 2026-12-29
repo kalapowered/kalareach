@@ -374,6 +374,13 @@ fn names_that_hide_keys_are_refused() {
 }
 
 #[test]
+fn a_windows_folder_is_written_as_windows_writes_it() {
+    let mut view = View::new(SIZE, 0, "here");
+    let marks = view.output(b"\x1b]7;file://PC/C%3A/Program%20Files/x\x07");
+    assert_eq!(marks[0].mark, Mark::Folder(r"C:\Program Files\x".into()));
+}
+
+#[test]
 fn output_settles() {
     let raw = b"Downloading [=>   ] 25%\rDownloading [===> ] 75%\r\x1b[K\x1b[32mDone\x1b[0m\r\n\
         one\r\ntwo\r\n\x1b[2A\x1b[Kfirst\r\n\r\n\x08abc\x08\x08X\r\nPassword: ";

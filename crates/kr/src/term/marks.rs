@@ -107,9 +107,9 @@ fn local_path(address: &str) -> Option<String> {
     if hides_keys(&path, &[]) {
         return None;
     }
-    // Windows: `/C:/Users` is `C:/Users`.
+    // Windows: `/C:/Users` is `C:\Users`, as that system writes it.
     let drive = path.as_bytes().get(2) == Some(&b':');
-    let path = if drive { path[1..].to_owned() } else { path };
+    let path = if drive { path[1..].replace('/', "\\") } else { path };
     // Any program can print one of these, so none may lead to another computer.
     (!system::elsewhere(Path::new(&path))).then_some(path)
 }
