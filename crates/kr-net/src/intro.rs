@@ -77,14 +77,11 @@ impl Intro {
         let mut http = reqwest::Client::builder()
             .tls_backend_preconfigured(endpoint.tls_config().clone())
             .timeout(TIMEOUT);
-        let api = match test_value("KR_TEST_API") {
-            Some(api) => {
-                // A server on this computer is never behind a proxy.
-                http = http.no_proxy();
-                api
-            }
-            None => kr_brand::API.to_owned(),
-        };
+        let api = test_value("KR_TEST_API").unwrap_or_else(|| kr_brand::API.to_owned());
+        // A server on this computer is never behind a proxy.
+        if api.starts_with("http://127.0.0.1:") {
+            http = http.no_proxy();
+        }
         Intro { api, http: http.build().ok(), ahead: AtomicI64::new(0) }
     }
 

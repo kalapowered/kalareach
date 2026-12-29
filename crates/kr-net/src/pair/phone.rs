@@ -13,6 +13,7 @@ use iroh::endpoint::{Connection, SendStream};
 use iroh::{Endpoint, EndpointId};
 use kr_wire::{Event, Hello, Open, PairFromMachine, PairFromPhone, PairRefused};
 use std::time::Duration;
+use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
@@ -104,29 +105,36 @@ pub async fn pair(
 
     step(Step::Connecting);
     // Several machines can show a code with the same label, and anybody can leave a key there, so
-    // all are tried and the first that knows the code wins.
-    let mut connecting = JoinSet::new();
+    // all are tried at once and the one that knows the code wins.
+    let mut tries = JoinSet::new();
+    let (connected, mut checking) = mpsc::channel(1);
     for machine in found {
-        let endpoint = endpoint.clone();
-        connecting.spawn(async move {
-            timeout(ANSWER, endpoint.connect(address(machine), kr_wire::PAIR_ALPN)).await.ok()?.ok()
+        let (endpoint, code, connected) = (endpoint.clone(), code.clone(), connected.clone());
+        tries.spawn(async move {
+            let address = address(machine);
+            let connection = timeout(ANSWER, endpoint.connect(address, kr_wire::PAIR_ALPN)).await;
+            let connection = connection.ok()?.ok()?;
+            let _ = connected.try_send(());
+            Some(check(endpoint.id(), connection, &code).await)
         });
     }
+    drop(connected);
     let mut failed = PairError::Unreachable;
-    while let Some(connected) = connecting.join_next().await {
-        let Ok(Some(connection)) = connected else { continue };
-        step(Step::Checking);
-        match check(endpoint.id(), &connection, code).await {
-            Ok(checked) => return finish(endpoint, checked, about, keep).await,
-            Err(error) => {
-                connection.close(0u32.into(), b"");
-                if weight(&error) > weight(&failed) {
-                    failed = error;
-                }
+    loop {
+        tokio::select! {
+            biased;
+            Some(()) = checking.recv() => {
+                checking.close();
+                step(Step::Checking);
+            }
+            tried = tries.join_next() => match tried {
+                Some(Ok(Some(Ok(checked)))) => return finish(endpoint, checked, about, keep).await,
+                Some(Ok(Some(Err(error)))) if weight(&error) > weight(&failed) => failed = error,
+                Some(_) => {}
+                None => return Err(failed),
             }
         }
     }
-    Err(failed)
 }
 
 /// A machine that proved that it knows the code.
@@ -137,7 +145,7 @@ struct Checked {
     paired: Paired,
 }
 
-async fn check(me: EndpointId, connection: &Connection, code: &Code) -> Result<Checked, PairError> {
+async fn check(me: EndpointId, connection: Connection, code: &Code) -> Result<Checked, PairError> {
     let machine = connection.remote_id();
     let (mut to, from) = connection.open_bi().await.map_err(|_| PairError::Unreachable)?;
     let mut from = Frames::new(from);
@@ -159,7 +167,7 @@ async fn check(me: EndpointId, connection: &Connection, code: &Code) -> Result<C
         return Err(PairError::Wrong);
     }
     let paired = Paired { machine, pairing, name: plain_name(&name, "Computer") };
-    Ok(Checked { connection: connection.clone(), to, from, paired })
+    Ok(Checked { connection, to, from, paired })
 }
 
 async fn finish(
