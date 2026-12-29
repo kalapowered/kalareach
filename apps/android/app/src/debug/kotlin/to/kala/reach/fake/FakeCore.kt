@@ -159,7 +159,7 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
 
     override fun say(machine: String, session: String, front: ULong, text: String, files: List<Attachment>, `when`: When) {
         val listeners = { conversations["$machine/$session"].orEmpty() }
-        val sending = Sending("s-${++made}", text, files, null)
+        val sending = Sending("s-${++made}", text, files, null, false)
         later { for (l in listeners()) l.sending(listOf(sending)) }
         later(500) {
             for (l in listeners()) l.sending(emptyList())

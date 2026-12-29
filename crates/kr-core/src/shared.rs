@@ -14,6 +14,7 @@ use crate::push::{self, Push};
 use crate::remote::{self, Remote, Tell};
 use crate::store::{Folder, KeptMachine, Secrets};
 use crate::talk::{Talk, TalkNews};
+use crate::terminal::drawable;
 use crate::trouble::Trouble;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::plain_name;
@@ -51,7 +52,7 @@ struct Saved {
 impl From<Vec<KeptMachine>> for Saved {
     /// What is left of the machines when the file is damaged. Their welcomes fill in the rest.
     fn from(kept: Vec<KeptMachine>) -> Saved {
-        let machines = kept.into_iter().map(|kept| Record::new(kept.id, kept.name, String::new()));
+        let machines = kept.into_iter().map(|kept| Record::new(kept.id, kept.name, kept.pairing));
         Saved { machines: machines.collect(), leaving: Vec::new() }
     }
 }
@@ -123,7 +124,7 @@ impl Shared {
         for (id, pairing) in saved.leaving {
             if ids.contains(&id) {
                 // Paired again since.
-                shared.left(&id);
+                shared.not_leaving(&id);
             } else {
                 shared.handle.spawn(goodbye::say(shared.clone(), id, pairing));
             }
@@ -174,6 +175,14 @@ impl Shared {
             self.folder.write(&file, &written);
         }
         kept
+    }
+
+    /// Writes down what was said, at once: the system may end the app at any moment, and what was
+    /// taken back or sent must not be forgotten with it.
+    pub(crate) fn save_outbox(&self) {
+        let _one = lock(&self.saving);
+        let outbox = Outbox(self.model().outbox.0.clone());
+        self.folder.write(OUTBOX, &outbox);
     }
 
     // Machines.
@@ -293,9 +302,9 @@ impl Shared {
         lock(&self.leaving).iter().any(|(id, p)| id == machine && p == pairing)
     }
 
-    /// The machine has heard the goodbye, or didn't know this phone anyway.
-    pub(crate) fn left(&self, machine: &str) {
-        lock(&self.leaving).retain(|(id, _)| id != machine);
+    /// The machine has heard the goodbye of this pairing, or didn't know the phone anyway.
+    pub(crate) fn left(&self, machine: &str, pairing: &str) {
+        lock(&self.leaving).retain(|(id, p)| !(id == machine && p == pairing));
         self.save_soon();
     }
 
@@ -317,8 +326,10 @@ impl Shared {
             return;
         }
         record.link = Some(link.clone());
-        for (_, talk) in model.talks.iter().filter(|(key, _)| key.0 == machine) {
+        for (key, talk) in model.talks.iter().filter(|(key, _)| key.0 == machine) {
             talk.tell(|| TalkNews::Link(link.clone()));
+            // What waits can be taken back while there is no connection.
+            model.tell_sending(&key.0, &key.1);
         }
         model.tell(|model| MachinesNews::List(model.cards()));
         drop(model);
@@ -352,11 +363,17 @@ impl Shared {
     // What machines say.
 
     pub(crate) fn welcomed(self: &Arc<Self>, machine: &str, welcome: Event) {
-        let Event::Welcome { pairing, machine: mut info, sessions, asks, apps, .. } = welcome
+        let Event::Welcome { pairing, machine: mut info, mut sessions, mut asks, apps, .. } =
+            welcome
         else {
             return;
         };
         info.name = plain_name(&info.name, "Computer");
+        once(&mut sessions, |session| &session.id);
+        once(&mut asks, |ask| &ask.id);
+        for session in &mut sessions {
+            session.size = drawable(session.size);
+        }
         let live: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
         let confirmed = self.model().machine(machine).is_some_and(|record| record.unsure);
         self.update(|model| {
@@ -376,6 +393,8 @@ impl Shared {
                 });
             }
             let Some(record) = model.machine(machine) else { return };
+            let fronts: HashMap<String, u64> =
+                record.sessions.iter().map(|s| (s.id.clone(), s.front)).collect();
             record.machine = Machine { id: machine.to_owned(), ..info.clone() };
             record.sessions = sessions.clone();
             record.asks = asks;
@@ -384,18 +403,29 @@ impl Shared {
             record.unsure = false;
             record.removed = false;
             record.seen = now();
-            for ((_, id), talk) in model.talks.iter().filter(|(key, _)| key.0 == machine) {
+            for ((_, id), talk) in model.talks.iter_mut().filter(|(key, _)| key.0 == machine) {
                 match sessions.iter().find(|s| &s.id == id) {
                     Some(session) => {
                         talk.tell(|| TalkNews::Session(Box::new(session.clone())));
+                        // What a full-screen program showed goes with it.
+                        let same = session.kind == SessionKind::Screen
+                            && fronts.get(id) == Some(&session.front);
+                        if !same && talk.screen.take().is_some() {
+                            talk.tell(|| TalkNews::Screen(None));
+                        }
                     }
                     None => talk.tell(|| TalkNews::Ended),
                 }
             }
         });
         self.update(|model| {
+            let watched = model.watched(machine);
             model.outbox.0.retain(|out| {
-                out.machine != machine || out.failed.is_none() || live.contains(&out.session)
+                out.machine != machine
+                    || out.failed.is_none()
+                    || live.contains(&out.session)
+                    // The person is looking at it.
+                    || watched.contains(&out.session)
             });
         });
         self.forget_files(machine, &live);
@@ -410,14 +440,14 @@ impl Shared {
     pub(crate) fn name_machine(&self, machine: &str, name: &str) {
         let _ = self.secrets.change_machines(|list| {
             // A machine that was removed a moment ago stays removed.
-            if self.model().machine(machine).is_none() {
-                return;
-            }
+            let pairing = self.model().machine(machine).map(|record| record.pairing.clone());
+            let Some(pairing) = pairing else { return };
             match list.iter_mut().find(|kept| kept.id == machine) {
-                Some(kept) => kept.name = name.to_owned(),
+                Some(kept) => (kept.name, kept.pairing) = (name.to_owned(), pairing),
                 None => list.push(KeptMachine {
                     id: machine.to_owned(),
                     name: name.to_owned(),
+                    pairing,
                     seals: Vec::new(),
                 }),
             }
@@ -440,7 +470,8 @@ impl Shared {
                     record.apps = apps;
                 }
             }),
-            Event::Session { session } => self.update(|model| {
+            Event::Session { mut session } => self.update(|model| {
+                session.size = drawable(session.size);
                 let Some(record) = model.machine(machine) else { return };
                 match record.session(&session.id) {
                     Some(old) => *old = session.clone(),
@@ -455,9 +486,11 @@ impl Shared {
             }),
             Event::Ended { session } => {
                 self.update(|model| {
-                    model.outbox.0.retain(|out| {
-                        out.machine != machine || out.session != session || out.failed.is_none()
-                    });
+                    if !model.watched(machine).contains(&session) {
+                        model.outbox.0.retain(|out| {
+                            out.machine != machine || out.session != session || out.failed.is_none()
+                        });
+                    }
                     let Some(record) = model.machine(machine) else { return };
                     record.sessions.retain(|s| s.id != session);
                     let gone: Vec<String> = record
@@ -537,14 +570,14 @@ impl Shared {
             Done::Probe(answer) => {
                 let _ = answer.send(true);
             }
-            Done::Push => {
-                if !matches!(got, Got::No { .. }) {
-                    self.push.delivered(self, machine);
-                }
-            }
+            Done::Push => match got {
+                Got::Done => self.push.delivered(self, machine),
+                _ => self.push.refused(machine),
+            },
             Done::Say(said) => match got {
+                Got::Done => self.taken(&said),
                 Got::No { failure } => self.failed(&said, failure),
-                _ => self.taken(&said),
+                _ => self.gave_up(&said),
             },
             Done::Nothing => {}
         }
@@ -607,9 +640,13 @@ impl Shared {
     pub(crate) fn going(&self, said: &str) -> Option<u64> {
         let mut model = self.model();
         let out = model.outbox.get(said).filter(|out| out.failed.is_none() && !out.taken)?;
+        let first = out.sent.is_none();
         let sent = *out.sent.get_or_insert_with(now);
         drop(model);
-        self.save_soon();
+        if first {
+            // Written down before it goes, so that the limit holds also after a restart.
+            self.save_outbox();
+        }
         Some(sent + AGAIN.as_millis() as u64)
     }
 
@@ -626,7 +663,7 @@ impl Shared {
         let call = Call::Say {
             session: out.session.clone(),
             front: out.front,
-            text: out.text.clone(),
+            text: out.as_saved(),
             files: out.files.iter().map(|f| f.file.path.clone()).collect(),
             when: out.when,
         };
@@ -717,6 +754,12 @@ impl Shared {
             }
         }
     }
+}
+
+/// Each thing once: screens key their lists by these ids.
+fn once<T>(list: &mut Vec<T>, id: impl Fn(&T) -> &String) {
+    let mut had = HashSet::new();
+    list.retain(|one| had.insert(id(one).clone()));
 }
 
 /// Writes the model down a moment after it changed.

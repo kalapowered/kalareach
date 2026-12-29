@@ -2,12 +2,12 @@
 
 //! Tells a machine that was removed here to forget this phone, when it can be reached.
 
-use crate::direct::deliver;
+use crate::direct::{deliver, hello};
 use crate::shared::Shared;
 use crate::store::random_name;
 use crate::trouble::Trouble;
 use kr_net::iroh::EndpointId;
-use kr_wire::{Call, Hello, Request};
+use kr_wire::{Call, Request};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{Instant, sleep};
@@ -19,13 +19,8 @@ const PAUSE: Duration = Duration::from_secs(60);
 
 /// Goes on until the machine has heard it, or the person pairs with that machine again.
 pub(crate) async fn say(shared: Arc<Shared>, machine: String, pairing: String) {
-    let Ok(id) = machine.parse::<EndpointId>() else { return shared.left(&machine) };
-    let hello = Hello {
-        wire: kr_wire::WIRE,
-        app: shared.setup.version.clone(),
-        name: shared.setup.phone.clone(),
-        system: shared.setup.system.clone(),
-    };
+    let Ok(id) = machine.parse::<EndpointId>() else { return shared.left(&machine, &pairing) };
+    let hello = hello(&shared);
     let call = Call::Leave { pairing: pairing.clone() };
     let request = Request { id: 1, key: Some(random_name()), call };
     let mut active = shared.active.subscribe();
@@ -42,7 +37,7 @@ pub(crate) async fn say(shared: Arc<Shared>, machine: String, pairing: String) {
             let deadline = Instant::now() + TRY;
             match deliver(&endpoint, id, "the computer", &hello, &request, deadline).await {
                 // It heard, or doesn't know this phone anyway.
-                Ok(()) | Err(Trouble::NotPaired { .. }) => return shared.left(&machine),
+                Ok(()) | Err(Trouble::NotPaired { .. }) => return shared.left(&machine, &pairing),
                 Err(_) => {}
             }
         }

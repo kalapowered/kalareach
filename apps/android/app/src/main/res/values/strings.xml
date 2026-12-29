@@ -181,6 +181,7 @@
     <string name="send_to_computer">Send to computer</string>
     <string name="sending">Sending</string>
     <string name="sending_answer">Sending your answer</string>
+    <string name="waiting_to_send">Waiting to send</string>
     <string name="unlock_to_answer">Unlock your phone to answer.</string>
     <string name="sent">Sent</string>
     <string name="session">Session</string>

@@ -478,8 +478,13 @@ async fn what_was_said_survives_the_end_of_the_app() {
     phone.say(&fake, "keep me");
     phone.say(&fake, "not me");
     wait("both waiting", || phone.screen.sending.lock().unwrap().len() == 2).await;
+    assert!(phone.screen.sending.lock().unwrap().iter().all(|sending| sending.waiting));
+    // On the disk at once: the system may end the app without a word.
+    let written = || std::fs::read_to_string(format!("{}/outbox.json", phone.folder)).unwrap();
+    assert!(written().contains("keep me") && written().contains("not me"));
     let second = phone.screen.sending.lock().unwrap()[1].id.clone();
     talk.cancel(second);
+    assert!(!written().contains("not me"));
     drop(talk);
 
     let phone = restart(phone).await;
@@ -503,6 +508,21 @@ async fn what_was_said_survives_the_end_of_the_app() {
     wait("all there", || said(&phone.screen) == ["keep me", "only once", "after"]).await;
     wait("confirmed", || phone.screen.sending.lock().unwrap().is_empty()).await;
     assert_eq!(fake.done(|d| d.said.clone()), ["keep me", "only once", "after"]);
+
+    // What is too long to send stays so, also when the person tries again.
+    phone.say(&fake, &"a".repeat(2 * 1024 * 1024));
+    let refused = || {
+        let sending = phone.screen.sending.lock().unwrap();
+        sending.first().and_then(|s| s.failed.as_ref().map(|f| (s.id.clone(), f.why)))
+    };
+    wait("refused", || refused().is_some()).await;
+    let (id, why) = refused().unwrap();
+    assert_eq!(why, kr_wire::Why::TooBig);
+    let talk = phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    talk.retry(id, 1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(refused().is_some());
+    assert_eq!(fake.done(|d| d.said.len()), 3);
 }
 
 impl Phone {

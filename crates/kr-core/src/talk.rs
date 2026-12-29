@@ -105,7 +105,7 @@ impl Talk {
     }
 
     /// Takes in items from the machine and tells the screens. Gives the texts of the new items
-    /// that are things said.
+    /// that are things said: a shell shows what was said to it as a command that ran.
     pub(crate) fn take(
         &mut self,
         epoch: String,
@@ -124,7 +124,7 @@ impl Talk {
         let mut said = Vec::new();
         for item in &items {
             self.rev = self.rev.max(item.rev);
-            if let What::Said { text, .. } = &item.what
+            if let What::Said { text, .. } | What::Ran { title: text, .. } = &item.what
                 && !had.contains(&item.id)
             {
                 said.push(text.clone());
@@ -133,6 +133,8 @@ impl Talk {
         }
         let older = self.older;
         if fresh || !items.is_empty() {
+            // All of them: in order and each once, which screens rely on.
+            let items = if fresh { self.items.clone() } else { items };
             self.tell(|| TalkNews::Items { items: items.clone(), fresh, older });
         }
         said

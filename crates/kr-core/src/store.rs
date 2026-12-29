@@ -104,6 +104,9 @@ pub(crate) fn random<const N: usize>() -> [u8; N] {
 pub(crate) struct KeptMachine {
     pub id: String,
     pub name: String,
+    /// The id of this phone's pairing with it, for the goodbye when the list of machines is lost.
+    #[serde(default)]
+    pub pairing: String,
     /// The keys that this machine may seal its pushes with, in base64, the newest first. It goes
     /// on with an older one until it has the new one.
     #[serde(default)]

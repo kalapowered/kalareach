@@ -112,6 +112,11 @@ impl Push {
         });
     }
 
+    /// The machine couldn't take its pass: the next registration tries again.
+    pub(crate) fn refused(&self, machine: &str) {
+        self.asked().remove(machine);
+    }
+
     /// The machine has lost its pass, or never had it: it gets one at the next registration.
     pub(crate) fn lost(&self, folder: &Folder, machine: &str) {
         self.asked().remove(machine);
@@ -123,7 +128,10 @@ impl Push {
 pub(crate) fn retry(shared: &Arc<Shared>) {
     if let Some(token) = shared.push.token() {
         let shared = shared.clone();
-        shared.handle.clone().spawn(async move { register(&shared, &token).await });
+        shared.handle.clone().spawn(async move {
+            let _ = register(&shared, &token).await;
+            settle(&shared).await;
+        });
     }
 }
 
@@ -132,14 +140,28 @@ pub(crate) async fn set_token(
     token: Option<PushToken>,
 ) -> Result<(), Trouble> {
     *shared.push.token.lock().unwrap_or_else(|p| p.into_inner()) = token.clone();
-    match token {
+    let done = match token {
         Some(token) => register(shared, &token).await,
         None => unregister(shared).await,
+    };
+    settle(shared).await;
+    done
+}
+
+/// Requests to the server make the endpoint. An app that isn't in front keeps none, because an
+/// answer from a notification makes its own, and the two would take each other's place.
+pub(crate) async fn settle(shared: &Shared) {
+    if !*shared.active.borrow() {
+        shared.net.restart_if(|_| !*shared.active.borrow()).await;
     }
 }
 
 async fn register(shared: &Arc<Shared>, token: &PushToken) -> Result<(), Trouble> {
     let _one = shared.push.one.lock().await;
+    // While this waited its turn, the app may have given another token or none.
+    if shared.push.token().as_ref() != Some(token) {
+        return Ok(());
+    }
     let body = match token {
         PushToken::Apns { token, sandbox, topic } => {
             let environment = if *sandbox { "sandbox" } else { "production" };
@@ -195,7 +217,9 @@ async fn register(shared: &Arc<Shared>, token: &PushToken) -> Result<(), Trouble
 
 async fn unregister(shared: &Arc<Shared>) -> Result<(), Trouble> {
     let _one = shared.push.one.lock().await;
-    if !shared.push.written.lock().unwrap_or_else(|p| p.into_inner()).on {
+    if shared.push.token().is_some()
+        || !shared.push.written.lock().unwrap_or_else(|p| p.into_inner()).on
+    {
         return Ok(());
     }
     request(shared, "DELETE", "/phones", json!({})).await?;

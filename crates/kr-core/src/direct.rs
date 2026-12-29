@@ -1,14 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! One request over a connection of its own, apart from the connections that screens use: an
-//! answer from a notification while the app is closed, and the goodbye to a removed machine.
+//! One request over a connection of its own, apart from the connections that screens use: a tap on
+//! a notification while the app isn't in front, and the goodbye to a removed machine.
 
+use crate::push;
+use crate::shared::Shared;
+use crate::store::random_name;
 use crate::trouble::{Trouble, done};
 use kr_net::iroh::{Endpoint, EndpointId};
 use kr_net::{Frames, send};
-use kr_wire::{Event, Got, Hello, Open, Request};
+use kr_wire::{Call, Event, Got, Hello, Open, Request};
 use std::time::Duration;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
+
+/// Who the core says it is.
+pub(crate) fn hello(shared: &Shared) -> Hello {
+    Hello {
+        wire: kr_wire::WIRE,
+        app: shared.setup.version.clone(),
+        name: shared.setup.phone.clone(),
+        system: shared.setup.system.clone(),
+    }
+}
+
+/// Asks a machine one thing while the app isn't in front, when nothing connects by itself.
+pub(crate) async fn alone(
+    shared: &Shared,
+    machine: &str,
+    call: Call,
+    limit: Duration,
+) -> Result<(), Trouble> {
+    let name = shared.model().name_of(machine);
+    let id: EndpointId = machine.parse().map_err(|_| Trouble::not_paired(&name))?;
+    let request = Request { id: 1, key: Some(random_name()), call };
+    let endpoint = shared.net.endpoint().await?;
+    let deadline = Instant::now() + limit;
+    let hello = hello(shared);
+    let delivery = deliver(&endpoint, id, &name, &hello, &request, deadline);
+    let result =
+        timeout_at(deadline, delivery).await.unwrap_or_else(|_| Err(Trouble::unreachable(&name)));
+    push::settle(shared).await;
+    result
+}
 
 /// Tries until the machine has replied or there is no time for another try.
 pub(crate) async fn deliver(

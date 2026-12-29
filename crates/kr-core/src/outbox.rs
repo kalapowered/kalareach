@@ -41,6 +41,26 @@ pub(crate) struct Outgoing {
 }
 
 impl Outgoing {
+    /// The text as the machine reads it: each attached file under the name that it has there,
+    /// which is another one if the machine already had a file of that name.
+    pub(crate) fn as_saved(&self) -> String {
+        let mut text = String::new();
+        let mut rest = self.text.as_str();
+        while let Some(at) = rest.find('[') {
+            text.push_str(&rest[..=at]);
+            rest = &rest[at + 1..];
+            let named = self.files.iter().find(|held| {
+                rest.strip_prefix(&held.name).is_some_and(|after| after.starts_with(']'))
+            });
+            if let Some(held) = named {
+                text.push_str(&held.file.name);
+                rest = &rest[held.name.len()..];
+            }
+        }
+        text.push_str(rest);
+        text
+    }
+
     /// Gives up on it: it went out, and nobody knows whether it arrived.
     pub(crate) fn unsure(&mut self) {
         let text = "This may or may not have arrived. Look before you send it again.".into();
@@ -75,7 +95,7 @@ impl Outbox {
     }
 
     /// What shows as "sending" in a conversation, or as failed.
-    pub(crate) fn sending(&self, machine: &str, session: &str) -> Vec<Sending> {
+    pub(crate) fn sending(&self, machine: &str, session: &str, connected: bool) -> Vec<Sending> {
         self.0
             .iter()
             .filter(|out| out.machine == machine && out.session == session && !out.shown)
@@ -84,6 +104,7 @@ impl Outbox {
                 text: out.text.clone(),
                 files: out.files.clone(),
                 failed: out.failed.clone(),
+                waiting: !connected && out.sent.is_none(),
             })
             .collect()
     }
@@ -96,7 +117,7 @@ impl Outbox {
                 && out.sent.is_some()
                 && out.failed.is_none()
                 && !out.shown
-                && out.text.trim() == text.trim()
+                && [out.text.trim(), out.as_saved().trim()].contains(&text.trim())
         });
         let Some(out) = found else { return false };
         // It stays until the machine's reply, which may still say no: another phone can have said
@@ -104,5 +125,39 @@ impl Outbox {
         out.shown = true;
         self.0.retain(|out| !(out.shown && out.taken));
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_wire::FileRef;
+
+    #[test]
+    fn a_file_is_named_as_the_machine_saved_it() {
+        let file = |name: &str, saved: &str| Attachment {
+            name: name.into(),
+            file: FileRef {
+                path: format!("/tmp/{saved}"),
+                name: saved.into(),
+                size: 1,
+                mime: String::new(),
+            },
+        };
+        let out = Outgoing {
+            id: "1".into(),
+            machine: "m".into(),
+            session: "s".into(),
+            key: "k".into(),
+            front: 1,
+            text: "cat [a.txt] [a-2.txt] [b] [".into(),
+            files: vec![file("a.txt", "a-2.txt"), file("a-2.txt", "a-2-2.txt")],
+            when: When::Queue,
+            failed: None,
+            sent: None,
+            shown: false,
+            taken: false,
+        };
+        assert_eq!(out.as_saved(), "cat [a-2.txt] [a-2-2.txt] [b] [");
     }
 }

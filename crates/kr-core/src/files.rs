@@ -67,6 +67,12 @@ async fn open_stream(connection: &Connection) -> Result<(SendStream, RecvStream)
     opened.map_err(|_| Failed::Broke)
 }
 
+/// Says what a stream is for. A machine may grant one and then take nothing.
+async fn say(to: &mut SendStream, open: &Open) -> Result<(), Failed> {
+    let said = timeout(STALL, send(to, open)).await.map_err(|_| Failed::Broke)?;
+    said.map_err(|_| Failed::Broke)
+}
+
 /// Runs one try after another until one works or the person stops it.
 macro_rules! tries {
     ($shared:expr, $machine:expr, $one:expr) => {{
@@ -119,7 +125,7 @@ async fn send_file(
         .await
         .map_err(|_| Failed::Final(Trouble::here("That file can't be read.")))?;
     let (mut to, from) = open_stream(&connection).await?;
-    send(&mut to, open).await.map_err(|_| Failed::Broke)?;
+    say(&mut to, open).await?;
     let mut chunk = vec![0; CHUNK];
     let mut sent = 0;
     while sent < size {
@@ -191,7 +197,7 @@ async fn fetch_file(
     let full = || Failed::Final(Trouble::here("This phone has no room for the file."));
     let connection = connection(shared, machine, progress, 0).await.map_err(Failed::Final)?;
     let (mut ask, from) = open_stream(&connection).await?;
-    send(&mut ask, &Open::Download { path: path.to_owned() }).await.map_err(|_| Failed::Broke)?;
+    say(&mut ask, &Open::Download { path: path.to_owned() }).await?;
     let _ = ask.finish();
     let mut from = Frames::new(from);
     let size = match timeout(STALL, from.next::<Opened>()).await {

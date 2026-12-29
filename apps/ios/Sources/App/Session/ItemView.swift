@@ -156,6 +156,14 @@ struct SendingView: View {
                 .font(Type.noteStrong)
                 .foregroundStyle(.sageText)
                 .buttonStyle(PressStyle())
+            } else if sending.waiting {
+                HStack(spacing: Space.m) {
+                    Text("Waiting to send").font(Type.small).foregroundStyle(.inkThird)
+                    Button { store.cancel(sending.id) } label: { Text("Delete").frame(minHeight: 44) }
+                        .font(Type.noteStrong)
+                        .foregroundStyle(.sageText)
+                        .buttonStyle(PressStyle())
+                }
             } else {
                 Text("Sending").font(Type.small).foregroundStyle(.inkThird)
             }

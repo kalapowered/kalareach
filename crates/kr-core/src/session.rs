@@ -2,6 +2,7 @@
 
 use crate::machines::MachineLink;
 use crate::mailbox::Mailbox;
+use crate::outbox::LONGEST;
 use crate::remote::Tell;
 use crate::shared::Shared;
 use crate::store::random_name;
@@ -97,7 +98,8 @@ impl Conversation {
     pub fn retry(&self, sending: String, front: u64) {
         let mut model = self.shared.model();
         let Some(out) = model.outbox.get(&sending) else { return };
-        if out.failed.take().is_none() {
+        // What was too long to send still is.
+        if out.text.len() > LONGEST || out.failed.take().is_none() {
             return;
         }
         // A new key: the machine remembers what it replied to the old one.
@@ -107,7 +109,7 @@ impl Conversation {
         model.tell_sending(&self.machine, &self.session);
         self.shared.say(&model, &sending);
         drop(model);
-        self.shared.save_soon();
+        self.shared.save_outbox();
     }
 
     /// Takes back something that wasn't sent, or that failed. What has gone out and may have
@@ -123,7 +125,7 @@ impl Conversation {
             model.tell_sending(&self.machine, &self.session);
             self.shared.tell(&self.machine, Tell::Cancel(sending));
             drop(model);
-            self.shared.save_soon();
+            self.shared.save_outbox();
         }
     }
 
@@ -155,6 +157,9 @@ pub struct Sending {
     pub files: Vec<Attachment>,
     /// Nothing while it is on its way.
     pub failed: Option<Failure>,
+    /// It waits for the computer to be reached: nothing of it has left this phone, so it can still
+    /// be taken back.
+    pub waiting: bool,
 }
 
 /// A file from this phone that is on the machine now.

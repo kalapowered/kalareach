@@ -7,6 +7,7 @@ use crate::machines::{MachineCard, MachineLink, MachinesNews};
 use crate::mailbox::Mailbox;
 use crate::outbox::Outbox;
 use crate::palette::Order;
+use crate::session::Sending;
 use crate::talk::{Talk, TalkNews};
 use kr_wire::{Ask, InstalledApp, Machine, Os, Session, SessionState};
 use serde::{Deserialize, Serialize};
@@ -118,10 +119,24 @@ impl Model {
         Model { machines, order, outbox, ..Model::default() }
     }
 
+    /// The sessions of a machine whose conversations are on screen.
+    pub(crate) fn watched(&mut self, machine: &str) -> Vec<String> {
+        let talks = self.talks.iter_mut().filter(|(key, _)| key.0 == machine);
+        talks.filter_map(|(key, talk)| talk.watched().then(|| key.1.clone())).collect()
+    }
+
+    /// What of a conversation is still on its way.
+    pub(crate) fn sending(&self, machine: &str, session: &str) -> Vec<Sending> {
+        let record = self.machines.iter().find(|record| record.machine.id == machine);
+        let connected =
+            record.is_some_and(|record| matches!(record.link, Some(MachineLink::Connected)));
+        self.outbox.sending(machine, session, connected)
+    }
+
     /// Tells the screens of a conversation what of it is still on its way.
     pub(crate) fn tell_sending(&self, machine: &str, session: &str) {
         if let Some(talk) = self.talks.get(&(machine.to_owned(), session.to_owned())) {
-            let sending = self.outbox.sending(machine, session);
+            let sending = self.sending(machine, session);
             talk.tell(|| TalkNews::Sending(sending.clone()));
         }
     }

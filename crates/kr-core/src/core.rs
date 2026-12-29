@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 use crate::calls::{Done, Waiting};
+use crate::direct;
 use crate::machines::{MachineCard, MachineLink, MachinesListener, MachinesNews, Watch};
 use crate::mailbox::Mailbox;
 use crate::model::now;
@@ -229,8 +230,14 @@ impl Core {
         }
     }
 
+    /// Also works from a notification, while the app isn't in front.
     pub async fn remove_phone(&self, machine: String, phone: String) -> Result<(), Trouble> {
-        done(self.shared.call(&machine, Call::RemovePhone { phone }, ASKING).await?)
+        let call = Call::RemovePhone { phone };
+        if *self.shared.active.borrow() {
+            return done(self.shared.call(&machine, call, ASKING).await?);
+        }
+        let shared = self.shared.clone();
+        self.on_runtime(async move { direct::alone(&shared, &machine, call, ASKING).await }).await
     }
 
     // Sessions.
@@ -300,7 +307,7 @@ impl Core {
             let (items, older) = (talk.items.clone(), talk.older);
             let screen = talk.screen.clone();
             mailbox.post(TalkNews::Items { items, fresh: true, older });
-            mailbox.post(TalkNews::Sending(model.outbox.sending(&machine, &session)));
+            mailbox.post(TalkNews::Sending(model.sending(&machine, &session)));
             if let Some(screen) = screen {
                 mailbox.post(TalkNews::Screen(Some(screen)));
             }
@@ -374,7 +381,7 @@ impl Core {
             self.shared.say(&model, &id);
         }
         drop(model);
-        self.shared.save_soon();
+        self.shared.save_outbox();
     }
 
     /// Runs a command of the palette, with what the person picked or filled in.

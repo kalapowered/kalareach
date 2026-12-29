@@ -51,8 +51,8 @@ impl From<Failure> for Trouble {
 /// What a machine replied, when all that matters is whether it did it.
 pub(crate) fn done(got: Got) -> Result<(), Trouble> {
     match got {
-        Got::No { failure } => Err(failure.into()),
-        _ => Ok(()),
+        Got::Done => Ok(()),
+        other => Err(surprise(other)),
     }
 }
 

@@ -241,7 +241,12 @@ fun SendingView(store: ConversationStore, sending: Sending) {
             style = Type.body, color = if (sending.failed == null) p.inkSecond else p.ink,
         )
         val failed = sending.failed
-        if (failed == null) {
+        if (failed == null && sending.waiting) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.waiting_to_send), style = Type.caption, color = p.inkThird)
+                TextAction(stringResource(R.string.delete), { store.cancel(sending.id) }, color = p.inkSecond)
+            }
+        } else if (failed == null) {
             Text(stringResource(R.string.sending), style = Type.caption, color = p.inkThird)
         } else {
             Text(failed.text, style = Type.footnote, color = p.danger, textAlign = TextAlign.End)

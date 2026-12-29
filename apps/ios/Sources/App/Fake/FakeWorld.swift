@@ -145,7 +145,7 @@ final class FakeWorld {
         let key = "\(machine)/\(session)"
         let failed: Failure? = scenario == "errors"
             ? Failure(why: .other, text: "Studio Mac didn't answer. It is kept here.") : nil
-        conversations[key]?.sending(sending: [Sending(id: "sending", text: text, files: files, failed: failed)])
+        conversations[key]?.sending(sending: [Sending(id: "sending", text: text, files: files, failed: failed, waiting: false)])
         guard failed == nil else { return }
         after(600) { [self] in
             conversations[key]?.sending(sending: [])
