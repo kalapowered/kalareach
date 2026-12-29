@@ -803,7 +803,8 @@ impl Follow {
 
     /// Puts a menu of Codex's on the phone, if no ask of ours says what it waits for.
     fn look_for_a_menu(&mut self) {
-        if !self.asks.is_empty() {
+        // A question asked in passing stops nothing, so it doesn't say what Codex waits for.
+        if self.asks.keys().any(|key| !key.starts_with("q:")) {
             self.card.withdraw();
             return;
         }
