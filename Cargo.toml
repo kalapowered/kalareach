@@ -34,3 +34,7 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# A stripped proc macro can't be loaded by rustc on recent macOS when it builds for another target.
+[profile.release.build-override]
+strip = false
