@@ -36,7 +36,7 @@ pub async fn relayed_endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoi
     builder(key, accept).clear_ip_transports().bind().await
 }
 
-fn builder(key: SecretKey, accept: &[&[u8]]) -> Builder {
+pub(crate) fn builder(key: SecretKey, accept: &[&[u8]]) -> Builder {
     let transport = QuicTransportConfig::builder()
         .keep_alive_interval(KEEP_ALIVE)
         .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))

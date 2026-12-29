@@ -4,12 +4,14 @@
 //! reach, so that an app that knows no other name still finds it. Phones know them all, and try
 //! all of them when they connect.
 
-use crate::endpoint::test_value;
+use crate::endpoint::{builder, test_value};
 use iroh::endpoint::Connection;
-use iroh::{Endpoint, RelayConfig, RelayMap, RelayUrl, TransportAddr};
+use iroh::{
+    Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
+};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 
 /// Long enough for a slow link.
 const ANSWER: Duration = Duration::from_secs(3);
@@ -77,18 +79,48 @@ pub async fn lost_relay(endpoint: &Endpoint, connection: &Connection) -> (RelayU
     }
 }
 
-/// Where to go from a relay that is gone: another of ours that answers, while this one doesn't.
-/// When neither does, it is this device's own network that is down, and there is nowhere to go.
+/// Where to go from a relay that is gone: another of ours that answers, while this one doesn't, or
+/// answers and carries nothing. When neither does, it is this device's own network that is down,
+/// and there is nowhere to go.
 pub async fn instead_of(endpoint: &Endpoint, relay: &RelayUrl) -> Option<RelayUrl> {
     let all = relays();
     let at = all.iter().position(|url| url == relay)?;
     let next = all.get((at + 1) % all.len()).filter(|next| *next != relay)?;
     let (here, there) = tokio::join!(answers(endpoint, relay), answers(endpoint, next));
-    (!here && there).then(|| next.clone())
+    // That this one carries nothing shows only beside another that does.
+    let gone = there && (!here || !carries(relay).await && carries(next).await);
+    gone.then(|| next.clone())
+}
+
+/// Whether a relay is there and does its work.
+pub async fn works(endpoint: &Endpoint, relay: &RelayUrl) -> bool {
+    answers(endpoint, relay).await && carries(relay).await
+}
+
+/// Whether a relay passes on what is sent through it: two endpoints of our own meet there.
+async fn carries(relay: &RelayUrl) -> bool {
+    const MEET: &[u8] = b"kalareach/relay-check";
+    let only = |accept: &[&[u8]]| {
+        builder(SecretKey::generate(), accept)
+            .relay_mode(RelayMode::Custom(map(std::slice::from_ref(relay))))
+            .clear_ip_transports()
+            .bind()
+    };
+    let (Ok(here), Ok(there)) = tokio::join!(only(&[]), only(&[MEET])) else { return false };
+    let to = EndpointAddr::new(there.id()).with_relay_url(relay.clone());
+    let meet = async {
+        there.online().await;
+        let accept = async { there.accept().await?.await.ok() };
+        let (dialled, accepted) = tokio::join!(here.connect(to, MEET), accept);
+        dialled.is_ok() && accepted.is_some()
+    };
+    let met = timeout(ANSWER, meet).await.unwrap_or(false);
+    tokio::join!(here.close(), there.close());
+    met
 }
 
 /// Whether a relay is there: it answers over the same kind of connection that it carries.
-pub async fn answers(endpoint: &Endpoint, relay: &RelayUrl) -> bool {
+async fn answers(endpoint: &Endpoint, relay: &RelayUrl) -> bool {
     let mut url = (**relay).clone();
     url.set_path("/healthz");
     // Iroh goes to a relay directly, so this does too.

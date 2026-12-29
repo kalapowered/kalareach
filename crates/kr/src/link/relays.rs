@@ -56,7 +56,7 @@ impl Relays {
     pub(super) async fn back(&mut self, endpoint: &Endpoint) -> bool {
         if self.at == 0
             || lately(&mut self.looked_back, BACK)
-            || !kr_net::answers(endpoint, &self.all[0]).await
+            || !kr_net::works(endpoint, &self.all[0]).await
         {
             return false;
         }

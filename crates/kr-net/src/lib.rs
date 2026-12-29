@@ -23,4 +23,4 @@ pub use intro::{Intro, IntroError, LIVES, signed_text};
 pub use iroh;
 pub use name::{hides, plain_name};
 pub use pair::{About, NewPhone, Offer, PairError, Paired, Step, Tried, new_pairing, pair};
-pub use relays::{answers, instead_of, lost_relay, move_relay, relays};
+pub use relays::{instead_of, lost_relay, move_relay, relays, works};
