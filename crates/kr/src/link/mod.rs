@@ -3,51 +3,139 @@
 //! The machine's side of the connection: pairing, the list of phones, and the streams that phones
 //! open (control, terminals, files, forwarded ports).
 
+mod control;
+mod files;
+mod forward;
+mod key;
+mod net;
+mod once;
+mod pairing;
+mod phones;
+mod show;
+mod stream;
+mod terminal;
+
+pub use pairing::PairNews;
+pub use show::{can_show, show_pairing};
+
+use crate::agents::no;
 use crate::hub::{Hub, Who};
-use kr_wire::{Call, Got, Phone, Why};
-use serde::{Deserialize, Serialize};
-use std::process::ExitCode;
+use crate::paths;
+use kr_net::iroh::SecretKey;
+use kr_wire::push::PushPass;
+use kr_wire::{Call, Got, Phone, Why, closed};
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
+
+/// A phone that wants pushes.
+pub struct Pushable {
+    /// Its pairing id, the same as in [`Hub::lookers`].
+    pub phone: String,
+    pub name: String,
+    pub pass: PushPass,
+}
 
 /// The connection to the phones.
 #[derive(Clone)]
-pub struct Link {}
+pub struct Link {
+    inner: Arc<Inner>,
+}
 
-/// What happens while a code is shown.
-#[derive(Serialize, Deserialize)]
-pub struct PairNews {}
+struct Inner {
+    hub: Arc<Hub>,
+    key: SecretKey,
+    phones: phones::Phones,
+    once: once::Once,
+    pairing: pairing::Pairing,
+    net: net::Net,
+    new_phones: broadcast::Sender<(String, String)>,
+}
 
 /// Listens for phones. It doesn't fail just because the network is down.
-pub async fn start(_hub: Arc<Hub>) -> anyhow::Result<Link> {
-    Ok(Link {})
+pub async fn start(hub: Arc<Hub>) -> anyhow::Result<Link> {
+    let key = key::load(&paths::machine_key())?;
+    hub.update_machine(|machine| machine.id = key.public().to_string());
+    let link = Link {
+        inner: Arc::new(Inner {
+            hub,
+            key,
+            phones: phones::Phones::load(paths::phones()),
+            once: once::Once::load(paths::root().join("replies.jsonl")),
+            pairing: pairing::Pairing::default(),
+            net: net::Net::default(),
+            new_phones: broadcast::channel(16).0,
+        }),
+    };
+    tokio::spawn(net::keep(link.clone()));
+    Ok(link)
 }
 
 impl Link {
     /// Tells the phones to connect again in a moment.
-    pub async fn stopping(&self) {}
-
-    pub fn phones(&self) -> Vec<Phone> {
-        Vec::new()
+    pub async fn stopping(&self) {
+        for connection in self.inner.phones.connections() {
+            connection.close(closed::RESTARTING.into(), b"");
+        }
+        self.inner.pairing.end();
+        self.inner.net.stop().await;
     }
 
-    pub async fn remove(&self, _pairing: &str) -> Option<Phone> {
-        None
+    pub fn phones(&self) -> Vec<Phone> {
+        self.inner.phones.list("")
+    }
+
+    pub async fn remove(&self, pairing: &str) -> Option<Phone> {
+        let (phone, connections) = self.inner.phones.remove(pairing)?;
+        for connection in connections {
+            connection.close(closed::NOT_PAIRED.into(), b"");
+        }
+        Some(phone)
+    }
+
+    /// The phones that a push can go to. A removed phone is gone from it at once.
+    pub fn pushable(&self) -> Vec<Pushable> {
+        self.inner.phones.pushable()
+    }
+
+    /// The pairing id and name of every phone that is paired from now on.
+    pub fn new_phones(&self) -> broadcast::Receiver<(String, String)> {
+        self.inner.new_phones.subscribe()
     }
 
     /// Shows a code until a phone pairs with it or the receiver is dropped.
     pub fn pair(&self) -> mpsc::Receiver<PairNews> {
-        mpsc::channel(1).1
+        let (news, receiver) = mpsc::channel(8);
+        tokio::spawn(pairing::show(self.clone(), news));
+        receiver
     }
 
     /// The calls about phones.
-    pub async fn call(&self, _who: &Who, _call: Call) -> Got {
-        crate::agents::no(Why::Unsupported, "This version of kr can't do that yet.")
+    pub async fn call(&self, who: &Who, call: Call) -> Got {
+        let me = match who {
+            Who::Phone { id, .. } => id.as_str(),
+            Who::Here => "",
+        };
+        match call {
+            Call::Phones => Got::Phones { phones: self.inner.phones.list(me) },
+            Call::RemovePhone { phone } => match self.remove(&phone).await {
+                Some(_) => Got::Done,
+                None => no(Why::Gone, "That phone couldn't be removed."),
+            },
+            // A removal that comes late names an old pairing and does nothing.
+            Call::Leave { pairing } => {
+                if pairing == me {
+                    self.remove(me).await;
+                }
+                Got::Done
+            }
+            Call::SetPush { pass } if !me.is_empty() => {
+                if self.inner.phones.set_push(me, pass) {
+                    Got::Done
+                } else {
+                    no(Why::Other, "Notifications couldn't be set up.")
+                }
+            }
+            _ => no(Why::Unsupported, "This version of kr can't do that yet."),
+        }
     }
-}
-
-/// `kr pair` in the terminal: draws the code and waits.
-pub async fn show_pairing(_news: mpsc::Receiver<PairNews>) -> ExitCode {
-    eprintln!("kr: pairing is not built yet");
-    ExitCode::FAILURE
 }

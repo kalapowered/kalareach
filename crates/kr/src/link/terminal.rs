@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! A terminal on a phone: its own attachment to the session's holder, under an id that stays when
+//! the phone reconnects, so that input that is sent twice is typed once.
+//!
+//! A phone that can't take output as fast as it comes gets the screen as it is now, not megabytes
+//! of what happened on the way there. A phone says how far it has drawn ([`Term::Seen`]), which
+//! shows it early. Without that, the connection's own buffers have to fill first.
+
+use super::Link;
+use super::phones::Caller;
+use super::stream::failure;
+use crate::hold::{Client, From, News, Screen};
+use crate::hub::Hub;
+use kr_net::iroh::endpoint::SendStream;
+use kr_net::{Frames, send, send_term};
+use kr_wire::term::{self, Term};
+use kr_wire::{Opened, TermSize, Why};
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{Instant, sleep_until};
+
+/// More output than this waiting for the phone, and it gets a fresh screen instead.
+const BEHIND: usize = 256 * 1024;
+/// How far ahead of what a phone has drawn the machine sends.
+const AHEAD: u64 = 256 * 1024;
+/// The most output in one frame.
+const CHUNK: usize = 64 * 1024;
+/// Fresh screens come no faster than this.
+const SCREENS: Duration = Duration::from_millis(100);
+/// A phone's name for one of its screens is a random id.
+const MAX_SCREEN: usize = 128;
+
+pub struct Request {
+    pub session: String,
+    /// The next byte that the phone needs, if it has drawn this session before.
+    pub at: Option<u64>,
+    pub size: TermSize,
+    pub screen: String,
+}
+
+pub async fn run(link: Link, caller: Caller, request: Request, mut to: SendStream, from: Frames) {
+    let hub = link.inner.hub.clone();
+    let Request { session, at, size, screen } = request;
+    let attached = attach(&hub, &session, &caller, at, size, screen).await;
+    let Some((client, news, pump)) = attached else {
+        let failure = failure(Why::Gone, "This session has ended.");
+        let _ = send(&mut to, &Opened::No { failure }).await;
+        let _ = to.finish();
+        return;
+    };
+    let _looking = hub.looking(&session, &caller.pairing);
+    let _ = to.set_priority(1);
+    if send(&mut to, &Opened::Terminal { size: pump.size }).await.is_err() {
+        return;
+    }
+    let (frames, writing) = mpsc::channel(1);
+    tokio::spawn(write(to, writing));
+    let (seen, drawn) = watch::channel(None);
+    let typing = tokio::spawn(type_in(from, client, seen));
+    show(&hub, &session, pump, news, frames, drawn).await;
+    typing.abort();
+}
+
+/// Attaches to the holder from where the phone is, or from a fresh screen.
+async fn attach(
+    hub: &Arc<Hub>,
+    session: &str,
+    caller: &Caller,
+    at: Option<u64>,
+    size: TermSize,
+    screen: String,
+) -> Option<(Client, mpsc::Receiver<News>, Pump)> {
+    if screen.len() > MAX_SCREEN || hub.session(session).is_none() {
+        return None;
+    }
+    let screen = Screen { id: format!("{}/{screen}", caller.key), size: Some(size) };
+    if let Some(at) = at {
+        let from = From::Offset(at);
+        let (client, news) = Client::attach(session, screen.clone(), from).await.ok()?;
+        let info = client.info().await.ok()?;
+        // Unless the holder doesn't have it any more.
+        if (info.first..=info.next).contains(&at) {
+            return Some((client, news, Pump::new(at, info.size)));
+        }
+    }
+    let (offset, drawn_at, bytes) = hub.snapshot(session).await?;
+    let from = From::Offset(offset);
+    let (client, news) = Client::attach(session, screen, from).await.ok()?;
+    let info = client.info().await.ok()?;
+    let mut pump = Pump::new(offset, info.size);
+    pump.draw(offset, drawn_at, bytes);
+    Some((client, news, pump))
+}
+
+async fn type_in(mut from: Frames, client: Client, seen: watch::Sender<Option<u64>>) {
+    while let Ok(Some(frame)) = from.term().await {
+        // A session that has ended takes no more input. Its end comes with the output.
+        let _ = match frame {
+            Term::Input { number, bytes } => client.input(number, &bytes).await,
+            Term::Fits(size) => client.fits(size).await,
+            Term::Seen { offset } => {
+                seen.send_modify(|seen| *seen = (*seen).max(Some(offset)));
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+    }
+}
+
+async fn write(mut to: SendStream, mut frames: mpsc::Receiver<Term>) {
+    while let Some(frame) = frames.recv().await {
+        if send_term(&mut to, &frame).await.is_err() {
+            return;
+        }
+    }
+    let _ = to.finish();
+}
+
+async fn show(
+    hub: &Arc<Hub>,
+    session: &str,
+    mut pump: Pump,
+    mut news: mpsc::Receiver<News>,
+    frames: mpsc::Sender<Term>,
+    mut drawn: watch::Receiver<Option<u64>>,
+) {
+    let mut next_screen = Instant::now();
+    loop {
+        let open = drawn.borrow().is_none_or(|drawn| pump.sent.saturating_sub(drawn) < AHEAD);
+        let work = pump.has_more(open);
+        tokio::select! {
+            item = news.recv() => match item {
+                Some(News::Output { offset, bytes }) => pump.output(offset, bytes),
+                Some(News::Size(size)) => pump.resize(size),
+                Some(News::Typed(number)) => pump.typed = Some(number),
+                Some(News::Desk(_)) => {}
+                // The connection to the holder broke. The phone opens the stream again.
+                None if hub.session(session).is_some() => return,
+                Some(News::Ended) | None => break,
+            },
+            // The phone closed its side or the connection.
+            changed = drawn.changed() => if changed.is_err() { return },
+            permit = frames.reserve(), if work => {
+                let Ok(permit) = permit else { return };
+                if pump.wants_screen(open) {
+                    sleep_until(next_screen).await;
+                    next_screen = Instant::now() + SCREENS;
+                    let Some((offset, size, bytes)) = hub.snapshot(session).await else { break };
+                    pump.draw(offset, size, bytes);
+                }
+                if let Some(frame) = pump.frame(open) {
+                    permit.send(frame);
+                }
+            }
+        }
+    }
+    // What is left, whatever the phone has drawn, and then the end.
+    while let Some(frame) = pump.frame(true) {
+        if frames.send(frame).await.is_err() {
+            return;
+        }
+    }
+    let _ = frames.send(Term::Ended).await;
+}
+
+enum Piece {
+    Bytes { offset: u64, bytes: Vec<u8> },
+    Size(TermSize),
+}
+
+/// What is on its way from the holder to the phone.
+struct Pump {
+    /// A fresh screen, which goes before everything else.
+    first: VecDeque<Term>,
+    pieces: VecDeque<Piece>,
+    /// Bytes of output in `pieces`.
+    held: usize,
+    /// The offset of the next byte from the holder.
+    next: u64,
+    /// The offset after the last byte that went to the phone.
+    sent: u64,
+    /// The phone needs a fresh screen. The newest output is kept to go on from it.
+    behind: bool,
+    typed: Option<u64>,
+    size: TermSize,
+}
+
+impl Pump {
+    fn new(from: u64, size: TermSize) -> Pump {
+        Pump {
+            first: VecDeque::new(),
+            pieces: VecDeque::new(),
+            held: 0,
+            next: from,
+            sent: from,
+            behind: false,
+            typed: None,
+            size,
+        }
+    }
+
+    fn output(&mut self, mut offset: u64, mut bytes: Vec<u8>) {
+        let end = offset + bytes.len() as u64;
+        if end <= self.next {
+            return;
+        }
+        if offset < self.next {
+            bytes.drain(..(self.next - offset) as usize);
+            offset = self.next;
+        } else if offset > self.next {
+            // The holder no longer had what came between.
+            self.clear();
+            self.behind = true;
+        }
+        self.next = end;
+        self.held += bytes.len();
+        match self.pieces.back_mut() {
+            Some(Piece::Bytes { bytes: last, .. }) if last.len() + bytes.len() <= CHUNK => {
+                last.extend(bytes);
+            }
+            _ => {
+                let mut rest = bytes;
+                while rest.len() > CHUNK {
+                    let tail = rest.split_off(CHUNK);
+                    let piece = Piece::Bytes { offset, bytes: rest };
+                    self.pieces.push_back(piece);
+                    (offset, rest) = (offset + CHUNK as u64, tail);
+                }
+                self.pieces.push_back(Piece::Bytes { offset, bytes: rest });
+            }
+        }
+        self.behind |= self.held > BEHIND;
+        while self.behind && self.held > BEHIND {
+            if let Some(Piece::Bytes { bytes, .. }) = self.pieces.pop_front() {
+                self.held -= bytes.len();
+            }
+        }
+    }
+
+    fn resize(&mut self, size: TermSize) {
+        if size != self.size {
+            self.size = size;
+            self.pieces.push_back(Piece::Size(size));
+        }
+    }
+
+    fn clear(&mut self) {
+        self.pieces.clear();
+        self.held = 0;
+    }
+
+    /// Takes a fresh screen that shows the output up to `offset`, and goes on from there.
+    fn draw(&mut self, offset: u64, size: TermSize, mut bytes: Vec<u8>) {
+        while let Some(piece) = self.pieces.front_mut() {
+            match piece {
+                Piece::Bytes { offset: at, bytes } if *at + bytes.len() as u64 > offset => {
+                    if *at < offset {
+                        bytes.drain(..(offset - *at) as usize);
+                        self.held -= (offset - *at) as usize;
+                        *at = offset;
+                    }
+                    break;
+                }
+                Piece::Bytes { bytes, .. } => self.held -= bytes.len(),
+                Piece::Size(_) => {}
+            }
+            self.pieces.pop_front();
+        }
+        // What was kept may start after the screen ends. Then another screen is needed.
+        self.behind =
+            matches!(self.pieces.front(), Some(Piece::Bytes { offset: at, .. }) if *at > offset);
+        self.next = self.next.max(offset);
+        self.sent = offset;
+        // A screen that is too big for a frame would end the stream. An empty one doesn't.
+        if bytes.len() > term::MAX - 8 {
+            tracing::warn!("a snapshot of {} bytes is too big for a phone", bytes.len());
+            bytes = b"\x1bc".to_vec();
+        }
+        self.first.clear();
+        self.first.push_back(Term::Size(size));
+        self.first.push_back(Term::Snapshot { offset, bytes });
+    }
+
+    fn has_more(&self, open: bool) -> bool {
+        !self.first.is_empty()
+            || self.typed.is_some()
+            || (open && (self.behind || !self.pieces.is_empty()))
+    }
+
+    fn wants_screen(&self, open: bool) -> bool {
+        open && self.behind && self.first.is_empty() && self.typed.is_none()
+    }
+
+    /// The next frame for the phone. Output waits while the phone is too far behind.
+    fn frame(&mut self, open: bool) -> Option<Term> {
+        if let Some(frame) = self.first.pop_front() {
+            return Some(frame);
+        }
+        if let Some(number) = self.typed.take() {
+            return Some(Term::Typed { number });
+        }
+        if !open {
+            return None;
+        }
+        Some(match self.pieces.pop_front()? {
+            Piece::Bytes { offset, bytes } => {
+                self.held -= bytes.len();
+                self.sent = offset + bytes.len() as u64;
+                Term::Output { offset, bytes }
+            }
+            Piece::Size(size) => Term::Size(size),
+        })
+    }
+}

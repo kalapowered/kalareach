@@ -301,7 +301,7 @@ impl Hub {
         let _ = self.link.set(link);
     }
 
-    fn link(&self) -> Option<&Link> {
+    pub fn link(&self) -> Option<&Link> {
         self.link.get()
     }
 

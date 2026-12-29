@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The control stream: a welcome with everything as it is, then what changes, and the phone's
+//! requests with their replies.
+//!
+//! One task reads requests, one writes, one passes on changes and one types, so that a phone that
+//! reads slowly or a request that takes long holds up nothing but itself.
+
+use super::Link;
+use super::phones::Caller;
+use super::stream::failure;
+use crate::hub::{Looking, Now, Who};
+use kr_net::iroh::endpoint::{Connection, SendStream};
+use kr_net::{Frames, send};
+use kr_wire::{Call, Event, Got, Hello, Request, Why, closed};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{Semaphore, broadcast, mpsc};
+use tokio::time::timeout;
+
+/// The oldest app that this `kr` still understands.
+const OLDEST_WIRE: u32 = 1;
+/// A phone's keys are far shorter.
+const MAX_KEY: usize = 200;
+/// Requests of one phone that are under way at once, not counting what is typed.
+const AT_ONCE: usize = 16;
+
+enum Out {
+    Event(Event),
+    /// The reply to a phone that removed itself. The connection ends after it.
+    Last(Event),
+}
+
+enum Command {
+    Follow { id: u64, session: String, epoch: String, after: u64 },
+    Unfollow { id: u64, session: String },
+}
+
+pub async fn run(
+    link: Link,
+    caller: Caller,
+    connection: Connection,
+    hello: Hello,
+    to: SendStream,
+    mut from: Frames,
+) {
+    if hello.wire < OLDEST_WIRE {
+        connection.close(closed::APP_TOO_OLD.into(), b"");
+        return;
+    }
+    link.inner.phones.greet(&caller, &hello);
+    let _ = to.set_priority(2);
+    let (out, queue) = mpsc::channel(64);
+    let (now, changes) = link.inner.hub.watch();
+    // The welcome is queued before anything else can be, so it is first.
+    if out.send(Out::Event(welcome(&caller, now))).await.is_err() {
+        return;
+    }
+    tokio::spawn(write(connection.clone(), to, queue));
+    let (follows, commands) = mpsc::channel(16);
+    tokio::spawn(feed(link.clone(), caller.clone(), out.clone(), changes, commands));
+    let (typing, typed) = mpsc::channel(64);
+    tokio::spawn(in_order(link.clone(), caller.clone(), out.clone(), typed));
+    let others = Arc::new(Semaphore::new(AT_ONCE));
+
+    while let Ok(Some(request)) = from.next::<Request>().await {
+        if !link.inner.phones.allows(&caller) {
+            break;
+        }
+        let Request { id, key, call } = request;
+        if key.as_ref().is_some_and(|key| key.len() > MAX_KEY) {
+            let failure = failure(Why::Unsupported, "That request can't be read.");
+            let _ = out.send(reply(id, Got::No { failure })).await;
+            continue;
+        }
+        let passed = match call {
+            Call::Follow { session, epoch, after } => {
+                follows.send(Command::Follow { id, session, epoch, after }).await.is_ok()
+            }
+            Call::Unfollow { session } => {
+                follows.send(Command::Unfollow { id, session }).await.is_ok()
+            }
+            Call::Leave { pairing } | Call::RemovePhone { phone: pairing }
+                if pairing == caller.pairing =>
+            {
+                leave(&link, &caller, &connection, &out, id).await;
+                false
+            }
+            call @ (Call::Say { .. }
+            | Call::Run { .. }
+            | Call::Press { .. }
+            | Call::MoveCursor { .. }
+            | Call::Scroll { .. }) => typing.send((id, key, call)).await.is_ok(),
+            call => {
+                let Ok(permit) = others.clone().acquire_owned().await else { break };
+                let (link, caller, out) = (link.clone(), caller.clone(), out.clone());
+                tokio::spawn(async move {
+                    let got = done(&link, &caller, key, call).await;
+                    let _ = out.send(reply(id, got)).await;
+                    drop(permit);
+                });
+                true
+            }
+        };
+        if !passed {
+            break;
+        }
+    }
+}
+
+fn reply(id: u64, got: Got) -> Out {
+    Out::Event(Event::Reply { id, got })
+}
+
+fn welcome(caller: &Caller, now: Now) -> Event {
+    let Now { machine, sessions, asks, apps } = now;
+    let pairing = caller.pairing.clone();
+    Event::Welcome { wire: kr_wire::WIRE, pairing, machine, sessions, asks, apps }
+}
+
+async fn write(connection: Connection, mut to: SendStream, mut queue: mpsc::Receiver<Out>) {
+    while let Some(out) = queue.recv().await {
+        let (event, last) = match out {
+            Out::Event(event) => (event, false),
+            Out::Last(event) => (event, true),
+        };
+        if send(&mut to, &event).await.is_err() {
+            return;
+        }
+        if last {
+            // Closing drops what hasn't arrived, so the reply gets a moment first.
+            let _ = to.finish();
+            let _ = timeout(Duration::from_secs(2), to.stopped()).await;
+            connection.close(closed::NOT_PAIRED.into(), b"");
+            return;
+        }
+    }
+}
+
+/// Takes the phone off the list at once, answers, and closes.
+async fn leave(
+    link: &Link,
+    caller: &Caller,
+    connection: &Connection,
+    out: &mpsc::Sender<Out>,
+    id: u64,
+) {
+    let got = match link.inner.phones.remove(&caller.pairing) {
+        Some((_, connections)) => {
+            for other in connections {
+                if other.stable_id() != connection.stable_id() {
+                    other.close(closed::NOT_PAIRED.into(), b"");
+                }
+            }
+            Got::Done
+        }
+        // Gone already, or it couldn't be written down and the connection is closed.
+        None => Got::No { failure: failure(Why::Other, "That didn't work. Try again.") },
+    };
+    let _ = out.send(Out::Last(Event::Reply { id, got })).await;
+}
+
+/// What is typed happens in the order that the phone sent it.
+async fn in_order(
+    link: Link,
+    caller: Caller,
+    out: mpsc::Sender<Out>,
+    mut typed: mpsc::Receiver<(u64, Option<String>, Call)>,
+) {
+    while let Some((id, key, call)) = typed.recv().await {
+        if !link.inner.phones.allows(&caller) {
+            return;
+        }
+        let got = done(&link, &caller, key, call).await;
+        // A phone that hung up still gets the rest typed.
+        let _ = out.send(reply(id, got)).await;
+    }
+}
+
+/// Does a call, once for its key. It goes on when the phone hangs up.
+async fn done(link: &Link, caller: &Caller, key: Option<String>, call: Call) -> Got {
+    let who =
+        Who::Phone { id: caller.pairing.clone(), name: link.inner.phones.name(&caller.pairing) };
+    let hub = link.inner.hub.clone();
+    // Reading again does no harm, and replies with a conversation in them are big.
+    let changes = !matches!(
+        call,
+        Call::Older { .. }
+            | Call::Output { .. }
+            | Call::Folders { .. }
+            | Call::Phones
+            | Call::Ping
+            | Call::Unknown
+    );
+    let typing = matches!(
+        call,
+        Call::Say { .. }
+            | Call::Run { .. }
+            | Call::Press { .. }
+            | Call::MoveCursor { .. }
+            | Call::Scroll { .. }
+    );
+    match key.filter(|_| changes) {
+        Some(key) => {
+            let work = {
+                let key = key.clone();
+                async move { hub.call(&who, call, Some(&key)).await }
+            };
+            link.inner.once.run(&caller.key, &key, typing, work).await
+        }
+        None => hub.call(&who, call, None).await,
+    }
+}
+
+/// A conversation that the phone follows, and how far it has it.
+struct Followed {
+    _looking: Looking,
+    epoch: String,
+    rev: u64,
+}
+
+async fn feed(
+    link: Link,
+    caller: Caller,
+    out: mpsc::Sender<Out>,
+    mut changes: broadcast::Receiver<Event>,
+    mut commands: mpsc::Receiver<Command>,
+) {
+    let hub = link.inner.hub.clone();
+    let mut followed: HashMap<String, Followed> = HashMap::new();
+    loop {
+        let events = tokio::select! {
+            command = commands.recv() => match command {
+                None => return,
+                Some(Command::Unfollow { id, session }) => {
+                    followed.remove(&session);
+                    vec![Event::Reply { id, got: Got::Done }]
+                }
+                Some(Command::Follow { id, session, epoch, after }) => {
+                    if hub.session(&session).is_none() {
+                        let failure = failure(Why::Gone, "This session has ended.");
+                        vec![Event::Reply { id, got: Got::No { failure } }]
+                    } else {
+                        let looking = hub.looking(&session, &caller.pairing);
+                        // Followed first, then read: what changes in between comes twice, which
+                        // does no harm, and never not at all.
+                        let items = hub.items(&session, &epoch, after);
+                        let screen = hub.screen(&session);
+                        let entry = Followed { _looking: looking, epoch, rev: after };
+                        followed.insert(session.clone(), entry);
+                        let screen = screen.map(|screen| Event::Screen { session, screen });
+                        let reply = Event::Reply { id, got: Got::Done };
+                        [Some(reply), items, screen].into_iter().flatten().collect()
+                    }
+                }
+            },
+            change = changes.recv() => match change {
+                Ok(event) => {
+                    let wanted = match &event {
+                        Event::Items { session, .. } | Event::Screen { session, .. } => {
+                            followed.contains_key(session)
+                        }
+                        Event::Ended { session } => {
+                            followed.remove(session);
+                            true
+                        }
+                        _ => true,
+                    };
+                    if wanted { vec![event] } else { Vec::new() }
+                }
+                // Too many changes for this phone to keep up: everything again, and what is new in
+                // the conversations that it follows.
+                Err(RecvError::Lagged(_)) => {
+                    let (now, again) = hub.watch();
+                    changes = again;
+                    let mut events = vec![welcome(&caller, now)];
+                    for (session, held) in &followed {
+                        events.extend(hub.items(session, &held.epoch, held.rev));
+                        let screen = hub.screen(session);
+                        let session = session.clone();
+                        events.extend(screen.map(|screen| Event::Screen { session, screen }));
+                    }
+                    events
+                }
+                Err(RecvError::Closed) => return,
+            },
+        };
+        for event in events {
+            if let Event::Items { session, epoch, items, .. } = &event
+                && let Some(held) = followed.get_mut(session)
+            {
+                let newest = items.iter().map(|item| item.rev).max();
+                if held.epoch != *epoch {
+                    held.epoch.clone_from(epoch);
+                    held.rev = newest.unwrap_or(0);
+                } else {
+                    held.rev = held.rev.max(newest.unwrap_or(0));
+                }
+            }
+            if out.send(Out::Event(event)).await.is_err() {
+                return;
+            }
+        }
+    }
+}

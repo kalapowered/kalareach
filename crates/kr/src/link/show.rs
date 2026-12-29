@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! `kr pair` in the terminal: the code, its QR code and how long it has left, in 80 by 24.
+
+use super::PairNews;
+use qrcodegen::{QrCode, QrCodeEcc};
+use std::fmt::Write as _;
+use std::io::{IsTerminal, Write, stdin, stdout};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use tokio::time::{MissedTickBehavior, interval};
+
+/// White modules around the code, so a phone finds its edges on a dark background too.
+const QUIET: i32 = 3;
+
+/// A code is only for somebody who looks at it: a program that runs `kr pair` could read it.
+pub fn can_show() -> bool {
+    stdin().is_terminal() && stdout().is_terminal()
+}
+
+/// Draws the code and waits.
+pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
+    if !can_show() {
+        eprintln!("Type kr pair in a terminal window.");
+        return ExitCode::FAILURE;
+    }
+    // Lines that the current code takes, to draw the next one over it.
+    let mut lines = 0;
+    let mut until: Option<Instant> = None;
+    let mut tick = interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            item = news.recv() => match item {
+                Some(PairNews::Code { code, link, seconds }) => {
+                    let replaced = until.is_some();
+                    let block = block(&code, &link, replaced);
+                    if replaced {
+                        // Over the old one: up to its first line, and clear from there.
+                        print!("\r\x1b[{lines}A\x1b[J");
+                    }
+                    print!("{block}");
+                    lines = block.matches('\n').count();
+                    until = Some(Instant::now() + Duration::from_secs(seconds));
+                    left(until);
+                }
+                Some(PairNews::Wrong { left: tries }) => {
+                    let more = if tries == 1 { "try" } else { "tries" };
+                    let text = match tries {
+                        0 => "Somebody typed a wrong code three times.".to_owned(),
+                        _ => format!("Somebody typed a wrong code. {tries} {more} left."),
+                    };
+                    println!("\r\x1b[2K  {text}");
+                    lines += 1;
+                    left(until);
+                }
+                Some(PairNews::Paired { name }) => {
+                    println!("\r\x1b[2K  {name} is paired.");
+                    return ExitCode::SUCCESS;
+                }
+                Some(PairNews::Trouble { text }) => {
+                    println!("\r\x1b[2K  {text}");
+                    lines += 1;
+                    left(until);
+                }
+                None => {
+                    println!("\r\x1b[2K  KalaReach stopped before a phone was paired.");
+                    return ExitCode::FAILURE;
+                }
+            },
+            _ = tick.tick(), if until.is_some() => left(until),
+        }
+    }
+}
+
+/// The countdown, on the line that the cursor stays on.
+fn left(until: Option<Instant>) {
+    let Some(until) = until else { return };
+    let seconds = until.saturating_duration_since(Instant::now()).as_secs();
+    let (minutes, seconds) = (seconds / 60, seconds % 60);
+    print!("\r\x1b[2K  It works once, for {minutes}:{seconds:02}. Press Ctrl+C to stop.");
+    let _ = stdout().flush();
+}
+
+fn block(code: &str, link: &str, again: bool) -> String {
+    let mut block = String::new();
+    let intro = if again {
+        "That code is over. Scan this one in KalaReach, or type it."
+    } else {
+        "Open KalaReach on your phone, then scan this or type the code."
+    };
+    let _ = write!(block, "\n  {intro}\n\n");
+    block.push_str(&qr(link).unwrap_or_default());
+    let _ = write!(block, "\n  Code: {code}\n");
+    block
+}
+
+/// Two modules a character, one above the other, in black on white whatever the terminal's
+/// colours are.
+fn qr(text: &str) -> Option<String> {
+    let code = QrCode::encode_text(text, QrCodeEcc::Medium).ok()?;
+    let dark = |x: i32, y: i32| code.get_module(x, y);
+    let colour = |dark: bool| if dark { 16 } else { 231 };
+    let mut out = String::new();
+    let edge = code.size() + QUIET;
+    for y in (-QUIET..edge).step_by(2) {
+        out.push_str("  ");
+        for x in -QUIET..edge {
+            let (top, bottom) = (colour(dark(x, y)), colour(dark(x, y + 1)));
+            let _ = write!(out, "\x1b[38;5;{top};48;5;{bottom}m\u{2580}");
+        }
+        out.push_str("\x1b[0m\n");
+    }
+    Some(out)
+}

@@ -21,6 +21,11 @@ pub fn pair() -> ExitCode {
 }
 
 fn paired() -> anyhow::Result<ExitCode> {
+    // Before a code is made: it is only for somebody who looks at it.
+    if !link::can_show() {
+        eprintln!("Type kr pair in a terminal window.");
+        return Ok(ExitCode::FAILURE);
+    }
     let mut main = Main::start()?;
     main.send(&ToMain::Pair)?;
     main.wait_for(None)?;

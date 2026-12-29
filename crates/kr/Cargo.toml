@@ -15,8 +15,9 @@ data-encoding = "2"
 flate2 = "1"
 kr-brand.workspace = true
 kr-hold.workspace = true
-kr-net.workspace = true
+kr-net = { workspace = true, features = ["portmapper"] }
 kr-wire.workspace = true
+qrcodegen = "1.8"
 reqwest.workspace = true
 ring.workspace = true
 rustls.workspace = true
@@ -27,6 +28,9 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+kr-net = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
