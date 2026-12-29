@@ -21,8 +21,9 @@ use tokio::time::{Instant, sleep_until, timeout};
 const STEP: Duration = Duration::from_secs(8);
 /// How long a reply may take before the connection is asked whether it still works.
 const QUIET: Duration = Duration::from_secs(4);
-/// The longest pause between two tries.
-const PAUSE: Duration = Duration::from_secs(5);
+/// The longest pause between two tries, short enough that a computer which woke up is there again
+/// in a moment. There are tries only while the app is in front.
+const PAUSE: Duration = Duration::from_secs(1);
 /// A connection that breaks sooner than this counts as a try that failed.
 const SETTLED: Duration = Duration::from_secs(5);
 /// A try this old gives way to a new one when there is something to send.
@@ -68,6 +69,7 @@ pub(crate) fn start(shared: Arc<Shared>, id: String) -> Option<Remote> {
         connection,
         link,
         calls: Calls::default(),
+        hurried: false,
     };
     shared.handle.spawn(actor.run());
     Some(Remote { tell, connection: connections, link: links })
@@ -83,6 +85,8 @@ struct Actor {
     active: watch::Receiver<bool>,
     generation: watch::Receiver<u64>,
     calls: Calls,
+    /// The try before this one gave way to it.
+    hurried: bool,
 }
 
 /// Why a connection, or a try at one, ended.
@@ -125,6 +129,10 @@ impl Actor {
             }
             if !pause.is_zero() && !self.pause(pause).await {
                 return;
+            }
+            // The app may have gone to the back during the pause.
+            if !*self.active.borrow() {
+                continue;
             }
             self.generation.mark_unchanged();
             let longer = |pause: Duration| (pause * 2).clamp(Duration::from_millis(250), PAUSE);
@@ -214,12 +222,19 @@ impl Actor {
         loop {
             let deadline = self.calls.next_deadline();
             tokio::select! {
-                open = &mut attempt => return open,
+                open = &mut attempt => {
+                    self.hurried = false;
+                    return open;
+                }
                 _ = self.generation.changed() => return Err(End::Restart),
                 _ = self.active.changed() => if !*self.active.borrow() { return Err(End::Back) },
                 tell = self.inbox.recv() => match self.offline(tell) {
                     Told::Gone => return Err(End::Forget),
-                    Told::Hurry if began.elapsed() > OLD_TRY => return Err(End::Restart),
+                    // Once: on a slow link the next try needs all the time it takes.
+                    Told::Hurry if !self.hurried && began.elapsed() > OLD_TRY => {
+                        self.hurried = true;
+                        return Err(End::Restart);
+                    }
                     Told::Hurry | Told::Kept => {}
                 },
                 () = until(deadline) => self.expire(),
@@ -241,6 +256,7 @@ impl Actor {
 
         let mut heard = Instant::now();
         let mut asked: Option<Instant> = None;
+        let mut arrived = 0;
         let mut end = None;
         for id in self.calls.unsent() {
             if !self.write(&mut to, id).await {
@@ -310,7 +326,12 @@ impl Actor {
                 _ = self.generation.changed() => end = Some(End::Restart),
                 () = until(deadline) => self.expire(),
                 () = until(quiet) => {
-                    if asked.is_some() {
+                    // A long reply that is still on its way is a sign of life too.
+                    if events.arrived() != arrived {
+                        arrived = events.arrived();
+                        heard = Instant::now();
+                        asked = None;
+                    } else if asked.is_some() {
                         end = Some(End::Lost);
                     } else {
                         let waiting = Waiting::new(Call::Ping, None, Done::Nothing);

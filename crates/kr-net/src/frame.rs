@@ -67,6 +67,12 @@ impl Frames {
         Frames { from, buf: Vec::new(), filled: 0 }
     }
 
+    /// How much of the frame that is being read has arrived: a long frame on a slow link shows
+    /// that the other side is there.
+    pub fn arrived(&self) -> usize {
+        self.filled
+    }
+
     /// The stream itself. Only between frames.
     pub fn into_stream(self) -> RecvStream {
         self.from
