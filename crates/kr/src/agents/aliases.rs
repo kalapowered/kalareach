@@ -4,6 +4,7 @@
 //! they use each, and the buttons for them.
 
 use crate::agents::{apps, button};
+use crate::{paths, system};
 use kr_wire::{InstalledApp, PaletteCommand};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -15,6 +16,30 @@ const SHOWN: usize = 80;
 /// This many of those used most go next to the Start buttons, once used this often.
 const OFTEN: usize = 4;
 const USED: u32 = 3;
+
+/// The last list that was kept, so that a main process that just started offers it before any
+/// shell has.
+pub fn kept() -> Vec<Alias> {
+    let json = std::fs::read(paths::aliases()).unwrap_or_default();
+    serde_json::from_slice(&json).unwrap_or_default()
+}
+
+/// Only the person can read the file: what an alias stands for can hold a secret.
+pub fn keep(aliases: &[Alias]) {
+    let file = paths::aliases();
+    let new = file.with_extension("new");
+    let written = serde_json::to_vec(aliases)
+        .map_err(std::io::Error::from)
+        .and_then(|json| {
+            std::fs::File::create(&new)
+                .and_then(|_| system::make_private(&new))
+                .and_then(|()| std::fs::write(&new, json))
+        })
+        .and_then(|()| system::replace(&new, &file));
+    if let Err(error) = written {
+        tracing::warn!("couldn't keep the aliases: {error}");
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Alias {

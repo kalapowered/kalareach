@@ -261,7 +261,12 @@ impl Core {
         window: bool,
     ) -> Result<String, Trouble> {
         if let Some(app) = &app {
-            self.shared.model().order.used(&format!("start/{app}"), 0, now());
+            // An alias has the same id on its button at a prompt.
+            let button = match app.starts_with("alias/") {
+                true => app.clone(),
+                false => format!("start/{app}"),
+            };
+            self.shared.model().order.used(&button, 0, now());
         }
         let call = Call::Start { app, folder, window };
         match self.shared.call(&machine, call, Duration::from_secs(30)).await? {

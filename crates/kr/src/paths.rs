@@ -80,6 +80,11 @@ pub fn sessions() -> PathBuf {
     root().join("sessions.json")
 }
 
+/// The person's aliases, as the last shell that started knows them.
+pub fn aliases() -> PathBuf {
+    root().join("aliases.json")
+}
+
 /// The terminal app that `kr` was last run from, so that a new window opens in it.
 pub fn terminal() -> PathBuf {
     root().join("terminal")

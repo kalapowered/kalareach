@@ -237,7 +237,7 @@ impl Hub {
         let state = State {
             machine,
             apps: Vec::new(),
-            aliases: Vec::new(),
+            aliases: aliases::kept(),
             sessions: BTreeMap::new(),
             asks: asks::Asks::default(),
             recent: Vec::new(),
@@ -346,7 +346,13 @@ impl Hub {
 
     /// As the last shell that started knows them.
     pub fn set_aliases(&self, aliases: Vec<Alias>) {
-        self.state().aliases = aliases;
+        let mut state = self.state();
+        if state.aliases == aliases {
+            return;
+        }
+        aliases::keep(&aliases);
+        state.aliases = aliases;
+        drop(state);
         self.set_apps(self.apps());
     }
 

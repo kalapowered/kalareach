@@ -609,4 +609,24 @@ async fn a_phone_follows_a_real_shell() {
     assert_eq!(done.0, format!("cat '{uploaded}' '[other]'"));
     assert!(done.1.contains("from the phone"), "{done:?}");
     let _ = std::fs::remove_file(&uploaded);
+
+    // An update restarts the main process. With no session left, the list for a new one still
+    // has the aliases and starts them.
+    for session in machine.sessions.clone() {
+        let _ = shell.core.close(shell.machine.clone(), session).await;
+    }
+    wait("no session", || shell.phone.cards.lock().unwrap()[0].sessions.is_empty().then_some(()))
+        .await;
+    machine.restart_after(|_| {});
+    let app = Some("alias/greet".to_owned());
+    let started = async {
+        loop {
+            match shell.core.start(shell.machine.clone(), app.clone(), None, false).await {
+                Ok(session) => return session,
+                Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        }
+    };
+    let third = tokio::time::timeout(Duration::from_secs(20), started).await.expect("started");
+    machine.sessions.push(third);
 }
