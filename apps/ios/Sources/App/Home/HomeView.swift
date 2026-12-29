@@ -95,8 +95,9 @@ private struct HomeBar: View {
                 .accessibilityIdentifier("new-session")
             }
         }
-        // As far as the words still fit side by side. A long press shows them large.
-        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        // Larger, the words don't fit side by side. A long press shows them large, as in the system's
+        // own bars.
+        .dynamicTypeSize(...DynamicTypeSize.large)
         .padding(.horizontal, Space.m)
         .padding(.bottom, Space.xxs)
     }
