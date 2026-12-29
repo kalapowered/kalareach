@@ -16,6 +16,9 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::time::{sleep, timeout};
 
+/// How long `kr status` waits for the holders that aren't taken in yet.
+const SOON: Duration = Duration::from_secs(3);
+
 pub async fn accept(hub: Arc<Hub>, mut listener: Listener) {
     loop {
         match listener.accept().await {
@@ -100,7 +103,12 @@ async fn answer(
             // Who is signed in and which phones can get in is known once the link is up. Right
             // after a start `kr sign-in` would otherwise ask for a second code.
             let _ = link(hub, read).await?;
-            attach::all(hub).await;
+            // A holder that doesn't answer is left to go on by itself: status doesn't wait for it.
+            let all = tokio::spawn({
+                let hub = hub.clone();
+                async move { attach::all(&hub).await }
+            });
+            let _ = timeout(SOON, all).await;
             say(write, &FromMain::Status { status: Box::new(hub.status()) }).await
         }
         ToMain::Call { call, key } => {

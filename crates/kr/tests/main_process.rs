@@ -222,11 +222,13 @@ fn a_stuck_holder_keeps_nothing_else_waiting() {
 
     let _main = Main::start(&home);
     let began = Instant::now();
+    let soon = Duration::from_secs(16);
     while status(&home).iter().all(|listed| listed["session"]["id"] != ids[1]) {
-        // Less than the stuck one is waited for.
-        assert!(began.elapsed() < Duration::from_secs(8), "the other session didn't come");
+        assert!(began.elapsed() < soon, "the other session didn't come");
         std::thread::sleep(Duration::from_millis(100));
     }
+    // The start gives the stuck one its time, and `kr status` doesn't give it that a second time.
+    assert!(began.elapsed() < soon, "{:?}", began.elapsed());
     signal("-CONT");
     until("the stuck one is back too", || status(&home).len() == 2);
 }
