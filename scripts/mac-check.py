@@ -302,11 +302,11 @@ class Check:
             time.sleep(3)
             self.shot("started-" + ("window" if window else "hidden"))
             self.holds(f"a window opens only when asked ({kind})", self.windows() == tabs + window)
-            out = self.typed(session, "cd ~/Documents && ls . >/dev/null && echo at-$((40+2))-$PWD")
-            self.holds(
-                f"the phone changes folder and types ({kind})",
-                "at-42-/Users/" in out and "/Documents" in out,
-            )
+            # A folder that macOS asks nobody about.
+            out = self.typed(session, "cd /usr/share && ls . >/dev/null && echo at-$((40+2))-$PWD")
+            self.holds(f"the phone changes folder and types ({kind})", "at-42-/usr/share" in out)
+            if window:
+                self.says_why(session)
             self.phone("close", session)
             gone, took = self.until(
                 lambda: session not in self.sessions()
@@ -345,6 +345,24 @@ class Check:
                 self.phone("close", session)
             else:
                 self.holds("closing a window with nothing running ends the session", closed and not there)
+
+    def says_why(self, session):
+        """In a window macOS may ask about Terminal, on the Mac's screen. Then nobody who holds
+        only the phone knows, unless it says so."""
+        out = self.typed(session, "ls ~/Documents >/dev/null && echo seen-$((40+2))", 8)
+        notes = [line.get("text", "") for line in self.phone("items", session)]
+        waits = "seen-42" not in out
+        self.shot("documents-in-window")
+        self.holds(
+            "a window that the phone opened doesn't wait for a folder without a word",
+            not waits or any("your Documents folder" in note for note in notes),
+            "waits for Allow on the Mac's screen" if waits else "",
+        )
+        if waits:
+            self.mac.allow()
+            time.sleep(2)
+            out = self.typed(session, "echo after-$((40+2))")
+            self.holds("and it goes on once allowed", "after-42" in out)
 
     # 10. A restart: sessions back in their folders, once each.
 
