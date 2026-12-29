@@ -86,6 +86,7 @@ import uniffi.kr_wire.Item
 import uniffi.kr_wire.RunState
 import uniffi.kr_wire.TodoState
 import uniffi.kr_wire.What
+import androidx.compose.ui.platform.LocalDensity
 
 /** Lines of output shown before "show all". */
 private const val SHORT = 12
@@ -219,7 +220,8 @@ private fun Said(model: AppModel, ref: SessionRef, text: String, files: List<Fil
     // My words open a turn.
     Column(Modifier.fillMaxWidth().padding(top = Space.s), horizontalAlignment = Alignment.End) {
         if (text.isNotBlank()) {
-            SelectionContainer { Bubble(text, Modifier.padding(start = Gutter)) }
+            val room = gutter()
+            SelectionContainer { Bubble(text, Modifier.padding(start = room)) }
         }
         for (file in files) {
             TextAction(file.name, { model.go(Go.File(ref.machine, file.path, file.name, file.mime)) }, icon = Icons.Outlined.Description)
@@ -228,8 +230,9 @@ private fun Said(model: AppModel, ref: SessionRef, text: String, files: List<Fil
     }
 }
 
-/** The room left of my own messages, where "Sending" stands. */
-private val Gutter = 56.dp
+/** The room left of my own messages, where "Sending" stands: more where text is large. */
+@Composable
+private fun gutter() = with(LocalDensity.current) { maxOf(56.dp, (Type.caption.fontSize * 4.7f).toDp()) }
 
 @Composable
 private fun Bubble(text: String, modifier: Modifier, color: Color = kala.ink) {
@@ -248,12 +251,13 @@ private fun Bubble(text: String, modifier: Modifier, color: Color = kala.ink) {
 @Composable
 fun SendingView(store: ConversationStore, sending: Sending) {
     val p = kala
-    Column(Modifier.fillMaxWidth().padding(horizontal = Space.page), horizontalAlignment = Alignment.End) {
+    // Spaced as the message is once it has arrived, so that it doesn't move then.
+    Column(Modifier.fillMaxWidth().padding(start = Space.page, end = Space.page, top = Space.s), horizontalAlignment = Alignment.End) {
         val failed = sending.failed
         // "Sending" stands beside the message, so that nothing moves when it arrives: a line under
         // it would drop the conversation just before the answer lifts it again.
         Row(verticalAlignment = Alignment.Bottom) {
-            Box(Modifier.width(Gutter), contentAlignment = Alignment.BottomEnd) {
+            Box(Modifier.width(gutter()), contentAlignment = Alignment.BottomEnd) {
                 if (failed == null && !sending.waiting) {
                     Text(
                         stringResource(R.string.sending),

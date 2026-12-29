@@ -186,8 +186,8 @@ private fun InstallLine() {
                 BasicText(
                     Brand.INSTALL_WGET,
                     style = Type.mono.copy(color = p.inkSecond),
-                    maxLines = 1,
-                    softWrap = false,
+                    // A second line, where large text leaves no room on one.
+                    maxLines = 2,
                     autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 12.sp),
                 )
             }
