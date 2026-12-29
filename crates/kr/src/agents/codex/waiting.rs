@@ -6,7 +6,7 @@
 use super::asks::{self, Kind};
 use super::link::Down;
 use super::palette;
-use super::shared::Shared;
+use super::shared::{Shared, UNHEARD};
 use crate::hub::{AskTicket, Cx};
 use kr_wire::{Answer, AskWhat, Question, What};
 use serde_json::{Value, json};
@@ -33,6 +33,15 @@ enum Outcome {
     Late(Option<String>),
     /// It can't be given.
     Lost,
+    /// Nobody can say whether Codex has it.
+    Unsure,
+}
+
+impl Outcome {
+    /// What a call to Codex that failed leaves us knowing.
+    fn failed(why: &str) -> Self {
+        if why == UNHEARD { Outcome::Unsure } else { Outcome::Lost }
+    }
 }
 
 /// What the request has had.
@@ -111,9 +120,10 @@ impl Waiting {
                     ticket.answered_here(words);
                 }
                 Outcome::Late(say) => {
-                    // The phones hear now that it wasn't taken. The conversation says what
+                    // The phones hear now that nobody knows yet. The conversation says what
                     // happens to it.
-                    drop((reply, ticket));
+                    reply.unsure();
+                    drop(ticket);
                     let got = answered.recv().await;
                     if let (Some(say), true) = (&say, got.as_ref().is_some_and(|got| !got.here)) {
                         self.tell(say).await;
@@ -122,6 +132,10 @@ impl Waiting {
                     self.show(Some(words.unwrap_or_else(|| "No answer needed".into())));
                 }
                 Outcome::Lost => self.show(Some("Not answered".into())),
+                Outcome::Unsure => {
+                    reply.unsure();
+                    self.show(Some("Sent, but Codex didn't say that it took it".into()));
+                }
             },
             Ok(None) => {}
             Err(Some(answered)) if answered.here => {
@@ -164,7 +178,8 @@ impl Waiting {
                         }
                         Outcome::Taken(self.words(&result))
                     }
-                    Ok(None) => Outcome::Lost,
+                    // The request is over, and nobody said how.
+                    Ok(None) => Outcome::Unsure,
                     Err(_) => Outcome::Late(say),
                 }
             }
@@ -173,31 +188,32 @@ impl Waiting {
                 let words = replies.iter().flat_map(|r| r.choices.iter().chain(&r.text));
                 let words = words.cloned().collect::<Vec<_>>().join(", ");
                 let text = asks::passing_reply(item, *number, title, &words);
-                if self.steer(&text).await.is_err() {
-                    return Outcome::Lost;
+                match self.steer(&text).await {
+                    Ok(()) => Outcome::Taken(words),
+                    Err(why) => Outcome::failed(&why),
                 }
-                Outcome::Taken(words)
             }
             For::Plan => match answer {
                 Answer::Allow { .. } => {
                     if let Err(outcome) = self.close_the_screens_question(answered).await {
                         return outcome;
                     }
-                    if self.leave_plan_mode().await.is_err() || self.steer(IMPLEMENT).await.is_err()
-                    {
+                    if self.leave_plan_mode().await.is_err() {
                         return Outcome::Lost;
                     }
-                    Outcome::Taken("Allowed".into())
+                    match self.steer(IMPLEMENT).await {
+                        Ok(()) => Outcome::Taken("Allowed".into()),
+                        Err(why) => Outcome::failed(&why),
+                    }
                 }
                 Answer::Deny { say } => {
                     // With words or without: somebody could still say yes at the screen.
                     if let Err(outcome) = self.close_the_screens_question(answered).await {
                         return outcome;
                     }
-                    if let Some(say) = say.as_deref().filter(|say| !say.trim().is_empty())
-                        && self.steer(say).await.is_err()
-                    {
-                        return Outcome::Lost;
+                    // The no is given, whatever becomes of the words.
+                    if let Some(say) = say.as_deref().filter(|say| !say.trim().is_empty()) {
+                        self.tell(say).await;
                     }
                     Outcome::Taken("Denied".into())
                 }
@@ -259,8 +275,12 @@ impl Waiting {
             }
             None => self.steer(text).await,
         };
-        if told.is_err() {
-            let text = format!("Codex didn't get what you wrote: {text}");
+        if let Err(why) = told {
+            let what = match why.as_str() {
+                UNHEARD => "Codex didn't say that it got what you wrote",
+                _ => "Codex didn't get what you wrote",
+            };
+            let text = format!("{what}: {text}");
             self.cx.put(format!("{}-unsaid", self.ask), What::Note { text, bad: true });
         }
     }

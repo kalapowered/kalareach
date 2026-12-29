@@ -41,13 +41,18 @@ const TAKE: Duration = Duration::from_secs(16);
 /// An answer. Call [`Reply::taken`] when the agent really has it.
 pub struct Reply {
     pub answer: Answer,
-    taken: oneshot::Sender<()>,
+    told: oneshot::Sender<bool>,
 }
 
 impl Reply {
     /// Tells the phone that it worked. Dropping the reply tells it that it didn't.
     pub fn taken(self) {
-        let _ = self.taken.send(());
+        let _ = self.told.send(true);
+    }
+
+    /// Tells the phone that nobody knows whether it worked.
+    pub fn unsure(self) {
+        let _ = self.told.send(false);
     }
 }
 
@@ -79,6 +84,8 @@ struct Over {
     how: AskOver,
     /// The answer that the agent took, if it was a phone's.
     from: From,
+    /// Nobody knows whether the agent took the answer.
+    unsure: bool,
 }
 
 #[derive(Default)]
@@ -135,7 +142,8 @@ impl AskTicket {
 
     /// The person answered in the program itself.
     pub fn answered_here(self, reply: impl Into<String>) {
-        self.hub.ask_over(&self.id, AskOver::Answered { by: None, reply: reply.into() }, None);
+        let how = AskOver::Answered { by: None, reply: reply.into() };
+        self.hub.ask_over(&self.id, how, None, false);
     }
 }
 
@@ -151,12 +159,13 @@ struct Ending<'a> {
     id: &'a str,
     how: AskOver,
     from: From,
+    unsure: bool,
 }
 
 impl Drop for Ending<'_> {
     fn drop(&mut self) {
         let how = std::mem::replace(&mut self.how, AskOver::Gone);
-        self.hub.ask_over(self.id, how, self.from.take());
+        self.hub.ask_over(self.id, how, self.from.take(), self.unsure);
     }
 }
 
@@ -209,23 +218,27 @@ impl Hub {
         };
         let (done, got) = oneshot::channel();
         let _ = taps.send(Tap { key, seen, done });
-        let got = timeout(TAKE, got).await.ok().and_then(Result::ok);
-        got.unwrap_or_else(|| no(Why::Gone, "It doesn't wait for an answer any more."))
+        match timeout(TAKE, got).await {
+            Ok(Ok(got)) => got,
+            Ok(Err(_)) => gone(),
+            // The key may still be typed.
+            Err(_) => may_have(),
+        }
     }
 
     /// Whoever asked is done with it. If an answer is on its way to them, `answer` says how it
     /// ended: they have taken it, and may have dropped the ticket before it knows.
     fn ask_dropped(&self, id: &str) {
         if self.state().asks.open.get(id).is_some_and(|open| open.to.is_some()) {
-            self.ask_over(id, AskOver::Gone, None);
+            self.ask_over(id, AskOver::Gone, None, false);
         }
     }
 
     /// Only the first call for an ask counts.
-    fn ask_over(&self, id: &str, how: AskOver, from: From) {
+    fn ask_over(&self, id: &str, how: AskOver, from: From, unsure: bool) {
         let mut state = self.state();
         let Some(open) = state.asks.open.remove(id) else { return };
-        state.asks.over.push(Over { ask: id.to_owned(), how: how.clone(), from });
+        state.asks.over.push(Over { ask: id.to_owned(), how: how.clone(), from, unsure });
         if state.asks.over.len() > 200 {
             state.asks.over.remove(0);
         }
@@ -265,15 +278,23 @@ impl Hub {
         }
         let Some(asker) = asker else { return self.too_late(id, &from) };
         let how = AskOver::Answered { by, reply: in_words(&answer) };
-        let mut ending = Ending { hub: self, id, how: AskOver::Gone, from: None };
-        let (taken, wait) = oneshot::channel();
-        if asker.send(Reply { answer, taken }).is_ok()
-            && matches!(timeout(TAKE, wait).await, Ok(Ok(())))
-        {
-            (ending.how, ending.from) = (how, from);
-            return Got::Done;
+        let mut ending = Ending { hub: self, id, how: AskOver::Gone, from: None, unsure: false };
+        let (told, wait) = oneshot::channel();
+        if asker.send(Reply { answer, told }).is_err() {
+            return gone();
         }
-        no(Why::Gone, "It doesn't wait for an answer any more.")
+        match timeout(TAKE, wait).await {
+            Ok(Ok(true)) => {
+                (ending.how, ending.from) = (how, from);
+                Got::Done
+            }
+            Ok(Err(_)) => gone(),
+            // Not to be known, or not yet: the agent is still at it.
+            Ok(Ok(false)) | Err(_) => {
+                ending.unsure = true;
+                may_have()
+            }
+        }
     }
 
     fn too_late(&self, id: &str, from: &From) -> Got {
@@ -282,15 +303,25 @@ impl Hub {
             return answering();
         }
         match state.asks.over.iter().rev().find(|over| over.ask == id) {
+            Some(over) if over.unsure => may_have(),
             // It worked the first time, and the phone never heard.
             Some(over) if from.is_some() && over.from == *from => Got::Done,
             Some(Over { how: AskOver::Answered { by, reply }, .. }) => {
                 let by = by.as_deref().unwrap_or("somebody at the computer");
                 no(Why::AlreadyAnswered, &format!("Already answered by {by}: {reply}."))
             }
-            _ => no(Why::Gone, "It doesn't wait for an answer any more."),
+            _ => gone(),
         }
     }
+}
+
+fn gone() -> Got {
+    no(Why::Gone, "It doesn't wait for an answer any more.")
+}
+
+/// The answer to give where nobody knows: never that something didn't happen when it may have.
+fn may_have() -> Got {
+    no(Why::Gone, "No word back yet. It may still have done it.")
 }
 
 fn answering() -> Got {
@@ -450,6 +481,19 @@ mod tests {
         asker.await.unwrap();
         assert_eq!((first, again), (Got::Done, Got::Done));
         assert!(refused(&another), "{another:?}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_answer_that_may_have_arrived_is_never_called_refused() {
+        let hub = hub();
+        let mut ticket = ask(&hub);
+        let asker = tokio::spawn(async move {
+            ticket.reply().await.expect("an answer").unsure();
+        });
+        let first = hub.answer(&phone("1"), "a", ALLOW).await;
+        asker.await.unwrap();
+        let again = hub.answer(&phone("1"), "a", ALLOW).await;
+        assert_eq!((first, again), (may_have(), may_have()));
     }
 
     #[tokio::test(flavor = "current_thread")]

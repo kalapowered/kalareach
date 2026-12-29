@@ -60,13 +60,16 @@ impl State {
     }
 }
 
+/// The request left, and no reply came: Codex may still carry it out.
+pub const UNHEARD: &str = "Codex didn't answer. It may still have done it.";
+
 impl Shared {
     pub fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// A request to the app server, through `kr codex`. The error is what Codex said, or that it
-    /// didn't say anything.
+    /// A request to the app server, through `kr codex`. The error is what Codex said, that it
+    /// couldn't be asked, or `UNHEARD`.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         let gone = || "Codex isn't reachable right now.".to_owned();
         let (send, receive) = oneshot::channel();
@@ -82,7 +85,7 @@ impl Shared {
         out.send(Down::Call { message }).await.map_err(|_| gone())?;
         let reply = timeout(ANSWER, receive).await.ok().and_then(Result::ok);
         self.state().waiting.remove(&id);
-        let mut reply = reply.ok_or_else(gone)?;
+        let mut reply = reply.ok_or_else(|| UNHEARD.to_owned())?;
         match reply["error"]["message"].as_str() {
             Some(error) => Err(format!("Codex said no: {error}")),
             None => Ok(reply["result"].take()),
