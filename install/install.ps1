@@ -10,6 +10,22 @@
 
 # Everything is in one function, so a script that arrived only in part runs nothing. It never calls
 # `exit`, which would close the window that the line was typed into.
+function Start-Setup($program, $words, $forNow) {
+    $setup = New-Object Diagnostics.ProcessStartInfo $program, $words
+    # Straight to this console: through PowerShell the code for the phone would not be drawn.
+    $setup.UseShellExecute = $false
+    if ($forNow) { $setup.EnvironmentVariables['KR_TEST_FOR_NOW'] = '1' }
+    $ran = [Diagnostics.Process]::Start($setup)
+    $ran.WaitForExit()
+    # Setup says itself why it didn't work.
+    if ($ran.ExitCode -eq 0) {
+        $bin = Join-Path $env:LOCALAPPDATA 'Programs\KalaReach\bin'
+        # Installs of earlier versions stay where they are.
+        if (-not (Test-Path (Join-Path $bin 'kr.exe'))) { $bin = Join-Path $HOME '.kalareach\bin' }
+        if ($env:Path.Split(';') -notcontains $bin) { $env:Path = "$env:Path;$bin" }
+    }
+}
+
 function Install-KalaReach {
     $ErrorActionPreference = 'Stop'
     # Windows PowerShell downloads many times slower while it draws the progress.
@@ -26,8 +42,25 @@ function Install-KalaReach {
     $name = 'kr-windows-x86_64.gz'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    # Into the folder where KalaReach stays, not the temporary one that any program can write to.
     $home_of_kr = Join-Path $env:LOCALAPPDATA 'Programs\KalaReach'
+    # Installed already: from here on only what the release keys signed gets in, so kr looks for
+    # itself. A kr that doesn't run, or one built from source, is replaced below. The folder is the
+    # one kr itself uses: installs up to 0.1.571 have the program beside the data.
+    $folder = if ($env:KR_HOME) { $env:KR_HOME }
+        elseif (Test-Path (Join-Path $HOME '.kalareach\versions')) { Join-Path $HOME '.kalareach' }
+        else { $home_of_kr }
+    $installed = Join-Path $folder 'bin\kr.exe'
+    $version = $null
+    try { $version = & $installed --version 2>$null } catch { }
+    if ($version -like 'kr *' -and $version -notlike '*source*') {
+        if ($env:KR_CHANNEL -eq 'test') { & $installed update --test }
+        elseif ($env:KR_CHANNEL -eq 'stable') { & $installed update --stable }
+        else { & $installed update }
+        Start-Setup $installed 'setup'
+        return
+    }
+
+    # Into the folder where KalaReach stays, not the temporary one that any program can write to.
     $work = Join-Path $home_of_kr "download-$([Guid]::NewGuid().ToString('n'))"
     try {
         New-Item -ItemType Directory -Force $work | Out-Null
@@ -63,20 +96,9 @@ function Install-KalaReach {
         catch { throw "Couldn't unpack it. Is the disk full?" }
         finally { $from.Dispose(); $to.Dispose() }
 
-        $setup = New-Object Diagnostics.ProcessStartInfo $program, $(if ($channel -eq 'test') { 'setup --test' } else { 'setup' })
-        # Straight to this console: through PowerShell the code for the phone would not be drawn.
-        $setup.UseShellExecute = $false
         # Test versions that nobody asked for last only until there is a stable one.
-        if ($channel -eq 'test' -and -not $env:KR_CHANNEL) { $setup.EnvironmentVariables['KR_TEST_FOR_NOW'] = '1' }
-        $ran = [Diagnostics.Process]::Start($setup)
-        $ran.WaitForExit()
-        # Setup says itself why it didn't work.
-        if ($ran.ExitCode -eq 0) {
-            $bin = Join-Path $home_of_kr 'bin'
-            # Installs of earlier versions stay where they are.
-            if (-not (Test-Path (Join-Path $bin 'kr.exe'))) { $bin = Join-Path $HOME '.kalareach\bin' }
-            if ($env:Path.Split(';') -notcontains $bin) { $env:Path = "$env:Path;$bin" }
-        }
+        $forNow = $channel -eq 'test' -and -not $env:KR_CHANNEL
+        Start-Setup $program $(if ($channel -eq 'test') { 'setup --test' } else { 'setup' }) $forNow
     } catch {
         Write-Host "$gone $($_.Exception.Message)"
     } finally {
@@ -88,4 +110,4 @@ function Install-KalaReach {
     }
 }
 Install-KalaReach
-Remove-Item function:Install-KalaReach
+Remove-Item function:Install-KalaReach, function:Start-Setup

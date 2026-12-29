@@ -12,6 +12,21 @@ set -eu
 
 # Everything is in one function, so a script that arrived only in part runs nothing.
 install_kalareach() {
+    # Installed already: from here on only what the release keys signed gets in, so kr looks for
+    # itself. A kr that doesn't run, or one built from source, is replaced below.
+    installed=${KR_HOME:-$HOME/.kalareach}/bin/kr
+    case $("$installed" --version 2>/dev/null || :) in
+        'kr '*source*) ;;
+        'kr '*)
+            case ${KR_CHANNEL:-} in
+                test) "$installed" update --test || : ;;
+                stable) "$installed" update --stable || : ;;
+                *) "$installed" update || : ;;
+            esac
+            KR_FROM=$PPID "$installed" setup </dev/null
+            return
+            ;;
+    esac
     downloads=${KR_DOWNLOADS:-https://reach.kala.to/dl}
     [ -n "${HOME:-}" ] || stop "Set HOME to your home folder and run this again."
 
