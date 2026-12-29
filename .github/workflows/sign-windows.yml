@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# Signs kr.exe for release/release.sh, which checks what comes back. It takes the program from the
+# address it is given and signs it only if it has the sum that was given with it.
+name: sign-windows
+run-name: sign ${{ inputs.sha256 }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Where the program is
+        required: true
+      sha256:
+        description: Its SHA-256
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  sign:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    # From main only, and only once somebody has approved the run.
+    environment: release-signing
+    steps:
+      - name: Get the program and check that it is the one
+        shell: pwsh
+        env:
+          PROGRAM_URL: ${{ inputs.url }}
+          PROGRAM_SHA256: ${{ inputs.sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -Uri $env:PROGRAM_URL -OutFile kr.exe
+          if ((Get-FileHash -Algorithm SHA256 kr.exe).Hash -ne $env:PROGRAM_SHA256) {
+            throw 'That is not the program that was asked for.'
+          }
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\kr.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: kr.exe
+          if-no-files-found: error
+          retention-days: 1

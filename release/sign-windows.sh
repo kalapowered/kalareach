@@ -1,0 +1,73 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+#
+# Has a Windows program signed by the workflow sign-windows, and puts the signed one in its place
+# only if it is still the same program and Kala Holdings Inc. signed it.
+#
+#   release/sign-windows.sh <program>
+#
+# The workflow runs on GitHub, where the certificate's keys are within reach, and it waits until
+# somebody approves the run. The program gets there through the download storage, under a name
+# that nobody can guess, and is taken away again.
+#
+# From the environment:
+#   WINDOWS_SIGN_REPO    owner/name of the repository on GitHub
+#   BUCKET, WRANGLER     the storage behind the downloads address, as release.sh has them
+#   DOWNLOADS            that address
+#   WINDOWS_HOST         a Windows computer, which checks the signature (see windows-host.sh)
+
+set -eu
+program=$1
+: "${WINDOWS_SIGN_REPO:?}" "${BUCKET:?}" "${WRANGLER:?}" "${DOWNLOADS:?}" "${WINDOWS_HOST:?}"
+signer='Kala Holdings Inc.'
+repo=$(cd "$(dirname "$0")/.." && pwd)
+. "$repo/release/windows-ssh.sh"
+work=$(mktemp -d "${TMPDIR:-/tmp}/kr-sign.XXXXXX")
+key=signing/$(openssl rand -hex 24)/kr.exe
+trap '$WRANGLER r2 object delete "$BUCKET/$key" --remote >/dev/null 2>&1 || true; rm -rf "${work:?}"' EXIT
+
+die() { printf 'sign-windows: %s\n' "$*" >&2; exit 1; }
+
+$WRANGLER r2 object put "$BUCKET/$key" --file "$program" --content-type application/octet-stream --remote \
+    >"$work/put.log" 2>&1 || { tail -20 "$work/put.log" >&2; die "couldn't upload the program"; }
+sum=$(shasum -a 256 "$program" | cut -d' ' -f1)
+
+since=$(date -u -v-1M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%SZ)
+gh workflow run sign-windows.yml -R "$WINDOWS_SIGN_REPO" --ref main -f url="$DOWNLOADS/$key" -f sha256="$sum"
+run=
+for _ in $(seq 30); do
+    sleep 4
+    run=$(gh run list -R "$WINDOWS_SIGN_REPO" --workflow sign-windows.yml --limit 10 \
+        --json databaseId,displayTitle,createdAt \
+        --jq ".[] | select(.displayTitle == \"sign $sum\" and .createdAt >= \"$since\") | .databaseId" | head -1)
+    [ -z "$run" ] || break
+done
+[ -n "$run" ] || die "the signing run didn't start"
+printf '  approve the signing: https://github.com/%s/actions/runs/%s\n' "$WINDOWS_SIGN_REPO" "$run"
+gh run watch "$run" -R "$WINDOWS_SIGN_REPO" --exit-status --interval 20 >/dev/null || die "the signing run failed"
+gh run download "$run" -R "$WINDOWS_SIGN_REPO" --name signed --dir "$work/signed"
+
+# Nothing but a signature may have been added.
+python3 -I "$repo/release/check-signed.py" "$program" "$work/signed/kr.exe"
+# Whether the signature is good, and whose it is, Windows says.
+dir=${WINDOWS_DIR:-C:/kalareach-release}
+pause
+remote <<REMOTE
+New-Item -ItemType Directory -Force '$dir' | Out-Null
+REMOTE
+pause
+scp -q -o ConnectTimeout=30 "$work/signed/kr.exe" "$WINDOWS_HOST:$dir/signed.exe"
+pause
+said=$(remote <<REMOTE
+\$signature = Get-AuthenticodeSignature '$dir/signed.exe'
+\$name = if (\$signature.SignerCertificate) { \$signature.SignerCertificate.GetNameInfo('SimpleName', \$false) }
+"status=\$(\$signature.Status); stamped=\$([bool]\$signature.TimeStamperCertificate); signer=\$name"
+Remove-Item '$dir/signed.exe'
+REMOTE
+)
+case $said in
+    *"status=Valid; stamped=True; signer=$signer"*) ;;
+    *) die "Windows doesn't accept the signature: $said" ;;
+esac
+cp "$work/signed/kr.exe" "$program"
+echo "  signed by $signer, checked"
