@@ -11,7 +11,8 @@
 # number of commits as its last part.
 #
 # Settings are in $KR_RELEASE_CONFIG (default ~/.config/kalareach-release.env), a bash file with:
-#   WORK                  folder for builds and what comes out
+#   WORK                  folder for what comes out
+#   RELEASE_TARGET        where cargo builds on this Mac, or empty for $WORK/target
 #   BUILD_HOST            a Linux machine reached over ssh, for the Linux programs
 #   BUILD_DIR             a folder of our own on it
 #   BUILD_SETUP           a command that makes cargo available there, or empty
@@ -142,17 +143,19 @@ git -C "$repo" archive "$commit" | tar -x -C "$WORK/src"
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 
 say "Building for macOS"
+target=${RELEASE_TARGET:-$WORK/target}
 (
     cd "$WORK/src"
-    export KR_VERSION=$version MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_TARGET_DIR=$WORK/target
+    export KR_VERSION=$version MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_TARGET_DIR=$target
     # Folders of this computer don't belong in the program.
-    export RUSTFLAGS="--remap-path-prefix=$WORK/src=/kr --remap-path-prefix=$cargo_home=/cargo"
+    remap="--remap-path-prefix=$WORK/src=/kr --remap-path-prefix=$target=/target"
+    export RUSTFLAGS="$remap --remap-path-prefix=$cargo_home=/cargo"
     export CFLAGS="-ffile-prefix-map=$WORK/src=/kr -ffile-prefix-map=$cargo_home=/cargo"
     ${BUILD_WRAPPER:-} cargo build --release --locked -p kr \
         --target aarch64-apple-darwin --target x86_64-apple-darwin
 )
-cp "$WORK/target/aarch64-apple-darwin/release/kr" "$out/bin/macos-aarch64"
-cp "$WORK/target/x86_64-apple-darwin/release/kr" "$out/bin/macos-x86_64"
+cp "$target/aarch64-apple-darwin/release/kr" "$out/bin/macos-aarch64"
+cp "$target/x86_64-apple-darwin/release/kr" "$out/bin/macos-x86_64"
 
 say "Building for Linux"
 # The settings are of this computer, so they are filled in here.
@@ -165,7 +168,8 @@ set -euo pipefail
 ${BUILD_SETUP:-}
 cd '$BUILD_DIR/src'
 export KR_VERSION=$version CARGO_TARGET_DIR='$BUILD_DIR/target' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
-export RUSTFLAGS="--remap-path-prefix=$BUILD_DIR/src=/kr --remap-path-prefix=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
+remap="--remap-path-prefix=$BUILD_DIR/src=/kr --remap-path-prefix=$BUILD_DIR/target=/target"
+export RUSTFLAGS="\$remap --remap-path-prefix=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
 export CFLAGS="-ffile-prefix-map=$BUILD_DIR/src=/kr -ffile-prefix-map=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
 cargo zigbuild --release --locked -p kr --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
 EOF
