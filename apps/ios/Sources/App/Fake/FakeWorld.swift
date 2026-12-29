@@ -244,6 +244,22 @@ final class FakeWorld {
         if scenario == "errors" {
             throw Trouble.NoAnswer(text: "\(cards[c].machine.name) didn't answer. Try again.")
         }
+        if case .key(let key, let seen) = answer {
+            guard case .inTerminal(let text, var rows, let keys, seen) = open.what else {
+                throw Trouble.Refused(why: .other, text: "The screen changed. Look again.")
+            }
+            // The arrows move the mark to the other choice. Any other key answers.
+            if key == "up" || key == "down",
+               let from = rows.firstIndex(where: { $0.hasPrefix("❯ ") }),
+               let to = rows.firstIndex(where: { $0.hasPrefix("  ") }),
+               let i = cards[c].asks.firstIndex(where: { $0.id == ask }) {
+                rows[from] = "  " + rows[from].dropFirst(2)
+                rows[to] = "❯ " + rows[to].dropFirst(2)
+                cards[c].asks[i].what = .inTerminal(text: text, rows: rows, keys: keys, seen: seen + 1)
+                publish()
+                return
+            }
+        }
         let reply: String = switch answer {
         case .allow: "Allowed"
         case .deny: "Denied"

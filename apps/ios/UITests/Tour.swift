@@ -38,7 +38,9 @@ class Screens: XCTestCase {
             return false
         }
         // A card takes no taps for a moment after it appears.
-        if ["allow", "deny", "more-answers", "show-whole"].contains(id) { Thread.sleep(forTimeInterval: 1.4) }
+        if ["allow", "deny", "more-answers", "show-whole"].contains(id) || id.hasPrefix("key-") {
+            Thread.sleep(forTimeInterval: 1.4)
+        }
         element.tap()
         return true
     }
@@ -185,6 +187,18 @@ class Screens: XCTestCase {
         tap("new-session")
         XCTAssertTrue(exists("app-alias/work"))
         shot("47-new-session-aliases")
+    }
+
+    func testDialog() {
+        open("dialog")
+        XCTAssertTrue(exists("ask-rows"))
+        shot("48-dialog")
+        tap("key-down")
+        Thread.sleep(forTimeInterval: 2)
+        shot("48b-dialog-moved")
+        tap("key-enter")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "ask-rows").firstMatch
+            .waitForNonExistence(timeout: 6), "the card stayed")
     }
 
     func testCards() {

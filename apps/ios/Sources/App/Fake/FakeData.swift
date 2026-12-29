@@ -94,6 +94,18 @@ enum FakeData {
             ]))
     }
 
+    /// A dialog that Claude Code shows on its screen only.
+    static var trust: Ask {
+        Ask(
+            id: "ask-trust", session: "claude", app: "claude", appName: "Claude Code",
+            folder: home + "/work/shop", since: ago(20),
+            what: .inTerminal(
+                text: "Claude Code asks about this folder",
+                rows: ["Do you trust the files in this folder?", "/Users/riley/work/shop", "",
+                       "❯ 1. Yes, proceed", "  2. No, exit", "", "Enter to confirm · Esc to exit"],
+                keys: ["1", "2", "up", "down", "enter", "esc"], seen: 1))
+    }
+
     static func demo() -> [MachineCard] {
         [
             MachineCard(
@@ -160,6 +172,8 @@ enum FakeData {
             cards[0].sessions[0].state = .working(since: ago(90))
             cards[0].sessions[0].line = "Running the tests"
             cards[0].sessions[0].canQueue = true
+        case "dialog":
+            cards[0].asks = [trust]
         case "question":
             cards[0].sessions.insert(
                 session("release", "Claude Code", app: "claude", folder: home + "/work/app",

@@ -56,13 +56,22 @@ struct AskCard: View {
                 QuestionAnswer(
                     open: open, questions: questions, answering: answering,
                     limit: roomy ? .infinity : screenHeight == .compact ? 100 : 280)
-            case .inTerminal(let text, _, _, _):
-                headline(text)
-                Text("\(open.ask.appName) can only be answered in the terminal.")
-                    .font(Type.second)
-                    .foregroundStyle(.inkSecond)
-                if let openTerminal {
-                    Button("Open Terminal", action: openTerminal).buttonStyle(.primary)
+            case .inTerminal(let text, let rows, let keys, let seen):
+                headline("\(open.ask.appName) waits for a key")
+                Text(text).font(Type.name).lineLimit(2)
+                if keys.isEmpty {
+                    Text("\(open.ask.appName) can only be answered in the terminal.")
+                        .font(Type.second)
+                        .foregroundStyle(.inkSecond)
+                    if let openTerminal {
+                        Button("Open Terminal", action: openTerminal).buttonStyle(.primary)
+                    }
+                } else {
+                    // The card goes when the screen is back to normal, so a key doesn't put it away.
+                    DialogAnswer(rows: rows, keys: keys, seen: seen, openTerminal: openTerminal) { [core = model.core] key in
+                        try await core.answer(
+                            machine: open.machine.id, ask: open.ask.id, answer: .key(key: key, seen: seen))
+                    }
                 }
             case .unknown:
                 headline("\(open.ask.appName) is waiting for you")
