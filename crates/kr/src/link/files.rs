@@ -4,7 +4,7 @@
 
 use super::Link;
 use super::stream::failure;
-use crate::paths;
+use crate::{paths, system};
 use kr_net::iroh::endpoint::{RecvStream, SendStream};
 use kr_net::send;
 use kr_wire::{Failure, FileRef, Opened, Why};
@@ -163,7 +163,15 @@ fn create(folder: &Path, name: &str) -> io::Result<(PathBuf, File)> {
 
 /// Any file that this person can read.
 pub async fn download(path: &str, mut to: SendStream) {
-    let (file, info) = match open(path) {
+    let path = path.to_owned();
+    // On a Mac the person may first be asked, and nothing may wait for that here.
+    let opened = system::aside(move || open(&path)).await.unwrap_or_else(|| {
+        Err(failure(
+            Why::NotNow,
+            "The file didn't open. Your Mac may be asking there whether kr may open it.",
+        ))
+    });
+    let (file, info) = match opened {
         Ok(found) => found,
         Err(failure) => {
             let _ = send(&mut to, &Opened::No { failure }).await;

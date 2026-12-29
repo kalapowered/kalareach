@@ -13,8 +13,8 @@ use tokio::time::timeout;
 /// The folders that nearly everybody has files in.
 const USUAL: [&str; 3] = ["Documents", "Desktop", "Downloads"];
 
-/// A listing that no question holds is done well before this.
-const AT_ONCE: Duration = Duration::from_secs(1);
+/// A file or folder that no question holds opens well before this.
+const AT_ONCE: Duration = Duration::from_secs(2);
 
 #[derive(PartialEq, Eq)]
 enum Access {
@@ -58,22 +58,29 @@ pub async fn why_no_folder(folder: &Path, line: &str, failed: bool) -> Option<St
     None
 }
 
-/// Lists the folders on a thread of its own: a question can hold it for hours, and the end of the
-/// main process must not wait for that.
-async fn access(folders: Vec<PathBuf>) -> Access {
-    let (done, listed) = oneshot::channel();
+/// Does something with a file or folder on a thread of its own. A question can hold it for hours,
+/// which the main process must neither wait for nor end late for. `None` while it is held: the
+/// thread goes on when somebody answers.
+pub async fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, made) = oneshot::channel();
     std::thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    timeout(AT_ONCE, made).await.ok()?.ok()
+}
+
+async fn access(folders: Vec<PathBuf>) -> Access {
+    let refused = aside(move || {
         // EPERM is macOS saying no. A folder that its own permissions close says something else.
-        let refused = folders
+        folders
             .iter()
             .filter(|folder| std::fs::read_dir(folder).is_err_and(|e| e.raw_os_error() == Some(1)))
-            .count();
-        let _ = done.send(refused);
+            .count()
     });
-    match timeout(AT_ONCE, listed).await {
-        Ok(Ok(0)) => Access::Open,
-        Ok(_) => Access::Refused,
-        Err(_) => Access::Asking,
+    match refused.await {
+        Some(0) => Access::Open,
+        Some(_) => Access::Refused,
+        None => Access::Asking,
     }
 }
 

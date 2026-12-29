@@ -5,7 +5,7 @@
 use super::session::{Act, Done, Mail};
 use super::{Hub, Who, settings, start};
 use crate::agents::{self, no};
-use crate::paths;
+use crate::{paths, system};
 use kr_wire::{Call, Got, MachineSettings, SessionState, Why};
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -50,7 +50,12 @@ pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call, key: Option<&str
         }
         Call::Answer { ask, answer } => hub.answer(who, &ask, answer).await,
         Call::Start { app, folder, window } => start::start(hub, app, folder, window, key).await,
-        Call::Folders { like } => Got::Folders { folders: folders(hub, &like) },
+        Call::Folders { like } => {
+            // Listing a folder can bring up a question on a Mac, and nothing may wait for that here.
+            let recent = hub.recent();
+            let folders = system::aside(move || folders(recent, &like)).await.unwrap_or_default();
+            Got::Folders { folders }
+        }
         Call::Rename { name } => rename(hub, &name),
         Call::SetSettings { settings } => set(hub, settings),
         Call::AppSeen { app } => {
@@ -72,11 +77,11 @@ pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call, key: Option<&str
 }
 
 /// Recent folders, or the ones that begin with what was typed.
-fn folders(hub: &Hub, like: &str) -> Vec<String> {
+fn folders(recent: Vec<String>, like: &str) -> Vec<String> {
     if !like.starts_with(['/', '~']) {
         let like = like.to_lowercase();
-        let recent = hub.recent().into_iter();
         return recent
+            .into_iter()
             .filter(|folder| folder.to_lowercase().contains(&like))
             .take(FOLDERS)
             .collect();
