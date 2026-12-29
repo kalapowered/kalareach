@@ -67,6 +67,7 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
+import to.kala.reach.ui.cramped
 import to.kala.reach.ui.Confirm
 import to.kala.reach.ui.terminal.TerminalPane
 import uniffi.kr_core.MachineLink
@@ -98,8 +99,10 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
     ReportDrawnWhen { store.loaded }
 
     Column(Modifier.fillMaxSize().background(p.ground).statusBarsPadding().navigationBarsPadding().imePadding()) {
-        TopBar(model, ref, session, card?.machine?.name.orEmpty(), terminal) { terminal = it }
-        LinkLine(card?.link ?: store.link, card?.machine?.name.orEmpty())
+        if (!cramped()) {
+            TopBar(model, ref, session, card?.machine?.name.orEmpty(), terminal) { terminal = it }
+            LinkLine(card?.link ?: store.link, card?.machine?.name.orEmpty())
+        }
         // A session that was opened from a push may not be in the list yet.
         val missing = session == null && card?.link == MachineLink.Connected && store.loaded
         if (missing || store.ended) {

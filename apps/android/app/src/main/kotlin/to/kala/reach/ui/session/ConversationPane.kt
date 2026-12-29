@@ -10,6 +10,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +56,7 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.isAgent
 import to.kala.reach.model.working
+import to.kala.reach.ui.cramped
 import to.kala.reach.ui.ProblemLine
 import to.kala.reach.ui.asks.AskCard
 import uniffi.kr_core.MachineLink
@@ -102,45 +105,50 @@ fun ConversationPane(
     LaunchedEffect(nearTop, store.older, store.items.size) { if (nearTop) store.loadOlder() }
     LaunchedEffect(store.changes) { store.seen() }
 
+    val cards = model.cards(store.ref)
     Column(modifier) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (store.loaded && store.items.isEmpty() && store.sending.isEmpty()) {
-                Empty(session, commands)
-            } else {
-                LazyColumn(
-                    Modifier.fillMaxSize().testTag("conversation"),
-                    state = list,
-                    reverseLayout = true,
-                    verticalArrangement = Arrangement.spacedBy(Space.s, Alignment.Top),
-                    contentPadding = PaddingValues(vertical = Space.s),
-                ) {
-                    items(store.sending.asReversed(), key = { "sending-${it.id}" }) { SendingView(store, it) }
-                    items(items, key = { it.id }, contentType = { it.what::class }) { item ->
-                        ItemView(model, store, item, shell, home, folders[item.id])
-                    }
-                    if (store.older) {
-                        item("older") {
-                            Text(
-                                stringResource(R.string.earlier), Modifier.fillMaxWidth(), style = Type.caption,
-                                color = kala.inkThird, textAlign = TextAlign.Center,
-                            )
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (store.loaded && store.items.isEmpty() && store.sending.isEmpty()) {
+                    Empty(session, commands)
+                } else {
+                    LazyColumn(
+                        Modifier.fillMaxSize().testTag("conversation"),
+                        state = list,
+                        reverseLayout = true,
+                        verticalArrangement = Arrangement.spacedBy(Space.s, Alignment.Top),
+                        contentPadding = PaddingValues(vertical = Space.s),
+                    ) {
+                        items(store.sending.asReversed(), key = { "sending-${it.id}" }) { SendingView(store, it) }
+                        items(items, key = { it.id }, contentType = { it.what::class }) { item ->
+                            ItemView(model, store, item, shell, home, folders[item.id])
+                        }
+                        if (store.older) {
+                            item("older") {
+                                Text(
+                                    stringResource(R.string.earlier), Modifier.fillMaxWidth(), style = Type.caption,
+                                    color = kala.inkThird, textAlign = TextAlign.Center,
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
-        val cards = model.cards(store.ref)
-        cards.firstOrNull()?.let { AskCard(model, it, Modifier.padding(bottom = Space.xs)) }
-        if (cards.size > 1) {
-            Text(
-                stringResource(R.string.and_more_waiting, cards.size - 1),
-                Modifier.fillMaxWidth(), style = Type.caption, color = kala.inkThird, textAlign = TextAlign.Center,
-            )
+            // A card taller than the room scrolls, so that the field below keeps its place.
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                cards.firstOrNull()?.let { AskCard(model, it, Modifier.padding(bottom = Space.xs)) }
+                if (cards.size > 1) {
+                    Text(
+                        stringResource(R.string.and_more_waiting, cards.size - 1),
+                        Modifier.fillMaxWidth(), style = Type.caption, color = kala.inkThird, textAlign = TextAlign.Center,
+                    )
+                }
+            }
         }
         ProblemLine(model)
         // The row folds away while reading back, and comes back at the end.
         AnimatedVisibility(
-            following || WindowInsets.isImeVisible,
+            (following || WindowInsets.isImeVisible) && !cramped(),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {

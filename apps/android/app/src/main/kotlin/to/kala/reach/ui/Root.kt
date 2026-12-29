@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
@@ -81,8 +82,9 @@ fun Root(model: AppModel) {
     KalaTheme {
         val nav = rememberNavController()
         val entry by nav.currentBackStackEntryAsState()
-        val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
-        val wide = width >= 840.dp
+        // Two columns need height too: a phone held sideways is wide, but not a tablet.
+        val window = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.let { DpSize(it.width.toDp(), it.height.toDp()) } }
+        val wide = window.width >= 840.dp && window.height >= 480.dp
 
         LaunchedEffect(nav) {
             model.gone.collect { follow(nav, it) }

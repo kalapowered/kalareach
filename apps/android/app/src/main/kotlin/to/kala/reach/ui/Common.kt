@@ -6,7 +6,10 @@ package to.kala.reach.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +24,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -45,6 +51,17 @@ fun rememberNow(step: Long = 1_000): Long {
         }
     }
     return now
+}
+
+/**
+ * A phone held sideways with its keyboard up has room for little more than what is typed into, so
+ * the rest of the screen gives way.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun cramped(): Boolean {
+    val height = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    return WindowInsets.isImeVisible && height < 480.dp
 }
 
 /** A short message above the bar. It goes by itself. */

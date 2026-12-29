@@ -52,6 +52,7 @@ import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.Words
+import to.kala.reach.ui.cramped
 import to.kala.reach.ui.ProblemLine
 import to.kala.reach.ui.asks.AskCard
 import uniffi.kr_core.MachineLink
@@ -65,32 +66,39 @@ fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, comm
     val front = session.front
     fun press(key: String) = model.core.press(store.ref.machine, store.ref.session, front, listOf(key))
     Column(modifier) {
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (screen != null) {
-                Rows(model, store, front, screen)
-            } else {
-                // Until the program's text arrives, say so and offer the terminal, which has it now.
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(stringResource(R.string.screen_coming), style = Type.secondary, color = p.inkThird)
-                    TextAction(stringResource(R.string.open_terminal), { model.wantTerminal = store.ref })
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (screen != null) {
+                    Rows(model, store, front, screen)
+                } else {
+                    // Until the program's text arrives, say so and offer the terminal, which has it now.
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(stringResource(R.string.screen_coming), style = Type.secondary, color = p.inkThird)
+                        TextAction(stringResource(R.string.open_terminal), { model.wantTerminal = store.ref })
+                    }
                 }
             }
+            screen?.status?.takeIf { it.isNotBlank() }?.let {
+                Text(
+                    it, Modifier.fillMaxWidth().background(p.fill).padding(horizontal = Space.m, vertical = 4.dp),
+                    style = Type.monoSmall, color = p.inkSecond, textAlign = TextAlign.Center, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            // A card taller than the room scrolls, so that the field below keeps its place.
+            model.cards(store.ref).firstOrNull()?.let {
+                AskCard(model, it, Modifier.verticalScroll(rememberScrollState()).padding(bottom = Space.xs))
+            }
         }
-        screen?.status?.takeIf { it.isNotBlank() }?.let {
-            Text(
-                it, Modifier.fillMaxWidth().background(p.fill).padding(horizontal = Space.m, vertical = 4.dp),
-                style = Type.monoSmall, color = p.inkSecond, textAlign = TextAlign.Center, maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        model.cards(store.ref).firstOrNull()?.let { AskCard(model, it, Modifier.padding(bottom = Space.xs)) }
         ProblemLine(model)
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Space.xs),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for (entry in commands.shown) {
-                Chip(entry.command.name, { commands.run(entry.command) }, Modifier.testTag("command-${entry.command.id}"))
+        if (!cramped()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Space.xs),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (entry in commands.shown) {
+                    Chip(entry.command.name, { commands.run(entry.command) }, Modifier.testTag("command-${entry.command.id}"))
+                }
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = Space.xs), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
