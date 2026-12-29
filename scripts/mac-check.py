@@ -425,13 +425,14 @@ class Check:
             )
             downloads = f"http://127.0.0.1:{port}"
             # For the main process, which the system starts.
-            self.over_ssh(f"launchctl setenv KR_DOWNLOADS {downloads}; mkdir -p /tmp/kr-first")
+            # Not in /tmp, which a Mac that is still starting can empty.
+            self.must(f"launchctl setenv KR_DOWNLOADS {downloads} && mkdir -p ~/kr-first")
             subprocess.run(
-                ["scp", "-q", str(built / "dl" / versions[0] / "kr"), f"{self.args.ssh}:/tmp/kr-first/kr"],
+                ["scp", "-q", str(built / "dl" / versions[0] / "kr"), f"{self.args.ssh}:kr-first/kr"],
                 check=True, timeout=300,
             )
             self.open_terminal()
-            code, _ = self.shown_code(f"KR_DOWNLOADS={downloads} /tmp/kr-first/kr setup --test")
+            code, _ = self.shown_code(f"KR_DOWNLOADS={downloads} ~/kr-first/kr setup --test")
             if not self.holds("the first version sets up", code):
                 return
             self.allow("local-network")
