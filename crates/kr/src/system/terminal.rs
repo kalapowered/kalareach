@@ -31,6 +31,8 @@ pub fn remember_terminal() {
         _ if !env("PTYXIS_VERSION").is_empty() => "ptyxis",
         _ if !env("KONSOLE_VERSION").is_empty() => "konsole",
         _ if !env("GNOME_TERMINAL_SCREEN").is_empty() => "gnome-terminal",
+        _ if env("TERM_PROGRAM") == "ghostty" => "ghostty",
+        _ if env("TERM_PROGRAM") == "WezTerm" => "wezterm",
         _ if env("TERM") == "foot" => "foot",
         _ => return,
     };
@@ -191,13 +193,14 @@ fn quoted(word: &str) -> String {
 
 fn open_linux(kr: &Path, args: &[&str]) -> anyhow::Result<()> {
     // Each with what goes between its name and the program to run.
-    const APPS: [(&str, &[&str]); 8] = [
+    const APPS: [(&str, &[&str]); 9] = [
         ("ptyxis", &["--new-window", "--"]),
         ("gnome-terminal", &["--"]),
         ("konsole", &["-e"]),
         ("kitty", &[]),
         ("ghostty", &["-e"]),
         ("alacritty", &["-e"]),
+        ("wezterm", &["start", "--"]),
         ("foot", &[]),
         ("xterm", &["-e"]),
     ];
