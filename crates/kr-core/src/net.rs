@@ -6,18 +6,27 @@
 
 use crate::trouble::Trouble;
 use kr_net::iroh::{Endpoint, SecretKey};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, RwLock, RwLockReadGuard, watch};
 
 pub(crate) struct Net {
     key: SecretKey,
     endpoint: Mutex<Option<Endpoint>>,
     /// Goes up when the endpoint is thrown away, so that every connection starts again.
     generation: watch::Sender<u64>,
+    /// Read while something needs one endpoint from its start to its end.
+    held: RwLock<()>,
 }
 
 impl Net {
     pub(crate) fn new(key: SecretKey) -> Net {
-        Net { key, endpoint: Mutex::new(None), generation: watch::Sender::new(0) }
+        let generation = watch::Sender::new(0);
+        Net { key, endpoint: Mutex::new(None), generation, held: RwLock::new(()) }
+    }
+
+    /// Keeps the endpoint from being thrown away for as long as the result is held. Pairing does:
+    /// connections start again by themselves, a pairing doesn't.
+    pub(crate) async fn hold(&self) -> RwLockReadGuard<'_, ()> {
+        self.held.read().await
     }
 
     pub(crate) fn key(&self) -> &SecretKey {
@@ -42,6 +51,7 @@ impl Net {
 
     /// Throws the endpoint away. The next use makes a new one.
     pub(crate) async fn restart(&self) {
+        let _free = self.held.write().await;
         let old = self.endpoint.lock().await.take();
         self.generation.send_modify(|generation| *generation += 1);
         if let Some(old) = old {

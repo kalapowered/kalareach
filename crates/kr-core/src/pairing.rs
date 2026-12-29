@@ -51,6 +51,8 @@ pub(crate) async fn pair(
     let code = Code::read(code).ok_or_else(|| Trouble::BadCode {
         text: "That isn't a KalaReach code. Scan or type the code that kr pair shows.".into(),
     })?;
+    // Android tells of its network right at the start, which must not end a pairing.
+    let _hold = shared.net.hold().await;
     let endpoint = shared.net.endpoint().await?;
     let about = About { name: shared.setup.phone.clone(), system: shared.setup.system.clone() };
     let step = |step| {

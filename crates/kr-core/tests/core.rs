@@ -386,3 +386,23 @@ async fn a_machine_that_is_paired_again_gets_a_new_pass() {
     phone.core.set_push_token(None).await.expect("unregistered");
     wait("no pass", || fake.done(|d| d.passes.last() == Some(&None))).await;
 }
+
+/// Says that the network changed at every step, as Android does when an app starts to listen.
+struct Restless(Arc<Core>);
+
+impl PairListener for Restless {
+    fn step(&self, _step: PairStep) {
+        self.0.network_changed();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_network_does_not_end_a_pairing() {
+    let fake = Fake::start().await;
+    let folder = folder("restless");
+    let core = Core::new(setup(&folder), Arc::new(Keychain::default())).expect("a core");
+    core.active(true);
+    let listener = Arc::new(Restless(core.clone()));
+    core.pair(fake.code().await, listener).await.expect("paired");
+}
