@@ -169,8 +169,9 @@ pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
             return false;
         }
         let listed = written.devices.iter().find(|d| d.key == removal.removed);
-        let computer = listed.is_some_and(|d| d.kind == "machine")
-            || shared.model().machine(&removal.removed).is_some();
+        // What this phone itself is in, and not what our server says it is: a phone that is
+        // called a computer there would be told to nobody.
+        let computer = shared.model().machine(&removal.removed).is_some();
         let known = written.mine.iter().find(|phone| phone.key == removal.removed);
         let name = listed.map(|d| &d.name).or(known.map(|phone| &phone.name));
         (computer, name.map_or_else(|| "Phone".to_owned(), |name| plain_name(name, "Phone")))
@@ -221,9 +222,8 @@ pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Tro
     let (computer, name, computers, doors) = {
         let written = lock(&shared.account.written);
         let listed = written.devices.iter().find(|listed| listed.key == device);
-        // Also one that has left the account while this phone is still in it.
-        let computer = listed.is_some_and(|listed| listed.kind == "machine")
-            || shared.model().machine(device).is_some();
+        // What this phone is in: see `heed`.
+        let computer = shared.model().machine(device).is_some();
         // A phone that isn't on the account is known by what a computer calls it.
         let mut name = listed.map(|listed| listed.name.clone());
         let mut computers = BTreeMap::new();

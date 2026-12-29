@@ -66,6 +66,10 @@ impl AccountListener for Seen {
     }
 }
 
+impl PairListener for Seen {
+    fn step(&self, _step: PairStep) {}
+}
+
 impl JoinListener for Seen {
     fn step(&self, step: JoinStep) {
         *self.step.lock().unwrap() = Some(step);
@@ -679,6 +683,35 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     assert!(testing::book().accounts.iter().all(|a| a.email != EMAIL));
     wait("signed out", || first.account().email.is_none()).await;
     assert!(first.connected());
+}
+
+/// A lost phone and a new one, both paired with the computer by a code and signed in on an
+/// account that the computer is not on: only the new phone can tell it of a removal.
+async fn lost_and_new(machine: &Machine, owner: &str) -> (Phone, Phone) {
+    let lost = Phone::new(machine, "lost", "Lost iPhone", Arc::default());
+    let new = Phone::new(machine, "new", "New Pixel", Arc::default());
+    for phone in [&lost, &new] {
+        let (_pair, code) = machine.show_code();
+        phone.core.pair(code.link(), phone.seen.clone()).await.expect("paired");
+        phone.sign_in_as(owner).await;
+    }
+    let both = |card: AccountCard| card.devices.iter().any(|d| d.id == lost.id());
+    looked("the lost phone on the account", &new, both).await;
+    (lost, new)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_calls_a_removed_phone_a_computer_does_not_hide_it() {
+    const OWNER: &str = "pat@example.com";
+    let machine = Machine::start();
+    let (lost, new) = lost_and_new(&machine, OWNER).await;
+    for device in &mut testing::book().account(OWNER).devices {
+        if device.key == lost.id() {
+            device.kind = "machine".into();
+        }
+    }
+    new.core.remove_device(lost.id()).await.expect("removed");
+    wait("the lost phone to be cut off", || phones(&machine) == 1).await;
 }
 
 /// What `kr status` prints.
