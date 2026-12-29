@@ -31,6 +31,8 @@ struct ScrollHandProbe: UIViewRepresentable {
 
     final class Probe: UIView {
         private let hand: ScrollHand
+        /// The scroll view that this one listens to.
+        private weak var mine: UIScrollView?
         var up: () -> Void = {}
         var lifted: (CGFloat) -> Void = { _ in }
 
@@ -45,8 +47,10 @@ struct ScrollHandProbe: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            hand.scroll?.panGestureRecognizer.removeTarget(self, action: #selector(panned))
-            hand.scroll = nil
+            mine?.panGestureRecognizer.removeTarget(self, action: #selector(panned))
+            // A list made anew can arrive before the old one leaves, and the hand is then on the new one.
+            if hand.scroll === mine { hand.scroll = nil }
+            mine = nil
             guard window != nil else { return }
             // The scroll view that carries the content is the nearest one above.
             var above = superview
@@ -54,6 +58,7 @@ struct ScrollHandProbe: UIViewRepresentable {
             guard let scroll = above as? UIScrollView else {
                 return assertionFailure("no scroll view above the conversation")
             }
+            mine = scroll
             hand.scroll = scroll
             scroll.panGestureRecognizer.addTarget(self, action: #selector(panned))
         }
