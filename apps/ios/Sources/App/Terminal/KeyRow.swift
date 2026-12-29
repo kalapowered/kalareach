@@ -14,6 +14,26 @@ struct KeyRow: View {
     @State private var held = false
 
     var body: some View {
+        HStack(spacing: Space.xs) {
+            keys
+            // Always in reach, whatever part of the row shows.
+            keyboardKey.padding(.trailing, Space.xs)
+        }
+        .padding(.vertical, 4)
+        .background(Color.ground)
+        .hairline(.top)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboard = true
+            model.typing = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboard = false
+            model.typing = false
+        }
+    }
+
+    private var keys: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 key("esc", "Escape") { terminal.press("\u{1B}") }
@@ -29,31 +49,22 @@ struct KeyRow: View {
                 }
                 more
                 key(symbol: "doc.on.clipboard", "Paste") { terminal.paste() }
-                key(symbol: keyboard ? "keyboard.chevron.compact.down" : "keyboard",
-                    keyboard ? "Hide keyboard" : "Show keyboard") {
-                    if terminal.view.isFirstResponder {
-                        _ = terminal.view.resignFirstResponder()
-                    } else {
-                        _ = terminal.view.becomeFirstResponder()
-                    }
-                }
             }
-            .padding(.horizontal, Space.xs)
-            .padding(.vertical, 4)
+            .padding(.leading, Space.xs)
         }
         .scrollIndicators(.hidden)
         .scrollDisabled(held)
         .fadingEdges()
-        .background(Color.ground)
-        .hairline(.top)
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            keyboard = true
-            model.typing = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboard = false
-            model.typing = false
+    }
+
+    private var keyboardKey: some View {
+        key(symbol: keyboard ? "keyboard.chevron.compact.down" : "keyboard",
+            keyboard ? "Hide keyboard" : "Show keyboard") {
+            if terminal.view.isFirstResponder {
+                _ = terminal.view.resignFirstResponder()
+            } else {
+                _ = terminal.view.becomeFirstResponder()
+            }
         }
     }
 
