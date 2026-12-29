@@ -530,6 +530,30 @@ def edits(r):
     check((done[0]["added"], done[1]["added"], done[1]["removed"]) == (2, 1, 1), done)
 
 
+def made_files(r):
+    """What Claude Code makes with a command is there to open: a picture, a PDF, a web page."""
+    asked = [
+        ("chart.png", "Draw a bar chart of 3, 1 and 4 with Python's standard library alone and save "
+         "it as chart.png in this folder."),
+        ("hello.pdf", "Make a one-page PDF that says hello, as hello.pdf in this folder."),
+        ("page.html", "Make a small web page about pears as page.html in this folder."),
+    ]
+    for name, words in asked:
+        mark = r.place()
+        r.say(f"{words} Do it with Bash, not with the Write tool.")
+
+        def shown():
+            if r.asks():
+                r.answer(r.asks()[0], **{"is": "allow"})
+            return [i["what"]["file"] for i in r.items() if i["place"] > mark
+                    and i["what"]["is"] == "file" and i["what"]["file"]["name"] == name]
+
+        files = r.wait(f"{name} to open", shown, 180)
+        r.finished()
+        check(len(files) == 1, files)
+        check(os.path.getsize(files[0]["path"]) == files[0]["size"] > 0, files)
+
+
 def compact(r):
     """Summarised from the phone, with a note in the conversation and nothing lost."""
     before = [item["id"] for item in r.items()]
@@ -1140,7 +1164,7 @@ def quit(r):
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
-         question, edits, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
+         question, edits, made_files, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
          own_command, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
          autocompact_notice, killed_midway, quit]
 

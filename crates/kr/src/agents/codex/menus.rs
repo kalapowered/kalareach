@@ -4,11 +4,14 @@
 //! trust, sign-in and the like. The phone shows that piece of the screen with its keys.
 
 /// Words on the screen, and what to call it.
-const KNOWN: [(&str, &str); 6] = [
+const KNOWN: [(&str, &str); 9] = [
     ("Update available", "Codex offers an update."),
     ("Trust this folder?", "Codex asks whether you trust this folder."),
     ("Sign in with", "Codex needs you to sign in."),
     ("Hooks need review", "Codex asks you to look at new hooks."),
+    ("Lifecycle hooks from config", "Codex shows its hooks."),
+    ("Approaching rate limits", "Codex says that you are near your usage limit."),
+    ("reached your workspace", "Codex says that your workspace reached its limit."),
     ("Resume a previous session", "Codex shows its list of conversations."),
     ("is no longer available", "Codex says that your model is gone."),
 ];

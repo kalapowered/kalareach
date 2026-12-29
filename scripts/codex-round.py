@@ -14,6 +14,7 @@ import contextlib
 import http.server
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -606,6 +607,19 @@ def tap(r, ask, key):
     wait(f"the key {key}", done, 10)
 
 
+def mid_menus(r):
+    """A menu that comes in the middle of a conversation reaches the phone too."""
+    menus = [("/resume", "list of conversations"), ("/hooks", "its hooks"), ("/model", "waits for you")]
+    for command, says in menus:
+        keys("C-u")
+        keys(command)
+        time.sleep(0.5)
+        keys("Enter")
+        tap(r, card(r, says), "esc")
+        r.no_asks()
+        r.idle(30)
+
+
 def trust(r):
     """The question about a new folder is answered from the phone."""
     keys(f"cd '{other}' && clear && codex", "Enter")
@@ -668,6 +682,27 @@ def made_files(r):
         assert os.path.getsize(file["file"]["path"]) == file["file"]["size"] > 0, file
         named = [i for i in r.items()[before:] if i["is"] == "file" and i["file"]["name"] == name]
         assert len(named) == 1, named
+
+
+def no_pushary_hook(r):
+    """A hook that Pushary installed gets no key from Codex, so it can't ask beside us."""
+    seen = os.path.join(base, "hook-key")
+    say = f'test -z "$PUSHARY_API_KEY" && echo NOKEY > {seen} || echo HASKEY > {seen}'
+    hook = "[{hooks=[{type=\"command\", command=" + json.dumps(say) + "}]}]"
+    keys(f"cd '{work}' && clear && export PUSHARY_API_KEY=not-a-key && codex -c "
+         f"{shlex.quote('hooks.UserPromptSubmit=' + hook)}", "Enter")
+    ask = card(r, "new hooks")
+    tap(r, ask, "down")
+    tap(r, ask, "enter")
+    wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+    before = len(r.items())
+    r.say("Reply with exactly one word: PAPRIKA")
+    r.wrote("PAPRIKA", before)
+    with open(seen) as file:
+        assert file.read().strip() == "NOKEY"
+    r.idle()
+    leave_codex(r)
+    keys("unset PUSHARY_API_KEY && clear", "Enter")
 
 
 def plain(r):
@@ -855,8 +890,9 @@ def gone(processes):
 STEPS = [
     talk, phone_allows, phone_denies, desk_allows, desk_denies, question, plan, queue, stop,
     send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
+    mid_menus,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
-    made_files, trust, menus, other_asking_tools, chosen_permissions, used_up_limit, plain, script,
+    made_files, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, plain, script,
     started_from_phone, server_dies,
     killed,
 ]
