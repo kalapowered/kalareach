@@ -39,6 +39,15 @@ impl Machine {
         machine
     }
 
+    /// One that the caller sets up: an installed `kr`, of another version for one.
+    #[allow(dead_code, reason = "only the test of two versions uses it")]
+    pub fn run(home: PathBuf, kr: Command) -> Machine {
+        let main = Self::spawn(kr);
+        let machine = Machine { home, main, sessions: Vec::new() };
+        machine.socket();
+        machine
+    }
+
     fn spawn(mut kr: Command) -> Child {
         kr.arg("main")
             .stdin(Stdio::null())
