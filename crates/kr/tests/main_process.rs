@@ -346,8 +346,9 @@ fn closing_a_window_ends_its_session_after_a_long_command_too() {
     let window = home.holder_as_window("seen01");
     Socket::open(&home).ask(json!({ "to": "announce", "session": "seen01" }));
     until("the window is seen", || status(&home)[0]["session"]["window"] == true);
-    // What a shell with our lines prints around a command.
-    let marked = "printf '\\033]133;C\\007'; sleep 8; printf '\\033]133;D;0\\007'\r";
+    // What a shell with our lines prints around a command. The marks name the session they're of.
+    let marked = "printf '\\033]133;C;aid=seen01\\007'; sleep 8; \
+                  printf '\\033]133;D;0;aid=seen01\\007'\r";
     home.type_into("seen01", marked);
     let finished = || status(&home)[0]["session"]["state"]["is"] == "finished";
     until("the command has finished", finished);
