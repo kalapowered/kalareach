@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-use kr_wire::{Ask, InstalledApp, Machine, Session};
+use kr_wire::{Ask, AskOver, InstalledApp, Machine, Session};
 
 /// How this phone stands with a machine.
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
@@ -33,6 +33,10 @@ pub struct MachineCard {
 #[uniffi::export(with_foreign)]
 pub trait MachinesListener: Send + Sync {
     fn machines(&self, machines: Vec<MachineCard>);
+
+    /// An ask has ended: somebody answered it, or the program went on. This comes before the list
+    /// that no longer has it, so that a screen that shows the ask can say how it ended.
+    fn ask_over(&self, machine: String, ask: String, over: AskOver);
 }
 
 /// Something that goes on until this is dropped.
