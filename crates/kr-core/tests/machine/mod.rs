@@ -63,6 +63,8 @@ pub struct Fake {
     front: AtomicU64,
     /// Answer nothing on the control streams that are open now.
     deaf: Mutex<HashSet<usize>>,
+    /// How long a new connection waits before it is taken, in milliseconds.
+    pub slow: AtomicU64,
 }
 
 impl Fake {
@@ -87,6 +89,7 @@ impl Fake {
             drop_download_at: AtomicUsize::new(0),
             front: AtomicU64::new(1),
             deaf: Mutex::default(),
+            slow: AtomicU64::new(0),
         });
         tokio::spawn(fake.clone().accept());
         fake
@@ -223,6 +226,8 @@ impl Fake {
         while let Some(incoming) = self.endpoint.accept().await {
             let fake = self.clone();
             tokio::spawn(async move {
+                let slow = fake.slow.load(Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(slow)).await;
                 let Ok(connection) = incoming.await else { return };
                 if connection.alpn() == PAIR_ALPN {
                     fake.pair(connection).await;

@@ -34,11 +34,15 @@ pub(crate) async fn alone(
     let name = shared.model().name_of(machine);
     let id: EndpointId = machine.parse().map_err(|_| Trouble::not_paired(&name))?;
     let request = Request { id: 1, key: Some(random_name()), within: None, call };
+    // A button can start the app, which then comes to the front and hears of its network while
+    // this is under way. A newer endpoint would take this one's place at the relay.
+    let hold = shared.net.hold().await;
     let endpoint = shared.net.endpoint().await?;
     let deadline = Instant::now() + limit;
     let hello = hello(shared);
     let begin = Some(deadline - BACK.min(limit));
     let result = deliver(&endpoint, id, &name, &hello, request, begin, deadline).await;
+    drop(hold);
     push::settle(shared).await;
     result
 }

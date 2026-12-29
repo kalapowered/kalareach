@@ -788,6 +788,22 @@ async fn a_computer_that_is_off_does_not_move_the_connection_to_the_other() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_button_that_starts_the_app_gets_through() {
+    let fake = Fake::start().await;
+    let phone = restart(paired("launch", &fake).await).await;
+    fake.slow.store(2000, Ordering::SeqCst);
+    let (core, computer) = (phone.core.clone(), fake.id.clone());
+    let started = Instant::now();
+    let removing = tokio::spawn(async move { core.remove_phone(computer, "p9".into()).await });
+    // The app comes to the front and hears of its network, as an iPhone does at every start.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    phone.core.network_changed();
+    phone.core.active(true);
+    removing.await.unwrap().expect("removed");
+    assert!(started.elapsed() < Duration::from_secs(6), "took {:?}", started.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_whose_reply_got_lost_is_saved_once() {
     let fake = Fake::start().await;
     let phone = paired("upload-once", &fake).await;
