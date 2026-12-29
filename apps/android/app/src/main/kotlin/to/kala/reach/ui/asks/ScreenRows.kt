@@ -29,6 +29,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import to.kala.reach.R
 import to.kala.reach.design.Radius
 import to.kala.reach.design.Space
@@ -73,23 +76,35 @@ internal fun ScreenRows(
     modifier: Modifier = Modifier,
     color: Color = Color.Unspecified,
     softWrap: Boolean = true,
+    mark: Int? = null,
+    onMark: (Int) -> Unit = {},
 ) {
+    // Where the marked row stands, for somebody who wants to open the rows there.
+    val placed = Modifier.onPlaced { onMark(it.positionInParent().y.roundToInt()) }
     SelectionContainer {
         Column(modifier) {
             var from = 0
             rows.forEachIndexed { at, row ->
-                val code = oneTimeCode(row) ?: return@forEachIndexed
-                Lines(rows.subList(from, at), style, color, softWrap, onLink)
-                Code(code, style, color, quiet)
-                from = at + 1
+                val code = oneTimeCode(row)
+                if (code == null && at != mark) return@forEachIndexed
+                Lines(rows.subList(from, at), style, color, softWrap, onLink, if (from == mark) placed else Modifier)
+                if (code != null) Code(code, style, color, quiet)
+                from = if (code == null) at else at + 1
             }
-            Lines(rows.subList(from, rows.size), style, color, softWrap, onLink)
+            Lines(rows.subList(from, rows.size), style, color, softWrap, onLink, if (from == mark) placed else Modifier)
         }
     }
 }
 
 @Composable
-private fun Lines(rows: List<String>, style: TextStyle, color: Color, softWrap: Boolean, onLink: (String) -> Unit) {
+private fun Lines(
+    rows: List<String>,
+    style: TextStyle,
+    color: Color,
+    softWrap: Boolean,
+    onLink: (String) -> Unit,
+    modifier: Modifier,
+) {
     if (rows.isEmpty()) return
     val underlined = TextLinkStyles(SpanStyle(textDecoration = TextDecoration.Underline))
     val text = buildAnnotatedString {
@@ -106,7 +121,7 @@ private fun Lines(rows: List<String>, style: TextStyle, color: Color, softWrap: 
             append(row.substring(from))
         }
     }
-    Text(text, style = style, color = color, softWrap = softWrap)
+    Text(text, modifier, style = style, color = color, softWrap = softWrap)
 }
 
 @Composable

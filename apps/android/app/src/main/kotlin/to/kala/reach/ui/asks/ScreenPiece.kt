@@ -7,6 +7,7 @@ package to.kala.reach.ui.asks
 
 import to.kala.reach.design.fadeBottom
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import to.kala.reach.design.fadeTop
 import kotlinx.coroutines.flow.first
@@ -42,6 +43,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -119,8 +125,24 @@ private fun wordsAbove(rows: List<String>, headline: String): String {
     return lines.joinToString("\n").trimEnd()
 }
 
+/** The marks that menus without numbers put before the choice that Enter takes. */
+private const val CURSORS = "❯›▶"
+
+/** A scroll through the question that reaches an end stops there: it must not pull the card away. */
+private val STAYS = object : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) = available
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) = available
+}
+
 /** A choice is taken by somebody who had all of the question before them. */
-private class Reading(val scroll: ScrollState, val whole: Boolean, above: State<Boolean>) {
+private class Reading(
+    val scroll: ScrollState,
+    val whole: Boolean,
+    val fromTop: Boolean,
+    above: State<Boolean>,
+    /** Where the row with the cursor stands, once it was laid out. */
+    val cursor: MutableState<Int?>,
+) {
     /** More stands above what is in view. */
     val more by above
     val long get() = scroll.maxValue in 1 until Int.MAX_VALUE
@@ -131,17 +153,24 @@ private fun reading(words: String): Reading {
     // Read at one width and text size is not read at another.
     val shape = LocalConfiguration.current.let { it.screenWidthDp to it.fontScale }
     val scroll = remember(words, shape) { ScrollState(0) }
-    var whole by remember(words, shape) { mutableStateOf(words.isEmpty()) }
+    var top by remember(words, shape) { mutableStateOf(words.isEmpty()) }
+    var bottom by remember(words, shape) { mutableStateOf(words.isEmpty()) }
+    val cursor = remember(scroll) { mutableStateOf<Int?>(null) }
     LaunchedEffect(scroll) {
         if (words.isEmpty()) return@LaunchedEffect
-        // It opens at the end, which is what stands next to the choices.
+        // It opens at the end, which is what stands next to the choices. A menu that would be out of
+        // sight there opens with its cursor in the upper part instead.
         snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE }
-        scroll.scrollTo(scroll.maxValue)
-        // Words that don't fit are read once they have been scrolled to their start.
-        snapshotFlow { scroll.value }.first { it == 0 }
-        whole = true
+        val at = cursor.value
+        scroll.scrollTo(if (at != null && at < scroll.maxValue) (at - scroll.viewportSize / 3).coerceAtLeast(0) else scroll.maxValue)
+        // Words that don't fit are read once both their start and their end were in view.
+        snapshotFlow { scroll.value }.first {
+            if (it == 0) top = true
+            if (it >= scroll.maxValue) bottom = true
+            top && bottom
+        }
     }
-    return Reading(scroll, whole, remember(scroll) { derivedStateOf { scroll.value > 0 } })
+    return Reading(scroll, top && bottom, top, remember(scroll) { derivedStateOf { scroll.value > 0 } }, cursor)
 }
 
 @Composable
@@ -160,6 +189,7 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
     val shown = remember(what.rows) { unframed(what.rows) }
     // What has to be read before anything is taken: the words above a menu, or else the screen.
     val read = reading(if (numbered) words else shown.joinToString("\n"))
+    val cursor = if (numbered) null else shown.indexOfLast { it.trimStart().firstOrNull()?.let(CURSORS::contains) == true }.takeIf { it >= 0 }
     // The sheet lies over every screen, so it goes out of the way of a page that a link opens.
     val follow = { url: String ->
         if (!compact) model.putAside(open.id)
@@ -179,10 +209,11 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
             CodeBlock(Modifier.padding(top = Space.xs).fillMaxWidth().heightIn(max = room), scroll = false) {
                 ScreenRows(
                     shown, Type.monoSmall, kala.blockDim, follow,
-                    if (numbered) Modifier.verticalScroll(down) else {
+                    if (numbered) Modifier.nestedScroll(STAYS).verticalScroll(down) else {
                         Modifier.fadeTop(read.more).fadeBottom(read.scroll.canScrollForward)
-                            .verticalScroll(read.scroll).testTag("ask-rows")
+                            .nestedScroll(STAYS).verticalScroll(read.scroll).testTag("ask-rows")
                     },
+                    mark = cursor, onMark = { read.cursor.value = it },
                 )
             }
         }
@@ -191,7 +222,7 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
             ScreenRows(
                 words.lines(), Type.secondary, kala.inkSecond, follow,
                 Modifier.padding(top = Space.xs).heightIn(max = 200.dp).fadeTop(read.more)
-                    .fadeBottom(read.scroll.canScrollForward).verticalScroll(read.scroll)
+                    .fadeBottom(read.scroll.canScrollForward).nestedScroll(STAYS).verticalScroll(read.scroll)
                     .testTag("ask-rows"),
                 color = kala.inkSecond,
             )
@@ -199,7 +230,7 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
         val held = !read.whole && (numbered || what.keys.any { it !in MOVES })
         if (held && read.long) {
             Text(
-                stringResource(R.string.scroll_up_first), Modifier.padding(top = Space.xs).testTag("ask-cut"),
+                stringResource(if (read.fromTop) R.string.scroll_down_first else R.string.scroll_up_first), Modifier.padding(top = Space.xs).testTag("ask-cut"),
                 style = Type.footnoteStrong, color = kala.amberText,
             )
         }
