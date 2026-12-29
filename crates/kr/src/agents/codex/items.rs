@@ -210,22 +210,16 @@ fn explored(actions: &Value) -> Option<String> {
 
 /// The command inside `/bin/zsh -lc '...'`.
 pub fn unwrapped(line: &str) -> String {
-    let mut words = line.splitn(3, ' ');
-    let (Some(shell), Some(flag), Some(rest)) = (words.next(), words.next(), words.next()) else {
-        return line.to_owned();
-    };
-    let shell = shell.rsplit('/').next().unwrap_or_default();
-    if !matches!(shell, "sh" | "bash" | "zsh" | "fish") || !matches!(flag, "-c" | "-lc") {
-        return line.to_owned();
-    }
-    let quoted = |mark: char| rest.len() > 1 && rest.starts_with(mark) && rest.ends_with(mark);
-    if quoted('\'') {
-        rest[1..rest.len() - 1].replace("'\\''", "'").replace("'\"'\"'", "'")
-    } else if quoted('"') {
-        let inside = &rest[1..rest.len() - 1];
-        inside.replace("\\\"", "\"").replace("\\$", "$").replace("\\\\", "\\")
-    } else {
-        rest.to_owned()
+    // Codex writes the words of the command as a POSIX shell would read them.
+    let words = shlex::split(line).unwrap_or_default();
+    match words.as_slice() {
+        [shell, flag, script]
+            if matches!(shell.rsplit('/').next(), Some("sh" | "bash" | "zsh" | "fish"))
+                && matches!(flag.as_str(), "-c" | "-lc") =>
+        {
+            script.clone()
+        }
+        _ => line.to_owned(),
     }
 }
 
@@ -362,6 +356,10 @@ mod tests {
         assert_eq!(unwrapped("/bin/bash -lc 'echo '\\''a'\\'''"), "echo 'a'");
         assert_eq!(unwrapped("zsh -c ls"), "ls");
         assert_eq!(unwrapped("git log -c"), "git log -c");
+        // Quotes of both kinds and several lines, quoted in pieces.
+        let script = "cat > e.html <<'EOF'\n<p class=\"a\">it's $HOME \\ # here</p>\nEOF";
+        let line = shlex::try_join(["/bin/zsh", "-lc", script]).expect("a line");
+        assert_eq!(unwrapped(&line), script);
     }
 
     #[test]
