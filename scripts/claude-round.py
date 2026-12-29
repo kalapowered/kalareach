@@ -113,6 +113,22 @@ class Pipe:
         self.file.close()
 
 
+def stop_event(process, numbered):
+    """Windows has no signals: `kr` asks its main process to end with an event of its own name."""
+    import ctypes
+    number = ""
+    if os.path.exists(numbered):
+        with open(numbered) as file:
+            number = "-" + file.read()
+    kernel = ctypes.windll.kernel32
+    kernel.OpenEventW.restype = ctypes.c_void_p
+    # 2 is the right to set it.
+    event = kernel.OpenEventW(2, False, f"Global\\kalareach-{process}{number}-stop")
+    check(event, "no way to ask the main process to stop")
+    kernel.SetEvent(ctypes.c_void_p(event))
+    kernel.CloseHandle(ctypes.c_void_p(event))
+
+
 def connect(path):
     if WINDOWS:
         return Pipe(path)
@@ -203,7 +219,10 @@ class Round:
         self.wait("the main process", lambda: self.send({"to": "status"}), 10)
 
     def stop_main(self):
-        self.main.terminate()
+        if WINDOWS:
+            stop_event(self.main.pid, os.path.join(self.home, "run", "main.pipe"))
+        else:
+            self.main.terminate()
         self.main.wait(10)
 
     def send(self, message, extra=False):
