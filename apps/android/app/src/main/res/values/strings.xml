@@ -291,4 +291,6 @@
     <string name="kr_program">kr</string>
     <string name="details">Details</string>
     <string name="ready">Ready</string>
+    <string name="your_aliases">Your aliases</string>
+    <string name="search">Search</string>
 </resources>

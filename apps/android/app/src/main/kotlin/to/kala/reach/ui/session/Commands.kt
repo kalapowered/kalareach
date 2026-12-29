@@ -99,7 +99,7 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     val shown get() = entries.filter { !it.hidden }
 
     /** Commands that start a program, shown as big buttons in an empty shell. */
-    val starts get() = shown.map { it.command }.filter { it.id.startsWith("start/") }
+    val starts get() = shown.map { it.command }.filter { it.starting }
 
     /** [done] is called when the command needs no more of the list it was tapped in. */
     fun run(command: PaletteCommand, value: String? = null, done: () -> Unit = {}) {
@@ -170,8 +170,8 @@ fun CommandRow(commands: Commands, working: Boolean, bigStarts: Boolean, openAll
     val p = kala
     val tap = rememberTap(commands)
     // While something works our own Stop comes first, so the machine's is not shown twice.
-    val chips = commands.shown.map { it.command }
-        .filter { !(bigStarts && it.id.startsWith("start/")) && !(working && it.id.endsWith("/stop")) }
+    val chips = commands.shown.filter { it.row }.map { it.command }
+        .filter { !(bigStarts && it.starting) && !(working && it.id.endsWith("/stop")) }
     Row(Modifier.fillMaxWidth().padding(start = Space.xs), verticalAlignment = Alignment.CenterVertically) {
         if (working) {
             Chip(stringResource(R.string.stop), commands::stop, Modifier.padding(end = 6.dp).testTag("stop"), icon = Icons.Rounded.Stop, tinted = true)
@@ -181,7 +181,7 @@ fun CommandRow(commands: Commands, working: Boolean, bigStarts: Boolean, openAll
             items(chips, key = { it.id }) { command ->
                 Chip(
                     command.name, { tap(command, null) {} }, Modifier.testTag("command-${command.id}"),
-                    enabled = commands.sending == null, busy = commands.sending == command.id,
+                    enabled = commands.sending == null, busy = commands.sending == command.id, mono = command.alias,
                 )
             }
         }
@@ -199,8 +199,11 @@ private val Int.dp get() = androidx.compose.ui.unit.Dp(toFloat())
 fun PaletteSheet(commands: Commands, title: String, onDismiss: () -> Unit) {
     val p = kala
     val pinned = commands.entries.filter { it.pinned && !it.hidden }
-    val rest = commands.entries.filter { !it.pinned && !it.hidden }
+    val (aliases, rest) = commands.entries.filter { !it.pinned && !it.hidden }.partition { it.command.alias }
     val hidden = commands.entries.filter { it.hidden }
+    var search by remember { mutableStateOf("") }
+    val word = search.trim()
+    val found = aliases.filter { word.isEmpty() || it.command.name.contains(word, true) || it.command.hint.contains(word, true) }
     KalaSheet(onDismiss = onDismiss) {
         LazyColumn(Modifier.navigationBarsPadding()) {
             item {
@@ -218,6 +221,17 @@ fun PaletteSheet(commands: Commands, title: String, onDismiss: () -> Unit) {
             }
             group(R.string.pinned, pinned)
             group(R.string.most_used, rest)
+            if (aliases.isNotEmpty()) {
+                item(R.string.your_aliases) { SectionLabel(stringResource(R.string.your_aliases)) }
+                item("search") {
+                    OutlinedTextField(
+                        search, { search = it },
+                        Modifier.fillMaxWidth().padding(horizontal = Space.page).testTag("alias-search"),
+                        singleLine = true, placeholder = { Text(stringResource(R.string.search)) },
+                    )
+                }
+                items(found, key = { "alias-${it.command.id}" }) { PaletteRow(commands, it, pinned, onDismiss) }
+            }
             group(R.string.hidden, hidden)
         }
     }

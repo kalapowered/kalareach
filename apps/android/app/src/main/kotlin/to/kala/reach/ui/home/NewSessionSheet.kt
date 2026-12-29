@@ -247,6 +247,8 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
     }
 }
 
+private data class Start(val id: String?, val name: String, val hint: String)
+
 /** The programs of this machine, two in a row, with nothing off screen. */
 @Composable
 private fun Starts(card: MachineCard, selected: String?, onSelect: (String?) -> Unit) {
@@ -254,11 +256,11 @@ private fun Starts(card: MachineCard, selected: String?, onSelect: (String?) -> 
     val terminal = stringResource(R.string.terminal)
     // The agents, then a plain terminal, then the rest, so that the common ones are seen at once.
     val (agents, others) = card.apps.partition { it.agent }
-    val choices = agents.map { it.id as String? to it.name } + (null to terminal) + others.map { it.id as String? to it.name }
+    val choices = agents.map { Start(it.id, it.name, it.hint) } + Start(null, terminal, "") + others.map { Start(it.id, it.name, it.hint) }
     Column(Modifier.padding(horizontal = Space.page), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         for (pair in choices.chunked(2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                for ((id, name) in pair) {
+                for ((id, name, hint) in pair) {
                     val on = id == selected
                     Box(
                         Modifier
@@ -271,7 +273,12 @@ private fun Starts(card: MachineCard, selected: String?, onSelect: (String?) -> 
                             .padding(Space.xs),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(name, style = Type.secondaryStrong, maxLines = 2)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(name, style = Type.secondaryStrong, maxLines = 2)
+                            if (hint.isNotBlank()) {
+                                Text(hint, style = Type.caption, color = p.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
