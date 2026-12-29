@@ -142,6 +142,15 @@ impl Net {
         }
     }
 
+    /// Waits until a newer endpoint has taken this one's place. A dial that may wait long, and can
+    /// be made again, gives way then: an old endpoint that lived on would take the new one's place
+    /// at the relay.
+    pub(crate) async fn renewed(&self, endpoint: &Bound) {
+        let number = endpoint.number();
+        // The sender is ours, so it can't be gone.
+        let _ = self.renewals.subscribe().wait_for(|now| *now != number).await;
+    }
+
     /// Lets go of the endpoint, if `still` says so once nothing holds it.
     pub(crate) async fn close_if(&self, still: impl FnOnce() -> bool) {
         let _free = self.held.write().await;

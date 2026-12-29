@@ -435,15 +435,25 @@ async fn reach(shared: &Arc<Shared>, computer: &str, removal: &Removal) -> Reach
 async fn look(shared: &Arc<Shared>, computer: &str) -> Reach {
     let Some(signed) = shared.account.signed() else { return Reach::No };
     let Ok(computer) = computer.parse::<EndpointId>() else { return Reach::No };
-    let _hold = shared.net.hold().await;
-    let Ok(endpoint) = shared.net.endpoint().await else { return Reach::No };
-    let connection = timeout(STEP, endpoint.connect(address(computer), JOIN_ALPN)).await;
-    let Ok(Ok(connection)) = connection else { return Reach::Off };
-    let looked = timeout(STEP * 2, ask_to_look(&connection, signed.at.account.clone())).await;
-    connection.close(0u32.into(), b"");
-    match looked {
-        Ok(Ok(())) => Reach::Heard,
-        _ => Reach::No,
+    loop {
+        let Ok(endpoint) = shared.net.endpoint().await else { return Reach::No };
+        let asked = async {
+            let connection = timeout(STEP, endpoint.connect(address(computer), JOIN_ALPN)).await;
+            let Ok(Ok(connection)) = connection else { return Reach::Off };
+            let looked = ask_to_look(&connection, signed.at.account.clone());
+            let looked = timeout(STEP * 2, looked).await;
+            connection.close(0u32.into(), b"");
+            match looked {
+                Ok(Ok(())) => Reach::Heard,
+                _ => Reach::No,
+            }
+        };
+        // The endpoint isn't held: a computer that is off would keep a phone that changes its
+        // network on the old one for as long as this waits. It is asked again from the new one.
+        tokio::select! {
+            reach = asked => return reach,
+            () = shared.net.renewed(&endpoint) => {}
+        }
     }
 }
 
@@ -563,4 +573,66 @@ async fn show(shared: &Arc<Shared>, endpoint: &Endpoint, grant: &Grant) -> Optio
     super::got_computer(shared, &id);
     push::retry(shared);
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{Core, CoreSetup, SecretStore, Unreadable};
+    use kr_net::iroh::SecretKey;
+    use kr_net::testing;
+
+    #[derive(Default)]
+    struct Keychain(std::sync::Mutex<BTreeMap<String, Vec<u8>>>);
+
+    impl SecretStore for Keychain {
+        fn load(&self, name: String) -> Result<Option<Vec<u8>>, Unreadable> {
+            Ok(self.0.lock().unwrap().get(&name).cloned())
+        }
+        fn save(&self, name: String, value: Vec<u8>) -> bool {
+            self.0.lock().unwrap().insert(name, value);
+            true
+        }
+        fn delete(&self, name: String) {
+            self.0.lock().unwrap().remove(&name);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_computer_that_is_off_does_not_keep_the_phone_on_an_old_endpoint() {
+        testing::local();
+        let folder = std::env::temp_dir().join(format!("kr-look-{}", std::process::id()));
+        let setup = CoreSetup {
+            folder: folder.to_string_lossy().into_owned(),
+            phone: "Pat's iPhone".into(),
+            system: "iOS 27.2".into(),
+            version: "0.1.0 (1)".into(),
+        };
+        let core = Core::new(setup, Arc::new(Keychain::default())).expect("a core");
+        core.send_code("pat@example.com".into()).await.expect("a code");
+        core.sign_in("pat@example.com".into(), testing::CODE.into()).await.expect("signed in");
+        let shared = core.shared.clone();
+        let old = shared.net.endpoint().await.expect("bound");
+        let off = SecretKey::generate().public().to_string();
+        let looking = tokio::spawn({
+            let shared = shared.clone();
+            async move { look(&shared, &off).await }
+        });
+        sleep(Duration::from_millis(500)).await;
+
+        // The network changes while the dial waits for the computer.
+        shared.net.changed().await;
+        shared.net.renew().await;
+        assert_ne!(*shared.net.renewals().borrow(), old.number(), "the old endpoint stayed");
+        // The dial lets go of the old one, which would otherwise go back to the relay, and goes on.
+        let let_go = async {
+            while Arc::strong_count(&old) > 1 {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(Duration::from_secs(2), let_go).await.expect("the old endpoint is let go");
+        assert!(!looking.is_finished());
+        looking.abort();
+        let _ = std::fs::remove_dir_all(folder);
+    }
 }
