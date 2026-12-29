@@ -105,13 +105,20 @@ fun ConversationPane(
     // A program on its way. Not beside a card, which says already what it waits for.
     val starting = model.startingName(store.ref)
     var late by remember { mutableStateOf(false) }
+    // Send and the commands are off only for a while: a program may never say that it has come, and
+    // the computer itself types nothing into one that waits for an answer.
+    var waited by remember { mutableStateOf(false) }
     LaunchedEffect(starting != null) {
         late = false
+        waited = false
         if (starting != null) {
             delay(5_000)
             late = true
+            delay(5_000)
+            waited = true
         }
     }
+    val held = starting != null && !waited
     val announced = starting?.takeIf { cards.isEmpty() }
     // An agent says it works, unless something waits or a card still says "Allowed": never both.
     val since = (session.state as? SessionState.Working)?.since?.takeIf { session.isAgent && cards.isEmpty() }
@@ -223,7 +230,7 @@ fun ConversationPane(
         // The row folds away while reading back, and comes back at the end.
         AnimatedVisibility(
             // Nor before what is starting is there to take a command.
-            starting == null && (following || WindowInsets.isImeVisible) && !cramped(),
+            !held && (following || WindowInsets.isImeVisible) && !cramped(),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -241,7 +248,7 @@ fun ConversationPane(
                 mono = shell,
                 working = session.working && session.isAgent,
                 canQueue = session.canQueue,
-                ready = starting == null,
+                ready = !held,
             )
         }
     }

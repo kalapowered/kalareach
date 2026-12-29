@@ -135,7 +135,7 @@ fun Composer(
     mono: Boolean,
     working: Boolean,
     canQueue: Boolean,
-    /** False while the program is still starting: what is sent then would answer its first question. */
+    /** False for a moment while a program starts: what is sent then would answer its first question. */
     ready: Boolean = true,
 ) {
     val p = kala

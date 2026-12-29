@@ -5,6 +5,9 @@
 
 package to.kala.reach.model
 
+import uniffi.kr_wire.What
+import uniffi.kr_wire.RunState
+import uniffi.kr_wire.Item
 import androidx.compose.runtime.mutableIntStateOf
 import android.content.Context
 import android.content.Intent
@@ -200,10 +203,22 @@ class AppModel(
      * question about a new folder is answered.
      */
     fun startingName(ref: SessionRef): String? {
+        if (stores[ref]?.items?.let(::nothingOnTheWay) == true) return null
         val session = session(ref)
         if (session != null && session.isAgent && session.commands.isEmpty()) return Words.name(context.resources, session)
         val app = onTheWay[ref]?.takeUnless { session != null && inFront(it, session) } ?: return null
         return card(ref.machine)?.apps?.firstOrNull { it.id == app }?.name
+    }
+
+    /**
+     * Whether the newest command or note says that nothing is starting any more: a command that has
+     * run and ended, or the word that Conversation can't follow the program.
+     */
+    private fun nothingOnTheWay(items: List<Item>): Boolean {
+        val what = items.lastOrNull { it.what is What.Ran || it.what is What.Note }?.what
+        return what is What.Note && what.bad ||
+            // The run of the program in front is left open, or running, until it ends.
+            what is What.Ran && what.state != RunState.OPEN && what.state != RunState.RUNNING
     }
 
     /** An alias reports the program that it runs, not its own name. */
