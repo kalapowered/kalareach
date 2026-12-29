@@ -155,8 +155,13 @@ impl Screen {
         self.sessions().into_iter().find(|s| s.id == id).expect("the session")
     }
 
+    /// What an agent asks. The card for a program that waits in its terminal is left out: the fake
+    /// Claude Code always waits for its next line.
     fn asks(&self) -> Vec<kr_wire::Ask> {
-        self.cards.lock().unwrap().first().map(|c| c.asks.clone()).unwrap_or_default()
+        let all = self.cards.lock().unwrap().first().map(|c| c.asks.clone()).unwrap_or_default();
+        all.into_iter()
+            .filter(|ask| !matches!(ask.what, kr_wire::AskWhat::InTerminal { .. }))
+            .collect()
     }
 
     /// How many items of the conversation are this command or message.
@@ -331,11 +336,12 @@ async fn nothing_is_lost_or_done_twice_when_the_network_goes() {
     wait("the machine", || screen.connected()).await;
     let home = machine.home.to_string_lossy().into_owned();
 
-    // Starting a session: one for each tap.
+    // Starting a session: one for each tap. A tap is given up after some seconds without a reply,
+    // and then nothing may come of it later.
     let mut session = String::new();
     for (after, held) in [(0, BLIP), (20, OUTAGE), (60, OUTAGE), (90, BLIP)] {
         wait("the machine", || screen.connected()).await;
-        let before = screen.sessions().len();
+        let before: Vec<String> = screen.sessions().into_iter().map(|s| s.id).collect();
         let start = {
             let (core, id, home) = (core.clone(), id.clone(), home.clone());
             tokio::spawn(async move { core.start(id, None, Some(home), false).await })
@@ -343,15 +349,29 @@ async fn nothing_is_lost_or_done_twice_when_the_network_goes() {
         let look = || (sessions_there(&machine), start.is_finished());
         let ((there, heard), back) =
             outage(&core, relay, Duration::from_millis(after), held, look).await;
-        session = start.await.expect("no panic").expect("started");
+        let done = start.await.expect("no panic");
+        let got = there > before.len();
         println!(
-            "start cut after {after} ms (started {}, heard {heard}): done {:?} after the network",
-            there > before,
+            "start cut after {after} ms (started {got}, heard {heard}, answered {}): \
+             done {:?} after the network",
+            done.is_ok(),
             back.elapsed()
         );
-        machine.sessions.push(session.clone());
+        wait("the machine", || screen.connected()).await;
         sleep(Duration::from_secs(2)).await;
-        assert_eq!(screen.sessions().len(), before + 1, "one tap, one session");
+        let new: Vec<String> =
+            screen.sessions().into_iter().map(|s| s.id).filter(|id| !before.contains(id)).collect();
+        machine.sessions.extend(new.clone());
+        match done {
+            Ok(started) => {
+                assert_eq!(new, std::slice::from_ref(&started), "one tap, one session");
+                session = started;
+            }
+            Err(trouble) => {
+                assert_eq!(held, OUTAGE, "{trouble:?}");
+                assert_eq!(new.len(), usize::from(got), "a tap that was given up runs no more");
+            }
+        }
     }
     wait("the machine", || screen.connected()).await;
     let _talk = core.watch_conversation(id.clone(), session.clone(), screen.clone());
