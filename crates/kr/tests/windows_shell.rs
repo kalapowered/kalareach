@@ -33,7 +33,10 @@ fn set_up(root: &Path) -> PathBuf {
         ("marks.ps1", include_str!("../src/shell/scripts/marks.ps1")),
     ];
     for (name, script) in scripts {
-        let text = script.replace("@ROOT@", root.to_str().unwrap());
+        let bin = root.join("bin");
+        let text = script
+            .replace("@BIN@", bin.to_str().unwrap())
+            .replace("@ROOT@", root.to_str().unwrap());
         fs::write(folder.join(name), format!("\u{feff}{text}")).unwrap();
     }
     fs::copy(env!("CARGO_BIN_EXE_kr"), root.join(r"bin\kr.exe")).unwrap();

@@ -25,7 +25,7 @@ function global:__kr_aliases {
     )
     try {
         $history = (Get-PSReadLineOption).HistorySavePath
-        $start = New-Object Diagnostics.ProcessStartInfo '@ROOT@\bin\kr.exe', "aliases powershell `"$history`""
+        $start = New-Object Diagnostics.ProcessStartInfo '@BIN@\kr.exe', "aliases powershell `"$history`""
         $start.UseShellExecute = $false
         $start.RedirectStandardInput = $true
         $start.RedirectStandardOutput = $true

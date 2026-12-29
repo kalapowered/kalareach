@@ -26,9 +26,11 @@ function Install-KalaReach {
     $name = 'kr-windows-x86_64.gz'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    $work = Join-Path ([IO.Path]::GetTempPath()) "kalareach-install-$([Guid]::NewGuid().ToString('n'))"
+    # Into the folder where KalaReach stays, not the temporary one that any program can write to.
+    $home_of_kr = Join-Path $env:LOCALAPPDATA 'Programs\KalaReach'
+    $work = Join-Path $home_of_kr "download-$([Guid]::NewGuid().ToString('n'))"
     try {
-        New-Item -ItemType Directory $work | Out-Null
+        New-Item -ItemType Directory -Force $work | Out-Null
         function fetch($address, $file) {
             Invoke-WebRequest -UseBasicParsing -Uri $address -OutFile (Join-Path $work $file)
         }
@@ -70,13 +72,19 @@ function Install-KalaReach {
         $ran.WaitForExit()
         # Setup says itself why it didn't work.
         if ($ran.ExitCode -eq 0) {
-            $bin = Join-Path $HOME '.kalareach\bin'
+            $bin = Join-Path $home_of_kr 'bin'
+            # Installs of earlier versions stay where they are.
+            if (-not (Test-Path (Join-Path $bin 'kr.exe'))) { $bin = Join-Path $HOME '.kalareach\bin' }
             if ($env:Path.Split(';') -notcontains $bin) { $env:Path = "$env:Path;$bin" }
         }
     } catch {
         Write-Host "$gone $($_.Exception.Message)"
     } finally {
         Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+        # Nothing stays behind when nothing was installed.
+        if ((Test-Path $home_of_kr) -and -not (Get-ChildItem $home_of_kr -Force)) {
+            Remove-Item $home_of_kr -ErrorAction SilentlyContinue
+        }
     }
 }
 Install-KalaReach

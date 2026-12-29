@@ -52,6 +52,8 @@ fn run() -> anyhow::Result<()> {
     log::start();
     #[cfg(unix)]
     system::room_for_files();
+    #[cfg(windows)]
+    crate::setup::show_version();
     if let Err(error) = agents::claude::prepare() {
         tracing::warn!("Claude Code won't be connected: {error}");
     }

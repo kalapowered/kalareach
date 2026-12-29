@@ -67,6 +67,10 @@ windows-sys = { workspace = true, features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+[build-dependencies]
+kr-brand.workspace = true
+winresource = { version = "0.1", default-features = false }
+
 [dev-dependencies]
 kr-core = { path = "../kr-core" }
 kr-net = { workspace = true, features = ["testing"] }

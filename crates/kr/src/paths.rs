@@ -42,13 +42,34 @@ pub fn session_socket(session: &str) -> PathBuf {
     sockets().join(session)
 }
 
+/// Where the program itself is, in `bin` and `versions`: on Windows the folder for the programs of
+/// one person, elsewhere the root.
+pub fn program_root() -> PathBuf {
+    #[cfg(windows)]
+    if std::env::var_os("KR_HOME").is_none()
+        // Installs up to 0.1.571 have the program in the root. Remove this once none is left.
+        && !root().join("versions").is_dir()
+        && let Some(programs) = windows_program_root()
+    {
+        return programs;
+    }
+    root()
+}
+
+/// `%LOCALAPPDATA%\Programs\KalaReach`.
+#[cfg(windows)]
+pub fn windows_program_root() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(local).join(r"Programs").join(kr_brand::NAME))
+}
+
 pub fn versions() -> PathBuf {
-    root().join("versions")
+    program_root().join("versions")
 }
 
 /// The one path that never changes: start files, services and hooks point here.
 pub fn bin() -> PathBuf {
-    root().join("bin").join(if cfg!(windows) { "kr.exe" } else { "kr" })
+    program_root().join("bin").join(if cfg!(windows) { "kr.exe" } else { "kr" })
 }
 
 /// The `kr` to start another `kr` with. The fixed path, or this one while there is none.

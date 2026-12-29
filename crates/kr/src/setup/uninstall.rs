@@ -13,6 +13,15 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 pub fn run(args: &[String]) -> ExitCode {
+    let code = uninstall(args);
+    #[cfg(windows)]
+    if args.is_empty() {
+        super::windows::keep_window();
+    }
+    code
+}
+
+fn uninstall(args: &[String]) -> ExitCode {
     let yes = match args {
         [] => false,
         [flag] if flag == "--yes" => true,
@@ -107,12 +116,25 @@ pub fn remove_all() -> bool {
     }
     let made = traces::read();
     let root = paths::root();
+    let program = paths::program_root();
     if is_ours(&root)
         && let Err(error) = remove_ours(&root)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         println!("Couldn't remove {}: {error}", root.display());
         clean = false;
+    }
+    // Windows has the program in a folder of its own, under our name.
+    if program != root
+        && let Err(error) = remove_tree(&program)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        println!("Couldn't remove {}: {error}", program.display());
+        clean = false;
+    }
+    #[cfg(windows)]
+    if std::env::var_os("KR_HOME").is_none() {
+        super::windows::unlist_app();
     }
     // What phones sent. Another `KR_HOME` shares the place, so only the real one takes it along.
     if std::env::var_os("KR_HOME").is_none() {

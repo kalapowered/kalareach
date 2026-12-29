@@ -58,9 +58,10 @@ pub fn write_files() -> io::Result<()> {
     let folder = root.join("shell");
     std::fs::create_dir_all(&folder)?;
     let word = escaped(&root);
+    let bin = escaped(&paths::program_root().join("bin"));
     for (name, script) in SCRIPTS {
         // With a byte order mark, or PowerShell 5.1 takes the path for the local code page.
-        let text = format!("\u{feff}{}", script.replace("@ROOT@", &word));
+        let text = format!("\u{feff}{}", script.replace("@BIN@", &bin).replace("@ROOT@", &word));
         let file = folder.join(name);
         if std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
             continue;

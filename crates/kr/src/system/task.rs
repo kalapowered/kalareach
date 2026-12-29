@@ -24,9 +24,14 @@ pub fn install() -> anyhow::Result<()> {
     let user = text(&kr_hold::windows::sys::user_sid()?);
     let kr = text(&paths::this_kr().to_string_lossy());
     let folder = text(&paths::root().to_string_lossy());
+    let (company, product) = (text(kr_brand::COMPANY), kr_brand::NAME);
     let xml = format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>{company}</Author>
+    <Description>Starts {product} when you sign in, so that your phone can reach this computer. To remove it: kr uninstall</Description>
+  </RegistrationInfo>
   <Triggers><LogonTrigger><UserId>{user}</UserId></LogonTrigger></Triggers>
   <Principals><Principal id="Author">
     <UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>

@@ -4,6 +4,9 @@
 
 pub const NAME: &str = "KalaReach";
 
+/// Who makes it, as the program files say.
+pub const COMPANY: &str = "Kala Holdings Inc.";
+
 pub const SITE: &str = "https://reach.kala.to";
 
 /// What connects a phone to a computer that it can't reach directly. A computer is on the first one

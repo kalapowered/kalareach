@@ -101,7 +101,7 @@ When updating, the new version is installed to a separate directory. The previou
 
 ## On disk
 
-`~/.kalareach` (only for the user): `bin/kr`, `versions/`, the computer's key, registered phones, some configuration, active sessions and their directories, sockets, a limited log. No terminal content.
+`~/.kalareach` (only for the user): `bin/kr`, `versions/`, the computer's key, registered phones, some configuration, active sessions and their directories, sockets, a limited log. No terminal content. On Windows the program (`bin\kr.exe` and `versions\`) is in `%LOCALAPPDATA%\Programs\KalaReach`, where the programs of one person go, and Settings > Apps lists it.
 
 ## Licences
 

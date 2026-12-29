@@ -252,7 +252,7 @@ impl Shell {
         let mut says = "This shell doesn't tell KalaReach what it does. Open Terminal".to_owned();
         if ["zsh", "bash", "fish", "pwsh", "powershell"].contains(&self.name.as_str()) {
             // Without our lines a Unix shell doesn't find `kr` either.
-            let kr = paths::root().join("bin").join("kr");
+            let kr = paths::bin();
             let home = std::env::home_dir().unwrap_or_default();
             let kr = match kr.strip_prefix(&home) {
                 _ if cfg!(windows) => "kr".to_owned(),

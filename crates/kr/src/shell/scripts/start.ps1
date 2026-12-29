@@ -3,9 +3,9 @@
 # Loaded at the top of the PowerShell profile. It does nothing when kr is gone.
 
 function global:__kr_start {
-    $kr = '@ROOT@\bin\kr.exe'
+    $kr = '@BIN@\kr.exe'
     if (-not [IO.File]::Exists($kr)) { return }
-    if ($env:Path.Split(';') -notcontains '@ROOT@\bin') { $env:Path = '@ROOT@\bin;' + $env:Path }
+    if ($env:Path.Split(';') -notcontains '@BIN@') { $env:Path = '@BIN@;' + $env:Path }
     # Only a window that somebody types into.
     if ($Host.Name -ne 'ConsoleHost' -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
         return
