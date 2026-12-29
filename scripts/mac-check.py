@@ -188,8 +188,7 @@ class Check:
         """Allow on the question that is on the screen."""
         time.sleep(2)
         self.shot(f"question-{name}")
-        # A folder's question has a help button after Allow.
-        self.mac.allow(after=1 if name in ("documents", "desktop", "downloads") else 0)
+        self.mac.allow()
 
     def install(self):
         """The install line on a clean Mac, to a paired phone with every question allowed."""
