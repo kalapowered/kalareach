@@ -18,6 +18,12 @@ struct MachineView: View {
 
     private var card: MachineCard? { model.card(machine) }
 
+    /// The agent started here last, or else the first there is.
+    private func agent(_ card: MachineCard) -> InstalledApp? {
+        let last = UserDefaults.standard.string(forKey: "start.app.\(machine)")
+        return card.apps.first { $0.agent && $0.id == last } ?? card.apps.first(where: \.agent)
+    }
+
     var body: some View {
         Group {
             if let card {
@@ -56,6 +62,23 @@ struct MachineView: View {
                         .foregroundStyle(.inkSecond)
                         .accessibilityIdentifier("asleep")
                 }
+            }
+
+            if card.link.isConnected, !card.gone {
+                Section {
+                    if let agent = agent(card) {
+                        StartButton(machine: machine, app: agent)
+                            .buttonStyle(.primary)
+                            .accessibilityIdentifier("start-agent")
+                    }
+                    Button("Start something else") { model.newSession = NewSessionRequest(machine: machine) }
+                        .buttonStyle(.plainLink)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("start-other")
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
             }
 
             if !card.sessions.isEmpty, !card.gone {

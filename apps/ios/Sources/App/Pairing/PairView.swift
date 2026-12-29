@@ -291,12 +291,12 @@ struct PairView: View {
         let core = model.core
         Task {
             do {
-                _ = try await core.pair(code: code, listener: PairRelay { new in
+                let machine = try await core.pair(code: code, listener: PairRelay { new in
                     if failure == nil { step = new }
                     AccessibilityNotification.Announcement(Self.spoken(new)).post()
                 })
                 try? await Task.sleep(for: .milliseconds(900))
-                finish()
+                finish(machine)
             } catch {
                 failure = Trouble.words(error)
             }
@@ -312,10 +312,11 @@ struct PairView: View {
         }
     }
 
-    private func finish() {
+    /// The new computer's page comes up, where something can be started on it.
+    private func finish(_ machine: String) {
         guard !closed else { return }
         model.tab = .machines
-        model.path = []
+        model.path = [.machine(machine)]
         model.justPaired = true
         dismiss()
     }
