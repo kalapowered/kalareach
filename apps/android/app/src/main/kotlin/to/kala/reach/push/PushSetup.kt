@@ -25,7 +25,8 @@ object PushSetup {
         // A build without the messaging settings has no pushes.
         if (FirebaseApp.getApps(context).isEmpty()) return
         FirebaseMessaging.getInstance().token
-            .addOnSuccessListener { model.scope.launch { set(model, PushToken.Fcm(it)) } }
+            // Pushes may have been switched off while the token was fetched.
+            .addOnSuccessListener { if (wanted(context, model)) model.scope.launch { set(model, PushToken.Fcm(it)) } }
             // Never the token itself in the log.
             .addOnFailureListener { Log.w("kalareach", "no messaging token: ${it.message}") }
     }

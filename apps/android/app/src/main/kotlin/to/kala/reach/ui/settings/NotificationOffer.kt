@@ -12,6 +12,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -61,15 +63,21 @@ fun NotificationOffer(model: AppModel) {
             Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = Space.page).testTag("notification-offer"),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(Icons.Rounded.NotificationsActive, null, Modifier.padding(vertical = Space.xs).size(40.dp), tint = p.amberText)
-            Text(
-                stringResource(R.string.notify_title), Modifier.padding(top = Space.xs).semantics { heading() },
-                style = Type.sheetTitle, textAlign = TextAlign.Center,
-            )
-            Text(
-                stringResource(R.string.notify_why), Modifier.padding(top = Space.xs, bottom = Space.l),
-                style = Type.body, color = p.inkSecond, textAlign = TextAlign.Center,
-            )
+            // The words give way on a low screen; the buttons stay in reach.
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(Icons.Rounded.NotificationsActive, null, Modifier.padding(vertical = Space.xs).size(40.dp), tint = p.amberText)
+                Text(
+                    stringResource(R.string.notify_title), Modifier.padding(top = Space.xs).semantics { heading() },
+                    style = Type.sheetTitle, textAlign = TextAlign.Center,
+                )
+                Text(
+                    stringResource(R.string.notify_why), Modifier.padding(top = Space.xs, bottom = Space.l),
+                    style = Type.body, color = p.inkSecond, textAlign = TextAlign.Center,
+                )
+            }
             KalaButton(stringResource(R.string.allow_notifications), {
                 if (Build.VERSION.SDK_INT >= 33) {
                     ask.launch(Manifest.permission.POST_NOTIFICATIONS)

@@ -21,14 +21,6 @@ class Prefs(context: Context) {
             file.edit { putInt("textSize", textSize) }
         }
 
-    private var unlock by mutableStateOf(file.getBoolean("unlockBeforeAllow", true))
-    var unlockBeforeAllow: Boolean
-        get() = unlock
-        set(value) {
-            unlock = value
-            file.edit { putBoolean("unlockBeforeAllow", value) }
-        }
-
     private var needs by mutableStateOf(file.getBoolean("notifyNeeds", true))
     var notifyNeeds: Boolean
         get() = needs

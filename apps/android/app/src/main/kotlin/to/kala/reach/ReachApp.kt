@@ -9,16 +9,21 @@ import android.net.Network
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import java.io.File
 import kotlinx.coroutines.MainScope
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Prefs
 import to.kala.reach.push.Notifications
 import to.kala.reach.push.PushSetup
+import to.kala.reach.push.Unanswered
 
 class ReachApp : Application() {
     val prefs by lazy { Prefs(this) }
     val scope = MainScope()
     private var model: AppModel? = null
+
+    /** Whether the core is up. Main thread only. */
+    val hasModel get() = model != null
     private var front = false
     private var held = 0
 
@@ -47,6 +52,9 @@ class ReachApp : Application() {
         super.onCreate()
         CoreFactory.prepare(this)
         Notifications.channels(this)
+        Unanswered.report(this)
+        // Copies for messages that were never sent, left by a process that has ended.
+        File(cacheDir, "outgoing").deleteRecursively()
     }
 
     /** The one model of the process, with the core it stands on. Made when the first screen is. */

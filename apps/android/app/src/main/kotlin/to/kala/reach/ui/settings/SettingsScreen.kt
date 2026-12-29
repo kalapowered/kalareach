@@ -116,13 +116,6 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
             }
         }
 
-        item { SectionLabel(stringResource(R.string.safety)) }
-        item {
-            SwitchRow(stringResource(R.string.unlock_before_allow), stringResource(R.string.unlock_before_allow_note), prefs.unlockBeforeAllow) {
-                prefs.unlockBeforeAllow = it
-            }
-        }
-
         item { SectionLabel(stringResource(R.string.terminal)) }
         item {
             PlainRow(trailing = {

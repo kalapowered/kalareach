@@ -13,6 +13,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Base64
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -24,8 +25,10 @@ import to.kala.reach.model.Keys
 import to.kala.reach.model.OpenAsk
 import to.kala.reach.model.Prefs
 import to.kala.reach.model.SessionRef
+import java.security.MessageDigest
 import uniffi.kr_core.OpenedNote
 import uniffi.kr_core.openNote
+import uniffi.kr_wire.Note
 import uniffi.kr_wire.NoteWhat
 
 private const val NEEDS = "needs"
@@ -49,6 +52,17 @@ object Notifications {
 
     fun id(push: String) = push.hashCode()
 
+    private const val DAY = 24 * 3_600_000L
+
+    /** How old a note may be and still be shown. */
+    private const val OLDEST = 31 * DAY
+
+    /** The name a note is remembered by, whatever way its bytes are written down. */
+    private fun once(sealed: String): String {
+        val bytes = runCatching { Base64.decode(sealed.trim(), Base64.DEFAULT) }.getOrElse { sealed.toByteArray() }
+        return "seen." + Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes), Base64.NO_WRAP)
+    }
+
     /** A push has arrived: [sealed] is the note, [push] names the notification it belongs to. */
     fun show(context: Context, sealed: String, push: String, loud: Boolean) {
         channels(context)
@@ -62,6 +76,7 @@ object Notifications {
     }
 
     /** The note has been opened; [sealed] goes on with its buttons, to be opened again when one is used. */
+    @Synchronized
     fun shows(context: Context, opened: OpenedNote, sealed: String, push: String, loud: Boolean) {
         channels(context)
         val note = opened.note
@@ -69,7 +84,16 @@ object Notifications {
         // Pushes can arrive out of order; an older one never replaces or removes a newer one.
         val at = note.at.toLong()
         if (at < memory.getLong("at.$push", 0)) return
-        memory.edit { putLong("at.$push", at) }
+        // Whoever keeps an old push can send it again: it is too old, or it has been here before
+        // and its notification is gone.
+        val now = System.currentTimeMillis()
+        if (now - at > OLDEST) return
+        val once = once(sealed)
+        if (memory.contains(once) && !shown(context, push)) return
+        memory.edit {
+            putLong("at.$push", at)
+            putLong(once, now)
+        }
         prune(context)
         val prefs = Prefs(context)
         when (val what = note.what) {
@@ -83,12 +107,7 @@ object Notifications {
             is NoteWhat.Paired -> {}
             else -> if (!prefs.notifyNeeds) return
         }
-        val ask = when (val what = note.what) {
-            is NoteWhat.Permission -> what.ask
-            is NoteWhat.Question -> what.ask
-            is NoteWhat.NeedsYou -> what.ask
-            else -> null
-        }?.let { OpenAsk.key(note.machine, it) }
+        val ask = askOf(note)
         // Over already, even if the word that it is came first.
         if (ask != null && memory.contains("done.$ask")) return
         memory.edit {
@@ -99,19 +118,49 @@ object Notifications {
                 putStringSet(key, memory.getStringSet(key, emptySet())!! + push)
             }
         }
-        post(context, id(push), build(context, opened, sealed, push, loud, prefs).build())
+        post(context, id(push), build(context, opened, sealed, push, loud).build())
         Log.i("kalareach", "notification shown")
     }
 
-    /** The person is looking at this session now. */
-    fun seen(context: Context, ref: SessionRef) {
+    /** The ask a note is about, as it is kept: under its machine and its id. */
+    private fun askOf(note: Note): String? = when (val what = note.what) {
+        is NoteWhat.Permission -> what.ask
+        is NoteWhat.Question -> what.ask
+        is NoteWhat.NeedsYou -> what.ask
+        else -> null
+    }?.let { OpenAsk.key(note.machine, it) }
+
+    /** Puts the ask back with its buttons after a tap that could not count, saying why. */
+    @Synchronized
+    fun again(context: Context, tap: Tap, why: Int, ownPrompt: Boolean) {
+        val opened = runCatching { openNote(tap.sealed, Keys(context)) }.getOrNull() ?: return
+        val ask = askOf(opened.note)
+        if (ask != null && memory(context).contains("done.$ask")) return cancel(context, tap.push)
+        val built = build(context, opened, tap.sealed, tap.push, loud = true, ownPrompt)
+        post(context, id(tap.push), built.setSubText(context.getString(why)).build())
+    }
+
+    private fun shown(context: Context, push: String) =
+        context.getSystemService(NotificationManager::class.java).activeNotifications.any { it.id == id(push) }
+
+    /**
+     * The person is looking at this session now, with the ask [asked] on screen: that ask's
+     * notification is seen, and those that ask nothing. Another ask of the session keeps its own.
+     */
+    @Synchronized
+    fun seen(context: Context, ref: SessionRef, asked: String?) {
         val memory = memory(context)
         val key = "session.${ref.machine}/${ref.session}"
-        memory.getStringSet(key, emptySet())!!.forEach { cancel(context, it) }
-        memory.edit { remove(key) }
+        val (gone, kept) = memory.getStringSet(key, emptySet())!!.partition {
+            val ask = memory.getString("ask.$it", null)
+            ask == null || ask == asked
+        }
+        gone.forEach { cancel(context, it) }
+        memory.edit { if (kept.isEmpty()) remove(key) else putStringSet(key, kept.toSet()) }
     }
 
     /** An ask is over, answered in the app or elsewhere: its notification goes. */
+    @Synchronized
     fun answered(context: Context, machine: String, id: String) {
         val ask = OpenAsk.key(machine, id)
         val memory = memory(context)
@@ -121,6 +170,7 @@ object Notifications {
     }
 
     /** An ask was answered from its notification, which now shows the outcome and stays. */
+    @Synchronized
     fun answeredHere(context: Context, machine: String, id: String) {
         val ask = OpenAsk.key(machine, id)
         val memory = memory(context)
@@ -132,12 +182,13 @@ object Notifications {
     private fun done(context: Context, ask: String) =
         memory(context).edit { putLong("done.$ask", System.currentTimeMillis()) }
 
-    /** Forgets what is a week old, so that the file stays small. */
+    /** Forgets what no push can bring back any more, so that the file stays small. */
     private fun prune(context: Context) {
         val memory = memory(context)
         val all = memory.all
         if (all.size < 300) return
-        val old = System.currentTimeMillis() - 7 * 24 * 3_600_000L
+        // A day longer than a note is shown, so that none is forgotten while it could still come.
+        val old = System.currentTimeMillis() - OLDEST - DAY
         val gone = all.filter { (_, value) -> value is Long && value < old }.keys
         memory.edit {
             for (key in gone) {
@@ -175,12 +226,15 @@ object Notifications {
         .setContentIntent(open(context, null, null))
         .setAutoCancel(true)
 
-    fun open(context: Context, machine: String?, session: String?): PendingIntent {
+    fun open(context: Context, machine: String?, session: String?, ask: String? = null): PendingIntent {
         val intent = Intent(context, MainActivity::class.java)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            .setData(Uri.Builder().scheme("kr").authority("open").appendPath(machine.orEmpty()).appendPath(session.orEmpty()).build())
+            .setData(
+                Uri.Builder().scheme("kr").authority("open")
+                    .appendPath(machine.orEmpty()).appendPath(session.orEmpty()).appendPath(ask.orEmpty()).build())
         if (machine != null) intent.putExtra(MainActivity.OPEN_MACHINE, machine)
         if (session != null) intent.putExtra(MainActivity.OPEN_SESSION, session)
+        if (ask != null) intent.putExtra(MainActivity.OPEN_ASK, ask)
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
@@ -190,7 +244,7 @@ object Notifications {
         sealed: String,
         push: String,
         loud: Boolean,
-        prefs: Prefs,
+        ownPrompt: Boolean = false,
     ): NotificationCompat.Builder {
         val note = opened.note
         val what = note.what
@@ -211,22 +265,25 @@ object Notifications {
                     .build())
             .setSilent(!loud)
         val session = note.session.ifEmpty { null }
-        b.setContentIntent(open(context, note.machine, session))
+        // Which ask a tap on it is about, so that the session shows that one first.
+        val asked = askOf(note)
+        b.setContentIntent(open(context, note.machine, session, asked))
         if (what is NoteWhat.Finished) b.setAutoCancel(true)
 
         fun tap(act: String, value: String? = null, question: String? = null) =
             Tap(sealed, push, act, value, question)
 
-        /** A button that only an unlocked phone may press, and by default only after a fingerprint. */
-        fun guarded(label: String, tap: Tap): NotificationCompat.Action {
-            val intent = if (prefs.unlockBeforeAllow) confirm(context, tap, note.body) else tap.service(context)
-            return NotificationCompat.Action.Builder(0, label, intent)
-                .setAuthenticationRequired(!prefs.unlockBeforeAllow)
-                .build()
-        }
+        /**
+         * A button that counts only on an unlocked phone: the system asks for the unlock. After a
+         * phone that didn't, the button asks itself.
+         */
+        fun guarded(label: String, tap: Tap): NotificationCompat.Action = NotificationCompat.Action
+            .Builder(0, label, if (ownPrompt) confirm(context, tap, note.body) else tap.service(context))
+            .setAuthenticationRequired(!ownPrompt)
+            .build()
 
         fun openButton() {
-            b.addAction(NotificationCompat.Action.Builder(0, context.getString(R.string.open), open(context, note.machine, session)).build())
+            b.addAction(NotificationCompat.Action.Builder(0, context.getString(R.string.open), open(context, note.machine, session, asked)).build())
         }
 
         when (what) {

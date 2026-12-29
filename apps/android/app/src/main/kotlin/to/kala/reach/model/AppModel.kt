@@ -100,9 +100,12 @@ class AppModel(
 
     fun look(ref: SessionRef?) {
         onScreen = ref
-        // Its notification has been seen.
-        ref?.let { Notifications.seen(context, it) }
+        // Its notifications have been seen, as far as the screen shows them.
+        ref?.let { Notifications.seen(context, it, wantAsk ?: cards(it).firstOrNull()?.id) }
     }
+
+    /** The ask of a tapped notification: its card comes first. */
+    var wantAsk by mutableStateOf<String?>(null)
 
     /** The new-session sheet, and the machine it starts on. */
     var newSession by mutableStateOf<NewSession?>(null)
@@ -187,7 +190,7 @@ class AppModel(
         for (open in held) {
             if (open.ref == ref && cards.none { it.id == open.id }) cards.add(0, open)
         }
-        return cards
+        return cards.sortedByDescending { it.id == wantAsk }
     }
 
     // Answers.

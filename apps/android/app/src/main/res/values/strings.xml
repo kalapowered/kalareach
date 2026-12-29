@@ -15,6 +15,11 @@
     <string name="allowed">Allowed</string>
     <string name="already_answered_by">%1$s already answered: %2$s</string>
     <string name="already_answered_there">Already answered on the computer: %1$s</string>
+    <string name="already_answered_by_secret">%1$s already answered</string>
+    <string name="already_answered_there_secret">Already answered on the computer</string>
+    <string name="too_long">Too long to show here</string>
+    <string name="app_now_on">%1$s is now on %2$s</string>
+    <string name="scroll_to_allow">Read to the end to allow</string>
     <string name="and_more_waiting">and %1$d more waiting</string>
     <string name="another_folder">Another folder</string>
     <string name="answer_on_computer">Answer this one on the computer.</string>
@@ -56,6 +61,8 @@
     <string name="denied">Denied</string>
     <string name="deny">Deny</string>
     <string name="didnt_reach">That didn’t reach %1$s. Open the app to try again.</string>
+    <string name="answer_unconfirmed">%1$s didn’t confirm your answer. Open the app to check.</string>
+    <string name="answer_unconfirmed_closed">Your answer may not have arrived. Open the app to check.</string>
     <string name="didnt_save">The file couldn’t be saved there.</string>
     <string name="didnt_start">KalaReach couldn’t start on this phone.</string>
     <string name="didnt_work">That didn’t work.</string>
@@ -104,6 +111,7 @@
     <string name="move_up">Move up</string>
     <string name="needs_you">Needs you</string>
     <string name="new_session">New session</string>
+    <string name="new_terminal">New terminal</string>
     <string name="new_session_on">New session on %1$s</string>
     <string name="next_session">Next session</string>
     <string name="next_word">Next word</string>
@@ -169,7 +177,6 @@
     <string name="run_on_computer">Run this on your computer</string>
     <string name="running">Running</string>
     <string name="running_now">Running</string>
-    <string name="safety">Safety</string>
     <string name="save">Save</string>
     <string name="save_to_phone">Save to the phone</string>
     <string name="say_what_to_do">Say what to do.</string>
@@ -224,8 +231,6 @@
     <string name="screen_coming">Nothing to show here yet.</string>
     <string name="type_or_start">Type a command, or start something.</string>
     <string name="type_the_code">Type the code</string>
-    <string name="unlock_before_allow">Unlock before Allow</string>
-    <string name="unlock_before_allow_note">For Allow in a notification: fingerprint or screen lock</string>
     <string name="unpin">Unpin</string>
     <string name="up">Up</string>
     <string name="update_app">Update KalaReach to reach this machine.</string>

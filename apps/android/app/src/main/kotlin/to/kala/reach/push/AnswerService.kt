@@ -6,19 +6,23 @@
 package to.kala.reach.push
 
 import android.app.KeyguardManager
-import android.app.Notification
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
+import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.kala.reach.R
 import to.kala.reach.ReachApp
@@ -34,8 +38,11 @@ import uniffi.kr_wire.QuestionReply
 /** How long connecting and hearing back may take. */
 private const val SECONDS = 15u
 
+/** The foreground's own notification. An outcome never goes there: the system would take it along. */
+private const val WORKING = 1
+
 /** What became of a tap. Not [final] means that the person should open the app. */
-private data class Outcome(val words: String, val final: Boolean, val note: OpenedNote?)
+private data class Outcome(val words: String, val final: Boolean)
 
 /**
  * It stays in the foreground until every tap has its outcome, so that the system neither blocks its
@@ -45,98 +52,140 @@ class AnswerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /** The taps on their way, by notification. Main thread only. */
-    private val sending = LinkedHashMap<Int, Pending>()
+    private val sending = LinkedHashMap<String, Pending>()
+    private var latest = 0
 
-    private class Pending(val tap: Tap, val notification: Notification, val release: () -> Unit)
+    private class Pending(val tap: Tap, val note: OpenedNote?, val release: () -> Unit)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latest = startId
         val tap = intent?.let(Tap::from)
         val typed = intent?.let(RemoteInput::getResultsFromIntent)?.getCharSequence(REPLY)?.toString()?.trim()
-        val id = tap?.let { Notifications.id(it.push) } ?: 1
         Notifications.channels(this)
-        val working = Notifications.builder(this)
-            .setContentTitle(getString(if (tap?.act == Tap.REMOVE) R.string.removing else R.string.sending_answer))
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setProgress(0, 0, true)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .build()
-        // Every start has to be answered with a foreground notification; the first one keeps it.
-        val first = sending.entries.firstOrNull()
-        foreground(first?.key ?: id, first?.value?.notification ?: working)
-        if (tap == null || sending.containsKey(id)) {
-            if (sending.isEmpty()) stopSelf()
+        val title = getString(if (tap?.act == Tap.REMOVE) R.string.removing else R.string.sending_answer)
+        // Every start has to be answered with a foreground notification. The system holds this one
+        // back for the few seconds that sending takes; the ask's own notification says "Sending".
+        startForeground(
+            WORKING,
+            working(title).setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED).build(),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE,
+        )
+        if (tap == null || tap.push in sending) {
+            rest()
             return START_NOT_STICKY
         }
-        if (first != null) Notifications.post(this, id, working)
+        if (tap.act == Tap.TEXT && typed.isNullOrBlank()) {
+            Notifications.again(this, tap, R.string.type_answer, ownPrompt = false)
+            rest()
+            return START_NOT_STICKY
+        }
+        Notifications.post(this, Notifications.id(tap.push), working(title).build())
         val app = application as ReachApp
         // Removing a phone goes over the core's own connections.
         if (tap.act == Tap.REMOVE) runCatching { app.model(null) }
-        sending[id] = Pending(tap, working, app.hold())
+        val note = runCatching { openNote(tap.sealed, Keys(this)) }.getOrNull()
+        Unanswered.add(this, tap.push, note?.note?.title)
+        sending[tap.push] = Pending(tap, note, app.hold())
         scope.launch {
-            val outcome = send(tap, typed)
-            withContext(Dispatchers.Main) { finish(id, outcome) }
+            // The system asks for the unlock on these buttons; only a phone that didn't is asked
+            // by us. Deny counts on a locked phone.
+            val outcome = if (!tap.confirmed && tap.act != Tap.DENY && stillLocked()) null else send(tap, note, typed)
+            withContext(Dispatchers.Main) { finish(tap.push, outcome) }
         }
         return START_NOT_STICKY
     }
 
-    private fun foreground(id: Int, notification: Notification) =
-        startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE)
+    private fun working(title: String) = Notifications.builder(this)
+        .setContentTitle(title)
+        .setOnlyAlertOnce(true)
+        .setSilent(true)
+        .setProgress(0, 0, true)
 
-    private suspend fun send(tap: Tap, typed: String?): Outcome {
-        val keys = Keys(applicationContext)
-        var note: OpenedNote? = null
+    /** The system's own unlock can take a moment to be known here. */
+    private suspend fun stillLocked(): Boolean {
+        val guard = getSystemService(KeyguardManager::class.java)
+        repeat(15) {
+            if (!guard.isDeviceLocked) return false
+            delay(100)
+        }
+        return guard.isDeviceLocked
+    }
+
+    private suspend fun send(tap: Tap, note: OpenedNote?, typed: String?): Outcome {
+        val opened = note ?: return didNotReach(null)
         return try {
-            val opened = openNote(tap.sealed, keys).also { note = it }
-            // Only Deny counts on a locked phone without our own check: the system asks for the
-            // unlock on its buttons, but other apps that press them don't.
-            if (!tap.confirmed && tap.act != Tap.DENY && getSystemService(KeyguardManager::class.java).isDeviceLocked) {
-                return Outcome(getString(R.string.unlock_to_answer), false, note)
-            }
+            val app = application as ReachApp
             if (tap.act == Tap.REMOVE) {
-                val model = withContext(Dispatchers.Main) { (application as ReachApp).model(null) }
+                val model = withContext(Dispatchers.Main) { app.model(null) }
                 model.core.removePhone(opened.note.machine, tap.value!!)
-                Outcome(getString(R.string.removed), true, note)
+                Outcome(getString(R.string.removed), true)
             } else {
                 val answer = when (tap.act) {
                     Tap.ALLOW -> Answer.Allow(null)
                     Tap.DENY -> Answer.Deny(null)
                     Tap.CHOICE -> Answer.Replies(listOf(QuestionReply(tap.question!!, listOf(tap.value!!), null)))
-                    else -> Answer.Replies(listOf(QuestionReply(tap.question!!, emptyList(), typed.orEmpty())))
+                    else -> Answer.Replies(listOf(QuestionReply(tap.question!!, emptyList(), typed)))
                 }
-                answerFromPush(opened.note, answer, SECONDS, keys)
+                val keys = Keys(applicationContext)
+                // With the app's core up, answers go over its connections. Without it each one
+                // connects by itself, and two at once would push each other off the relay.
+                if (withContext(Dispatchers.Main) { app.hasModel }) {
+                    answerFromPush(opened.note, answer, SECONDS, keys)
+                } else {
+                    alone.withLock { answerFromPush(opened.note, answer, SECONDS, keys) }
+                }
                 Outcome(
                     getString(
                         when (tap.act) {
                             Tap.ALLOW -> R.string.allowed
                             Tap.DENY -> R.string.denied
                             else -> R.string.sent
-                        }), true, note)
+                        }), true)
             }
         } catch (e: Trouble.Refused) {
             // Somebody was faster, or the question is gone: the machine says which.
-            Outcome(e.text.removeSuffix("."), true, note)
+            Outcome(e.text.removeSuffix("."), true)
+        } catch (e: Trouble.NotPaired) {
+            Outcome(e.text, true)
+        } catch (e: Trouble.NoAnswer) {
+            unconfirmed(opened)
         } catch (e: Exception) {
-            didNotReach(note)
+            didNotReach(opened)
         }
     }
 
     private fun didNotReach(note: OpenedNote?) =
-        Outcome(getString(R.string.didnt_reach, note?.machine ?: getString(R.string.your_computer)), false, note)
+        Outcome(getString(R.string.didnt_reach, note?.machine ?: getString(R.string.your_computer)), false)
 
-    private fun finish(id: Int, outcome: Outcome) {
-        val done = sending.remove(id) ?: return
+    /** It may have arrived: the machine just didn't say. */
+    private fun unconfirmed(note: OpenedNote?) =
+        Outcome(getString(R.string.answer_unconfirmed, note?.machine ?: getString(R.string.your_computer)), false)
+
+    private fun finish(push: String, outcome: Outcome?) {
+        val done = sending.remove(push) ?: return
         done.release()
-        Log.i("kalareach", "tap ${done.tap.act}: ${if (outcome.final) "answered" else "did not reach"}")
-        // Before the outcome is posted: the foreground notification goes with the foreground.
-        val next = sending.entries.firstOrNull()
-        if (next != null) foreground(next.key, next.value.notification) else stopForeground(STOP_FOREGROUND_DETACH)
-        post(id, outcome)
-        if (next == null) stopSelf()
+        Log.i("kalareach", "tap ${done.tap.act}: " + when {
+            outcome == null -> "still locked"
+            outcome.final -> "answered"
+            else -> "did not reach"
+        })
+        if (outcome == null) {
+            Notifications.again(this, done.tap, R.string.unlock_to_answer, ownPrompt = true)
+        } else {
+            post(push, done.note, outcome)
+        }
+        Unanswered.remove(this, push)
+        rest()
     }
 
-    private fun post(id: Int, outcome: Outcome) {
-        val note = outcome.note
+    /** Leaves the foreground when nothing is on its way, unless another start is already queued. */
+    private fun rest() {
+        if (sending.isNotEmpty()) return
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelfResult(latest)
+    }
+
+    private fun post(push: String, note: OpenedNote?, outcome: Outcome) {
         // A later word from the machine that this ask is over must not take the outcome away.
         if (outcome.final && note != null) {
             when (val what = note.note.what) {
@@ -155,15 +204,12 @@ class AnswerService : Service() {
         note?.let {
             result.setContentIntent(Notifications.open(applicationContext, it.note.machine, it.note.session.ifEmpty { null }))
         }
-        Notifications.post(applicationContext, id, result.build())
+        Notifications.post(applicationContext, Notifications.id(push), result.build())
     }
 
     /** A short service may run a few minutes; what has no outcome by then says so. */
     override fun onTimeout(startId: Int) {
-        val keys = Keys(applicationContext)
-        for ((id, pending) in sending.toList()) {
-            finish(id, didNotReach(runCatching { openNote(pending.tap.sealed, keys) }.getOrNull()))
-        }
+        for ((push, pending) in sending.toList()) finish(push, unconfirmed(pending.note))
         stopSelf()
     }
 
@@ -175,4 +221,43 @@ class AnswerService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private companion object {
+        val alone = Mutex()
+    }
+}
+
+/**
+ * The taps that have no outcome yet, written down so that one is not lost when the app ends while
+ * sending it. Nothing is sent again by itself.
+ */
+object Unanswered {
+    private fun file(context: Context) = context.getSharedPreferences("sending", Context.MODE_PRIVATE)
+
+    fun add(context: Context, push: String, title: String?) =
+        file(context).edit(commit = true) { putString(push, title ?: "") }
+
+    fun remove(context: Context, push: String) = file(context).edit { remove(push) }
+
+    /** At the start of the process: what is still written down never got its outcome. */
+    fun report(context: Context) {
+        val left = file(context).all
+        if (left.isEmpty()) return
+        Notifications.channels(context)
+        val words = context.getString(R.string.answer_unconfirmed_closed)
+        for ((push, title) in left) {
+            Notifications.post(
+                context,
+                Notifications.id(push),
+                Notifications.builder(context)
+                    .setContentTitle((title as? String)?.ifEmpty { null } ?: context.getString(R.string.app_name))
+                    .setContentText(words)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(words))
+                    .setContentIntent(Notifications.open(context, null, null))
+                    .setAutoCancel(true)
+                    .build(),
+            )
+        }
+        file(context).edit { clear() }
+    }
 }

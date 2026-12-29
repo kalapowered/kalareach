@@ -89,6 +89,11 @@ fun Root(model: AppModel) {
         LaunchedEffect(nav) {
             model.gone.collect { follow(nav, it) }
         }
+        // The offer of notifications, again, if the app ended before the person answered it.
+        val home = entry?.destination?.route == "home"
+        LaunchedEffect(home, model.hasMachines) {
+            if (home && model.hasMachines && !model.prefs.askedNotifications) model.offerNotifications = true
+        }
         LaunchedEffect(entry) {
             val e = entry
             model.look(if (e?.destination?.route == SESSION) SessionRef(e.arg("machine"), e.arg("session")) else null)

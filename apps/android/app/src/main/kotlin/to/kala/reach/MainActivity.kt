@@ -24,16 +24,19 @@ class MainActivity : ComponentActivity() {
         val app = application as ReachApp
         val made = runCatching { app.model(intent.getStringExtra("fake")) }
         model = made.getOrNull()
+        // The navigation library follows a link that comes with the intent by itself, to any screen
+        // and with any argument, and any app on the phone can send one. Only handle() reads it.
+        val asked = intent
+        intent = Intent(this, MainActivity::class.java)
         setContent {
             val model = model
             if (model != null) Root(model) else Failed(made.exceptionOrNull()?.let(::troubleWords))
         }
-        if (savedInstanceState == null) handle(intent)
+        if (savedInstanceState == null) handle(asked)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
         handle(intent)
     }
 
@@ -42,9 +45,13 @@ class MainActivity : ComponentActivity() {
         val link = intent.data?.takeIf { it.scheme == Brand.PAIR_SCHEME }
         val machine = intent.getStringExtra(OPEN_MACHINE)
         val session = intent.getStringExtra(OPEN_SESSION)
+        val ask = intent.getStringExtra(OPEN_ASK)
         when {
             link != null -> model.go(Go.Pair(scan = false, link = link.toString()))
-            machine != null && session != null -> model.go(Go.Open(SessionRef(machine, session)))
+            machine != null && session != null -> {
+                model.wantAsk = ask
+                model.go(Go.Open(SessionRef(machine, session)))
+            }
             machine != null -> model.go(Go.Machine(machine))
             else -> CoreFactory.start(this, intent, model)
         }
@@ -53,5 +60,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val OPEN_MACHINE = "open.machine"
         const val OPEN_SESSION = "open.session"
+        const val OPEN_ASK = "open.ask"
     }
 }
