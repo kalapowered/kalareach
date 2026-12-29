@@ -10,8 +10,28 @@ if [ -x @ROOT@/bin/kr ] && [[ -O @ROOT@ || $OSTYPE == msys ]]; then
     *) PATH=@ROOT@/bin:$PATH ;;
   esac
   # A shell that was given a command or a script runs that, in the terminal it was opened in.
-  # (bash 3.2 doesn't say that it was given a script.)
-  if [[ $- == *i* && -t 0 && -t 1 && -z ${BASH_EXECUTION_STRING-} && (! -f $0 || $0 -ef $BASH) ]]; then
+  # bash 3.2 reads its start files before it takes up a script, so there only its arguments tell.
+  __kr_script() {
+    ((BASH_VERSINFO[0] < 4)) && [[ $- != *s* ]] || return 1
+    local line words word skip=
+    line=$(/bin/ps -ww -o args= -p $$ 2>/dev/null)
+    read -r -a words <<<"${line#"$0"}"
+    ((${#words[@]})) || return 1
+    for word in "${words[@]}"; do
+      if [[ -n $skip ]]; then
+        skip=
+        continue
+      fi
+      case $word in
+        --rcfile | --init-file | [-+]*[oO]) skip=1 ;;
+        [-+]*) ;;
+        *) return 0 ;;
+      esac
+    done
+    return 1
+  }
+  if [[ $- == *i* && -t 0 && -t 1 && -z ${BASH_EXECUTION_STRING-} && (! -f $0 || $0 -ef $BASH) ]] &&
+    ! __kr_script; then
     if [[ $OSTYPE == msys ]]; then
       # Git Bash. kr says whether this console is a session already: a variable alone doesn't,
       # because a window that was opened from a session inherits it.
@@ -27,4 +47,5 @@ if [ -x @ROOT@/bin/kr ] && [[ -O @ROOT@ || $OSTYPE == msys ]]; then
       . @ROOT@/shell/join.bash
     fi
   fi
+  unset -f __kr_script
 fi

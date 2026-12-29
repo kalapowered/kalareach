@@ -384,6 +384,11 @@ fn check(shell: &str) {
         let mut window = Window::with(&home, shell, &["-i", "job.sh"]);
         window.expect("ran=.");
         assert_eq!(window.closed().code(), Some(0), "{shell}");
+        // What an option takes is no script.
+        let mut window = Window::with(&home, shell, &["-o", "physical", "-i"]);
+        window.line("[ -n \"$KR_SESSION\" ] && echo opt$((6*7)); exit");
+        window.expect("opt42");
+        assert_eq!(window.closed().code(), Some(0), "{shell}");
     }
 
     a_window_for_a_phone(&home, shell);
