@@ -21,10 +21,7 @@ const FOLLOWS: Duration = Duration::from_secs(3);
 /// Puts the question on the phone and in the conversation. Sending on the returned end says that
 /// it was answered at the terminal.
 pub fn ask(cx: &Cx, screen: &Screen, pid: u32, id: String) -> oneshot::Sender<()> {
-    let title = format!(
-        "Claude Code asks: do you trust the files in {}?",
-        named(system::folder_of(pid).as_deref())
-    );
+    let title = format!("Do you trust the files in {}?", named(system::folder_of(pid).as_deref()));
     let item = format!("ask:{id}");
     let line =
         What::Asked { ask: id.clone(), title: title.clone(), detail: String::new(), reply: None };
