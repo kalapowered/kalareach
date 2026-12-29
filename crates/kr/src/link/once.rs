@@ -104,7 +104,10 @@ impl Once {
                         let got = work.await;
                         let mut state = lock(&shared);
                         state.append(&id, at, Some(got.clone()));
-                        state.entries.insert(id, Entry::Done(got.clone()));
+                        // Unless it was forgotten while it ran.
+                        if let Some(entry) = state.entries.get_mut(&id) {
+                            *entry = Entry::Done(got.clone());
+                        }
                         drop(state);
                         done.send_replace(Some(got));
                     });

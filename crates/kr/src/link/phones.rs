@@ -189,11 +189,10 @@ impl Phones {
         let Some(entry) = state.list.iter_mut().find(|entry| entry.pairing == pairing) else {
             return;
         };
-        if entry.seen.is_none_or(|seen| now.saturating_sub(seen) >= SEEN_AGAIN) {
-            entry.seen = Some(now);
+        let write = entry.seen.is_none_or(|seen| now.saturating_sub(seen) >= SEEN_AGAIN);
+        entry.seen = Some(now);
+        if write {
             self.write_or_log(&state.list);
-        } else {
-            entry.seen = Some(now);
         }
     }
 
