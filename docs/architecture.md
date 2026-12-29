@@ -71,6 +71,8 @@ Pairing codes are valid for five minutes, can be used once and support three seq
 
 Removing a phone immediately disconnects it. Removing a computer on the phone instructs it to remove the phone and revokes its push token.
 
+Signing in with the same email address on a computer and a phone can introduce them to each other, but gives nobody control: a human still verifies a short number on two screens to authorize it. A trusted phone can sign to admit a new phone, with each computer independently verifying that signature. Our server just relays messages. Details in [accounts.md](accounts.md).
+
 ## The connection
 
 We use iroh 1.x with two relay names of our own built in, but no public relays or advertised addresses or discovery. A computer is on the first relay and moves to the second only while the first does not answer, so that an app that knows one name still finds it; a phone tries both. A computer on the second relay asks for the first every 10 seconds and goes back as soon as it answers, without cutting a connection; until then a phone with the release before, which knows only the first, shows the computer as away unless the two are connected directly. Phones can contact computers using their key and the relay names, with iroh upgrading to direct connections where possible. All traffic is end-to-end encrypted, including from the relay (although it can see keys, addresses and sizes).

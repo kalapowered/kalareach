@@ -28,7 +28,8 @@
 //! phone <folder> remove <id>
 //! ```
 //!
-//! The last three but one show numbers: write the one to tap into `<folder>/pick`.
+//! The last three but one show numbers: write the one to tap into `<folder>/pick`. `PHONE` in the
+//! environment names the phone.
 
 use kr_core::*;
 use kr_wire::{Answer, AskWhat, Item, QuestionReply, ScreenText, Session, TermSize, When};
@@ -377,7 +378,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(folder.join("keys")).map_err(|e| e.to_string())?;
     let setup = CoreSetup {
         folder: folder.join("core").to_string_lossy().into_owned(),
-        phone: "Test phone".into(),
+        phone: std::env::var("PHONE").unwrap_or_else(|_| "Test phone".into()),
         system: "iOS 27.2".into(),
         version: "0.1.0 (1)".into(),
     };
@@ -411,7 +412,9 @@ async fn signing(
     let pick = folder.join("pick");
     match command {
         "send-code" => core.send_code(arg(0)?).await.map_err(trouble)?,
-        "sign-in" => core.sign_in(arg(0)?, arg(1)?).await.map_err(trouble)?,
+        "sign-in" => {
+            core.sign_in(arg(0)?, arg(1)?).await.map_err(trouble)?;
+        }
         "sign-out" => core.sign_out().await.map_err(trouble)?,
         "delete-account" => core.delete_account().await.map_err(trouble)?,
         "account" => core.refresh_account().await.map_err(trouble)?,

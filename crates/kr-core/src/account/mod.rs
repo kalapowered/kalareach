@@ -222,7 +222,7 @@ async fn send_code(shared: &Shared, email: &str) -> Result<(), Trouble> {
     server.send_code(shared.net.key(), email.trim()).await.map_err(trouble)
 }
 
-async fn sign_in(shared: &Arc<Shared>, email: &str, code: &str) -> Result<(), Trouble> {
+async fn sign_in(shared: &Arc<Shared>, email: &str, code: &str) -> Result<AccountCard, Trouble> {
     let (_endpoint, server) = server(shared).await?;
     let name = plain_name(&shared.setup.phone, "Phone");
     let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
@@ -237,7 +237,7 @@ async fn sign_in(shared: &Arc<Shared>, email: &str, code: &str) -> Result<(), Tr
     change(shared, |written| *written = written.left());
     // Waits for it, so that the screen that comes next knows who else is there.
     let _ = sync::refresh(shared).await;
-    Ok(())
+    Ok(card(shared))
 }
 
 /// Forgets the sign-in here. What this phone was let into stays.
@@ -309,7 +309,8 @@ impl Core {
         self.on_runtime(async move { send_code(&shared, &email).await }).await
     }
 
-    pub async fn sign_in(&self, email: String, code: String) -> Result<(), Trouble> {
+    /// Returns the account as it is then: the watcher may hear of it a moment later.
+    pub async fn sign_in(&self, email: String, code: String) -> Result<AccountCard, Trouble> {
         let shared = self.shared.clone();
         self.on_runtime(async move { sign_in(&shared, &email, &code).await }).await
     }
