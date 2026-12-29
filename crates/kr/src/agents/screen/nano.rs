@@ -53,8 +53,12 @@ pub fn read(view: &View) -> Option<Read> {
     let rest = head.strip_prefix(if pico { "UW PICO" } else { "GNU nano" })?.trim_start();
     let (version, rest) = rest.split_once(' ').unwrap_or((rest, ""));
     let name = rest.trim().trim_start_matches("File:").trim_start();
-    let modified = name.ends_with("Modified") || name.ends_with('*');
-    let name = name.trim_end_matches("Modified").trim_end_matches('*').trim_end();
+    // Set apart from the name, so that a file called `lastModified` isn't taken for a changed one.
+    let modified = name == "Modified" || name.ends_with(" Modified") || name.ends_with('*');
+    let name = match modified {
+        true => name.trim_end_matches("Modified").trim_end_matches('*').trim_end(),
+        false => name,
+    };
     let name = if name == "New Buffer" { "" } else { name };
 
     // pico and nano before version 5 leave a row empty under the title.
@@ -93,7 +97,9 @@ pub fn read(view: &View) -> Option<Read> {
     let used = (top..bottom).rev().find(|&row| view.row_end(row as u16) > 0);
     let used = used.map_or(0, |row| row + 1 - top);
     rows.truncate(used.max(cursor.map_or(0, |cursor| cursor.row as usize + 1)));
-    let screen = ScreenText { title: name.to_owned(), rows, cursor, status };
+    // The file's own name: a path, as of a file sent from a phone, is too long for a title.
+    let file = name.rsplit('/').find(|part| !part.is_empty()).unwrap_or_default();
+    let screen = ScreenText { title: file.to_owned(), rows, cursor, status };
     let menu = !old;
     let state = State { pico, menu, prompt, named: !name.is_empty(), modified };
     Some(Read { screen, state, top: top as u16 })
