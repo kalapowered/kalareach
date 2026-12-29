@@ -20,7 +20,8 @@ final class NeedsYouPresenter {
         let host = UIHostingController(rootView: AnyView(EmptyView()))
         host.rootView = AnyView(
             NeedsYouView(
-                close: { [weak host] in host?.dismiss(animated: true) },
+                // From below, so that a sheet of this one's own goes with it.
+                close: { [weak host] in host?.presentingViewController?.dismiss(animated: true) },
                 measured: { [weak self, weak host] height in
                     self?.height = height
                     host?.sheetPresentationController?.animateChanges {
