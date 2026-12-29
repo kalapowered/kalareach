@@ -218,6 +218,7 @@ class Round:
         check(ask["what"]["is"] == "question", ask["what"])
         question = ask["what"]["questions"][0]
         check("trust the files in" in question["text"], question)
+        check("can run code without asking" in question["text"], question)
         check([choice["id"] for choice in question["choices"]] == ["yes", "no"], question)
         return ask
 
@@ -402,6 +403,7 @@ def home_folder(r):
     r.desk(*HOME_COMMAND, "enter")
     ask = r.trust_ask()
     check("your home folder" in ask["what"]["questions"][0]["text"], ask["what"])
+    check("for this session only" in ask["what"]["questions"][0]["text"], ask["what"])
     reply = r.say_later("This is never typed.")
     time.sleep(2)
     r.trust(ask, "no")

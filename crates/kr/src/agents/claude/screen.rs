@@ -76,6 +76,20 @@ fn packed_each(rows: &[&String]) -> String {
     chars.filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
 
+/// What the question about a folder says beside itself, in short words: only what it really shows.
+pub fn trust_facts(rows: &[String]) -> String {
+    let shown = packed(rows);
+    let shown = shown.rsplit_once("trustthisfolder?").map_or(shown.as_str(), |(_, below)| below);
+    let mut facts = String::new();
+    if shown.contains("runcodewithoutasking") {
+        facts.push_str(" Files there can run code without asking.");
+    }
+    if shown.contains("thissessiononly") {
+        facts.push_str(" A yes lasts for this session only.");
+    }
+    facts
+}
+
 /// A dialog stands where the prompt and its footer stand, so a screen with the footer has none:
 /// the words on it are a part of the conversation.
 pub fn dialog(rows: &[String]) -> Option<&'static Dialog> {
@@ -292,6 +306,13 @@ mod tests {
         );
         let trust = "  Trust this folder?\n  Yes, I trust  this folder\n  enter to  confirm";
         assert!(dialog(&rows(trust)).is_some());
+        let home = "Trust this folder?\n/home/sam\nThis is your home folder, so Yes lasts for this\n\
+                    session only.\nFiles here can run code without asking. Learn more\n\u{276f} No, exit";
+        assert_eq!(
+            trust_facts(&rows(home)),
+            " Files there can run code without asking. A yes lasts for this session only."
+        );
+        assert_eq!(trust_facts(&rows("Trust this folder?\n/tmp/x\n\u{276f} No, exit")), "");
         assert!(dialog(&rows("❯ a prompt")).is_none());
     }
 }

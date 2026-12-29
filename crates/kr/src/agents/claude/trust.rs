@@ -26,7 +26,8 @@ pub fn ask(cx: &Cx, screen: &Screen, pid: u32, id: String) -> oneshot::Sender<()
     let line =
         What::Asked { ask: id.clone(), title: title.clone(), detail: String::new(), reply: None };
     cx.put(item.clone(), line);
-    let ticket = cx.ask(id.clone(), "Claude Code", question(title.clone()));
+    let beside = screen::trust_facts(&screen.rows());
+    let ticket = cx.ask(id.clone(), "Claude Code", question(format!("{title}{beside}")));
     let (settle, settled) = oneshot::channel();
     let asked = Asked { id, item, title };
     let dialog = Dialog { cx: cx.clone(), screen: screen.clone(), pid };
