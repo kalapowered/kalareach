@@ -5,6 +5,7 @@
 
 use super::asking::Open;
 use super::catalog::{self, Catalog};
+use super::lines;
 use super::links::Links;
 use super::live::Live;
 use super::moved::Moved;
@@ -21,8 +22,6 @@ use kr_wire::{Got, PickChoice, SessionState, What, When, Why};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -632,12 +631,11 @@ impl Follow {
         self.reading = Reading::default();
         self.outputs.clear();
         let length = std::fs::metadata(&path).map_or(0, |file| file.len());
-        let start = length.saturating_sub(TAIL);
-        let (lines, end) = lines(&path, start);
+        let start = lines::start_of(&path, length.saturating_sub(TAIL));
+        let (lines, end) = lines::after(&path, start, u64::MAX);
         let mut entries: Vec<Entry> = Vec::new();
         let mut places: BTreeMap<String, usize> = BTreeMap::new();
-        // A read that starts in the middle starts with a piece of a line.
-        for (place, line) in lines.into_iter().skip(usize::from(start > 0)) {
+        for (place, line) in lines {
             for entry in self.reading.line(place, &line) {
                 if place < shown {
                     if let Some(output) = entry.output_at {
@@ -674,7 +672,7 @@ impl Follow {
     /// The new lines of the transcript.
     pub(super) fn follow(&mut self) {
         let Some(path) = &self.path else { return };
-        let (lines, end) = lines(path, self.read);
+        let (lines, end) = lines::after(path, self.read, 2 * TAIL);
         if end == self.read {
             return;
         }
@@ -778,7 +776,7 @@ impl Follow {
     /// The whole output of a run, from the transcript.
     fn output(&self, item: &str) -> Got {
         let found = self.path.as_deref().zip(self.outputs.get(item)).and_then(|(path, &place)| {
-            let (lines, _) = lines(path, place);
+            let (lines, _) = lines::after(path, place, 1);
             let record: Value = serde_json::from_str(&lines.first()?.1).ok()?;
             let blocks = record["message"]["content"].as_array()?;
             let result = blocks.iter().find(|block| block["tool_use_id"] == item)?;
@@ -800,30 +798,4 @@ fn files_of_turn(event: &Value, since: SystemTime) -> made::Turn {
         ran: Vec::new(),
         shown: Vec::new(),
     }
-}
-
-/// The whole lines after `from`, each with its place, and where the next one will be.
-fn lines(path: &Path, from: u64) -> (Vec<(u64, String)>, u64) {
-    let nothing = (Vec::new(), from);
-    let Ok(mut file) = File::open(path) else { return nothing };
-    let Ok(length) = file.metadata().map(|file| file.len()) else { return nothing };
-    // A shorter file was written anew.
-    let from = if length < from { 0 } else { from };
-    if length == from || file.seek(SeekFrom::Start(from)).is_err() {
-        return (Vec::new(), from);
-    }
-    let mut bytes = Vec::new();
-    if file.take(2 * TAIL).read_to_end(&mut bytes).is_err() {
-        return nothing;
-    }
-    let mut lines = Vec::new();
-    let mut place = from;
-    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-        if !line.ends_with(b"\n") {
-            break;
-        }
-        lines.push((place, String::from_utf8_lossy(line).into_owned()));
-        place += line.len() as u64;
-    }
-    (lines, place)
 }

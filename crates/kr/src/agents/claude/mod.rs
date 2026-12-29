@@ -13,6 +13,7 @@ mod catalog;
 mod drive;
 mod follow;
 mod hook;
+mod lines;
 pub(crate) mod links;
 mod live;
 mod moved;
