@@ -16,6 +16,7 @@ use kr_wire::{
     Ask, AskWhat, Got, InstalledApp, Item, PaletteCommand, ScreenText, Session, SessionKind,
     SessionState, Spot, TermSize, What, When, Why,
 };
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -308,6 +309,8 @@ pub(super) struct Task {
     startup_at: Option<Instant>,
     last_output: Instant,
     look: Option<Instant>,
+    /// Where the shell's process was at its prompt.
+    prompt_in: Option<PathBuf>,
     /// Once the output has stopped. A shell without our marks says no other way that a command
     /// started or ended.
     settled: Option<Instant>,
@@ -383,6 +386,7 @@ impl Task {
             startup_at,
             last_output: now,
             look: Some(now),
+            prompt_in: None,
             // One that was there before has printed its prompt, and may print nothing more.
             settled: (kept.is_some() && !marked).then(|| now + PROMPT),
             overdue: (!marked).then(|| now + OVERDUE),
@@ -747,6 +751,9 @@ impl Task {
             .then(|| system::program(info.front))
             .flatten()
             .filter(|program| program.pid != info.shell);
+        if program.is_none() && self.command.is_none() {
+            self.prompt_in = system::folder_of(info.shell);
+        }
         let full_screen = self.view.full_screen();
         let known = program.as_ref().and_then(agents::apps::known).is_some();
         if !known && self.command.is_some() && self.tries > 0 {
@@ -786,11 +793,13 @@ impl Task {
         if !as_before {
             self.settle();
         }
-        // A shell says where it is at each prompt. What was started right after a `cd` runs where
-        // the shell is now.
+        // What was started right after a `cd` runs where the shell is now, and the shell says so
+        // only at its next prompt. PowerShell moves without its process, so only a move of the
+        // process says anything.
         if !same
             && self.program.is_some()
             && let Some(folder) = system::folder_of(info.shell)
+            && self.prompt_in.as_ref().is_some_and(|before| *before != folder)
         {
             let folder = folder.to_string_lossy().into_owned();
             self.cx.hub.update(&self.cx.session, |live| live.info.folder = folder);
