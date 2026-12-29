@@ -244,6 +244,11 @@ impl Shared {
         lock(&self.remotes).values().cloned().collect()
     }
 
+    pub(crate) fn connected(&self, machine: &str) -> bool {
+        let remotes = lock(&self.remotes);
+        remotes.get(machine).is_some_and(|r| matches!(*r.link.borrow(), MachineLink::Connected))
+    }
+
     /// Asks a machine something and waits for its reply, over as many connections as it takes.
     pub(crate) async fn call(
         &self,

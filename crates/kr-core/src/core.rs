@@ -157,6 +157,16 @@ impl Core {
         self.changed_network.notify_one();
     }
 
+    /// The machines that don't have what they need yet to send this phone notifications.
+    pub fn push_waiting(&self) -> Vec<String> {
+        push::waiting(&self.shared)
+    }
+
+    /// Notifications are being set up: the app shouldn't close the connections just yet.
+    pub fn push_busy(&self) -> bool {
+        push::busy(&self.shared)
+    }
+
     // The first screen.
 
     /// Every machine with its sessions and what waits for an answer. The listener gets the list at

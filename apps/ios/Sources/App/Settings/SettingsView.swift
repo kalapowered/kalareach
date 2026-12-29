@@ -33,7 +33,16 @@ struct SettingsView: View {
             Section("Notifications") {
                 switch notifications {
                 case .authorized, .provisional, .ephemeral:
-                    LabeledContent("When something needs you", value: "On")
+                    if let failure = Registration.shared.failure {
+                        Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.inkSecond)
+                        Button("Try again") { Task { await Notifications.refresh(core: model.core) } }
+                    } else {
+                        LabeledContent("When something needs you", value: "On")
+                        ForEach(unreached) { card in
+                            Text("\(card.machine.name) can't send notifications yet. Open KalaReach while that computer is on.")
+                                .foregroundStyle(.inkSecond)
+                        }
+                    }
                     Button("Change in iOS Settings") { openSystemSettings() }
                 case .denied:
                     Text("Notifications are off for KalaReach.").foregroundStyle(.inkSecond)
@@ -75,6 +84,12 @@ struct SettingsView: View {
         .scrollContentBackground(.hidden)
         .background(Color.ground)
         .task(id: phase) { await check() }
+    }
+
+    /// Machines that don't have what they need to send notifications, and can't be reached to get it.
+    private var unreached: [MachineCard] {
+        let waiting = Set(model.core.pushWaiting())
+        return model.machines.filter { waiting.contains($0.machine.id) && $0.link != .connected }
     }
 
     private var version: String {

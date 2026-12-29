@@ -30,8 +30,9 @@ struct KalaReachApp: App {
 
     private func wake(_ active: Bool) {
         guard case .ready(let model) = delegate.launch else { return }
-        model.core.active(active: active)
-        if active { Task { await Notifications.refresh(core: model.core) } }
+        guard active else { return Notifications.leave(core: model.core) }
+        model.core.active(active: true)
+        Task { await Notifications.refresh(core: model.core) }
     }
 }
 

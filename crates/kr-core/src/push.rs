@@ -128,6 +128,27 @@ impl Push {
     }
 }
 
+/// The machines that this phone is registered for and that don't have their pass yet, so they can't
+/// send it notifications.
+pub(crate) fn waiting(shared: &Shared) -> Vec<String> {
+    let delivered = {
+        let written = shared.push.written.lock().unwrap_or_else(|p| p.into_inner());
+        if shared.push.token().is_none() || !written.on {
+            return Vec::new();
+        }
+        written.delivered.clone()
+    };
+    let model = shared.model();
+    let live = model.machines.iter().filter(|r| !r.removed && !r.unsure);
+    live.map(|r| r.machine.id.clone()).filter(|id| !delivered.contains(id)).collect()
+}
+
+/// Setting up notifications is going on, and closing the connections now would leave it half done.
+pub(crate) fn busy(shared: &Shared) -> bool {
+    shared.push.one.try_lock().is_err()
+        || waiting(shared).iter().any(|machine| shared.connected(machine))
+}
+
 /// Makes up what didn't work before: a server that couldn't be reached, a machine that is new.
 pub(crate) fn retry(shared: &Arc<Shared>) {
     if let Some(token) = shared.push.token() {

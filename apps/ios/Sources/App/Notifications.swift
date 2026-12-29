@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// Asking for notifications, once, with a reason.
+// Asking for notifications, once, with a reason, and seeing that this phone gets registered for them.
 
 import UIKit
 import UserNotifications
@@ -14,16 +14,65 @@ enum Notifications {
     static func ask() async {
         let allowed = (try? await UNUserNotificationCenter.current()
             .requestAuthorization(options: [.alert, .sound, .badge])) ?? false
-        if allowed { UIApplication.shared.registerForRemoteNotifications() }
+        if allowed { register() }
     }
 
     /// A new token can come at any start, and the person may have turned notifications off in iOS
     /// Settings since.
     static func refresh(core: any CoreProtocol) async {
         switch await status() {
-        case .authorized, .provisional, .ephemeral: UIApplication.shared.registerForRemoteNotifications()
-        case .denied: try? await core.setPushToken(token: nil)
+        case .authorized, .provisional, .ephemeral: register()
+        case .denied:
+            Registration.shared.ended(nil)
+            try? await core.setPushToken(token: nil)
         default: break
         }
+    }
+
+    private static func register() {
+        Registration.shared.asked()
+        UIApplication.shared.registerForRemoteNotifications()
+    }
+
+    /// The app is going away. Somebody who closes it right after pairing still gets notifications:
+    /// what is left of setting them up is done before the connections close.
+    static func leave(core: any CoreProtocol) {
+        guard Registration.shared.busy || core.pushBusy() else { return core.active(active: false) }
+        var task = UIBackgroundTaskIdentifier.invalid
+        let end = { @MainActor in
+            guard task != .invalid else { return }
+            // Back in front meanwhile: the connections stay.
+            if UIApplication.shared.applicationState == .background { core.active(active: false) }
+            UIApplication.shared.endBackgroundTask(task)
+            task = .invalid
+        }
+        task = UIApplication.shared.beginBackgroundTask(withName: "register") { end() }
+        // The system gives about half a minute.
+        let until = ContinuousClock.now + .seconds(20)
+        Task {
+            while ContinuousClock.now < until, UIApplication.shared.applicationState == .background,
+                  Registration.shared.busy || core.pushBusy() {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            end()
+        }
+    }
+}
+
+/// How registering this phone for notifications went, for Settings.
+@MainActor @Observable
+final class Registration {
+    static let shared = Registration()
+
+    /// Why this phone isn't registered, in words for the person, or nothing.
+    private(set) var failure: String?
+    /// Apple has been asked for this phone's token, or what it gave is being registered.
+    private(set) var busy = false
+
+    func asked() { busy = true }
+
+    func ended(_ failure: String?) {
+        busy = false
+        self.failure = failure
     }
 }

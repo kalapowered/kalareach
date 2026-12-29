@@ -101,6 +101,10 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
 
     override fun networkChanged() {}
 
+    override fun pushWaiting(): List<String> = emptyList()
+
+    override fun pushBusy(): Boolean = false
+
     override fun machines(): List<MachineCard> = cards
 
     override fun watchMachines(listener: MachinesListener): Watch {

@@ -77,6 +77,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         PushHooks.registered(token: token, core: model.core)
     }
 
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
+        Registration.shared.ended("Apple couldn't register this phone for notifications. Check that it's online, then try again.")
+    }
+
     /// A quiet push from a machine.
     func application(
         _ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]
