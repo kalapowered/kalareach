@@ -117,8 +117,12 @@ fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, comm
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Space.xs),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                val tap = rememberTap(commands)
                 for (entry in commands.shown) {
-                    Chip(entry.command.name, { commands.run(entry.command) }, Modifier.testTag("command-${entry.command.id}"))
+                    Chip(
+                        entry.command.name, { tap(entry.command, null) {} }, Modifier.testTag("command-${entry.command.id}"),
+                        enabled = commands.sending == null, busy = commands.sending == entry.command.id,
+                    )
                 }
             }
         }
