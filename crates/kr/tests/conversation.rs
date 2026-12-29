@@ -365,10 +365,11 @@ fn start_files(home: &Path) {
     );
     write(".config/fish/config.fish", fish);
     // The history says how much it is used.
-    write(".zsh_history", ": 1:0;greet\n".repeat(3));
-    write(".bash_history", "greet\n".repeat(3));
+    // `only_nested` as well, so that it would count if it were taken for the session's own.
+    write(".zsh_history", ": 1:0;greet\n: 1:0;only_nested\n".repeat(3));
+    write(".bash_history", "greet\nonly_nested\n".repeat(3));
     std::fs::create_dir_all(home.join(".local/share/fish")).unwrap();
-    write(".local/share/fish/fish_history", "- cmd: greet\n".repeat(3));
+    write(".local/share/fish/fish_history", "- cmd: greet\n- cmd: only_nested\n".repeat(3));
     // What the lines call to hand the aliases over.
     std::fs::create_dir_all(root.join("bin")).unwrap();
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_kr"), root.join("bin/kr")).unwrap();
@@ -549,6 +550,7 @@ async fn a_phone_follows_a_real_shell() {
     assert_eq!(places(), before);
     let offered = shell.phone.cards.lock().unwrap()[0].apps.clone();
     assert!(!offered.iter().any(|app| app.id == "alias/only_nested"), "{offered:?}");
+    assert!(!shell.now().commands.iter().any(|c| c.id == "alias/only_nested"));
     // A tap on a folder goes to it, also one whose name would run commands if it were read wrongly.
     let named = work.join("a'b \"c\" \\';touch p1;' $(touch p2) ; touch p3 `touch p4`\nd");
     std::fs::create_dir(&named).unwrap();
