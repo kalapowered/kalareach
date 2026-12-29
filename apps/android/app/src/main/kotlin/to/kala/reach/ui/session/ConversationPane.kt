@@ -183,29 +183,30 @@ fun ConversationPane(
 private fun Empty(session: Session, commands: Commands) {
     val starts = commands.starts
     val tap = rememberTap(commands)
-    Column(
-        Modifier.fillMaxSize().padding(Space.page),
-        verticalArrangement = Arrangement.Bottom,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            stringResource(if (session.isAgent) R.string.say_what_to_do else R.string.type_or_start),
-            style = Type.secondary, color = kala.inkThird, textAlign = TextAlign.Center,
-            modifier = Modifier.padding(bottom = Space.m),
-        )
-        if (session.kind == SessionKind.SHELL) {
-            Column(Modifier.widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                for (pair in starts.chunked(2)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                        for (command in pair) {
-                            KalaButton(
-                                command.name, { tap(command, null) {} },
-                                Modifier.weight(1f).heightIn(min = 52.dp).testTag("start-${command.id}"),
-                                kind = ButtonKind.Quiet, height = 52.dp, style = Type.secondaryStrong,
-                                enabled = commands.sending == null, busy = commands.sending == command.id,
-                            )
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(Space.page),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                stringResource(if (session.isAgent) R.string.say_what_to_do else R.string.type_or_start),
+                style = Type.secondary, color = kala.inkThird, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(bottom = Space.m),
+            )
+            if (session.kind == SessionKind.SHELL) {
+                Column(Modifier.widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    for (pair in starts.chunked(2)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                            for (command in pair) {
+                                KalaButton(
+                                    command.name, { tap(command, null) },
+                                    Modifier.weight(1f).heightIn(min = 52.dp).testTag("start-${command.id}"),
+                                    kind = ButtonKind.Quiet, height = 52.dp, style = Type.secondaryStrong,
+                                    enabled = commands.sending == null, busy = commands.sending == command.id,
+                                )
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
                         }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }

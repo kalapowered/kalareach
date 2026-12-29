@@ -5,6 +5,9 @@
 
 package to.kala.reach.ui.session
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.gestures.scrollBy
 import to.kala.reach.design.KalaSheet
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -18,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -56,8 +58,6 @@ import to.kala.reach.R
 import to.kala.reach.design.Chip
 import to.kala.reach.design.IconAction
 import to.kala.reach.design.SectionLabel
-import to.kala.reach.design.Signal
-import to.kala.reach.design.SignalMark
 import to.kala.reach.design.Space
 import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
@@ -67,13 +67,16 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.isAgent
 import uniffi.kr_core.Trouble
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.kr_core.PaletteEntry
 import uniffi.kr_wire.Does
 import uniffi.kr_wire.PaletteCommand
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.LaunchedEffect
 
 @Stable
 class Commands(private val model: AppModel, val ref: SessionRef) {
@@ -101,40 +104,44 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     /** Commands that start a program, shown as big buttons in an empty shell. */
     val starts get() = shown.map { it.command }.filter { it.starting }
 
-    /** [done] is called when the command needs no more of the list it was tapped in. */
-    fun run(command: PaletteCommand, value: String? = null, done: () -> Unit = {}) {
+    fun run(command: PaletteCommand, value: String? = null) {
         if (sending != null) return
         val shown = model.session(ref)?.front ?: model.conversation(ref).session?.front
         if (value == null && (command.does is Does.Fill || command.does is Does.Pick)) {
             askedOf = shown
             if (command.does is Does.Fill) filling = command else picking = command
-            done()
             return
         }
         val front = (if (value == null) shown else askedOf ?: shown) ?: return
         sending = command.id
         model.scope.launch {
-            // Grey for a second at least, so that a quick answer can't be tapped twice, and for
-            // five at most. A failure gives the buttons back at once.
+            // Grey for a second at least, so that a quick answer can't be tapped twice. The core
+            // gives up after five, and a failure gives the buttons back at once.
             val least = launch { delay(1_000) }
-            val call = async {
-                try {
-                    model.core.run(ref.machine, ref.session, front, command.id, value)
-                    reload()
-                    true
-                } catch (e: Trouble) {
-                    model.problem = model.words(e)
-                    false
-                }
+            try {
+                model.core.run(ref.machine, ref.session, front, command.id, value)
+                reload()
+                least.join()
+            } catch (e: Trouble) {
+                least.cancel()
+                model.problem = model.words(e)
             }
-            if (withTimeoutOrNull(5_000) { call.await() } == false) least.cancel() else least.join()
             sending = null
-            done()
         }
     }
 
+    /** Stop was just tapped: a second tap would send the key again. */
+    var stopping by mutableStateOf(false)
+        private set
+
     fun stop() {
         val session = model.session(ref) ?: return
+        if (stopping) return
+        stopping = true
+        model.scope.launch {
+            delay(1_000)
+            stopping = false
+        }
         model.interrupt(ref)
         model.core.press(ref.machine, ref.session, session.front, listOf(if (session.isAgent) "esc" else "ctrl+c"))
     }
@@ -163,24 +170,55 @@ private val PaletteCommand.alias get() = id.startsWith("alias/")
 
 /**
  * Stop while something works, then the commands by use, and at the end the whole palette.
- * [bigStarts] says that the Start buttons are on screen, so the row leaves them out.
+ * [bigStarts] says that the Start buttons are on screen, and [elsewhere] which commands have keys
+ * of their own there; the row leaves both out.
  */
 @Composable
-fun CommandRow(commands: Commands, working: Boolean, bigStarts: Boolean, openAll: () -> Unit) {
+fun CommandRow(
+    commands: Commands,
+    working: Boolean,
+    bigStarts: Boolean,
+    openAll: () -> Unit,
+    elsewhere: (String) -> Boolean = { false },
+) {
     val p = kala
     val tap = rememberTap(commands)
     // While something works our own Stop comes first, so the machine's is not shown twice.
-    val chips = commands.shown.filter { it.row }.map { it.command }
+    // What is on its way shows in the row, also when it was tapped in the list and doesn't live here.
+    val sent = commands.sending
+    val chips = commands.shown.filter { it.command.id == sent || it.row && !elsewhere(it.command.id) }
+        .map { it.command }
         .filter { !(bigStarts && it.starting) && !(working && it.id.endsWith("/stop")) }
     Row(Modifier.fillMaxWidth().padding(start = Space.xs), verticalAlignment = Alignment.CenterVertically) {
         if (working) {
-            Chip(stringResource(R.string.stop), commands::stop, Modifier.padding(end = 6.dp).testTag("stop"), icon = Icons.Rounded.Stop, tinted = true)
+            val haptics = LocalHapticFeedback.current
+            Chip(
+                stringResource(R.string.stop),
+                {
+                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                    commands.stop()
+                },
+                Modifier.padding(end = 6.dp).testTag("stop"), icon = Icons.Rounded.Stop, tinted = true,
+                enabled = !commands.stopping, busy = commands.stopping,
+            )
         }
         val across = rememberLazyListState()
+        // What is on its way is brought into the row, clear of the fade at its end.
+        val fade = with(LocalDensity.current) { 24.dp.toPx() }
+        LaunchedEffect(sent) {
+            val at = chips.indexOfFirst { it.id == sent }
+            if (at < 0) return@LaunchedEffect
+            withFrameNanos {}
+            val row = across.layoutInfo
+            val chip = row.visibleItemsInfo.firstOrNull { it.index == at }
+            if (chip == null) return@LaunchedEffect across.scrollToItem(at)
+            val over = chip.offset + chip.size - row.viewportEndOffset
+            if (over > -fade) across.scrollBy(over + fade)
+        }
         LazyRow(Modifier.weight(1f).fadeEnd(across), across, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(chips, key = { it.id }) { command ->
                 Chip(
-                    command.name, { tap(command, null) {} }, Modifier.testTag("command-${command.id}"),
+                    command.name, { tap(command, null) }, Modifier.testTag("command-${command.id}"),
                     enabled = commands.sending == null, busy = commands.sending == command.id, mono = command.alias,
                 )
             }
@@ -195,23 +233,32 @@ fun CommandRow(commands: Commands, working: Boolean, bigStarts: Boolean, openAll
 private val Int.dp get() = androidx.compose.ui.unit.Dp(toFloat())
 
 /** Every command: pinned first, then by use, then the hidden ones. A long press pins and moves. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PaletteSheet(commands: Commands, title: String, onDismiss: () -> Unit) {
+fun PaletteSheet(commands: Commands, onDismiss: () -> Unit) {
     val p = kala
-    val pinned = commands.entries.filter { it.pinned && !it.hidden }
-    val (aliases, rest) = commands.entries.filter { !it.pinned && !it.hidden }.partition { it.command.alias }
-    val hidden = commands.entries.filter { it.hidden }
     var search by remember { mutableStateOf("") }
     val word = search.trim()
-    val found = aliases.filter { word.isEmpty() || it.command.name.contains(word, true) || it.command.hint.contains(word, true) }
-    KalaSheet(onDismiss = onDismiss) {
-        LazyColumn(Modifier.navigationBarsPadding()) {
-            item {
-                Column(Modifier.padding(horizontal = Space.page)) {
-                    Text(stringResource(R.string.program_commands, title), Modifier.semantics { heading() }, style = Type.sheetTitle)
-                    Text(stringResource(R.string.hold_to_change), style = Type.footnote, color = p.inkThird)
-                }
-            }
+    val pinned = commands.entries.filter { it.pinned && !it.hidden }
+    val found = commands.entries.filter {
+        word.isEmpty() || it.command.name.contains(word, true) || it.command.hint.contains(word, true)
+    }
+    val (aliases, rest) = found.filter { !it.pinned && !it.hidden }.partition { it.command.alias }
+    KalaSheet(
+        onDismiss = onDismiss, modifier = Modifier.statusBarsPadding(),
+        state = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Text(
+            stringResource(R.string.commands),
+            Modifier.padding(horizontal = Space.page).semantics { heading() }, style = Type.sheetTitle,
+        )
+        OutlinedTextField(
+            search, { search = it },
+            Modifier.fillMaxWidth().padding(horizontal = Space.page, vertical = Space.xs).testTag("command-search"),
+            singleLine = true, shape = CircleShape, placeholder = { Text(stringResource(R.string.search)) },
+        )
+        // As tall as it can be, so that the field stays put while the search narrows the list.
+        LazyColumn(Modifier.weight(1f).navigationBarsPadding()) {
             fun group(label: Int, list: List<PaletteEntry>) {
                 if (list.isEmpty()) return
                 item(label) { SectionLabel(stringResource(label)) }
@@ -219,32 +266,31 @@ fun PaletteSheet(commands: Commands, title: String, onDismiss: () -> Unit) {
                     PaletteRow(commands, entry, pinned, onDismiss)
                 }
             }
-            group(R.string.pinned, pinned)
+            group(R.string.pinned, found.filter { it.pinned && !it.hidden })
             group(R.string.most_used, rest)
-            if (aliases.isNotEmpty()) {
-                item(R.string.your_aliases) { SectionLabel(stringResource(R.string.your_aliases)) }
-                item("search") {
-                    OutlinedTextField(
-                        search, { search = it },
-                        Modifier.fillMaxWidth().padding(horizontal = Space.page).testTag("alias-search"),
-                        singleLine = true, placeholder = { Text(stringResource(R.string.search)) },
-                    )
-                }
-                items(found, key = { "alias-${it.command.id}" }) { PaletteRow(commands, it, pinned, onDismiss) }
+            group(R.string.your_aliases, aliases)
+            group(R.string.hidden, found.filter { it.hidden })
+            item("hold") {
+                Text(
+                    stringResource(R.string.hold_to_change),
+                    Modifier.padding(horizontal = Space.page, vertical = Space.m), style = Type.footnote, color = p.inkThird,
+                )
             }
-            group(R.string.hidden, hidden)
         }
     }
 }
 
+/** A key such as ^L says nothing that the name doesn't. */
+private fun isKey(hint: String) = hint.startsWith("^") || hint.length == 1 || hint in setOf("Enter", "Esc", "Shift+Tab")
+
 /** Runs a command with the little knock that says the tap was taken. */
 @Composable
-fun rememberTap(commands: Commands): (PaletteCommand, String?, () -> Unit) -> Unit {
+fun rememberTap(commands: Commands): (PaletteCommand, String?) -> Unit {
     val haptics = LocalHapticFeedback.current
     return remember(commands, haptics) {
-        { command: PaletteCommand, value: String?, done: () -> Unit ->
+        { command: PaletteCommand, value: String? ->
             haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-            commands.run(command, value, done)
+            commands.run(command, value)
         }
     }
 }
@@ -267,7 +313,10 @@ private fun PaletteRow(commands: Commands, entry: PaletteEntry, pinned: List<Pal
                     enabled = free,
                     onLongClickLabel = stringResource(R.string.change),
                     onLongClick = { menu = true },
-                    onClick = { tap(command, null, onDismiss) },
+                    onClick = {
+                        tap(command, null)
+                        onDismiss()
+                    },
                 )
                 .heightIn(min = 52.dp)
                 .padding(start = Space.page, end = Space.xs),
@@ -275,10 +324,9 @@ private fun PaletteRow(commands: Commands, entry: PaletteEntry, pinned: List<Pal
         ) {
             Column(Modifier.weight(1f).padding(vertical = Space.xs)) {
                 Text(command.name, style = Type.bodyStrong, color = if (free) p.ink else p.inkThird)
-                if (command.hint.isNotBlank()) Text(command.hint, style = Type.footnote, color = p.inkThird)
+                if (command.hint.isNotBlank() && !isKey(command.hint)) Text(command.hint, style = Type.footnote, color = p.inkThird)
             }
             Spacer(Modifier.width(Space.xs))
-            if (commands.sending == command.id) SignalMark(Signal.Working, stringResource(R.string.sending))
             IconAction(
                 Icons.Rounded.PushPin, stringResource(if (entry.pinned) R.string.unpin else R.string.pin),
                 { commands.pin(command, !entry.pinned) },
@@ -312,7 +360,6 @@ fun CommandQuestions(commands: Commands) {
     commands.picking?.let { command ->
         val pick = command.does as? Does.Pick ?: return@let
         val tap = rememberTap(commands)
-        var chosen by remember(command.id) { mutableStateOf<String?>(null) }
         KalaSheet(onDismiss = { commands.picking = null }) {
             Column(Modifier.navigationBarsPadding()) {
                 Text(command.name, Modifier.padding(horizontal = Space.page).semantics { heading() }, style = Type.sheetTitle)
@@ -326,24 +373,18 @@ fun CommandQuestions(commands: Commands) {
                             Modifier
                                 .fillMaxWidth()
                                 .clickable(enabled = commands.sending == null) {
-                                    chosen = choice.id
-                                    tap(command, choice.id) { commands.picking = null }
+                                    tap(command, choice.id)
+                                    commands.picking = null
                                 }
                                 .heightIn(min = 56.dp)
                                 .padding(horizontal = Space.page),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                                if (commands.sending == command.id && chosen == choice.id) {
-                                    SignalMark(Signal.Working, stringResource(R.string.sending))
-                                } else {
-                                    Icon(
-                                        if (on) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
-                                        if (on) stringResource(R.string.chosen) else null,
-                                        tint = if (on) p.sageText else p.inkThird,
-                                    )
-                                }
-                            }
+                            Icon(
+                                if (on) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                if (on) stringResource(R.string.chosen) else null,
+                                tint = if (on) p.sageText else p.inkThird,
+                            )
                             Column(Modifier.padding(start = Space.m)) {
                                 Text(choice.name, style = Type.bodyStrong, color = if (commands.sending == null) p.ink else p.inkThird)
                                 if (choice.detail.isNotBlank()) Text(choice.detail, style = Type.footnote, color = p.inkThird)
@@ -370,7 +411,7 @@ fun CommandQuestions(commands: Commands) {
                 TextAction(command.name, {
                     val value = text.trim()
                     commands.filling = null
-                    if (value.isNotEmpty()) tap(command, value) {}
+                    if (value.isNotEmpty()) tap(command, value)
                 })
             },
             dismissButton = { TextAction(stringResource(R.string.cancel), { commands.filling = null }) },

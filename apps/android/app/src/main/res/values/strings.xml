@@ -113,7 +113,6 @@
     <string name="new_terminal">New terminal</string>
     <string name="new_session_on">New session on %1$s</string>
     <string name="next_session">Next session</string>
-    <string name="next_word">Next word</string>
     <string name="no_app_for_it">No app on this phone opens that file.</string>
     <string name="no_machine_reachable">None of your machines can be reached right now.</string>
     <string name="no_preview">This kind of file can’t be shown here.</string>
@@ -158,10 +157,8 @@
     <string name="plan">Plan</string>
     <string name="point_at_code">Point the camera at the code.</string>
     <string name="previous_session">Previous session</string>
-    <string name="previous_word">Previous word</string>
     <string name="privacy">Privacy</string>
     <string name="program_asks">%1$s asks</string>
-    <string name="program_commands">%1$s commands</string>
     <string name="program_has_question">%1$s has a question</string>
     <string name="program_needs_you">%1$s needs you</string>
     <string name="program_on">%1$s on %2$s</string>
@@ -338,4 +335,5 @@
     <string name="which_number_note">Tap the same one here. If you see none of these, tap Cancel.</string>
     <string name="will_hear">%1$s will be told of the removal when next turned on.</string>
     <string name="your_other_phone">your other phone</string>
+    <string name="commands">Commands</string>
 </resources>

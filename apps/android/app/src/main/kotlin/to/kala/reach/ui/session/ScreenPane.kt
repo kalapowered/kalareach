@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// A full-screen program such as nano: its screen as text, its own commands as buttons, arrows, and
-// the bar to type into it. A tap moves the cursor there.
+// A full-screen program such as nano: its screen as text, its own commands in one row, the arrows,
+// and the bar to type into it. A tap moves the cursor there.
 
 package to.kala.reach.ui.session
 
@@ -10,13 +10,10 @@ import android.icu.lang.UProperty
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,11 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -63,8 +55,6 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import to.kala.reach.R
-import to.kala.reach.design.Chip
-import to.kala.reach.design.IconAction
 import to.kala.reach.design.Space
 import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
@@ -79,9 +69,21 @@ import to.kala.reach.ui.asks.AskCard
 import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.ScreenText
 import uniffi.kr_wire.Session
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.connectbot.terminal.VTermKey
+import to.kala.reach.ui.terminal.Arrow
 
 @Composable
-fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, commands: Commands, modifier: Modifier) {
+fun ScreenPane(
+    model: AppModel,
+    store: ConversationStore,
+    session: Session,
+    commands: Commands,
+    openPalette: () -> Unit,
+    modifier: Modifier,
+) {
     val p = kala
     val screen = store.screen
     val front = session.front
@@ -113,35 +115,23 @@ fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, comm
             }
         }
         ProblemLine(model)
+        // While something is being typed on a low screen, the program's text needs the room.
         if (!cramped()) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Space.xs),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val tap = rememberTap(commands)
-                for (entry in commands.shown) {
-                    Chip(
-                        entry.command.name, { tap(entry.command, null) {} }, Modifier.testTag("command-${entry.command.id}"),
-                        enabled = commands.sending == null, busy = commands.sending == entry.command.id,
-                    )
-                }
-            }
+            val editing = commands.entries.any { it.command.id.endsWith("/save") }
+            CommandRow(commands, working = false, bigStarts = false, openPalette) { keyElsewhere(it, editing) }
         }
-        // The words go under the arrows where there is no room beside them.
-        FlowRow(Modifier.fillMaxWidth().padding(horizontal = Space.xs), horizontalArrangement = Arrangement.SpaceBetween) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconAction(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.left), { press("left") }, ground = p.fill)
-                IconAction(Icons.Rounded.ArrowUpward, stringResource(R.string.up), { press("up") }, ground = p.fill)
-                IconAction(Icons.Rounded.ArrowDownward, stringResource(R.string.down), { press("down") }, ground = p.fill)
-                IconAction(Icons.AutoMirrored.Rounded.ArrowForward, stringResource(R.string.right), { press("right") }, ground = p.fill)
+        Row(
+            Modifier.fillMaxWidth().background(p.fill).padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val move = { code: Int ->
+                press(when (code) { VTermKey.LEFT -> "left"; VTermKey.RIGHT -> "right"; VTermKey.UP -> "up"; else -> "down" })
             }
-            // A Mac's nano is pico, which can't move by words.
-            if (commands.entries.any { it.command.id == "nano/word-left" }) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Chip(stringResource(R.string.previous_word), { press("ctrl+left") })
-                    Chip(stringResource(R.string.next_word), { press("ctrl+right") })
-                }
-            }
+            val each = Modifier.weight(1f)
+            Arrow("←", VTermKey.LEFT, stringResource(R.string.left), move, each)
+            Arrow("↑", VTermKey.UP, stringResource(R.string.up), move, each)
+            Arrow("↓", VTermKey.DOWN, stringResource(R.string.down), move, each)
+            Arrow("→", VTermKey.RIGHT, stringResource(R.string.right), move, each)
         }
         val name = screen?.title?.takeIf { it.isNotBlank() } ?: Words.name(LocalContext.current.resources, session)
         // Nothing typed here would reach a computer that has removed this phone.
@@ -149,6 +139,16 @@ fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, comm
             Composer(store, stringResource(R.string.type_into, name), mono = true, working = false, canQueue = false)
         }
     }
+}
+
+/**
+ * What the arrows do, what a pull does while a file is being edited, and moving by words: these
+ * stay in the list of commands.
+ */
+private fun keyElsewhere(id: String, editing: Boolean): Boolean {
+    val key = id.substringAfter('/')
+    return key in setOf("up", "down", "left", "right", "word-left", "word-right") ||
+        editing && key in setOf("page-up", "page-down")
 }
 
 /**
@@ -171,6 +171,7 @@ private fun Rows(model: AppModel, store: ConversationStore, front: ULong, screen
             model.core.scroll(store.ref.machine, store.ref.session, front, direction * half)
         }
     }
+    val scope = rememberCoroutineScope()
     fun move(cell: Pair<Int, Int>) =
         model.core.moveCursor(store.ref.machine, store.ref.session, front, cell.first.toUInt(), cell.second.toUInt())
 
@@ -193,18 +194,28 @@ private fun Rows(model: AppModel, store: ConversationStore, front: ULong, screen
                     } else if (!taken) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         var sent = lines.cell(down.position)?.also(::move)
-                        var sentAt = 0L
+                        var sentAt = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
                         var wanted = sent
-                        drag(down.id) { change ->
+                        var now = sentAt
+                        // Every event is the cursor's, also a resting finger's: one left over
+                        // would let the list take the gesture back.
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                             change.consume()
+                            now = change.uptimeMillis
                             wanted = lines.cell(change.position) ?: wanted
+                            if (!change.pressed) break
                             // Not faster than the program draws: each move starts from where the cursor is.
-                            if (wanted != sent && change.uptimeMillis - sentAt >= 120) {
+                            if (wanted != sent && now - sentAt >= MOVE_EVERY_MS) {
                                 sent = wanted?.also(::move)
-                                sentAt = change.uptimeMillis
+                                sentAt = now
                             }
                         }
-                        if (wanted != sent) wanted?.let(::move)
+                        val last = wanted.takeIf { it != sent }
+                        if (last != null) scope.launch {
+                            delay((sentAt + MOVE_EVERY_MS - now).coerceIn(0, MOVE_EVERY_MS))
+                            move(last)
+                        }
                     }
                 }
             }
@@ -235,6 +246,8 @@ private fun Rows(model: AppModel, store: ConversationStore, front: ULong, screen
     }
 }
 
+private const val MOVE_EVERY_MS = 120L
+
 /** Where each line was drawn, to tell which row and column a finger is on. */
 private class Lines {
     var all: LayoutCoordinates? = null
@@ -263,7 +276,11 @@ private class PastEnd(private val enough: Float, private val scroll: (Int) -> Un
     private var beyond = 0f
 
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-        if (source == NestedScrollSource.UserInput) beyond += available.y
+        if (source == NestedScrollSource.UserInput) {
+            // A pull that comes back and moves the lines again is taken back.
+            if (consumed.y * beyond < 0) beyond = 0f
+            beyond += available.y
+        }
         return Offset.Zero
     }
 

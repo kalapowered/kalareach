@@ -61,6 +61,7 @@ import to.kala.reach.design.fadeEnd
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.design.pressable
+import to.kala.reach.design.LocalReducedMotion
 
 /** How long a finger rests on an arrow before the arrow is held, and before it repeats. */
 private const val HOLD_MS = 250L
@@ -198,7 +199,14 @@ private fun Key(text: String, onClick: () -> Unit, label: String? = null, held: 
 
 /** How a key looks; [touch] is what it does. */
 @Composable
-private fun Cap(text: String, label: String?, held: Sticky, touch: Modifier, down: Boolean = false) {
+private fun Cap(
+    text: String,
+    label: String?,
+    held: Sticky,
+    touch: Modifier,
+    down: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
     val p = kala
     val state = when (held) {
         Sticky.Off -> null
@@ -206,7 +214,7 @@ private fun Cap(text: String, label: String?, held: Sticky, touch: Modifier, dow
         Sticky.Locked -> stringResource(R.string.locked)
     }
     Box(
-        Modifier
+        modifier
             .height(48.dp)
             .widthIn(min = 36.dp)
             .clip(RoundedCornerShape(10.dp))
@@ -237,15 +245,17 @@ private fun Arrows(move: (Int) -> Unit) {
     Arrow("→", VTermKey.RIGHT, stringResource(R.string.right), move)
 }
 
+/** One arrow: a tap is one step; held, it repeats or, if the finger moves, drags the cursor. */
 @Composable
-private fun Arrow(text: String, code: Int, label: String, move: (Int) -> Unit) {
+internal fun Arrow(text: String, code: Int, label: String, move: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val reduced = LocalReducedMotion.current
     val haptics = LocalHapticFeedback.current
     // The gesture outlives the composition that started it, so it reads what is current.
     val send by rememberUpdatedState(move)
     var down by remember { mutableStateOf(false) }
     val touch = Modifier
         .graphicsLayer {
-            scaleX = if (down) 0.97f else 1f
+            scaleX = if (down && !reduced) 0.97f else 1f
             scaleY = scaleX
         }
         .pointerInput(code) {
@@ -268,11 +278,12 @@ private fun Arrow(text: String, code: Int, label: String, move: (Int) -> Unit) {
                 down = false
             }
         }
-        .semantics {
+        // Merged, so that TalkBack stops once: at a button with the arrow's name.
+        .semantics(mergeDescendants = true) {
             role = Role.Button
             onClick { send(code); true }
         }
-    Cap(text, label, Sticky.Off, touch, down)
+    Cap(text, label, Sticky.Off, touch, down, modifier)
 }
 
 private enum class Early { Up, Moved, Still }
@@ -285,8 +296,10 @@ private suspend fun AwaitPointerEventScope.early(first: PointerInputChange, mill
             val change = awaitPointerEvent().changes.firstOrNull { it.id == first.id }
             seen = when {
                 change == null -> Early.Moved
+                // A fast swipe can end with the first event that shows how far it went.
+                (change.position - first.position).getDistance() > viewConfiguration.touchSlop -> Early.Moved
                 change.changedToUp() -> Early.Up
-                change.isConsumed || (change.position - first.position).getDistance() > viewConfiguration.touchSlop -> Early.Moved
+                change.isConsumed -> Early.Moved
                 else -> null
             }
         }

@@ -128,11 +128,11 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
             val fill = Modifier.fillMaxSize()
             when {
                 shown -> TerminalPane(model, ref, session, commands, fill)
-                session.kind == SessionKind.SCREEN -> ScreenPane(model, store, session, commands, fill)
+                session.kind == SessionKind.SCREEN -> ScreenPane(model, store, session, commands, { palette = true }, fill)
                 else -> ConversationPane(model, store, session, commands, { palette = true }, card?.machine?.home.orEmpty(), fill)
             }
         }
-        if (palette) PaletteSheet(commands, Words.name(LocalContext.current.resources, session)) { palette = false }
+        if (palette) PaletteSheet(commands) { palette = false }
         CommandQuestions(commands)
     }
 }
