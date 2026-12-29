@@ -5,13 +5,14 @@
 
 use super::{Signed, sync};
 use crate::mailbox::{Mailbox, News};
-use crate::pairing;
+use crate::pairing::{self, Connect};
 use crate::shared::Shared;
 use crate::store::random;
 use kr_net::iroh::endpoint::{Connection, VarInt};
 use kr_net::iroh::{Endpoint, EndpointId};
 use kr_net::{Comparison, JoinError, Me, Paired, Stream, address, answer, dial, plain_name};
 use kr_wire::{JOIN_ALPN, Join, JoinRefused};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -27,7 +28,6 @@ pub enum JoinStep {
     Connecting,
     /// Show `numbers`; the person taps the one that the other screen shows.
     Pick {
-        name: String,
         numbers: Vec<String>,
     },
     /// This side said yes. The other side has to as well.
@@ -37,6 +37,8 @@ pub enum JoinStep {
     },
     Failed {
         text: String,
+        /// Not after a wrong number: a second guess must not be one tap away.
+        again: bool,
     },
 }
 
@@ -80,11 +82,15 @@ impl Drop for Joining {
     }
 }
 
-struct Steps(Mailbox<JoinNews>);
+struct Steps {
+    mailbox: Mailbox<JoinNews>,
+    /// The person tapped a number that the other screen doesn't show.
+    wrong: AtomicBool,
+}
 
 impl Steps {
     fn say(&self, step: JoinStep) {
-        self.0.post(JoinNews(step));
+        self.mailbox.post(JoinNews(step));
     }
 }
 
@@ -101,16 +107,18 @@ pub(crate) fn start(
     with: With,
     listener: Arc<dyn JoinListener>,
 ) -> Arc<Joining> {
-    let steps = Steps(Mailbox::new(move |JoinNews(step)| listener.step(step)));
+    let mailbox = Mailbox::new(move |JoinNews(step)| listener.step(step));
+    let steps = Steps { mailbox, wrong: AtomicBool::new(false) };
     let (pick, picked) = oneshot::channel();
     let handle = shared.handle.clone();
     let task = handle.spawn(async move {
         steps.say(JoinStep::Connecting);
         let ended = timeout(LONGEST, run(&shared, with, picked, &steps)).await;
+        let again = !steps.wrong.load(Ordering::Relaxed);
         steps.say(match ended {
             Ok(Ok(name)) => JoinStep::Done { name },
-            Ok(Err(text)) => JoinStep::Failed { text },
-            Err(_) => JoinStep::Failed { text: "That took too long. Try again.".into() },
+            Ok(Err(text)) => JoinStep::Failed { text, again },
+            Err(_) => JoinStep::Failed { text: "That took too long. Try again.".into(), again },
         });
         // The mailbox delivers from its own thread, so it stays until the step is taken.
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -178,9 +186,13 @@ fn three(digits: &str) -> Vec<String> {
 }
 
 /// Whether the number that the person tapped is the one of this comparison.
-async fn right(picked: oneshot::Receiver<String>, digits: String) -> bool {
+async fn right(picked: oneshot::Receiver<String>, digits: String, steps: &Steps) -> bool {
     let picked = picked.await.unwrap_or_default();
-    picked.chars().filter(char::is_ascii_digit).collect::<String>() == digits
+    let right = picked.chars().filter(char::is_ascii_digit).collect::<String>() == digits;
+    if !right {
+        steps.wrong.store(true, Ordering::Relaxed);
+    }
+    right
 }
 
 fn failed(error: JoinError, name: &str) -> String {
@@ -221,17 +233,22 @@ async fn computer(
         pairing: comparison.pairing.clone(),
         name: comparison.their_name.clone(),
     };
-    steps.say(JoinStep::Pick { name: paired.name.clone(), numbers: three(&comparison.digits) });
-    let right = right(picked, comparison.digits.clone());
+    steps.say(JoinStep::Pick { numbers: three(&comparison.digits) });
+    let right = right(picked, comparison.digits.clone(), steps);
     // Written down before the computer hears yes, so that it is never in without this phone
-    // knowing. What was there comes back if it says no.
+    // knowing. What was there comes back if it says no. If this stops half way, also by Cancel,
+    // the computer's first words settle it.
     let mut written = None;
+    let mut connect = Connect { shared, kept: None };
     let mine = async {
         if !right.await {
             return false;
         }
         let (before, saved) = pairing::keep(shared, &paired);
         written = Some(before);
+        if saved {
+            connect.kept = Some((id.to_owned(), paired.name.clone()));
+        }
         steps.say(JoinStep::Confirming);
         saved
     };
@@ -248,21 +265,20 @@ async fn computer(
                     }
                 });
             }
-            // Its first words settle it if the last answer got lost.
-            pairing::connect(shared, id, &paired.name);
+            drop(connect);
             refresh_soon(shared);
             Ok(paired.name)
         }
         Err(error) => {
-            if let Some(before) = written {
-                if error == JoinError::Broken {
-                    pairing::connect(shared, id, &paired.name);
-                } else {
-                    shared.update(|model| {
-                        model.machines.retain(|record| record.machine.id != id);
-                        model.machines.extend(before);
-                    });
-                }
+            // A broken line may have come after the computer's yes, so what was written stays.
+            if let Some(before) = written
+                && error != JoinError::Broken
+            {
+                connect.kept = None;
+                shared.update(|model| {
+                    model.machines.retain(|record| record.machine.id != id);
+                    model.machines.extend(before);
+                });
             }
             Err(failed(error, &paired.name))
         }
@@ -343,8 +359,8 @@ async fn compare_phones(
 ) -> Result<(), String> {
     let name = comparison.their_name.clone();
     let key = comparison.their_key.to_string();
-    steps.say(JoinStep::Pick { name: name.clone(), numbers: three(&comparison.digits) });
-    let right = right(picked, comparison.digits.clone());
+    steps.say(JoinStep::Pick { numbers: three(&comparison.digits) });
+    let right = right(picked, comparison.digits.clone(), steps);
     let mine = async {
         let right = right.await;
         if right {

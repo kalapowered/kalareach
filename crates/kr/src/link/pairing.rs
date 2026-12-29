@@ -47,7 +47,6 @@ pub enum PairNews {
     /// A phone of the account wants in: the person compares digits and says yes or no.
     Compare {
         digits: String,
-        name: String,
     },
     /// The comparison ended without the phone.
     Failed {
@@ -96,6 +95,8 @@ pub struct Pairing {
     unnamed: Mutex<VecDeque<Connection>>,
     /// The `kr pair` that may still compare digits with a phone, once.
     comparing: Mutex<Option<mpsc::Sender<PairNews>>>,
+    /// Held while digits are compared.
+    pub comparing_now: tokio::sync::Mutex<()>,
     /// Where the person's yes or no goes.
     asking: Mutex<Option<oneshot::Sender<bool>>>,
 }

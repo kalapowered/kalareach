@@ -21,7 +21,8 @@ const LONGEST: Duration = Duration::from_secs(5 * 60);
 
 /// The connection stays as narrow as for anybody unknown: a few short frames.
 pub async fn serve(link: Link, connection: Connection) {
-    let _ = timeout(LONGEST, join(&link, &connection)).await;
+    // Longer than a comparison, so that `kr pair` still hears how one ended.
+    let _ = timeout(LONGEST + Duration::from_secs(60), join(&link, &connection)).await;
 }
 
 async fn join(link: &Link, connection: &Connection) {
@@ -51,16 +52,22 @@ async fn vouched(
     grant: &Grant,
 ) -> Result<(String, String), JoinRefused> {
     let signed = link.inner.account.signed().ok_or(JoinRefused::NotWaiting)?;
-    // With the removals as they are now, so that a phone that was taken off can't come back.
-    link.refresh().await.map_err(|_| JoinRefused::NotWaiting)?;
     let phones = &link.inner.phones;
     let them = connection.remote_id();
-    let sound = grant.account == signed.account
-        && grant.computer == link.inner.key.public().to_string()
-        && grant.phone == them.to_string()
-        && phones.pairing_of(&grant.signer).as_deref() == Some(grant.pairing.as_str())
-        && grant_is_sound(grant, now());
-    if !sound {
+    let sound = || {
+        grant.account == signed.account
+            && grant.computer == link.inner.key.public().to_string()
+            && grant.phone == them.to_string()
+            && phones.pairing_of(&grant.signer).as_deref() == Some(grant.pairing.as_str())
+            && grant_is_sound(grant, now())
+    };
+    // Before our server is asked anything, so that a stranger can't make this computer call it.
+    if !sound() {
+        return Err(JoinRefused::Refused);
+    }
+    // Then with the removals as they are now, so that a phone that was taken off can't come back.
+    link.refresh().await.map_err(|_| JoinRefused::NotWaiting)?;
+    if !sound() {
         return Err(JoinRefused::Refused);
     }
     let phone = NewPhone {
@@ -92,6 +99,15 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
     let Some(signed) = link.inner.account.signed() else {
         return stream.refuse(JoinRefused::NotWaiting).await;
     };
+    // Nothing of this `kr pair` is spent on a stranger: the account has to be named first.
+    let Join::Start { account, .. } = &first else { return };
+    if *account != signed.account || connection.remote_id() == link.inner.key.public() {
+        return stream.refuse(JoinRefused::NotWaiting).await;
+    }
+    // One at a time, so that what the person types is about the digits that they see.
+    let Ok(_only) = link.inner.pairing.comparing_now.try_lock() else {
+        return stream.refuse(JoinRefused::NotWaiting).await;
+    };
     let Some(news) = link.inner.pairing.take_comparison() else {
         return stream.refuse(JoinRefused::NotWaiting).await;
     };
@@ -102,21 +118,24 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
         system: machine.system.clone(),
     };
     let pairing = new_pairing();
-    let compared = async {
+    let mut shown = false;
+    let compared = timeout(LONGEST, async {
         let mut comparison = answer(stream, first, link.inner.key.public(), &me, &pairing).await?;
         let said = link.inner.pairing.ask();
-        let asked = PairNews::Compare {
-            digits: comparison.digits.clone(),
-            name: comparison.their_name.clone(),
-        };
+        let asked = PairNews::Compare { digits: comparison.digits.clone() };
         news.send(asked).await.map_err(|_| JoinError::No)?;
+        shown = true;
         let mine = yes(said, &news);
         comparison.agree(mine).await?;
         Ok::<Comparison, JoinError>(comparison)
-    };
-    let mut comparison = match compared.await {
+    });
+    let mut comparison = match compared.await.unwrap_or(Err(JoinError::Broken)) {
         Ok(comparison) => comparison,
         Err(error) => {
+            // No digits showed, so there is nothing to tell: the code stays up.
+            if !shown {
+                return;
+            }
             let text = match error {
                 JoinError::No => "You said no, so the phone wasn't added.",
                 JoinError::Declined => "The phone showed other digits, or was told no.",

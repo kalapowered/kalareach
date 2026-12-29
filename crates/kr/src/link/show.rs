@@ -79,10 +79,11 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>, say: mpsc::Sender<
                     left(until);
                     due = tries == 0;
                 }
-                Some(PairNews::Compare { digits, name }) => {
+                Some(PairNews::Compare { digits }) => {
                     (compared, until) = (true, None);
                     let (first, last) = digits.split_at(digits.len() / 2);
-                    println!("\r\x1b[2K\n  {name} wants to connect to this computer.\n");
+                    // No name here: whoever asks picks it, and could write digits into it.
+                    println!("\r\x1b[2K\n  A phone wants to connect to this computer.\n");
                     println!("      {first} {last}\n");
                     let yes = typed_yes("  If your phone shows the same digits, type y: ").await;
                     let _ = say.send(yes).await;

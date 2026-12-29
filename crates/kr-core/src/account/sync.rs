@@ -10,7 +10,7 @@ use crate::shared::Shared;
 use crate::trouble::Trouble;
 use kr_net::iroh::{Endpoint, EndpointId};
 use kr_net::{
-    AccountError, Accounts, CLOCKS, address, grant_is_sound, plain_name, removal_is_signed,
+    AccountError, Accounts, CLOCKS, Listed, address, grant_is_sound, plain_name, removal_is_signed,
     show_grant, sign_grant, sign_removal,
 };
 use kr_wire::{Call, Got, Grant, JOIN_ALPN, Millis, Removal};
@@ -62,7 +62,29 @@ pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
     if listing.account != signed.at.account {
         return Ok(());
     }
-    change(shared, |written| written.devices.clone_from(&listing.devices));
+    // One spelling for each key, so that a removal names a device as the list does.
+    let devices: Vec<Listed> = listing
+        .devices
+        .into_iter()
+        .filter_map(|mut device| {
+            device.key = device.key.parse::<EndpointId>().ok()?.to_string();
+            Some(device)
+        })
+        .collect();
+    let me = shared.net.key().public().to_string();
+    // The answer to a Remove got lost: our server did it, and this phone still lists the device.
+    let lost: Vec<Removal> = {
+        let written = lock(&shared.account.written);
+        let listed = |list: &[Listed], key: &str| list.iter().any(|device| device.key == key);
+        let mine = listing.removals.iter().filter(|removal| removal.signer == me);
+        let gone =
+            mine.filter(|r| listed(&written.devices, &r.removed) && !listed(&devices, &r.removed));
+        gone.cloned().collect()
+    };
+    change(shared, |written| written.devices = devices);
+    for removal in &lost {
+        heed(shared, removal, true).await;
+    }
     for removal in &listing.removals {
         obey(shared, removal).await;
     }
@@ -81,24 +103,28 @@ fn paired(shared: &Shared, not: &str) -> Vec<String> {
 /// A removal that one of this phone's own phones signed: forget what it names, and pass it on to
 /// the computers.
 pub(crate) async fn obey(shared: &Arc<Shared>, removal: &Removal) {
+    heed(shared, removal, false).await;
+}
+
+/// `own`: this phone signed it and never heard that it was done.
+async fn heed(shared: &Arc<Shared>, removal: &Removal, own: bool) {
     let Some(signed) = shared.account.signed() else { return };
     if removal.account != signed.at.account || !removal_is_signed(removal) {
         return;
     }
     let computer = {
         let written = lock(&shared.account.written);
-        let own = written.mine.iter().any(|phone| phone.key == removal.signer);
+        let trusted = own || written.mine.iter().any(|phone| phone.key == removal.signer);
+        // Whoever passes one on signs it again, so the signer doesn't tell two apart.
         let done = written.removals.iter().any(|sent| {
-            sent.removal.removed == removal.removed
-                && sent.removal.signer == removal.signer
-                && sent.removal.made == removal.made
+            sent.removal.removed == removal.removed && sent.removal.made == removal.made
         });
         // Signed in again since: this was about the time before.
         let back = written
             .devices
             .iter()
             .any(|device| device.key == removal.removed && device.added > removal.made + CLOCKS);
-        if !own || done || back {
+        if !trusted || done || back {
             return;
         }
         let listed =
@@ -129,7 +155,6 @@ pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Tro
         made: now(),
         signer: String::new(),
         sig: String::new(),
-        grant: None,
     };
     let removal = sign_removal(shared.net.key(), removal)
         .ok_or_else(|| Trouble::here("That can't be removed."))?;
@@ -164,16 +189,8 @@ pub(crate) async fn deliver(shared: &Arc<Shared>) {
         .flat_map(|sent| sent.waiting.iter().map(|m| (m.clone(), sent.removal.clone())))
         .collect();
     for (machine, removal) in waiting {
-        let mut sent = removal.clone();
-        // A computer may not know the signer yet: this phone says that it may get in there.
-        if sent.signer != shared.net.key().public().to_string() {
-            let ours = lock(&shared.account.written).mine.iter().any(|p| p.key == sent.signer);
-            if ours {
-                let grants = grants_for(shared, &sent.signer, "Phone");
-                let grant = grants.into_iter().find(|grant| grant.computer == machine);
-                sent.grant = grant.or(sent.grant);
-            }
-        }
+        // Signed with this phone's key: a computer may not know the phone that signed first.
+        let Some(sent) = sign_removal(shared.net.key(), removal.clone()) else { continue };
         let call = Call::Forget { removal: Box::new(sent) };
         // A computer that was removed here has nothing to hear.
         let heard = shared.remote(&machine).is_err()

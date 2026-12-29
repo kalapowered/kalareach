@@ -34,6 +34,9 @@ struct Entry {
     #[serde(default)]
     system: String,
     paired: u64,
+    /// Let in on a phone's grant, not by a person at this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    granted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seen: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -161,7 +164,7 @@ impl Phones {
             return Ok(Some((known.pairing.clone(), false)));
         }
         let mut saved = state.saved.clone();
-        saved.phones.push(entry(phone));
+        saved.phones.push(Entry { granted: true, ..entry(phone) });
         self.write(&saved)?;
         state.saved = saved;
         Ok(Some((phone.pairing.clone(), true)))
@@ -174,8 +177,8 @@ impl Phones {
     }
 
     /// Acts on a signed removal, which the caller has checked, and returns the connections to
-    /// close. One that was acted on before, or that is older than the pairing with its key, does
-    /// nothing.
+    /// close. One that was acted on before, or that is older than a pairing that a person made here
+    /// with its key, does nothing. A grant doesn't outrank a removal: it may have come late.
     pub fn apply(&self, removal: &Removal) -> io::Result<Vec<Connection>> {
         let mut state = self.state();
         let done = state.saved.removals.iter().any(|done| {
@@ -183,11 +186,9 @@ impl Phones {
                 && done.signer == removal.signer
                 && done.made == removal.made
         });
-        let newer = state
-            .saved
-            .phones
-            .iter()
-            .any(|entry| entry.key == removal.removed && removal.made + CLOCKS < entry.paired);
+        let newer = state.saved.phones.iter().any(|entry| {
+            entry.key == removal.removed && !entry.granted && removal.made + CLOCKS < entry.paired
+        });
         if done || newer {
             return Ok(Vec::new());
         }
@@ -408,6 +409,7 @@ fn entry(phone: &NewPhone) -> Entry {
         name: phone.name.clone(),
         system: phone.system.clone(),
         paired: now(),
+        granted: false,
         seen: None,
         push: None,
     }

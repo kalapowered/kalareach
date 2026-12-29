@@ -12,7 +12,7 @@ mod machine;
 
 use kr_core::*;
 use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
-use kr_net::{Me, address, answer, dial, show_grant, sign_grant, sign_removal, testing};
+use kr_net::{JoinError, Me, address, answer, dial, show_grant, sign_grant, sign_removal, testing};
 use kr_wire::{Grant, JOIN_ALPN, Removal};
 use machine::{Machine, SOON, Socket, read, write};
 use serde_json::{Value, json};
@@ -182,13 +182,31 @@ fn now() -> u64 {
 /// A phone adds a computer, with a person at both who see the same digits.
 async fn add(phone: &Phone, machine: &Machine, computer: &str) {
     let mut pair = showing(machine);
+    let account = testing::book().account(EMAIL).id.clone();
+    assert!(turned_away(computer, &"0".repeat(32)).await, "another account");
     let joining = phone.core.add_computer(computer.into(), phone.seen.clone());
     let digits = digits(&mut pair);
     let numbers = phone.numbers().await;
     assert!(numbers.contains(&spaced(&digits)), "{numbers:?} {digits}");
+    let other = showing(machine);
+    assert!(turned_away(computer, &account).await, "a second comparison at once");
+    drop(other);
     joining.pick(spaced(&digits));
     write(&mut pair, &json!({"to": "confirm", "yes": true}));
     assert!(matches!(phone.ended().await, JoinStep::Done { .. }), "{:?}", phone.step());
+}
+
+/// Whether the computer turns away a comparison that names this account.
+async fn turned_away(computer: &str, account: &str) -> bool {
+    let key = SecretKey::from_bytes(&[5; 32]);
+    let endpoint = endpoint(&key, &[]).await;
+    let computer: EndpointId = computer.parse().expect("a key");
+    let connection = endpoint.connect(address(computer), JOIN_ALPN).await.expect("connects");
+    let me = Me { account: account.into(), name: "Phone".into(), system: "Linux".into() };
+    let answer = dial(&connection, endpoint.id(), &me).await;
+    let turned = matches!(answer, Err(JoinError::NotWaiting));
+    endpoint.close().await;
+    turned
 }
 
 /// Whoever has nothing but the server, with a key of their own.
@@ -350,6 +368,24 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     assert!(!shows(&other, &computer, fresh).await, "after kr remove");
     assert_eq!(phones(&machine), 1);
 
+    // A removal that comes after the approval it takes back: the server held it, or a clock was
+    // ahead.
+    let late = SecretKey::from_bytes(&[11; 32]);
+    let approval = grant(&account, &late, &computer, &pairing, now());
+    let approval = sign_grant(&first.key(), approval).expect("signed");
+    assert!(shows(&late, &computer, approval.clone()).await, "another approval");
+    let removal = Removal {
+        account: account.clone(),
+        removed: late.public().to_string(),
+        made: now() - 20 * 60_000,
+        signer: String::new(),
+        sig: String::new(),
+    };
+    let removal = sign_removal(&first.key(), removal).expect("signed");
+    testing::book().account(EMAIL).removals.push(removal);
+    assert!(!shows(&late, &computer, approval).await, "after its removal");
+    assert_eq!(phones(&machine), 1);
+
     // An approval that the first phone signed, older than a month.
     let month_old = now() - 31 * 24 * 60 * 60_000;
     let stale = grant(&account, &thief_key, &computer, &pairing, month_old);
@@ -362,7 +398,6 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
         made: now(),
         signer: String::new(),
         sig: String::new(),
-        grant: None,
     };
     let removal = sign_removal(&thief_key, removal).expect("signed");
     testing::book().account(EMAIL).removals.push(removal);

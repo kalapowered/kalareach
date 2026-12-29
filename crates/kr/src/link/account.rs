@@ -7,7 +7,7 @@ use super::{Link, phones};
 use crate::hub::now;
 use crate::system;
 use kr_net::iroh::EndpointId;
-use kr_net::{AccountError, Accounts, CLOCKS, SignedIn, grant_is_signed, removal_is_signed};
+use kr_net::{AccountError, Accounts, CLOCKS, SignedIn, removal_is_signed};
 use kr_wire::{Removal, closed};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -174,7 +174,8 @@ impl Link {
     /// Such a phone may take any other off anyway, so it needs no account here.
     pub fn removed_by(&self, removal: &Removal) -> bool {
         let me = self.inner.key.public().to_string();
-        if !removal_is_signed(removal) || !may_remove(&self.inner.phones, removal, &me) {
+        let may = self.inner.phones.pairing_of(&removal.signer).is_some();
+        if !may || !removal_is_signed(removal) {
             return false;
         }
         if removal.removed == me {
@@ -200,22 +201,6 @@ impl Link {
             }
         }
     }
-}
-
-/// A phone that may get in may take a device off, and so may one that such a phone signed for. The
-/// grant's age doesn't matter: a removal only takes away.
-fn may_remove(phones: &phones::Phones, removal: &Removal, me: &str) -> bool {
-    if phones.pairing_of(&removal.signer).is_some() {
-        return true;
-    }
-    removal.grant.as_ref().is_some_and(|grant| {
-        grant.account == removal.account
-            && grant.computer == me
-            && grant.phone == removal.signer
-            && removal.signer.parse::<EndpointId>().is_ok()
-            && grant_is_signed(grant)
-            && phones.pairing_of(&grant.signer).as_deref() == Some(grant.pairing.as_str())
-    })
 }
 
 /// Asks for removals every few minutes while this computer is signed in and listens.

@@ -123,10 +123,10 @@ pub(crate) async fn pair(
 
 /// Starts the task for a machine that was written down, also when the app stops waiting for the
 /// pairing halfway: the machine may have kept this phone by then.
-struct Connect<'a> {
-    shared: &'a Arc<Shared>,
+pub(crate) struct Connect<'a> {
+    pub(crate) shared: &'a Arc<Shared>,
     /// The machine's id and name.
-    kept: Option<(String, String)>,
+    pub(crate) kept: Option<(String, String)>,
 }
 
 impl Drop for Connect<'_> {

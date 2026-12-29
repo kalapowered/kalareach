@@ -125,9 +125,6 @@ pub struct Removal {
     pub signer: String,
     #[serde(default)]
     pub sig: String,
-    /// The grant that lets the signer in, for a computer that doesn't know it yet.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grant: Option<Grant>,
 }
 
 impl Removal {

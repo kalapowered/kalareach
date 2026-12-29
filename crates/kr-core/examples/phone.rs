@@ -256,9 +256,9 @@ struct Steps(Mutex<Option<JoinStep>>);
 impl JoinListener for Steps {
     fn step(&self, step: JoinStep) {
         match &step {
-            JoinStep::Pick { name, numbers } => say(&json!({ "pick": numbers, "with": name })),
+            JoinStep::Pick { numbers } => say(&json!({ "pick": numbers })),
             JoinStep::Done { name } => say(&json!({ "added": name })),
-            JoinStep::Failed { text } => say(&json!({ "failed": text })),
+            JoinStep::Failed { text, .. } => say(&json!({ "failed": text })),
             other => say(&json!({ "step": format!("{other:?}") })),
         }
         *self.0.lock().unwrap() = Some(step);
@@ -277,7 +277,7 @@ async fn compare(joining: Arc<Joining>, steps: &Steps, pick: PathBuf) -> Result<
         }
         match &*steps.0.lock().unwrap() {
             Some(JoinStep::Done { .. }) => return Ok(()),
-            Some(JoinStep::Failed { text }) => return Err(text.clone()),
+            Some(JoinStep::Failed { text, .. }) => return Err(text.clone()),
             _ => {}
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
