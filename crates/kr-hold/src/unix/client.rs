@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! A small client without an async runtime, for windows and commands. The main process has its own
+//! over the same messages.
+
+use crate::proto::{self, From, Hello, Info, Msg, Reply, Request, Welcome};
+use kr_wire::TermSize;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+/// A holder answers at once. One that doesn't is stuck.
+const ANSWER: Duration = Duration::from_secs(5);
+
+pub struct Conn {
+    stream: UnixStream,
+    pub welcome: Welcome,
+    last: u64,
+    /// Read and not yet taken apart.
+    read: Vec<u8>,
+}
+
+impl Conn {
+    pub fn connect(socket: &Path, client: &str, window: bool) -> io::Result<Conn> {
+        let mut stream = UnixStream::connect(socket)?;
+        stream.set_read_timeout(Some(ANSWER))?;
+        let version = env!("CARGO_PKG_VERSION").into();
+        let hello = Hello { client: client.into(), window, version };
+        stream.write_all(&proto::json(proto::HELLO, &hello))?;
+        let mut conn = Conn { stream, welcome: Welcome::default(), last: 0, read: Vec::new() };
+        conn.welcome = loop {
+            match conn.receive()?.ok_or(io::ErrorKind::UnexpectedEof)? {
+                Msg::Welcome(welcome) => break welcome,
+                _ => continue,
+            }
+        };
+        Ok(conn)
+    }
+
+    /// The next message, or nothing when the holder closed the connection. Call it only when the
+    /// socket has something to read if it mustn't block.
+    pub fn receive(&mut self) -> io::Result<Option<Msg>> {
+        loop {
+            if let Some(msg) = self.buffered()? {
+                return Ok(Some(msg));
+            }
+            if !self.fill()? {
+                return Ok(None);
+            }
+        }
+    }
+
+    /// A message that has been read already.
+    pub fn buffered(&mut self) -> io::Result<Option<Msg>> {
+        let Some(head) = self.read.first_chunk::<5>() else { return Ok(None) };
+        let (kind, end) = (head[0], 5 + proto::length(head)?);
+        if self.read.len() < end {
+            return Ok(None);
+        }
+        let body = self.read[5..end].to_vec();
+        self.read.drain(..end);
+        Ok(Some(Msg::decode(kind, body)))
+    }
+
+    /// Reads once. False when the holder closed the connection.
+    pub fn fill(&mut self) -> io::Result<bool> {
+        let had = self.read.len();
+        self.read.resize(had + 64 * 1024, 0);
+        let got = loop {
+            match self.stream.read(&mut self.read[had..]) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                got => break got,
+            }
+        };
+        self.read.truncate(had + *got.as_ref().unwrap_or(&0));
+        Ok(got? > 0)
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.stream.as_raw_fd()
+    }
+
+    /// The writing side, for another thread.
+    pub fn sender(&self) -> io::Result<Sender> {
+        Ok(Sender { stream: self.stream.try_clone()?, instance: self.welcome.instance })
+    }
+
+    fn request(&mut self, mut request: Request, blob: &[u8]) -> io::Result<(Box<Reply>, Vec<u8>)> {
+        self.last += 1;
+        request.id = self.last;
+        self.stream.write_all(&proto::with_blob(proto::REQUEST, &request, blob))?;
+        loop {
+            match self.receive()?.ok_or(io::ErrorKind::UnexpectedEof)? {
+                Msg::Reply(reply, blob) if reply.id == request.id => {
+                    return match &reply.error {
+                        Some(why) => Err(io::Error::other(why.clone())),
+                        None => Ok((reply, blob)),
+                    };
+                }
+                _ => continue,
+            }
+        }
+    }
+
+    pub fn info(&mut self) -> io::Result<Info> {
+        let reply = self.request(Request::op(0, "info"), &[])?.0;
+        reply.info.ok_or_else(|| io::ErrorKind::InvalidData.into())
+    }
+
+    /// Ends the programs in the session.
+    pub fn close(&mut self) -> io::Result<()> {
+        self.request(Request::op(0, "close"), &[]).map(drop)
+    }
+
+    /// Output follows from here on. Nothing times out any more.
+    pub fn attach(&mut self, from: From) -> io::Result<Box<Reply>> {
+        let reply = self.request(Request::attach(0, from), &[])?.0;
+        self.stream.set_read_timeout(None)?;
+        Ok(reply)
+    }
+}
+
+pub struct Sender {
+    stream: UnixStream,
+    instance: u64,
+}
+
+impl Sender {
+    pub fn input(&mut self, number: u64, bytes: &[u8]) -> io::Result<()> {
+        self.stream.write_all(&proto::input(self.instance, number, bytes))
+    }
+
+    pub fn fits(&mut self, size: TermSize, pixels: (u16, u16)) -> io::Result<()> {
+        self.stream.write_all(&proto::fits(size, pixels))
+    }
+
+    /// Asks for the output again from `from`. The answer comes among the messages.
+    pub fn attach(&mut self, id: u64, from: From) -> io::Result<()> {
+        let request = Request::attach(id, from);
+        self.stream.write_all(&proto::with_blob(proto::REQUEST, &request, &[]))
+    }
+}

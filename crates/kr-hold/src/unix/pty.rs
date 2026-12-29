@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The pseudo-terminal and the shell in it.
+
+use crate::Start;
+use kr_wire::TermSize;
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+
+pub struct Pty {
+    pub master: File,
+    pub slave: File,
+    /// Such as "/dev/ttys004".
+    pub name: PathBuf,
+}
+
+pub fn open(start: &Start) -> io::Result<Pty> {
+    // SAFETY: plain system calls on a descriptor that this function owns.
+    let master = unsafe {
+        let fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        File::from_raw_fd(fd)
+    };
+    let fd = master.as_raw_fd();
+    check(unsafe { libc::grantpt(fd) })?;
+    check(unsafe { libc::unlockpt(fd) })?;
+    close_on_exec(fd)?;
+    let name = name(fd)?;
+    let slave =
+        OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY).open(&name)?;
+    set_size(fd, start.size, start.pixels);
+    settings(slave.as_raw_fd(), start.termios.as_deref());
+    Ok(Pty { master, slave, name })
+}
+
+fn name(master: RawFd) -> io::Result<PathBuf> {
+    // SAFETY: the holder has no other thread yet, so the static buffer is ours.
+    let name = unsafe { libc::ptsname(master) };
+    if name.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a C string from the system.
+    let name = unsafe { std::ffi::CStr::from_ptr(name) };
+    let bytes = name.to_bytes().to_vec();
+    Ok(PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes)))
+}
+
+/// The settings of the window that starts the session, so that the shell finds the terminal that it
+/// would have found without `kr`.
+fn settings(slave: RawFd, window: Option<&[u8]>) {
+    // SAFETY: termios is plain data and both calls get a pointer to one.
+    unsafe {
+        let mut settings: libc::termios = std::mem::zeroed();
+        match window {
+            Some(bytes) if bytes.len() == size_of::<libc::termios>() => {
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    std::ptr::from_mut(&mut settings).cast(),
+                    bytes.len(),
+                );
+            }
+            _ => {
+                if libc::tcgetattr(slave, &mut settings) != 0 {
+                    return;
+                }
+                // Erasing a letter must erase all of its bytes.
+                settings.c_iflag |= libc::IUTF8;
+            }
+        }
+        libc::tcsetattr(slave, libc::TCSANOW, &settings);
+    }
+}
+
+pub fn set_size(master: RawFd, size: TermSize, pixels: (u16, u16)) {
+    let size = libc::winsize {
+        ws_row: size.rows,
+        ws_col: size.cols,
+        ws_xpixel: pixels.0,
+        ws_ypixel: pixels.1,
+    };
+    // SAFETY: a pointer to a winsize, which is what this request takes.
+    unsafe { libc::ioctl(master, libc::TIOCSWINSZ as _, &size) };
+}
+
+/// The process group in front, or zero.
+pub fn front(master: RawFd) -> u32 {
+    // SAFETY: takes no pointer.
+    let group = unsafe { libc::tcgetpgrp(master) };
+    u32::try_from(group).unwrap_or(0)
+}
+
+/// Starts the shell as the leader of a session of its own, with the terminal as its own.
+pub fn shell(start: &Start, pty: &Pty) -> io::Result<Child> {
+    let mut name = start.shell.file_name().unwrap_or(start.shell.as_os_str()).to_os_string();
+    if start.login {
+        let mut dashed = std::ffi::OsString::from("-");
+        dashed.push(name);
+        name = dashed;
+    }
+    let ours = |key: &std::ffi::OsStr| key == "KR_SESSION" || key == "KR_TTY";
+    let mut command = Command::new(&start.shell);
+    command
+        .arg0(name)
+        .env_clear()
+        .envs(start.env.iter().filter(|(key, _)| !ours(key)).map(|(key, value)| (key, value)))
+        .env("KR_SESSION", &start.session)
+        .env("KR_TTY", &pty.name)
+        .stdin(Stdio::from(pty.slave.try_clone()?))
+        .stdout(Stdio::from(pty.slave.try_clone()?))
+        .stderr(Stdio::from(pty.slave.try_clone()?));
+    // The folder may be gone or closed to us. A shell in the wrong folder beats no shell.
+    let home = start.var("HOME").map(PathBuf::from);
+    let folders = [Some(start.folder.clone()), home, Some(PathBuf::from("/"))];
+    let folder = folders.into_iter().flatten().find(|folder| folder.is_dir());
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
+    // SAFETY: only calls that are safe between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            // Whoever started the holder may ignore signals, and ignored ones survive exec.
+            for signal in 1..32 {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn()
+}
+
+pub fn close_on_exec(fd: RawFd) -> io::Result<()> {
+    // SAFETY: takes no pointer.
+    check(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })
+}
+
+fn check(result: libc::c_int) -> io::Result<()> {
+    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}

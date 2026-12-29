@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! `kr hold`: the holder process itself. It takes its start record on stdin, lets go of whoever
+//! started it, says on stdout how that went, and holds the terminal until the shell is gone.
+
+use super::{close, pty, socket};
+use crate::Start;
+use crate::holder::{self, Facts, Holder, State, WINDOW_DUE};
+use crate::proto::Ended;
+use kr_wire::TermSize;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::net::UnixListener;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Child, ExitCode};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long output that a program left behind may keep coming after the shell is gone.
+const TAIL: Duration = Duration::from_millis(500);
+
+pub fn run() -> ExitCode {
+    close_what_we_were_handed();
+    let mut record = Vec::new();
+    let start = io::stdin()
+        .read_to_end(&mut record)
+        .and_then(|_| serde_json::from_slice::<Start>(&record).map_err(io::Error::other))
+        .and_then(|start| detach().map(|()| start));
+    match start.and_then(hold) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            say(&format!("error: {e}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Lets go of the window or service that started us: a process session of our own, no terminal, and
+/// no folder that somebody might want to remove or eject.
+fn detach() -> io::Result<()> {
+    // SAFETY: the process has one thread, so the child has all of it. The parent leaves at once
+    // without running anything, and whoever started us gets its exit.
+    unsafe {
+        match libc::fork() {
+            -1 => return Err(io::Error::last_os_error()),
+            0 => {}
+            _ => libc::_exit(0),
+        }
+        if libc::setsid() < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    std::env::set_current_dir("/")
+}
+
+/// Whatever the starter had open stays with the starter.
+fn close_what_we_were_handed() {
+    // SAFETY: called before this process opens anything, so no descriptor here is owned.
+    unsafe {
+        let most = libc::sysconf(libc::_SC_OPEN_MAX).clamp(256, 8192) as RawFd;
+        for fd in 3..most {
+            libc::close(fd);
+        }
+    }
+}
+
+fn hold(start: Start) -> io::Result<()> {
+    let Some(listener) = socket::listen(&start.socket)? else {
+        say("there");
+        return Ok(());
+    };
+    let (pty, child) = match pty::open(&start).and_then(|pty| {
+        let child = pty::shell(&start, &pty)?;
+        Ok((pty, child))
+    }) {
+        Ok(started) => started,
+        Err(e) => {
+            let _ = std::fs::remove_file(&start.socket);
+            let why = format!("can't start {}: {e}", start.shell.display());
+            return Err(io::Error::new(e.kind(), why));
+        }
+    };
+    let pty::Pty { master, slave, name } = pty;
+    // The holder keeps no hand on the slave, so that the last program's exit is seen.
+    drop(slave);
+
+    let due = (start.from_window || start.own_window).then(|| Instant::now() + WINDOW_DUE);
+    let size = if start.size.cols == 0 || start.size.rows == 0 {
+        TermSize { cols: 80, rows: 24 }
+    } else {
+        start.size
+    };
+    let facts = Facts {
+        session: start.session.clone(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        shell: child.id(),
+        tty: name.display().to_string(),
+        started: holder::now(),
+        from_window: start.from_window,
+        own_window: start.own_window,
+    };
+    let state = State::new(size, due);
+    let system = System { master: master.try_clone()?, shell: child.id() as i32 };
+    let holder = Holder::new(state, Box::new(system), crate::random(), facts);
+    let (told, tell) = pipe()?;
+    holder.types(master.try_clone()?)?;
+    accept(&holder, listener)?;
+    watch(&holder, child, tell)?;
+    read(&holder, master, told)?;
+
+    say("ok");
+    quiet()?;
+    holder.keep();
+    let _ = std::fs::remove_file(&start.socket);
+    Ok(())
+}
+
+struct System {
+    master: File,
+    shell: i32,
+}
+
+impl holder::Pty for System {
+    fn resize(&self, size: TermSize, pixels: (u16, u16)) {
+        pty::set_size(self.master.as_raw_fd(), size, pixels);
+    }
+
+    fn front(&self) -> u32 {
+        pty::front(self.master.as_raw_fd())
+    }
+
+    fn alone(&self) -> bool {
+        let shell = self.shell;
+        super::procs::session(shell).iter().all(|process| process.pid == shell)
+    }
+
+    fn hang_up(&self) {
+        let shell = self.shell;
+        let _ = holder::spawn(move || close::hang_up(shell));
+    }
+}
+
+fn accept(holder: &Arc<Holder>, listener: UnixListener) -> io::Result<()> {
+    let holder = holder.clone();
+    holder::spawn(move || {
+        for stream in listener.incoming() {
+            match stream {
+                Ok(stream) if socket::same_user(&stream) => {
+                    let _ = holder.serve(stream);
+                }
+                Ok(_) => {}
+                // Out of descriptors or memory. Those come back.
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
+    })
+}
+
+/// Waits for the shell, then tells the reader through the pipe.
+fn watch(holder: &Arc<Holder>, mut shell: Child, mut tell: File) -> io::Result<()> {
+    let holder = holder.clone();
+    holder::spawn(move || {
+        let status = shell.wait().ok();
+        let ended = Ended {
+            exit: status.and_then(|status| status.code()),
+            signal: status.and_then(|status| status.signal()),
+            ..Ended::default()
+        };
+        // The reader takes what is left and then ends the session with this.
+        let _ = tell.write_all(&serde_json::to_vec(&ended).unwrap_or_default());
+        drop(tell);
+        drop(holder);
+    })
+}
+
+/// Puts everything the terminal prints into the ring, until the shell is gone.
+fn read(holder: &Arc<Holder>, mut master: File, mut told: File) -> io::Result<()> {
+    let holder = holder.clone();
+    holder::spawn(move || {
+        let mut buffer = vec![0; 64 * 1024];
+        // False once no program has the terminal open any more.
+        let mut open = true;
+        let mut tail = None;
+        loop {
+            let wait = match tail {
+                None => -1,
+                // Gone quiet, or a program that stays behind keeps writing.
+                Some(until) if Instant::now() < until => 50,
+                Some(_) => break,
+            };
+            let terminal = if open { master.as_raw_fd() } else { -1 };
+            let pipe = if tail.is_none() { told.as_raw_fd() } else { -1 };
+            let [output, gone] = poll([terminal, pipe], wait);
+            if gone {
+                tail = Some(Instant::now() + TAIL);
+                continue;
+            }
+            if output {
+                match master.read(&mut buffer) {
+                    Ok(n) if n > 0 => holder.output(&buffer[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    _ => open = false,
+                }
+            } else if tail.is_some() {
+                break;
+            }
+        }
+        let mut ended = Vec::new();
+        let _ = told.read_to_end(&mut ended);
+        holder.end(serde_json::from_slice(&ended).unwrap_or_default());
+    })
+}
+
+/// Waits until one of them can be read or has ended. A negative descriptor is left out.
+fn poll(fds: [RawFd; 2], wait: i32) -> [bool; 2] {
+    let mut polled = fds.map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+    // SAFETY: a pointer to two of them.
+    unsafe { libc::poll(polled.as_mut_ptr(), 2, wait) };
+    polled.map(|poll| poll.revents != 0)
+}
+
+fn pipe() -> io::Result<(File, File)> {
+    let mut fds = [0; 2];
+    // SAFETY: a pointer to the two descriptors that the call fills in, which the files then own.
+    unsafe {
+        if libc::pipe(fds.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ends = (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1]));
+        pty::close_on_exec(fds[0])?;
+        pty::close_on_exec(fds[1])?;
+        Ok(ends)
+    }
+}
+
+/// The one line that whoever started us waits for.
+fn say(line: &str) {
+    let mut out = io::stdout();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+/// From here on nobody hears us, and we hold on to nobody's pipe or terminal.
+fn quiet() -> io::Result<()> {
+    let nothing = OpenOptions::new().read(true).write(true).open("/dev/null")?;
+    for fd in 0..3 {
+        // SAFETY: takes no pointer.
+        if unsafe { libc::dup2(nothing.as_raw_fd(), fd) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}

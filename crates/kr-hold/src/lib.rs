@@ -5,3 +5,41 @@
 //! A holder can never be updated while it runs, so every later `kr` has to work with it. That is why
 //! this is a crate of its own with few dependencies, threads instead of an async runtime, and
 //! messages that only ever get additions.
+
+pub mod holder;
+pub mod proto;
+mod ring;
+mod start;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+pub use proto::{Desk, Ended, From, Info};
+pub use start::{Start, Started};
+#[cfg(unix)]
+pub use unix::{Conn, Sender, User, run, start, user};
+#[cfg(windows)]
+pub use windows::{run, start};
+
+/// A name for a new session, short enough to type.
+pub fn new_id() -> String {
+    const LETTERS: &[u8] = b"23456789abcdefghjkmnpqrstuvwxyz";
+    let mut left = random();
+    (0..6)
+        .map(|_| {
+            let letter = LETTERS[(left % LETTERS.len() as u64) as usize];
+            left /= LETTERS.len() as u64;
+            char::from(letter)
+        })
+        .collect()
+}
+
+/// Random enough to tell two things apart, not for secrets: the standard library seeds this from
+/// the system's random source.
+pub fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.finish()
+}

@@ -1920,6 +1920,7 @@ dependencies = [
 name = "kr-hold"
 version = "0.1.0"
 dependencies = [
+ "kr-wire",
  "libc",
  "serde",
  "serde_json",

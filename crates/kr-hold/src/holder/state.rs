@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What a holder knows. One lock, held for moments only: never while anything is read or written.
+
+use super::now;
+use crate::proto::{self, Desk, Ended};
+use crate::ring::{self, Ring};
+use kr_wire::TermSize;
+use std::collections::{BTreeMap, VecDeque};
+use std::time::Instant;
+
+/// How many screens' last input numbers are kept.
+const SCREENS: usize = 64;
+/// All blobs of the stash together.
+const STASH: usize = 16 * 1024 * 1024;
+/// How much input waits for a program that doesn't read before a connection isn't read any more.
+pub const QUEUE: usize = 1024 * 1024;
+
+pub struct State {
+    pub ring: Ring,
+    pub size: TermSize,
+    /// The screen whose size the terminal has: the one that typed last.
+    owner: String,
+    pub conns: BTreeMap<u64, Conn>,
+    next_conn: u64,
+    /// The one that typed last is at the back.
+    screens: VecDeque<Screen>,
+    pub input: VecDeque<Input>,
+    pub input_bytes: usize,
+    stash: BTreeMap<String, Vec<u8>>,
+    desk_typed: u64,
+    /// A window has attached at some time.
+    pub window_seen: bool,
+    /// The window that starts this session has had no time to attach yet.
+    window_due: Option<Instant>,
+    /// Somebody typed something that counts.
+    pub typed_any: bool,
+    pub closing: bool,
+    pub ended: Option<Ended>,
+}
+
+/// One connection to the socket.
+#[derive(Default)]
+pub struct Conn {
+    pub client: String,
+    pub window: bool,
+    /// The size that fits this screen, and its pixels.
+    pub fits: Option<(TermSize, (u16, u16))>,
+    /// Answers and notices. They go out before more output.
+    pub out: Vec<u8>,
+    /// Attached: the next byte of output to send.
+    pub at: Option<u64>,
+    pub size_sent: Option<TermSize>,
+    pub desk_sent: Option<Desk>,
+    pub ended_sent: bool,
+}
+
+struct Screen {
+    id: String,
+    accepted: u64,
+    typed: u64,
+}
+
+pub struct Input {
+    pub client: String,
+    pub number: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// The terminal has to take another size.
+pub struct Resize {
+    pub size: TermSize,
+    pub pixels: (u16, u16),
+}
+
+impl State {
+    /// `window_due`: a window starts the session and attaches until then.
+    pub fn new(size: TermSize, window_due: Option<Instant>) -> State {
+        State {
+            ring: Ring::new(size, ring::KEEP),
+            size,
+            owner: String::new(),
+            conns: BTreeMap::new(),
+            next_conn: 0,
+            screens: VecDeque::new(),
+            input: VecDeque::new(),
+            input_bytes: 0,
+            stash: BTreeMap::new(),
+            desk_typed: 0,
+            window_seen: false,
+            window_due,
+            typed_any: false,
+            closing: false,
+            ended: None,
+        }
+    }
+
+    pub fn join(&mut self) -> u64 {
+        self.next_conn += 1;
+        self.conns.insert(self.next_conn, Conn::default());
+        self.next_conn
+    }
+
+    pub fn desk(&self) -> Desk {
+        let shown = self.conns.values().any(|conn| conn.window && conn.at.is_some());
+        // While the window that starts the session is on its way, the main process mustn't answer
+        // what the shell asks the terminal.
+        let due = !self.window_seen && self.window_due.is_some_and(|until| Instant::now() < until);
+        Desk { window: shown || due, typed: self.desk_typed }
+    }
+
+    /// Takes input from a connection. A new size if the terminal has to change for it.
+    pub fn input(&mut self, conn: u64, number: u64, bytes: &[u8]) -> Option<Resize> {
+        let who = self.conns.get_mut(&conn)?;
+        let (client, window, fits) = (who.client.clone(), who.window, who.fits);
+        let mut resize = None;
+        if number != 0 {
+            let screen = self.screen(&client);
+            if number <= screen.accepted {
+                // It was sent again. Say once more that it is typed.
+                let typed = screen.typed;
+                if number <= typed {
+                    self.tell(conn, proto::frame(proto::TYPED, &[&typed.to_be_bytes()]));
+                }
+                return None;
+            }
+            screen.accepted = number;
+            self.typed_any = true;
+            if window {
+                self.desk_typed = now();
+            }
+            if let Some(fits) = fits {
+                self.owner.clone_from(&client);
+                resize = self.resize(fits);
+            }
+        }
+        self.input_bytes += bytes.len();
+        self.input.push_back(Input { client, number, bytes: bytes.to_vec() });
+        resize
+    }
+
+    fn screen(&mut self, id: &str) -> &mut Screen {
+        let screen = match self.screens.iter().position(|screen| screen.id == id) {
+            Some(at) => self.screens.remove(at),
+            None => None,
+        };
+        let screen = screen.unwrap_or_else(|| Screen { id: id.to_owned(), accepted: 0, typed: 0 });
+        self.screens.push_back(screen);
+        if self.screens.len() > SCREENS {
+            self.screens.pop_front();
+        }
+        let last = self.screens.len() - 1;
+        &mut self.screens[last]
+    }
+
+    /// One input has been written to the terminal.
+    pub fn typed(&mut self, client: &str, number: u64, len: usize) {
+        self.input_bytes -= len;
+        if number == 0 {
+            return;
+        }
+        if let Some(screen) = self.screens.iter_mut().find(|screen| screen.id == client) {
+            screen.typed = screen.typed.max(number);
+        }
+        let frame = proto::frame(proto::TYPED, &[&number.to_be_bytes()]);
+        for conn in self.conns.values_mut().filter(|conn| conn.client == client) {
+            conn.out.extend_from_slice(&frame);
+        }
+    }
+
+    /// The connection says what fits its screen.
+    pub fn fits(&mut self, conn: u64, size: TermSize, pixels: (u16, u16)) -> Option<Resize> {
+        let who = self.conns.get_mut(&conn)?;
+        if size.cols == 0 || size.rows == 0 {
+            return None;
+        }
+        who.fits = Some((size, pixels));
+        // The window that starts a session is the first screen that the terminal follows.
+        let starts = who.window && self.window_due.is_some() && !self.window_seen;
+        if starts && self.owner.is_empty() {
+            self.owner.clone_from(&who.client);
+        }
+        // Only the screen that the terminal already follows changes it without typing.
+        if who.client == self.owner { self.resize((size, pixels)) } else { None }
+    }
+
+    fn resize(&mut self, (size, pixels): (TermSize, (u16, u16))) -> Option<Resize> {
+        if size == self.size {
+            return None;
+        }
+        self.size = size;
+        self.ring.resize(size);
+        Some(Resize { size, pixels })
+    }
+
+    pub fn tell(&mut self, conn: u64, frame: Vec<u8>) {
+        if let Some(conn) = self.conns.get_mut(&conn) {
+            conn.out.extend(frame);
+        }
+    }
+
+    /// False if the blobs would be too big together.
+    pub fn stash(&mut self, name: &str, blob: &[u8]) -> bool {
+        let others: usize =
+            self.stash.iter().filter(|(n, _)| *n != name).map(|(_, b)| b.len()).sum();
+        if others + blob.len() > STASH || (self.stash.len() >= 64 && !self.stash.contains_key(name))
+        {
+            return false;
+        }
+        self.stash.insert(name.to_owned(), blob.to_vec());
+        true
+    }
+
+    pub fn stashed(&self, name: &str) -> Option<&Vec<u8>> {
+        self.stash.get(name)
+    }
+}
+
+impl State {
+    /// Appends what goes to a connection next. Nothing if the connection is gone, otherwise whether
+    /// that was the last it gets.
+    pub fn collect(&mut self, conn: u64, out: &mut Vec<u8>) -> Option<bool> {
+        let desk = self.desk();
+        let State { ring, conns, ended, .. } = self;
+        let conn = conns.get_mut(&conn)?;
+        out.append(&mut conn.out);
+        let Some(mut at) = conn.at else { return Some(false) };
+        if at < ring.first() {
+            at = ring.first();
+            out.extend(proto::frame(proto::GAP, &[&at.to_be_bytes()]));
+        }
+        let size = ring.size_at(at);
+        if conn.size_sent != Some(size) {
+            conn.size_sent = Some(size);
+            out.extend(proto::size(size));
+        }
+        if conn.desk_sent != Some(desk) {
+            conn.desk_sent = Some(desk);
+            out.extend(proto::json(proto::DESK, &desk));
+        }
+        if at < ring.next() {
+            let (a, b) = ring.read(at, CHUNK);
+            out.extend(proto::frame(proto::OUTPUT, &[&at.to_be_bytes(), a, b]));
+            at += (a.len() + b.len()) as u64;
+        }
+        conn.at = Some(at);
+        if let Some(ended) = ended
+            && at == ring.next()
+            && !conn.ended_sent
+        {
+            conn.ended_sent = true;
+            out.extend(proto::json(proto::ENDED, ended));
+        }
+        Some(conn.ended_sent)
+    }
+}
+
+/// How much output one frame carries at most.
+const CHUNK: usize = 64 * 1024;

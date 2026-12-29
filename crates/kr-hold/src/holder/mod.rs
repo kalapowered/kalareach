@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The holder's work, the same on every system: the threads that serve its connections and type into
+//! the terminal. The system's part opens the terminal, the socket and the shell, and feeds this.
+//!
+//! The holder never waits for a reader: output goes into the ring and each connection's writer
+//! follows it at its own pace.
+
+mod state;
+
+use crate::proto::{self, Ended, Hello, Info, Reply, Request, Welcome};
+use kr_wire::TermSize;
+pub use state::State;
+use state::{Input, QUEUE, Resize};
+use std::io::{self, Read, Write};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// A small stack is plenty for what these threads do, and memory is what a holder has to save.
+const STACK: usize = 128 * 1024;
+/// How long a session waits for the last output to be taken, once the shell is gone.
+const LAST: Duration = Duration::from_secs(2);
+/// How long a window that starts a session may take to attach.
+pub const WINDOW_DUE: Duration = Duration::from_secs(5);
+/// A session that a window started ends after this long with nobody connected and nothing running.
+const ORPHAN: Duration = Duration::from_secs(600);
+
+/// The terminal and what runs in it.
+pub trait Pty: Send + Sync {
+    fn resize(&self, size: TermSize, pixels: (u16, u16));
+    /// The process group in front, or zero.
+    fn front(&self) -> u32;
+    /// No process but the shell has this terminal.
+    fn alone(&self) -> bool;
+    /// Hangs up the way a closed window does and makes sure of it. Returns at once.
+    fn hang_up(&self);
+}
+
+/// A connection to the socket.
+pub trait Wire: Read + Write + Send + Sized + 'static {
+    fn another(&self) -> io::Result<Self>;
+    /// Nothing more goes out. What comes in can still be read.
+    fn finish(&self);
+    fn cut(&self);
+}
+
+/// What never changes about a session.
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    pub session: String,
+    pub version: String,
+    pub shell: u32,
+    pub tty: String,
+    pub started: u64,
+    pub from_window: bool,
+    pub own_window: bool,
+}
+
+pub struct Holder {
+    state: Mutex<State>,
+    /// There may be something to send to a connection.
+    news: Condvar,
+    /// There is input to type, or room for more.
+    typing: Condvar,
+    /// Somebody came or went, or the shell ended.
+    life: Condvar,
+    pty: Box<dyn Pty>,
+    instance: u64,
+    facts: Facts,
+}
+
+impl Holder {
+    pub fn new(state: State, pty: Box<dyn Pty>, instance: u64, facts: Facts) -> Arc<Holder> {
+        Arc::new(Holder {
+            state: Mutex::new(state),
+            news: Condvar::new(),
+            typing: Condvar::new(),
+            life: Condvar::new(),
+            pty,
+            instance,
+            facts,
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn output(&self, bytes: &[u8]) {
+        self.state().ring.push(bytes);
+        self.news.notify_all();
+    }
+
+    /// The shell is gone.
+    pub fn end(&self, mut ended: Ended) {
+        let mut state = self.state();
+        ended.typed = state.typed_any;
+        ended.age = now().saturating_sub(self.facts.started);
+        state.ended = Some(ended);
+        drop(state);
+        self.news.notify_all();
+        self.typing.notify_all();
+        self.life.notify_all();
+    }
+
+    pub fn close(&self) {
+        let mut state = self.state();
+        if std::mem::replace(&mut state.closing, true) {
+            return;
+        }
+        drop(state);
+        self.typing.notify_all();
+        self.pty.hang_up();
+    }
+
+    /// Takes one connection, with a thread for each direction.
+    pub fn serve<W: Wire>(self: &Arc<Self>, wire: W) -> io::Result<()> {
+        let out = wire.another()?;
+        let conn = self.state().join();
+        self.life.notify_all();
+        let holder = self.clone();
+        spawn(move || holder.writes(conn, out))?;
+        let holder = self.clone();
+        spawn(move || holder.reads(conn, wire)).inspect_err(|_| self.leave(conn))?;
+        Ok(())
+    }
+
+    fn leave(&self, conn: u64) {
+        self.state().conns.remove(&conn);
+        self.news.notify_all();
+        self.typing.notify_all();
+        self.life.notify_all();
+    }
+
+    fn reads(&self, conn: u64, mut wire: impl Wire) {
+        while let Ok(Some((kind, body))) = proto::read(&mut wire) {
+            match kind {
+                proto::HELLO => self.hello(conn, &body),
+                proto::REQUEST => self.request(conn, &body),
+                proto::INPUT => {
+                    if let Some((instance, number, bytes)) = proto::parse_input(&body)
+                        && instance == self.instance
+                        && !bytes.is_empty()
+                    {
+                        self.input(conn, number, bytes);
+                    }
+                }
+                proto::FITS => {
+                    if let Some((size, pixels)) = proto::parse_fits(&body) {
+                        let resize = self.state().fits(conn, size, pixels);
+                        self.apply(resize);
+                    }
+                }
+                // A kind from a later version.
+                _ => {}
+            }
+            self.news.notify_all();
+        }
+        self.leave(conn);
+        wire.cut();
+    }
+
+    fn hello(&self, conn: u64, body: &[u8]) {
+        let Ok(hello) = serde_json::from_slice::<Hello>(body) else { return };
+        let welcome = Welcome {
+            instance: self.instance,
+            version: self.facts.version.clone(),
+            session: self.facts.session.clone(),
+        };
+        let mut state = self.state();
+        if let Some(who) = state.conns.get_mut(&conn) {
+            who.client = hello.client;
+            who.window = hello.window;
+            who.out.extend(proto::json(proto::WELCOME, &welcome));
+        }
+    }
+
+    fn request(&self, conn: u64, body: &[u8]) {
+        let Some((head, blob)) = proto::split(body) else { return };
+        let Ok(request) = serde_json::from_slice::<Request>(head) else { return };
+        let mut reply = Reply { id: request.id, ..Reply::default() };
+        let mut answer = Vec::new();
+        let info = (request.op == "info").then(|| self.info());
+        if request.op == "close" {
+            self.close();
+        }
+        let mut state = self.state();
+        match request.op.as_str() {
+            "attach" => {
+                let (first, next) = (state.ring.first(), state.ring.next());
+                (reply.first, reply.next, reply.fresh) = (first, next, !state.window_seen);
+                if let Some(who) = state.conns.get_mut(&conn) {
+                    let at = if request.new { next } else { request.from.unwrap_or(first) };
+                    who.at = Some(at.min(next));
+                    (who.size_sent, who.desk_sent, who.ended_sent) = (None, None, false);
+                    let window = who.window;
+                    state.window_seen |= window;
+                }
+            }
+            "info" => reply.info = info,
+            "stash" => {
+                if !state.stash(&request.name, blob) {
+                    reply.error = Some("full".into());
+                }
+            }
+            "stashed" => {
+                if let Some(blob) = state.stashed(&request.name) {
+                    reply.found = true;
+                    answer.clone_from(blob);
+                }
+            }
+            "close" => {}
+            _ => reply.error = Some("unsupported".into()),
+        }
+        // Queued under the same lock as the attach, so that no output gets in front of it.
+        state.tell(conn, proto::with_blob(proto::REPLY, &reply, &answer));
+    }
+
+    fn info(&self) -> Info {
+        // Both look at the whole system, so not under the lock.
+        let (front, alone) = (self.pty.front(), self.pty.alone());
+        let state = self.state();
+        let facts = &self.facts;
+        Info {
+            version: facts.version.clone(),
+            session: facts.session.clone(),
+            holder: std::process::id(),
+            shell: facts.shell,
+            front,
+            started: facts.started,
+            size: state.size,
+            first: state.ring.first(),
+            next: state.ring.next(),
+            desk: state.desk(),
+            from_window: facts.from_window,
+            own_window: facts.own_window,
+            alone,
+            tty: facts.tty.clone(),
+        }
+    }
+
+    fn input(&self, conn: u64, number: u64, bytes: &[u8]) {
+        let mut state = self.state();
+        let resize = state.input(conn, number, bytes);
+        // The program gets its new size before the key that was typed for it.
+        self.apply(resize);
+        self.typing.notify_all();
+        self.news.notify_all();
+        // A program that doesn't read holds back whoever types at it, and nobody else.
+        while state.input_bytes > QUEUE && !state.closing && state.ended.is_none() {
+            state = self.typing.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    fn apply(&self, resize: Option<Resize>) {
+        if let Some(resize) = resize {
+            self.pty.resize(resize.size, resize.pixels);
+        }
+    }
+
+    fn writes(&self, conn: u64, mut wire: impl Wire) {
+        let mut batch = Vec::new();
+        loop {
+            batch.clear();
+            let last = {
+                let mut state = self.state();
+                loop {
+                    let Some(last) = state.collect(conn, &mut batch) else { return };
+                    if !batch.is_empty() || last {
+                        break last;
+                    }
+                    state = self.news.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+            };
+            if wire.write_all(&batch).is_err() {
+                self.leave(conn);
+                return wire.cut();
+            }
+            if last {
+                return wire.finish();
+            }
+        }
+    }
+
+    /// Writes the input into the terminal, on a thread of its own: a program that doesn't read must
+    /// not stop anything else.
+    pub fn types(self: &Arc<Self>, mut terminal: impl Write + Send + 'static) -> io::Result<()> {
+        let holder = self.clone();
+        spawn(move || {
+            loop {
+                let Some(Input { client, number, bytes }) = holder.next_input() else { return };
+                let number = if terminal.write_all(&bytes).is_ok() { number } else { 0 };
+                holder.state().typed(&client, number, bytes.len());
+                holder.typing.notify_all();
+                holder.news.notify_all();
+            }
+        })
+    }
+
+    fn next_input(&self) -> Option<Input> {
+        let mut state = self.state();
+        loop {
+            if let Some(input) = state.input.pop_front() {
+                return Some(input);
+            }
+            if state.ended.is_some() {
+                return None;
+            }
+            state = self.typing.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    /// Returns when the holder has nothing left to do.
+    pub fn keep(&self) {
+        let mut state = self.state();
+        let mut empty_since = None;
+        while state.ended.is_none() {
+            // Without the main process nobody else ends sessions that were left behind.
+            let waits = self.facts.from_window && state.conns.is_empty() && !state.closing;
+            if !waits {
+                empty_since = None;
+                state = self.life.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            }
+            let left =
+                ORPHAN.saturating_sub(empty_since.get_or_insert_with(Instant::now).elapsed());
+            if left.is_zero() {
+                drop(state);
+                if self.pty.alone() {
+                    self.close();
+                }
+                empty_since = None;
+                state = self.state();
+                continue;
+            }
+            let waited = self.life.wait_timeout(state, left);
+            state = waited.unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+        }
+        // Whoever is attached gets the last output, and a window that is on its way gets its moment.
+        let due = (self.facts.from_window || self.facts.own_window) && !state.window_seen;
+        let until = Instant::now() + if due { WINDOW_DUE } else { LAST };
+        while state.conns.values().any(|conn| conn.at.is_some()) || (due && !state.window_seen) {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let waited = self.life.wait_timeout(state, left.min(Duration::from_millis(100)));
+            state = waited.unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+        }
+    }
+}
+
+/// Milliseconds since 1970.
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+pub fn spawn(run: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    thread::Builder::new().stack_size(STACK).spawn(run).map(drop)
+}
