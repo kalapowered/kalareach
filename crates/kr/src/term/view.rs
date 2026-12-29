@@ -156,6 +156,11 @@ impl View {
             // Where the next byte of the sequence is, in these bytes.
             let end = at.saturating_sub(base) as usize;
             match what {
+                Sequence::Cancel => {
+                    self.feed(bytes, &mut fed, end - 1);
+                    self.emulator.feed(b"\x18");
+                    fed = end;
+                }
                 Sequence::Skip => {
                     self.feed(bytes, &mut fed, from.saturating_sub(base) as usize);
                     fed = fed.max(end);

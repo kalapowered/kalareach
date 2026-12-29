@@ -40,6 +40,7 @@ impl Settler {
             let until = match what {
                 Sequence::Mute | Sequence::Unmute => at,
                 Sequence::Skip => from,
+                Sequence::Cancel => at - 1,
                 _ => continue,
             };
             let end = (until.saturating_sub(base) as usize).max(fed);
@@ -47,6 +48,10 @@ impl Settler {
             fed = end;
             match what {
                 Sequence::Skip => fed = fed.max(at.saturating_sub(base) as usize),
+                Sequence::Cancel => {
+                    self.emulator.feed(b"\x18");
+                    fed = at.saturating_sub(base) as usize;
+                }
                 Sequence::Mute => self.emulator.mute(),
                 _ => {
                     self.emulator.unmute();

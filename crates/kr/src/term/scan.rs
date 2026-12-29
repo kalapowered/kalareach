@@ -52,6 +52,8 @@ pub enum Sequence {
     Unmute,
     /// The emulator doesn't get these bytes, from `from` to `at`.
     Skip,
+    /// The emulator gets a `CAN` in place of the last byte, so that it doesn't do this one.
+    Cancel,
 }
 
 #[derive(Default)]
@@ -216,7 +218,8 @@ impl Scanner {
         *half = Half { code: code.into(), have: u8::from(need > 0), need };
         match byte {
             0x00..=0x7f => Some(char::from(byte)),
-            0xc2..=0xf4 => None,
+            // A stray rest of a character takes no cell, so the count of marks goes on.
+            0x80..=0xbf | 0xc2..=0xf4 => None,
             _ => Some(char::REPLACEMENT_CHARACTER),
         }
     }
@@ -265,14 +268,21 @@ impl Scanner {
                 }
                 b']' | b'P' | b'_' | b'^' | b'X' if self.buffer.is_empty() => {
                     self.state = In::String { kind: byte, closing: false };
-                    None
+                    // The emulator keeps no `DCS`, and would read an `OSC` that is inside one.
+                    self.long = byte == b'P';
+                    self.long.then_some(Sequence::Mute)
                 }
                 0x30..=0x7e => {
                     self.state = In::Text;
                     self.marks = MARKS;
                     Some(Sequence::Esc { inner: std::mem::take(&mut self.buffer), last: byte })
                 }
-                // Controls, `DEL` and everything above don't end it.
+                // A control inside a sequence is done at once, and may move the cursor.
+                0x00..=0x1f => {
+                    self.marks = MARKS;
+                    None
+                }
+                // `DEL` and everything above don't end it.
                 _ => None,
             },
             In::Csi => match byte {
@@ -286,16 +296,27 @@ impl Scanner {
                 }
                 0x40..=0x7e => {
                     self.state = In::Text;
+                    // Repeating a mark would put thousands of them into one cell.
+                    let repeats_marks = byte == b'b' && self.marks != 0;
                     // Colours and weight don't move the cursor.
                     if byte != b'm' {
                         self.marks = MARKS;
                     }
                     let wanted = matches!(byte, b'h' | b'l' | b'r' | b'q' | b'u')
                         || (byte == b'm' && self.buffer.first() == Some(&b'>'));
-                    wanted.then(|| Sequence::Csi {
-                        params: std::mem::take(&mut self.buffer),
-                        last: byte,
-                    })
+                    if repeats_marks {
+                        Some(Sequence::Cancel)
+                    } else {
+                        wanted.then(|| Sequence::Csi {
+                            params: std::mem::take(&mut self.buffer),
+                            last: byte,
+                        })
+                    }
+                }
+                // A control inside a sequence is done at once, and may move the cursor.
+                0x00..=0x1f => {
+                    self.marks = MARKS;
+                    None
                 }
                 _ => None,
             },

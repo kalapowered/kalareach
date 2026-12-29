@@ -447,6 +447,26 @@ fn output_cannot_make_it_fail_or_grow() {
         }
     }
     assert!(view.text_rows().iter().any(|row| row.ends_with("nd")));
+
+    // Nor by repeating one, after a stray byte, with a move inside a sequence, or by way of the
+    // string that goes through tmux.
+    let accents = "\u{301}".repeat(16);
+    let ways: [&[u8]; 4] = [b"\x1b[65535b", b"\x85", b"\x1b[\x08m", b"\x1bPtmux;\x1b\x1b]2;\x9c"];
+    for way in ways {
+        let mut view = View::new(SIZE, 0, "here");
+        view.output(b"ee");
+        for _ in 0..200 {
+            view.output(accents.as_bytes());
+            view.output(way);
+        }
+        for line in 0..24 {
+            let row = &view.emulator().term.grid()[Line(line)];
+            for column in 0..80 {
+                let held = row[Column(column)].zerowidth().unwrap_or_default().len();
+                assert!(held <= 32, "{held} after {way:?}");
+            }
+        }
+    }
 }
 
 /// A snapshot in the middle of a string that the emulator stopped taking goes on the same way.
