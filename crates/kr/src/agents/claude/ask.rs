@@ -2,13 +2,13 @@
 
 //! What Claude Code waits for, and what its hook prints when a person has decided.
 
-use super::text::{short, start_of};
+use super::text::short;
 use super::tools;
 use kr_wire::{Answer, AskWhat, Choice, Question};
 use serde_json::{Value, json};
 
-/// The most of a command, a path or a plan that goes into an ask.
-const DETAIL: usize = 16 * 1024;
+/// The most of a command or a plan that stays in the conversation. The ask itself has more.
+const LINE: usize = 16 * 1024;
 /// A plan can be approved with edits going through from then on.
 const EDITS: &str = "edits";
 
@@ -54,13 +54,13 @@ pub fn what(tool: &str, input: &Value, suggestions: &Value) -> AskWhat {
         }],
         _ => always(suggestions),
     };
-    AskWhat::Permission { title, detail: start_of(&detail, DETAIL), why, diff, always }
+    AskWhat::Permission { title, detail, why, diff, always }
 }
 
 /// The ask as a line of the conversation.
 pub fn headline(what: &AskWhat) -> (String, String) {
     match what {
-        AskWhat::Permission { title, detail, .. } => (title.clone(), detail.clone()),
+        AskWhat::Permission { title, detail, .. } => (title.clone(), short(detail, LINE)),
         AskWhat::Question { questions } => {
             let first = questions.first().map(|question| question.text.as_str());
             (short(first.unwrap_or_default(), 120), String::new())

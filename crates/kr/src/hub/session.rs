@@ -194,6 +194,8 @@ impl Cx {
             folder: info.map(|info| info.folder).unwrap_or_default(),
             since: now(),
             what,
+            // The hub says so, if it is so.
+            partly_shown: false,
         })
     }
 

@@ -115,5 +115,5 @@ pub fn edited(name: &str, result: &Value) -> Option<What> {
 pub fn change(old: &str, new: &str) -> String {
     let taken = old.lines().map(|line| format!("-{line}\n"));
     let put = new.lines().map(|line| format!("+{line}\n"));
-    start_of(&taken.chain(put).collect::<String>(), DIFF)
+    taken.chain(put).collect()
 }

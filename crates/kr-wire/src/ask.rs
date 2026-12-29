@@ -16,6 +16,11 @@ pub struct Ask {
     pub folder: String,
     pub since: Millis,
     pub what: AskWhat,
+    /// What `what` shows is not all that would happen: it was cut, or it holds characters that
+    /// don't show. Nobody can allow what they can't read, so there is no Allow then.
+    #[serde(default)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub partly_shown: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

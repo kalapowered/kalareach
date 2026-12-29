@@ -146,6 +146,8 @@ fn waits_for(ask: &Ask) -> String {
 fn wanted(title: &str, detail: &str) -> String {
     let mut lines = detail.lines();
     let first = lines.next().unwrap_or_default();
+    // An ask carries all of a command, which a list of sessions has no room for.
+    let first = &first[..first.floor_char_boundary(200)];
     if title == "Run a command" && !first.is_empty() {
         return first.to_owned();
     }

@@ -132,6 +132,7 @@ fn ask(id: &str) -> Ask {
             diff: None,
             always: Vec::new(),
         },
+        partly_shown: false,
     }
 }
 

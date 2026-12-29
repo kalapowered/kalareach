@@ -7,12 +7,31 @@
 
 use super::{Hub, Who};
 use crate::agents::no;
-use kr_wire::{Answer, Ask, AskOver, Event, Got, Why};
+use kr_net::hides;
+use kr_wire::{Answer, Ask, AskOver, AskWhat, Event, Got, Why};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, oneshot};
 use tokio::time::timeout;
+
+/// The most of a command or a change that an ask carries: what a person can still look through.
+const MOST: usize = 256 * 1024;
+
+/// Cuts what an ask would do to that size, and says whether somebody who reads it sees less than
+/// all of it: it was cut, or it holds characters that don't show.
+fn bound(what: &mut AskWhat) -> bool {
+    let AskWhat::Permission { detail, diff, .. } = what else { return false };
+    let unseen = |c: char| hides(c) || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'));
+    let mut partly = false;
+    for text in [Some(detail), diff.as_mut()].into_iter().flatten() {
+        let end = text.floor_char_boundary(MOST);
+        partly |= end < text.len();
+        text.truncate(end);
+        partly |= text.chars().any(unseen);
+    }
+    partly
+}
 
 /// How long the agent has to take an answer before the phone hears that it didn't work.
 const TAKE: Duration = Duration::from_secs(8);
@@ -116,7 +135,8 @@ impl Drop for Ending<'_> {
 
 impl Hub {
     /// Puts something in front of the person on all their phones.
-    pub fn ask(self: &Arc<Self>, ask: Ask) -> AskTicket {
+    pub fn ask(self: &Arc<Self>, mut ask: Ask) -> AskTicket {
+        ask.partly_shown = bound(&mut ask.what);
         let (send, receive) = oneshot::channel();
         let id = ask.id.clone();
         let session = ask.session.clone();
@@ -265,6 +285,7 @@ mod tests {
             folder: String::new(),
             since: 0,
             what: AskWhat::Unknown,
+            partly_shown: false,
         })
     }
 
@@ -279,6 +300,28 @@ mod tests {
 
     const ALLOW: Answer = Answer::Allow { always: None };
     const DENY: Answer = Answer::Deny { say: None };
+
+    #[test]
+    fn says_when_an_ask_cannot_be_read_in_full() {
+        let permission = |detail: &str, diff: Option<&str>| AskWhat::Permission {
+            title: "Run a command".into(),
+            detail: detail.into(),
+            why: None,
+            diff: diff.map(str::to_owned),
+            always: Vec::new(),
+        };
+        let whole = |mut what| !bound(&mut what);
+        assert!(whole(permission(
+            "cat 'a\tb'\r\nls \u{e9} \u{1f468}\u{200d}\u{1f4bb}",
+            Some("+x\n")
+        )));
+        assert!(!whole(permission("echo safe \u{202e}fr- mr", None)));
+        assert!(!whole(permission("ls", Some("+a\u{1b}[2Kb"))));
+        let mut long = permission(&"\u{e9}".repeat(MOST), None);
+        assert!(bound(&mut long));
+        let AskWhat::Permission { detail, .. } = long else { panic!("still a permission") };
+        assert_eq!(detail.len(), MOST);
+    }
 
     fn refused(got: &Got) -> bool {
         matches!(got, Got::No { failure } if failure.why == Why::AlreadyAnswered)

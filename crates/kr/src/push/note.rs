@@ -20,7 +20,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     let (body, what) = match &ask.what {
         AskWhat::Permission { title, detail, .. } => {
             // Empty lines and characters that don't show are left out of the words below.
-            partly = detail.chars().count() > BODY || detail.chars().any(hides);
+            partly = ask.partly_shown || detail.chars().count() > BODY || detail.chars().any(hides);
             (permission(title, detail), NoteWhat::Permission { ask: ask.id.clone() })
         }
         AskWhat::Question { questions } => match questions.as_slice() {
@@ -208,6 +208,7 @@ mod tests {
             folder: "/tmp".into(),
             since: 5,
             what,
+            partly_shown: false,
         }
     }
 
