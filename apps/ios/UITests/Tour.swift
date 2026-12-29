@@ -241,6 +241,8 @@ class Screens: XCTestCase {
         notNow()
         tap("new-session")
         tap("more-apps")
+        // It is the last one, below the edge, and the grid makes only what is near the screen.
+        app.swipeUp()
         XCTAssertTrue(exists("app-alias/work"))
         XCTAssertTrue(app.switches["window-toggle"].isHittable, "the window switch is out of sight")
         shot("47-new-session-aliases")

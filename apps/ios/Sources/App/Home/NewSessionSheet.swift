@@ -179,7 +179,15 @@ struct NewSessionSheet: View {
         var few = Array(card.apps.prefix(Self.shownAtFirst))
         if let chosen, !few.contains(where: { $0.id == chosen.id }) { few = few.dropLast() + [chosen] }
         return VStack(spacing: Space.xs) {
-            SectionTitle("Start")
+            // "More" stands beside the title: below the grid it would be under the window switch.
+            HStack(spacing: 0) {
+                SectionTitle("Start")
+                if !allApps, card.apps.count > few.count {
+                    Button("More") { allApps = true }
+                        .buttonStyle(CapsuleStyle(kind: .plain, height: 44, wide: false))
+                        .accessibilityIdentifier("more-apps")
+                }
+            }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xs), GridItem(.flexible())], spacing: Space.xs) {
                 ForEach(allApps ? card.apps : few) { installed in
                     Pick(on: app == installed.id) {
@@ -207,11 +215,6 @@ struct NewSessionSheet: View {
                     app = nil
                 }
                 .accessibilityIdentifier("app-terminal")
-            }
-            if !allApps, card.apps.count > few.count {
-                Button("More") { allApps = true }
-                    .buttonStyle(.plainLink)
-                    .accessibilityIdentifier("more-apps")
             }
         }
     }
