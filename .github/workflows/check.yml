@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A run of its own on main, which no newer push takes the place of: for the commit of a build.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,7 +20,7 @@ env:
 # finishes, and of the pushes that arrive meanwhile only the newest is checked next, so that main
 # still turns green when pushes come quickly.
 concurrency:
-  group: check-${{ github.ref }}
+  group: check-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -165,7 +167,7 @@ jobs:
       # The list is one base64 line, so that hiding it in the log never hides single words,
       # which would give them away.
       - name: Check the new commits against our list
-        if: github.event_name == 'push' && github.repository == 'kalapowered/kalareach'
+        if: github.event_name != 'pull_request' && github.repository == 'kalapowered/kalareach'
         env:
           LIST: ${{ secrets.BLOCKED_WORDS }}
         run: |
