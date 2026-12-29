@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
             link != null -> model.go(Go.Pair(scan = false, link = link.toString()))
             machine != null && session != null -> model.go(Go.Open(SessionRef(machine, session)))
             machine != null -> model.go(Go.Machine(machine))
-            else -> CoreFactory.start(intent, model)
+            else -> CoreFactory.start(this, intent, model)
         }
     }
 

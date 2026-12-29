@@ -56,6 +56,12 @@ object Notifications {
             if (loud) post(context, id(push), plain(context).build())
             return
         }
+        shows(context, opened, sealed, push, loud)
+    }
+
+    /** The note has been opened; [sealed] goes on with its buttons, to be opened again when one is used. */
+    fun shows(context: Context, opened: OpenedNote, sealed: String, push: String, loud: Boolean) {
+        channels(context)
         val note = opened.note
         val memory = memory(context)
         // Pushes can arrive out of order; an older one never replaces or removes a newer one.

@@ -11,7 +11,11 @@ import to.kala.reach.fake.FakeCore
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.NewSession
+import to.kala.reach.push.Notifications
 import uniffi.kr_core.CoreInterface
+import uniffi.kr_core.OpenedNote
+import uniffi.kr_wire.Note
+import uniffi.kr_wire.NoteWhat
 
 object CoreFactory {
     fun prepare(context: Context) = RealCore.prepare(context)
@@ -20,13 +24,24 @@ object CoreFactory {
         if (fake != null) FakeCore(context.applicationContext, fake) else RealCore.create(context)
 
     /** For the pictures and tests: the extra "go" opens a screen at once. */
-    fun start(intent: Intent, model: AppModel) {
+    fun start(context: Context, intent: Intent, model: AppModel) {
         when (intent.getStringExtra("go")) {
             "scan" -> model.go(Go.Pair(scan = true))
             "type" -> model.go(Go.Pair(scan = false))
             "new" -> model.newSession = NewSession(null)
             "licences" -> model.go(Go.Licences)
             "notify" -> model.offerNotifications = true
+            "note" -> demoNote(context)
         }
+    }
+
+    /** A permission notification as a machine's push would make it. Its buttons lead nowhere. */
+    private fun demoNote(context: Context) {
+        val title = "Claude Code on Studio Mac"
+        val note = Note(
+            "studio", "claude", System.currentTimeMillis().toULong(), title,
+            "Run: npm run migrate -- --env staging", NoteWhat.Permission("ask-demo"),
+        )
+        Notifications.shows(context, OpenedNote(note, "Studio Mac"), sealed = "demo", push = "demo", loud = true)
     }
 }
