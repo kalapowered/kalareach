@@ -210,7 +210,8 @@ fn a_stuck_holder_keeps_nothing_else_waiting() {
     let _main = Main::start(&home);
     let began = Instant::now();
     while status(&home).iter().all(|listed| listed["session"]["id"] != ids[1]) {
-        assert!(began.elapsed() < Duration::from_secs(30), "the other session didn't come");
+        // Less than the stuck one is waited for.
+        assert!(began.elapsed() < Duration::from_secs(8), "the other session didn't come");
         std::thread::sleep(Duration::from_millis(100));
     }
     signal("-CONT");
@@ -223,6 +224,8 @@ fn output_that_the_holder_dropped_is_skipped() {
     let main = Main::start(&home);
     let id = start(&home, "gap");
     until("it is listed", || home.list()["sessions"].as_array().map_or(0, Vec::len) == 1);
+    // Long enough for the session to leave with its holder where it was.
+    std::thread::sleep(Duration::from_secs(3));
     drop(main);
     // More than a holder keeps.
     home.type_into(&id, "head -c 6000000 /dev/zero | tr '\\0' x\r");
@@ -235,6 +238,9 @@ fn output_that_the_holder_dropped_is_skipped() {
         let head = Socket::open(&home).ask(json!({ "to": "snapshot", "session": id }));
         head["offset"].as_u64() == Some(next())
     });
+    let older = json!({ "do": "older", "session": id, "before": 1u64 << 62, "limit": 50 });
+    let items = call(&home, older, None).to_string();
+    assert!(items.contains("Some of what happened while KalaReach restarted"), "{items}");
 }
 
 #[test]
