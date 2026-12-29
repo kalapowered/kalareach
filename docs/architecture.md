@@ -33,7 +33,7 @@ Holders don't belong to whoever started them. On macOS they have their own proce
 
 Everything the program prints goes into the holder's ring, and every byte has an offset. The holder never waits for a reader. Each reader has its own place in the ring, and one that falls out of it is told where the ring starts now. The size is part of the same stream, so everybody knows which bytes belong to which size.
 
-- **Coming back**: whoever attaches says the offset it has and gets the rest. If that is gone, it gets a snapshot (escape sequences that draw the scrollback and the screen) and what came after it. The main process makes snapshots with a terminal emulator that follows every session. Old output never makes a terminal answer a query again.
+- **Coming back**: whoever attaches says the offset it has and gets the rest. If that is gone, it gets a snapshot (escape sequences that draw the scrollback and the screen) and what came after it. The main process makes snapshots with a terminal emulator that follows every session. Old output never makes a terminal answer a query again. A phone also says how far it has drawn, and one that falls far behind gets a fresh snapshot instead of everything in between.
 - **Typing**: every screen has an id of its own and numbers its input. The holder remembers the last number of each, so input that is sent again after a lost connection is typed once.
 - **Size**: the terminal takes the size of the screen that was typed on last. Looking doesn't change it, and neither does Conversation. A screen that gets the size back draws itself again from a snapshot.
 - **Queries**: when a window is there, its terminal answers what programs ask the terminal. When there is none, the main process does.
