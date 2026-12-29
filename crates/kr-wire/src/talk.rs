@@ -361,6 +361,8 @@ pub enum Why {
     NotNow,
     /// This `kr` is too old for that.
     Unsupported,
+    /// The machine keeps the message until the person says what to do with what is open.
+    Held,
     #[serde(other)]
     Other,
 }

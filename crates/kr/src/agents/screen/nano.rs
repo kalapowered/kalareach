@@ -31,6 +31,8 @@ pub struct State {
     pub prompt: Prompt,
     /// The file has a name, so saving doesn't ask for one.
     pub named: bool,
+    /// The title says that there are changes to save.
+    pub modified: bool,
 }
 
 pub struct Read {
@@ -51,6 +53,7 @@ pub fn read(view: &View) -> Option<Read> {
     let rest = head.strip_prefix(if pico { "UW PICO" } else { "GNU nano" })?.trim_start();
     let (version, rest) = rest.split_once(' ').unwrap_or((rest, ""));
     let name = rest.trim().trim_start_matches("File:").trim_start();
+    let modified = name.ends_with("Modified") || name.ends_with('*');
     let name = name.trim_end_matches("Modified").trim_end_matches('*').trim_end();
     let name = if name == "New Buffer" { "" } else { name };
 
@@ -92,7 +95,7 @@ pub fn read(view: &View) -> Option<Read> {
     rows.truncate(used.max(cursor.map_or(0, |cursor| cursor.row as usize + 1)));
     let screen = ScreenText { title: name.to_owned(), rows, cursor, status };
     let menu = !old;
-    let state = State { pico, menu, prompt, named: !name.is_empty() };
+    let state = State { pico, menu, prompt, named: !name.is_empty(), modified };
     Some(Read { screen, state, top: top as u16 })
 }
 
@@ -113,7 +116,7 @@ fn help_of(view: &View, plain: &[String]) -> Option<Read> {
     rows.truncate(last + 1);
     rows.drain(..first);
     let screen = ScreenText { title: "Help".into(), rows, cursor: None, status: String::new() };
-    let state = State { pico, menu: false, prompt: Prompt::Help, named: false };
+    let state = State { pico, menu: false, prompt: Prompt::Help, named: false, modified: false };
     Some(Read { screen, state, top: first as u16 })
 }
 

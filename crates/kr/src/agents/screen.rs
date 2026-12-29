@@ -12,6 +12,7 @@ use crate::plugins::{self, Plugin, Submit};
 use crate::system;
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_wire::{Got, PaletteCommand, SessionKind, Spot, When, Why};
+use std::io::Read as _;
 use std::sync::Arc;
 
 pub struct Screen {
@@ -21,6 +22,8 @@ pub struct Screen {
     nano: Option<nano::State>,
     /// nano opens a file in a buffer of its own now, which `^R M-F` switches on and off.
     new_buffer: bool,
+    /// For pico: a file that waits for the open one to be saved, and what was written with it.
+    waiting: Option<(String, String)>,
     /// From the last output: what typing has to look like.
     app_cursor: bool,
     paste: bool,
@@ -35,6 +38,7 @@ impl Screen {
             sender: text::Sender::default(),
             nano: None,
             new_buffer: false,
+            waiting: None,
             app_cursor: false,
             paste: false,
             shell: false,
@@ -74,6 +78,7 @@ impl Screen {
             }
             None => {
                 self.nano = None;
+                self.waiting = None;
                 text::of(view)
             }
         };
@@ -101,7 +106,13 @@ impl Screen {
 
     fn palette(&self) -> Vec<PaletteCommand> {
         agents::numbered(match self.nano {
-            Some(state) => nano::palette(state),
+            Some(state) => {
+                let mut all = nano::palette(state);
+                if self.waiting.is_some() && state.prompt == nano::Prompt::Text {
+                    all.insert(0, button("nano/save-open", "Save and open", "", "save"));
+                }
+                all
+            }
             None => {
                 let mut all: Vec<PaletteCommand> = self.plugin().iter().flat_map(own).collect();
                 all.extend(keys_palette());
@@ -113,11 +124,12 @@ impl Screen {
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
         let mut bytes = Vec::new();
         match self.nano {
-            // pico, which macOS calls nano, can only pour a file into the one that is open.
+            // pico, which macOS calls nano, can only pour a file into the one that is open, so it
+            // is left and started again with the new one.
             Some(state)
                 if state.pico && state.prompt == nano::Prompt::Text && !files.is_empty() =>
             {
-                return agents::no(Why::Unsupported, "This nano can't open a second file.");
+                return self.open_instead(cx, state, text, files).await;
             }
             Some(state) if state.prompt == nano::Prompt::Text => {
                 let mut rest = text.to_owned();
@@ -147,9 +159,7 @@ impl Screen {
                 bytes.push(b'\r');
             }
             None => {
-                // The program may be a tmux, with the account's shell in it.
-                let shell = system::login_shell();
-                let write = quoter(&shell.file_name().unwrap_or_default().to_string_lossy());
+                let write = login_quoter();
                 let plugin = self.plugin();
                 let mut words = agents::with_files(text, files, write);
                 // An agent reads the paths it is given, so it gets those that aren't named too.
@@ -175,7 +185,59 @@ impl Screen {
         agents::type_in(cx, &bytes).await
     }
 
+    async fn open_instead(
+        &mut self,
+        cx: &Cx,
+        state: nano::State,
+        text: &str,
+        files: &[String],
+    ) -> Got {
+        // Only a pico that the shell itself started gives the shell back to start the next one.
+        // Under `git commit` or `crontab -e` the line would go to something else.
+        if !matches!(self.program.as_str(), "nano" | "pico") {
+            return agents::no(Why::Unsupported, "This nano can't open a second file.");
+        }
+        let [file] = files else {
+            return agents::no(Why::Unsupported, "This nano opens one file at a time.");
+        };
+        if !is_text(file) {
+            return agents::no(Why::Unsupported, "nano can only open text files.");
+        }
+        let mut rest = text.to_owned();
+        if let Some(name) = agents::mention(&rest, file) {
+            rest = rest.replacen(&name, "", 1);
+        }
+        if state.modified {
+            if !state.named {
+                return agents::no(Why::NotNow, "Save the open file under a name first.");
+            }
+            self.waiting = Some((rest.trim().to_owned(), file.clone()));
+            cx.commands(self.palette());
+            return agents::no(Why::Held, "The open file has unsaved changes.");
+        }
+        self.open(cx, b"\x18", rest.trim(), file).await
+    }
+
+    /// Leaves pico with the keys `leave`, starts it again with `file` and types `rest` there. All
+    /// of it goes at once: the shell and then pico read it when they are there.
+    async fn open(&mut self, cx: &Cx, leave: &[u8], rest: &str, file: &str) -> Got {
+        self.waiting = None;
+        let mut bytes = leave.to_vec();
+        bytes.extend(format!("nano {}\r", login_quoter()(file)).into_bytes());
+        bytes.extend(typed(rest, false));
+        agents::type_in(cx, &bytes).await
+    }
+
     pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
+        if command == "nano/save-open" {
+            let state = self.nano.filter(|state| state.prompt == nano::Prompt::Text);
+            let (Some(state), Some((rest, file))) = (state, self.waiting.clone()) else {
+                return agents::not_now();
+            };
+            // With changes, Ctrl+X asks whether to save them: y, and Enter for the same name.
+            let leave: &[u8] = if state.modified { b"\x18y\r" } else { b"\x18" };
+            return self.open(cx, leave, &rest, &file).await;
+        }
         let value = value.unwrap_or_default();
         let bytes = match self.nano {
             Some(state) => nano::keys(command, value, state, self.app_cursor),
@@ -297,6 +359,13 @@ fn own(plugin: &Arc<Plugin>) -> impl Iterator<Item = PaletteCommand> {
     })
 }
 
+/// How a path is written for the account's shell: what reads it may be that shell, started by nano
+/// or inside a tmux.
+fn login_quoter() -> fn(&str) -> String {
+    let shell = system::login_shell();
+    quoter(&shell.file_name().unwrap_or_default().to_string_lossy())
+}
+
 /// A tab ends at every fourth column or every eighth, as it is set up, and shows as spaces. One
 /// space is too common to count, and going by the column is wrong where long lines are wrapped.
 fn may_hold_tab(view: &View, row: u16, column: u16) -> bool {
@@ -348,4 +417,11 @@ fn quit(program: &str, app_cursor: bool) -> Option<Vec<u8>> {
         // End of input, which shells and REPLs take as leaving.
         _ => b"\x04".to_vec(),
     })
+}
+
+/// pico shows any bytes as they are, so a picture would fill the screen with noise.
+fn is_text(path: &str) -> bool {
+    let mut start = [0; 8192];
+    let read = std::fs::File::open(path).and_then(|mut file| file.read(&mut start));
+    read.is_ok_and(|n| !start[..n].contains(&0))
 }

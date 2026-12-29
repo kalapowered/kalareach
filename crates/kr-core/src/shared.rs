@@ -20,7 +20,7 @@ use crate::trouble::Trouble;
 use kr_net::iroh::SecretKey;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::plain_name;
-use kr_wire::{AskOver, Call, Event, Failure, Got, Machine, SessionKind};
+use kr_wire::{AskOver, Call, Event, Failure, Got, Machine, SessionKind, Why};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -689,6 +689,17 @@ impl Shared {
                 shared.drop_said(&said);
             });
         }
+        drop(model);
+        self.save_soon();
+    }
+
+    pub(crate) fn drop_held(&self, machine: &str, session: &str) {
+        let mut model = self.model();
+        model.outbox.0.retain(|out| {
+            let held = out.failed.as_ref().is_some_and(|failed| failed.why == Why::Held);
+            !(held && out.machine == machine && out.session == session)
+        });
+        model.tell_sending(machine, session);
         drop(model);
         self.save_soon();
     }

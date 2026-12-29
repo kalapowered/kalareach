@@ -433,8 +433,14 @@ impl Core {
             let text = "That is too long to send.".into();
             return Err(Trouble::Refused { why: Why::TooBig, text });
         }
-        let call = Call::Run { session, front, command, value };
-        done(self.shared.call(&machine, call, TAPPED).await?)
+        let opens = command == "nano/save-open";
+        let call = Call::Run { session: session.clone(), front, command, value };
+        done(self.shared.call(&machine, call, TAPPED).await?)?;
+        // The message that waited for this is in nano now, so it doesn't show as failed any more.
+        if opens {
+            self.shared.drop_held(&machine, &session);
+        }
+        Ok(())
     }
 
     /// Types a password at the question that `Session.password` numbers. The words are kept

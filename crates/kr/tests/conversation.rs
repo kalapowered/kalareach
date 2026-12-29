@@ -43,6 +43,10 @@ struct Phone {
     items: Mutex<BTreeMap<u64, Item>>,
     session: Mutex<Option<Session>>,
     screen: Mutex<Option<ScreenText>>,
+    /// What wasn't sent, by its id and why, while a test expects that.
+    refused: Mutex<Option<Vec<(String, String)>>>,
+    /// How many messages show as failed now.
+    failed: Mutex<usize>,
 }
 
 impl MachinesListener for Phone {
@@ -63,7 +67,13 @@ impl ConversationListener for Phone {
         }
     }
     fn sending(&self, sending: Vec<Sending>) {
-        assert!(sending.iter().all(|s| s.failed.is_none()), "not sent: {sending:?}");
+        *self.failed.lock().unwrap() = sending.iter().filter(|s| s.failed.is_some()).count();
+        let mut failed =
+            sending.iter().filter_map(|s| Some((s.id.clone(), s.failed.as_ref()?.text.clone())));
+        match &mut *self.refused.lock().unwrap() {
+            Some(refused) => refused.extend(failed),
+            None => assert_eq!(failed.next(), None, "not sent"),
+        }
     }
     fn session(&self, session: Session) {
         *self.session.lock().unwrap() = Some(session);
@@ -309,6 +319,13 @@ impl Shell {
             screen.rows.iter().any(|row| plain(row).contains(wanted)).then_some(screen)
         })
         .await
+    }
+
+    async fn upload(&self, from: &Path, name: &str) -> Attachment {
+        let (machine, session) = (self.machine.clone(), self.session.clone());
+        let from = from.to_string_lossy().into_owned();
+        let upload = self.core.upload(machine, session, from, name.into(), self.phone.clone());
+        upload.await.expect("uploaded")
     }
 
     async fn offers(&self, command: &str) {
@@ -1049,4 +1066,57 @@ async fn a_phone_follows_a_real_shell() {
     };
     let third = tokio::time::timeout(Duration::from_secs(20), started).await.expect("started");
     machine.sessions.push(third);
+}
+
+/// The pico of this system, which a Mac calls nano. On Linux it comes with Alpine, or `KR_PICO` says
+/// where it is.
+fn pico() -> Option<PathBuf> {
+    let usual = if cfg!(target_os = "macos") { "/usr/bin/pico" } else { "/usr/bin/pico.alpine" };
+    let path = std::env::var_os("KR_PICO").map_or_else(|| PathBuf::from(usual), PathBuf::from);
+    path.exists().then_some(path)
+}
+
+/// pico holds one file, so a second one starts it again, after saving the first when it has changes
+/// and the person says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn pico_is_started_again_for_a_second_file() {
+    let Some(pico) = pico() else { return };
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    let work = machine.home.join("work");
+    std::os::unix::fs::symlink(pico, work.join("nano")).unwrap();
+    for (name, holds) in [("a.txt", "first file\n"), ("b.txt", "second file\n"), ("c", "third\n")] {
+        std::fs::write(work.join(name), holds).unwrap();
+    }
+    shell.run("export PATH=\"$PWD:$PATH\"").await;
+    shell.start_program("nano a.txt").await;
+    shell.shows("first file").await;
+    shell.offers("nano/save").await;
+
+    // Without changes it is left and started with the new file, where the words go.
+    let second = shell.upload(&work.join("b.txt"), "b.txt").await;
+    let second_at = second.file.path.clone();
+    shell.say("[b.txt] typed", vec![second]);
+    shell.shows("typedsecond file").await;
+    shell.done("nano a.txt").await;
+
+    // With changes it says so, and saves them only on the person's word.
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    let third = shell.upload(&work.join("c"), "c.txt").await;
+    shell.say("", vec![third]);
+    let (_, why) =
+        wait("the refusal", || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned())
+            .await;
+    assert_eq!(why, "The open file has unsaved changes.");
+    shell.offers("nano/save-open").await;
+    shell.button("nano/save-open", None).await;
+    shell.shows("third").await;
+    // It is in nano now, so it doesn't show as failed any more.
+    wait("the refusal to go", || (*shell.phone.failed.lock().unwrap() == 0).then_some(())).await;
+    *shell.phone.refused.lock().unwrap() = None;
+    assert_eq!(std::fs::read_to_string(&second_at).unwrap(), "typedsecond file\n");
+    shell.button("nano/exit", None).await;
+    shell.prompt().await;
+    let _ = std::fs::remove_file(&second_at);
 }

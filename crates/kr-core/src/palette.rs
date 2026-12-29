@@ -104,7 +104,9 @@ impl Order {
         entries.sort_by_key(|entry| {
             let id = &entry.command.id;
             let pin = self.pins.iter().position(|pin| pin == id).unwrap_or(usize::MAX);
-            (entry.hidden, pin, held.places.get(id).copied())
+            // Offered for this moment only, so it shows first and not at the end of the row.
+            let waits = id == "nano/save-open";
+            (entry.hidden, !waits, pin, held.places.get(id).copied())
         });
         entries
     }
