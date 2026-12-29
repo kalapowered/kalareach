@@ -45,15 +45,22 @@ pub fn on_start() {
     }
     // Early, and in a process of its own: whatever is broken further on, the next version gets in.
     run::look();
-    if on_trial().is_some() {
-        std::thread::spawn(|| {
-            std::thread::sleep(PATIENCE);
-            // Until it is back: a download can keep the way back waiting for a while.
-            while let Some(previous) = on_trial().filter(|_| !HEALTHY.load(Ordering::SeqCst)) {
-                go_back(&previous);
-                std::thread::sleep(Duration::from_secs(10));
-            }
-        });
+    std::thread::spawn(watch);
+}
+
+/// Steps in for a main process that doesn't get as far as saying that it is healthy. Such a one
+/// doesn't get to where it moves to another version either, so that is done from here too.
+fn watch() {
+    std::thread::sleep(PATIENCE);
+    while !HEALTHY.load(Ordering::SeqCst) {
+        if versions::installed().is_some_and(|installed| installed != VERSION) {
+            let error = run::restart();
+            eprintln!("Couldn't start the installed version: {error}");
+        } else if let Some(previous) = on_trial() {
+            go_back(&previous);
+        }
+        // Again and again: a download can keep the way back waiting for a while.
+        std::thread::sleep(Duration::from_secs(10));
     }
 }
 
