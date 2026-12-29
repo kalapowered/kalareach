@@ -49,8 +49,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -164,8 +166,13 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
     val id = card.machine.id
     var recent by remember(id) { mutableStateOf(listOfNotNull(model.prefs.lastFolder(id))) }
     var typing by remember(id) { mutableStateOf(false) }
-    var like by remember(id) { mutableStateOf("") }
+    var field by remember(id) { mutableStateOf(TextFieldValue()) }
     var found by remember(id) { mutableStateOf(listOf<String>()) }
+    val like = field.text
+    // What is in the field is what starts, and the list shows what is in it.
+    fun browse(path: String) {
+        field = TextFieldValue(path, TextRange(path.length))
+    }
     LaunchedEffect(id) {
         runCatching { model.core.folders(id, "") }.onSuccess { list ->
             recent = (listOfNotNull(model.prefs.lastFolder(id)) + list).distinct().take(4)
@@ -177,7 +184,7 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
             return@LaunchedEffect
         }
         delay(150)
-        runCatching { model.core.folders(id, like) }.onSuccess { found = it.take(6) }
+        runCatching { model.core.folders(id, like) }.onSuccess { found = it }
     }
     SectionLabel(stringResource(R.string.folder))
     val home = card.machine.home
@@ -188,7 +195,7 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
         val focus = remember { FocusRequester() }
         LaunchedEffect(Unit) { focus.requestFocus() }
         OutlinedTextField(
-            like, { like = it; onSelect(it.ifBlank { null }) },
+            field, { field = it; onSelect(it.text.ifBlank { null }) },
             Modifier.fillMaxWidth().padding(horizontal = Space.page).focusRequester(focus).testTag("folder"),
             textStyle = Type.mono, singleLine = true,
             placeholder = { Text(stringResource(R.string.folder_hint), style = Type.mono) },
@@ -205,7 +212,8 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
                     .fillMaxWidth()
                     .selectable(on, role = Role.RadioButton) {
                         onSelect(path)
-                        typing = false
+                        // While browsing, a tap goes into the folder.
+                        if (typing) browse("${Words.folder(path, home)}/")
                     }
                     .heightIn(min = 48.dp)
                     .padding(horizontal = Space.page),
@@ -225,7 +233,12 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
     }
     if (!typing) {
         TextAction(
-            stringResource(R.string.another_folder), { typing = true; like = "" },
+            stringResource(R.string.another_folder),
+            {
+                typing = true
+                browse("~/")
+                onSelect(home)
+            },
             Modifier.padding(horizontal = Space.s), icon = Icons.Rounded.Folder,
         )
     }

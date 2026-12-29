@@ -10,8 +10,9 @@ use kr_wire::{Call, Got, MachineSettings, SessionState, Why};
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
-/// How many folders a phone gets to choose from.
-const FOLDERS: usize = 20;
+/// How many folders a phone gets to choose from. A phone lists a folder's own to browse it, and a
+/// home folder has dozens: with too few, the last by name would be missing.
+const FOLDERS: usize = 200;
 
 pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call, key: Option<&str>) -> Got {
     match call {
