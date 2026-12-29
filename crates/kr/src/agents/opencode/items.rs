@@ -100,7 +100,12 @@ fn title(tool: &Tool) -> (String, String) {
     };
     let with = |verb: &str, what: &str| (format!("{verb} {}", line(what, 100)), String::new());
     match tool.name {
-        "shell" => (line(field("command"), 120), field("description").to_owned()),
+        // What the agent says a command is for reads better than the command, which is then the
+        // second line, as for Claude Code.
+        "shell" => match line(field("description"), 120) {
+            said if !said.is_empty() => (said, field("command").chars().take(2000).collect()),
+            _ => (line(field("command"), 120), String::new()),
+        },
         "read" => (format!("Read {}", name_of(path())), path().to_owned()),
         "write" => (format!("Write {}", name_of(path())), path().to_owned()),
         "edit" => (format!("Edit {}", name_of(path())), path().to_owned()),

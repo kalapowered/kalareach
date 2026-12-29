@@ -414,7 +414,7 @@ def stop(r):
     wait("the running command", lambda: r.find("ran", lambda i: i["state"] == "running"), 20)
     r.press("opencode/stop")
     r.idle(20)
-    assert r.find("ran", lambda i: "sleep 40" in i["title"] and i["state"] == "stopped")
+    assert r.find("ran", lambda i: "sleep 40" in i["title"] + i["detail"] and i["state"] == "stopped")
     # A turn that is stopped while it asks takes its question off the phones.
     r.touch("stopped.txt")
     r.press("opencode/stop")
