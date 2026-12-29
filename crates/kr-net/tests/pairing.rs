@@ -188,9 +188,18 @@ async fn pairs_and_the_code_is_used_up() {
     assert_eq!(phones[0].name, "Riley's iPhone");
     assert!(host.offer().is_over());
 
+    // Another phone that knows the code hears that it was used, and so does the machine.
     let second = self::phone().await;
-    assert_eq!(pair(&second, &host.code()).await, Err(PairError::Over));
+    assert_eq!(pair(&second, &wrong(&host.code())).await, Err(PairError::Over));
+    assert_eq!(pair(&second, &host.code()).await, Err(PairError::Used));
+    // The phone that used it is nobody to warn of.
+    assert_eq!(pair(&phone, &host.code()).await, Err(PairError::Over));
     assert_eq!(host.phones().len(), 1);
+    while host.tried.lock().unwrap().len() < 4 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let tried = host.tried.lock().unwrap();
+    assert_eq!(tried.iter().filter(|tried| **tried == Tried::Used).count(), 1, "{tried:?}");
 }
 
 #[tokio::test]

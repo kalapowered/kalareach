@@ -7,7 +7,7 @@ mod machine;
 
 use kr_net::iroh::endpoint::{Connection, RecvStream, SendStream};
 use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
-use kr_net::{About, Frames, closed_with, send, send_term};
+use kr_net::{About, Frames, PairError, closed_with, send, send_term};
 use kr_wire::term::Term;
 use kr_wire::{Call, Event, Got, Hello, Open, Opened, Request, TermSize, Why, closed};
 use machine::{Machine, SOON, read};
@@ -151,6 +151,28 @@ async fn only_paired_phones_get_in_until_removed() {
     assert!(matches!(control.call(None, leave).await, Got::Done));
     assert_eq!(closed_why(&control.connection).await, Some(closed::NOT_PAIRED));
     assert_eq!(closed_why(&phone.connect().await).await, Some(closed::NOT_PAIRED));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_used_code_is_told_to_the_next_phone_and_to_the_person() {
+    let machine = Machine::start();
+    let (mut socket, code) = machine.show_code();
+    let about = About { name: "Riley's iPhone".into(), system: "iOS 27.2".into() };
+    let first = Phone::endpoint().await;
+    let paired = kr_net::pair(&first, &code, &about, |_| {}, |_| true);
+    timeout(SOON, paired).await.unwrap().unwrap();
+
+    let second = Phone::endpoint().await;
+    let got = kr_net::pair(&second, &code, &about, |_| {}, |_| true);
+    assert_eq!(timeout(SOON, got).await.unwrap().err(), Some(PairError::Used));
+    loop {
+        let news = read(&mut socket).expect("news of the other phone")["news"].clone();
+        if news["news"] == "trouble" {
+            let said = "Another phone tried this code after Riley's iPhone used it.";
+            assert_eq!(news["text"], said);
+            break;
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

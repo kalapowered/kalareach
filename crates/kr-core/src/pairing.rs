@@ -108,9 +108,10 @@ pub(crate) async fn pair(
             }
             let text = error.to_string();
             Err(match error {
-                PairError::NothingShowing | PairError::Wrong | PairError::Over => {
-                    Trouble::BadCode { text }
-                }
+                PairError::NothingShowing
+                | PairError::Wrong
+                | PairError::Over
+                | PairError::Used => Trouble::BadCode { text },
                 PairError::Busy | PairError::Unreachable => Trouble::NoAnswer { text },
                 _ => Trouble::Here { text },
             })

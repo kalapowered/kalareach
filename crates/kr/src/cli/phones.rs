@@ -65,7 +65,8 @@ pub fn remove(args: &[String]) -> ExitCode {
             eprintln!("No phone can get in, so there is nothing to remove.");
         } else {
             let names: Vec<String> = phones.iter().map(|phone| clean(&phone.name)).collect();
-            eprintln!("Say which phone, for example kr remove \"{}\".", names[0]);
+            let example = link::how_to_remove(&names[0], &phones[0].id);
+            eprintln!("Say which phone, for example {example}.");
             eprintln!("These can get in: {}.", names.join(", "));
         }
         return ExitCode::FAILURE;

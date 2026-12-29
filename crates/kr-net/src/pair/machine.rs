@@ -5,9 +5,12 @@
 //! A code dies after five minutes, after one phone was paired with it, or after the third try
 //! failed. Tries go one at a time and are counted when they start, so trying in parallel or
 //! breaking off gains nothing.
+//!
+//! A phone that brings a used code and knows it is told so, and so is the person: the first one
+//! may not have been theirs.
 
 use super::ANSWER;
-use super::proof::Exchange;
+use super::proof::{Exchange, Proofs};
 use crate::{Code, Frames, LIVES, plain_name, send};
 use data_encoding::HEXLOWER;
 use iroh::EndpointId;
@@ -40,6 +43,8 @@ pub enum Tried {
     Wrong {
         left: u8,
     },
+    /// Another phone that knows the code came after the code was used.
+    Used,
     /// Nothing that the person needs to hear about.
     Nothing,
 }
@@ -60,6 +65,19 @@ pub struct Offer {
 struct Tries {
     started: u8,
     over: bool,
+    /// The phone that was paired with this code.
+    used_by: Option<EndpointId>,
+    /// Exchanges since then.
+    late: u8,
+}
+
+/// What a connection gets when its turn comes.
+enum Turn {
+    /// This try, counted from one.
+    Try(u8),
+    /// The code was used. The phone may still hear so, if it knows the code.
+    Late,
+    Nothing,
 }
 
 impl Offer {
@@ -147,19 +165,18 @@ impl Offer {
         if connection.close_reason().is_some() {
             return Tried::Nothing;
         }
-        let started = {
-            let expired = self.is_over();
-            let mut tries = self.tries();
-            if expired || tries.started >= TRIES {
-                None
-            } else {
-                tries.started += 1;
-                Some(tries.started)
+        let started = match self.turn_of(connection.remote_id()) {
+            Turn::Try(started) => started,
+            Turn::Late => {
+                let proved = self.exchange(connection, &mut to, &mut from, &spake).await.is_ok();
+                let why = if proved { PairRefused::Used } else { PairRefused::Over };
+                refuse(connection, &mut to, why).await;
+                return if proved { Tried::Used } else { Tried::Nothing };
             }
-        };
-        let Some(started) = started else {
-            refuse(connection, &mut to, PairRefused::Over).await;
-            return Tried::Nothing;
+            Turn::Nothing => {
+                refuse(connection, &mut to, PairRefused::Over).await;
+                return Tried::Nothing;
+            }
         };
         let tried = self.check(connection, &mut to, &mut from, &spake, name, keep).await;
         // Before the phone hears that it failed, so that it can't be quicker than the count.
@@ -185,15 +202,33 @@ impl Offer {
         }
     }
 
-    async fn check(
+    fn turn_of(&self, phone: EndpointId) -> Turn {
+        let expired = self.time_left().is_zero();
+        let mut tries = self.tries();
+        match tries.used_by {
+            _ if expired => Turn::Nothing,
+            // The phone that has the code already is nobody to warn of.
+            Some(used_by) if used_by != phone && tries.late < TRIES => {
+                tries.late += 1;
+                Turn::Late
+            }
+            Some(_) => Turn::Nothing,
+            None if tries.over || tries.started >= TRIES => Turn::Nothing,
+            None => {
+                tries.started += 1;
+                Turn::Try(tries.started)
+            }
+        }
+    }
+
+    /// Both sides' halves of the key exchange, and the phone's proof that it knows the code.
+    async fn exchange(
         &self,
         connection: &Connection,
         to: &mut SendStream,
         from: &mut Frames,
         spake: &[u8],
-        name: &str,
-        keep: impl FnOnce(&NewPhone) -> bool + Send,
-    ) -> Result<NewPhone, Failed> {
+    ) -> Result<Proofs, Failed> {
         let phone = connection.remote_id();
         let label = self.code.label();
         let exchange = Exchange { label, phone, machine: self.machine };
@@ -209,6 +244,19 @@ impl Offer {
         if !proofs.phone_is_right(&mac) {
             return Err(Failed::Wrong);
         }
+        Ok(proofs)
+    }
+
+    async fn check(
+        &self,
+        connection: &Connection,
+        to: &mut SendStream,
+        from: &mut Frames,
+        spake: &[u8],
+        name: &str,
+        keep: impl FnOnce(&NewPhone) -> bool + Send,
+    ) -> Result<NewPhone, Failed> {
+        let proofs = self.exchange(connection, to, from, spake).await?;
         let pairing = new_pairing();
         let confirm = PairFromMachine::Confirm {
             mac: proofs.of_machine(),
@@ -226,7 +274,7 @@ impl Offer {
             return Err(Failed::Refused(PairRefused::Over));
         }
         let phone = NewPhone {
-            key: phone,
+            key: connection.remote_id(),
             pairing,
             name: plain_name(&name, "Phone"),
             system: plain_name(&system, ""),
@@ -236,6 +284,7 @@ impl Offer {
         }
         // The code is used up in the same step as the phone is kept: no other try runs now.
         self.end();
+        self.tries().used_by = Some(phone.key);
         Ok(phone)
     }
 }

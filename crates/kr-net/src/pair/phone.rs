@@ -57,6 +57,8 @@ pub enum PairError {
     Wrong,
     /// The code was used or has expired.
     Over,
+    /// Another phone was paired with this code a moment ago.
+    Used,
     /// Another phone is trying this code right now.
     Busy,
     /// Our server can't be reached.
@@ -78,6 +80,9 @@ impl std::fmt::Display for PairError {
             }
             PairError::Wrong => "That code doesn't match. Check it and try again.",
             PairError::Over => "That code has expired. Run kr pair again.",
+            PairError::Used => {
+                "Another phone has used this code. If that wasn't you, look at your computer."
+            }
             PairError::Busy => "Another phone is using that code. Try again in a moment.",
             PairError::Server => "Can't reach KalaReach. Check your internet connection.",
             PairError::Unreachable => "Can't reach the computer. Check that it is online.",
@@ -268,6 +273,7 @@ async fn hear(from: &mut Frames) -> Result<PairFromMachine, PairError> {
         Ok(Ok(Some(PairFromMachine::No { why }))) => Err(match why {
             PairRefused::Wrong => PairError::Wrong,
             PairRefused::Over => PairError::Over,
+            PairRefused::Used => PairError::Used,
             PairRefused::Busy => PairError::Busy,
             PairRefused::Other => PairError::Unreachable,
         }),

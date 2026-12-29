@@ -19,6 +19,12 @@ use tokio::time::{sleep, timeout};
 
 /// Connections that may be open at once without having said which code they are for.
 const UNNAMED: usize = 8;
+/// Between a code that was used up with wrong tries and the next one.
+const PAUSE: Duration = Duration::from_secs(10);
+/// How many codes one `kr pair` lets be used up that way. Each is three guesses.
+const USED_UP: u32 = 3;
+/// How long `kr pair` stays after a phone paired, for another one that brings the same code.
+const LINGER: Duration = Duration::from_secs(20);
 
 /// What happens while a code is shown.
 #[derive(Clone, Serialize, Deserialize)]
@@ -29,6 +35,9 @@ pub enum PairNews {
         code: String,
         link: String,
         seconds: u64,
+        /// No phone is paired with this computer yet, so the person may have no app.
+        #[serde(default)]
+        first: bool,
     },
     /// Somebody typed a wrong code.
     Wrong {
@@ -36,6 +45,9 @@ pub enum PairNews {
     },
     Paired {
         name: String,
+        /// What `kr remove` takes.
+        #[serde(default)]
+        id: String,
         /// macOS has a question on the screen about the person's folders.
         #[serde(default)]
         asks: bool,
@@ -54,7 +66,11 @@ struct Showing {
 
 enum Heard {
     Paired(NewPhone),
-    Wrong { left: u8 },
+    Wrong {
+        left: u8,
+    },
+    /// Another phone brought the code after it was used.
+    Used,
 }
 
 #[derive(Default)]
@@ -89,7 +105,7 @@ impl Pairing {
         }
     }
 
-    /// A connection that wants to pair. Without a code on screen there is nothing to say to it.
+    /// A connection that wants to pair. Without a code to speak of there is nothing to say to it.
     pub async fn serve(&self, link: &Link, connection: Connection) {
         let Some(showing) = self.showing().clone() else {
             connection.close(closed::NOT_PAIRED.into(), b"");
@@ -130,8 +146,15 @@ impl Pairing {
             .await;
         // Also the one that never named a code.
         self.unnamed().retain(|other| other.stable_id() != connection.stable_id());
-        if let Tried::Wrong { left } = tried {
-            let _ = showing.heard.send(Heard::Wrong { left }).await;
+        match tried {
+            Tried::Wrong { left } => {
+                let _ = showing.heard.send(Heard::Wrong { left }).await;
+            }
+            Tried::Used => {
+                tracing::warn!("another phone brought a code that was already used");
+                let _ = showing.heard.try_send(Heard::Used);
+            }
+            Tried::Paired(_) | Tried::Nothing => {}
         }
     }
 }
@@ -158,6 +181,7 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
     let pairing = &link.inner.pairing;
     let number = pairing.number.fetch_add(1, Ordering::Relaxed) + 1;
     let mut troubled = false;
+    let mut used_up = 0;
     loop {
         // A phone finds this computer through the relay, so no code before it is there. The
         // endpoint is not held on to: one that gives way to a new one has to go.
@@ -192,12 +216,18 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
             code: offer.code().to_string(),
             link: offer.code().link(),
             seconds: offer.left().as_secs(),
+            first: link.inner.phones.is_empty(),
         };
         let ending = if news.send(code).await.is_err() {
             Ending::Closed
         } else {
             watch(&offer, &mut hear, &news).await
         };
+        if let Ending::Paired(phone) = &ending {
+            // Its code stays where phones can find it: one that brings it now is told that it
+            // was used.
+            return paired(phone, &mut hear, &news).await;
+        }
         {
             let mut showing = pairing.showing();
             if showing.as_ref().is_some_and(|showing| showing.number == number) {
@@ -206,11 +236,6 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
         }
         // Before our server is told, which can take a moment.
         offer.end();
-        if let Ending::Paired(phone) = &ending {
-            // The person is at this computer now, so it can ask them something.
-            let asks = system::ask_for_folders().await;
-            let _ = news.send(PairNews::Paired { name: phone.name.clone(), asks }).await;
-        }
         // Its label stays on the server for five minutes otherwise.
         let _ = timeout(Duration::from_secs(5), intro.withdraw(&link.inner.key, &label)).await;
         let newer = || pairing.number.load(Ordering::Relaxed) != number;
@@ -221,23 +246,48 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
             Ending::Replaced => return,
             Ending::Dead => {}
         }
-        // Three tries use a code up early. The next one waits out the five minutes, so that
-        // nobody gets more guesses by using codes up.
+        // Three tries use a code up early.
         if !offer.time_left().is_zero() {
-            let text = "This code is used up after three tries. A new one shows in a few minutes. \
-                        To get one now, press Ctrl+C and run kr pair again.";
+            used_up += 1;
+            if used_up == USED_UP {
+                let text = "Too many wrong codes. Run kr pair again when you are ready.";
+                let _ = news.send(PairNews::Trouble { text: text.to_owned() }).await;
+                return;
+            }
+            let text = "That code is used up. A new one shows in a moment.";
             let _ = news.send(PairNews::Trouble { text: text.to_owned() }).await;
-        }
-        // By the code's own clock, which goes on while the computer sleeps.
-        while !offer.time_left().is_zero() {
             tokio::select! {
-                () = sleep(offer.time_left().min(Duration::from_millis(500))) => {}
+                () = sleep(PAUSE) => {}
                 () = news.closed() => return,
             }
         }
         if newer() {
             return another(&news).await;
         }
+    }
+}
+
+/// Says who was paired, and stays a while for another phone that brings the same code.
+async fn paired(phone: &NewPhone, hear: &mut mpsc::Receiver<Heard>, news: &mpsc::Sender<PairNews>) {
+    // The person is at this computer now, so it can ask them something.
+    let asks = system::ask_for_folders().await;
+    let name = phone.name.clone();
+    let id = phone.pairing.clone();
+    if news.send(PairNews::Paired { name, id, asks }).await.is_err() {
+        return;
+    }
+    let other = async {
+        while let Some(heard) = hear.recv().await {
+            if matches!(heard, Heard::Used) {
+                let text = format!("Another phone tried this code after {} used it.", phone.name);
+                let _ = news.send(PairNews::Trouble { text }).await;
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        _ = timeout(LINGER, other) => {}
+        () = news.closed() => {}
     }
 }
 
@@ -267,6 +317,8 @@ async fn watch(
             () = news.closed() => return Ending::Closed,
             heard = hear.recv() => match heard {
                 Some(Heard::Paired(phone)) => return Ending::Paired(phone),
+                // Only after a phone paired.
+                Some(Heard::Used) => {}
                 Some(Heard::Wrong { left }) => {
                     let _ = news.send(PairNews::Wrong { left }).await;
                     if left == 0 {

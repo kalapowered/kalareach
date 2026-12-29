@@ -31,6 +31,7 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
     let mut lines = 0;
     let mut shown = false;
     let mut until: Option<Instant> = None;
+    let mut paired = false;
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let slow = sleep(SLOW);
@@ -44,8 +45,8 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                 println!("  Still trying. Press Ctrl+C to stop.");
             }
             item = news.recv() => match item {
-                Some(PairNews::Code { code, link, seconds }) => {
-                    let block = block(&code, &link, shown);
+                Some(PairNews::Code { code, link, seconds, first }) => {
+                    let block = block(&code, &link, shown, first);
                     if shown {
                         // Over the old one: up to its first line, and clear from there.
                         print!("\r\x1b[{lines}A\x1b[J");
@@ -66,13 +67,18 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                     lines += 1;
                     left(until);
                 }
-                Some(PairNews::Paired { name, asks }) => {
+                Some(PairNews::Paired { name, id, asks }) => {
                     println!("\r\x1b[2K  {name} is paired.");
+                    println!("  Not your phone? Type {}", how_to_remove(&name, &id));
                     if asks {
                         println!("\n  macOS asks now if kr may open your folders. Click Allow, so that");
                         println!("  sessions from your phone can open your files.");
                     }
-                    return ExitCode::SUCCESS;
+                    // Stays a moment: another phone that brings the code is something to hear of.
+                    println!("\n  Watching the code a little longer. Press Ctrl+C to stop.");
+                    paired = true;
+                    until = None;
+                    told = true;
                 }
                 Some(PairNews::Trouble { text }) => {
                     // No code works now, so there is nothing to count down.
@@ -81,6 +87,7 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                     println!("\r\x1b[2K  {text}");
                     lines += 1;
                 }
+                None if paired => return ExitCode::SUCCESS,
                 None => {
                     println!("\r\x1b[2K  KalaReach stopped before a phone was paired.");
                     return ExitCode::FAILURE;
@@ -89,6 +96,13 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
             _ = tick.tick(), if until.is_some() => left(until),
         }
     }
+}
+
+/// The command that removes a phone. Its name is whatever the phone said, so one that a shell
+/// would read as more than a name is not put into a command.
+pub fn how_to_remove(name: &str, id: &str) -> String {
+    let plain = !name.contains(['"', '$', '`', '\\', '!', '%']);
+    format!("kr remove \"{}\"", if plain { name } else { id })
 }
 
 /// The countdown, on the line that the cursor stays on.
@@ -100,14 +114,23 @@ fn left(until: Option<Instant>) {
     let _ = stdout().flush();
 }
 
-fn block(code: &str, link: &str, again: bool) -> String {
+/// For a person who starts at the computer, without the app.
+pub fn get_the_app() -> String {
+    format!("No app yet? Get it at {}", kr_brand::SITE.trim_start_matches("https://"))
+}
+
+fn block(code: &str, link: &str, again: bool, first: bool) -> String {
     let mut block = String::new();
     let intro = if again {
         "That code is over. Scan this one in KalaReach, or type it."
     } else {
         "Open KalaReach on your phone, then scan this or type the code."
     };
-    let _ = write!(block, "\n  {intro}\n\n");
+    let _ = writeln!(block, "\n  {intro}");
+    if first {
+        let _ = writeln!(block, "  {}", get_the_app());
+    }
+    block.push('\n');
     block.push_str(&qr(link).unwrap_or_default());
     let _ = write!(block, "\n  Code: {code}\n");
     block

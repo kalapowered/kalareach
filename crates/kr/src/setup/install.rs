@@ -207,6 +207,10 @@ fn pair() {
         let _ = pair.status();
     } else {
         println!("To add your phone: kr pair");
+        // Also when nobody can say: it is a fresh install then.
+        if !crate::cli::status::fetch().is_ok_and(|status| !status.phones.is_empty()) {
+            println!("{}", crate::link::get_the_app());
+        }
     }
 }
 

@@ -7,7 +7,7 @@ mod hook;
 mod out;
 mod phones;
 mod sessions;
-mod status;
+pub(crate) mod status;
 
 use crate::{agents, hold, hub, setup, system, update, window};
 use std::io::IsTerminal;

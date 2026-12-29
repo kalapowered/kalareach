@@ -63,6 +63,8 @@ pub enum PairRefused {
     Wrong,
     /// The code is used up, expired, or not the one that shows now.
     Over,
+    /// Another phone was paired with this code. Only a phone that knew the code hears it.
+    Used,
     /// Another phone is trying right now.
     Busy,
     #[serde(other)]

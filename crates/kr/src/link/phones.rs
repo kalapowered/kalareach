@@ -100,11 +100,18 @@ impl Phones {
     fn write(&self, list: &[Entry]) -> io::Result<()> {
         let saved = Saved { phones: list.to_vec() };
         let new = self.file.with_extension("new");
-        let mut file = File::create(&new)?;
-        system::make_private(&new)?;
-        file.write_all(&serde_json::to_vec_pretty(&saved)?)?;
-        file.sync_all()?;
-        system::replace(&new, &self.file)
+        let written = (|| {
+            let mut file = File::create(&new)?;
+            system::make_private(&new)?;
+            file.write_all(&serde_json::to_vec_pretty(&saved)?)?;
+            file.sync_all()?;
+            system::replace(&new, &self.file)
+        })();
+        if written.is_err() {
+            // It would take room that the next try needs.
+            let _ = std::fs::remove_file(&new);
+        }
+        written
     }
 
     /// Puts a new pairing on the list in place of an older one of the same phone, and returns the
@@ -202,7 +209,19 @@ impl Phones {
         let mut state = self.state();
         let at = state.list.iter().position(|entry| entry.pairing == pairing)?;
         let entry = state.list.remove(at);
-        let written = self.write(&state.list);
+        let written = self.write(&state.list).or_else(|error| {
+            tracing::error!("couldn't write {}: {error}", self.file.display());
+            // A phone that is back after a restart is worse than a list to make again. The old
+            // file goes, which also makes room for the new one.
+            match std::fs::remove_file(&self.file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            if let Err(error) = self.write(&state.list) {
+                tracing::error!("the list of phones isn't saved: {error}");
+            }
+            Ok::<(), io::Error>(())
+        });
         let phone = phone_of(&entry, false, false);
         let connections = state
             .open
@@ -212,7 +231,7 @@ impl Phones {
             .collect();
         if let Err(error) = written {
             // It stays out until kr starts again, and the caller says that it didn't work.
-            tracing::error!("couldn't write {}: {error}", self.file.display());
+            tracing::error!("couldn't remove {}: {error}", self.file.display());
             for open in state.open.values().filter(|open| open.pairing == pairing) {
                 open.connection.close(closed::NOT_PAIRED.into(), b"");
             }
@@ -311,5 +330,36 @@ fn phone_of(entry: &Entry, here: bool, this: bool) -> Phone {
         seen: entry.seen,
         here,
         this,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_net::iroh::SecretKey;
+
+    #[test]
+    fn a_removal_that_cannot_be_written_holds_after_a_restart() {
+        let folder = std::env::temp_dir().join(format!("kr-removal-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("phones.json");
+        let phones = Phones::load(file.clone()).unwrap();
+        for name in ["kept", "removed"] {
+            let phone = NewPhone {
+                key: SecretKey::generate().public(),
+                pairing: name.into(),
+                name: name.into(),
+                system: String::new(),
+            };
+            phones.add(&phone).unwrap();
+        }
+        // No new list can be written, as on a full disk.
+        std::fs::create_dir(file.with_extension("new")).unwrap();
+
+        assert!(phones.remove("removed").is_some());
+
+        let after = Phones::load(file.clone()).unwrap().list("");
+        assert!(after.iter().all(|phone| phone.id != "removed"), "it is back");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
