@@ -256,7 +256,11 @@ final class AppModel {
     /// What ending a session would stop, or nothing if nothing runs in it.
     func wouldStop(_ session: Session) -> String? {
         if session.isAgent { return session.displayName }
-        if case .working = session.state { return session.line.isEmpty ? session.displayName : session.title }
+        switch session.state {
+        // A command that waits for a password runs as much as one that works.
+        case .working, .needsYou: return session.line.isEmpty ? session.displayName : session.title
+        default: break
+        }
         // An editor or other program that waits for the person may hold work that isn't saved.
         return session.app == "shell" ? nil : session.displayName
     }
