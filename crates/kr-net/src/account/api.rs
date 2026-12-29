@@ -100,7 +100,7 @@ impl std::fmt::Display for AccountError {
             AccountError::Refused => "That didn't work. Check what you typed.",
             AccountError::NotSaved => "Couldn't save the sign-in. Try again.",
             AccountError::NoMail => {
-                "We couldn't mail a code to that address. Check it, or try again later."
+                "We couldn't email a code to that address. Check it, or try again later."
             }
             AccountError::Unreachable => "Can't reach KalaReach. Check your internet connection.",
         })

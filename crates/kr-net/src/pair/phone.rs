@@ -87,7 +87,7 @@ impl std::fmt::Display for PairError {
             PairError::Server => "Can't reach KalaReach. Check your internet connection.",
             PairError::Unreachable => "Can't reach the computer. Check that it is online.",
             PairError::NotKept => "This phone couldn't save the computer. Try again.",
-            PairError::Unsure(_) => "The connection broke. Open the computer to check.",
+            PairError::Unsure(_) => "The connection broke. Check your computer list.",
         })
     }
 }

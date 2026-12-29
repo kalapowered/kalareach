@@ -345,14 +345,14 @@ async fn every_phone_hears_that_a_used_code_was_brought() {
     to.sort_by(|a, b| a.pass.cmp(&b.pass));
     assert_eq!([&to[0].pass, &to[1].pass], ["pass of p1", "pass of p2"]);
     assert_eq!(to[0].note.what, NoteWhat::CodeUsed);
-    assert_eq!(to[0].note.body, "Somebody tried a pairing code that was used already");
+    assert_eq!(to[0].note.body, "Somebody tried a used code. Check who can get in.");
     test.quiet().await;
 }
 
 /// A screen of Claude Code's own that waits for a key.
 fn own_screen(id: &str) -> Ask {
     let what = AskWhat::InTerminal {
-        text: "Claude Code waits for a key.".into(),
+        text: "Claude Code asks in the terminal.".into(),
         rows: vec!["  1. Default".into()],
         keys: vec!["enter".into()],
         seen: 1,
@@ -375,7 +375,7 @@ async fn a_screen_with_no_words_of_its_own_is_pushed_with_some() {
         text.clear();
     }
     let _ticket = test.pusher.hub.ask(ask);
-    assert_eq!(test.next().await.note.body, "Waits for a key in the terminal");
+    assert_eq!(test.next().await.note.body, "Asks in the terminal");
 }
 
 #[tokio::test(start_paused = true)]

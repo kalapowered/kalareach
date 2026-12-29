@@ -24,7 +24,7 @@ const ANYWHERE: &str = "Write anywhere in ";
 
 /// The words of a screen that waits for a key, where no card around them says that it does.
 pub fn in_words(text: &str) -> &str {
-    if text.is_empty() { "Waits for a key in the terminal" } else { text }
+    if text.is_empty() { "Asks in the terminal" } else { text }
 }
 
 /// Something waits for a person.
@@ -334,7 +334,7 @@ pub fn paired(machine: &Machine, phone: &str, name: &str, at: u64) -> Note {
         session: String::new(),
         at,
         title: machine.name.clone(),
-        body: format!("{name} was just paired with it. If that wasn't you, remove it."),
+        body: format!("{name} was just paired. Not your phone? Remove it."),
         what: NoteWhat::Paired { phone: phone.to_owned(), name: name.to_owned() },
         sent: 0,
         open: None,
@@ -349,7 +349,7 @@ pub fn code_used(machine: &Machine, at: u64) -> Note {
         session: String::new(),
         at,
         title: machine.name.clone(),
-        body: "Somebody tried a pairing code that was used already".to_owned(),
+        body: "Somebody tried a used code. Check who can get in.".to_owned(),
         what: NoteWhat::CodeUsed,
         sent: 0,
         open: None,

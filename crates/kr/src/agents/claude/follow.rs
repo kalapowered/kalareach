@@ -594,7 +594,7 @@ impl Follow {
         if let Some(why) = self.elsewhere() {
             Some(why)
         } else if self.card.up() {
-            Some("Claude Code waits for a key in the terminal. Answer that first.")
+            Some("Claude Code asks in the terminal. Answer that first.")
         } else if !self.asks.is_empty() {
             Some("Claude Code waits for your answer first.")
         } else {
@@ -669,10 +669,9 @@ impl Follow {
                 Ok(say::Said::Kept) => {
                     no(Why::NotNow, "Claude Code didn't send this. Look at the terminal.")
                 }
-                Ok(say::Said::Held) => no(
-                    Why::NotNow,
-                    "Claude Code waits for a key in the terminal. Answer that first.",
-                ),
+                Ok(say::Said::Held) => {
+                    no(Why::NotNow, "Claude Code asks in the terminal. Answer that first.")
+                }
                 Ok(say::Said::Cut) => {
                     let text = "Claude Code stopped reading. The rest of the message was dropped.";
                     no(Why::Gone, text)

@@ -183,7 +183,7 @@ impl TerminalCard {
                             tokio::spawn(async move {
                                 let got = match cx.type_to(program, &bytes).await {
                                     Ok(true) => Got::Done,
-                                    Ok(false) => no(Why::Gone, "It doesn't wait for a key now."),
+                                    Ok(false) => no(Why::Gone, "It isn't waiting any more."),
                                     Err(_) => no(Why::Gone, "This session has ended."),
                                 };
                                 let _ = tap.done.send(got);
