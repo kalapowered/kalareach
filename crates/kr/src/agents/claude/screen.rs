@@ -26,7 +26,8 @@ const DIALOGS: [Dialog; 15] = [
     },
     Dialog {
         words: &["selectloginmethod", "claudeaccountwithsubscription"],
-        end: "3rd-partyplatform",
+        // The last words of its third choice, which a narrow terminal breaks before.
+        end: "vertexai",
         trust: false,
         text: "Claude Code asks you to sign in.",
     },
@@ -362,6 +363,11 @@ mod tests {
 
     #[test]
     fn a_first_sign_in_is_told_apart_and_can_be_answered() {
+        // As 40 columns draw it.
+        let method = "Select login method:\n\u{276f} 1. Claude account with subscription \u{00b7}\n\
+                      \x20      Individual, Team, or Enterprise\n  3. 3rd-party platform \u{00b7} Bedrock,\n\
+                      \x20      Microsoft Foundry, Google Vertex\n       AI";
+        assert!(dialog(&rows(method)).is_some());
         let greeting = "Welcome to Claude Code v2.1.358\n....\n\n";
         let code = rows(&format!(
             "{greeting} Browser didn't open? Use the URL below to sign in (c to copy)\n\n\
