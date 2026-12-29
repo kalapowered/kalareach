@@ -58,7 +58,10 @@ pub fn load() -> State {
 pub fn read() -> io::Result<State> {
     match std::fs::read(paths::root().join("update.json")) {
         Ok(bytes) => {
-            let mut state: State = serde_json::from_slice(&bytes)?;
+            // One kind for all damage: an empty or cut off file would otherwise read as the end of
+            // a file, and stay as it is for ever.
+            let mut state: State = serde_json::from_slice(&bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
             // Up to 0.1.204 an install from the test list, made while there was no tried version,
             // didn't write that down. Remove this once those have updated.
             if state.other.remove("stable_seen") == Some(false.into()) {
@@ -79,8 +82,12 @@ pub fn change<T>(change: impl FnOnce(&mut State) -> T) -> io::Result<T> {
         File::options().create(true).truncate(false).write(true).open(root.join("state.lock"))?;
     lock.lock()?;
     let mut state = match read() {
-        // Nothing can be made of it, so it starts over.
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => State::default(),
+        // Nothing can be made of it. It is kept for whoever wants to look, and what is on disk
+        // says which version there is to go back to.
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            std::fs::rename(root.join("update.json"), root.join("update.json.damaged"))?;
+            State { trial: super::versions::trial_from_disk(), ..State::default() }
+        }
         state => state?,
     };
     let result = change(&mut state);

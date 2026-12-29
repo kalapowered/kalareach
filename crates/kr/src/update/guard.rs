@@ -96,7 +96,9 @@ pub fn stopped() {
 
 /// The version before this one, while this one is on trial.
 fn on_trial() -> Option<String> {
-    let trial = state::load().trial?;
+    // A damaged file is put right here too, so that the way back doesn't wait for another writer.
+    let state = state::read().or_else(|_| state::change(|state| state.clone())).ok()?;
+    let trial = state.trial?;
     (trial.version == VERSION).then_some(trial.previous)
 }
 

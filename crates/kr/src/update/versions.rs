@@ -6,8 +6,10 @@
 //! Every process that runs from a version holds a shared lock in its folder, so an old version is
 //! deleted only when nothing runs from it any more: no holder, no window.
 
+use super::manifest::is_newer;
 use super::{VERSION, state};
 use crate::paths;
+use std::cmp::Ordering;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -50,6 +52,19 @@ pub fn installed() -> Option<String> {
         .flatten()
         .filter_map(|entry| entry.file_name().into_string().ok())
         .find(|version| crate::system::same_file(&bin, &program(version)))
+}
+
+/// What a lost `update.json` may have said: the installed version, and to go back to should it not
+/// run, the newest one on disk from before it.
+pub fn trial_from_disk() -> Option<state::Trial> {
+    let version = installed()?;
+    let previous = std::fs::read_dir(paths::versions())
+        .ok()?
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| is_newer(&version, name) && program(name).exists())
+        .max_by(|a, b| if is_newer(a, b) { Ordering::Greater } else { Ordering::Less })?;
+    Some(state::Trial { version, previous, starts: 0 })
 }
 
 /// Points `bin/kr` to a version in one step, so it is never missing.

@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 #
-# The way back when a new version fails: with a full disk, while a download is under way, and
-# when it runs but no phone could get in.
+# The way back when a new version fails: with a full disk, while a download is under way, when
+# it runs but no phone could get in, and when update.json is damaged.
 #
 #   release/test/recovery.sh [<commit>]
 #
@@ -136,6 +136,22 @@ take $deaf
 wait_main $deaf
 since=\$SECONDS
 echo "  $deaf runs, and its connection for phones fails to start"
+for _ in \$(seq 100); do [ "\$(installed)" = $good ] && break; sleep 1; done
+[ "\$(installed)" = $good ] || fail "still on \$(installed)"
+wait_main $good
+echo "  after \$((SECONDS - since))s $good is back"
+
+echo "== A damaged update.json"
+start
+take $never
+wait_main $never
+in_box 'echo "{\\"trial\\":" >/root/.kalareach/update.json'
+# The next command that writes the file, and the clean-up that goes with it.
+in_box "\$kr update >/dev/null 2>&1; \$kr update >/dev/null 2>&1; true"
+in_box "test -x /root/.kalareach/versions/$good/kr" || fail "the version to go back to is gone"
+in_box 'test -s /root/.kalareach/update.json.damaged' || fail "the damaged file is gone"
+since=\$SECONDS
+echo "  $never never gets healthy, and update.json was damaged; $good is still on disk"
 for _ in \$(seq 100); do [ "\$(installed)" = $good ] && break; sleep 1; done
 [ "\$(installed)" = $good ] || fail "still on \$(installed)"
 wait_main $good
