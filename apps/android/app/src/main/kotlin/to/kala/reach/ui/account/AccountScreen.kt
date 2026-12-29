@@ -118,7 +118,7 @@ fun AccountScreen(model: AppModel) {
         }
         LazyColumn(Modifier.weight(1f).testTag("account")) {
             // Signed in or not: a removal that a computer hasn't heard of yet goes on waiting.
-            // The computers that a removed phone isn't cut off from yet.
+            // The computers that a removed phone can still get into.
             fun stillToHear() = items(account.waiting) { left ->
                 val line = when (left.how) {
                     HowCut.COMING -> R.string.still_in

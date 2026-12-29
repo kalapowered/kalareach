@@ -62,7 +62,7 @@ import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.MachineSettings
 import uniffi.kr_wire.Phone
 
-/** When another phone was last here; for this one, when it was paired. */
+/** When another phone was last used; for this one, when it was paired. */
 private fun phoneUse(res: Resources, phone: Phone, now: Long): String {
     val seen = phone.seen
     return when {

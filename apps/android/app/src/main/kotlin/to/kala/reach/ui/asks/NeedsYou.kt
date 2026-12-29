@@ -72,7 +72,7 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
     val title = when (open.ask.what) {
         is AskWhat.Question -> asked ?: stringResource(R.string.program_has_question, open.ask.appName)
         else -> menuHeadline(open.ask.what) ?: stringResource(
-            if (open.ask.what.isOnScreen) R.string.program_waits_for_key else R.string.program_needs_you, open.ask.appName)
+            R.string.program_needs_you, open.ask.appName)
     }
     KalaSheet(
         onDismiss = { model.putAside(open.id) },

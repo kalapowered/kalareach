@@ -449,7 +449,7 @@ object Notifications {
             }
             is NoteWhat.NeedsYou -> openButton()
             is NoteWhat.Paired -> b.addAction(
-                NotificationCompat.Action.Builder(0, context.getString(R.string.remove), tap(Tap.REMOVE, what.phone).service(context))
+                NotificationCompat.Action.Builder(0, context.getString(R.string.remove_phone), tap(Tap.REMOVE, what.phone).service(context))
                     .setAuthenticationRequired(true)
                     .build())
             is NoteWhat.Finished, NoteWhat.CodeUsed, is NoteWhat.Removed, is NoteWhat.Over, NoteWhat.Unknown -> {}

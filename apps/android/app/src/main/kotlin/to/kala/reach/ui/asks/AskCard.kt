@@ -109,8 +109,7 @@ fun AskCard(model: AppModel, open: OpenAsk, waiting: Int, modifier: Modifier = M
         val line = when (what) {
             is AskWhat.Permission -> stringResource(R.string.program_wants, open.ask.appName, what.title.replaceFirstChar { it.lowercase() })
             is AskWhat.Question -> stringResource(R.string.program_asks, open.ask.appName)
-            else -> stringResource(
-                if (what.isOnScreen) R.string.program_waits_for_key else R.string.program_needs_you, open.ask.appName)
+            else -> stringResource(R.string.program_needs_you, open.ask.appName)
         }
         val menu = remember(what) { menuHeadline(what) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
@@ -261,7 +260,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     }
     val hint = when {
         blind -> R.string.not_all_shown
-        cut -> if (diff == null) R.string.too_long else null
+        cut -> if (diff == null) R.string.not_all_shown else null
         !read -> R.string.scroll_to_allow
         else -> null
     }
