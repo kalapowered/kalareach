@@ -40,6 +40,7 @@ Program output is recorded in a ring buffer by the holder, with an offset for ev
 - **Screen size**: the terminal uses the size from the most recently typed-on screen. This is unaffected by viewers or by Conversation, except that if a phone opens Terminal for a session that has no desktop window or other phone viewers, it immediately sets the size and updates it when rotating or opening the keyboard. This is invisible to other viewers of the session and does not result in the phone being sent a clipped session. A screen that gets the size back is redrawn from a snapshot.
 - **Terminal queries**: if there is a desktop window, the desktop terminal responds to terminal queries from programs. If not, the main process does.
 - **Closing**: a session can be closed from any client, which terminates the programs in the session and closes the desktop window. If a desktop window alone is closed, then if the shell is the only thing running in the session it is closed, but otherwise (including if there are background jobs) it is left running.
+- **Staying awake**: on mains power, a computer with a paired phone doesn't go to sleep by itself, so the phone can always reach it. On battery it sleeps as usual, unless the user changes that in the app.
 - **Reboot**: when the user logs in after a reboot, any sessions that were open are restarted, as new sessions, in their directories. If a desktop window is opened in the same directory, it replaces any session that has not been used.
 
 ## Conversation
