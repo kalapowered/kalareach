@@ -19,7 +19,16 @@ if ! command -v xcodegen >/dev/null; then
     PATH=$derived/xcodegen/bin:$PATH
 fi
 
+# An Intel Mac's Xcode can come without the tool that compiles the terminal's shaders. It is
+# fetched while the core compiles.
+metal=
+if [ "$(uname -m)" = x86_64 ]; then
+    xcodebuild -downloadComponent MetalToolchain &
+    metal=$!
+fi
+
 scripts/core-ios.sh check
+[ -z "$metal" ] || wait "$metal"
 cd apps/ios
 xcodegen generate
 # The project builds for Apple silicon only, so an Intel Mac has to say that it is one. A build
