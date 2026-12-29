@@ -8,6 +8,8 @@ use kr_wire::TermSize;
 pub trait TerminalScreen: Send + Sync {
     /// Forget everything. What comes next draws the screen from the start.
     fn clear(&self);
+    /// Give the bytes to the terminal view before returning. Nothing more is read from the machine
+    /// until then, so a fast program can't fill the phone's memory. Never called on the main thread.
     fn draw(&self, bytes: Vec<u8>);
     /// The terminal has this size now, because of this phone or another screen.
     fn size(&self, size: TermSize);
