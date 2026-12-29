@@ -63,6 +63,10 @@ pub async fn attach(hub: &Arc<Hub>, id: &str) -> bool {
     if hub.session(id).is_some() {
         return true;
     }
+    // A name from outside is looked at before anything is kept about it.
+    if id.is_empty() || id.contains(['/', '\\', '.']) || !paths::session_socket(id).exists() {
+        return false;
+    }
     // One at a time for each session, so that it is taken in once.
     let turn = hub.attaching(id);
     let _turn = turn.lock().await;
@@ -70,8 +74,7 @@ pub async fn attach(hub: &Arc<Hub>, id: &str) -> bool {
 }
 
 async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
-    let socket = paths::session_socket(id);
-    if hub.has_ended(id) || id.is_empty() || id.contains(['/', '\\', '.']) || !socket.exists() {
+    if hub.has_ended(id) {
         return false;
     }
     let screen = || Screen { id: "main".to_owned(), size: None };

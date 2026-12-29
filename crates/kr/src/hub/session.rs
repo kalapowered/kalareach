@@ -746,7 +746,9 @@ impl Task {
         match &mut self.over {
             Some(over) => {
                 let name = self.program.as_ref().map(|program| program.name.as_str());
-                if self.resume.as_ref().is_some_and(|(before, _)| Some(before.as_str()) == name)
+                // Only the very program that it was kept for, not another one of the same name.
+                if as_before
+                    && self.resume.as_ref().is_some_and(|(before, _)| Some(before.as_str()) == name)
                     && let Some((_, blob)) = self.resume.take()
                 {
                     over.restore(&self.cx, &blob);
@@ -861,7 +863,8 @@ impl Task {
                 let _ = done.send(got);
             }
             Mail::Snapshot(done) => {
-                let _ = done.send((self.view.offset(), self.size, self.view.snapshot()));
+                let size = self.view.dimensions();
+                let _ = done.send((self.view.offset(), size, self.view.snapshot()));
             }
             // The shell's buttons start them, while nothing else is in front.
             Mail::Apps if self.over.is_none() => self.shell.shown(&cx, &self.view),
