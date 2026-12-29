@@ -35,6 +35,8 @@ $flags = '-C', 'target-feature=+crt-static',
     "--remap-path-prefix=$(rustc --print sysroot)=/rust", "--remap-path-prefix=$cargoHome=/cargo"
 $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
 $env:CARGO_TARGET_DIR = $target
+# Debug assertions let a test server be named, so no release build has them.
+$env:CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS = 'false'
 cargo build --release --locked -p kr --manifest-path (Join-Path $source 'Cargo.toml')
 if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
 $built = Join-Path $target 'release\kr.exe'

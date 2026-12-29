@@ -202,6 +202,8 @@ build() {
     (
         cd "$WORK/src"
         export KR_VERSION=$version MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_TARGET_DIR=$target
+        # Debug assertions let a test server be named, so no release build has them.
+        export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false
         # Folders of this computer don't belong in the program.
         remap="--remap-path-prefix=$WORK/src=/kr --remap-path-prefix=$target=/target"
         # With the rust-src component, the standard library's paths are the local ones.
@@ -225,6 +227,7 @@ set -euo pipefail
 ${BUILD_SETUP:-}
 cd '$BUILD_DIR/src'
 export KR_VERSION=$version CARGO_TARGET_DIR='$BUILD_DIR/target' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
+export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false
 remap="--remap-path-prefix=$BUILD_DIR/src=/kr --remap-path-prefix=$BUILD_DIR/target=/target"
 remap="\$remap --remap-path-prefix=\$(rustc --print sysroot)=/rust"
 export RUSTFLAGS="\$remap --remap-path-prefix=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
