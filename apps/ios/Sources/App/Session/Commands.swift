@@ -149,7 +149,8 @@ extension PaletteCommand {
     var isKey: Bool {
         let parts = id.split(separator: "/").map(String.init)
         return parts.count == 2 && ["screen", "shell", "nano"].contains(parts[0])
-            && ["up", "down", "left", "right", "tab", "escape"].contains(parts[1])
+            && ["up", "down", "left", "right", "word-left", "word-right", "tab", "escape"]
+                .contains(parts[1])
     }
 
     /// A skill of an app, "codex/skill/notes".

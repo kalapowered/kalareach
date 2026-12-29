@@ -192,7 +192,8 @@ internal val PaletteCommand.alias get() = id.startsWith("alias/")
  */
 private val PaletteCommand.isKey
     get() = id.substringBefore('/') in setOf("screen", "shell", "nano") &&
-        id.substringAfter('/') in setOf("up", "down", "left", "right", "tab", "escape")
+        id.substringAfter('/') in
+            setOf("up", "down", "left", "right", "word-left", "word-right", "tab", "escape")
 
 /** A skill of an app, "codex/skill/notes". */
 private val PaletteCommand.skill get() = id.split('/').getOrNull(1) == "skill"
