@@ -101,7 +101,8 @@ struct DialogAnswer: View {
             .map { places in sorted.filter { places.contains(Self.place($0)) } }
             .filter { !$0.isEmpty }
         return ViewThatFits(in: .horizontal) {
-            row(sorted, menu: menu)
+            // More than five crowd each other, even where they would just fit.
+            if sorted.count <= 5 { row(sorted, menu: menu) }
             VStack(spacing: Space.xs) {
                 ForEach(groups, id: \.self) { row($0, menu: menu) }
             }
@@ -118,7 +119,8 @@ struct DialogAnswer: View {
                         if sending == name {
                             ProgressView().tint(enter ? Color.onSage : Color.ink)
                         } else {
-                            Text(label).lineLimit(1)
+                            // Never cut: a key that says "Sp..." says nothing.
+                            Text(label).lineLimit(1).fixedSize()
                         }
                     }
                     .font(Type.button)
