@@ -131,8 +131,9 @@ fn typed(text: &str) -> String {
     match text.chars().next() {
         // A first "!" would run a shell command without asking anybody.
         Some('!') => format!(" {text}"),
-        // A last "\" would turn Enter into a line break.
-        _ if text.ends_with('\\') => format!("{text} "),
+        // A last "\" would turn Enter into a line break. A last digit would rate the session, if
+        // Claude Code asks just then how it went.
+        _ if text.ends_with(|c: char| c == '\\' || c.is_ascii_digit()) => format!("{text} "),
         _ => text.to_owned(),
     }
 }
@@ -163,4 +164,17 @@ fn dragged(path: &str) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_is_typed_so_that_it_is_only_words() {
+        assert_eq!(typed("!ls"), " !ls");
+        assert_eq!(typed("C:\\"), "C:\\ ");
+        assert_eq!(typed("2"), "2 ");
+        assert_eq!(typed("fix it\r\n"), "fix it");
+    }
 }
