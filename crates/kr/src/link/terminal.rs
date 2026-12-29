@@ -383,6 +383,27 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_size_that_the_screen_does_not_show_follows_it() {
+        let wide = TermSize { cols: 120, rows: 40 };
+        let mut pump = Pump::new(0, SIZE);
+        pump.output(0, output(0, 10));
+        pump.resize(wide);
+        pump.output(10, output(10, 10));
+        // A screen with the output up to the change, still in the old size.
+        pump.draw(10, SIZE, Vec::new());
+        let frames: Vec<Term> = std::iter::from_fn(|| pump.frame(true)).collect();
+        assert!(matches!(
+            frames[..],
+            [
+                Term::Size(SIZE),
+                Term::Snapshot { offset: 10, .. },
+                Term::Size(size),
+                Term::Output { offset: 10, .. },
+            ] if size == wide
+        ));
+    }
+
+    #[test]
     fn a_phone_that_falls_behind_goes_on_from_a_fresh_screen() {
         let mut pump = Pump::new(0, SIZE);
         let mut offset = 0;

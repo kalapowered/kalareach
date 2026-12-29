@@ -192,6 +192,8 @@ async fn three_wrong_codes_kill_the_code() {
         assert_eq!(pair(&phone, &wrong(&host.code())).await, Err(PairError::Wrong));
     }
     assert!(host.offer().is_over());
+    // Used up, with most of its five minutes left: `kr pair` waits them out before the next one.
+    assert!(host.offer().time_left() > Duration::from_secs(4 * 60));
     assert_eq!(pair(&phone, &host.code()).await, Err(PairError::Over));
     assert!(host.phones().is_empty());
     while host.tried.lock().unwrap().len() < 3 {
