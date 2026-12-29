@@ -2,6 +2,7 @@
 
 //! The buttons while Codex is in front.
 
+use super::sandbox::{self, Missing};
 use crate::agents::{button, fill, numbered};
 use kr_wire::{Does, PaletteCommand, PickChoice};
 use serde_json::{Value, json};
@@ -30,6 +31,8 @@ pub struct Of {
     pub working: bool,
     /// Commands of a turn that is over still run.
     pub left_running: bool,
+    /// Set while Codex's sandbox on Windows isn't set up.
+    pub sandbox: Option<Missing>,
     /// `kr codex` can be told to end it.
     pub quits: bool,
 }
@@ -41,7 +44,7 @@ pub fn commands(
     now: u64,
     of: Of,
 ) -> Vec<PaletteCommand> {
-    let Of { working, left_running, quits } = of;
+    let Of { working, left_running, sandbox, quits } = of;
     let mut commands = Vec::new();
     if working {
         commands.push(button("codex/stop", "Stop", "Esc", "stop"));
@@ -49,6 +52,16 @@ pub fn commands(
         if left_running {
             let stop = button("codex/stop-background", "Stop background commands", "/stop", "stop");
             commands.push(stop);
+        }
+        if let Some(missing) = sandbox {
+            // The choice says what it grants, before it is taken.
+            let set_up = PickChoice {
+                id: sandbox::SET_UP.into(),
+                name: "Set up".into(),
+                detail: sandbox::explanation(missing),
+            };
+            let button = button("codex/sandbox", "Set up sandbox", "", "shield");
+            commands.push(picker(button, vec![set_up], None));
         }
         commands.push(button("codex/new", "New conversation", "/new", "new"));
         let threads: Vec<PickChoice> = catalog

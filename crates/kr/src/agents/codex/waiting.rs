@@ -6,6 +6,7 @@
 use super::asks::{self, Kind};
 use super::link::Down;
 use super::palette;
+use super::sandbox::{self, Missing};
 use super::shared::{Shared, UNHEARD};
 use crate::change::Files;
 use crate::hub::{AskTicket, Cx};
@@ -61,6 +62,8 @@ pub enum For {
     Passing { item: String, number: usize, title: String },
     /// Whether to carry out the plan that Codex made.
     Plan,
+    /// Whether to set up Codex's sandbox on Windows.
+    Sandbox { missing: Missing },
 }
 
 /// The item of an ask about one run: the run's row has that item's id, and the phone shows the two
@@ -224,6 +227,23 @@ impl Waiting {
                 }
                 _ => Outcome::Lost,
             },
+            For::Sandbox { missing } => {
+                let picked = |id: &str| {
+                    matches!(answer, Answer::Replies { replies }
+                        if replies.len() == 1 && replies[0].choices == [id])
+                };
+                if !picked(sandbox::SET_UP) {
+                    // Only that answer is kept: anything else asks again another time.
+                    if picked(sandbox::NOT_NOW) {
+                        sandbox::decline();
+                    }
+                    return Outcome::Taken("Not now".into());
+                }
+                match sandbox::set_up(&self.shared, *missing).await {
+                    Ok(()) => Outcome::Taken("Set up".into()),
+                    Err(why) => Outcome::failed(&why),
+                }
+            }
         }
     }
 

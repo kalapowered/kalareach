@@ -6,6 +6,7 @@
 use super::held;
 use super::link::{Down, Thread, Up};
 use super::palette::{self, Catalog};
+use super::sandbox::{self, Missing};
 use super::shared::{Seen, Shared};
 use super::waiting::{self, Answered, For, Waiting};
 use super::{asks, items, menus};
@@ -50,6 +51,10 @@ enum News {
         thread: String,
         items: Vec<Value>,
         made: Vec<MadeBack>,
+    },
+    Sandbox {
+        thread: String,
+        missing: Option<Missing>,
     },
     Catalog(Catalog),
     Link {
@@ -97,6 +102,8 @@ struct Follow {
     /// The plan that the turn made, if it made one.
     plan: Option<String>,
     limits: Value,
+    /// The card about the sandbox on Windows was shown.
+    sandbox_asked: bool,
     /// Items that are still going on.
     going: HashMap<String, Value>,
     dirty: HashSet<String>,
@@ -143,6 +150,7 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         turns: BTreeMap::new(),
         plan: None,
         limits: Value::Null,
+        sandbox_asked: false,
         going: HashMap::new(),
         dirty: HashSet::new(),
         flush: None,
@@ -242,8 +250,9 @@ impl Follow {
                 // Asks that ended while we were away have no request here any more.
                 let ids: HashSet<String> =
                     pending.iter().map(|request| request["id"].to_string()).collect();
-                self.asks
-                    .retain(|key, _| ids.contains(key) || key.starts_with("q:") || key == PLAN);
+                self.asks.retain(|key, _| {
+                    ids.contains(key) || key.starts_with("q:") || key == PLAN || key == sandbox::ID
+                });
                 self.desk.retain(|key, _| ids.contains(key));
                 self.open(thread, true);
                 for request in pending {
@@ -300,6 +309,10 @@ impl Follow {
             self.plan = None;
             // What was asked in passing was asked there, and an answer would be said here.
             self.asks.retain(|key, _| key != PLAN && !key.starts_with("q:"));
+            // Asked again for the conversation that comes, if nobody has answered.
+            if self.asks.remove(sandbox::ID).is_some() {
+                self.sandbox_asked = false;
+            }
         }
         let folder = thread.settings["cwd"].as_str().map(str::to_owned);
         self.folder = folder.or_else(|| self.cx.info().map(|info| info.folder)).unwrap_or_default();
@@ -318,6 +331,7 @@ impl Follow {
             self.loading = Some(Vec::new());
             self.load_history(id);
             self.load_catalog();
+            self.look_at_sandbox();
         }
         self.publish();
     }
@@ -346,6 +360,34 @@ impl Follow {
             let items = listed.into_iter().map(|listed| listed.item).collect();
             let _ = news.send(News::History { thread, items, made: made.unwrap_or_default() });
         });
+    }
+
+    fn look_at_sandbox(&mut self) {
+        let (shared, news, folder) = (self.shared.clone(), self.news.clone(), self.folder.clone());
+        let Some(thread) = self.shared.state().thread.clone() else { return };
+        self.tasks.spawn(async move {
+            let missing = sandbox::missing(&shared, &thread.settings, &folder).await;
+            let _ = news.send(News::Sandbox { thread: thread.id, missing });
+        });
+    }
+
+    /// Codex says how its sandbox's setup went.
+    fn sandbox_set_up(&mut self, params: &Value) {
+        if !std::mem::take(&mut self.shared.state().setting_up) {
+            return;
+        }
+        if params["success"] != true {
+            let why = params["error"].as_str().unwrap_or("unknown error");
+            let text = format!("Codex's sandbox wasn't set up: {why}");
+            self.cx.put(self.shared.message_id(), What::Note { text, bad: true });
+            return;
+        }
+        self.shared.state().sandbox = None;
+        self.asks.remove(sandbox::ID);
+        // The conversation that runs keeps what it has, permissions too: the person chose them.
+        let text = "Codex's sandbox is set up. New conversations use it.".to_owned();
+        self.cx.put(self.shared.message_id(), What::Note { text, bad: false });
+        self.publish();
     }
 
     fn load_catalog(&mut self) {
@@ -377,6 +419,22 @@ impl Follow {
 
     fn news(&mut self, news: News) {
         match news {
+            News::Sandbox { thread, missing } => {
+                if self.thread.as_deref() != Some(&thread) {
+                    return;
+                }
+                self.shared.state().sandbox = missing;
+                // One card for one Codex, however many conversations.
+                if let Some(missing) = missing
+                    && !std::mem::replace(&mut self.sandbox_asked, true)
+                    && let Some(what) = sandbox::card(missing)
+                {
+                    let wanted = For::Sandbox { missing };
+                    let number = format!("sandbox-{}", now());
+                    self.wait(sandbox::ID.into(), number, None, what, wanted);
+                }
+                self.publish();
+            }
             News::History { thread, items, made } => {
                 if self.thread.as_deref() != Some(&thread) {
                     return;
@@ -475,6 +533,10 @@ impl Follow {
                 let key = params["requestId"].to_string();
                 self.desk.remove(&key);
                 self.asks.remove(&key);
+                return;
+            }
+            "windowsSandbox/setupCompleted" => {
+                self.sandbox_set_up(&params);
                 return;
             }
             "account/rateLimits/updated" => {
@@ -906,8 +968,9 @@ impl Follow {
 
     /// Puts a menu of Codex's on the phone, if no ask of ours says what it waits for.
     fn look_for_a_menu(&mut self) {
-        // A question asked in passing stops nothing, so it doesn't say what Codex waits for.
-        if self.asks.keys().any(|key| !key.starts_with("q:")) {
+        // Neither a question asked in passing nor the card about the sandbox stops anything, so
+        // they don't say what Codex waits for.
+        if self.asks.keys().any(|key| !key.starts_with("q:") && key != sandbox::ID) {
             self.card.withdraw();
             return;
         }
@@ -1002,7 +1065,8 @@ impl Follow {
         let state = self.shared.state();
         let commands = state.thread.as_ref().map(|thread| {
             let (settings, id) = (&thread.settings, &thread.id);
-            let of = palette::Of { working, left_running, quits: state.quits };
+            let of =
+                palette::Of { working, left_running, sandbox: state.sandbox, quits: state.quits };
             palette::commands(&self.catalog, settings, id, now(), of)
         });
         drop(state);

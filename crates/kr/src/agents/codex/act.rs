@@ -4,7 +4,7 @@
 
 use super::link::{Down, Thread};
 use super::shared::Shared;
-use super::{items, palette};
+use super::{items, palette, sandbox};
 use crate::agents::{no, with_files};
 use crate::hub::{Cx, Queued};
 use kr_wire::{Got, When, Why};
@@ -194,6 +194,15 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
             None => no(Why::Other, "Pick a conversation."),
         },
         "compact" => got(shared.call("thread/compact/start", json!({ "threadId": id })).await),
+        "sandbox" => {
+            let missing = shared.state().sandbox;
+            match missing {
+                Some(missing) if value == Some(sandbox::SET_UP) => {
+                    got(sandbox::set_up(shared, missing).await.map(|()| json!(null)))
+                }
+                _ => Got::Done,
+            }
+        }
         "stop-background" => {
             let params = json!({ "threadId": id });
             got(shared.call("thread/backgroundTerminals/clean", params).await)

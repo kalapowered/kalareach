@@ -3,6 +3,7 @@
 //! What the parts of the module share: the way to `kr codex`, and what Codex does right now.
 
 use super::link::{Down, Thread};
+use super::sandbox::Missing;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
@@ -49,6 +50,10 @@ pub struct State {
     taken: VecDeque<String>,
     /// The turn that "Interrupt and send" stops: what waits stays for after the new one.
     pub replacing: Option<String>,
+    /// Set while Codex's sandbox isn't set up, on Windows.
+    pub sandbox: Option<Missing>,
+    /// Codex was asked to set it up, and hasn't said how that went.
+    pub setting_up: bool,
 }
 
 #[derive(Clone, Default)]
@@ -136,6 +141,7 @@ impl Shared {
         let mut state = self.state();
         state.out = None;
         state.waiting.clear();
+        state.setting_up = false;
     }
 
     /// Codex has started on this message of ours.

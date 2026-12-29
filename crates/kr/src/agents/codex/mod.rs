@@ -18,6 +18,7 @@ pub mod menus;
 mod palette;
 mod relay;
 mod run;
+mod sandbox;
 mod shared;
 #[cfg_attr(windows, path = "sock_windows.rs")]
 #[cfg_attr(unix, path = "sock_unix.rs")]
