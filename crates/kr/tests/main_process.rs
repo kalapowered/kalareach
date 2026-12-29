@@ -5,7 +5,7 @@
 
 #![cfg(unix)]
 
-use kr_hold::{Conn, Start};
+use kr_hold::{Conn, From, Start};
 use kr_wire::TermSize;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -45,6 +45,13 @@ impl Home {
 
     fn holder(&self, session: &str) -> Conn {
         Conn::connect(&self.socket(session), "test", false).unwrap()
+    }
+
+    /// What a window at the desk is to the holder, for as long as it is kept.
+    fn holder_as_window(&self, session: &str) -> Conn {
+        let mut conn = Conn::connect(&self.socket(session), "test", true).unwrap();
+        conn.attach(From::Now).unwrap();
+        conn
     }
 
     fn type_into(&self, session: &str, text: &str) {
@@ -328,6 +335,31 @@ fn a_session_leaves_with_its_window_when_nothing_runs_in_it() {
     let left = status(&home);
     assert_eq!(left.len(), 1);
     assert_eq!(left[0]["session"]["id"], "busy01", "a background job keeps its session");
+}
+
+/// A command that finished while somebody had the window open is no news when they close it.
+#[test]
+fn closing_a_window_ends_its_session_after_a_long_command_too() {
+    let home = Home::new("seen");
+    let _main = Main::start(&home);
+    home.window_session("seen01");
+    let window = home.holder_as_window("seen01");
+    Socket::open(&home).ask(json!({ "to": "announce", "session": "seen01" }));
+    until("the window is seen", || status(&home)[0]["session"]["window"] == true);
+    // What a shell with our lines prints around a command.
+    let marked = "printf '\\033]133;C\\007'; sleep 8; printf '\\033]133;D;0\\007'\r";
+    home.type_into("seen01", marked);
+    let finished = || status(&home)[0]["session"]["state"]["is"] == "finished";
+    until("the command has finished", finished);
+    drop(window);
+    until("the window is gone", || status(&home)[0]["session"]["window"] == false);
+    assert_eq!(status(&home)[0]["session"]["state"]["is"], "idle");
+    let closed = Instant::now();
+    while !status(&home).is_empty() {
+        assert!(closed.elapsed() < Duration::from_secs(45), "the session stayed");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(closed.elapsed() > Duration::from_secs(25), "it left too soon");
 }
 
 #[test]

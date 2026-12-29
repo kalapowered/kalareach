@@ -268,8 +268,6 @@ pub(super) struct Task {
     view: View,
     size: TermSize,
     desk: Desk,
-    /// When the last window on it was closed, in Unix milliseconds.
-    closed: u64,
     /// The shell is always there. Programs come in front of it and go.
     shell: Front,
     over: Option<Front>,
@@ -345,7 +343,6 @@ impl Task {
             view: start.view,
             size: start.size,
             desk: Desk::default(),
-            closed: 0,
             shell,
             over: None,
             program: None,
@@ -614,15 +611,18 @@ impl Task {
     }
 
     fn at_the_desk(&mut self, desk: Desk) {
-        if self.desk.window && !desk.window {
-            self.closed = now();
-        }
+        // Whoever closes a window has seen what finished in it. It isn't news, and it keeps no
+        // session that has nothing running in it.
+        let closed = self.desk.window && !desk.window;
         self.desk = desk;
         self.cx.hub.update(&self.cx.session, |live| {
             live.info.window = desk.window;
             live.desk = desk;
             // Somebody has a restored session in front of them.
             live.restored &= !desk.window;
+            if closed && matches!(live.state, SessionState::Finished { .. }) {
+                live.state = SessionState::Idle;
+            }
         });
         self.consider_leaving();
     }
@@ -662,11 +662,9 @@ impl Task {
     /// The window has been closed for a while.
     async fn leave(&mut self) {
         self.leave = None;
-        // What finished after the window was closed stays to be looked at, and so does a question.
-        let unseen = self.cx.info().is_some_and(|info| match info.state {
-            SessionState::NeedsYou { .. } => true,
-            SessionState::Finished { at, .. } => at >= self.closed,
-            _ => false,
+        // What finished since the window was closed stays to be looked at, and so does a question.
+        let unseen = self.cx.info().is_some_and(|info| {
+            matches!(info.state, SessionState::Finished { .. } | SessionState::NeedsYou { .. })
         });
         let info = self.cx.hold.info().await;
         let alone = info.as_ref().is_ok_and(|info| {
