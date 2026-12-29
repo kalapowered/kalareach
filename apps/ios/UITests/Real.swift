@@ -139,6 +139,41 @@ final class Real: XCTestCase {
         shot("87-real-picture-open")
     }
 
+    /// Lines that scrolled away keep their colours when the size changes, and the signs that agents
+    /// draw are there. `sh folder/signs` writes both.
+    func testTerminalScrolledBack() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let code = environment["KR_CODE"], let folder = environment["KR_FOLDER"] else {
+            throw XCTSkip("no desk to try against")
+        }
+        continueAfterFailure = false
+        app.launch()
+        pair(code)
+        tap("new-session-here")
+        tap("app-terminal")
+        tap("start")
+        XCTAssertTrue(element("message-field").waitForExistence(timeout: 30), "no session came up")
+        say("sh \(folder)/signs")
+        Thread.sleep(forTimeInterval: 3)
+        tap("pane-terminal")
+        XCTAssertTrue(element("terminal").waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 2)
+        shot("88-real-signs-now")
+        back(to: "88b-real-signs-back")
+        // The keyboard takes half the room away, and the session takes the phone's size.
+        tap("terminal")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 3)
+        back(to: "89-real-signs-resized")
+    }
+
+    /// Scrolls the Terminal to its oldest lines.
+    private func back(to name: String) {
+        for _ in 0..<6 { element("terminal").swipeDown(velocity: .fast) }
+        Thread.sleep(forTimeInterval: 2)
+        shot(name)
+    }
+
     private func pair(_ code: String) {
         tap("type-code")
         tap("code-field")

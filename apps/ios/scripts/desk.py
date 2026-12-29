@@ -68,6 +68,12 @@ def main():
     with open(os.path.join(project, "show"), "w") as show:
         show.write('cd "$(dirname "$0")" && printf '
                    "'\\033]8;;file://%s/flow.png\\007flow.png\\033]8;;\\007\\n' \"$(pwd -P)\"\n")
+    # Colours and the signs that agents draw, with enough lines after them to scroll them away.
+    with open(os.path.join(project, "signs"), "w", encoding="utf-8") as signs:
+        signs.write("printf '\\033[31mred \\033[32mgreen \\033[92mbright green \\033[33myellow "
+                    "\\033[34mblue \\033[36mcyan\\033[0m\\n'\n"
+                    "printf '%s\\n' '⏵⏵ ⏸ ✻ ◐ ⎿ accept edits on'\n"
+                    "i=0; while [ $i -lt 60 ]; do i=$((i+1)); printf '\\033[35mline %s\\033[0m\\n' $i; done\n")
     kr = shutil.copy(sys.argv[1], os.path.join(SCRATCH, "kr"))
     user = os.path.expanduser("~")
     env = {name: os.environ[name] for name in ("HOME", "USER", "LOGNAME", "SHELL", "LANG") if name in os.environ}
