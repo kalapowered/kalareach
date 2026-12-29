@@ -46,7 +46,8 @@ impl Modes {
         [47, 1047, 1049].iter().any(|mode| self.changed.contains(mode))
     }
 
-    fn sequence(&mut self, sequence: &[u8]) {
+    /// True if the sequence set or reset a mode.
+    fn sequence(&mut self, sequence: &[u8]) -> bool {
         match sequence {
             b"\x1b=" => self.keypad = true,
             b"\x1b>" => self.keypad = false,
@@ -54,7 +55,9 @@ impl Modes {
             b"\x1bc" => *self = Modes::default(),
             _ => {}
         }
-        let Some(control) = Control::of(sequence) else { return };
+        let Some(control) = Control::of(sequence) else {
+            return matches!(sequence, b"\x1b=" | b"\x1b>");
+        };
         match (control.private, control.inter, control.last) {
             (Some(b'?'), b"", last @ (b'h' | b'l')) => {
                 for mode in control.numbers() {
@@ -84,8 +87,9 @@ impl Modes {
             }
             (None, b" ", b'q') => self.cursor = control.number(0) != 0,
             (None, b"", b'r') => self.region = !control.params.is_empty(),
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     /// What to write so that the terminal is as it was.
@@ -131,6 +135,22 @@ impl Modes {
         }
         out
     }
+}
+
+/// The sequences in `output` that set modes, without the one that would move where the rows of a
+/// screen are drawn (origin mode).
+pub fn setting(output: &[u8]) -> Vec<u8> {
+    let mut modes = Modes::default();
+    let mut set = Vec::new();
+    Cutter::default().feed(output, |piece| {
+        if let Piece::Sequence(sequence) = piece
+            && modes.sequence(sequence)
+            && sequence != b"\x1b[?6h"
+        {
+            set.extend_from_slice(sequence);
+        }
+    });
+    set
 }
 
 fn keyboard(out: &mut Vec<u8>, pushed: u32, set: bool) {

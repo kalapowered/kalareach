@@ -15,12 +15,13 @@ use crate::system;
 use kr_hold::proto::Msg;
 use kr_hold::{Conn, Ended, From, Sender};
 use kr_vt::Cutter;
+use kr_wire::TermSize;
 use std::io;
 #[cfg(unix)]
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -77,13 +78,12 @@ impl Terminal {
 pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over> {
     let screen = format!("desk-{:016x}", kr_hold::random());
     let mut conn = Conn::connect(&paths::session_socket(session), &screen, true)?;
-    // Both threads write to the holder, each a whole message at a time.
-    let sender = Arc::new(Mutex::new(conn.sender()?));
+    let mut sender = conn.sender()?;
     let events = tty::events()?;
     let mut fit = Fit::default();
     if let Some((size, pixels)) = tty::size() {
         fit.asks(size);
-        lock(&sender).fits(size, pixels)?;
+        sender.fits(size, pixels)?;
     }
     // The main process follows every session and can draw its screen as it is now. Without it,
     // the output that the holder has is replayed.
@@ -115,10 +115,14 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
         tty::write(KEEP_TITLE)?;
         let typing = terminal.clone();
         let back = back.cloned();
-        let again = sender.clone();
-        thread::Builder::new().spawn(move || type_in(&typing, &sender, events, back.as_ref()))?;
-        // In a session that no window has shown yet, what the programs ask is still unanswered.
-        let old = if attached.fresh { 0 } else { attached.next };
+        let (holder, said) = mpsc::channel();
+        thread::Builder::new().spawn(move || say(sender, said))?;
+        let typed = holder.clone();
+        thread::Builder::new().spawn(move || type_in(&typing, &typed, events, back.as_ref()))?;
+        // What the programs ask is still unanswered only in a session that was started for this
+        // window and that no window has shown yet. In any other it was answered, by a window or
+        // by the main process.
+        let old = if fresh && attached.fresh { 0 } else { attached.next };
         let skip = picture.is_none() && attached.first > 0;
         let mut drawing = Drawing { old, cut: Cutter::default(), skip };
         if let Some((_, _, picture)) = &picture {
@@ -136,9 +140,10 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
                 && let Some((window, _)) = tty::size()
                 && terminal.fit().changed(session_size, window)
             {
-                if let Some((offset, screen)) = fit::screen(session, window, PICTURE) {
+                let undo = terminal.modes().restore();
+                if let Some((offset, screen)) = fit::screen(session, window, &undo, PICTURE) {
                     drawing.write(&terminal, &screen)?;
-                    lock(&again).attach(AGAIN, From::Offset(offset))?;
+                    let _ = holder.send(Say::Attach(AGAIN, From::Offset(offset)));
                     (drawing.old, drawing.cut, drawing.skip) = (0, Cutter::default(), false);
                     (at, stale) = (offset, true);
                 } else {
@@ -257,7 +262,8 @@ struct Drawing {
     /// Output before this offset is history.
     old: u64,
     cut: Cutter,
-    /// The start of what is there is the middle of something. Drawing starts with the next line.
+    /// The start of what is there is the middle of something. Drawing starts with the next line
+    /// or escape sequence.
     skip: bool,
 }
 
@@ -266,10 +272,13 @@ impl Drawing {
         let mut bytes = bytes;
         let mut offset = offset;
         if self.skip {
-            let Some(line) = bytes.iter().position(|&byte| byte == b'\n') else { return Ok(()) };
+            // A program that draws the whole screen may not end a line for a long time.
+            let start = bytes.iter().position(|&byte| byte == b'\n' || byte == 0x1b);
+            let Some(start) = start else { return Ok(()) };
             self.skip = false;
-            offset += line as u64 + 1;
-            bytes = &bytes[line + 1..];
+            let start = start + usize::from(bytes[start] == b'\n');
+            offset += start as u64;
+            bytes = &bytes[start..];
         }
         let old = self.old.saturating_sub(offset).min(bytes.len() as u64) as usize;
         if old > 0 {
@@ -295,12 +304,32 @@ impl Drawing {
     }
 }
 
-fn lock(sender: &Mutex<Sender>) -> MutexGuard<'_, Sender> {
-    sender.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+/// What goes to the holder, in order, from a thread of its own: a program that doesn't read what
+/// is typed must not keep the window from drawing, or from closing.
+enum Say {
+    Input(u64, Vec<u8>),
+    Fits(TermSize, (u16, u16)),
+    Attach(u64, From),
+}
+
+fn say(mut sender: Sender, said: mpsc::Receiver<Say>) {
+    for what in said {
+        // A holder that is gone shows on the other side.
+        let _ = match what {
+            Say::Input(number, bytes) => sender.input(number, &bytes),
+            Say::Fits(size, pixels) => sender.fits(size, pixels),
+            Say::Attach(id, from) => sender.attach(id, from),
+        };
+    }
 }
 
 /// Passes on what is typed and what happens to the window.
-fn type_in(terminal: &Terminal, sender: &Mutex<Sender>, mut events: Events, back: Option<&Back>) {
+fn type_in(
+    terminal: &Terminal,
+    holder: &mpsc::Sender<Say>,
+    mut events: Events,
+    back: Option<&Back>,
+) {
     let mut number = 0;
     let mut buffer = vec![0; 64 * 1024];
     loop {
@@ -308,7 +337,7 @@ fn type_in(terminal: &Terminal, sender: &Mutex<Sender>, mut events: Events, back
             Event::Resized => {
                 if let Some((size, pixels)) = tty::size() {
                     terminal.fit().asks(size);
-                    let _ = lock(sender).fits(size, pixels);
+                    let _ = holder.send(Say::Fits(size, pixels));
                 }
             }
             Event::Stop(signal) => {
@@ -331,8 +360,7 @@ fn type_in(terminal: &Terminal, sender: &Mutex<Sender>, mut events: Events, back
                     number += 1;
                     number
                 };
-                // A holder that is gone shows on the other side.
-                let _ = lock(sender).input(counted, bytes);
+                let _ = holder.send(Say::Input(counted, bytes.to_vec()));
             }
         }
     }

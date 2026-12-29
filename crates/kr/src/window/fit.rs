@@ -3,6 +3,7 @@
 //! Somebody else may type, on a phone, and the session then takes that screen's size. This window
 //! draws what fits of it, and draws the screen afresh when the size changes hands.
 
+use super::modes;
 use crate::term::View;
 use kr_wire::TermSize;
 use std::collections::VecDeque;
@@ -34,9 +35,13 @@ impl Fit {
             return false;
         }
         let other = session != window;
-        // An old answer to a window that has been resized again since.
-        if other && self.asked.contains(&session) {
-            return false;
+        if let Some(at) = self.asked.iter().position(|&size| size == session) {
+            // The holder answers in order: sizes from before this one can't come back any more.
+            self.asked.truncate(at + 1);
+            // An old answer to a window that has been resized again since.
+            if other {
+                return false;
+            }
         }
         std::mem::replace(&mut self.other, other) || other
     }
@@ -48,14 +53,23 @@ pub fn wrapping(session: TermSize, window: TermSize) -> &'static [u8] {
 }
 
 /// The screen of a session as far as it fits in this window, and the offset where the output goes
-/// on. Nothing if the main process doesn't answer.
-pub fn screen(session: &str, window: TermSize, within: Duration) -> Option<(u64, Vec<u8>)> {
+/// on. It starts with `undo`, which takes back the modes of the terminal, and sets those of the
+/// session anew: what changed them may be in output that the window skips. Nothing if the main
+/// process doesn't answer.
+pub fn screen(
+    session: &str,
+    window: TermSize,
+    undo: &[u8],
+    within: Duration,
+) -> Option<(u64, Vec<u8>)> {
     let (offset, size, snapshot) = crate::hub::client::snapshot(session, within)?;
     let view = View::restore(size, offset, &snapshot);
     let (line, column) = view.cursor();
     // Of a taller screen, the part with the cursor.
     let top = (line + 1).saturating_sub(window.rows);
-    let mut out = b"\x1b[m\x1b[?7l\x1b[H\x1b[2J".to_vec();
+    let mut out = undo.to_vec();
+    out.extend(modes::setting(&snapshot));
+    out.extend(b"\x1b[m\x1b[?7l\x1b[H\x1b[2J");
     let rows = view.rows();
     for (at, row) in rows.iter().skip(top.into()).take(window.rows.into()).enumerate() {
         out.extend(format!("\x1b[{};1H{row}\x1b[m", at + 1).bytes());
@@ -81,7 +95,9 @@ mod tests {
         fit.asks(size(120));
         assert!(!fit.changed(size(110), size(120)));
         assert!(!fit.changed(size(120), size(120)));
-        // A phone types, then the desk again.
+        // A phone with a size that the window had before types, then the desk again.
+        assert!(fit.changed(size(100), size(120)));
+        assert!(fit.changed(size(120), size(120)));
         assert!(fit.changed(size(40), size(120)));
         assert!(!fit.changed(size(40), size(120)));
         assert!(fit.changed(size(120), size(120)));
