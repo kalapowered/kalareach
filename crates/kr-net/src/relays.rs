@@ -15,6 +15,9 @@ use tokio::time::{Instant, sleep, timeout};
 
 /// Long enough for a slow link.
 const ANSWER: Duration = Duration::from_secs(3);
+/// How long two endpoints may take to meet through a relay. Some ten round trips, so this is enough
+/// on a link where one takes most of a second.
+const MEET_WITHIN: Duration = Duration::from_secs(10);
 /// How long nothing at all may arrive on a connection before its relay is looked at. Each side of a
 /// connection sends something every five seconds.
 const DEAF: Duration = Duration::from_secs(6);
@@ -87,8 +90,16 @@ pub async fn instead_of(endpoint: &Endpoint, relay: &RelayUrl) -> Option<RelayUr
     let at = all.iter().position(|url| url == relay)?;
     let next = all.get((at + 1) % all.len()).filter(|next| *next != relay)?;
     let (here, there) = tokio::join!(answers(endpoint, relay), answers(endpoint, next));
-    // That this one carries nothing shows only beside another that does.
-    let gone = there && (!here || !carries(relay).await && carries(next).await);
+    let gone = match (here, there) {
+        (_, false) => false,
+        (false, true) => true,
+        // It answers and may still carry nothing, which shows only beside another that does. Both
+        // at once: a connection that has gone silent ends after half a minute.
+        (true, true) => {
+            let (here, there) = tokio::join!(carries(relay), carries(next));
+            !here && there
+        }
+    };
     gone.then(|| next.clone())
 }
 
@@ -114,7 +125,7 @@ async fn carries(relay: &RelayUrl) -> bool {
         let (dialled, accepted) = tokio::join!(here.connect(to, MEET), accept);
         dialled.is_ok() && accepted.is_some()
     };
-    let met = timeout(ANSWER, meet).await.unwrap_or(false);
+    let met = timeout(MEET_WITHIN, meet).await.unwrap_or(false);
     tokio::join!(here.close(), there.close());
     met
 }

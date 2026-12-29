@@ -299,8 +299,13 @@ async fn stale(
         link.inner.net.lost().get_or_insert_with(now);
         let since = *down.get_or_insert_with(Instant::now);
         // Moving cuts nothing that still works, so it needn't wait as long as a fresh start.
-        if since.elapsed() >= DOWN && relays.move_on(endpoint).await {
-            (down, patience) = (None, FIRST);
+        if since.elapsed() >= DOWN
+            && let Some(moved) = relays.move_on(endpoint).await
+        {
+            if moved {
+                (down, patience) = (None, FIRST);
+            }
+            // Looking takes a while, so how the relay is now is read anew.
             continue;
         }
         if since.elapsed() < patience {
