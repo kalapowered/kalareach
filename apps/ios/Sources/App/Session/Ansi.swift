@@ -154,13 +154,15 @@ enum Ansi {
     }
 
     /// The sixteen named colours, readable on paper and on black, then the 256-colour table.
+    /// The sixteen colours, light and dark: the same on every phone, and each readable on the ground.
+    static let named: [(light: UInt32, dark: UInt32)] = [
+        (0x071217, 0x8FA2A8), (0xB03A2E, 0xF59186), (0x2C6E4F, 0x80CBA4), (0x875300, 0xE6C36A),
+        (0x2457A6, 0x8AB4F8), (0x7B3F92, 0xD7A6E8), (0x1D6B73, 0x7FD0D6), (0x626874, 0xEDEFEC),
+        (0x48515C, 0xA3B3B8), (0xC4473A, 0xFFB0A6), (0x3A7F5E, 0xA6E3C1), (0x9A6200, 0xF5D98B),
+        (0x3A6BBA, 0xADC8FA), (0x8E52A6, 0xE6C2F2), (0x2A7D86, 0xA8E4E8), (0x071217, 0xFFFFFF),
+    ]
+
     static func colour(_ n: Int) -> Color {
-        let named: [(UInt32, UInt32)] = [
-            (0x071217, 0x6B7C83), (0xB03A2E, 0xF59186), (0x2C6E4F, 0x80CBA4), (0x875300, 0xE8C069),
-            (0x2B5C9E, 0x8AB4F0), (0x7E3F8F, 0xD3A2E0), (0x1F6E77, 0x84CDD6), (0x55606A, 0xD5DAD7),
-            (0x5F6872, 0x8F9CA1), (0xB8392C, 0xFFACA2), (0x2F7554, 0x9CE0BC), (0x8A5800, 0xFFD98C),
-            (0x3667AC, 0xABCBFF), (0x8D4A9F, 0xE9BEF5), (0x237A84, 0xA3E6EE), (0x3D464E, 0xFFFFFF),
-        ]
         if n >= 0, n < 16 {
             let (light, dark) = named[n]
             return Color(uiColor: UIColor { traits in

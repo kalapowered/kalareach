@@ -67,6 +67,12 @@ struct TerminalSurface: UIViewRepresentable {
             let view = controller.view
             view.nativeBackgroundColor = UIColor(Color.tty).resolvedColor(with: traitCollection)
             view.nativeForegroundColor = UIColor(Color.ttyText).resolvedColor(with: traitCollection)
+            let dark = traitCollection.userInterfaceStyle == .dark
+            view.installColors(Ansi.named.map { pair in
+                let hex = dark ? pair.dark : pair.light
+                let part = { (shift: UInt32) in UInt16((hex >> shift) & 0xFF) * 257 }
+                return SwiftTerm.Color(red: part(16), green: part(8), blue: part(0))
+            })
             view.caretColor = UIColor(Color.sage)
             backgroundColor = UIColor(Color.tty)
         }
