@@ -4,6 +4,7 @@
 //! first. The command, a window and an agent's hook can be a newer or an older `kr` than it is, so
 //! fields are only added.
 
+use crate::link::Reach;
 use kr_wire::{Ask, Call, Got, Machine, Phone, Session, TermSize};
 use serde::{Deserialize, Serialize};
 
@@ -102,6 +103,9 @@ pub struct Status {
     pub sessions: Vec<Listed>,
     pub asks: Vec<Ask>,
     pub phones: Vec<Phone>,
+    /// Whether the phones can get here now.
+    #[serde(default)]
+    pub reach: Reach,
     /// When somebody last brought a used pairing code, if that was in the last day.
     #[serde(default)]
     pub tried: Option<u64>,

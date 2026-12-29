@@ -285,6 +285,7 @@ mod tests {
                 here: true,
                 this: false,
             }],
+            reach: crate::link::Reach::default(),
             tried: Some(NOW - 300_000),
         };
         let expected = "\

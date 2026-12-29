@@ -175,6 +175,21 @@ async fn a_used_code_is_told_to_the_next_phone_and_to_the_person() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn status_says_when_phones_cannot_get_here() {
+    let mut machine = Machine::start();
+    Phone::pair(Phone::endpoint().await, &machine).await;
+    assert_eq!(machine.status()["reach"]["state"], "ok");
+
+    // Where nothing listens.
+    machine.restart_with("KR_TEST_RELAY", "http://127.0.0.1:9");
+    let start = std::time::Instant::now();
+    while machine.status()["reach"]["state"] != "no_relay" {
+        assert!(start.elapsed() < SOON, "it still says {}", machine.status()["reach"]);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_request_with_a_key_is_done_once_also_after_a_restart() {
     let mut machine = Machine::start();
     let phone = Phone::pair(Phone::endpoint().await, &machine).await;

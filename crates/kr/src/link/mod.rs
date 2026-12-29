@@ -16,6 +16,7 @@ mod stream;
 mod terminal;
 
 pub use files::{base as files_folder, file_ref, session_folder};
+pub use net::Reach;
 pub use pairing::PairNews;
 pub use show::{can_show, get_the_app, show_pairing};
 
@@ -141,6 +142,11 @@ impl Link {
     /// When somebody last brought a used pairing code, if that was in the last day.
     pub fn code_tried(&self) -> Option<u64> {
         pairing::code_tried()
+    }
+
+    /// Whether phones can get to this computer now.
+    pub fn reach(&self) -> Reach {
+        if self.inner.phones.is_empty() { Reach::Ok } else { self.inner.net.reach() }
     }
 
     /// Shows a code until a phone pairs with it or the receiver is dropped.

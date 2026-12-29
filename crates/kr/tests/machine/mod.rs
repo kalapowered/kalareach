@@ -33,15 +33,14 @@ impl Machine {
         let base = if cfg!(unix) { "/tmp".into() } else { std::env::temp_dir() };
         let home = base.join(format!("kr-phones-{}-{number}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
-        let main = Self::spawn(&home);
+        let main = Self::spawn(kr(&home));
         let machine = Machine { home, main, sessions: Vec::new() };
         machine.socket();
         machine
     }
 
-    fn spawn(home: &Path) -> Child {
-        kr(home)
-            .arg("main")
+    fn spawn(mut kr: Command) -> Child {
+        kr.arg("main")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -57,7 +56,17 @@ impl Machine {
     pub fn restart_after(&mut self, between: impl FnOnce(&Path)) {
         self.stop();
         between(&self.home);
-        self.main = Self::spawn(&self.home);
+        self.main = Self::spawn(kr(&self.home));
+        self.socket();
+    }
+
+    /// Restarts with one thing set differently.
+    #[allow(dead_code, reason = "only the phone tests use it")]
+    pub fn restart_with(&mut self, name: &str, value: &str) {
+        self.stop();
+        let mut kr = kr(&self.home);
+        kr.env(name, value);
+        self.main = Self::spawn(kr);
         self.socket();
     }
 

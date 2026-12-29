@@ -7,9 +7,13 @@
 //! outage: iroh waits up to 16 seconds by then, and a phone should be back within two.
 
 use super::{Link, stream};
+use crate::hub::now;
 use kr_net::iroh::{Endpoint, Watcher};
 use kr_wire::{ALPN, PAIR_ALPN, closed};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::net::UdpSocket;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, watch};
@@ -29,12 +33,29 @@ const AGAIN: Duration = Duration::from_secs(30);
 const HANDSHAKES: usize = 64;
 /// How long after the last phone is removed the endpoint stays, so that the phone hears of it.
 const IDLE: Duration = Duration::from_secs(10);
+/// How long the relay is missing before the person is told. A start and a short gap are not news.
+const SETTLE: u64 = 5_000;
+
+/// Whether phones can get to this computer now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Reach {
+    /// Also while no phone is paired: nothing listens then.
+    #[default]
+    Ok,
+    /// This computer has had no network since then.
+    NoNetwork { since: u64 },
+    /// It has one, and our relay can't be reached through it since then.
+    NoRelay { since: u64 },
+}
 
 pub struct Net {
     endpoint: watch::Sender<Option<Endpoint>>,
     stopped: watch::Sender<bool>,
     /// There may be somebody to listen for now.
     wanted: Notify,
+    /// Since when the relay has been missing.
+    lost: Mutex<Option<u64>>,
 }
 
 impl Default for Net {
@@ -43,6 +64,7 @@ impl Default for Net {
             endpoint: watch::channel(None).0,
             stopped: watch::channel(false).0,
             wanted: Notify::new(),
+            lost: Mutex::new(None),
         }
     }
 }
@@ -57,6 +79,23 @@ impl Net {
 
     pub fn wake(&self) {
         self.wanted.notify_one();
+    }
+
+    fn lost(&self) -> MutexGuard<'_, Option<u64>> {
+        self.lost.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn reach(&self) -> Reach {
+        match *self.lost() {
+            Some(since) if now().saturating_sub(since) >= SETTLE => {
+                if networked() {
+                    Reach::NoRelay { since }
+                } else {
+                    Reach::NoNetwork { since }
+                }
+            }
+            _ => Reach::Ok,
+        }
     }
 
     pub async fn stop(&self) {
@@ -76,6 +115,7 @@ pub async fn keep(link: Link) {
     while !*stopped.borrow() {
         if !wanted(&link) {
             tried = None;
+            *net.lost() = None;
             tokio::select! {
                 () = net.wanted.notified() => continue,
                 _ = stopped.wait_for(|stopped| *stopped) => return,
@@ -85,6 +125,7 @@ pub async fn keep(link: Link) {
             Ok(endpoint) => endpoint,
             Err(error) => {
                 tracing::warn!("can't listen for phones: {error}");
+                net.lost().get_or_insert_with(now);
                 sleep(Duration::from_secs(5)).await;
                 continue;
             }
@@ -162,9 +203,11 @@ async fn stale(link: &Link, endpoint: &Endpoint, tried: &mut Option<Instant>) {
         }
         if endpoint.home_relay_status().get().iter().any(|status| status.is_connected()) {
             (down, *tried) = (None, None);
+            *link.inner.net.lost() = None;
             patience = DOWN;
             continue;
         }
+        link.inner.net.lost().get_or_insert_with(now);
         let since = *down.get_or_insert_with(Instant::now);
         // A connection that goes directly must not be cut to get the relay back. One through the
         // relay is as good as gone.
@@ -178,6 +221,14 @@ async fn stale(link: &Link, endpoint: &Endpoint, tried: &mut Option<Instant>) {
             return;
         }
     }
+}
+
+/// Whether this computer has a way to the internet at all. Nothing is sent: connecting a datagram
+/// socket only looks for a route, here to addresses that are kept for examples.
+fn networked() -> bool {
+    let routed =
+        |from: &str, to: &str| UdpSocket::bind(from).and_then(|socket| socket.connect(to)).is_ok();
+    routed("0.0.0.0:0", "192.0.2.1:9") || routed("[::]:0", "[2001:db8::1]:9")
 }
 
 async fn reachable() -> bool {
