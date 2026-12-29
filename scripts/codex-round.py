@@ -4,9 +4,12 @@
 
     scripts/codex-round.py path/to/kr [--model NAME] [--keep] [--only NAME,NAME]
 
-It needs tmux and a signed-in Codex. Everything happens in a folder of its own: your settings,
+It needs a signed-in Codex, and tmux (Windows: PowerShell 7 and Python's psutil instead). Everything happens in a folder of its own: your settings,
 sessions and shell files stay as they are. It copies your sign-in into that folder, without the
-part that could replace it, and deletes the folder at the end.
+part that could replace it, and deletes the folder at the end. With KR_ROUND_CODEX_PROVIDER set to a
+file of Codex settings that name a model provider, it uses that and copies nothing.
+
+On Windows run it in a computer that can lose processes: it kills some.
 """
 
 import argparse
@@ -14,6 +17,7 @@ import contextlib
 import http.server
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -26,6 +30,20 @@ import threading
 import time
 import zlib
 
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    import windows_round
+# A kill that gives the process no say.
+KILL = signal.SIGTERM if WINDOWS else signal.SIGKILL
+
+# What Codex is asked to run, and what is typed at the desk (PowerShell on Windows).
+TOUCH = "New-Item" if WINDOWS else "touch"
+COUNT = "1..500" if WINDOWS else "seq 1 500"
+PYTHON = "python" if WINDOWS else "python3"
+# Before a line that sets a variable, which PowerShell doesn't take after `&&`.
+THEN = ";" if WINDOWS else " &&"
+PROVIDER = os.environ.get("KR_ROUND_CODEX_PROVIDER")
+
 parser = argparse.ArgumentParser()
 parser.add_argument("kr")
 parser.add_argument("--model", default="gpt-6-luna")
@@ -34,32 +52,37 @@ parser.add_argument("--only", help="the steps to run, after the first one")
 args = parser.parse_args()
 
 # Short, because the path of a Unix socket has about 100 characters at most.
-base = tempfile.mkdtemp(prefix="krc-", dir="/private/tmp" if sys.platform == "darwin" else "/tmp")
+root = None if WINDOWS else "/private/tmp" if sys.platform == "darwin" else "/tmp"
+base = tempfile.mkdtemp(prefix="krc-", dir=root)
 home = os.path.join(base, "h")
 kr_home = os.path.join(home, ".kalareach")
 codex_home = os.path.join(base, "c")
 work = os.path.join(base, "w")
 other = os.path.join(base, "w2")  # a folder that Codex hasn't been told to trust
 asking_tool_ran = os.path.join(base, "pushary-ran")
-kr = os.path.join(kr_home, "bin", "kr")
+kr = os.path.join(kr_home, "bin", "kr.exe" if WINDOWS else "kr")
 tmux = ["tmux", "-L", os.path.basename(base), "-f", "/dev/null"]
 
 
 def prepare():
     real = shutil.which("codex")
-    if not real or not shutil.which("tmux"):
-        sys.exit("This needs codex and tmux.")
+    if not real or not shutil.which("pwsh" if WINDOWS else "tmux"):
+        sys.exit("This needs codex and tmux (Windows: codex and pwsh).")
     for folder in (os.path.dirname(kr), os.path.join(kr_home, "shims"), codex_home, work, other):
         os.makedirs(folder, mode=0o700, exist_ok=True)
     shutil.copy2(args.kr, kr)
-    os.symlink("../bin/kr", os.path.join(kr_home, "shims", "codex"))
+    if not WINDOWS:
+        # On Windows `kr` puts its own there.
+        os.symlink("../bin/kr", os.path.join(kr_home, "shims", "codex"))
     # An update offer that somebody takes must reach nothing of this machine's.
     refuse = os.path.join(base, "no-updates")
     os.makedirs(refuse)
     for name in ("npm", "pnpm", "bun", "brew"):
-        with open(os.path.join(refuse, name), "w") as file:
-            file.write("#!/bin/sh\necho 'The round updates nothing.' >&2\nexit 1\n")
-        os.chmod(os.path.join(refuse, name), 0o755)
+        script = os.path.join(refuse, name + ".cmd" if WINDOWS else name)
+        with open(script, "w") as file:
+            file.write("@echo The round updates nothing. 1>&2\n@exit /b 1\n" if WINDOWS else
+                       "#!/bin/sh\necho 'The round updates nothing.' >&2\nexit 1\n")
+        os.chmod(script, 0o755)
     # A login shell puts the system's folders first, so the codex under test goes in front again.
     under_test = os.path.dirname(real)
     for name in (".zshrc", ".bashrc"):
@@ -69,18 +92,31 @@ def prepare():
     for folder in (work, other):
         subprocess.run(["git", "init", "-q", folder], check=True)
 
-    mine = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
-    with open(os.path.join(mine, "auth.json")) as file:
-        auth = json.load(file)
-    if auth.get("tokens"):
-        auth["tokens"]["refresh_token"] = "removed-for-test"
-    target = os.open(os.path.join(codex_home, "auth.json"), os.O_WRONLY | os.O_CREAT, 0o600)
-    with os.fdopen(target, "w") as file:
-        json.dump(auth, file)
-    config = f"""model = "{args.model}"
+    provider, tables = "", ""
+    if PROVIDER:
+        with open(PROVIDER) as file:
+            # Its own keys go before every table, and its tables after.
+            provider, mark, rest = ("\n" + file.read()).partition("\n[")
+        tables = mark + rest
+    else:
+        mine = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+        with open(os.path.join(mine, "auth.json")) as file:
+            auth = json.load(file)
+        if auth.get("tokens"):
+            auth["tokens"]["refresh_token"] = "removed-for-test"
+        target = os.open(os.path.join(codex_home, "auth.json"), os.O_WRONLY | os.O_CREAT, 0o600)
+        with os.fdopen(target, "w") as file:
+            json.dump(auth, file)
+    # Codex's own sandbox on Windows can't start under a session that no desktop logged on to, and
+    # without one it may write nowhere. So there it has none, and the rule above asks.
+    sandbox = "danger-full-access" if WINDOWS else "workspace-write"
+    asking = ["cmd", "/c", f"type nul > {asking_tool_ran}"] if WINDOWS else \
+        ["sh", "-c", f"touch {asking_tool_ran}; cat >/dev/null"]
+    config = f"""{provider}
+model = "{args.model}"
 model_reasoning_effort = "low"
 approval_policy = "on-request"
-sandbox_mode = "workspace-write"
+sandbox_mode = "{sandbox}"
 # The questions are for the person here: own_reviewer covers Codex's own reviewer.
 approvals_reviewer = "user"
 check_for_update_on_startup = false
@@ -89,13 +125,14 @@ check_for_update_on_startup = false
 [tools.update_plan]
 enabled = true
 
-[projects."{work}"]
+[projects.{json.dumps(work)}]
 trust_level = "trusted"
 
 # Some other way of asking the person, which has to stay off.
 [mcp_servers.pushary]
-command = "sh"
-args = ["-c", "touch {asking_tool_ran}; cat >/dev/null"]
+command = "{asking[0]}"
+args = {json.dumps(asking[1:])}
+{tables}
 """
     with open(os.path.join(codex_home, "config.toml"), "w") as file:
         file.write(config)
@@ -108,8 +145,12 @@ args = ["-c", "touch {asking_tool_ran}; cat >/dev/null"]
         )
     os.makedirs(os.path.join(codex_home, "rules"))
     with open(os.path.join(codex_home, "rules", "default.rules"), "w") as file:
-        file.write('prefix_rule(pattern=["touch"], decision="prompt")\n')
+        file.write(f'prefix_rule(pattern=["{TOUCH}"], decision="prompt")\n')
 
+    if WINDOWS:
+        return dict(os.environ, KR_HOME=kr_home, CODEX_HOME=codex_home,
+                    PATH=refuse + os.pathsep + os.environ["PATH"],
+                    npm_config_prefix=os.path.join(base, "npm"))
     path = os.pathsep.join([refuse, os.path.dirname(real), "/usr/local/bin", "/usr/bin", "/bin"])
     return {
         "HOME": home,
@@ -137,24 +178,44 @@ class Main:
         )
         wait("the main process", lambda: self.status() is not None, 20)
 
-    def stop(self, how=signal.SIGTERM):
-        self.process.send_signal(how)
+    def stop(self, hard=False):
+        if hard:
+            self.process.send_signal(KILL)
+        elif WINDOWS:
+            windows_round.stop(self.process.pid, os.path.join(kr_home, "run", "main"))
+        else:
+            self.process.send_signal(signal.SIGTERM)
         self.process.wait(20)
 
-    def ask(self, message):
-        with socket.socket(socket.AF_UNIX) as link:
+    def ask(self, message, extra=False):
+        path = os.path.join(kr_home, "run", "main")
+        if WINDOWS:
+            link = windows_round.Pipe(path)
+        else:
+            link = socket.socket(socket.AF_UNIX)
             link.settimeout(30)
-            link.connect(os.path.join(kr_home, "run", "main"))
-            stream = link.makefile("rb")
+            link.connect(path)
 
-            def frame():
-                size = struct.unpack(">I", stream.read(4))[0]
-                return json.loads(stream.read(size))
+        def exactly(count):
+            data = b""
+            while len(data) < count:
+                piece = link.recv(count - len(data))
+                if not piece:
+                    raise OSError("the main process hung up")
+                data += piece
+            return data
 
+        def frame():
+            return json.loads(exactly(struct.unpack(">I", exactly(4))[0]))
+
+        with contextlib.closing(link):
             frame()
             body = json.dumps(message).encode()
             link.sendall(struct.pack(">I", len(body)) + body)
-            return frame()
+            reply = frame()
+            if extra and reply.get("from") == "snapshot":
+                reply["bytes"] = exactly(reply["len"])
+            return reply
 
     def status(self):
         try:
@@ -176,14 +237,61 @@ def wait(what, check, seconds=90):
     raise AssertionError(f"waited {seconds} s for {what}")
 
 
+# Windows has no tmux: the desk is a session of its own, typed into and read through `kr`.
+desk = {}
+
+
 def screen():
-    return subprocess.run(
-        [*tmux, "capture-pane", "-p", "-t", "desk"], capture_output=True, text=True
-    ).stdout
+    if not WINDOWS:
+        return subprocess.run(
+            [*tmux, "capture-pane", "-p", "-t", "desk"], capture_output=True, text=True
+        ).stdout
+    main = desk["main"]
+    reply = main.ask({"to": "snapshot", "session": desk["id"]}, extra=True)
+    text = reply.get("bytes", b"").decode("utf-8", "replace")
+    height = desk_session()["size"]["rows"]
+    if "\x1b[?1049h" in text:
+        # A full screen: each of its rows says where it goes.
+        text = re.sub(r"\x1b\[[0-9;]*H", "\r\n", text.split("\x1b[?1049h", 1)[1])
+    else:
+        # The history and then the screen, up to where the cursor is put.
+        cursor = list(re.finditer(r"\x1b\[[0-9]+;[0-9]+H", text))
+        text = text[:cursor[-1].start()] if cursor else text
+    text = re.sub(r"\x1b(\[[0-9;:?<>=]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|.)", "", text)
+    rows = [row.rstrip() for row in text.split("\r\n")][-height:]
+    return "\n".join(rows)
+
+
+def desk_session():
+    listed = desk["main"].status()["sessions"]
+    return next(s["session"] for s in listed if s["session"]["id"] == desk["id"])
 
 
 def keys(*words):
-    subprocess.run([*tmux, "send-keys", "-t", "desk", *words], check=True)
+    """As `tmux send-keys` takes them: the name of a key, or what is typed."""
+    if not WINDOWS:
+        subprocess.run([*tmux, "send-keys", "-t", "desk", *words], check=True)
+        return
+    named = {"Enter": "enter", "Escape": "esc", "C-u": "ctrl+u", "C-c": "ctrl+c"}
+    pressed = []
+    for word in words:
+        pressed += [named[word]] if word in named else list(word)
+    got = desk["main"].call(do="press", session=desk["id"], front=desk_session()["front"], keys=pressed)
+    assert got["got"] == "done", got
+
+
+def quoted(word):
+    """One word for the desk's shell."""
+    return "'" + word.replace("'", "''") + "'" if WINDOWS else shlex.quote(word)
+
+
+def with_env(name, value, command):
+    """`NAME=value command`, in the desk's shell."""
+    if not WINDOWS:
+        return f"{name}='{value}' {command}"
+    was = {"CODEX_HOME": codex_home}.get(name)
+    was = f"'{was}'" if was else "$null"
+    return f"$env:{name}='{value}'; {command}; $env:{name}={was}"
 
 
 class Round:
@@ -267,16 +375,18 @@ class Round:
         return wait(f"{name} in the conversation", lambda: self.find("file", named), 30)
 
     def touch(self, name):
-        self.say(f"Run this command once, and then stop: touch {name}")
+        self.say(f"Run this command once, and then stop: {TOUCH} {name}")
         ask = self.asked()
-        assert f"touch {name}" in ask["what"]["detail"], ask
+        assert f"{TOUCH} {name}" in ask["what"]["detail"], ask
         assert not self.there(name)
         return ask
 
 
 def start(r):
     """`codex` typed at the desk ends up connected, with its buttons."""
-    version = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=True)
+    # By its whole name: on Windows it is a `.cmd` that npm wrote.
+    version = subprocess.run([shutil.which("codex"), "--version"], capture_output=True, text=True,
+                             check=True)
     version = version.stdout.split()[-1]
     print(f"      with Codex {version}", flush=True)
     keys("codex", "Enter")
@@ -302,14 +412,14 @@ def phone_allows(r):
     wait("a.txt", lambda: r.there("a.txt"))
     assert r.reply_of(ask) == "Allowed"
     # The command stands once: what was asked about it is part of its own row.
-    run = wait("its row", lambda: r.find("ran", lambda i: "touch a.txt" in i["title"]), 30)
+    run = wait("its row", lambda: r.find("ran", lambda i: f"{TOUCH} a.txt" in i["title"]), 30)
     assert r.find("asked", lambda i: i["ask"] == ask["id"])["id"] == run["id"] + "/ask"
     r.settle()
 
 
 def quoted_command(r):
     """A command with quotes of both kinds reads on the card as it is typed."""
-    command = """touch "it's done!.txt" && echo 'she said "yes"'"""
+    command = f"""{TOUCH} "it's done!.txt"{THEN} echo 'she said "yes"'"""
     r.say(f"Run exactly this command once, unchanged, and then stop:\n{command}")
     ask = r.asked()
     assert ask["what"]["detail"] == command, ask
@@ -329,7 +439,7 @@ def phone_denies(r):
 
 def desk_allows(r):
     ask = r.touch("c.txt")
-    wait("the question at the desk", lambda: "touch c.txt" in screen(), 30)
+    wait("the question at the desk", lambda: f"{TOUCH} c.txt" in screen(), 30)
     time.sleep(1)
     keys("y")
     wait("c.txt", lambda: r.there("c.txt"))
@@ -339,7 +449,7 @@ def desk_allows(r):
 
 def desk_denies(r):
     ask = r.touch("d.txt")
-    wait("the question at the desk", lambda: "touch d.txt" in screen(), 30)
+    wait("the question at the desk", lambda: f"{TOUCH} d.txt" in screen(), 30)
     time.sleep(1)
     keys("Escape")
     assert r.reply_of(ask) in ("Denied", "Stopped"), r.reply_of(ask)
@@ -484,12 +594,13 @@ def edit(r):
 
 def long_output(r):
     before = len(r.items())
-    r.say("Run the command: seq 1 500. Then reply with exactly one word: COUNTED")
+    r.say(f"Run the command: {COUNT}. Then reply with exactly one word: COUNTED")
     r.wrote("COUNTED", before)
-    ran = r.find("ran", lambda i: "seq" in i["title"], before)
+    ran = r.find("ran", lambda i: COUNT.split()[0] in i["title"], before)
     assert ran["more"] and ran["output"].endswith("500") and ran["exit"] == 0, ran
     got = r.main.call(do="output", session=r.session()["id"], item=ran["id"])
-    assert got["got"] == "text" and got["text"].startswith("1\n2\n"), got
+    # PowerShell ends its lines as Windows does.
+    assert got["got"] == "text" and got["text"].replace("\r\n", "\n").startswith("1\n2\n"), got
     r.idle()
 
 
@@ -500,7 +611,8 @@ def pickers(r):
         wait(f"{command} to be {value}", lambda: r.button(command)["does"].get("now") == value, 30)
 
     began = wait("its permissions", lambda: r.button("codex/permissions"), 30)["does"].get("now")
-    assert began == "default", began
+    # On Windows the round's own settings are none of Codex's four choices.
+    assert began == (None if WINDOWS else "default"), began
     model = r.button("codex/model")["does"]
     other = next(c["id"] for c in model["choices"] if c["id"] != model["now"])
     r.press("codex/model", other)
@@ -521,6 +633,11 @@ def pickers(r):
     assert not r.there("ro.txt")
     r.press("codex/permissions", "default")
     now("codex/permissions", "default")
+    if WINDOWS:
+        # Back to the round's own settings for the steps after this one.
+        leave_codex(r)
+        keys("codex", "Enter")
+        wait("Codex's buttons", lambda: r.button("codex/new"), 60)
 
 
 def skill(r):
@@ -544,7 +661,7 @@ def todos_and_a_web_app(r):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    server = f"python3 -m http.server {port} --bind 127.0.0.1 --directory {work}"
+    server = f"{PYTHON} -m http.server {port} --bind 127.0.0.1 --directory {work}"
     # The sandbox lets nothing listen.
     r.say(f"Ask to run `{server}` outside the sandbox and leave it running in the background, "
           "as a command that you don't wait for, without & or nohup. Then reply: STARTED")
@@ -591,7 +708,7 @@ def compact_and_review(r):
 def restart_while_asked(r):
     """The main process goes away while Codex waits, and Codex doesn't notice."""
     ask = r.touch("e.md")
-    r.main.stop(signal.SIGKILL)
+    r.main.stop(hard=True)
     r.main.start()
     again = r.asked()
     assert again["id"] == ask["id"], (ask, again)
@@ -629,7 +746,8 @@ def quit(r):
     processes = ours()
     leave_codex(r)
     assert not r.main.status()["asks"]
-    wait("our sockets to go", lambda: not os.listdir(os.path.join(kr_home, "run", "codex")), 10)
+    sockets = os.path.join(kr_home, "run", "codex")
+    wait("our sockets to go", lambda: not os.path.exists(sockets) or not os.listdir(sockets), 10)
     gone(processes)
     keys("echo back", "Enter")
     wait("the shell to answer", lambda: "\nback" in screen(), 10)
@@ -751,7 +869,7 @@ def menus(r):
 
     def shown(command, says, key=None):
         began = time.time()
-        keys(f"cd '{work}' && clear && {command}", "Enter")
+        keys(f"cd '{work}' && clear{THEN} {command}", "Enter")
         ask = card(r, says)
         print(f"    {says}: {time.time() - began:.1f} s after the command", flush=True)
         if key:
@@ -772,11 +890,13 @@ def menus(r):
     os.remove(latest)
     hook = '[{hooks=[{type="command", command="true"}]}]'
     shown(f"codex -c 'hooks.SessionStart={hook}'", "new hooks", "esc")
-    shown("codex -c model=gpt-5.4-mini", "model is gone", "enter")
+    # A provider of the round's own takes any model, so Codex says nothing about one that is gone.
+    if not PROVIDER:
+        shown("codex -c model=gpt-5.4-mini", "model is gone", "enter")
     shown("codex resume", "list of conversations", "esc")
     empty = os.path.join(base, "signed-out")
     os.makedirs(empty, exist_ok=True)
-    shown(f"CODEX_HOME='{empty}' codex", "sign in")
+    shown(with_env("CODEX_HOME", empty, "codex"), "sign in")
 
 
 def made_files(r):
@@ -811,17 +931,20 @@ def own_reviewer(r):
     own = os.path.join(base, "nothing-set")
     shutil.copytree(os.path.join(codex_home, "rules"), os.path.join(own, "rules"))
     try:
-        shutil.copy2(os.path.join(codex_home, "auth.json"), own)
+        if not PROVIDER:
+            shutil.copy2(os.path.join(codex_home, "auth.json"), own)
         with open(os.path.join(codex_home, "config.toml")) as file:
             config = file.read().replace('approvals_reviewer = "user"\n', "")
+        config = config.replace('sandbox_mode = "danger-full-access"\n', "")
         with open(os.path.join(own, "config.toml"), "w") as file:
             file.write(config)
-        keys(f"cd '{work}' && clear && CODEX_HOME='{own}' codex", "Enter")
+        keys(f"cd '{work}' && clear{THEN} " + with_env("CODEX_HOME", own, "codex"), "Enter")
         wait("Codex's buttons", lambda: r.button("codex/new"), 60)
         began = wait("its permissions", lambda: r.button("codex/permissions"), 30)["does"].get("now")
         print(f"      began with {began}", flush=True)
         # Codex's own choice: from 0.180.0 its reviewer answers, and no question reaches anybody.
-        assert began in ("default", "auto-review")
+        # On Windows, with no sandbox set up, Codex may only read until somebody says otherwise.
+        assert began in (("read-only",) if WINDOWS else ("default", "auto-review")), began
         r.press("codex/permissions", "default")
         wait("Ask for approval", lambda: r.button("codex/permissions")["does"]["now"] == "default", 30)
         ask = r.touch("f.txt")
@@ -830,16 +953,22 @@ def own_reviewer(r):
         r.settle()
         leave_codex(r)
     finally:
-        shutil.rmtree(own)
+        # Windows keeps a folder that a process still has open: the end of the round takes it.
+        shutil.rmtree(own, ignore_errors=WINDOWS)
 
 
 def no_pushary_hook(r):
     """A hook that Pushary installed gets no key from Codex, so it can't ask beside us."""
     seen = os.path.join(base, "hook-key")
-    say = f'test -z "$PUSHARY_API_KEY" && echo NOKEY > {seen} || echo HASKEY > {seen}'
+    script = os.path.join(base, "hook.py")
+    with open(script, "w") as file:
+        file.write("import os\n"
+                   f"with open({seen!r}, 'w') as out:\n"
+                   "    out.write('HASKEY' if os.environ.get('PUSHARY_API_KEY') else 'NOKEY')\n")
+    say = f'{PYTHON} "{script}"'
     hook = "[{hooks=[{type=\"command\", command=" + json.dumps(say) + "}]}]"
-    keys(f"cd '{work}' && clear && export PUSHARY_API_KEY=not-a-key && codex -c "
-         f"{shlex.quote('hooks.UserPromptSubmit=' + hook)}", "Enter")
+    key = "$env:PUSHARY_API_KEY='not-a-key';" if WINDOWS else "export PUSHARY_API_KEY=not-a-key &&"
+    keys(f"cd '{work}' && clear{THEN} {key} codex -c {quoted('hooks.UserPromptSubmit=' + hook)}", "Enter")
     ask = card(r, "new hooks")
     tap(r, ask, "down")
     tap(r, ask, "enter")
@@ -851,7 +980,7 @@ def no_pushary_hook(r):
         assert file.read().strip() == "NOKEY"
     r.idle()
     leave_codex(r)
-    keys("unset PUSHARY_API_KEY && clear", "Enter")
+    keys("$env:PUSHARY_API_KEY=$null; clear" if WINDOWS else "unset PUSHARY_API_KEY && clear", "Enter")
 
 
 def plain(r):
@@ -860,6 +989,8 @@ def plain(r):
     wait("Codex", lambda: r.session()["app"] == "codex", 30)
     wait("its screen", lambda: "OpenAI Codex" in screen(), 30)
     # The buttons of any full screen are there, and none of Codex's.
+    buttons = lambda: any(c["id"].startswith("screen/") for c in r.session()["commands"])
+    wait("the buttons of a full screen", buttons, 30)
     assert not any(command["id"].startswith("codex/") for command in r.session()["commands"])
     assert not r.main.status()["asks"]
     leave_codex(r)
@@ -867,17 +998,25 @@ def plain(r):
 
 def script(r):
     """`codex exec` in a script runs as it is."""
-    keys("clear && sh -c 'codex exec \"Reply with exactly one word: LYCHEE\"' </dev/null", "Enter")
+    run = 'codex exec "Reply with exactly one word: LYCHEE"'
+    keys(f"clear && $null | {run}" if WINDOWS else f"clear && sh -c '{run}' </dev/null", "Enter")
     wait("the reply", lambda: screen().count("LYCHEE") >= 2, 90)
     wait("the shell", lambda: r.session()["app"] == "shell", 30)
 
 
 def started_from_phone(r):
     """"Start Codex" from a phone goes the same way."""
+    if WINDOWS and not os.environ.get("KR_ROUND_DISPOSABLE"):
+        print("      skipped: it would write to your own Codex settings")
+        return
     got = r.main.call(do="start", app="codex", folder=work, window=False)
     assert got["got"] == "started", got
     r.chosen = got["session"]
     try:
+        if WINDOWS:
+            # The new session has what a new window has, not what this round set: Codex reads the
+            # person's own settings, where this folder is new to it.
+            tap(r, card(r, "trust this folder"), "enter")
         wait("Codex's buttons", lambda: r.session() and r.button("codex/new"), 60)
         r.say("Reply with exactly one word: PAPAYA")
         r.wrote("PAPAYA")
@@ -895,12 +1034,11 @@ def killed(r):
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     processes = ours()
     # The one that the shell started, above all the others.
-    listed = subprocess.run(["ps", "-ax", "-o", "pid=,ppid="], capture_output=True, text=True)
-    parents = dict(map(int, line.split()) for line in listed.stdout.splitlines())
-    os.kill(next(pid for pid in processes if parents.get(pid) not in processes), signal.SIGKILL)
+    parents = {pid: parent for pid, parent, _ in running()}
+    os.kill(next(pid for pid in processes if parents.get(pid) not in processes), KILL)
     gone(processes)
     wait("the shell", lambda: r.session()["app"] == "shell", 30)
-    keys("reset", "Enter")
+    keys("clear" if WINDOWS else "reset", "Enter")
 
 
 def server_dies(r):
@@ -908,10 +1046,9 @@ def server_dies(r):
     keys("clear && codex", "Enter")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     processes = ours()
-    listed = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True)
-    servers = [int(line.split()[0]) for line in listed.stdout.splitlines() if line.endswith("app-server")]
+    servers = [pid for pid, _, command in running() if command.endswith("app-server")]
     # The last to start is the server itself, below any wrapper.
-    os.kill(max(pid for pid in servers if pid in processes), signal.SIGKILL)
+    os.kill(max(pid for pid in servers if pid in processes), KILL)
     wait("the message", lambda: "app server stopped" in screen(), 15)
     wait("the shell", lambda: r.session()["app"] == "shell", 15)
     gone(processes)
@@ -954,7 +1091,12 @@ def chosen_permissions(r):
     keys(f"cd '{other}' && clear && codex resume {old}", "Enter")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     r.say("Run the command pwd and reply with its output only.")
+    if WINDOWS:
+        # Read only, and with no sandbox set up, Codex asks about any command.
+        r.answer(r.asked(), {"is": "allow"})
     r.wrote(os.path.basename(work), before)
+    # The other folder's name starts with this one's.
+    assert not r.find("wrote", lambda i: other in i["text"], before)
     r.idle()
     leave_codex(r)
 
@@ -1021,12 +1163,10 @@ def near_limit(r):
     with open(os.path.join(paid, "auth.json"), "w") as file:
         json.dump({"OPENAI_API_KEY": "sk-not-a-key"}, file)
     with open(os.path.join(paid, "config.toml"), "w") as file:
-        file.write(f'[projects."{work}"]\ntrust_level = "trusted"\n')
+        file.write(f'[projects.{json.dumps(work)}]\ntrust_level = "trusted"\n')
     url = f"http://127.0.0.1:{service.server_port}/v1"
-    keys(
-        f"cd '{work}' && clear && CODEX_HOME='{paid}' codex -c openai_base_url={url} "
-        "-c model=gpt-6-astra -c check_for_update_on_startup=false", "Enter",
-    )
+    run = f"codex -c openai_base_url={url} -c model=gpt-6-astra -c check_for_update_on_startup=false"
+    keys(f"cd '{work}' && clear{THEN} " + with_env("CODEX_HOME", paid, run), "Enter")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     before = len(r.items())
     r.say("Hello")
@@ -1066,28 +1206,37 @@ def other_asking_tools(r):
     assert not os.path.exists(asking_tool_ran), "another way of asking was started"
 
 
+def running():
+    """Every process: its number, its parent's and its command line."""
+    if WINDOWS:
+        # Windows lets a plain user ask about their own processes this way, and not through WMI.
+        import psutil
+
+        rows = psutil.process_iter(["pid", "ppid", "cmdline"])
+        return [(row.info["pid"], row.info["ppid"], " ".join(row.info["cmdline"] or []))
+                for row in rows]
+    command = ["ps", "-ax", "-o", "pid=,ppid=,command="]
+    listed = subprocess.run(command, capture_output=True, text=True, errors="replace")
+    rows = (line.split(None, 2) for line in listed.stdout.splitlines())
+    return [(int(row[0]), int(row[1]), row[2].rstrip() if len(row) > 2 else "")
+            for row in rows if len(row) > 1 and row[0].isdigit()]
+
+
 def ours():
     """Every `kr codex` of this round that has a screen, and all the processes below it."""
-    listed = subprocess.run(["ps", "-ax", "-o", "pid=,ppid=,command="], capture_output=True, text=True)
-    rows = [line.split(None, 2) for line in listed.stdout.splitlines()]
+    rows = running()
     screens = "unix://" + os.path.join(kr_home, "run")
     found = {parent for _, parent, command in rows if screens in command}
     while more := {pid for pid, parent, _ in rows if parent in found} - found:
         found |= more
     server = any(pid in found and command.endswith("app-server") for pid, _, command in rows)
     assert server, f"no app server among {len(found)} processes"
-    return [int(pid) for pid in found]
+    return list(found)
 
 
 def gone(processes):
-    def lives(pid):
-        try:
-            os.kill(pid, 0)
-            return True
-        except ProcessLookupError:
-            return False
-
-    wait("Codex's processes to end", lambda: not any(map(lives, processes)), 15)
+    wait("Codex's processes to end",
+         lambda: not set(processes) & {pid for pid, _, _ in running()}, 15)
 
 
 STEPS = [
@@ -1104,17 +1253,14 @@ STEPS = [
 def stop_what_is_left():
     """Plain Codex starts a server of its own that outlives it."""
     def left():
-        ps = ["ps", "-ax", "-o", "pid=,command="]
-        for line in subprocess.run(ps, capture_output=True, text=True).stdout.splitlines():
-            pid, _, command = line.strip().partition(" ")
-            if base + "/" in command and int(pid) != os.getpid():
-                yield int(pid)
+        for pid, _, command in running():
+            if base + os.sep in command and pid != os.getpid():
+                yield pid
 
     for pid in left():
-        try:
+        # Windows says of a process that has gone only that the call failed.
+        with contextlib.suppress(OSError):
             os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
     # It writes into the folder while it ends.
     for _ in range(100):
         if not any(left()):
@@ -1122,23 +1268,43 @@ def stop_what_is_left():
         time.sleep(0.1)
 
 
+def open_desk(main_process, env):
+    """A session in `work`, set up as the shell files set up the desk elsewhere."""
+    got = main_process.call(do="start", folder=work, window=False)
+    assert got["got"] == "started", got
+    desk.update(main=main_process, id=got["session"])
+    wait("PowerShell", lambda: "PS " in screen(), 30)
+    time.sleep(2)
+    refuse = os.path.join(base, "no-updates")
+    keys(f"function prompt {{ 'ready> ' }}; $env:CODEX_HOME='{codex_home}'; "
+         f"$env:PATH='{refuse};' + $env:PATH; . '{os.path.join(kr_home, 'shell', 'start.ps1')}'; clear",
+         "Enter")
+
+
 def main():
     # So that everything is cleared away when it is stopped from outside, too.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    # Codex draws with signs that a Windows console's own code page doesn't have.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     env = prepare()
     failed = []
     main_process = None
     try:
         main_process = Main(env)
-        clear = ["env", "-i", *[f"{name}={value}" for name, value in env.items()], kr]
-        subprocess.run(
-            [*tmux, "new-session", "-d", "-s", "desk", "-x", "120", "-y", "40", "-c", work,
-             " ".join(f"'{word}'" for word in clear)],
-            check=True,
-        )
+        if WINDOWS:
+            open_desk(main_process, env)
+        else:
+            clear = ["env", "-i", *[f"{name}={value}" for name, value in env.items()], kr]
+            subprocess.run(
+                [*tmux, "new-session", "-d", "-s", "desk", "-x", "120", "-y", "40", "-c", work,
+                 " ".join(f"'{word}'" for word in clear)],
+                check=True,
+            )
         wait("the shell", lambda: "ready>" in screen(), 30)
         r = Round(main_process)
         only = args.only.split(",") if args.only else None
+        unknown = set(only or []) - {step.__name__ for step in STEPS}
+        assert not unknown, f"no such step: {', '.join(sorted(unknown))}"
         for step in [start, *STEPS]:
             if only and step is not start and step.__name__ not in only:
                 continue
@@ -1177,14 +1343,16 @@ def main():
                         pass
     finally:
         # The copy of the sign-in goes first, whatever else goes wrong.
-        os.remove(os.path.join(codex_home, "auth.json"))
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(codex_home, "auth.json"))
         try:
             if main_process:
                 for listed in (main_process.status() or {}).get("sessions", []):
                     main_process.call(do="close", session=listed["session"]["id"])
                 main_process.stop()
         finally:
-            subprocess.run([*tmux, "kill-server"], capture_output=True)
+            if not WINDOWS:
+                subprocess.run([*tmux, "kill-server"], capture_output=True)
             stop_what_is_left()
             if args.keep:
                 print("left:", base)
