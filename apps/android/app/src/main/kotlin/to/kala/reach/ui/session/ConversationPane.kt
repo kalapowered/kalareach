@@ -238,18 +238,23 @@ fun ConversationPane(
         }
         // Nothing typed here would reach a computer that has removed this phone.
         if (model.card(store.ref.machine)?.link != MachineLink.Removed) {
-            Composer(
-                store,
-                placeholder = when {
-                    shell -> stringResource(R.string.type_command)
-                    session.isAgent -> stringResource(R.string.message_to, session.title)
-                    else -> stringResource(R.string.type_here)
-                },
-                mono = shell,
-                working = session.working && session.isAgent,
-                canQueue = session.canQueue,
-                ready = !held,
-            )
+            val question = session.password
+            if (question != null) {
+                PasswordBar(model, store.ref, question)
+            } else {
+                Composer(
+                    store,
+                    placeholder = when {
+                        shell -> stringResource(R.string.type_command)
+                        session.isAgent -> stringResource(R.string.message_to, session.title)
+                        else -> stringResource(R.string.type_here)
+                    },
+                    mono = shell,
+                    working = session.working && session.isAgent,
+                    canQueue = session.canQueue,
+                    ready = !held,
+                )
+            }
         }
     }
 }

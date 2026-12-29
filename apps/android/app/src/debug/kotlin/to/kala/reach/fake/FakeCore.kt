@@ -255,6 +255,8 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
         }
     }
 
+    override suspend fun password(machine: String, session: String, prompt: ULong, text: String) {}
+
     override fun press(machine: String, session: String, front: ULong, keys: List<String>) {
         if ("esc" in keys || "ctrl+c" in keys) {
             change(machine) { card -> card.copy(asks = card.asks.filter { it.session != session }) }

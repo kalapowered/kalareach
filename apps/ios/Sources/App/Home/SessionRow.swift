@@ -82,6 +82,8 @@ struct SessionRow: View {
             case .unknown:
                 second("Waiting for you")
             }
+        } else if session.password != nil {
+            second(lastWords)
         } else if case .working = session.state, !lastWords.isEmpty {
             // The last words of what works now.
             lastLine.foregroundStyle(.inkSecond)

@@ -72,7 +72,9 @@ fun SessionRow(
     val away = stringResource(R.string.asleep)
     // Tells idle shells apart: what was last run there.
     val before = session.detail.takeIf { session.state is SessionState.Idle && it.isNotBlank() }
-    val oneLine = !needs && before == null && !(session.state is SessionState.Working && session.line.isNotBlank())
+    // What works says its last words, and what asks for a password, which has no card, says that.
+    val says = session.line.isNotBlank() && (session.state is SessionState.Working || session.password != null)
+    val oneLine = !needs && before == null && !says
     Row(
         modifier
             .fillMaxWidth()
@@ -130,7 +132,7 @@ fun SessionRow(
                         Text(detail, style = Type.monoSmall, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                session.line.isNotBlank() && session.state is SessionState.Working -> Text(
+                says -> Text(
                     session.line.trim(),
                     style = Type.secondary, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )

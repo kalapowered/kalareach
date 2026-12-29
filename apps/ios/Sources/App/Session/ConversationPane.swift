@@ -127,7 +127,11 @@ struct ConversationPane: View {
                 Arrows(press: press, held: $arrowHeld, wide: true)
                     .padding(.horizontal, Space.s)
             }
-            Composer(store: store, session: session, ready: starting == nil, focused: $typing)
+            if let question = session?.password {
+                PasswordBar(store: store, question: question, typing: $typing).id(question)
+            } else {
+                Composer(store: store, session: session, ready: starting == nil, focused: $typing)
+            }
         }
         .padding(.top, Space.xxs)
         .padding(.bottom, Space.xs)
