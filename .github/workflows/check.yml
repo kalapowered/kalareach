@@ -143,7 +143,7 @@ jobs:
           before=$BASE
           if [ -z "$before" ]; then
               before=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?branch=main&status=completed&per_page=100" \
-                  --jq '[.workflow_runs[] | select(.conclusion != "cancelled")][0].head_sha // empty')
+                  --jq '[.workflow_runs[] | select(.conclusion != "cancelled" and (.event == "push" or .event == "workflow_dispatch"))][0].head_sha // empty')
           fi
           range=HEAD
           [ -n "$before" ] && git merge-base --is-ancestor "$before" HEAD 2>/dev/null && range="$before..HEAD"

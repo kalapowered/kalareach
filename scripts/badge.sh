@@ -9,9 +9,11 @@ repo=${GITHUB_REPOSITORY:?}
 red=0
 for workflow in check iphone; do
     # From the newest. A cancelled run says nothing, and neither does one that GitHub dropped
-    # before any step of it ran. A pull request from a branch that its author calls main isn't ours.
+    # before any step of it ran. Only runs of pushes and by hand are main's own: a pull request
+    # brings its own workflow file, and its branch may be called main too.
     runs=$(gh api "repos/$repo/actions/workflows/$workflow.yml/runs?branch=main&status=completed&per_page=100" \
-        --jq '[.workflow_runs[] | select(.event != "pull_request" and .conclusion != "cancelled")]
+        --jq '[.workflow_runs[]
+               | select((.event == "push" or .event == "workflow_dispatch") and .conclusion != "cancelled")]
               | sort_by(.updated_at) | reverse | .[] | "\(.id) \(.conclusion)"')
     ended="not yet run"
     while read -r id conclusion; do
