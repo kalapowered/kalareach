@@ -188,10 +188,10 @@ final class FakeWorld {
             let what = What.wrote(text: all.prefix(words + 4).joined(separator: " "), writing: !done)
             if words == 0 {
                 add(machine, session, what)
-            } else if var item = items[key]?.last {
+            } else if var item = items[key]?.last, let count = items[key]?.count {
                 item.rev += 1
                 item.what = what
-                items[key]?[items[key]!.count - 1] = item
+                items[key]?[count - 1] = item
                 conversations[key]?.items(items: [item], fresh: false, older: false)
             }
             if !done {
