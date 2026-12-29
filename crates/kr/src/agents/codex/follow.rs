@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -67,6 +67,8 @@ struct Follow {
     note: bool,
     folder: String,
     since: Option<u64>,
+    /// When the turn before was over: what was written by then is not this turn's.
+    over: SystemTime,
     ended: SessionState,
     state: Option<SessionState>,
     /// What Codex said last, for the line of a finished turn.
@@ -112,6 +114,7 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         note: false,
         folder: String::new(),
         since: None,
+        over: UNIX_EPOCH,
         ended: SessionState::Idle,
         state: None,
         words: String::new(),
@@ -651,12 +654,14 @@ impl Follow {
         if let Some(since) = self.since.take() {
             let made = made::Turn {
                 folder: self.folder.clone().into(),
-                since: UNIX_EPOCH + Duration::from_millis(since),
+                // However soon this turn began after that one.
+                since: (UNIX_EPOCH + Duration::from_millis(since)).max(self.over + made::COARSE),
                 reply: std::mem::take(&mut self.reply),
                 ran: std::mem::take(&mut self.ran),
                 shown: std::mem::take(&mut self.shown),
             };
             made::show(&self.cx, turn["id"].as_str().unwrap_or_default(), made);
+            self.over = SystemTime::now();
         }
         if let Some(thread) = &mut self.shared.state().thread {
             thread.turn = None;

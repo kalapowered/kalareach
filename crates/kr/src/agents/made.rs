@@ -18,7 +18,7 @@ const MOST: usize = 5;
 /// The most entries of the folder that are looked at.
 const ENTRIES: usize = 4000;
 /// Some disks keep a file's time only to two seconds.
-const COARSE: Duration = Duration::from_secs(2);
+pub const COARSE: Duration = Duration::from_secs(2);
 
 /// What a person opens to look at, taken also when only a command or the folder shows it. A file of
 /// another kind, such as a script, is taken when the reply names it.
