@@ -147,6 +147,8 @@ pub struct Follow {
     /// Whether a turn was seen to begin, or taken up. Until then what comes in may belong to one
     /// that began before the main process did.
     turned: bool,
+    /// When the turn before was over: what was written by then is not this turn's.
+    over: SystemTime,
     /// The last thing that Claude Code wrote in this turn.
     said: String,
     /// The commands that buttons typed of late, and when.
@@ -198,6 +200,7 @@ impl Follow {
             working: None,
             made: None,
             turned: false,
+            over: UNIX_EPOCH,
             said: String::new(),
             pressed: Vec::new(),
             submitted: 0,
@@ -319,7 +322,9 @@ impl Follow {
             // Also for a message that waits its turn, so an open ask stays.
             "UserPromptSubmit" => {
                 self.turned = true;
-                self.made.get_or_insert_with(|| files_of_turn(&event, SystemTime::now()));
+                // However soon this turn began after that one.
+                let since = SystemTime::now().max(self.over + made::COARSE);
+                self.made.get_or_insert_with(|| files_of_turn(&event, since));
                 self.submitted = now();
                 self.said.clear();
                 self.live.new_turn();
@@ -440,6 +445,7 @@ impl Follow {
         if let Some(made) = self.made.take() {
             let began = made.since.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
             made::show(&self.cx, &format!("claude-{began}"), made);
+            self.over = SystemTime::now();
         }
         let finished = matches!(state, SessionState::Finished { .. });
         self.rest(state);
