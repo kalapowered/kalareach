@@ -20,6 +20,7 @@ struct NewSessionSheet: View {
     @State private var matches: [String] = []
     @State private var starting = false
     @State private var failure: String?
+    @State private var allApps = false
     @AppStorage("start.window") private var window = false
     @FocusState private var otherFocused: Bool
 
@@ -35,7 +36,6 @@ struct NewSessionSheet: View {
                         if card.link.isConnected {
                             folderList(card)
                             apps(card)
-                            if card.machine.canShowWindows { windowToggle(card) }
                         } else {
                             QuietLine(text: "\(card.machine.name) isn't answering right now.")
                         }
@@ -171,12 +171,17 @@ struct NewSessionSheet: View {
         .accessibilityAddTraits(folder == path ? [.isSelected] : [])
     }
 
+    /// The programs offered at first: five and a plain terminal. The rest are behind "More".
+    private static let shownAtFirst = 5
+
     private func apps(_ card: MachineCard) -> some View {
-        VStack(spacing: Space.xs) {
+        // In the computer's order: what is started most comes first. What is chosen is always there.
+        var few = Array(card.apps.prefix(Self.shownAtFirst))
+        if let chosen, !few.contains(where: { $0.id == chosen.id }) { few = few.dropLast() + [chosen] }
+        return VStack(spacing: Space.xs) {
             SectionTitle("Start")
             LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xs), GridItem(.flexible())], spacing: Space.xs) {
-                // In the computer's order: what is started most comes first.
-                ForEach(card.apps) { installed in
+                ForEach(allApps ? card.apps : few) { installed in
                     Pick(on: app == installed.id) {
                         VStack(spacing: 1) {
                             HStack(spacing: 6) {
@@ -203,6 +208,11 @@ struct NewSessionSheet: View {
                 }
                 .accessibilityIdentifier("app-terminal")
             }
+            if !allApps, card.apps.count > few.count {
+                Button("More") { allApps = true }
+                    .buttonStyle(.plainLink)
+                    .accessibilityIdentifier("more-apps")
+            }
         }
     }
 
@@ -224,6 +234,8 @@ struct NewSessionSheet: View {
             if let failure {
                 Text(failure).font(Type.noteStrong).foregroundStyle(.danger).multilineTextAlignment(.center)
             }
+            // Above the button, where it is in sight however long the list of programs is.
+            if let card, card.link.isConnected, card.machine.canShowWindows { windowToggle(card) }
             Button(action: start) {
                 if starting {
                     HStack(spacing: Space.xs) {
@@ -261,6 +273,7 @@ struct NewSessionSheet: View {
         matches = []
         other = ""
         choosingOther = false
+        allApps = false
         let asked = machine
         let recent = (try? await model.core.folders(machine: asked, like: "")) ?? []
         // Another computer may have been picked while this one answered.

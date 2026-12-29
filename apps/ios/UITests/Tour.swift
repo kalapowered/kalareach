@@ -240,7 +240,9 @@ class Screens: XCTestCase {
         open("aliases")
         notNow()
         tap("new-session")
+        tap("more-apps")
         XCTAssertTrue(exists("app-alias/work"))
+        XCTAssertTrue(app.switches["window-toggle"].isHittable, "the window switch is out of sight")
         shot("47-new-session-aliases")
     }
 
