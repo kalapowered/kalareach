@@ -70,8 +70,13 @@ final class AppModel {
     /// The session whose Terminal is in front: its asks don't show there, so the sheet brings them.
     var inTerminal: SessionRef?
 
-    /// Whether the screen shows what this session asks already, as a card in its conversation.
-    func hasCard(_ ref: SessionRef) -> Bool { ref == onScreen && ref != inTerminal }
+    /// Whether the screen shows what this session asks already: as a card in its conversation, or
+    /// for a dialog of the screen, as that screen in its Terminal.
+    func hasCard(_ open: OpenAsk) -> Bool {
+        guard open.ref == onScreen else { return false }
+        if case .inTerminal = open.ask.what { return true }
+        return open.ref != inTerminal
+    }
     /// The keyboard is up for a session, so a sheet must not jump in front of the typing.
     var typing = false
     /// The session whose Terminal was asked for, until its screen has turned to it.

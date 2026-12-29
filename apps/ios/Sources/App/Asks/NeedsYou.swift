@@ -15,7 +15,7 @@ final class NeedsYouPresenter {
         // Never in front of pairing or typing, and not for what the session on screen already shows.
         guard active, sheet == nil, model.pairing == nil, !model.typing,
               !model.justPaired, !model.offerNotifications,
-              model.asksToShow.contains(where: { !model.hasCard($0.ref) }), let top = Self.top()
+              model.asksToShow.contains(where: { !model.hasCard($0) }), let top = Self.top()
         else { return }
         let host = UIHostingController(rootView: AnyView(EmptyView()))
         host.rootView = AnyView(
@@ -61,7 +61,7 @@ private struct NeedsYouView: View {
     /// Somebody else answered what was on screen.
     @State private var faster: String?
 
-    private var queue: [OpenAsk] { model.asksToShow.filter { !model.hasCard($0.ref) } }
+    private var queue: [OpenAsk] { model.asksToShow.filter { !model.hasCard($0) } }
 
     var body: some View {
         ScrollView {
