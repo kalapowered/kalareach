@@ -4,7 +4,7 @@
 
 use crate::session::{Attachment, TransferProgress};
 use crate::shared::Shared;
-use crate::store::file_name;
+use crate::store::{file_name, random_name};
 use crate::trouble::Trouble;
 use kr_net::iroh::endpoint::{Connection, RecvStream, SendStream};
 use kr_net::{Frames, send};
@@ -100,7 +100,7 @@ pub(crate) async fn upload(
         .map_err(|_| Trouble::here("That file can't be read."))?
         .len();
     let mut progress = Progress::new(listener);
-    let open = Open::Upload { session, name: name.clone(), size };
+    let open = Open::Upload { session, name: name.clone(), size, id: random_name() };
     let file =
         tries!(shared, machine, send_file(shared, machine, &open, &path, size, &mut progress))?;
     Ok(Attachment { name, file })

@@ -45,8 +45,9 @@ async fn open(
             let request = terminal::Request { session, at, size, screen };
             terminal::run(link, caller, connection, request, to, from).await;
         }
-        Open::Upload { session, name, size } => {
-            files::upload(&link, &session, &name, size, to, from.into_stream()).await;
+        Open::Upload { session, name, size, id } => {
+            let upload = files::Upload { session, name, size, id };
+            files::upload(&link, &caller, upload, to, from.into_stream()).await;
         }
         Open::Download { path } => files::download(&path, to).await,
         Open::Forward { port } => forward::run(port, to, from.into_stream()).await,

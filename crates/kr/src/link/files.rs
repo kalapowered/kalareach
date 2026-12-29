@@ -3,34 +3,85 @@
 //! Files that a phone sends to a session, and files that it takes from the machine.
 
 use super::Link;
+use super::phones::Caller;
 use super::stream::failure;
 use crate::{paths, system};
 use kr_net::iroh::endpoint::{RecvStream, SendStream};
 use kr_net::send;
 use kr_wire::{Failure, FileRef, Opened, Why};
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// A long video is smaller.
 const MAX_UPLOAD: u64 = 4 << 30;
 const CHUNK: usize = 64 * 1024;
 
+/// How many uploads are remembered. A phone tries again within moments.
+const REMEMBERED: usize = 64;
+
+/// The uploads that were saved lately, by phone and the upload's id.
+#[derive(Default)]
+pub struct Uploads(Mutex<VecDeque<(String, String, FileRef)>>);
+
+impl Uploads {
+    fn lock(&self) -> MutexGuard<'_, VecDeque<(String, String, FileRef)>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn get(&self, phone: &str, id: &str) -> Option<FileRef> {
+        let list = self.lock();
+        list.iter().find(|(p, i, _)| p == phone && i == id).map(|(_, _, file)| file.clone())
+    }
+
+    fn put(&self, phone: &str, id: &str, file: FileRef) {
+        let mut list = self.lock();
+        list.push_back((phone.to_owned(), id.to_owned(), file));
+        if list.len() > REMEMBERED {
+            list.pop_front();
+        }
+    }
+}
+
+/// What a phone says about the file that follows.
+pub struct Upload {
+    pub session: String,
+    pub name: String,
+    pub size: u64,
+    pub id: String,
+}
+
 pub async fn upload(
     link: &Link,
-    session: &str,
-    name: &str,
-    size: u64,
+    caller: &Caller,
+    upload: Upload,
     mut to: SendStream,
     mut from: RecvStream,
 ) {
-    let opened = match save(link, session, name, size, &mut from).await {
-        Ok(file) => Opened::Uploaded { file },
-        Err(failure) => {
+    let Upload { session, name, size, id } = upload;
+    let remember = !id.is_empty() && id.len() <= 64;
+    let known = remember.then(|| link.inner.uploads.get(&caller.key, &id)).flatten();
+    let opened = match known {
+        // It arrived before, and the phone didn't hear so.
+        Some(file) => {
             let _ = from.stop(0u32.into());
-            Opened::No { failure }
+            Opened::Uploaded { file }
         }
+        None => match save(link, &session, &name, size, &mut from).await {
+            Ok(file) => {
+                if remember {
+                    link.inner.uploads.put(&caller.key, &id, file.clone());
+                }
+                Opened::Uploaded { file }
+            }
+            Err(failure) => {
+                let _ = from.stop(0u32.into());
+                Opened::No { failure }
+            }
+        },
     };
     let _ = send(&mut to, &opened).await;
     let _ = to.finish();

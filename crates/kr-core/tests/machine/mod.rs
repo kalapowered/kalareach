@@ -36,6 +36,8 @@ struct State {
     /// Keys that were done, with the reply that they got.
     keys: HashMap<String, Got>,
     typed_up_to: HashMap<String, u64>,
+    /// Uploads that were saved, by their id.
+    uploaded: HashMap<String, FileRef>,
     output: Vec<u8>,
     done: Done,
 }
@@ -53,6 +55,8 @@ pub struct Fake {
     pub drop_before_reply: AtomicBool,
     /// Drop the connection once this many bytes of an upload have come.
     pub drop_upload_at: AtomicUsize,
+    /// Drop the connection once the next upload is saved, before the reply.
+    pub drop_upload_reply: AtomicBool,
     /// Drop the connection once this many bytes of a download have gone.
     pub drop_download_at: AtomicUsize,
     /// The program that is in front, as `Session.front` counts them.
@@ -79,6 +83,7 @@ impl Fake {
             output: broadcast::channel(256).0,
             drop_before_reply: AtomicBool::new(false),
             drop_upload_at: AtomicUsize::new(0),
+            drop_upload_reply: AtomicBool::new(false),
             drop_download_at: AtomicUsize::new(0),
             front: AtomicU64::new(1),
             deaf: Mutex::default(),
@@ -240,8 +245,8 @@ impl Fake {
                     Ok(Some(Open::Terminal { from: at, size, screen, .. })) => {
                         fake.terminal(to, from, at, size, screen).await
                     }
-                    Ok(Some(Open::Upload { name, size, .. })) => {
-                        fake.upload(connection, to, from, name, size).await
+                    Ok(Some(Open::Upload { name, size, id, .. })) => {
+                        fake.upload(connection, to, from, name, size, id).await
                     }
                     Ok(Some(Open::Download { path })) => fake.download(connection, to, path).await,
                     Ok(Some(Open::Forward { port })) => fake.forward(to, from, port).await,
@@ -422,8 +427,17 @@ impl Fake {
         from: Frames,
         name: String,
         size: u64,
+        id: String,
     ) {
         let mut from = from.into_stream();
+        let known = self.state.lock().unwrap().uploaded.get(&id).cloned();
+        if let Some(file) = known {
+            let _ = from.stop(0u32.into());
+            if send(&mut to, &Opened::Uploaded { file }).await.is_ok() {
+                let _ = to.finish();
+            }
+            return;
+        }
         let mut bytes = Vec::new();
         let mut chunk = vec![0; 64 * 1024];
         while let Ok(Some(n)) = from.read(&mut chunk).await {
@@ -440,6 +454,11 @@ impl Fake {
         }
         self.state.lock().unwrap().done.uploads.push((name.clone(), bytes));
         let file = FileRef { path: format!("/tmp/{name}"), name, size, mime: String::new() };
+        self.state.lock().unwrap().uploaded.insert(id, file.clone());
+        if self.drop_upload_reply.swap(false, Ordering::SeqCst) {
+            connection.close(0u32.into(), b"");
+            return;
+        }
         if send(&mut to, &Opened::Uploaded { file }).await.is_ok() {
             let _ = to.finish();
         }

@@ -253,7 +253,7 @@ async fn files_go_both_ways_and_localhost_is_forwarded() {
         let (connection, session, name) = (connection.clone(), session.clone(), name.to_owned());
         async move {
             let (mut to, from) = connection.open_bi().await.unwrap();
-            let open = Open::Upload { session, name, size: 5 };
+            let open = Open::Upload { session, name, size: 5, id: String::new() };
             send(&mut to, &open).await.unwrap();
             to.write_all(b"hello").await.unwrap();
             let opened: Opened =

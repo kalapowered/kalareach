@@ -619,3 +619,14 @@ async fn a_phone_that_wakes_up_is_back_within_two_seconds() {
     wait("delivered", || fake.done(|d| d.said.len() == 2)).await;
     assert!(changed.elapsed() < Duration::from_secs(2), "took {:?}", changed.elapsed());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_whose_reply_got_lost_is_saved_once() {
+    let fake = Fake::start().await;
+    let phone = paired("upload-once", &fake).await;
+    let (path, bytes) = phone.file(200 * 1024);
+    fake.drop_upload_reply.store(true, Ordering::SeqCst);
+    let file = phone.upload(&fake, path).await.expect("uploaded");
+    assert_eq!(file.file.size, bytes.len() as u64);
+    assert_eq!(fake.done(|d| d.uploads.len()), 1);
+}

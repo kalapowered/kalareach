@@ -28,6 +28,9 @@ pub enum Open {
         session: String,
         name: String,
         size: u64,
+        /// The same on every try, so that a file whose reply got lost isn't saved twice.
+        #[serde(default)]
+        id: String,
     },
     Download {
         path: String,
