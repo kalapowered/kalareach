@@ -90,6 +90,9 @@ pub fn run(args: &[String]) -> ExitCode {
     if !found.is_empty() {
         println!("Found {}.", found.join(", "));
     }
+    // The terminal that the install line was typed into is the one a phone's first window opens in,
+    // also before the person opens another window of it.
+    crate::system::remember_terminal();
     interrupt::hold_ctrl_c();
     pair();
     // The last thing on the screen, also when nobody paired.
