@@ -107,6 +107,8 @@ struct Shell {
     phone: Arc<Phone>,
     machine: String,
     session: String,
+    /// What the session is called while nothing runs in it.
+    name: String,
 }
 
 /// What a command's item said once it was done.
@@ -164,7 +166,15 @@ impl Shell {
 
     async fn run(&self, line: &str) -> Done {
         self.say(line, Vec::new());
-        self.done(line).await
+        let done = self.done(line).await;
+        self.back().await;
+        done
+    }
+
+    /// Until nothing is in front of the shell any more, which the phone hears a moment after the
+    /// command's end.
+    async fn back(&self) {
+        wait("the shell", || (self.now().title == self.name).then_some(())).await;
     }
 
     async fn kind(&self, kind: SessionKind) {
@@ -186,6 +196,7 @@ impl Shell {
 
     /// At the prompt again, with the buttons of a shell.
     async fn prompt(&self) {
+        self.back().await;
         self.kind(SessionKind::Shell).await;
         self.offers("shell/clear").await;
     }
@@ -249,12 +260,13 @@ async fn a_phone_follows_a_real_shell() {
     let session = core.start(id.clone(), None, folder, false).await.expect("started");
     machine.sessions.push(session.clone());
     let talk = core.watch_conversation(id.clone(), session.clone(), phone.clone());
-    let shell = Shell { core, phone: phone.clone(), machine: id, session };
-    wait("the session", || phone.session.lock().unwrap().clone()).await;
+    let mut shell = Shell { core, phone: phone.clone(), machine: id, session, name: String::new() };
+    let called = || phone.session.lock().unwrap().as_ref().map(|s| s.title.clone());
+    shell.name = wait("the shell's name", || called().filter(|title| !title.is_empty())).await;
 
     // Buttons for what is installed: every machine that runs this has nano.
     shell.offers("start/nano").await;
-    let name = shell.now().title;
+    let name = shell.name.clone();
     assert!(shell.items().is_empty(), "{:?}", shell.items());
 
     // A command is one item, with its output, exit status and time.
@@ -282,6 +294,7 @@ async fn a_phone_follows_a_real_shell() {
     shell.offers("shell/enter").await;
     shell.say("Bob", Vec::new());
     let done = shell.done(line).await;
+    shell.back().await;
     assert!(done.output.contains("Name? Bob") && done.output.contains("got Bob"), "{done:?}");
     let line = "sh -c 'stty -echo; printf \"Password: \"; read p; stty echo; echo; echo in'";
     shell.say(line, Vec::new());
@@ -289,6 +302,7 @@ async fn a_phone_follows_a_real_shell() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     shell.say("sekret-9", Vec::new());
     let done = shell.done(line).await;
+    shell.back().await;
     assert!(done.output.contains("Password:") && done.output.contains("in"), "{done:?}");
     assert!(!format!("{:?}", shell.items()).contains("sekret"));
 
@@ -304,7 +318,8 @@ async fn a_phone_follows_a_real_shell() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let done = shell.run("echo whole").await;
     assert_eq!(done.output.trim(), "whole");
-    // And it comes back.
+    // And it comes back, a moment after the command has ended.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     terminal.type_in(b"ne\r".to_vec());
     assert_eq!(shell.done("echo half-a-line").await.output.trim(), "half-a-line");
 
