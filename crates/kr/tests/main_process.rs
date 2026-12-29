@@ -178,7 +178,7 @@ fn a_session_outlives_the_main_process() {
     assert_eq!(after["session"]["id"], id);
     assert_eq!(after["session"]["front"], before["session"]["front"], "the same program");
     assert_eq!(after["session"]["state"], before["session"]["state"]);
-    until("the command ends", || status(&home)[0]["session"]["title"] == "sh");
+    until("the command ends", || status(&home)[0]["session"]["state"]["is"] == "idle");
 
     assert_eq!(call(&home, json!({ "do": "close", "session": id }), None)["got"], "done");
     until("the session is gone", || status(&home).is_empty());
