@@ -5,7 +5,7 @@
 //! Every process that runs from a version holds a shared lock in its folder, so an old version is
 //! deleted only when nothing runs from it any more: no holder, no window.
 
-use super::VERSION;
+use super::{VERSION, state};
 use crate::paths;
 use std::fs::File;
 use std::io;
@@ -120,15 +120,16 @@ pub fn lock_updates() -> io::Result<Option<File>> {
     }
 }
 
-/// Deletes the versions that nothing runs from, except `bin/kr`'s and the ones in `keep`, and what
-/// a broken off update left.
-pub fn remove_unused(_updates: &File, keep: &[&str]) {
+/// Deletes the versions that nothing runs from any more, and what a broken off update left.
+/// Not `bin/kr`'s, not this one, and not the one to go back to while a new one is on trial.
+pub fn remove_unused(_updates: &File) {
     let Ok(entries) = std::fs::read_dir(paths::versions()) else { return };
     let installed = installed();
+    let previous = state::load().trial.map(|trial| trial.previous);
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if Some(name) == installed.as_deref() || keep.contains(&name) {
+        if name == VERSION || [&installed, &previous].iter().any(|v| v.as_deref() == Some(name)) {
             continue;
         }
         let path = entry.path();

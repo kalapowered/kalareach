@@ -86,8 +86,12 @@ pub fn command(args: &[String]) -> ExitCode {
         }
     };
     if details {
+        let installed = versions::installed().unwrap_or_else(|| VERSION.to_owned());
         let channel = state::load().channel();
-        say(&format!("This is {VERSION}, on the {channel} versions from {}.", fetch::downloads()));
+        say(&format!(
+            "{installed} is installed. It takes {channel} versions from {}.",
+            fetch::downloads()
+        ));
     }
     code
 }

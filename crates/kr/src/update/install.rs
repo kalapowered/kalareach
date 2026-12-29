@@ -33,6 +33,7 @@ pub enum Outcome {
 /// when a download begins and `false` if it came to nothing.
 pub async fn install_newest(updating: &(dyn Fn(bool) + Sync)) -> anyhow::Result<Outcome> {
     let Some(lock) = versions::lock_updates()? else { return Ok(Outcome::Busy) };
+    versions::remove_unused(&lock);
     let state = state::change(|state| {
         state.checked = state::now();
         state.clone()
@@ -61,7 +62,6 @@ pub async fn install_newest(updating: &(dyn Fn(bool) + Sync)) -> anyhow::Result<
         updating(false);
     }
     taken?;
-    versions::remove_unused(&lock, &[&current, &found.version]);
     Ok(Outcome::Updated { from: current, to: found.version })
 }
 

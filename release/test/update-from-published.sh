@@ -21,7 +21,7 @@ gate=${BUILD_DIR:-$(mktemp -d)}/gate
 on_host() { if [ -n "$host" ]; then ssh "$host" "$1"; else bash -c "$1"; fi; }
 
 on_host "rm -rf '${gate:?}' && mkdir -p '$gate/dl'"
-tar -C "$folder" -cf - . | on_host "tar -C '$gate/dl' -xf -"
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$folder" -cf - . | on_host "tar -C '$gate/dl' -xf -"
 
 # shellcheck disable=SC2087
 on_host "bash -s" <<EOF

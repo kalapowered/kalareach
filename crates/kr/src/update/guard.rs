@@ -53,7 +53,7 @@ pub fn healthy() {
         tracing::warn!("shell files: {error}");
     }
     if let Ok(Some(lock)) = versions::lock_updates() {
-        versions::remove_unused(&lock, &[VERSION]);
+        versions::remove_unused(&lock);
     }
 }
 
