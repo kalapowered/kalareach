@@ -280,16 +280,22 @@ private struct ItemList: View {
         // The end stays in view as things grow, but only for somebody who follows it.
         .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
-        // The phase and the geometry arrive after the fact, so they never end the following. They only
-        // start it again, at the end with no finger on the conversation.
+        // The phase and the geometry arrive after the fact: they start the following again, at the end
+        // with no finger on the conversation. A finger ends it at once, through its own gesture.
         .onScrollPhaseChange { _, new, context in
             if new == .idle { reached(context.geometry.below) }
         }
-        .onScrollGeometryChange(for: CGFloat.self) { $0.below } action: { _, below in
-            reached(below)
+        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, new in
+            // The page went up and nothing else changed: VoiceOver, the status bar, a key or the glide
+            // after a flick moved it.
+            if new.contentOffset.y < old.contentOffset.y, new.contentSize == old.contentSize,
+               new.contentInsets == old.contentInsets, new.containerSize == old.containerSize, new.below >= 1 {
+                stop()
+            }
+            reached(new.below)
             // The commands fold away only well above the end, because folding changes this distance,
-            // and only under the hand: folding them also closes the list that they open.
-            if !following, hand.scrolling, below > 120 { atEnd = false }
+            // and only under the hand, so that they don't go by themselves.
+            if !following, hand.scrolling, new.below > 120 { atEnd = false }
         }
         // One handler for all three, so that no second scroll cuts a glide short.
         .onChange(of: [store.sending.count, store.items.count, store.changes]) { old, new in

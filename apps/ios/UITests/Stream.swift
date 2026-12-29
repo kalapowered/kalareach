@@ -51,6 +51,13 @@ final class StreamedReply: XCTestCase {
         XCTAssertTrue(arrives(text, 500), "the reply stopped")
         XCTAssertEqual(text.frame.minY, kept, accuracy: 1, "the words that arrived moved the page")
         XCTAssertTrue(end.exists, "no way back to the end")
+
+        // The end reached by hand counts as the end.
+        for _ in 0..<4 where end.exists { app.swipeUp(velocity: .fast) }
+        XCTAssertTrue(end.waitForNonExistence(timeout: 5), "the end by hand does not count")
+        let there = text.frame.minY
+        XCTAssertTrue(arrives(text, 500), "the reply stopped")
+        XCTAssertLessThan(text.frame.minY, there - 50, "the end is not followed after a scroll back")
     }
 
     /// Waits for words, not for time.
