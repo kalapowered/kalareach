@@ -17,7 +17,12 @@ pub fn install_service() -> anyhow::Result<()> {
     if cfg!(target_os = "macos") {
         install_launchd()
     } else if cfg!(target_os = "linux") {
-        install_systemd()
+        install_systemd()?;
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("KR_HOME").is_none() {
+            super::wsl::start_at_sign_in(&paths::this_kr());
+        }
+        Ok(())
     } else {
         #[cfg(windows)]
         task::install()?;
@@ -30,6 +35,10 @@ pub fn remove_service() -> anyhow::Result<()> {
         let _ = quiet(Command::new("/bin/launchctl").args(["bootout", &launchd_target()]));
         remove(plist())
     } else if cfg!(target_os = "linux") {
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("KR_HOME").is_none() {
+            super::wsl::no_start_at_sign_in();
+        }
         let _ = quiet(Command::new("systemctl").args(["--user", "disable", "--now", UNIT]));
         remove(unit())?;
         let _ = quiet(Command::new("systemctl").args(["--user", "daemon-reload"]));

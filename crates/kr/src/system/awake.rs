@@ -14,6 +14,9 @@ pub struct Awake {
     tool: Child,
     #[cfg(target_os = "linux")]
     gnome: Gnome,
+    /// In WSL the tool holds the system open, and this keeps Windows awake.
+    #[cfg(target_os = "linux")]
+    windows: Option<Child>,
 }
 
 impl Awake {
@@ -29,6 +32,10 @@ impl Awake {
 impl Drop for Awake {
     fn drop(&mut self) {
         end(&mut self.tool);
+        #[cfg(target_os = "linux")]
+        if let Some(windows) = &mut self.windows {
+            end(windows);
+        }
         #[cfg(target_os = "linux")]
         if let Some(tool) = &mut self.gnome.tool {
             end(tool);
@@ -134,6 +141,14 @@ fn logs_in_by_itself() -> bool {
 /// The caller looks with `on_battery_now` whether that is wanted. The Mac's tool sees to it too,
 /// so that unplugging it takes effect at once.
 pub fn keep_awake(on_battery: bool) -> Option<Awake> {
+    #[cfg(target_os = "linux")]
+    if super::wsl::distro().is_some() {
+        return Some(Awake {
+            tool: super::wsl::hold_open()?,
+            gnome: Gnome::default(),
+            windows: super::wsl::hold_awake(on_battery),
+        });
+    }
     let mine = std::process::id().to_string();
     let mut tool = if cfg!(target_os = "macos") {
         let mut tool = Command::new("/usr/bin/caffeinate");
@@ -159,6 +174,8 @@ pub fn keep_awake(on_battery: bool) -> Option<Awake> {
         tool: tool.spawn().ok()?,
         #[cfg(target_os = "linux")]
         gnome: Gnome::default(),
+        #[cfg(target_os = "linux")]
+        windows: None,
     })
 }
 
@@ -168,6 +185,12 @@ pub fn on_battery_now() -> bool {
         let said = Command::new("/usr/bin/pmset").args(["-g", "ps"]).output();
         let battery = |said: &[u8]| String::from_utf8_lossy(said).contains("'Battery Power'");
         return said.is_ok_and(|said| battery(&said.stdout));
+    }
+    // In WSL what is kept up isn't the computer's sleep alone: the script that keeps Windows awake
+    // looks at the power itself.
+    #[cfg(target_os = "linux")]
+    if super::wsl::distro().is_some() {
+        return false;
     }
     let Ok(supplies) = std::fs::read_dir("/sys/class/power_supply") else { return false };
     // Going by what the battery does also works for a laptop that charges by USB and shows no

@@ -224,9 +224,11 @@ fn start() {
         Ok(()) => println!("It runs now and starts by itself when you log in."),
         Err(error) => println!("It isn't running yet: {error:#}"),
     }
-    // Where the person may not keep their services after logout, a server drops off the phone.
+    // Where the person may not keep their services after logout, a server drops off the phone. In
+    // WSL there is no logout: it is held open while a phone can get in.
     #[cfg(target_os = "linux")]
     if let Some(user) = kr_hold::user()
+        && crate::system::wsl_distro().is_none()
         && !traces::lingers()
         && crate::system::starts_at_login()
     {

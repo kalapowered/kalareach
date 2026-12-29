@@ -109,6 +109,15 @@ pub fn system_version() -> String {
 }
 
 pub fn machine_name() -> String {
+    let name = host_name();
+    // Windows may run KalaReach itself under the same name, and others inside it.
+    match super::wsl::distro() {
+        Some(distro) if !name.is_empty() => format!("{name} ({distro})"),
+        _ => name,
+    }
+}
+
+fn host_name() -> String {
     let pretty = fs::read_to_string("/etc/machine-info").unwrap_or_default();
     let pretty = pretty.lines().find_map(|line| line.strip_prefix("PRETTY_HOSTNAME="));
     match pretty {

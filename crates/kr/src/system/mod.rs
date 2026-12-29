@@ -20,6 +20,8 @@ mod terminal;
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "linux")]
+mod wsl;
 #[cfg(windows)]
 use windows::owned;
 
@@ -53,6 +55,8 @@ pub use windows::{
     alive, ask, asked, end_with_us, environment, folder_of, forget_typed, let_go, listeners,
     login_shell, make_private, parent_shell, program, random, replace, same_file,
 };
+#[cfg(target_os = "linux")]
+pub use wsl::distro as wsl_distro;
 
 use kr_wire::Os;
 use std::path::PathBuf;
