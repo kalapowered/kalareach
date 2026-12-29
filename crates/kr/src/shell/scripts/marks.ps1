@@ -48,7 +48,14 @@ function global:__kr_quiet([string]$line) {
     $first = $line.Trim() -split '\s+' | Select-Object -First 1
     # With no name, `Alias:\` would be all of them.
     $own = if ($first) { Get-Item -LiteralPath "Alias:\$first", "Function:\$first" -ErrorAction Ignore }
-    if ($own) { $line = "$line $($own.Definition -join ' ')" }
+    if ($own) {
+        # An alias of a function says only the function's name, so that is read too.
+        $said = $own | ForEach-Object {
+            $_.Definition
+            if ($_.CommandType -eq 'Alias' -and $_.ResolvedCommand) { $_.ResolvedCommand.Definition }
+        }
+        $line = "$line $($said -join ' ')"
+    }
     if ($line -notmatch '(^|[\s;&|(\\/"''])(claude|codex|opencode)(\.exe|\.cmd|\.ps1)?($|[\s;&|)"''])') { return }
     $global:__kr.Kept = @($env:PUSHARY_API_KEY, $env:PUSHARY_CONFIG_FILE)
     $env:PUSHARY_API_KEY = $null
