@@ -19,6 +19,10 @@ pub struct Account {
     pub devices: Vec<Listed>,
     pub grants: Vec<Grant>,
     pub removals: Vec<Removal>,
+    /// The server doesn't answer the devices of this account.
+    pub down: bool,
+    /// How many requests it left unanswered so.
+    pub refused: u32,
 }
 
 #[derive(Default)]
@@ -90,6 +94,10 @@ pub(super) fn handle(request: &Request, now: u64) -> (&'static str, String) {
         return ("401 Unauthorized", said.to_string());
     };
     let account = &mut book.accounts[mine];
+    if account.down {
+        account.refused += 1;
+        return refuse("503 Service Unavailable", "unavailable");
+    }
     match (request.method.as_str(), path) {
         ("POST", "/account") => {
             // Who can get into a computer, as it says itself.

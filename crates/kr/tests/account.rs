@@ -13,8 +13,9 @@ mod machine;
 
 use kr_core::*;
 use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
-use kr_net::{JoinError, Me, address, answer, dial, show_grant, sign_grant, sign_removal, testing};
-use kr_wire::{Door, Grant, JOIN_ALPN, Join, MAX_JOIN_FRAME, Removal};
+use kr_net::{Frames, JoinError, Me, address, answer, dial, send, show_grant, sign_grant};
+use kr_net::{sign_removal, testing};
+use kr_wire::{Door, Event, Grant, Hello, JOIN_ALPN, Join, MAX_JOIN_FRAME, Open, Removal};
 use machine::{Machine, SOON, Socket, read, write};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -305,6 +306,59 @@ async fn shows(key: &SecretKey, computer: &str, grant: Grant) -> bool {
     let answer = show_grant(&connection, grant).await;
     endpoint.close().await;
     answer.is_ok()
+}
+
+/// Connects as a paired phone does, and says whether the computer welcomes this key.
+async fn welcomed(key: &SecretKey, computer: &str) -> bool {
+    let endpoint = endpoint(key, &[]).await;
+    let computer: EndpointId = computer.parse().expect("a key");
+    let connection = endpoint.connect(address(computer), kr_wire::ALPN).await.expect("connects");
+    let answer = async {
+        let (mut to, from) = connection.open_bi().await.ok()?;
+        let (app, name, system) = ("test".into(), "A phone".into(), "iOS 27.2".into());
+        let hello = Hello { wire: kr_wire::WIRE, app, name, system };
+        send(&mut to, &Open::Control { hello }).await.ok()?;
+        Frames::new(from).next::<Event>().await.ok()?
+    };
+    let answer = tokio::time::timeout(SOON, answer).await.expect("an answer, or the door shut");
+    endpoint.close().await;
+    matches!(answer, Some(Event::Welcome { .. }))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_removed_while_its_computer_could_not_ask_gets_nothing() {
+    const WHO: &str = "kim@example.com";
+    let mut machine = Machine::start();
+    sign_in_machine(&machine, WHO);
+    let lost = Phone::new(&machine, "lost", "Kim's iPhone", Arc::default());
+    lost.sign_in_as(WHO).await;
+    let computer = lost.account().devices.iter().find(|d| d.computer).expect("it").clone();
+    add(&lost, &machine, &computer.id).await;
+    wait("the computer to connect", || lost.connected()).await;
+    let new = Phone::new(&machine, "new", "Kim's Pixel", Arc::default());
+    new.sign_in_as(WHO).await;
+    add(&new, &machine, &computer.id).await;
+    let (lost_key, signer) = (lost.key(), new.key());
+    let account = testing::book().account(WHO).id.clone();
+    let door = Door { computer: computer.id.clone(), pairing: pairing(&machine, "Kim's iPhone") };
+    let gone = removal(&account, lost.id(), now(), &signer);
+    drop(lost);
+    drop(new);
+    assert!(welcomed(&lost_key, &computer.id).await, "before its removal");
+
+    // Our server doesn't answer while the computer starts. The removal arrives there meanwhile,
+    // and the phone comes before the computer asks again of its own accord.
+    testing::book().account(WHO).down = true;
+    machine.restart();
+    wait("a look that fails", || testing::book().account(WHO).refused > 0).await;
+    {
+        let mut book = testing::book();
+        let listed = book.account(WHO);
+        listed.removals.push(naming(gone, vec![door]));
+        listed.down = false;
+    }
+    assert!(!welcomed(&lost_key, &computer.id).await, "after its removal");
+    assert_eq!(phones(&machine), 1);
 }
 
 /// A removal as a phone on the account signs it.
