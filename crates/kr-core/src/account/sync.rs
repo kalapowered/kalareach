@@ -232,14 +232,18 @@ pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
     true
 }
 
-/// Whether a removal takes this pairing that a computer lists. One from a phone that doesn't name
-/// pairings takes any.
+/// Whether a removal names a pairing with this computer. It names none if it is from an app of
+/// before, or if the computer hadn't said yet who was in it.
+fn names(removal: &Removal, computer: &str) -> bool {
+    removal.at.iter().flatten().any(|door| door.computer == computer)
+}
+
+/// Whether a removal takes this pairing that a computer lists: the one that it names, or any where
+/// it names none.
 fn takes(removal: &Removal, computer: &str, listed: &CanGetIn) -> bool {
-    let named = |pairing: &str| match &removal.at {
-        Some(doors) => doors.iter().any(|d| d.computer == computer && d.pairing == pairing),
-        None => true,
-    };
-    listed.phone == removal.removed && named(&listed.pairing)
+    let named = |door: &Door| door.computer == computer && door.pairing == listed.pairing;
+    listed.phone == removal.removed
+        && (!names(removal, computer) || removal.at.iter().flatten().any(named))
 }
 
 /// Whether a computer still lists a pairing that a removal takes.
@@ -407,9 +411,9 @@ async fn reach(shared: &Arc<Shared>, computer: &str, removal: &Removal) -> Reach
         let unsaid = written.removals.iter().any(|sent| sent.unsaid && sent.removal == *removal);
         (listed, written.removed.iter().any(|removed| removed == computer), unsaid)
     };
-    // A computer acts on a removal that names no pairing, from an app of before, only when a
-    // phone that it knows brings it. Looking at the account doesn't do that.
-    let brings = removal.at.is_none() && shared.remote(computer).is_ok();
+    // One that names none of its pairings may find nothing to take when the computer looks at the
+    // account, so a phone that the computer knows brings it as well.
+    let brings = !names(removal, computer) && shared.remote(computer).is_ok();
     // One that looks at an account which doesn't have the removal yet would pass for told.
     if listed && !brings && !unsaid {
         match look(shared, computer).await {

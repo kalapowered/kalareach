@@ -250,7 +250,15 @@ impl Link {
                 Some(doors) => {
                     let here = doors.iter().filter(|door| door.computer == me);
                     let here: Vec<&str> = here.map(|door| door.pairing.as_str()).collect();
-                    self.close(removal, self.inner.phones.cut(removal, &me, &here));
+                    // None named, and yet the phone is in: this computer hadn't said so when the
+                    // removal was made. Then the times decide, so that a pairing made since stays.
+                    if here.is_empty() && self.inner.phones.pairing_of(&removal.removed).is_some() {
+                        if let Some(cut) = self.inner.phones.apply(removal, &me) {
+                            self.close(removal, cut);
+                        }
+                    } else {
+                        self.close(removal, self.inner.phones.cut(removal, &me, &here));
+                    }
                 }
                 // From an app that doesn't name pairings: it counts as if its phone had brought
                 // it here.

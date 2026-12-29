@@ -13,7 +13,9 @@ mod machine;
 
 use kr_core::*;
 use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
-use kr_net::{Frames, JoinError, Me, address, answer, dial, send, show_grant, sign_grant};
+use kr_net::{
+    CanGetIn, Frames, JoinError, Me, address, answer, dial, send, show_grant, sign_grant,
+};
 use kr_net::{sign_removal, testing};
 use kr_wire::{Door, Event, Grant, Hello, JOIN_ALPN, Join, MAX_JOIN_FRAME, Open, Removal};
 use machine::{Machine, SOON, Socket, read, write};
@@ -712,6 +714,78 @@ async fn a_server_that_calls_a_removed_phone_a_computer_does_not_hide_it() {
     }
     new.core.remove_device(lost.id()).await.expect("removed");
     wait("the lost phone to be cut off", || phones(&machine) == 1).await;
+}
+
+/// A phone is removed from another one while the computer is off and hasn't said who is in it, as
+/// one with the last release hadn't. It isn't taken for told while it lists the lost phone, and it
+/// cuts it off when it comes on. `in_it` is whether the phone that removes is in the computer.
+async fn removed_before_the_computer_said_who_is_in_it(owner: &str, in_it: bool) {
+    let mut machine = Machine::start();
+    sign_in_machine(&machine, owner);
+    let lost = Phone::new(&machine, "lost", "Lost iPhone", Arc::default());
+    let new = Phone::new(&machine, "new", "New Pixel", Arc::default());
+    for (phone, pairs) in [(&lost, true), (&new, in_it)] {
+        if pairs {
+            let (_pair, code) = machine.show_code();
+            phone.core.pair(code.link(), phone.seen.clone()).await.expect("paired");
+        }
+        phone.sign_in_as(owner).await;
+    }
+    looked("both on the account", &new, |card| card.devices.iter().any(|d| d.id == lost.id()))
+        .await;
+    let computer = new.account().devices.iter().find(|d| d.computer).expect("it").clone();
+    told(owner, &machine, &computer.id, &lost.id(), "Lost iPhone").await;
+
+    machine.turn_off();
+    let says = |phones: Option<Vec<CanGetIn>>| {
+        let mut book = testing::book();
+        let devices = &mut book.account(owner).devices;
+        let listed = devices.iter_mut().find(|d| d.key == computer.id).expect("listed");
+        std::mem::replace(&mut listed.phones, phones)
+    };
+    let said = says(None);
+    looked("the list without it", &new, |card| {
+        card.devices.iter().any(|d| d.id == lost.id() && d.gets_into.is_empty())
+    })
+    .await;
+    new.core.remove_device(lost.id()).await.expect("removed");
+    // Its word comes before it has acted on the removal.
+    says(said);
+    new.core.refresh_account().await.expect("looked");
+    let waiting = new.account().waiting;
+    assert!(waiting.iter().any(|left| left.computer == computer.name), "taken for told");
+
+    machine.turn_on();
+    wait("the lost phone to be cut off", || phones(&machine) == usize::from(in_it)).await;
+    looked("nothing left to say", &new, |card| {
+        card.waiting.is_empty() && card.devices.iter().all(|d| d.id != lost.id())
+    })
+    .await;
+    if !in_it {
+        return;
+    }
+
+    // The times decide where no pairing is named, so one that was made since stays.
+    let account = testing::book().account(owner).id.clone();
+    let third = SecretKey::from_bytes(&[31; 32]);
+    let old = removal(&account, new.id(), now() - 60 * 60_000, &third);
+    testing::book().account(owner).removals.push(naming(old, Vec::new()));
+    let marker = SecretKey::from_bytes(&[33; 32]).public().to_string();
+    let seen = naming(removal(&account, marker.clone(), now(), &third), Vec::new());
+    testing::book().account(owner).removals.push(seen);
+    machine.restart();
+    barred(&machine, &marker).await;
+    assert_eq!(phones(&machine), 1, "a removal from before the pairing took it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_had_not_said_who_is_in_it_cuts_the_lost_phone_off() {
+    removed_before_the_computer_said_who_is_in_it("lee@example.com", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_does_also_when_the_phone_that_removes_is_not_in_it() {
+    removed_before_the_computer_said_who_is_in_it("noor@example.com", false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
