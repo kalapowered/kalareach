@@ -97,6 +97,15 @@ impl View {
         self.size
     }
 
+    /// What comes next starts at `offset`, because the holder dropped what was before it.
+    pub fn skip_to(&mut self, offset: u64) {
+        if offset > self.scanner.consumed() {
+            // Cancels a sequence that was only half there.
+            self.emulator.feed(b"\x18");
+            self.scanner = Scanner::new(offset);
+        }
+    }
+
     /// Takes the next output and says which marks were in it.
     pub fn output(&mut self, bytes: &[u8]) -> Vec<Marked> {
         let base = self.scanner.consumed();

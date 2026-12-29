@@ -390,6 +390,7 @@ impl Task {
 
     async fn output(&mut self, offset: u64, bytes: &[u8]) {
         let end = offset + bytes.len() as u64;
+        self.view.skip_to(offset);
         let marks = self.view.output(bytes);
         // The shell needs its own marks even when a program is in front of it, and the output too
         // unless the program is an agent.

@@ -211,6 +211,26 @@ fn a_stuck_holder_keeps_nothing_else_waiting() {
 }
 
 #[test]
+fn output_that_the_holder_dropped_is_skipped() {
+    let home = Home::new("gap");
+    let main = Main::start(&home);
+    let id = start(&home, "gap");
+    until("it is listed", || home.list()["sessions"].as_array().map_or(0, Vec::len) == 1);
+    drop(main);
+    // More than a holder keeps.
+    home.type_into(&id, "head -c 6000000 /dev/zero | tr '\\0' x\r");
+    let next = || home.holder(&id).info().unwrap().next;
+    until("it has printed", || next() > 6_000_000);
+    std::thread::sleep(Duration::from_millis(500));
+
+    let _main = Main::start(&home);
+    until("the picture is where the output is", || {
+        let head = Socket::open(&home).ask(json!({ "to": "snapshot", "session": id }));
+        head["offset"].as_u64() == Some(next())
+    });
+}
+
+#[test]
 fn a_shell_that_ends_takes_its_session_along() {
     let home = Home::new("ends");
     let _main = Main::start(&home);
