@@ -24,6 +24,8 @@ pub struct Pending {
     pub note: Option<String>,
     pub restored: bool,
     pub number: u32,
+    /// This main process makes the session itself, so no other one has answered its programs.
+    pub made_here: bool,
 }
 
 /// Every holder that has a socket, side by side: one that doesn't answer holds up no other. Gives
@@ -178,7 +180,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     let start = Start {
         view,
         size: info.size,
-        old: info.next,
+        old: if pending.made_here { 0 } else { info.next },
         by_kr: !info.from_window && !info.own_window,
         resumed,
         startup: pending.startup,

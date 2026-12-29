@@ -455,6 +455,10 @@ impl Hub {
         self.state().pending.insert(session.to_owned(), pending);
     }
 
+    fn made_here(&self, session: &str) {
+        self.state().pending.entry(session.to_owned()).or_default().made_here = true;
+    }
+
     fn take_pending(&self, session: &str) -> attach::Pending {
         self.state().pending.remove(session).unwrap_or_default()
     }

@@ -105,6 +105,7 @@ async fn headless(hub: &Arc<Hub>, id: &str, folder: &Path) -> anyhow::Result<()>
         system::environment(),
     );
     start.size = TermSize { cols: 100, rows: 32 };
+    hub.made_here(id);
     tokio::task::spawn_blocking(move || hold::start(&start)).await??;
     anyhow::ensure!(attach::attach(hub, id).await, "the new session doesn't answer");
     Ok(())
@@ -173,8 +174,8 @@ pub async fn restore(hub: &Arc<Hub>, mut saved: list::Saved) {
             continue;
         }
         let note = format!("Started again after {name} restarted.");
-        let pending =
-            Pending { startup: None, note: Some(note), restored: true, number: entry.number };
+        let note = Some(note);
+        let pending = Pending { note, restored: true, number: entry.number, ..Pending::default() };
         hub.pending(&entry.id, pending);
         let there = PathBuf::from(&entry.folder);
         let folder = system::aside(move || there.is_dir().then_some(there)).await.flatten();
