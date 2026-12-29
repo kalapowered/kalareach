@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! A phone without a screen, on the core that the apps use, for tests against a real `kr`. It keeps
+//! what it knows in a folder, does one thing and prints what it sees, one JSON value a line.
+//!
+//! ```text
+//! phone <folder> pair <code>
+//! phone <folder> list
+//! phone <folder> start [--window] [<folder to start in>]
+//! phone <folder> say <session> <text> [<seconds>]
+//! phone <folder> type <session> <text> [<seconds>]
+//! phone <folder> items <session>
+//! phone <folder> close <session>
+//! phone <folder> watch <seconds>
+//! ```
+
+use kr_core::*;
+use kr_wire::{Item, ScreenText, Session, TermSize, When};
+use serde_json::json;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The keys, one file each.
+struct Keys(PathBuf);
+
+impl SecretStore for Keys {
+    fn load(&self, name: String) -> Result<Option<Vec<u8>>, Unreadable> {
+        match std::fs::read(self.0.join(name)) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(Unreadable::Locked),
+        }
+    }
+    fn save(&self, name: String, value: Vec<u8>) -> bool {
+        std::fs::write(self.0.join(name), value).is_ok()
+    }
+    fn delete(&self, name: String) {
+        let _ = std::fs::remove_file(self.0.join(name));
+    }
+}
+
+#[derive(Default)]
+struct Seen {
+    cards: Mutex<Vec<MachineCard>>,
+    drawn: Mutex<Vec<u8>>,
+    items: Mutex<Vec<Item>>,
+    unsent: Mutex<Vec<String>>,
+}
+
+impl MachinesListener for Seen {
+    fn machines(&self, machines: Vec<MachineCard>) {
+        *self.cards.lock().unwrap() = machines;
+    }
+    fn ask_over(&self, _machine: String, _ask: String, _over: kr_wire::AskOver) {}
+}
+
+impl ConversationListener for Seen {
+    fn items(&self, items: Vec<Item>, fresh: bool, _older: bool) {
+        let mut held = self.items.lock().unwrap();
+        if fresh {
+            held.clear();
+        }
+        for item in items {
+            match held.iter_mut().find(|old| old.id == item.id) {
+                Some(old) => *old = item,
+                None => held.push(item),
+            }
+        }
+        held.sort_by_key(|item| item.place);
+    }
+    fn sending(&self, sending: Vec<Sending>) {
+        *self.unsent.lock().unwrap() = sending.into_iter().map(|s| format!("{s:?}")).collect();
+    }
+    fn session(&self, _session: Session) {}
+    fn screen(&self, _screen: Option<ScreenText>) {}
+    fn link(&self, _link: MachineLink) {}
+    fn ended(&self) {}
+}
+
+impl TerminalScreen for Seen {
+    fn clear(&self) {
+        self.drawn.lock().unwrap().clear();
+    }
+    fn draw(&self, bytes: Vec<u8>) {
+        self.drawn.lock().unwrap().extend(bytes);
+    }
+    fn size(&self, _size: TermSize) {}
+    fn link(&self, _link: MachineLink) {}
+    fn ended(&self) {}
+}
+
+impl PairListener for Seen {
+    fn step(&self, step: PairStep) {
+        say(&json!({ "pairing": format!("{step:?}") }));
+    }
+}
+
+fn say(value: &serde_json::Value) {
+    println!("{value}");
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+/// The machine, once it answers.
+async fn connected(seen: &Seen) -> Result<MachineCard, String> {
+    let started = Instant::now();
+    loop {
+        let card = seen.cards.lock().unwrap().first().cloned();
+        if let Some(card) = card
+            && card.link == MachineLink::Connected
+        {
+            return Ok(card);
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            return Err("the machine doesn't answer".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn sessions(card: &MachineCard) {
+    for session in &card.sessions {
+        say(&json!({
+            "session": session.id,
+            "window": session.window,
+            "title": session.title,
+            "folder": session.folder,
+            "state": format!("{:?}", session.state),
+            "front": session.front,
+            "line": session.line,
+        }));
+    }
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args).await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(why) => {
+            say(&json!({ "error": why }));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(args: &[String]) -> Result<(), String> {
+    let [folder, command, rest @ ..] = args else {
+        return Err("phone <folder> <command> ...".into());
+    };
+    let folder = PathBuf::from(folder);
+    std::fs::create_dir_all(folder.join("keys")).map_err(|e| e.to_string())?;
+    let setup = CoreSetup {
+        folder: folder.join("core").to_string_lossy().into_owned(),
+        phone: "Test phone".into(),
+        system: "iOS 27.2".into(),
+        version: "0.1.0 (1)".into(),
+    };
+    let core = Core::new(setup, Arc::new(Keys(folder.join("keys")))).map_err(|e| e.to_string())?;
+    let seen = Arc::new(Seen::default());
+    let _watch = core.watch_machines(seen.clone());
+    core.active(true);
+    let result = act(&core, &seen, command, rest).await;
+    // The connection says goodbye, and what was learned is written down.
+    core.active(false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    result
+}
+
+async fn act(
+    core: &Arc<Core>,
+    seen: &Arc<Seen>,
+    command: &str,
+    rest: &[String],
+) -> Result<(), String> {
+    let trouble = |e: Trouble| e.to_string();
+    let arg = |at: usize| rest.get(at).cloned().ok_or_else(|| "an argument is missing".to_owned());
+    if command == "pair" {
+        let machine = core.pair(arg(0)?, seen.clone()).await.map_err(trouble)?;
+        connected(seen).await?;
+        say(&json!({ "paired": machine }));
+        return Ok(());
+    }
+    let card = connected(seen).await?;
+    let machine = card.machine.id.clone();
+    match command {
+        "list" => {
+            say(&json!({ "machine": card.machine.name, "version": card.machine.version }));
+            sessions(&card);
+        }
+        "start" => {
+            let window = rest.first().is_some_and(|arg| arg == "--window");
+            let folder = rest.get(usize::from(window)).cloned();
+            let asked = Instant::now();
+            let session = core.start(machine, None, folder, window).await.map_err(trouble)?;
+            say(&json!({ "started": session, "ms": asked.elapsed().as_millis() as u64 }));
+        }
+        "close" => {
+            core.close(machine, arg(0)?).await.map_err(trouble)?;
+            say(&json!({ "closed": true }));
+        }
+        "say" | "items" => {
+            let session = arg(0)?;
+            let watch = core.watch_conversation(machine.clone(), session.clone(), seen.clone());
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            if command == "say" {
+                let front = connected(seen)
+                    .await?
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == session)
+                    .map(|s| s.front)
+                    .ok_or("no such session")?;
+                core.say(machine, session, front, arg(1)?, Vec::new(), When::Queue);
+                let wait = rest.get(2).and_then(|s| s.parse().ok()).unwrap_or(5);
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+            }
+            for sending in seen.unsent.lock().unwrap().iter() {
+                say(&json!({ "unsent": sending }));
+            }
+            let items = seen.items.lock().unwrap().clone();
+            for item in items.iter().rev().take(6).rev() {
+                say(&serde_json::to_value(&item.what).map_err(|e| e.to_string())?);
+            }
+            watch.stop();
+        }
+        "type" => {
+            let screen =
+                core.terminal(machine, arg(0)?, TermSize { cols: 100, rows: 32 }, seen.clone());
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            // What is there already isn't part of the answer.
+            let before = seen.drawn.lock().unwrap().len();
+            screen.type_in(format!("{}\r", arg(1)?).into_bytes());
+            let wait = rest.get(2).and_then(|s| s.parse().ok()).unwrap_or(3);
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            let drawn = seen.drawn.lock().unwrap();
+            let new = &drawn[before.min(drawn.len())..];
+            say(&json!({ "terminal": String::from_utf8_lossy(new) }));
+            screen.stop();
+        }
+        "watch" => {
+            // Every change of the connection, with its time.
+            let seconds: u64 = arg(0)?.parse().map_err(|_| "seconds")?;
+            let until = Instant::now() + Duration::from_secs(seconds);
+            let mut last = None;
+            while Instant::now() < until {
+                let link = seen.cards.lock().unwrap().first().map(|card| card.link.clone());
+                let connected = link == Some(MachineLink::Connected);
+                if last != Some(connected) {
+                    say(&json!({ "at": now(), "connected": connected }));
+                    last = Some(connected);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        _ => return Err(format!("there is no command {command}")),
+    }
+    Ok(())
+}
