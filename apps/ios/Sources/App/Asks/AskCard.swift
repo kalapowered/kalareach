@@ -45,7 +45,8 @@ struct AskCard: View {
                             open: open, title: wants(title), detail: detail, why: why, diff: diff, always: always)
                     }
             case .question(let questions):
-                QuestionAnswer(open: open, questions: questions, answering: answering)
+                QuestionAnswer(
+                    open: open, questions: questions, answering: answering, limit: roomy ? .infinity : 280)
             case .inTerminal(let text):
                 headline(text)
                 Text("\(open.ask.appName) can only be answered in the terminal.")
@@ -257,8 +258,11 @@ private struct QuestionAnswer: View {
     let open: OpenAsk
     let questions: [Question]
     let answering: Answering?
+    /// A long set of questions scrolls inside this height, so that "Send answer" stays in reach.
+    let limit: CGFloat
 
     @Environment(AppModel.self) private var model
+    @State private var height: CGFloat = 0
     @State private var picked: [String: Set<String>] = [:]
     @State private var typed: [String: String] = [:]
 
@@ -266,20 +270,27 @@ private struct QuestionAnswer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            ForEach(questions) { question in
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    Text(question.text)
-                        .font(Type.name)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(question.choices) { choice in
-                        choiceRow(question, choice)
-                    }
-                    if question.free || question.choices.isEmpty {
-                        field(question)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.m) {
+                    ForEach(questions) { question in
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            Text(question.text)
+                                .font(Type.name)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach(question.choices) { choice in
+                                choiceRow(question, choice)
+                            }
+                            if question.free || question.choices.isEmpty {
+                                field(question)
+                            }
+                        }
                     }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: height == 0 ? nil : min(height, limit))
             Button(action: send) {
                 if answering?.state == .done {
                     Label("Sent", systemImage: "checkmark")
