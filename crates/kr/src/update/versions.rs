@@ -164,7 +164,8 @@ pub fn wait_for_updates(at_most: Duration) -> io::Result<Option<File>> {
 
 fn update_lock() -> io::Result<File> {
     let root = paths::root();
-    std::fs::create_dir_all(&root)?;
+    // Often the first to make the folder, on a computer where kr is being set up.
+    crate::system::private_folder(&root)?;
     File::options().create(true).truncate(false).write(true).open(root.join("update.lock"))
 }
 
