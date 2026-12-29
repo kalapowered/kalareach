@@ -367,6 +367,7 @@ fn fish_gives_an_agent_no_pushary_either() {
         return;
     }
     let home = Home::new(shell);
+    a_window_for_a_phone(&home, shell);
     let mut window = Window::open(&home, shell);
     window.expect("PS> ");
     window.line("echo in=$KR_SESSION.");
