@@ -243,7 +243,8 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
                     .clip(CircleShape)
                     .background(if (on) p.segmentOn else Color.Transparent)
                     .selectable(on, role = Role.Tab) { onSelect(i) }
-                    .heightIn(min = 42.dp)
+                    // 40 dp to look at, with the rim; a finger still has 48.
+                    .heightIn(min = 34.dp)
                     .padding(horizontal = Space.s),
                 contentAlignment = Alignment.Center,
             ) {
