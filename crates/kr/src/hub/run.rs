@@ -12,8 +12,6 @@ use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
 
 pub fn main() -> ExitCode {
-    // Before anything else: a new version that can't start gives way to the old one.
-    update::on_start();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -34,6 +32,9 @@ fn run() -> anyhow::Result<()> {
         // One is running already, and that is what was wanted.
         return Ok(());
     }
+    // Before anything else: a new version that can't start gives way to the old one. Only the one
+    // that got the lock counts as a start.
+    update::on_start();
     log::start();
     let runtime =
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
