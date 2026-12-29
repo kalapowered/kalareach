@@ -16,7 +16,10 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 out=${1:?"a folder for the versions"}
 : "${KR_SIGN:?}"
 openssl=${OPENSSL:-openssl}
-rm -rf "${out:?}/src" "${out:?}/dl" "${out:?}/signed" "${out:?}/body"
+if [ -n "$(ls -A "$out" 2>/dev/null)" ]; then
+    echo "$out isn't empty" >&2
+    exit 1
+fi
 mkdir -p "$out/src" "$out/signed" "$out/body"
 out=$(cd "$out" && pwd)
 # cargo runs in another folder, so the path has to be whole.

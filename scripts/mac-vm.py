@@ -73,7 +73,8 @@ class Mac:
         """Presses Allow on the permission question on the screen. Keys alone can't, so VoiceOver
         goes to the last thing in the dialog, which is that button."""
         self.chord("cmd+f5")
-        time.sleep(6)
+        # The first start of VoiceOver on a Mac is the slow one.
+        time.sleep(8)
         self.chord("ctrl+opt+end")
         time.sleep(1.5)
         self.chord("ctrl+opt+space")

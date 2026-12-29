@@ -118,10 +118,10 @@ async fn connected(seen: &Seen) -> Result<MachineCard, String> {
     let started = Instant::now();
     loop {
         let card = seen.cards.lock().unwrap().first().cloned();
-        if let Some(card) = card
-            && card.link == MachineLink::Connected
-        {
-            return Ok(card);
+        match card {
+            Some(card) if card.link == MachineLink::Connected => return Ok(card),
+            Some(card) if card.link == MachineLink::Removed => return Err("removed".into()),
+            _ => {}
         }
         if started.elapsed() > Duration::from_secs(20) {
             return Err("the machine doesn't answer".into());
@@ -188,7 +188,14 @@ async fn act(
     let trouble = |e: Trouble| e.to_string();
     let arg = |at: usize| rest.get(at).cloned().ok_or_else(|| "an argument is missing".to_owned());
     if command == "pair" {
-        let machine = core.pair(arg(0)?, seen.clone()).await.map_err(trouble)?;
+        let machine = match core.pair(arg(0)?, seen.clone()).await {
+            // The code is no good. Anything else is trouble of another kind.
+            Err(Trouble::BadCode { text }) => {
+                say(&json!({ "refused": text }));
+                return Ok(());
+            }
+            paired => paired.map_err(trouble)?,
+        };
         connected(seen).await?;
         say(&json!({ "paired": machine }));
         return Ok(());

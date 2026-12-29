@@ -94,7 +94,8 @@ class Check:
     def window_program(self):
         """What a terminal reads from the newest program that a login of its started: the name for
         its tab, and the folder that a new tab would open in."""
-        rows = [line.split(None, 2) for line in self.processes().splitlines()]
+        listed = self.over_ssh("ps -axo pid=,ppid=,command=")
+        rows = [line.split(None, 2) for line in listed.splitlines()]
         rows = [row for row in rows if len(row) == 3]
         logins = {pid for pid, _, command in rows if command.startswith("login ")}
         ours = [(int(pid), command.strip()) for pid, parent, command in rows if parent in logins]
@@ -113,13 +114,19 @@ class Check:
         return [json.loads(line) for line in done.stdout.decode().splitlines() if line[:1] == "{"]
 
     def sessions(self):
-        return {line["session"]: line for line in self.phone("list") if "session" in line}
+        lines = self.phone("list")
+        # No answer is not the same as no sessions.
+        if not any("machine" in line for line in lines):
+            raise RuntimeError(f"the phone couldn't list the sessions: {lines}")
+        return {line["session"]: line for line in lines if "session" in line}
 
     def start(self, *args):
         lines = self.phone("start", *args)
         return next((line["started"] for line in lines if "started" in line), None)
 
     def typed(self, session, command, seconds=3):
+        if not session:
+            return ""
         lines = self.phone("type", session, command, str(seconds))
         return "".join(line.get("terminal", "") for line in lines)
 
@@ -127,10 +134,10 @@ class Check:
         return any("paired" in line for line in self.phone("pair", code, who=who))
 
     def refused(self, code, who):
-        """The phone tried, and said why it couldn't."""
-        lines = self.phone("pair", code, who=who)
-        why = [line["error"] for line in lines if "error" in line]
-        return bool(why) and not any("paired" in line for line in lines), "".join(why)
+        """The phone tried, and the code was no good."""
+        lines = self.phone("pair", code, who=who) if code else []
+        why = [line["refused"] for line in lines if "refused" in line]
+        return bool(why), "".join(why) or str(lines)
 
     # The Mac.
 
@@ -192,6 +199,8 @@ class Check:
 
     def opens_folders(self):
         session = self.start()
+        if not session:
+            return False
         out = self.typed(session, "ls ~/Documents ~/Desktop ~/Downloads >/dev/null && echo files-$((1+1))", 5)
         self.phone("close", session)
         return "files-2" in out and "not permitted" not in out
@@ -262,7 +271,7 @@ class Check:
         self.holds(
             "removed on the machine, the phone is refused",
             "Removed" in removed
-            and any("error" in line for line in listed)
+            and any(line.get("error") == "removed" for line in listed)
             and "Test phone" not in self.must(f"{KR} status"),
             str(listed[-1:]),
         )
@@ -359,7 +368,13 @@ class Check:
         tabs = self.windows()
         self.shot("before-restart")
         boot = self.must("sysctl -n kern.bootsessionuuid").strip()
-        self.holds("five sessions before the restart", sum(folders.values()) == 5, str(sorted(folders.elements())))
+        expected = [(f"{home}/Documents", False), (f"{home}/Downloads", False), (home, True)]
+        expected += [("/tmp", True), ("/usr/share", True)]
+        self.holds(
+            "the five sessions are in their folders before the restart",
+            folders == collections.Counter(expected),
+            str(sorted(folders.elements())),
+        )
         began = time.time()
         self.mac.line("sh /tmp/restart.sh")
         down, _ = self.until(lambda: not self.mac.answers(), 90, 2)
@@ -423,6 +438,8 @@ class Check:
             self.pair_first(code)
             self.mac.line("exit")
             job = self.new_window()
+            if not self.holds("a window for the job is a session", job):
+                return
             self.mac.line(
                 "for i in {1..600}; do echo line-$i | tee -a /tmp/job; sleep 0.5; done; echo over >>/tmp/job"
             )
@@ -503,16 +520,18 @@ def main():
     if unknown := set(wanted) - set(checks):
         parser.error(f"there is no check {', '.join(sorted(unknown))}")
     check = Check(args)
-    for name in wanted:
-        began = time.time()
-        check.say(f"== {name}, {time.strftime('%Y-%m-%d %H:%M')}")
-        try:
-            getattr(check, f"check_{name}")()
-        except (RuntimeError, subprocess.SubprocessError, KeyError, ValueError) as error:
-            check.holds(f"{name} ran to its end", False, str(error))
-        version = check.over_ssh(f"{KR} --version 2>/dev/null").strip()
-        check.say(f"     {name}: {time.time() - began:.0f} s, {version}")
-    shutil.rmtree(check.keys)
+    try:
+        for name in wanted:
+            began = time.time()
+            check.say(f"== {name}, {time.strftime('%Y-%m-%d %H:%M')}")
+            try:
+                getattr(check, f"check_{name}")()
+            except (RuntimeError, subprocess.SubprocessError, KeyError, ValueError) as error:
+                check.holds(f"{name} ran to its end", False, str(error))
+            version = check.over_ssh(f"{KR} --version 2>/dev/null").strip()
+            check.say(f"     {name}: {time.time() - began:.0f} s, {version}")
+    finally:
+        shutil.rmtree(check.keys)
     check.say(f"{check.failed} didn't hold")
     return 1 if check.failed else 0
 
