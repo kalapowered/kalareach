@@ -70,8 +70,9 @@ pub fn to_start(id: &str) -> Option<String> {
     let app = KNOWN.iter().find(|app| app.id == id)?;
     // An agent that our shim stands in front of goes through it: by its name where the shell has
     // our lines, and else by the shim's own path.
-    if let Some(name) = app.commands.iter().find(|name| cfg!(unix) && SHIMS.contains(name)) {
-        if shell::login_joins() {
+    if let Some(name) = app.commands.iter().find(|name| SHIMS.contains(name)) {
+        // Windows puts them first in every session, whatever its shell.
+        if cfg!(windows) || shell::login_joins() {
             return Some((*name).to_owned());
         }
         let shim = paths::root().join("shims").join(name);

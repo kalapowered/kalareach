@@ -54,6 +54,15 @@ function global:__kr_restore {
 
 function global:__kr_mark([string]$mark) { "$([char]27)]$mark$([char]7)" }
 
+# kr's own codex comes first, so that it is connected however it is started.
+function global:__kr_path {
+    $shims = '@ROOT@\shims'
+    $parts = $env:Path.Split(';')
+    if ($parts[0] -ne $shims -and [IO.Directory]::Exists($shims)) {
+        $env:Path = (@($shims) + @($parts | Where-Object { $_ -ne $shims })) -join ';'
+    }
+}
+
 # The mark for the folder, when it is another one than before.
 function global:__kr_folder {
     $at = $ExecutionContext.SessionState.Path.CurrentLocation
@@ -78,6 +87,7 @@ function global:__kr_hook {
             $exit = if ($ok) { 0 } elseif ($code) { $code } else { 1 }
             $marks = __kr_mark "133;D;$exit;aid=$env:KR_SESSION"
         }
+        __kr_path
         # Written before their prompt runs, which may write some of itself.
         [Console]::Write("$marks$(__kr_folder)$(__kr_mark "133;A;aid=$env:KR_SESSION")")
         # It may show whether the last command worked.
@@ -116,6 +126,7 @@ function global:__kr_hook {
     } catch {}
 
     __kr_aliases
+    __kr_path
 
     # This prompt is drawn already.
     [Console]::Write("$(__kr_folder)$(__kr_mark "133;B;aid=$env:KR_SESSION")")

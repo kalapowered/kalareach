@@ -23,7 +23,21 @@ use std::io;
 pub fn start(start: &Start) -> io::Result<Started> {
     let mut start = start.clone();
     load_plugin(&mut start.env);
+    #[cfg(windows)]
+    shims_first(&mut start.env);
     kr_hold::start(&start)
+}
+
+/// `codex` in any shell of a session is ours. The Unix shells' own lines see to that, and on Windows
+/// a `cmd` has none.
+#[cfg(windows)]
+fn shims_first(env: &mut Vec<(OsString, OsString)>) {
+    let ours = crate::paths::root().join("shims");
+    let at = env.iter().position(|(name, _)| name.eq_ignore_ascii_case("PATH"));
+    let old = at.map(|at| env.remove(at).1).unwrap_or_default();
+    let theirs = std::env::split_paths(&old).filter(|dir| *dir != ours);
+    let all: Vec<_> = std::iter::once(ours.clone()).chain(theirs).collect();
+    env.push(("Path".into(), std::env::join_paths(all).unwrap_or(old)));
 }
 
 /// Every `claude` that is started in a session loads our plugin, beside the person's own.

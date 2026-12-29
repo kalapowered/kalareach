@@ -69,6 +69,26 @@ pub fn write_files() -> io::Result<()> {
         std::fs::write(&new, &text)?;
         std::fs::rename(&new, &file)?;
     }
+    shims(&root)
+}
+
+/// `codex` in a session is `kr` under that name: a second name of the same file, which needs no
+/// rights and is made anew for each version.
+fn shims(root: &Path) -> io::Result<()> {
+    let folder = root.join("shims");
+    std::fs::create_dir_all(&folder)?;
+    let kr = paths::this_kr();
+    for name in super::SHIMS {
+        let shim = folder.join(format!("{name}.exe"));
+        if crate::system::same_file(&kr, &shim) {
+            continue;
+        }
+        let new = folder.join(format!(".{name}.{}", std::process::id()));
+        let _ = std::fs::remove_file(&new);
+        // Another drive than this program's: a copy does it.
+        std::fs::hard_link(&kr, &new).or_else(|_| std::fs::copy(&kr, &new).map(drop))?;
+        std::fs::rename(&new, &shim)?;
+    }
     Ok(())
 }
 
