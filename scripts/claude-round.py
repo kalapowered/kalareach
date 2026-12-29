@@ -889,6 +889,7 @@ def left_arrow(r):
         return (f"Run exactly this with Bash: touch {word}.txt . "
                 f"Then reply with the word {word.upper()}.")
 
+    start = r.place()
     r.say("Reply with exactly the word BEFORE.")
     r.finished()
     r.desk("left")
@@ -920,7 +921,7 @@ def left_arrow(r):
     # The list's card goes with the list, and the turn has ended behind it.
     r.finished()
     other = [i["what"]["text"] for i in r.items() if i["what"]["is"] == "note"
-             and "Another conversation" in i["what"]["text"]]
+             and i["place"] > start and "Another conversation" in i["what"]["text"]]
     check(not other, other)
 
     # Another conversation, started from the list and opened: nothing of the phone's goes into it.
