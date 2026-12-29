@@ -53,6 +53,9 @@ object Notifications {
     fun id(push: String) = push.hashCode()
 
     private const val DAY = 24 * 3_600_000L
+    // What a notification is sure to show of its text, by itself and above its own rows of choices.
+    private const val TEXT_LINES = 8
+    private const val ROW_LINES = 2
 
     /** How old a note may be and still be shown. */
     private const val OLDEST = 31 * DAY
@@ -238,6 +241,17 @@ object Notifications {
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
+    /**
+     * Whether a notification shows all of [text] in [lines] lines. Android cuts a longer one off without
+     * a sign, and nobody should allow what they couldn't read.
+     */
+    private fun shows(context: Context, text: String, lines: Int): Boolean {
+        val screen = context.resources.configuration
+        // The card's width less its margins, at about 8 dp a character.
+        val width = ((screen.screenWidthDp - 124) / (8 * screen.fontScale)).toInt().coerceAtLeast(1)
+        return text.split('\n').sumOf { (it.length + width - 1).coerceAtLeast(width) / width } <= lines
+    }
+
     private fun build(
         context: Context,
         opened: OpenedNote,
@@ -290,15 +304,16 @@ object Notifications {
             is NoteWhat.Permission -> {
                 b.addAction(
                     NotificationCompat.Action.Builder(0, context.getString(R.string.deny), tap(Tap.DENY).service(context)).build())
-                b.addAction(guarded(context.getString(R.string.allow), tap(Tap.ALLOW)))
+                if (shows(context, note.body, TEXT_LINES)) b.addAction(guarded(context.getString(R.string.allow), tap(Tap.ALLOW)))
+                else openButton()
             }
             is NoteWhat.Question -> {
                 val choices = what.choices
-                if (choices.size > 4) {
+                // Three buttons are all a notification has; more choices get a row of their own.
+                val spare = if (what.free) 2 else 3
+                if (choices.size > 4 || !shows(context, note.body, if (choices.size > spare) ROW_LINES else TEXT_LINES)) {
                     openButton()
                 } else {
-                    // Three buttons are all a notification has; more choices get a row of their own.
-                    val spare = if (what.free) 2 else 3
                     if (choices.size <= spare) {
                         for (choice in choices) b.addAction(guarded(choice.name, tap(Tap.CHOICE, choice.id, what.question)))
                     } else {
