@@ -162,6 +162,8 @@ impl Shell {
     }
 
     async fn button(&self, command: &str, value: Option<&str>) {
+        // As a person can only tap what is there, and by then the phone knows what is in front.
+        self.offers(command).await;
         let front = self.now().front;
         let (machine, session) = (self.machine.clone(), self.session.clone());
         let value = value.map(str::to_owned);
