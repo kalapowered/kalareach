@@ -353,7 +353,17 @@ impl Task {
         loop {
             tokio::select! {
                 news = self.news.recv() => match news {
-                    Some(News::Output { offset, bytes }) => self.output(offset, &bytes).await,
+                    Some(News::Output { offset, bytes }) => {
+                        // An earlier main process has answered the queries before `old`.
+                        let seen = self.old.saturating_sub(offset).min(bytes.len() as u64);
+                        let (before, after) = bytes.split_at(seen as usize);
+                        if !before.is_empty() {
+                            self.output(offset, before).await;
+                        }
+                        if !after.is_empty() {
+                            self.output(offset + seen, after).await;
+                        }
+                    }
                     Some(News::Size(size)) => self.resized(size),
                     Some(News::Desk(desk)) => self.at_the_desk(desk),
                     Some(News::Typed(_)) => {}
