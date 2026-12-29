@@ -220,10 +220,15 @@ impl Fake {
         let offer = self.offer.lock().unwrap().clone();
         let Some(offer) = offer else { return };
         offer
-            .serve(&connection, "Studio Mac", |phone| {
-                self.state.lock().unwrap().phones.insert(phone.key, phone.pairing.clone());
-                true
-            })
+            .serve(
+                &connection,
+                "Studio Mac",
+                || {},
+                |phone| {
+                    self.state.lock().unwrap().phones.insert(phone.key, phone.pairing.clone());
+                    true
+                },
+            )
             .await;
     }
 
@@ -233,6 +238,7 @@ impl Fake {
             connection.close(closed::NOT_PAIRED.into(), b"");
             return;
         };
+        kr_net::widen(&connection);
         self.connections.lock().unwrap().push(connection.clone());
         while let Ok((to, from)) = connection.accept_bi().await {
             let (fake, connection, pairing) = (self.clone(), connection.clone(), pairing.clone());

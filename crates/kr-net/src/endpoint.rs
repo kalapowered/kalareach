@@ -5,7 +5,9 @@
 
 use crate::dns::SystemResolver;
 use iroh::dns::DnsResolver;
-use iroh::endpoint::{BindError, ConnectionError, QuicTransportConfig, VarInt, presets};
+use iroh::endpoint::{
+    BindError, Connection, ConnectionError, QuicTransportConfig, VarInt, presets,
+};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayProtocolVersion, RelayUrl, SecretKey,
 };
@@ -13,18 +15,28 @@ use iroh::{
 /// What one stream takes before the reader has read it. iroh's own 1.25 MB would hold terminal
 /// output and files to about 5 MB/s across an ocean.
 const STREAM_WINDOW: u32 = 4 * 1024 * 1024;
-/// What one connection takes, all streams together. Without a limit, somebody who only wants to
-/// pair could fill the memory.
+/// What one connection takes, all streams together.
 const WINDOW: u32 = 16 * 1024 * 1024;
+/// What a machine takes from a connection before it knows whose it is: enough to pair. It is
+/// granted in the handshake and can't be taken back, so it starts small.
+const UNKNOWN: u32 = 64 * 1024;
+/// The streams that a paired phone may have open at once.
+const STREAMS: u32 = 100;
 
 /// Accepts connections for the protocols in `accept`. Phones pass none.
 pub async fn endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, BindError> {
     let transport = QuicTransportConfig::builder()
         .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
-        .receive_window(VarInt::from_u32(WINDOW))
         // Every stream goes both ways.
-        .max_concurrent_uni_streams(VarInt::from_u32(0))
-        .build();
+        .max_concurrent_uni_streams(VarInt::from_u32(0));
+    // A phone only dials its own machines. A machine is dialled by anybody: see `widen`.
+    let transport = if accept.is_empty() {
+        transport.receive_window(VarInt::from_u32(WINDOW))
+    } else {
+        transport
+            .receive_window(VarInt::from_u32(UNKNOWN))
+            .max_concurrent_bidi_streams(VarInt::from_u32(1))
+    };
     Endpoint::builder(presets::Minimal)
         .secret_key(key)
         .alpns(accept.iter().map(|alpn| alpn.to_vec()).collect())
@@ -32,9 +44,15 @@ pub async fn endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, Bind
         // The older handshake can be replayed by a hostile relay to push a device off another one.
         .min_relay_protocol_version(RelayProtocolVersion::V3)
         .dns_resolver(DnsResolver::custom(SystemResolver))
-        .transport_config(transport)
+        .transport_config(transport.build())
         .bind()
         .await
+}
+
+/// Gives a connection of a paired phone its full room.
+pub fn widen(connection: &Connection) {
+    connection.set_receive_window(VarInt::from_u32(WINDOW));
+    connection.set_max_concurrent_bi_streams(VarInt::from_u32(STREAMS));
 }
 
 /// Our relay.

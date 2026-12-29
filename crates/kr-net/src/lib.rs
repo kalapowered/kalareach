@@ -14,7 +14,7 @@ mod pair;
 pub mod testing;
 
 pub use code::Code;
-pub use endpoint::{address, api, closed_with, endpoint, relay};
+pub use endpoint::{address, api, closed_with, endpoint, relay, widen};
 pub use frame::{FrameError, Frames, send, send_term};
 pub use intro::{Intro, IntroError, LIVES, signed_text};
 pub use iroh;

@@ -11,7 +11,7 @@ use super::proof::Exchange;
 use crate::{Code, Frames, LIVES, plain_name, send};
 use data_encoding::HEXLOWER;
 use iroh::EndpointId;
-use iroh::endpoint::{Connection, SendStream, VarInt};
+use iroh::endpoint::{Connection, SendStream};
 use kr_wire::{PairFromMachine, PairFromPhone, PairRefused};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::sync::{Mutex, MutexGuard};
@@ -22,8 +22,6 @@ const TRIES: u8 = 3;
 /// How long a try waits for the one before it. Less than a phone waits for an answer, so that it
 /// hears why.
 const TURN: Duration = Duration::from_secs(8);
-/// What somebody who only wants to pair may have under way. A real try is a few short messages.
-const WINDOW: u32 = 64 * 1024;
 
 /// A phone that knew the code.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,17 +111,21 @@ impl Offer {
         self.tries.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// One try by the phone at the other end of a connection with the pairing protocol. `keep`
-    /// puts the phone on the list; it is called at most once for one code.
+    /// Waits for a try that is under way: whether it pairs is then known.
+    pub async fn settled(&self) {
+        drop(self.turn.lock().await);
+    }
+
+    /// One try by the phone at the other end of a connection with the pairing protocol. `named` is
+    /// called when the connection turns out to be for this code. `keep` puts the phone on the
+    /// list; it is called at most once for one code.
     pub async fn serve(
         &self,
         connection: &Connection,
         name: &str,
+        named: impl FnOnce() + Send,
         keep: impl FnOnce(&NewPhone) -> bool + Send,
     ) -> Tried {
-        // Whoever this is isn't trusted yet: one stream, and little room for what isn't read.
-        connection.set_max_concurrent_bi_streams(VarInt::from_u32(1));
-        connection.set_receive_window(VarInt::from_u32(WINDOW));
         let Ok(Ok((mut to, from))) = timeout(ANSWER, connection.accept_bi()).await else {
             return Tried::Nothing;
         };
@@ -136,6 +138,7 @@ impl Offer {
             refuse(connection, &mut to, PairRefused::Over).await;
             return Tried::Nothing;
         }
+        named();
         let Ok(_turn) = timeout(TURN, self.turn.lock()).await else {
             refuse(connection, &mut to, PairRefused::Busy).await;
             return Tried::Nothing;

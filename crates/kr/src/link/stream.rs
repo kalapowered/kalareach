@@ -19,6 +19,7 @@ pub async fn serve(link: Link, connection: Connection) {
         connection.close(closed::NOT_PAIRED.into(), b"");
         return;
     };
+    kr_net::widen(&connection);
     while let Ok((to, from)) = connection.accept_bi().await {
         tokio::spawn(open(link.clone(), caller.clone(), connection.clone(), to, from));
     }

@@ -16,8 +16,8 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
-/// Connections that are trying to pair at once. Each try waits for the one before it.
-const AT_ONCE: usize = 8;
+/// Connections that may be open at once without having said which code they are for.
+const UNNAMED: usize = 8;
 
 /// What happens while a code is shown.
 #[derive(Clone, Serialize, Deserialize)]
@@ -63,8 +63,8 @@ pub struct Pairing {
     open: AtomicUsize,
     /// Which `kr pair` is which.
     number: AtomicU64,
-    /// The connections that are trying, oldest first.
-    trying: Mutex<VecDeque<Connection>>,
+    /// The connections that haven't said which code they are for, oldest first.
+    unnamed: Mutex<VecDeque<Connection>>,
 }
 
 impl Pairing {
@@ -77,8 +77,8 @@ impl Pairing {
         self.open.load(Ordering::Relaxed) > 0
     }
 
-    fn trying(&self) -> MutexGuard<'_, VecDeque<Connection>> {
-        self.trying.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn unnamed(&self) -> MutexGuard<'_, VecDeque<Connection>> {
+        self.unnamed.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Ends the code that shows now.
@@ -95,20 +95,22 @@ impl Pairing {
             return;
         };
         {
-            // The oldest makes way, so that connections that say nothing can't keep a phone out.
-            let mut trying = self.trying();
-            if trying.len() >= AT_ONCE
-                && let Some(oldest) = trying.pop_front()
+            // The oldest makes way, so that connections that say nothing can't keep a phone out. A
+            // try that has named the code is left alone.
+            let mut unnamed = self.unnamed();
+            if unnamed.len() >= UNNAMED
+                && let Some(oldest) = unnamed.pop_front()
             {
                 oldest.close(closed::NOT_PAIRED.into(), b"");
             }
-            trying.push_back(connection.clone());
+            unnamed.push_back(connection.clone());
         }
+        let named = || self.unnamed().retain(|other| other.stable_id() != connection.stable_id());
         let name = link.inner.hub.machine().name;
         let heard = showing.heard.clone();
         let tried = showing
             .offer
-            .serve(&connection, &name, |phone| match link.inner.phones.add(phone) {
+            .serve(&connection, &name, named, |phone| match link.inner.phones.add(phone) {
                 Ok(before) => {
                     for old in before {
                         // Not "removed", which would make the phone forget the new pairing too.
@@ -125,7 +127,8 @@ impl Pairing {
                 }
             })
             .await;
-        self.trying().retain(|other| other.stable_id() != connection.stable_id());
+        // Also the one that never named a code.
+        self.unnamed().retain(|other| other.stable_id() != connection.stable_id());
         if let Tried::Wrong { left } = tried {
             let _ = showing.heard.send(Heard::Wrong { left }).await;
         }
@@ -199,16 +202,13 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
         } else {
             watch(&offer, &mut hear, &news).await
         };
-        let replaced = {
+        {
             let mut showing = pairing.showing();
-            let mine = showing.as_ref().is_some_and(|showing| showing.number == number);
-            if mine {
+            if showing.as_ref().is_some_and(|showing| showing.number == number) {
                 *showing = None;
             }
-            showing.is_some()
-        };
+        }
         // Before our server is told, which can take a moment.
-        let rest = offer.time_left();
         offer.end();
         if let Ending::Paired(phone) = &ending {
             // The person is at this computer now, so it can ask them something.
@@ -217,24 +217,30 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
         }
         // Its label stays on the server for five minutes otherwise.
         let _ = timeout(Duration::from_secs(5), intro.withdraw(&link.inner.key, &label)).await;
+        let newer = || pairing.number.load(Ordering::Relaxed) != number;
         match ending {
-            Ending::Dead if !replaced => {}
-            Ending::Dead | Ending::Replaced => return another(&news).await,
             Ending::Paired(_) | Ending::Closed => return,
+            _ if newer() => return another(&news).await,
+            // kr is stopping.
+            Ending::Replaced => return,
+            Ending::Dead => {}
         }
-        // Three wrong tries use a code up early. The next one waits out the five minutes, so that
+        // Three tries use a code up early. The next one waits out the five minutes, so that
         // nobody gets more guesses by using codes up.
-        if rest > Duration::from_secs(1) {
-            let text = "Three wrong codes used this one up. A new one shows in a few minutes. To get \
-                        one now, press Ctrl+C and run kr pair again.";
+        if !offer.time_left().is_zero() {
+            let text = "This code is used up after three tries. A new one shows in a few minutes. \
+                        To get one now, press Ctrl+C and run kr pair again.";
             let _ = news.send(PairNews::Trouble { text: text.to_owned() }).await;
+        }
+        // By the code's own clock, which goes on while the computer sleeps.
+        while !offer.time_left().is_zero() {
             tokio::select! {
-                () = sleep(rest) => {}
+                () = sleep(offer.time_left().min(Duration::from_millis(500))) => {}
                 () = news.closed() => return,
             }
-            if pairing.number.load(Ordering::Relaxed) != number {
-                return another(&news).await;
-            }
+        }
+        if newer() {
+            return another(&news).await;
         }
     }
 }
@@ -260,16 +266,19 @@ async fn watch(
                         return Ending::Dead;
                     }
                 }
-                // Only a new `kr pair` drops the last sender.
+                // A newer `kr pair` took over, or kr is stopping.
                 None => return Ending::Replaced,
             },
             () = sleep(offer.left().min(Duration::from_millis(500))) => {
                 if offer.is_over() {
-                    // The phone that used it up may have just been heard from.
-                    return match hear.try_recv() {
-                        Ok(Heard::Paired(phone)) => Ending::Paired(phone),
-                        _ => Ending::Dead,
-                    };
+                    // A try that is under way may yet pair, and be heard from.
+                    offer.settled().await;
+                    while let Ok(heard) = hear.try_recv() {
+                        if let Heard::Paired(phone) = heard {
+                            return Ending::Paired(phone);
+                        }
+                    }
+                    return Ending::Dead;
                 }
             }
         }

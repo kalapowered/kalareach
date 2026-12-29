@@ -76,15 +76,20 @@ impl Host {
     async fn pairing(&self, connection: Connection) {
         let offer = self.offer();
         let tried = offer
-            .serve(&connection, "Studio Mac", |phone| {
-                let mut phones = self.phones.lock().unwrap();
-                phones.retain(|other| other.key != phone.key);
-                phones.push(phone.clone());
-                if self.break_after_keep.load(std::sync::atomic::Ordering::Relaxed) {
-                    connection.close(9u32.into(), b"");
-                }
-                true
-            })
+            .serve(
+                &connection,
+                "Studio Mac",
+                || {},
+                |phone| {
+                    let mut phones = self.phones.lock().unwrap();
+                    phones.retain(|other| other.key != phone.key);
+                    phones.push(phone.clone());
+                    if self.break_after_keep.load(std::sync::atomic::Ordering::Relaxed) {
+                        connection.close(9u32.into(), b"");
+                    }
+                    true
+                },
+            )
             .await;
         self.tried.lock().unwrap().push(tried);
     }
