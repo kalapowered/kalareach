@@ -17,10 +17,11 @@ const ASK_TOOLS: &[&str] = &["pushary"];
 // A question in a reply reaches the phone as text, with no buttons on a locked screen.
 const INSTRUCTION: &str = "KalaReach shows your questions and approval requests to the person, \
 also on their phone. When you need a decision or a fact from them, ask with your question tool, not \
-in your reply: offer choices when you can, and let them pick several when more than one applies. \
-They can always type their own answer. Don't use other tools to ask them or to notify them. When \
-you made a file for them, name its full path in your reply. Links to servers on this computer, such \
-as http://localhost:3000, and files that you name open on their phone too.";
+in your reply. They may answer from a locked phone, so ask one question at a time, with at most \
+four choices of a few words each, and let them pick several only when they really must. They can \
+always type their own answer. Don't use other tools to ask them or to notify them. When you made a \
+file for them, name its full path in your reply. Links to servers on this computer, such as \
+http://localhost:3000, and files that you name open on their phone too.";
 
 const ENTRY: &str = "/instructions/entries/kalareach";
 /// How long a prompt may wait for us.
