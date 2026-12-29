@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The files that a turn made for the person, such as a chart or a report, so that they open on a
-//! phone. What an edit tool wrote shows as an edit already.
+//! The files that a turn made for the person, such as a chart or a script, so that they open on a
+//! phone. What an edit tool wrote shows as an edit already. Keys and `.env` files stay on the
+//! computer.
 
 use crate::hub::Cx;
 use crate::system;
 use crate::{link, paths};
 use kr_wire::What;
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -18,13 +20,18 @@ const ENTRIES: usize = 4000;
 /// Some disks keep a file's time only to two seconds.
 const COARSE: Duration = Duration::from_secs(2);
 
-/// What a person opens to look at. Code, logs and keys are not among them.
+/// What a person opens to look at, taken also when only a command or the folder shows it. A file of
+/// another kind, such as a script, is taken when the reply names it.
 const WANTED: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "heic", "svg", "bmp", "tif", "tiff", "pdf", "html", "htm",
     "md", "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "pages",
     "numbers", "epub", "csv", "tsv", "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "zst", "mp3",
     "wav", "m4a", "aac", "flac", "ogg", "opus", "aiff", "mp4", "mov", "m4v", "webm", "mkv", "avi",
 ];
+
+/// Endings of files that hold keys or settings with keys.
+const SECRET: &[&str] =
+    &["env", "pem", "key", "p8", "p12", "pfx", "jks", "keystore", "ppk", "kdbx", "asc", "gpg"];
 
 /// Folders whose files are a tool's business.
 const SKIPPED: &[&str] =
@@ -66,23 +73,23 @@ fn found(turn: &Turn) -> Vec<PathBuf> {
     let home = paths::home();
     let mut seen: HashSet<PathBuf> = turn.shown.iter().map(|path| real(path)).collect();
     let mut files = Vec::new();
-    let mut add = |path: PathBuf| {
-        if files.len() < MOST && fresh(&path, turn) && seen.insert(real(&path)) {
+    let mut add = |path: PathBuf, said: bool| {
+        if files.len() < MOST && fresh(&path, turn, said) && seen.insert(real(&path)) {
             files.push(path);
         }
     };
     for name in named(&turn.reply) {
-        add(resolve(name, &turn.folder, &home));
+        add(resolve(name, &turn.folder, &home), true);
     }
     for (command, folder) in &turn.ran {
         for word in words(command) {
-            add(resolve(word, folder, &home));
+            add(resolve(word, folder, &home), false);
         }
     }
     // A script writes files that its command doesn't name. In a home folder, others write too.
     if !turn.ran.is_empty() && !home.starts_with(&turn.folder) {
         for path in latest(&turn.folder, turn.since) {
-            add(path);
+            add(path, false);
         }
     }
     files
@@ -162,19 +169,37 @@ fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
-/// A normal file of a wanted kind that changed during the turn and isn't a tool's own.
-fn fresh(path: &Path, turn: &Turn) -> bool {
-    let hidden = path.file_name().is_none_or(|name| name.to_string_lossy().starts_with('.'));
-    if extension(path).is_none() || hidden || system::elsewhere(path) {
+/// Whether the file holds a key, going by its name or by what it begins with.
+fn secret(path: &Path) -> bool {
+    let name = path.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase());
+    let name = name.unwrap_or_default();
+    let ending = name.rsplit_once('.').map_or("", |(_, ending)| ending);
+    let ssh = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].iter().any(|key| name == *key);
+    let mut start = Vec::new();
+    let read = std::fs::File::open(path).and_then(|file| file.take(8192).read_to_end(&mut start));
+    ssh || SECRET.contains(&ending)
+        || read.is_ok() && start.windows(16).any(|part| part == b"PRIVATE KEY-----")
+}
+
+/// A normal file that changed during the turn, isn't a tool's own and holds no key. `said`: the
+/// reply names it, so it may be of any kind.
+fn fresh(path: &Path, turn: &Turn, said: bool) -> bool {
+    let hidden = |part: &std::ffi::OsStr| part.to_string_lossy().starts_with('.');
+    let wanted = extension(path).is_some();
+    if !(wanted || said) || path.file_name().is_none_or(hidden) || system::elsewhere(path) {
         return false;
     }
     // Only what lies below the folder: the folder itself may be in one of these.
     let below = path.strip_prefix(&turn.folder).unwrap_or(path);
     let tools = below.components().any(|part| SKIPPED.iter().any(|name| part.as_os_str() == *name));
+    // Of other kinds, nothing that is kept out of sight: sign-ins live in hidden folders.
+    let kept_away = !wanted && below.components().any(|part| hidden(part.as_os_str()));
     !tools
+        && !kept_away
         && path.metadata().is_ok_and(|found| {
             found.is_file() && found.modified().is_ok_and(|at| at + COARSE >= turn.since)
         })
+        && !secret(path)
 }
 
 /// What changed at the top of the folder since the turn began, oldest first.
@@ -231,8 +256,28 @@ mod tests {
             folder.display(),
             full.display()
         );
-        let found = found(&turn(&folder, &reply));
+        let mut turn = turn(&folder, &reply);
+        // An edit shows already.
+        turn.shown.push(folder.join("main.rs"));
+        let found = found(&turn);
         assert_eq!(names(&found), ["b.html", "my report.pdf", "a.png", "c d.csv", "e.zip"]);
+        std::fs::remove_dir_all(&folder).expect("gone");
+    }
+
+    #[test]
+    fn takes_any_kind_that_the_reply_names_but_no_key() {
+        let folder = folder("kinds");
+        std::fs::create_dir_all(folder.join(".aws")).expect("a folder");
+        let files = ["wordcount.py", "sample.txt", "Makefile", "prod.env", ".env", "server.pem"];
+        for file in files.into_iter().chain(["id_ed25519", ".aws/credentials"]) {
+            std::fs::write(folder.join(file), "x").expect("a file");
+        }
+        let key = "-----BEGIN PRIVATE KEY-----\nx\n";
+        std::fs::write(folder.join("account.json"), key).expect("a file");
+        let reply = "I made wordcount.py, sample.txt and `Makefile`. Not for you: prod.env, .env, \
+                     server.pem, id_ed25519, .aws/credentials and account.json.";
+        let turn = turn(&folder, reply);
+        assert_eq!(names(&found(&turn)), ["Makefile", "wordcount.py", "sample.txt"]);
         std::fs::remove_dir_all(&folder).expect("gone");
     }
 
