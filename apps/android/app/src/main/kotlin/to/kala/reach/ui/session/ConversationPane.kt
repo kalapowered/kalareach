@@ -106,8 +106,9 @@ fun ConversationPane(
     // A program on its way. Not beside a card, which says already what it waits for.
     val starting = model.startingName(store.ref)
     var late by remember { mutableStateOf(false) }
-    // Send and the commands are off only for a while: a program may never say that it has come, and
-    // the computer itself types nothing into one that waits for an answer.
+    // Send and the commands are off only while a program that was started isn't in front yet, and
+    // only for a while, as it may never say that it has come. Once it is there, the computer keeps a
+    // message until the program can take it.
     var waited by remember { mutableStateOf(false) }
     LaunchedEffect(starting != null) {
         late = false
@@ -119,7 +120,7 @@ fun ConversationPane(
             waited = true
         }
     }
-    val held = starting != null && !waited
+    val held = starting != null && model.wayIn(store.ref) != null && !waited
     val announced = starting?.takeIf { cards.isEmpty() }
     // An agent says it works, unless something waits or a card still says "Allowed": never both.
     val since = (session.state as? SessionState.Working)?.since?.takeIf { session.isAgent && cards.isEmpty() }

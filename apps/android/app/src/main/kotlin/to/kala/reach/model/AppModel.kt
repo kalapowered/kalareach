@@ -206,9 +206,12 @@ class AppModel(
         if (stores[ref]?.items?.let(::nothingOnTheWay) == true) return null
         val session = session(ref)
         if (session != null && session.isAgent && session.commands.isEmpty()) return Words.name(context.resources, session)
-        val app = onTheWay[ref]?.takeUnless { session != null && inFront(it, session) } ?: return null
+        val app = wayIn(ref) ?: return null
         return card(ref.machine)?.apps?.firstOrNull { it.id == app }?.name
     }
+
+    /** A program that this phone started and that isn't in front yet. */
+    fun wayIn(ref: SessionRef): String? = onTheWay[ref]?.takeUnless { app -> session(ref)?.let { inFront(app, it) } == true }
 
     /**
      * Whether the newest command or note says that nothing is starting any more: a command that has
