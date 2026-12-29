@@ -74,6 +74,10 @@ extension Item {
         return String(id.dropLast(4))
     }
 
+    var isOpenRun: Bool {
+        if case .ran(_, _, .open, _, _, _, _, _) = what { true } else { false }
+    }
+
     var isRun: Bool {
         switch what {
         case .ran, .edited: true

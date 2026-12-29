@@ -163,6 +163,7 @@ private struct ItemList: View {
                         .frame(maxWidth: .infinity)
                         .onAppear(perform: loadOlder)
                 }
+                let rows = rows
                 ForEach(rows, id: \.item.id) { row in
                     ItemView(item: row.item, store: store, session: session, asked: row.asked)
                         // Tool lines belong together.
@@ -180,7 +181,7 @@ private struct ItemList: View {
                 } else if !store.loaded, store.items.isEmpty {
                     QuietLine(text: "Getting the conversation", busy: true)
                         .frame(maxWidth: .infinity)
-                } else if store.items.isEmpty, store.sending.isEmpty {
+                } else if rows.isEmpty, store.sending.isEmpty {
                     EmptyConversation(session: session, commands: commands)
                 }
             }
@@ -307,8 +308,10 @@ private struct ItemList: View {
             merged.insert(item.id)
             if let run = item.askedRun { merged.insert(run) }
         }
+        // The command that started the agent in front says only that it is open.
+        let agent = session?.isAgent == true
         var previous = false
-        return store.items.filter { !merged.contains($0.id) }.map { item in
+        return store.items.filter { !merged.contains($0.id) && !(agent && $0.isOpenRun) }.map { item in
             let tool = session?.kind != .shell && item.isToolLine
             defer { previous = tool }
             return (item, tool && previous, asks[item.id])
