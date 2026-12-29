@@ -296,8 +296,9 @@ impl Cx {
             // The hub says when.
             since: 0,
             what,
-            // The hub says so, if it is so.
-            partly_shown: false,
+            // A change that has to be seen is not seen where part of it is in none of its lines. The
+            // hub adds what it has to cut.
+            partly_shown: see_first && files.unshown,
             see_first,
             changed,
         })

@@ -178,7 +178,7 @@ impl Hub {
 
     /// Puts something in front of the person on all their phones.
     pub fn ask(self: &Arc<Self>, mut ask: Ask) -> AskTicket {
-        ask.partly_shown = bound(&mut ask.what);
+        ask.partly_shown |= bound(&mut ask.what);
         let (send, receive) = oneshot::channel();
         let id = ask.id.clone();
         let session = ask.session.clone();
