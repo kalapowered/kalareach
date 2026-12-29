@@ -77,7 +77,7 @@ enum PushHooks {
             if response.actionIdentifier == PushCategories.remove, case .paired(let phone, let name) = note.what {
                 guard let core else { throw Trouble.Here(text: "Open the app to remove it.") }
                 try await core.removePhone(machine: note.machine, phone: phone)
-                await say("Removed \(name)", on: press, failed: false)
+                await say("Removed \(name)", on: press, failed: false, inFront: true)
                 return
             }
             guard let (answer, words) = answer(to: response, note: note) else {
@@ -120,12 +120,13 @@ enum PushHooks {
     }
 
     /// Shows the outcome in place of the question. One that didn't take effect (`failed`) is loud.
-    private static func say(_ words: String, on press: Press, failed: Bool) async {
+    /// A button that brought the app to the front (`inFront`) needs a banner there to say anything.
+    private static func say(_ words: String, on press: Press, failed: Bool, inFront: Bool = false) async {
         let center = UNUserNotificationCenter.current()
         let request = press.request
         press.spoke = true
         do {
-            try await center.add(outcome(words, on: request, failed: failed))
+            try await center.add(outcome(words, on: request, failed: failed, inFront: inFront))
         } catch {
             // The question stays, so that there is still something to tap.
             log.error("What became of a button didn't show: \(error.localizedDescription)")
@@ -135,7 +136,7 @@ enum PushHooks {
     }
 
     private static func outcome(
-        _ words: String, on request: UNNotificationRequest, failed: Bool
+        _ words: String, on request: UNNotificationRequest, failed: Bool, inFront: Bool = false
     ) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = request.content.title
@@ -147,7 +148,7 @@ enum PushHooks {
         // A tap on a failed answer brings the question back.
         if failed { info["ask"] = request.content.userInfo["ask"] }
         content.userInfo = info
-        content.interruptionLevel = failed ? .timeSensitive : .passive
+        content.interruptionLevel = failed ? .timeSensitive : inFront ? .active : .passive
         content.sound = failed ? .default : nil
         // A name of its own, so that nothing that takes the question away takes this along.
         return UNNotificationRequest(identifier: request.identifier + "/outcome", content: content, trigger: nil)
