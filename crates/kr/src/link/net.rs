@@ -39,6 +39,9 @@ const IDLE: Duration = Duration::from_secs(10);
 /// How often it is looked at whether direct paths are still, or now, allowed.
 const ALLOWED: Duration = Duration::from_secs(60);
 const REFUSED: Duration = Duration::from_secs(3);
+/// How long a Mac that let kr send has to say no before it counts. It also says so for a moment
+/// after it slept.
+const STAYS: Duration = Duration::from_secs(5);
 /// How long the relay is missing before the person is told. A start and a short gap are not news.
 const SETTLE: u64 = 5_000;
 
@@ -133,7 +136,8 @@ pub async fn keep(link: Link) {
             }
         }
         let protocols = [ALPN, PAIR_ALPN, JOIN_ALPN];
-        direct = may_go_direct(&link, direct);
+        // Once an endpoint takes direct paths, only `stale` takes that back.
+        direct = direct || may_go_direct(&link);
         let made = match direct {
             true => kr_net::endpoint(link.inner.key.clone(), &protocols).await,
             false => kr_net::relayed_endpoint(link.inner.key.clone(), &protocols).await,
@@ -151,7 +155,7 @@ pub async fn keep(link: Link) {
         net.endpoint.send_replace(Some(endpoint.clone()));
         tokio::select! {
             () = accept(&link, &endpoint) => {}
-            () = stale(&link, &endpoint, direct, &mut relays, &mut tried) => {}
+            () = stale(&link, &endpoint, &mut direct, &mut relays, &mut tried) => {}
             _ = stopped.wait_for(|stopped| *stopped) => return,
         }
         net.endpoint.send_replace(None);
@@ -212,18 +216,16 @@ async fn listen_for_loss(link: Link, endpoint: Endpoint, connection: Connection)
 }
 
 /// Not before a phone is paired: the first look makes a Mac ask its person about the local
-/// network, and that question must not stand between a phone and its pairing. `so_far` holds while
-/// there is no network to ask about.
-fn may_go_direct(link: &Link, so_far: bool) -> bool {
-    !cfg!(target_os = "macos")
-        || (!link.inner.phones.is_empty() && local::allowed().unwrap_or(so_far))
+/// network, and that question must not stand between a phone and its pairing.
+fn may_go_direct(link: &Link) -> bool {
+    !cfg!(target_os = "macos") || (!link.inner.phones.is_empty() && local::allowed() == Some(true))
 }
 
 /// Returns when this endpoint should give way to a new one.
 async fn stale(
     link: &Link,
     endpoint: &Endpoint,
-    direct: bool,
+    direct: &mut bool,
     relays: &mut Relays,
     tried: &mut Option<Instant>,
 ) {
@@ -234,6 +236,7 @@ async fn stale(
     let mut used = Instant::now();
     let mut patience = FIRST;
     let mut looked = Instant::now();
+    let mut refused: Option<Instant> = None;
     let mut gone = link.inner.net.gone.subscribe();
     loop {
         tokio::select! {
@@ -264,12 +267,21 @@ async fn stale(
         if link.inner.pairing.is_open() || link.inner.account.is_busy() {
             looked = Instant::now();
         }
-        // Looked at again soon while the answer is awaited, and seldom once it is yes.
-        if looked.elapsed() >= if direct { ALLOWED } else { REFUSED }
-            && !link.inner.phones.is_empty()
-        {
+        // Looked at again soon while the answer is awaited or in doubt, seldom once it is yes.
+        let every = if *direct && refused.is_none() { ALLOWED } else { REFUSED };
+        if looked.elapsed() >= every && !link.inner.phones.is_empty() {
             looked = Instant::now();
-            if may_go_direct(link, direct) != direct {
+            if !*direct {
+                if may_go_direct(link) {
+                    *direct = true;
+                    tracing::info!("phones may now come straight to this computer");
+                    return;
+                }
+            } else if local::allowed() != Some(false) {
+                refused = None;
+            } else if refused.get_or_insert_with(Instant::now).elapsed() >= STAYS {
+                *direct = false;
+                tracing::info!("this computer may not use its network, so phones come by relay");
                 return;
             }
         }
