@@ -162,14 +162,7 @@ impl holder::Pty for System {
 
     // Thrown away here and now: the shell that waited for this program reads as soon as it ends.
     fn wait(&self, program: u32) {
-        // SAFETY: no pointers.
-        let Ok(process) = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, program) }) else {
-            return;
-        };
-        // SAFETY: a handle that lives through the call.
-        if unsafe { WaitForSingleObject(process.as_raw_handle(), 1) } == WAIT_OBJECT_0 {
-            console::flush(self.shell);
-        }
+        self.follow(program, Duration::ZERO);
     }
 
     fn unread(&self) -> usize {
@@ -178,11 +171,8 @@ impl holder::Pty for System {
 
     // The console host takes what we write from a pipe and makes keys of it. Until it has, there is
     // nothing to count. A quick program may have taken them again before we look.
-    fn arrived(&self) {
-        let until = Instant::now() + ARRIVES;
-        while console::unread(self.shell) == 0 && Instant::now() < until {
-            thread::sleep(Duration::from_millis(1));
-        }
+    fn arrived(&self, program: u32) {
+        self.follow(program, ARRIVES);
     }
 
     fn drop_unread(&self) {
@@ -223,6 +213,16 @@ impl holder::Pty for System {
         };
         // Without a thread it is done here, and the holder stands still for it.
         holder::spawn(end.clone()).map_err(|_| end()).ok()
+    }
+}
+
+impl System {
+    fn follow(&self, program: u32, arrives: Duration) {
+        // SAFETY: no pointers.
+        let process = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, program) });
+        if let Ok(process) = process {
+            console::follow(self.shell, &process, arrives);
+        }
     }
 }
 

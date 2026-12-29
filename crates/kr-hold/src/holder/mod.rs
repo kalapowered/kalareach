@@ -54,8 +54,9 @@ pub trait Pty: Send + Sync {
     fn takes(&self, program: u32) -> bool;
     /// How many typed bytes nothing has read yet. Zero where the system doesn't say.
     fn unread(&self) -> usize;
-    /// Returns once what was just written is there for `unread` to count, where that takes a moment.
-    fn arrived(&self) {}
+    /// Returns once what was just written for `program` is there for `unread` to count, where that
+    /// takes a moment.
+    fn arrived(&self, _program: u32) {}
     /// Lets a moment pass while `program` reads. It may end meanwhile.
     fn wait(&self, _program: u32) {
         thread::sleep(Duration::from_micros(200));
@@ -426,7 +427,7 @@ impl Holder {
                 if terminal.write_all(chunk).is_err() {
                     break false;
                 }
-                self.pty.arrived();
+                self.pty.arrived(only.program);
                 rest = after;
             }
         };

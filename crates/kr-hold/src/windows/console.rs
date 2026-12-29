@@ -5,9 +5,12 @@
 
 use super::sys::owned;
 use std::collections::{HashMap, HashSet};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::{Mutex, PoisonError};
-use windows_sys::Win32::Foundation::{FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{
+    FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
@@ -20,8 +23,13 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcessId, GetCurrentThread, GetProcessTimes, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    THREAD_PRIORITY_NORMAL, WaitForSingleObject,
 };
+
+/// The longest that `follow` stays before it gives others a turn at the console.
+const LONGEST: Duration = Duration::from_millis(200);
 
 /// A process can use one console at a time, so one look at a time.
 static LOOKING: Mutex<()> = Mutex::new(());
@@ -100,32 +108,61 @@ fn input<T>(member: u32, look: impl FnOnce(HANDLE) -> T) -> Option<T> {
     }
 }
 
-/// How many keys typed at the console that `member` uses nothing has read yet. Only presses count,
-/// and not Shift, Ctrl or Alt alone: a program may leave a release, a change of focus or of size
-/// for later.
-pub fn unread(member: u32) -> usize {
-    input(member, |input| {
-        let mut count = 0;
-        // SAFETY: a handle that lives, and as many records as the call is told.
-        unsafe {
-            if GetNumberOfConsoleInputEvents(input, &mut count) == 0 || count == 0 {
-                return 0;
-            }
-            let mut records: Vec<INPUT_RECORD> = vec![std::mem::zeroed(); count as usize];
-            if PeekConsoleInputW(input, records.as_mut_ptr(), count, &mut count) == 0 {
-                return 0;
-            }
-            records.truncate(count as usize);
-            records
-                .iter()
-                .filter(|record| u32::from(record.EventType) == KEY_EVENT)
-                .map(|record| record.Event.KeyEvent)
-                // 0x10 to 0x12 are Shift, Ctrl and Alt. An arrow has no character and counts.
-                .filter(|key| key.bKeyDown != 0 && !(0x10..=0x12).contains(&key.wVirtualKeyCode))
-                .count()
+/// How many keys were typed and not read. Only presses count, and not Shift, Ctrl or Alt alone: a
+/// program may leave a release, a change of focus or of size for later.
+fn keys(input: HANDLE) -> usize {
+    let mut count = 0;
+    // SAFETY: a handle that lives, and as many records as the call is told.
+    unsafe {
+        if GetNumberOfConsoleInputEvents(input, &mut count) == 0 || count == 0 {
+            return 0;
         }
-    })
-    .unwrap_or(0)
+        let mut records: Vec<INPUT_RECORD> = vec![std::mem::zeroed(); count as usize];
+        if PeekConsoleInputW(input, records.as_mut_ptr(), count, &mut count) == 0 {
+            return 0;
+        }
+        records.truncate(count as usize);
+        records
+            .iter()
+            .filter(|record| u32::from(record.EventType) == KEY_EVENT)
+            .map(|record| record.Event.KeyEvent)
+            // 0x10 to 0x12 are Shift, Ctrl and Alt. An arrow has no character and counts.
+            .filter(|key| key.bKeyDown != 0 && !(0x10..=0x12).contains(&key.wVirtualKeyCode))
+            .count()
+    }
+}
+
+/// How many keys typed at the console that `member` uses nothing has read yet.
+pub fn unread(member: u32) -> usize {
+    input(member, keys).unwrap_or(0)
+}
+
+/// Waits while `program` has keys to read on the console that `member` uses: until it has read
+/// them, or, where none show, for `arrives`, and never longer than a moment. If it ends meanwhile,
+/// what it left is thrown away at once: the input is open already, so one call does that, before a
+/// shell that waited for the program reads.
+pub fn follow(member: u32, program: &OwnedHandle, arrives: Duration) {
+    input(member, |input| {
+        // Ahead of the shell, which the end of the program wakes at the same moment.
+        // SAFETY: this thread.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+        let (start, mut seen) = (Instant::now(), false);
+        loop {
+            let left = keys(input);
+            seen |= left > 0;
+            let read = left == 0 && (seen || start.elapsed() >= arrives);
+            if read || start.elapsed() >= LONGEST {
+                break;
+            }
+            // SAFETY: handles that live through the calls.
+            if unsafe { WaitForSingleObject(program.as_raw_handle(), 1) } == WAIT_OBJECT_0 {
+                unsafe { FlushConsoleInputBuffer(input) };
+                break;
+            }
+        }
+        // SAFETY: this thread.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL) };
+    });
 }
 
 /// Throws away what was typed and not read.
