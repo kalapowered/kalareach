@@ -21,19 +21,40 @@ if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${N
     setopt localoptions localtraps
     trap '' INT
     exec {fd}< <(KR_BEFORE=${OLDPWD-} "$kr" new --shell "$zsh" $login 2>/dev/null)
+    # Some two seconds for the answer. Just after the computer has started everything is slow, and
+    # then it gets up to ten, with a word about it.
+    local rest=2 waiting=
+    if zmodload zsh/zselect 2>/dev/null && ! zselect -t 100 -r $fd 2>/dev/null; then
+      rest=1
+      local up=
+      if [[ -r /proc/uptime ]]; then
+        read -r up _ </proc/uptime
+        up=${up%.*}
+      elif zmodload zsh/datetime 2>/dev/null; then
+        # A Mac: "{ sec = 1798582976, usec = 95217 } ..."
+        local boot=$(/usr/sbin/sysctl -n kern.boottime 2>/dev/null)
+        boot=${${boot#*sec = }%%,*}
+        [[ $boot == <-> ]] && up=$(( EPOCHSECONDS - boot ))
+      fi
+      if [[ $up == <-> ]] && (( up < 180 )); then
+        rest=9 waiting=1
+        print -rn -- 'Starting KalaReach ...'
+      fi
+    fi
     # `read -t` only times the first byte, so a line that stops half way would hold the prompt.
     if zmodload zsh/system 2>/dev/null; then
-      sysread -i $fd -t 2 session
+      sysread -i $fd -t $rest session
       [[ $session == *$'\n' ]] && session=${session%$'\n'} || session=
     else
       # One character at a time, so that each has its limit.
       local char=
-      while read -t 2 -u $fd -k 1 char 2>/dev/null && [[ $char != $'\n' ]]; do
+      while read -t $rest -u $fd -k 1 char 2>/dev/null && [[ $char != $'\n' ]]; do
         session+=$char
       done
       [[ $char == $'\n' ]] || session=
     fi
     exec {fd}<&-
+    [[ -n $waiting ]] && print -n -- '\r\e[K'
     trap - INT
     [[ $session == - ]] && return
     # On a Mac kr writes the running program's name over the shell's, and the spaces make room.

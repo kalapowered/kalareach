@@ -16,9 +16,30 @@ if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${N
     int=$(trap -p INT)
     # The shell keeps the time: a program that hangs can't.
     trap '' INT
-    # A line that stops half way counts as no answer.
-    read -t 2 -r session < <(KR_BEFORE=${OLDPWD-} "$kr" new --shell "$BASH" $login 2>/dev/null) ||
-      session=
+    {
+      # Some two seconds for the answer. Just after the computer has started everything is slow,
+      # and then it gets up to ten, with a word about it. A line that stops half way counts as no
+      # answer.
+      if ! read -t 1 -r session; then
+        local head=$session up= boot= rest=1 waiting=
+        if [[ -r /proc/uptime ]]; then
+          read -r up boot </proc/uptime
+          up=${up%.*}
+        else
+          # A Mac: "{ sec = 1798582976, usec = 95217 } ..."
+          boot=$(/usr/sbin/sysctl -n kern.boottime 2>/dev/null)
+          boot=${boot#*sec = }
+          boot=${boot%%,*}
+          [[ -n $boot && $boot != *[!0-9]* ]] && up=$(($(command date +%s) - boot))
+        fi
+        if [[ -n $up && $up != *[!0-9]* ]] && ((up < 180)); then
+          rest=9 waiting=1
+          printf 'Starting KalaReach ...'
+        fi
+        read -t $rest -r session && session=$head$session || session=
+        [[ -n $waiting ]] && printf '\r\033[K'
+      fi
+    } < <(KR_BEFORE=${OLDPWD-} "$kr" new --shell "$BASH" $login 2>/dev/null)
     eval "${int:-trap - INT}"
     [[ $session == - ]] && return
     # On a Mac kr writes the running program's name over the shell's, and the spaces make room.

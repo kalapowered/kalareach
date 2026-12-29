@@ -14,6 +14,20 @@ function __kr_elsewhere
     string match -q 'com.jetbrains.*' -- "$__CFBundleIdentifier"
 end
 
+# Up for less than three minutes.
+function __kr_just_started
+    set -l up
+    if test -r /proc/uptime
+        read -l line </proc/uptime
+        set up (string replace -r '[. ].*' '' -- $line)
+    else
+        # A Mac: "{ sec = 1798582976, usec = 95217 } ..."
+        set -l boot (string match -r 'sec = ([0-9]+)' -- (command /usr/sbin/sysctl -n kern.boottime 2>/dev/null))
+        set -q boot[2]; and set up (math (command date +%s) - $boot[2])
+    end
+    test -n "$up"; and test $up -lt 180
+end
+
 function __kr_join
     set -l kr @ROOT@/bin/kr
     set -l login
@@ -24,14 +38,26 @@ function __kr_join
     $kr new --shell (status fish-path) $login >$answer 2>/dev/null &
     set -l pid $last_pid
     set -l session
-    # Some two seconds, with what starting `wc` and `sleep` takes.
+    # Some two seconds for the answer, with what starting `wc` and `sleep` takes. Just after the
+    # computer has started everything is slow, and then it gets up to ten, with a word about it.
     set -l tries 70
-    while test $tries -gt 0
+    set -l deadline
+    while true
         test (command wc -l <$answer) -gt 0; and break
         jobs -q $pid; or break
+        if set -q deadline[1]
+            test (command date +%s) -lt $deadline; or break
+        else
+            test $tries -gt 0; or break
+            set tries (math $tries - 1)
+            if test $tries -eq 35; and __kr_just_started
+                printf 'Starting KalaReach ...'
+                set deadline (math (command date +%s) + 9)
+            end
+        end
         command sleep 0.02
-        set tries (math $tries - 1)
     end
+    set -q deadline[1]; and printf '\r\e[K'
     # A line that stops half way counts as no answer.
     test (command wc -l <$answer) -gt 0; and read session <$answer
     if jobs -q $pid
@@ -69,4 +95,4 @@ if not __kr_elsewhere
     set -g __kr_asked 1
     __kr_join
 end
-functions -e __kr_join __kr_elsewhere
+functions -e __kr_join __kr_elsewhere __kr_just_started

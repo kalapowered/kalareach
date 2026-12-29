@@ -361,10 +361,11 @@ fn check(shell: &str) {
 
     a_window_for_a_phone(&home, shell);
     without_kr(&home, shell);
+    a_slow_answer(&home, shell);
 }
 
 /// `kr` gone, stuck or broken: the window keeps its own shell, also in the folder of a session.
-/// `kr` is as it was afterwards.
+/// `kr` and its folders are as they were afterwards.
 fn without_kr(home: &Home, shell: &str) {
     let folder = home.0.join(".kalareach/run/open/abc234");
     fs::create_dir_all(&folder).unwrap();
@@ -405,6 +406,45 @@ fn without_kr(home: &Home, shell: &str) {
 
     fs::remove_file(home.kr()).unwrap();
     symlink(kr, home.kr()).unwrap();
+    // Fresh, it would still stand for a window that is on its way.
+    fs::remove_dir(&folder).unwrap();
+}
+
+/// Just after the computer has started everything is slow: a `kr` that answers late is waited for,
+/// with a word about it. On any other day it isn't, and the session that it still starts ends.
+/// `kr` and the lines are as they were afterwards.
+fn a_slow_answer(home: &Home, shell: &str) {
+    let name = Path::new(shell).file_name().unwrap().to_string_lossy().into_owned();
+    let lines = home.0.join(".kalareach/shell").join(format!("join.{name}"));
+    let was = fs::read_to_string(&lines).unwrap();
+    // How long the computer has been up, as the lines read it.
+    let uptime = home.0.join("uptime");
+    fs::write(&lines, was.replace("/proc/uptime", uptime.to_str().unwrap())).unwrap();
+    let (kr, real) = (fs::read_link(home.kr()).unwrap(), fs::canonicalize(home.kr()).unwrap());
+    fs::remove_file(home.kr()).unwrap();
+    let late = format!("[ \"$1\" = new ] && sleep 4; exec {} \"$@\"", real.display());
+    script(&home.kr(), &late);
+
+    fs::write(&uptime, "30.00 1.00\n").unwrap();
+    let mut window = Window::open(home, shell);
+    window.expect("Starting KalaReach ...");
+    window.expect("PS>");
+    window.line("echo \"in=$KR_SESSION.\"");
+    window.expect(&format!("in={}.", home.sessions()[0]));
+    window.line("exit");
+    window.closed();
+    no_session_stays(home, shell);
+
+    fs::write(&uptime, "100000.00 1.00\n").unwrap();
+    let mut window = Window::open(home, shell);
+    window.expect(DID_NOT);
+    plain(&mut window);
+    std::thread::sleep(Duration::from_secs(3));
+    no_session_stays(home, shell);
+
+    fs::write(&lines, was).unwrap();
+    fs::remove_file(home.kr()).unwrap();
+    symlink(kr, home.kr()).unwrap();
 }
 
 #[test]
@@ -432,4 +472,5 @@ fn fish_gives_no_pushary_and_keeps_its_prompt_without_kr() {
     window.line("exit");
     window.closed();
     without_kr(&home, shell);
+    a_slow_answer(&home, shell);
 }

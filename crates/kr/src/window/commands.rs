@@ -6,6 +6,7 @@ use super::tty;
 use crate::hold::{self, Start};
 use crate::paths;
 use kr_hold::Ended;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -187,7 +188,12 @@ pub fn new(args: &[String]) -> ExitCode {
     start.from_window = true;
     match begin(&start) {
         Ok(()) => {
-            println!("{}", wanted.session);
+            // A shell that gave up has stopped listening, and nobody will come for the session.
+            if writeln!(std::io::stdout(), "{}", wanted.session).is_err() {
+                let within = Duration::from_secs(2);
+                let holder = kr_hold::Conn::connect_within(&start.socket, "new", false, within);
+                let _ = holder.and_then(|mut holder| holder.close());
+            }
             ExitCode::SUCCESS
         }
         Err(why) => {
