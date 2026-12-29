@@ -28,6 +28,8 @@ pub struct Refused {
     /// There is no such thing on the server.
     #[cfg_attr(windows, expect(dead_code, reason = "kr runs no OpenCode of its own there"))]
     pub missing: bool,
+    /// The server may have done it all the same: the request left and no clear answer came.
+    pub unsure: bool,
 }
 
 impl Api {
@@ -64,12 +66,16 @@ impl Api {
     }
 
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<Value, Refused> {
-        let unreachable =
-            || Refused { words: "OpenCode isn't reachable right now.".into(), missing: false };
-        let response = request.timeout(ANSWER).send().await.map_err(|_| unreachable())?;
+        let unreachable = |unsure| {
+            let words = "OpenCode isn't reachable right now.".into();
+            Refused { words, missing: false, unsure }
+        };
+        let sent = request.timeout(ANSWER).send().await;
+        let response = sent.map_err(|error| unreachable(!error.is_connect()))?;
         let fine = response.status().is_success();
         let missing = response.status().as_u16() == 404;
-        let body = response.bytes().await.map_err(|_| unreachable())?;
+        let failed = response.status().is_server_error();
+        let body = response.bytes().await.map_err(|_| unreachable(true))?;
         let mut value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         if fine {
             return Ok(match value.as_object_mut().and_then(|all| all.remove("data")) {
@@ -78,7 +84,7 @@ impl Api {
             });
         }
         let words = value["message"].as_str().unwrap_or("OpenCode said no.").to_owned();
-        Err(Refused { words, missing })
+        Err(Refused { words, missing, unsure: failed })
     }
 
     /// Whether the server turns away a request that comes without the password. One that answers

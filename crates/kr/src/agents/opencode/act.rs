@@ -22,7 +22,15 @@ fn gone() -> Got {
 fn got(result: Result<Value, Refused>) -> Got {
     match result {
         Ok(_) => Got::Done,
-        Err(refused) => no(Why::Other, &refused.words),
+        Err(refused) => failed(refused),
+    }
+}
+
+/// A phone never hears that something didn't happen when it may have.
+fn failed(refused: Refused) -> Got {
+    match refused.unsure {
+        true => no(Why::Other, "OpenCode didn't answer. It may still have done it."),
+        false => no(Why::Other, &refused.words),
     }
 }
 
@@ -111,7 +119,7 @@ async fn new(cx: &Cx, shared: &Shared, api: &Api) -> Result<String, Got> {
     let made = api.post("/api/session", &body).await;
     let id = match made {
         Ok(made) => made["id"].as_str().map(str::to_owned).ok_or_else(gone)?,
-        Err(refused) => return Err(no(Why::Other, &refused.words)),
+        Err(refused) => return Err(failed(refused)),
     };
     show(cx, shared, &id).await;
     Ok(id)

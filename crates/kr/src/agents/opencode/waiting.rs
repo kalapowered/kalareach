@@ -82,14 +82,19 @@ impl Waiting {
                 }
             };
             let Some(reply) = reply else { break };
-            if let Ok(Some((words, say))) = timeout(REPLY, self.send(&reply.answer)).await {
-                show(Some(words));
-                reply.taken();
-                self.say(say).await;
-                return;
+            match timeout(REPLY, self.send(&reply.answer)).await {
+                Ok(Ok((words, say))) => {
+                    show(Some(words));
+                    reply.taken();
+                    self.say(say).await;
+                    return;
+                }
+                // OpenCode said no, maybe because the desk was first. The phone hears that it
+                // didn't work.
+                Ok(Err(false)) => drop(reply),
+                // No clear answer: OpenCode may have taken it, and the phone hears that.
+                Ok(Err(true)) | Err(_) => reply.unsure(),
             }
-            // The phone hears that it didn't work. Maybe because the desk was first.
-            drop(reply);
             if let Ok(said) = timeout(MOMENT, &mut elsewhere).await {
                 show(Some(said.unwrap_or_else(|_| "No answer needed".into())));
                 return;
@@ -118,24 +123,24 @@ impl Waiting {
     }
 
     /// Gives OpenCode a phone's answer. Once it has taken it, the words for it and what the person
-    /// said with it.
-    async fn send(&self, answer: &kr_wire::Answer) -> Option<(String, Option<String>)> {
+    /// said with it. The error says whether it may have taken it all the same.
+    async fn send(&self, answer: &kr_wire::Answer) -> Result<(String, Option<String>), bool> {
         let (session, request) = (&self.session, &self.request);
-        match asks::reply(&self.wanted, answer)? {
+        match asks::reply(&self.wanted, answer).ok_or(false)? {
             asks::Send::Permission(body, say) => {
                 let path = format!("/api/session/{session}/permission/{request}/reply");
-                self.api.post(&path, &body).await.ok()?;
-                Some((asks::words(&body["decision"]), say))
+                self.api.post(&path, &body).await.map_err(|no| no.unsure)?;
+                Ok((asks::words(&body["decision"]), say))
             }
             asks::Send::Form(body) => {
                 let path = format!("/api/session/{session}/form/{request}/reply");
-                self.api.post(&path, &body).await.ok()?;
-                Some((asks::words(&body["answer"]), None))
+                self.api.post(&path, &body).await.map_err(|no| no.unsure)?;
+                Ok((asks::words(&body["answer"]), None))
             }
             asks::Send::Dismiss(say) => {
                 let path = format!("/api/session/{session}/form/{request}");
-                self.api.delete(&path).await.ok()?;
-                Some(("Dismissed".into(), say))
+                self.api.delete(&path).await.map_err(|no| no.unsure)?;
+                Ok(("Dismissed".into(), say))
             }
         }
     }
