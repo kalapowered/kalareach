@@ -143,11 +143,13 @@ pub struct Cx {
     hub: Arc<Hub>,
     session: String,
     hold: Client,
+    /// The program in front that what is typed now is meant for. None for the shell.
+    to: Option<u32>,
 }
 
 impl Cx {
     pub(super) fn new(hub: Arc<Hub>, session: String, hold: Client) -> Cx {
-        Cx { hub, session, hold }
+        Cx { hub, session, hold, to: None }
     }
 
     pub fn session(&self) -> &str {
@@ -304,9 +306,13 @@ impl Cx {
         })
     }
 
-    /// Types these bytes into the terminal, once.
-    pub async fn type_in(&self, bytes: &[u8]) -> Result<(), hold::Closed> {
-        self.hold.type_in(bytes).await
+    /// Types these bytes into the terminal, once. What is meant for a program in front goes to
+    /// that program only, as [`Cx::type_to`] does it.
+    pub async fn type_in(&self, bytes: &[u8]) -> Result<bool, hold::Closed> {
+        match self.to {
+            Some(program) => self.type_to(program, bytes).await,
+            None => self.hold.type_in(bytes).await.map(|()| true),
+        }
     }
 
     /// Types these bytes for one program, and only while it is the one that reads: false once it
@@ -316,8 +322,14 @@ impl Cx {
             hold::Typed::Read => Ok(true),
             hold::Typed::Gone => Ok(false),
             // A session that an earlier version holds: it can't look, so we do, a moment before.
-            hold::Typed::Unknown if !system::alive(program) => Ok(false),
-            hold::Typed::Unknown => self.hold.type_in(bytes).await.map(|()| true),
+            // A program that runs may still be behind the shell, after Ctrl+Z for one.
+            hold::Typed::Unknown => {
+                let front = self.hold.info().await?.front;
+                if system::program(front).is_none_or(|now| now.pid != program) {
+                    return Ok(false);
+                }
+                self.hold.type_in(bytes).await.map(|()| true)
+            }
         }
     }
 
@@ -1334,7 +1346,8 @@ impl Task {
             return;
         }
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);
-        let cx = self.cx.clone();
+        let mut cx = self.cx.clone();
+        cx.to = self.program.as_ref().map(|program| program.pid);
         let module = self.over.as_mut().unwrap_or(&mut self.shell);
         let got = match act {
             // It answers itself, because the program may not be ready to take it yet.
@@ -1347,14 +1360,14 @@ impl Task {
             }
             Act::MoveCursor { to } => module.move_cursor(&cx, &self.view, to).await,
             Act::Scroll { rows } => module.scroll(&cx, &self.view, rows).await,
-            Act::Press { keys } => self.press(&keys).await,
+            Act::Press { keys } => self.press(&cx, &keys).await,
             Act::Password { .. } => return,
         };
         // Whoever asked may be gone, and that is fine.
         let _ = done.send(got);
     }
 
-    async fn press(&mut self, keys: &[String]) -> Got {
+    async fn press(&mut self, cx: &Cx, keys: &[String]) -> Got {
         let mut bytes = Vec::new();
         for key in keys {
             match key_bytes(key, self.view.app_cursor()) {
@@ -1365,10 +1378,7 @@ impl Task {
         if bytes.contains(&b'\r') {
             self.answered_here();
         }
-        match self.cx.type_in(&bytes).await {
-            Ok(()) => Got::Done,
-            Err(hold::Closed) => agents::no(Why::Gone, "This session has ended."),
-        }
+        agents::type_in(cx, &bytes).await
     }
 }
 

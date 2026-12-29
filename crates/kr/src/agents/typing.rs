@@ -147,7 +147,8 @@ pub fn with_files(text: &str, files: &[String], write: fn(&str) -> String) -> St
 
 pub async fn type_in(cx: &Cx, bytes: &[u8]) -> Got {
     match cx.type_in(bytes).await {
-        Ok(()) => Got::Done,
+        Ok(true) => Got::Done,
+        Ok(false) => super::no(Why::Gone, "That program isn't there to read this any more."),
         Err(_) => super::no(Why::Gone, "This session has ended."),
     }
 }

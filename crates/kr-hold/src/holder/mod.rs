@@ -481,11 +481,14 @@ impl Holder {
             // In this order: a program that reads no more never does again.
             let unread = self.pty.unread();
             if !self.pty.takes(only.program) || since.elapsed() > READS {
+                // It may have read everything and then ended, as a pager does on "q". Windows throws
+                // the rest away by itself, so there nothing left says nothing.
+                let all = cfg!(unix) && rest.is_empty() && self.pty.unread() == 0;
                 // Before the first write, what is there is the person's and stays.
                 if rest.len() < bytes.len() {
                     self.pty.drop_unread();
                 }
-                break false;
+                break all;
             }
             if unread > 0 {
                 self.pty.wait(only.program);

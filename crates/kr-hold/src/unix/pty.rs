@@ -110,9 +110,18 @@ pub fn shows(tty: &Path) -> bool {
     asked == 0 && now.c_lflag & libc::ECHO != 0
 }
 
+/// Linux passes on what was written to a terminal a moment later, so until then it would count as
+/// read and could not be thrown away. A poll that finds nothing waits for it.
+fn arrived(line: &File) {
+    let mut ready = libc::pollfd { fd: line.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one structure that lives through the call.
+    unsafe { libc::poll(&mut ready, 1, 0) };
+}
+
 /// How many typed bytes wait in the terminal for somebody to read them.
 pub fn unread(tty: &Path) -> usize {
     let Ok(line) = line(tty) else { return 1 };
+    arrived(&line);
     let mut count: libc::c_int = 0;
     // SAFETY: a pointer to an int, which is what this request takes.
     let asked = unsafe { libc::ioctl(line.as_raw_fd(), libc::FIONREAD as _, &mut count) };
@@ -132,6 +141,7 @@ pub fn line_mode(tty: &Path) -> bool {
 /// Throws away what waits there.
 pub fn drop_unread(tty: &Path) {
     if let Ok(line) = line(tty) {
+        arrived(&line);
         // SAFETY: takes no pointer.
         unsafe { libc::tcflush(line.as_raw_fd(), libc::TCIFLUSH) };
     }

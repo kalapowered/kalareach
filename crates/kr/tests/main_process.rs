@@ -783,6 +783,58 @@ fn a_main_process_that_hangs_starts_anew() {
     assert_eq!(status(&home)[0]["session"]["state"], before[0]["session"]["state"]);
 }
 
+/// What a phone means for a program is typed for that program only: when it ends before it has
+/// read it, none of it is left for the shell behind it.
+#[test]
+fn words_for_a_program_that_has_ended_never_reach_the_shell() {
+    let home = Home::new("gone");
+    let work = home.0.join("work");
+    // A stand-in for a coding agent: a shell that goes by the name of one.
+    std::os::unix::fs::symlink("/bin/bash", work.join("aider")).unwrap();
+    let _main = Main::start(&home);
+    let id = start(&home, "one");
+    // The number of the program in front, once it is the one that the line starts.
+    let run = |line: &str, title: &str| {
+        let session = || status(&home)[0]["session"].clone();
+        let before = session()["front"].as_u64().unwrap();
+        home.type_into(&id, &format!("{line}\r"));
+        let mut front = 0;
+        until("it is in front", || {
+            let now = session();
+            front = now["front"].as_u64().unwrap();
+            front > before && now["title"] == title
+        });
+        front
+    };
+    let keys = |text: &str| text.chars().map(String::from).chain(["enter".into()]).collect();
+    let say =
+        |front, text: &str| json!({ "do": "say", "session": id, "front": front, "text": text });
+    let press = |front, keys: Vec<String>| json!({ "do": "press", "session": id, "front": front, "keys": keys });
+
+    // One ends without having read it: an agent, and a program that only prints.
+    let programs = [("./aider -c 'sleep 3; :'", "Aider"), ("sleep 3", "sleep")];
+    for (number, (program, title)) in programs.into_iter().enumerate() {
+        for by_keys in [false, true] {
+            let ran = format!("ran{number}{by_keys}");
+            let front = run(program, title);
+            let text = format!("touch {ran}");
+            let sent = if by_keys { press(front, keys(&text)) } else { say(front, &text) };
+            let got = call(&home, sent, None);
+            assert_eq!(got["got"], "no", "{program} {by_keys}: {got}");
+            // The shell is at its prompt again, and reads whatever is there for it.
+            let after = format!("after{number}{by_keys}");
+            home.type_into(&id, &format!("touch {after}\r"));
+            until("the shell runs again", || work.join(&after).exists());
+            assert!(!work.join(&ran).exists(), "the shell ran what was meant for {program}");
+        }
+    }
+
+    // A key that the program reads and then ends on was not lost.
+    let front = run("./aider -c 'read -rsn1 key; :'", "Aider");
+    let got = call(&home, press(front, vec!["q".into()]), None);
+    assert_eq!(got["got"], "done", "{got}");
+}
+
 #[test]
 fn a_hook_never_holds_up_its_agent() {
     let home = Home::new("hook");
