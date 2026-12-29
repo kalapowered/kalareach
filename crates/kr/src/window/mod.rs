@@ -16,6 +16,8 @@ mod replies;
 #[cfg(target_os = "macos")]
 mod close;
 #[cfg(unix)]
+mod fit;
+#[cfg(unix)]
 mod record;
 #[cfg(unix)]
 mod show;

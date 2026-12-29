@@ -3,6 +3,7 @@
 //! Shows one session in this terminal: raw bytes both ways, straight to the holder. It adds nothing
 //! of its own, and it leaves the terminal as it found it.
 
+use super::fit::{self, Fit};
 use super::history::redraw;
 use super::modes::Modes;
 use super::replies::only_the_terminal;
@@ -26,6 +27,8 @@ const PLAIN: &[u8] = b"\x1b[?1047l\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x
 
 /// How long the main process has for the picture of a session, before the raw output has to do.
 const PICTURE: Duration = Duration::from_millis(200);
+/// The number of the request for the output from a fresh picture on.
+const AGAIN: u64 = u64::MAX;
 
 /// How showing a session came to an end.
 pub enum Over {
@@ -38,9 +41,14 @@ pub enum Over {
 struct Terminal {
     raw: Raw,
     modes: Arc<Mutex<Modes>>,
+    fit: Arc<Mutex<Fit>>,
 }
 
 impl Terminal {
+    fn fit(&self) -> MutexGuard<'_, Fit> {
+        self.fit.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn modes(&self) -> MutexGuard<'_, Modes> {
         self.modes.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -58,10 +66,13 @@ impl Terminal {
 pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over> {
     let screen = format!("desk-{:016x}", kr_hold::random());
     let mut conn = Conn::connect(&paths::session_socket(session), &screen, true)?;
-    let mut sender = conn.sender()?;
+    // Both threads write to the holder, each a whole message at a time.
+    let sender = Arc::new(Mutex::new(conn.sender()?));
     let signals = tty::signals()?;
+    let mut fit = Fit::default();
     if let Some((size, pixels)) = tty::size() {
-        sender.fits(size, pixels)?;
+        fit.asks(size);
+        lock(&sender).fits(size, pixels)?;
     }
     // The main process follows every session and can draw its screen as it is now. Without it,
     // the output that the holder has is replayed.
@@ -69,7 +80,8 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
         .then(|| crate::hub::client::snapshot(session, PICTURE))
         .flatten()
         .filter(|(_, _, drawing)| !drawing.is_empty());
-    let terminal = Terminal { raw: Raw::enter()?, modes: Arc::default() };
+    let fit = Arc::new(Mutex::new(fit));
+    let terminal = Terminal { raw: Raw::enter()?, modes: Arc::default(), fit };
     if let Some(back) = back.cloned() {
         // Releases abort on a panic, which would leave a raw terminal with nothing in it.
         let raw = terminal.raw;
@@ -86,7 +98,8 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
         tty::write(KEEP_TITLE)?;
         let typing = terminal.clone();
         let back = back.cloned();
-        thread::Builder::new().spawn(move || type_in(&typing, sender, signals, back.as_ref()))?;
+        let again = sender.clone();
+        thread::Builder::new().spawn(move || type_in(&typing, &sender, signals, back.as_ref()))?;
         // In a session that no window has shown yet, what the programs ask is still unanswered.
         let old = if attached.fresh { 0 } else { attached.next };
         let skip = picture.is_none() && attached.first > 0;
@@ -94,9 +107,35 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
         if let Some((_, _, picture)) = &picture {
             drawing.write(&terminal, picture)?;
         }
+        // How far the output is, the size that the session has from there on, and whether output
+        // from before a fresh picture may still be on its way.
+        let mut at = picture.as_ref().map_or(attached.first, |(offset, ..)| *offset);
+        let mut size = None;
+        let mut stale = false;
         loop {
+            // What history says about sizes is over: only the latest one counts.
+            if at >= attached.next
+                && let Some(session_size) = size.take()
+                && let Some((window, _)) = tty::size()
+                && terminal.fit().changed(session_size, window)
+            {
+                if let Some((offset, screen)) = fit::screen(session, window, PICTURE) {
+                    drawing.write(&terminal, &screen)?;
+                    lock(&again).attach(AGAIN, From::Offset(offset))?;
+                    (drawing.old, drawing.cut, drawing.skip) = (0, Cutter::default(), false);
+                    (at, stale) = (offset, true);
+                } else {
+                    drawing.write(&terminal, fit::wrapping(session_size, window))?;
+                }
+            }
             match conn.receive()? {
-                Some(Msg::Output { offset, bytes }) => drawing.output(&terminal, offset, &bytes)?,
+                Some(Msg::Reply(reply, _)) if reply.id == AGAIN => stale = false,
+                Some(_) if stale => {}
+                Some(Msg::Output { offset, bytes }) => {
+                    at = offset + bytes.len() as u64;
+                    drawing.output(&terminal, offset, &bytes)?;
+                }
+                Some(Msg::Size(new)) => size = Some(new),
                 Some(Msg::Gap(_)) => {
                     drawing.skip = true;
                     drawing.cut = Cutter::default();
@@ -166,8 +205,12 @@ impl Drawing {
     }
 }
 
+fn lock(sender: &Mutex<Sender>) -> MutexGuard<'_, Sender> {
+    sender.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Passes on what is typed and what happens to the window.
-fn type_in(terminal: &Terminal, mut sender: Sender, mut signals: Signals, back: Option<&Back>) {
+fn type_in(terminal: &Terminal, sender: &Mutex<Sender>, mut signals: Signals, back: Option<&Back>) {
     let mut number = 0;
     let mut buffer = vec![0; 64 * 1024];
     loop {
@@ -176,7 +219,8 @@ fn type_in(terminal: &Terminal, mut sender: Sender, mut signals: Signals, back: 
             match signals.next() {
                 Some(libc::SIGWINCH) => {
                     if let Some((size, pixels)) = tty::size() {
-                        let _ = sender.fits(size, pixels);
+                        terminal.fit().asks(size);
+                        let _ = lock(sender).fits(size, pixels);
                     }
                 }
                 Some(signal) => {
@@ -206,7 +250,7 @@ fn type_in(terminal: &Terminal, mut sender: Sender, mut signals: Signals, back: 
                 number
             };
             // A holder that is gone shows on the other side.
-            let _ = sender.input(counted, bytes);
+            let _ = lock(sender).input(counted, bytes);
         }
     }
 }
