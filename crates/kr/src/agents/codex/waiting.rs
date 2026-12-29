@@ -51,8 +51,6 @@ pub enum For {
     Passing { item: String, number: usize, title: String },
     /// Whether to carry out the plan that Codex made.
     Plan,
-    /// Something in the terminal. There is nothing to answer from here.
-    Terminal,
 }
 
 pub struct Waiting {
@@ -67,15 +65,13 @@ pub struct Waiting {
 impl Waiting {
     /// What goes into the conversation where the ask happened.
     fn show(&self, reply: Option<String>) {
-        if !matches!(self.wanted, For::Terminal) {
-            let title = self.title.clone();
-            let detail = match self.detail.char_indices().nth(KEPT) {
-                Some((end, _)) => format!("{}...", &self.detail[..end]),
-                None => self.detail.clone(),
-            };
-            let what = What::Asked { ask: self.ask.clone(), title, detail, reply };
-            self.cx.put(self.ask.clone(), what);
-        }
+        let title = self.title.clone();
+        let detail = match self.detail.char_indices().nth(KEPT) {
+            Some((end, _)) => format!("{}...", &self.detail[..end]),
+            None => self.detail.clone(),
+        };
+        let what = What::Asked { ask: self.ask.clone(), title, detail, reply };
+        self.cx.put(self.ask.clone(), what);
     }
 
     /// Ends when somebody has answered, or when `answered` closes because nobody has to any more.
@@ -192,7 +188,6 @@ impl Waiting {
                 }
                 _ => Outcome::Lost,
             },
-            For::Terminal => Outcome::Lost,
         }
     }
 

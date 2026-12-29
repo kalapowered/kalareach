@@ -37,10 +37,20 @@ pub struct State {
     /// Requests of ours that the server hasn't replied to.
     waiting: HashMap<String, oneshot::Sender<Value>>,
     next: u64,
+    /// The screen as it is now.
+    pub seen: Seen,
     /// Whole outputs, oldest first.
     outputs: VecDeque<(String, String)>,
     /// Messages of ours that Codex has taken up, newest last.
     taken: VecDeque<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct Seen {
+    pub rows: Vec<String>,
+    pub app_cursor: bool,
+    /// Codex shows the cursor in its input line, and takes it away for a menu.
+    pub cursor_shown: bool,
 }
 
 impl State {

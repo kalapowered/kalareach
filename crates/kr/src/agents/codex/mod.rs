@@ -14,6 +14,7 @@ mod asks;
 mod follow;
 mod items;
 mod link;
+mod menus;
 mod palette;
 #[cfg(unix)]
 mod relay;
@@ -28,7 +29,7 @@ use crate::hub::{Cx, Done};
 use crate::system::Program;
 use crate::term::{Marked, View};
 use kr_wire::{Got, When, Why};
-use shared::Shared;
+use shared::{Seen, Shared};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
@@ -144,7 +145,17 @@ impl Codex {
         Codex { shared, say, tasks: [follow, talk] }
     }
 
-    pub fn output(&mut self, _cx: &Cx, _view: &View, _at: u64, _bytes: &[u8], _marks: &[Marked]) {}
+    pub fn output(&mut self, _cx: &Cx, view: &View, _at: u64, _bytes: &[u8], _marks: &[Marked]) {
+        self.shown(view);
+    }
+
+    pub fn shown(&mut self, view: &View) {
+        self.shared.state().seen = Seen {
+            rows: view.text_rows(),
+            app_cursor: view.app_cursor(),
+            cursor_shown: view.cursor_shown(),
+        };
+    }
 
     pub fn say(&self, text: &str, files: &[String], when: When, done: Done) {
         let (text, files) = (text.to_owned(), files.to_vec());

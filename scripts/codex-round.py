@@ -579,17 +579,74 @@ def resume_last(r):
     leave_codex(r)
 
 
+def card(r, says, seconds=30):
+    """The piece of the screen that a phone gets when a menu of Codex's waits."""
+
+    def open_card():
+        for ask in r.main.status()["asks"]:
+            if ask["what"]["is"] == "in_terminal" and says in ask["what"]["text"]:
+                return ask
+
+    ask = wait(f"the card: {says}", open_card, seconds)
+    what = ask["what"]
+    assert what["rows"] and "enter" in what["keys"] and "esc" in what["keys"], what
+    assert r.session()["state"]["is"] == "needs_you"
+    return ask
+
+
+def tap(r, ask, key):
+    """A key on the card, as soon as the screen is what the phone has."""
+
+    def done():
+        now = next((a for a in r.main.status()["asks"] if a["id"] == ask["id"]), ask)
+        answer = {"is": "key", "key": key, "seen": now["what"]["seen"]}
+        return r.main.call(do="answer", ask=ask["id"], answer=answer)["got"] == "done"
+
+    wait(f"the key {key}", done, 10)
+
+
 def trust(r):
-    """A dialog that only the terminal can answer says so on the phone."""
+    """The question about a new folder is answered from the phone."""
     keys(f"cd '{other}' && clear && codex", "Enter")
-    ask = r.asked("in_terminal", 30)
-    wait("the question at the desk", lambda: "trust" in screen().lower(), 10)
-    assert r.session()["state"]["is"] == "needs_you", ask
-    keys("Enter")
+    ask = card(r, "trust this folder")
+    tap(r, ask, "enter")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     r.no_asks()
     leave_codex(r)
     keys(f"cd '{work}' && clear", "Enter")
+
+
+def menus(r):
+    """Codex's other menus reach the phone within seconds, and keys from there work."""
+
+    def shown(command, says, key=None):
+        began = time.time()
+        keys(f"cd '{work}' && clear && {command}", "Enter")
+        ask = card(r, says)
+        print(f"    {says}: {time.time() - began:.1f} s after the command", flush=True)
+        if key:
+            tap(r, ask, key)
+            wait("its buttons", lambda: r.button("codex/new"), 60)
+            r.no_asks()
+            leave_codex(r)
+        else:
+            keys("C-c")
+            wait("the shell", lambda: r.session()["app"] != "codex", 30)
+            r.no_asks()
+
+    latest = os.path.join(codex_home, "version.json")
+    with open(latest, "w") as file:
+        checked = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        json.dump({"latest_version": "99.0.0", "last_checked_at": checked}, file)
+    shown("codex -c check_for_update_on_startup=true", "offers an update", "esc")
+    os.remove(latest)
+    hook = '[{hooks=[{type="command", command="true"}]}]'
+    shown(f"codex -c 'hooks.SessionStart={hook}'", "new hooks", "esc")
+    shown("codex -c model=gpt-5.4-mini", "model is gone", "enter")
+    shown("codex resume", "list of conversations", "esc")
+    empty = os.path.join(base, "signed-out")
+    os.makedirs(empty, exist_ok=True)
+    shown(f"CODEX_HOME='{empty}' codex", "sign in")
 
 
 def made_files(r):
@@ -796,7 +853,8 @@ STEPS = [
     talk, phone_allows, phone_denies, desk_allows, desk_denies, question, plan, queue, stop,
     send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
-    made_files, trust, other_asking_tools, chosen_permissions, used_up_limit, plain, script, started_from_phone, server_dies,
+    made_files, trust, menus, other_asking_tools, chosen_permissions, used_up_limit, plain, script,
+    started_from_phone, server_dies,
     killed,
 ]
 

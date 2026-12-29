@@ -183,8 +183,7 @@ impl Front {
             Front::Shell(shell) => shell.shown(cx, view),
             Front::Screen(screen) => screen.shown(cx, view),
             Front::Claude(claude) => claude.shown(view),
-            // It publishes what it knows as soon as it has joined `kr codex`.
-            Front::Codex(_) => {}
+            Front::Codex(codex) => codex.shown(view),
             // Its palette goes out when it has found the conversation on the screen.
             Front::OpenCode(_) => {}
         }

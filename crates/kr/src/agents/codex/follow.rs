@@ -7,14 +7,15 @@ use super::link::{Down, Thread, Up};
 use super::palette::{self, Catalog};
 use super::shared::Shared;
 use super::waiting::{self, Answered, For, Waiting};
-use super::{asks, items};
+use super::{asks, items, menus};
 use crate::agents::claude::links::{self, Links};
 use crate::agents::made;
+use crate::agents::terminal_card::TerminalCard;
 use crate::hub::Cx;
 use crate::hub::now;
 use kr_wire::{AskWhat, SessionState, TodoEntry, TodoState, What};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -25,8 +26,8 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, tim
 
 /// How often text that is being written reaches the phones.
 const FLUSH: Duration = Duration::from_millis(150);
-/// A screen that has no conversation by then is asking something of its own.
-const QUIET: Duration = Duration::from_secs(4);
+/// How often it looks for a menu of Codex's and for new ports.
+const LOOK: Duration = Duration::from_millis(500);
 const HISTORY: usize = 200;
 /// The most items that the server gives at once.
 const PAGE: usize = 100;
@@ -34,7 +35,6 @@ const PAGE: usize = 100;
 const LINKS: usize = 32;
 /// The most of a command's output that is kept.
 const OUTPUT: usize = 256 * 1024;
-const TERMINAL: &str = "terminal";
 const PLAN: &str = "plan";
 
 /// What the module's own tasks bring back.
@@ -82,7 +82,9 @@ struct Follow {
     going: HashMap<String, Value>,
     dirty: HashSet<String>,
     flush: Option<Instant>,
-    quiet: Option<Instant>,
+    /// Requests that only the screen at the desk can answer, by their ids, and what each asks.
+    desk: BTreeMap<String, String>,
+    card: TerminalCard,
     /// The server's messages that wait until the history is in.
     loading: Option<Vec<Value>>,
     catalog: Catalog,
@@ -121,7 +123,8 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         going: HashMap::new(),
         dirty: HashSet::new(),
         flush: None,
-        quiet: None,
+        desk: BTreeMap::new(),
+        card: TerminalCard::default(),
         loading: None,
         catalog: Catalog::default(),
         links: HashMap::new(),
@@ -148,7 +151,7 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         let mut writing = JoinSet::new();
         writing.spawn(writer);
         let mut lines = BufReader::new(read).lines();
-        let mut look = interval(Duration::from_secs(1));
+        let mut look = interval(LOOK);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
@@ -158,8 +161,8 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
                 },
                 Some(news) = inbox.recv() => follow.news(news),
                 () = at(follow.flush) => follow.flush(),
-                () = at(follow.quiet) => follow.ask_for_the_terminal(),
                 _ = look.tick() => {
+                    follow.look_for_a_menu();
                     if follow.ports.due() {
                         follow.look_at_ports(News::Ports);
                     }
@@ -173,6 +176,8 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
             }
         }
         follow.shared.disconnected();
+        follow.card.withdraw();
+        follow.desk.clear();
         follow.loading = None;
     }
 }
@@ -210,9 +215,7 @@ impl Follow {
                     pending.iter().map(|request| request["id"].to_string()).collect();
                 self.asks
                     .retain(|key, _| ids.contains(key) || key.starts_with("q:") || key == PLAN);
-                if thread.is_none() {
-                    self.quiet = Some(Instant::now() + QUIET);
-                }
+                self.desk.retain(|key, _| ids.contains(key));
                 self.open(thread, true);
                 for request in pending {
                     self.later(request);
@@ -259,6 +262,7 @@ impl Follow {
             }
             self.note = self.switched;
             self.reviewing = false;
+            self.desk.clear();
             self.going.clear();
             self.dirty.clear();
             self.words.clear();
@@ -280,8 +284,6 @@ impl Follow {
             state.thread = Some(thread);
             state.opened += 1;
         }
-        self.quiet = None;
-        self.asks.remove(TERMINAL);
         if new || again {
             self.loading = Some(Vec::new());
             self.load_history(id);
@@ -403,7 +405,9 @@ impl Follow {
         let params = message["params"].take();
         match method.as_str() {
             "serverRequest/resolved" => {
-                self.asks.remove(&params["requestId"].to_string());
+                let key = params["requestId"].to_string();
+                self.desk.remove(&key);
+                self.asks.remove(&key);
                 return;
             }
             "account/rateLimits/updated" => {
@@ -659,6 +663,7 @@ impl Follow {
         }
         self.flush();
         self.going.clear();
+        self.desk.clear();
         // Codex's screen lets go of the questions that it asked in passing, and so do we.
         self.asks.retain(|key, _| !key.starts_with("q:"));
         match turn["status"].as_str().unwrap_or_default() {
@@ -726,6 +731,11 @@ impl Follow {
         // The folder that the ask is shown under. Any other one is named in the ask.
         let folder = self.cx.info().map(|info| info.folder).unwrap_or_default();
         let Some((what, kind)) = asks::ask(method, params, item, &folder) else { return };
+        // The screen shows it, and the card shows the screen with its keys.
+        if let AskWhat::InTerminal { text, .. } = what {
+            self.desk.insert(key, text);
+            return;
+        }
         let number = id.as_str().map_or_else(|| key.clone(), str::to_owned);
         let thread = params["threadId"].as_str().map(str::to_owned);
         self.wait(key, number, what, For::Request { id, kind, thread });
@@ -757,10 +767,20 @@ impl Follow {
         }
     }
 
-    fn ask_for_the_terminal(&mut self) {
-        self.quiet = None;
-        let what = AskWhat::in_terminal("Codex is waiting for you in the terminal.");
-        self.wait(TERMINAL.into(), format!("{TERMINAL}-{}", now()), what, For::Terminal);
+    /// Puts a menu of Codex's on the phone, if no ask of ours says what it waits for.
+    fn look_for_a_menu(&mut self) {
+        if !self.asks.is_empty() {
+            self.card.withdraw();
+            return;
+        }
+        let seen = self.shared.state().seen.clone();
+        let asked = self.desk.values().next().map(String::as_str);
+        let waits = asked.or_else(|| {
+            let free = seen.cursor_shown || self.since.is_some();
+            if free { None } else { menus::name(&seen.rows) }
+        });
+        let keys_to = (seen.app_cursor, self.group);
+        self.card.look(&self.cx, &seen.rows, keys_to, "Codex", waits);
     }
 
     fn wait(&mut self, key: String, number: String, what: AskWhat, wanted: For) {
