@@ -11,7 +11,7 @@ use kr_wire::{Answer, Ask, AskOver, Event, Got, Why};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::{broadcast, oneshot};
 use tokio::time::timeout;
 
 /// How long the agent has to take an answer before the phone hears that it didn't work.
@@ -31,12 +31,29 @@ impl Reply {
     }
 }
 
+/// Which phone gave which answer. A phone that lost the reply sends the same again.
+type From = Option<(String, Answer)>;
+
+struct Open {
+    ask: Ask,
+    /// Gone while an answer is on its way to the agent.
+    to: Option<oneshot::Sender<Reply>>,
+    /// Whose answer is on its way.
+    from: From,
+}
+
+/// How an ask ended, for an answer that comes too late.
+struct Over {
+    ask: String,
+    how: AskOver,
+    /// The answer that the agent took, if it was a phone's.
+    from: From,
+}
+
 #[derive(Default)]
 pub struct Asks {
-    /// The sender is gone while an answer is on its way to the agent.
-    open: BTreeMap<String, (Ask, Option<oneshot::Sender<Reply>>)>,
-    /// How the last ones ended, for an answer that comes too late.
-    over: Vec<(String, AskOver)>,
+    open: BTreeMap<String, Open>,
+    over: Vec<Over>,
 }
 
 impl Asks {
@@ -44,13 +61,13 @@ impl Asks {
     pub fn waiting(&self, session: &str) -> Option<&Ask> {
         self.open
             .values()
-            .map(|(ask, _)| ask)
+            .map(|open| &open.ask)
             .filter(|ask| ask.session == session)
             .min_by_key(|ask| ask.since)
     }
 
     pub fn open(&self) -> Vec<Ask> {
-        let mut asks: Vec<Ask> = self.open.values().map(|(ask, _)| ask.clone()).collect();
+        let mut asks: Vec<Ask> = self.open.values().map(|open| open.ask.clone()).collect();
         asks.sort_by_key(|ask| ask.since);
         asks
     }
@@ -73,7 +90,7 @@ impl AskTicket {
 
     /// The person answered in the program itself.
     pub fn answered_here(self, reply: impl Into<String>) {
-        self.hub.ask_over(&self.id, AskOver::Answered { by: None, reply: reply.into() });
+        self.hub.ask_over(&self.id, AskOver::Answered { by: None, reply: reply.into() }, None);
     }
 }
 
@@ -87,12 +104,14 @@ impl Drop for AskTicket {
 struct Ending<'a> {
     hub: &'a Hub,
     id: &'a str,
-    over: AskOver,
+    how: AskOver,
+    from: From,
 }
 
 impl Drop for Ending<'_> {
     fn drop(&mut self) {
-        self.hub.ask_over(self.id, std::mem::replace(&mut self.over, AskOver::Gone));
+        let how = std::mem::replace(&mut self.how, AskOver::Gone);
+        self.hub.ask_over(self.id, how, self.from.take());
     }
 }
 
@@ -102,7 +121,8 @@ impl Hub {
         let (send, receive) = oneshot::channel();
         let id = ask.id.clone();
         let session = ask.session.clone();
-        self.state().asks.open.insert(id.clone(), (ask.clone(), Some(send)));
+        let open = Open { ask: ask.clone(), to: Some(send), from: None };
+        self.state().asks.open.insert(id.clone(), open);
         self.send(Event::Ask { ask });
         self.update(&session, |_| {});
         AskTicket { hub: self.clone(), id, reply: Some(receive) }
@@ -111,56 +131,94 @@ impl Hub {
     /// Whoever asked is done with it. If an answer is on its way to them, `answer` says how it
     /// ended: they have taken it, and may have dropped the ticket before it knows.
     fn ask_dropped(&self, id: &str) {
-        if self.state().asks.open.get(id).is_some_and(|(_, asker)| asker.is_some()) {
-            self.ask_over(id, AskOver::Gone);
+        if self.state().asks.open.get(id).is_some_and(|open| open.to.is_some()) {
+            self.ask_over(id, AskOver::Gone, None);
         }
     }
 
     /// Only the first call for an ask counts.
-    fn ask_over(&self, id: &str, over: AskOver) {
+    fn ask_over(&self, id: &str, how: AskOver, from: From) {
         let mut state = self.state();
-        let Some((ask, _)) = state.asks.open.remove(id) else { return };
-        state.asks.over.push((id.to_owned(), over.clone()));
+        let Some(open) = state.asks.open.remove(id) else { return };
+        state.asks.over.push(Over { ask: id.to_owned(), how: how.clone(), from });
         if state.asks.over.len() > 200 {
             state.asks.over.remove(0);
         }
-        self.send(Event::AskOver { ask: id.to_owned(), over });
+        self.send(Event::AskOver { ask: id.to_owned(), over: how });
         drop(state);
-        self.update(&ask.session, |_| {});
+        self.update(&open.ask.session, |_| {});
     }
 
     pub(super) async fn answer(&self, who: &Who, id: &str, answer: Answer) -> Got {
-        let by = match who {
-            Who::Phone { name, .. } => Some(name.clone()),
-            Who::Here => None,
+        let (by, from) = match who {
+            Who::Phone { id, name } => (Some(name.clone()), Some((id.clone(), answer.clone()))),
+            Who::Here => (None, None),
         };
-        let over = AskOver::Answered { by, reply: in_words(&answer) };
-        let Some(asker) = self.state().asks.open.get_mut(id).and_then(|(_, asker)| asker.take())
-        else {
-            return self.too_late(id);
+        let (asker, again) = {
+            let mut state = self.state();
+            let Some(open) = state.asks.open.get_mut(id) else {
+                drop(state);
+                return self.too_late(id, &from);
+            };
+            match open.to.take() {
+                Some(asker) => {
+                    open.from.clone_from(&from);
+                    (Some(asker), None)
+                }
+                // The same answer again, while the first is on its way: it ends the same way.
+                None if from.is_some() && open.from == from => {
+                    (None, Some(self.changes.subscribe()))
+                }
+                None => return answering(),
+            }
         };
-        let mut ending = Ending { hub: self, id, over: AskOver::Gone };
+        if let Some(changes) = again {
+            let _ = timeout(TAKE, ended(changes, id)).await;
+        }
+        let Some(asker) = asker else { return self.too_late(id, &from) };
+        let how = AskOver::Answered { by, reply: in_words(&answer) };
+        let mut ending = Ending { hub: self, id, how: AskOver::Gone, from: None };
         let (taken, wait) = oneshot::channel();
         if asker.send(Reply { answer, who: who.clone(), taken }).is_ok()
             && matches!(timeout(TAKE, wait).await, Ok(Ok(())))
         {
-            ending.over = over;
+            (ending.how, ending.from) = (how, from);
             return Got::Done;
         }
         no(Why::Gone, "It doesn't wait for an answer any more.")
     }
 
-    fn too_late(&self, id: &str) -> Got {
+    fn too_late(&self, id: &str, from: &From) -> Got {
         let state = self.state();
         if state.asks.open.contains_key(id) {
-            return no(Why::AlreadyAnswered, "Somebody else is answering this right now.");
+            return answering();
         }
-        match state.asks.over.iter().rev().find(|(old, _)| old == id) {
-            Some((_, AskOver::Answered { by, reply })) => {
+        match state.asks.over.iter().rev().find(|over| over.ask == id) {
+            // It worked the first time, and the phone never heard.
+            Some(over) if from.is_some() && over.from == *from => Got::Done,
+            Some(Over { how: AskOver::Answered { by, reply }, .. }) => {
                 let by = by.as_deref().unwrap_or("somebody at the computer");
                 no(Why::AlreadyAnswered, &format!("Already answered by {by}: {reply}."))
             }
             _ => no(Why::Gone, "It doesn't wait for an answer any more."),
+        }
+    }
+}
+
+fn answering() -> Got {
+    no(Why::AlreadyAnswered, "Somebody else is answering this right now.")
+}
+
+/// Returns when this ask has ended.
+async fn ended(mut changes: broadcast::Receiver<Event>, id: &str) {
+    loop {
+        match changes.recv().await {
+            Ok(Event::AskOver { ask, .. }) if ask == id => return,
+            // Too many changes to read them all. The answer is in what is kept.
+            Err(broadcast::error::RecvError::Lagged(_) | broadcast::error::RecvError::Closed) => {
+                return;
+            }
+            Ok(_) => {}
         }
     }
 }
@@ -185,11 +243,8 @@ mod tests {
     use super::*;
     use kr_wire::{AskWhat, Machine, MachineSettings, Os};
 
-    /// The asker is done with its ticket as soon as it has passed the answer on, before `answer`
-    /// runs again. The other phones must still hear who answered.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_ticket_dropped_at_once_keeps_the_answer() {
-        let machine = Machine {
+    fn hub() -> Arc<Hub> {
+        Hub::new(Machine {
             id: String::new(),
             name: "test".into(),
             os: Os::Linux,
@@ -199,10 +254,11 @@ mod tests {
             can_show_windows: false,
             updating: false,
             settings: MachineSettings::default(),
-        };
-        let hub = Hub::new(machine);
-        let (_, mut events) = hub.watch();
-        let mut ticket = hub.ask(Ask {
+        })
+    }
+
+    fn ask(hub: &Arc<Hub>) -> AskTicket {
+        hub.ask(Ask {
             id: "a".into(),
             session: "s".into(),
             app: String::new(),
@@ -210,11 +266,33 @@ mod tests {
             folder: String::new(),
             since: 0,
             what: AskWhat::Unknown,
-        });
-        let asker = tokio::spawn(async move {
-            ticket.reply().await.expect("an answer").taken();
-        });
-        let got = hub.answer(&Who::Here, "a", Answer::Allow { always: None }).await;
+        })
+    }
+
+    /// Takes the answer and is done with the ticket at once.
+    async fn take(mut ticket: AskTicket) {
+        ticket.reply().await.expect("an answer").taken();
+    }
+
+    fn phone(id: &str) -> Who {
+        Who::Phone { id: id.into(), name: format!("Phone {id}") }
+    }
+
+    const ALLOW: Answer = Answer::Allow { always: None };
+    const DENY: Answer = Answer::Deny { say: None };
+
+    fn refused(got: &Got) -> bool {
+        matches!(got, Got::No { failure } if failure.why == Why::AlreadyAnswered)
+    }
+
+    /// The asker is done with its ticket as soon as it has passed the answer on, before `answer`
+    /// runs again. The other phones must still hear who answered.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_ticket_dropped_at_once_keeps_the_answer() {
+        let hub = hub();
+        let (_, mut events) = hub.watch();
+        let asker = tokio::spawn(take(ask(&hub)));
+        let got = hub.answer(&Who::Here, "a", ALLOW).await;
         asker.await.unwrap();
         assert_eq!(got, Got::Done);
         let over = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
@@ -222,5 +300,46 @@ mod tests {
             _ => None,
         });
         assert_eq!(over, Some(AskOver::Answered { by: None, reply: "Allowed".into() }));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_same_answer_again_is_done() {
+        let hub = hub();
+        let asker = tokio::spawn(take(ask(&hub)));
+        assert_eq!(hub.answer(&phone("1"), "a", ALLOW).await, Got::Done);
+        asker.await.unwrap();
+        assert_eq!(hub.answer(&phone("1"), "a", ALLOW).await, Got::Done);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_same_answer_while_the_first_is_on_its_way_waits_for_its_end() {
+        let hub = hub();
+        let mut ticket = ask(&hub);
+        let asker = tokio::spawn(async move {
+            let reply = ticket.reply().await.expect("an answer");
+            tokio::task::yield_now().await;
+            reply.taken();
+        });
+        let (from, other) = (phone("1"), phone("2"));
+        let (first, again, another) = tokio::join!(
+            hub.answer(&from, "a", ALLOW),
+            hub.answer(&from, "a", ALLOW),
+            hub.answer(&other, "a", ALLOW),
+        );
+        asker.await.unwrap();
+        assert_eq!((first, again), (Got::Done, Got::Done));
+        assert!(refused(&another), "{another:?}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn another_answer_or_phone_is_too_late() {
+        let hub = hub();
+        let asker = tokio::spawn(take(ask(&hub)));
+        assert_eq!(hub.answer(&phone("1"), "a", ALLOW).await, Got::Done);
+        asker.await.unwrap();
+        for (who, answer) in [(phone("1"), DENY), (phone("2"), ALLOW), (Who::Here, ALLOW)] {
+            let got = hub.answer(&who, "a", answer).await;
+            assert!(refused(&got), "{got:?}");
+        }
     }
 }
