@@ -18,12 +18,16 @@ struct KeyRow: View {
             HStack(spacing: 6) {
                 key("esc", "Escape") { terminal.press("\u{1B}") }
                 key("tab", "Tab") { terminal.press("\t") }
+                key("⇧tab", "Shift Tab") { terminal.press("\u{1B}[Z") }
                 stick("ctrl", "Control", terminal.ctrl) { terminal.tap(ctrl: true) }
-                stick("alt", "Alt", terminal.alt) { terminal.tap(ctrl: false) }
                 Arrows(terminal: terminal, held: $held)
+                // Enter and Shift Tab answer a dialog and change an agent's mode without the keyboard.
+                key("⏎", "Enter") { terminal.press("\r") }
+                stick("alt", "Alt", terminal.alt) { terminal.tap(ctrl: false) }
                 ForEach(extras, id: \.name) { extra in
                     key(extra.label, extra.name) { terminal.press(extra.send) }
                 }
+                more
                 key(symbol: "doc.on.clipboard", "Paste") { terminal.paste() }
                 key(symbol: keyboard ? "keyboard.chevron.compact.down" : "keyboard",
                     keyboard ? "Hide keyboard" : "Show keyboard") {
@@ -55,13 +59,35 @@ struct KeyRow: View {
     private var extras: [(label: String, name: String, send: String)] {
         switch session?.app {
         case "claude", "codex":
-            [("⇧tab", "Shift Tab", "\u{1B}[Z"), ("/", "Slash", "/"), ("^C", "Control C", "\u{03}")]
+            [("/", "Slash", "/"), ("^C", "Control C", "\u{03}")]
         case "nano":
             [("^O", "Save", "\u{0F}"), ("^X", "Exit", "\u{18}"), ("^W", "Search", "\u{17}"), ("^K", "Cut line", "\u{0B}")]
         default:
             [("^C", "Control C", "\u{03}"), ("|", "Pipe", "|"), ("~", "Tilde", "~"), ("/", "Slash", "/"), ("-", "Dash", "-")]
         }
     }
+
+    /// The keys a phone keyboard doesn't have.
+    private var more: some View {
+        Menu {
+            Button("Home") { terminal.press(.home) }
+            Button("End") { terminal.press(.end) }
+            Button("Page Up") { terminal.press("\u{1B}[5~") }
+            Button("Page Down") { terminal.press("\u{1B}[6~") }
+            Button("Delete forward") { terminal.press("\u{1B}[3~") }
+            Menu("Function keys") {
+                ForEach(Array(Self.functionKeys.enumerated()), id: \.offset) { number, send in
+                    Button("F\(number + 1)") { terminal.press(send) }
+                }
+            }
+        } label: {
+            cap(Text("more"))
+        }
+        .accessibilityLabel("More keys")
+    }
+
+    private static let functionKeys = ["OP", "OQ", "OR", "OS", "[15~", "[17~", "[18~", "[19~", "[20~", "[21~", "[23~", "[24~"]
+        .map { "\u{1B}" + $0 }
 
     private func key(_ label: String, _ name: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { cap(Text(label)) }

@@ -139,7 +139,8 @@ final class TerminalController {
         typed(ArraySlice(Array(text.utf8)))
     }
 
-    enum Arrow: String { case up = "A", down = "B", right = "C", left = "D" }
+    /// The keys that move the cursor. Home and End are sent the same way as the arrows.
+    enum Arrow: String { case up = "A", down = "B", right = "C", left = "D", home = "H", end = "F" }
 
     func press(_ arrow: Arrow) {
         let modifier = 1 + (alt != .off ? 2 : 0) + (ctrl != .off ? 4 : 0)
