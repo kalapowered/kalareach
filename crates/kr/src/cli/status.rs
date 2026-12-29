@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! `kr status`: is it on, which phones can get in, what runs here, and what waits for an answer.
+//! `kr status`: is it on and in reach, which phones can get in, what runs here, and what waits for
+//! an answer.
 
 use super::out::{self, Tone, clean, paint};
 use crate::hub::client::{self, Main};
 use crate::hub::{FromMain, Listed, Status, Staying, ToMain, now};
+use crate::link::Reach;
 use crate::{paths, update};
 use kr_wire::{Phone, Session, SessionKind, SessionState};
 use std::fmt::Write;
@@ -35,8 +37,26 @@ pub fn fetch() -> anyhow::Result<Status> {
 fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
     let mut text = String::new();
     let machine = &status.machine;
-    let on = paint("on", Tone::Good, colours);
-    let _ = writeln!(text, "KalaReach is {on}.");
+    // That it is on is no use to somebody whose phone can't get here, so that is said instead.
+    let lost = match status.reach {
+        Reach::Ok => None,
+        Reach::NoNetwork { since } => Some((
+            "Your phones can't reach this computer right now. It has had no network for",
+            since,
+        )),
+        Reach::NoRelay { since } => Some((
+            "Your phones may not reach this computer right now. It hasn't reached KalaReach's \
+             server for",
+            since,
+        )),
+    };
+    let _ = match lost {
+        None => writeln!(text, "KalaReach is {}.", paint("on", Tone::Good, colours)),
+        Some((why, since)) => {
+            let line = format!("{why} {}.", out::length(now.saturating_sub(since)));
+            writeln!(text, "{}", paint(&line, Tone::Look, colours))
+        }
+    };
 
     if status.phones.is_empty() {
         let _ = writeln!(text, "\nNo phone can get in yet. Type kr pair to add one.");
@@ -237,7 +257,7 @@ mod tests {
     fn one_phone_and_three_sessions() {
         let needs = SessionState::NeedsYou { since: NOW - 40_000 };
         let working = SessionState::Working { since: NOW - 180_000 };
-        let status = Status {
+        let mut status = Status {
             awake: Staying::default(),
             machine: Machine {
                 id: String::new(),
@@ -285,7 +305,7 @@ mod tests {
                 here: true,
                 this: false,
             }],
-            reach: crate::link::Reach::default(),
+            reach: Reach::default(),
             tried: Some(NOW - 300_000),
         };
         let expected = "\
@@ -303,5 +323,12 @@ Sessions
 Answer on your phone, or type kr open 1.
 ";
         assert_eq!(draw(&status, false, NOW, false), expected);
+
+        status.reach = Reach::NoNetwork { since: NOW - 180_000 };
+        let text = draw(&status, false, NOW, false);
+        assert_eq!(
+            text.lines().next().unwrap(),
+            "Your phones can't reach this computer right now. It has had no network for 3 min."
+        );
     }
 }
