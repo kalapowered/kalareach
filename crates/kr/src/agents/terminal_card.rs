@@ -4,7 +4,6 @@
 //! phone gets that piece of the screen as it is, and can press keys on it. Nothing on it is read as
 //! an answer, and no key is typed that a person didn't press.
 
-use super::codex::menus;
 use super::no;
 use crate::hub::{AskTicket, Cx, Tap};
 use crate::system;
@@ -60,6 +59,9 @@ fn buys(rows: &[String]) -> bool {
 pub struct TerminalCard {
     since: Option<Instant>,
     up: Option<Up>,
+    /// A digit that on the screen at hand only moves to its choice: Enter goes in with it, so that
+    /// its button does what it says.
+    pub confirms: Option<char>,
 }
 
 struct Up {
@@ -173,8 +175,7 @@ impl TerminalCard {
                             let _ = tap.done.send(no(Why::NotNow, text));
                         }
                         Some(mut bytes) => {
-                            // A tap on the choice is the person's yes, so Enter goes with it.
-                            if up.headline == menus::TRUST && tap.key == "1" {
+                            if self.confirms.is_some_and(|digit| tap.key == digit.to_string()) {
                                 bytes.push(b'\r');
                             }
                             up.pressed = Some((seen, Instant::now()));

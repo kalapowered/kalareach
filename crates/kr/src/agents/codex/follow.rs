@@ -815,8 +815,10 @@ impl Follow {
             if free { None } else { menus::name(&seen.rows) }
         });
         let keys_to = (seen.app_cursor, self.group);
-        let (shown, cut) = (menus::dialog(&seen.rows), !menus::top_in_view(&seen.rows));
-        self.card.look(&self.cx, shown, keys_to, "Codex", waits, cut);
+        let cut = !menus::top_in_view(&seen.rows) || menus::only_back(&seen.rows);
+        let shown = menus::marked(menus::dialog(&seen.rows));
+        self.card.confirms = menus::confirms(&shown);
+        self.card.look(&self.cx, &shown, keys_to, "Codex", waits, cut);
     }
 
     fn wait(

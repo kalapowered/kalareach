@@ -4,16 +4,19 @@
 //! trust, sign-in and the like, and where its dialog begins. The phone shows that piece of the screen
 //! with its keys.
 
-/// The one menu of Codex's where a number only marks a yes, which Enter alone gives, so that no
-/// stray reply of a terminal can.
-pub const TRUST: &str = "Codex asks whether you trust this folder.";
-
 /// Words on the screen, and what to call it.
-const KNOWN: [(&str, &str); 9] = [
+const KNOWN: [(&str, &str); 13] = [
     // Not its title, which a note in the conversation repeats.
     ("Skip until next version", "Codex offers an update."),
-    ("Trust this folder?", TRUST),
-    ("Sign in with", "Codex needs you to sign in."),
+    ("Trust this folder?", "Codex asks whether you trust this folder."),
+    // The steps of the first start. A sign-in through the browser ends at an address of the
+    // computer, which a phone can't open: Codex's other way works from anywhere. These two come
+    // before "Sign in with", which both screens say too.
+    (CODE, "Open the link and enter the code. Codex goes on by itself."),
+    (BROWSER, "A phone can't finish this one. Press Esc, then Sign in with Device Code."),
+    ("Paste or type your API key", "Open the terminal to type your API key."),
+    ("Sign in with", "Codex needs you to sign in. From a phone, choose Sign in with Device Code."),
+    ("Sign in another way", "Codex needs you to sign in."),
     ("Hooks need review", "Codex asks you to look at new hooks."),
     ("Lifecycle hooks from config", "Codex shows its hooks."),
     ("Approaching rate limits", "Codex says that you are near your usage limit."),
@@ -21,6 +24,55 @@ const KNOWN: [(&str, &str); 9] = [
     ("Resume a previous session", "Codex shows its list of conversations."),
     ("is no longer available", "Codex says that your model is gone."),
 ];
+
+/// Codex waits while the person signs in somewhere else: with a code, or in a browser.
+const CODE: &str = "Enter this one-time code";
+const BROWSER: &str = "Finish signing in via your browser";
+
+/// On such a screen only Esc does anything, although its two steps have numbers.
+pub fn only_back(rows: &[String]) -> bool {
+    rows.iter().any(|row| row.contains(CODE) || row.contains(BROWSER))
+}
+
+/// Entries that Codex lets no digit alone take, so that no stray reply of a terminal can say yes:
+/// the digit only moves the mark to them. The same in every version that writes them so.
+const NEEDS_ENTER: [&str; 7] = [
+    "Trust and continue",
+    "Trust all and continue",
+    "Use non-admin sandbox",
+    "Use Codex with non-admin sandbox",
+    "Acknowledge findings and continue",
+    "Update and exit",
+    "Discard and exit",
+];
+
+/// The digit of such an entry on these rows. Enter has to follow it, so that its button does what
+/// it says.
+pub fn confirms(rows: &[String]) -> Option<char> {
+    rows.iter().find_map(|row| {
+        let row = row.trim_start_matches(|c: char| c.is_whitespace() || c == '›');
+        let digit = row.chars().next().filter(char::is_ascii_digit)?;
+        let label = row[1..].strip_prefix(". ")?;
+        let named = NEEDS_ENTER.iter().any(|entry| {
+            // Alone, or before what it says about itself.
+            let rest = label.strip_prefix(entry);
+            rest.is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with("  ") || rest.starts_with(" (")
+            })
+        });
+        named.then_some(digit)
+    })
+}
+
+/// The sign-in screens mark the chosen line with ">", where Codex elsewhere and the phone's buttons
+/// have "›".
+pub fn marked(rows: &[String]) -> Vec<String> {
+    let mark = |row: &String| match row.strip_prefix("> ") {
+        Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => format!("› {rest}"),
+        _ => row.clone(),
+    };
+    rows.iter().map(mark).collect()
+}
 
 /// Titles of the dialogs that Codex opens below a conversation, whole and as they begin. Where one
 /// of them stands, it is sure where a dialog begins.
@@ -116,6 +168,46 @@ mod tests {
 
     fn rows(text: &str) -> Vec<String> {
         text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn leads_a_phone_through_the_first_start() {
+        // As Codex 0.180 shows them.
+        let pick = rows(
+            "  Sign in with ChatGPT to use Codex\n\n> 1. Sign in with ChatGPT\n\n  2. Sign in with \
+             Device Code\n\n  3. Sign in another way",
+        );
+        assert!(
+            name(&pick).is_some_and(|called| called.contains("choose Sign in with Device Code"))
+        );
+        assert_eq!(marked(&pick)[2], "› 1. Sign in with ChatGPT");
+        assert!(!only_back(&pick));
+        let code = rows(
+            "  Finish signing in via your browser\n\n  1. Open this link\n\n  2. Enter this one-time \
+             code after you are signed in\n  Press esc to cancel",
+        );
+        assert_eq!(name(&code), Some("Open the link and enter the code. Codex goes on by itself."));
+        assert!(only_back(&code));
+        let browser = rows(
+            "  Finish signing in via your browser\n\n  Press esc and choose Sign in with Device Code.",
+        );
+        assert!(name(&browser).is_some_and(|called| called.starts_with("A phone can't finish")));
+        assert!(only_back(&browser));
+        assert_eq!(confirms(&pick), None);
+    }
+
+    #[test]
+    fn sends_enter_only_where_a_digit_does_not_answer() {
+        let trust = rows("  Trust this folder?\n\n› 1. Trust and continue\n  2. Back to the list");
+        assert_eq!(confirms(&trust), Some('1'));
+        let hooks = rows("  Hooks need review\n› 1. Review hooks\n  2. Trust all and continue");
+        assert_eq!(confirms(&hooks), Some('2'));
+        let sandbox = rows("  2. Use non-admin sandbox (higher risk if prompt injected)");
+        assert_eq!(confirms(&sandbox), Some('2'));
+        // A digit takes these by itself: a second key would answer what comes next.
+        let update = rows("› 1. Update now\n  2. Skip\n  3. Skip until next version");
+        assert_eq!(confirms(&update), None);
+        assert_eq!(confirms(&rows("› 1. Trust and continued work")), None);
     }
 
     #[test]
