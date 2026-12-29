@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
-"""Fails when some commits add an internet address, or a word from a list of blocked ones.
+"""Fails when some commits add an internet address, a link to a Claude Code session, or a word
+from a list of blocked ones.
 
     scripts/check-commits.py [--words <file>] [--authors] <what git log takes, such as HEAD>
 
@@ -9,7 +10,8 @@ list has one word or phrase a line, matched in any case. A short word counts onl
 longer one also inside another word. It says in which commit and file, and never what it found,
 because the log may be public.
 
---authors also reads who made each commit, leaving out the name and address git has here.
+--authors also reads who made each commit. A line of the list that starts with "!" is a name and
+address, as git writes them, that may be there all the same.
 """
 
 import ipaddress
@@ -17,11 +19,15 @@ import re
 import subprocess
 import sys
 
-ADDRESS = re.compile(
-    r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?!\.?[0-9])"
-    r"|(?<![\w:.])[23][0-9a-f]{3}:[0-9a-f:]{2,}(?![\w:])"
-)
-SHARED = ipaddress.ip_network("100.64.0.0/10")
+FOUR = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?!\.?[0-9])")
+# Colons and hex digits, which may have a label in front of them.
+SIX = re.compile(r"[0-9a-f]*(?::[0-9a-f]*){2,}")
+# The ranges that private networks between computers use, which count as ours.
+SHARED = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+# The address of a session somebody had. An id of zeros is a made-up one.
+SESSION = re.compile(r"claude\.ai/code/session_(?=[0-9a-z]*[1-9a-z])")
+# Numbers in these only look like addresses.
+NOT_TEXT = (b".ttf", b".otf", b".png", b".jpg", b".jpeg", b".gif", b".webp", b".icns", b".ico", b".jar")
 
 
 def is_public(text):
@@ -29,12 +35,26 @@ def is_public(text):
         address = ipaddress.ip_address(text)
     except ValueError:
         return False
-    # Version numbers have four parts too, and end like this where a machine's address doesn't.
-    if address.version == 4 and text.endswith(".0"):
+    # A version number like 120.0.0.0 has four parts too.
+    if address.version == 4 and text.endswith(".0.0"):
         return False
-    if address in SHARED:
-        return True
+    if any(address in shared for shared in SHARED):
+        # The range's own first address is no machine, and is written where the range is named.
+        return address not in [shared.network_address for shared in SHARED]
     return address.is_global and not address.is_multicast
+
+
+def has_address(text):
+    if any(is_public(found) for found in FOUR.findall(text)):
+        return True
+    for found in SIX.findall(text):
+        parts = found.split(":")
+        for start in range(len(parts)):
+            # Those on the internet start with 2 or 3, ours between computers with fd7a.
+            rest = ":".join(parts[start:])
+            if re.match(r"(?:[23][0-9a-f]{3}|fd7a):", rest) and is_public(rest):
+                return True
+    return False
 
 
 def one_word(entry):
@@ -50,17 +70,16 @@ def one_word(entry):
     return start + pattern + end
 
 
-def read_words(file):
+def read_list(file):
+    """The pattern for the blocked words, and who may be named as the maker of a commit."""
     with open(file, encoding="utf-8") as lines:
         entries = [line.strip().lower() for line in lines]
     entries = [entry for entry in entries if entry and not entry.startswith("#")]
-    if not entries:
+    words = [entry for entry in entries if not entry.startswith("!")]
+    if not words:
         sys.exit("The list of blocked words is empty.")
-    return entries
-
-
-def pattern(entries):
-    return re.compile("|".join(map(one_word, entries))) if entries else None
+    allowed = [entry[1:] for entry in entries if entry.startswith("!")]
+    return re.compile("|".join(map(one_word, words))), allowed
 
 
 def git(*arguments, read=None):
@@ -81,23 +100,23 @@ def blobs(ids):
 
 def main():
     arguments = sys.argv[1:]
-    entries, authors = [], False
+    words, allowed, authors = None, [], False
     if arguments[:1] == ["--words"]:
-        entries = read_words(arguments[1])
+        words, allowed = read_list(arguments[1])
         arguments = arguments[2:]
     if arguments[:1] == ["--authors"]:
         authors = True
         arguments = arguments[1:]
     if not arguments:
         sys.exit(__doc__)
-    words = pattern(entries)
 
-    def wrong(data, words=words):
+    def wrong(data, addresses=True):
         # Without the zero bytes, so that two bytes a letter reads like one.
         text = data.replace(b"\0", b"").decode(errors="replace").lower()
-        # A font or a picture holds numbers that only look like addresses.
-        if b"\0" not in data and any(is_public(found) for found in ADDRESS.findall(text)):
+        if addresses and has_address(text):
             yield "an internet address"
+        if SESSION.search(text):
+            yield "a session link"
         if words and words.search(text):
             yield "a blocked word"
 
@@ -107,20 +126,19 @@ def main():
         found += [f"{commit.decode().strip()[:10]}: {what} in the message" for what in wrong(message)]
 
     if authors:
-        # Whoever commits here is named on purpose. A machine's own address is not.
-        own = b" ".join(git("config", "--default", "", key) for key in ("user.name", "user.email"))
-        own = own.decode().lower()
-        others = pattern([e for e in entries if not re.search(one_word(e), own)])
-        made = git("log", "--format=%H%x00%an <%ae> %cn <%ce>%x00", *arguments).split(b"\0")
-        for commit, names in zip(made[0::2], made[1::2]):
-            found += [f"{commit.decode().strip()[:10]}: {what} in who made it" for what in wrong(names, others)]
+        made = git("log", "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00", *arguments).split(b"\0")
+        for commit, *people in zip(made[0::3], made[1::3], made[2::3]):
+            for person in people:
+                if person.decode(errors="replace").lower() in allowed:
+                    continue
+                found += [f"{commit.decode().strip()[:10]}: {what} in who made it" for what in wrong(person)]
 
     # Every file a commit adds or changes, also against the first side of a merge.
     raw = git(
         "log", "--format=commit %h", "--raw", "--no-abbrev", "--no-renames",
         "--diff-merges=first-parent", "-z", *arguments,
     ).split(b"\0")
-    changed = {}
+    changed, names = {}, set()
     commit = ""
     at = 0
     while at < len(raw):
@@ -134,17 +152,23 @@ def main():
             mode, blob = entry.split()[1], entry.split()[3].decode()
             path = raw[at + 1]
             at += 1
-            # Not a removal, and not another repository.
-            if blob.strip("0") and mode != b"160000":
-                changed.setdefault(blob, []).append((commit, path))
+            # Not a removal.
+            if blob.strip("0"):
+                names.add((commit, path))
+                # Another repository has a name here and nothing to read.
+                if mode != b"160000":
+                    changed.setdefault(blob, []).append((commit, path))
         at += 1
 
+    def shown(path):
+        # A name that is itself wrong would show what it is that must not be shown.
+        return "a file" if list(wrong(path)) else path.decode(errors="replace")
+
     for blob, data in blobs(list(changed)):
-        whats = list(wrong(data))
         for commit, path in changed[blob]:
-            found += [f"{commit}: {what} in {path.decode(errors='replace')}" for what in whats]
-    for commit, path in {entry for entries in changed.values() for entry in entries}:
-        # Not the name itself, which would show it.
+            text = not path.lower().endswith(NOT_TEXT)
+            found += [f"{commit}: {what} in {shown(path)}" for what in wrong(data, addresses=text)]
+    for commit, path in names:
         found += [f"{commit}: {what} in the name of a file" for what in wrong(path)]
 
     for one in sorted(set(found)):

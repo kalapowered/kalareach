@@ -133,7 +133,7 @@ jobs:
           LIST: ${{ secrets.BLOCKED_WORDS }}
         run: |
           printf '%s' "$LIST" | base64 -d >"$RUNNER_TEMP/list"
-          scripts/check-commits.py --words "$RUNNER_TEMP/list" "$NEW"
+          scripts/check-commits.py --words "$RUNNER_TEMP/list" --authors "$NEW"
       - name: Get the tools, checked against their published sums
         run: |
           cd "$RUNNER_TEMP"
@@ -147,8 +147,10 @@ jobs:
           mkdir tools
           mv gitleaks actionlint cargo-deny-*/cargo-deny tools/
           echo "$PWD/tools" >>"$GITHUB_PATH"
-      # Also what was added while merging, which git leaves out unless asked.
-      - run: gitleaks git . --redact --no-banner --log-opts="--all --diff-merges=first-parent"
+      # Also what was added while merging and files that git takes for binary, which git leaves
+      # out unless asked, and then what the messages say.
+      - run: gitleaks git . --redact --no-banner --log-opts="--all --diff-merges=first-parent --text"
+      - run: git log --all --format=%B | gitleaks stdin --redact --no-banner
       - run: cargo-deny check
       - run: cargo-deny --manifest-path crates/kr-wire/Cargo.toml --config crates/kr-wire/deny.toml check licenses
       - run: actionlint
