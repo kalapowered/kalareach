@@ -5,6 +5,7 @@
 
 package to.kala.reach.ui.session
 
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.gestures.scrollBy
@@ -341,11 +342,13 @@ private fun PaletteRow(commands: Commands, entry: PaletteEntry, pinned: List<Pal
         ) {
             Column(Modifier.weight(1f).padding(vertical = Space.xs)) {
                 Text(command.name, style = Type.bodyStrong, color = if (free) p.ink else p.inkThird)
-                if (command.hint.isNotBlank() && !isKey(command.hint)) Text(command.hint, style = Type.footnote, color = p.inkThird)
+                val more = command.hint.isNotBlank() && !isKey(command.hint) && !command.hint.equals(command.name, ignoreCase = true)
+                if (more) Text(command.hint, style = Type.footnote, color = p.inkThird)
             }
             Spacer(Modifier.width(Space.xs))
             IconAction(
-                Icons.Rounded.PushPin, stringResource(if (entry.pinned) R.string.unpin else R.string.pin),
+                if (entry.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                stringResource(if (entry.pinned) R.string.unpin else R.string.pin),
                 { commands.pin(command, !entry.pinned) },
                 Modifier.semantics { stateDescription = pinState },
                 tint = if (entry.pinned) p.sageText else p.inkThird,
