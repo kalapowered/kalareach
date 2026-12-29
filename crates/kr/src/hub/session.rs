@@ -208,6 +208,11 @@ impl Cx {
     }
 
     /// The text and id of each message of the conversation whose id starts so.
+    /// Whether the conversation holds an item of this id.
+    pub fn has(&self, id: &str) -> bool {
+        self.hub.has_item(&self.session, id)
+    }
+
     pub fn written(&self, id_start: &str) -> Vec<(String, String)> {
         self.hub.written(&self.session, id_start)
     }

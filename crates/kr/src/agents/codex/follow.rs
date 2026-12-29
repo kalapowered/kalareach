@@ -13,22 +13,27 @@ use crate::agents::made;
 use crate::agents::terminal_card::TerminalCard;
 use crate::hub::Cx;
 use crate::hub::now;
+use crate::system;
 use kr_wire::{AskWhat, SessionState, TodoEntry, TodoState, What};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout, timeout_at};
 
 /// How often text that is being written reaches the phones.
 const FLUSH: Duration = Duration::from_millis(150);
 /// How often it looks for a menu of Codex's and for new ports.
 const LOOK: Duration = Duration::from_millis(500);
-const HISTORY: usize = 200;
+/// How many items of an earlier conversation are shown: as far as a phone can scroll back.
+const HISTORY: usize = 1000;
+/// How long the reading of them may take. What has come by then is shown.
+const READING: Duration = Duration::from_secs(10);
 /// The most items that the server gives at once.
 const PAGE: usize = 100;
 /// The most web apps that one terminal is watched for.
@@ -42,6 +47,7 @@ enum News {
     History {
         thread: String,
         items: Vec<Value>,
+        made: Vec<MadeBack>,
     },
     Catalog(Catalog),
     Link {
@@ -320,11 +326,18 @@ impl Follow {
     }
 
     fn load_history(&mut self, thread: String) {
-        let (shared, news) = (self.shared.clone(), self.news.clone());
+        let (shared, news, folder) = (self.shared.clone(), self.news.clone(), self.folder.clone());
+        // The turn that goes on gives its files when it is over.
+        let going = self.shared.state().thread.as_ref().and_then(|thread| thread.turn.clone());
         self.tasks.spawn(async move {
             // A conversation that nothing was said in yet has no history to give.
-            let listed = timeout(Duration::from_secs(10), history(&shared, &thread)).await;
-            let _ = news.send(News::History { thread, items: listed.unwrap_or_default() });
+            let listed = history(&shared, &thread).await;
+            let turns = turns_of(&listed, &folder, going.as_deref());
+            // A disk on a server may not answer, and macOS may ask the person first.
+            let looked = system::aside(move || last_named(turns));
+            let made = timeout(Duration::from_secs(5), looked).await.ok().flatten();
+            let items = listed.into_iter().map(|listed| listed.item).collect();
+            let _ = news.send(News::History { thread, items, made: made.unwrap_or_default() });
         });
     }
 
@@ -354,7 +367,7 @@ impl Follow {
 
     fn news(&mut self, news: News) {
         match news {
-            News::History { thread, items } => {
+            News::History { thread, items, made } => {
                 if self.thread.as_deref() != Some(&thread) {
                     return;
                 }
@@ -373,11 +386,30 @@ impl Follow {
                     // Not a count: a later Codex in this session would write over the note.
                     self.cx.put(self.shared.message_id(), What::Note { text, bad: false });
                 }
-                for item in &items {
+                // The files of turns that the conversation doesn't hold yet. Those it holds keep
+                // the ones that were listed when they happened.
+                let held = |item: &Value| {
+                    let ours = item["clientId"].as_str().filter(|id| id.starts_with("kr-"));
+                    ours.or(item["id"].as_str()).is_some_and(|id| self.cx.has(id))
+                };
+                let mut made: Vec<MadeBack> = made
+                    .into_iter()
+                    .filter(|made| !items[made.items.clone()].iter().any(held))
+                    .collect();
+                made.reverse();
+                for (at, item) in items.iter().enumerate() {
                     let done = item["status"] != "inProgress";
                     self.show(item, done);
                     if !done {
                         self.keep_going(item.clone());
+                    }
+                    // Below the last item of their turn, as when it happened.
+                    while let Some(made) = made.pop_if(|made| made.items.end == at + 1) {
+                        for (number, path) in made.files.iter().enumerate() {
+                            let file = items::file(&path.to_string_lossy());
+                            let id = format!("made-{}-{number}", made.turn);
+                            self.cx.put(id, What::File { file });
+                        }
                     }
                 }
                 for message in self.loading.take().into_iter().flatten() {
@@ -911,8 +943,18 @@ async fn items_of(shared: &Shared, thread: &str, turn: &str) -> Vec<Value> {
     page.map(|entry| entry["item"].take()).collect()
 }
 
+/// An item of a conversation that is read back.
+struct Listed {
+    turn: String,
+    /// When it began and when it was over, in milliseconds, where the server says.
+    at: Option<u64>,
+    till: Option<u64>,
+    item: Value,
+}
+
 /// The last items of a conversation, oldest first.
-async fn history(shared: &Shared, thread: &str) -> Vec<Value> {
+async fn history(shared: &Shared, thread: &str) -> Vec<Listed> {
+    let until = Instant::now() + READING;
     let mut items = Vec::new();
     let mut cursor = Value::Null;
     while items.len() < HISTORY {
@@ -922,9 +964,15 @@ async fn history(shared: &Shared, thread: &str) -> Vec<Value> {
             "sortDirection": "desc",
             "cursor": cursor,
         });
-        let Ok(mut listed) = shared.call("thread/items/list", params).await else { break };
+        let listed = timeout_at(until, shared.call("thread/items/list", params)).await;
+        let Ok(Ok(mut listed)) = listed else { break };
         let page = listed["data"].as_array_mut().into_iter().flatten();
-        items.extend(page.map(|entry| entry["item"].take()));
+        items.extend(page.map(|entry| Listed {
+            turn: entry["turnId"].as_str().unwrap_or_default().to_owned(),
+            at: entry["startedAtMs"].as_u64(),
+            till: entry["completedAtMs"].as_u64(),
+            item: entry["item"].take(),
+        }));
         cursor = listed["nextCursor"].take();
         if cursor.is_null() {
             break;
@@ -934,12 +982,13 @@ async fn history(shared: &Shared, thread: &str) -> Vec<Value> {
     if items.is_empty() {
         // An older conversation keeps its items another way. Asked for that way, a newer one
         // makes Codex warn the person, so which kind this is comes first.
-        let kind = shared.call("thread/read", json!({ "threadId": thread })).await;
-        if !kind.is_ok_and(|read| read["thread"]["historyMode"] != "paginated") {
+        let read = shared.call("thread/read", json!({ "threadId": thread }));
+        let kind = timeout_at(until, read).await;
+        if !matches!(kind, Ok(Ok(read)) if read["thread"]["historyMode"] != "paginated") {
             return items;
         }
         let params = json!({ "threadId": thread, "includeTurns": true });
-        if let Ok(mut read) = shared.call("thread/read", params).await {
+        if let Ok(Ok(mut read)) = timeout_at(until, shared.call("thread/read", params)).await {
             let turns = read["thread"]["turns"].as_array_mut().map(std::mem::take);
             let mut turns = turns.unwrap_or_default();
             // Kept turn by turn, the reviewer's own comes before the review that it is part of.
@@ -950,12 +999,73 @@ async fn history(shared: &Shared, thread: &str) -> Vec<Value> {
                     own.retain(|item| item["type"] != "userMessage");
                 }
             }
-            let each = turns.iter_mut().filter_map(|turn| turn["items"].as_array_mut());
-            items = each.flat_map(std::mem::take).collect();
+            for turn in &mut turns {
+                let id = turn["id"].as_str().unwrap_or_default().to_owned();
+                let at = turn["startedAt"].as_u64().map(|seconds| seconds * 1000);
+                let till = turn["completedAt"].as_u64().map(|seconds| seconds * 1000);
+                let list = turn["items"].as_array_mut().into_iter().flat_map(std::mem::take);
+                items.extend(list.map(|item| Listed { turn: id.clone(), at, till, item }));
+            }
             items.drain(..items.len().saturating_sub(HISTORY));
         }
     }
     items
+}
+
+/// The files that one turn of a conversation read back made.
+struct MadeBack {
+    turn: String,
+    /// Where its items are among those of the conversation.
+    items: Range<usize>,
+    files: Vec<PathBuf>,
+}
+
+/// A turn that is over, and what it did that can have made a file.
+struct Back {
+    made: MadeBack,
+    did: made::Turn,
+    until: SystemTime,
+}
+
+/// The turns of what was read back, oldest first.
+fn turns_of(listed: &[Listed], folder: &str, going: Option<&str>) -> Vec<Back> {
+    let mut turns = Vec::new();
+    let mut end = 0;
+    for run in listed.chunk_by(|one, next| one.turn == next.turn) {
+        let items = end..end + run.len();
+        end = items.end;
+        // Without its times, a file of the turn can't be told from any other.
+        let since = run.iter().filter_map(|listed| listed.at).min();
+        let until = run.iter().filter_map(|listed| listed.till.or(listed.at)).max();
+        let (turn, Some(since), Some(until)) = (&run[0].turn, since, until) else { continue };
+        if Some(turn.as_str()) == going {
+            continue;
+        }
+        let mut files = Files::default();
+        run.iter().for_each(|listed| files.note(&listed.item, folder));
+        let Files { reply, ran, shown, .. } = files;
+        let time = |millis| UNIX_EPOCH + Duration::from_millis(millis);
+        let since = time(since);
+        let did = made::Turn { folder: folder.into(), since, reply, ran, shown };
+        let made = MadeBack { turn: turn.clone(), items, files: Vec::new() };
+        turns.push(Back { made, did, until: time(until) });
+    }
+    turns
+}
+
+/// Looks for the files that each turn names, and lists each at the last turn that names it.
+fn last_named(turns: Vec<Back>) -> Vec<MadeBack> {
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for Back { mut made, did, until } in turns.into_iter().rev() {
+        made.files = made::named_in(&did, until);
+        made.files.retain(|file| seen.insert(file.clone()));
+        if !made.files.is_empty() {
+            found.push(made);
+        }
+    }
+    found.reverse();
+    found
 }
 
 /// How long until a used-up limit starts again, in words.

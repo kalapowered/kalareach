@@ -843,6 +843,11 @@ impl Hub {
         }
     }
 
+    fn has_item(&self, session: &str, id: &str) -> bool {
+        let state = self.state();
+        state.sessions.get(session).is_some_and(|live| live.talk.item(id).is_some())
+    }
+
     fn written(&self, session: &str, id_start: &str) -> Vec<(String, String)> {
         let state = self.state();
         let talk = state.sessions.get(session).map(|live| &live.talk);
