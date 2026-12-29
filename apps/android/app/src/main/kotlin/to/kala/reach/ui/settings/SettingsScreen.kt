@@ -5,6 +5,7 @@
 
 package to.kala.reach.ui.settings
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
@@ -63,8 +64,18 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
     val now = rememberNow()
     val prefs = model.prefs
     var allowed by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+    // Set while somebody is away in the system's settings, sent there by our own row.
+    var sent by rememberSaveable { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
         allowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        // "Not now" at our question put both switches off. Who then allows notifications through
+        // this row means to get them.
+        if (sent && allowed && !prefs.notifyNeeds && !prefs.notifyFinished) {
+            prefs.notifyNeeds = true
+            prefs.notifyFinished = true
+            PushSetup.refresh(context, model)
+        }
+        sent = false
         onPauseOrDispose {}
     }
     // Machines that don't have what they need to send notifications, and aren't getting it now.
@@ -105,6 +116,7 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
                         stringResource(if (prefs.askedNotifications) R.string.open_settings else R.string.allow_notifications),
                         {
                             if (prefs.askedNotifications) {
+                                sent = true
                                 context.startActivity(
                                     Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                                         .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
