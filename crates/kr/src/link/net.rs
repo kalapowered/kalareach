@@ -20,6 +20,9 @@ use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 const ASLEEP: Duration = Duration::from_secs(20);
 /// How long the relay may be out of reach before a fresh start is worth trying.
 const DOWN: Duration = Duration::from_secs(2);
+/// The same for an endpoint that hasn't had the relay yet. On Windows it takes 3 seconds to pick
+/// one, and a fresh start in that time would only begin the wait again.
+const FIRST: Duration = Duration::from_secs(10);
 /// How long after a fresh start that didn't help before the next one.
 const AGAIN: Duration = Duration::from_secs(30);
 /// Connections that are still being set up.
@@ -140,6 +143,7 @@ async fn stale(link: &Link, endpoint: &Endpoint, tried: &mut Option<Instant>) {
     let (mut mono, mut wall) = (Instant::now(), SystemTime::now());
     let mut down: Option<Instant> = None;
     let mut used = Instant::now();
+    let mut patience = FIRST;
     loop {
         tick.tick().await;
         // The monotonic clock stands still while the computer sleeps, the wall clock doesn't.
@@ -156,12 +160,13 @@ async fn stale(link: &Link, endpoint: &Endpoint, tried: &mut Option<Instant>) {
         }
         if endpoint.home_relay_status().get().iter().any(|status| status.is_connected()) {
             (down, *tried) = (None, None);
+            patience = DOWN;
             continue;
         }
         let since = *down.get_or_insert_with(Instant::now);
         // A connection that goes directly must not be cut to get the relay back. One through the
         // relay is as good as gone.
-        if since.elapsed() >= DOWN
+        if since.elapsed() >= patience
             && !link.inner.phones.any_direct()
             && tried.is_none_or(|at| at.elapsed() >= AGAIN)
             && reachable().await
