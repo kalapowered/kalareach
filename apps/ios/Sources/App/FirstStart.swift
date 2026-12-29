@@ -15,9 +15,11 @@ enum FirstStart {
          kSecAttrAccount as String: "done"]
     }
 
-    static func wipeIfNew() {
+    /// False if the marker couldn't be written. Nothing may be stored then, or the next start would
+    /// wipe it as an earlier app's.
+    static func wipeIfNew() -> Bool {
         // Only "not found" means new. A locked keychain says something else, and nothing is touched.
-        guard SecItemCopyMatching(marker as CFDictionary, nil) == errSecItemNotFound else { return }
+        guard SecItemCopyMatching(marker as CFDictionary, nil) == errSecItemNotFound else { return true }
         for kind in [kSecClassGenericPassword, kSecClassInternetPassword, kSecClassKey,
                      kSecClassCertificate, kSecClassIdentity] {
             SecItemDelete([kSecClass as String: kind,
@@ -37,6 +39,6 @@ enum FirstStart {
         center.removeAllPendingNotificationRequests()
         var add = marker
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 }

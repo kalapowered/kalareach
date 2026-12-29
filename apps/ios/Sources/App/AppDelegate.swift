@@ -19,8 +19,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        start()
+        // Before the core starts: a notification that opened the app must find somebody listening.
         UNUserNotificationCenter.current().delegate = self
+        start()
         watchNetwork()
         return true
     }
@@ -32,7 +33,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             return
         }
         #endif
-        FirstStart.wipeIfNew()
+        guard FirstStart.wipeIfNew() else {
+            launch = .failed("This iPhone's keychain didn't answer.")
+            return
+        }
         do {
             let core = try Core(setup: Self.setup(), keep: KeychainStore())
             PushHooks.started(core: core)
@@ -43,8 +47,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     private static func setup() -> CoreSetup {
-        let folder = URL.applicationSupportDirectory.appending(path: "core", directoryHint: .isDirectory)
+        var folder = URL.applicationSupportDirectory.appending(path: "core", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // It holds the last items of each conversation, which don't belong in a backup.
+        var kept = URLResourceValues()
+        kept.isExcludedFromBackup = true
+        try? folder.setResourceValues(kept)
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "0"
         let build = info?["CFBundleVersion"] as? String ?? "0"

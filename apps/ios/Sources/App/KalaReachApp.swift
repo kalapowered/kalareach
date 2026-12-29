@@ -14,16 +14,24 @@ struct KalaReachApp: App {
                 case .ready(let model):
                     RootView(model: model)
                 case .failed(let why):
-                    CouldNotStart(why: why) { delegate.start() }
+                    CouldNotStart(why: why) {
+                        delegate.start()
+                        // The app is already in front, so no change of phase will tell the core.
+                        wake(true)
+                    }
                 }
             }
             .tint(Color.sageText)
         }
         .onChange(of: phase, initial: true) { _, phase in
-            guard case .ready(let model) = delegate.launch, phase != .inactive else { return }
-            model.core.active(active: phase == .active)
-            if phase == .active { Task { await Notifications.refresh(core: model.core) } }
+            if phase != .inactive { wake(phase == .active) }
         }
+    }
+
+    private func wake(_ active: Bool) {
+        guard case .ready(let model) = delegate.launch else { return }
+        model.core.active(active: active)
+        if active { Task { await Notifications.refresh(core: model.core) } }
     }
 }
 
