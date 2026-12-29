@@ -78,7 +78,7 @@ struct SessionRow: View {
             case .question(let questions):
                 second(questions.first?.text ?? "Has a question")
             case .inTerminal(let text, _, _, _):
-                second(text)
+                if !text.isEmpty { second(text) }
             case .unknown:
                 second("Waiting for you")
             }
