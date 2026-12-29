@@ -80,14 +80,14 @@ started=$(date +%s)
 sleep 90 | script -qefc "$get $KR_INSTALL | $PIPE_TO" /tmp/install.log >/dev/null 2>&1 &
 terminal=$!
 shown='Code: '
-[ -z "$KR_OFFLINE" ] || shown='To remove it again'
+[ -z "$KR_OFFLINE" ] || shown='It runs now'
 while ! grep -q "$shown" /tmp/install.log 2>/dev/null; do
     [ $(($(date +%s) - started)) -lt 60 ] && kill -0 $terminal 2>/dev/null ||
         { echo "no \"$shown\" on the screen:"; cat /tmp/install.log; exit 1; }
     sleep 0.2
 done
 echo "\"$shown\" shows after $(($(date +%s) - started))s"
-sed -n 's/\r$//; /^Downloading/,/kr uninstall/p' /tmp/install.log | sed 's/^/  | /'
+sed -n 's/\r$//; /^Downloading/,/^It runs now/p' /tmp/install.log | sed 's/^/  | /'
 # The person closes the window.
 kill $terminal
 sleep 1

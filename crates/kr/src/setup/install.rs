@@ -73,7 +73,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let (joins, on_path) = add_lines();
     traces::note_made(&missing);
 
-    println!("KalaReach {installed} is installed in {}.", shown(&paths::root()));
+    println!("KalaReach {installed} is installed in {}. Its command is kr.", shown(&paths::root()));
+    println!("To remove it: kr uninstall");
     if !joins.is_empty() {
         let shells = joins.join(", ");
         println!("Open a new terminal to use kr. New ones ({shells}) show up on your phone.");
@@ -94,7 +95,6 @@ pub fn run(args: &[String]) -> ExitCode {
     if !found.is_empty() {
         println!("Found {}.", found.join(", "));
     }
-    println!("To remove it again: kr uninstall");
     pair();
     ExitCode::SUCCESS
 }
