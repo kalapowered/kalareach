@@ -77,16 +77,14 @@ do {{
 /// it after a restart too.
 pub fn start_at_sign_in(kr: &std::path::Path) {
     let Some(distro) = distro().filter(|_| windows_programs()) else { return };
-    // Without a console window, which `wsl.exe` would show for a moment.
-    let launcher = [r"C:\Program Files\WSL\wslg.exe", r"C:\Windows\System32\wslg.exe"]
-        .into_iter()
-        .find(|path| windows(path).is_some_and(|path| path.is_file()))
-        .unwrap_or(r"C:\Windows\System32\wsl.exe");
     let user = kr_hold::user().map(|user| user.name.to_string_lossy().into_owned());
     let user = user.map(|user| format!(" -u {user}")).unwrap_or_default();
-    // `wslg.exe` has no `--exec`.
+    // `conhost.exe --headless` shows no window, and no error box at every sign-in either once this
+    // system is gone, as `wslg.exe` would.
     let kr = kr.display();
-    let line = format!(r#""{launcher}" -d {distro}{user} --shell-type none -- "{kr}" status"#);
+    let line = format!(
+        r#""C:\Windows\System32\conhost.exe" --headless "C:\Windows\System32\wsl.exe" -d {distro}{user} --exec "{kr}" status"#
+    );
     registry(&["add", RUN, "/v", &entry(distro), "/t", "REG_SZ", "/d", &line, "/f"]);
 }
 

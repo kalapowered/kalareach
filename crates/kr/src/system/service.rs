@@ -17,12 +17,12 @@ pub fn install_service() -> anyhow::Result<()> {
     if cfg!(target_os = "macos") {
         install_launchd()
     } else if cfg!(target_os = "linux") {
-        install_systemd()?;
+        // First, so that Windows starts it also where this first start fails.
         #[cfg(target_os = "linux")]
         if std::env::var_os("KR_HOME").is_none() {
             super::wsl::start_at_sign_in(&paths::this_kr());
         }
-        Ok(())
+        install_systemd()
     } else {
         #[cfg(windows)]
         task::install()?;
