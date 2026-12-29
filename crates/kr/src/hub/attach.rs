@@ -50,7 +50,10 @@ pub async fn all(hub: &Arc<Hub>) -> Vec<String> {
     let Ok(sockets) = std::fs::read_dir(paths::sockets()) else { return Vec::new() };
     let mut all = JoinSet::new();
     for socket in sockets.flatten() {
-        if let Ok(id) = socket.file_name().into_string() {
+        // Windows keeps the number of a pipe in a file of its own beside the socket's.
+        if let Ok(id) = socket.file_name().into_string()
+            && !id.contains('.')
+        {
             let hub = hub.clone();
             all.spawn(async move { (!attach(&hub, &id).await).then_some(id) });
         }
@@ -267,6 +270,7 @@ fn forget_dead(id: &str) {
     if kr_hold::windows::pipe::Stream::connect(&socket)
         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     {
+        let _ = std::fs::remove_file(socket.with_extension("pipe"));
         let _ = std::fs::remove_file(socket);
     }
 }

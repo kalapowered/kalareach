@@ -41,11 +41,7 @@ fn run() -> anyhow::Result<()> {
     };
     // Its pipe and the events that ask it for something have names that nobody can know before.
     #[cfg(windows)]
-    {
-        let number: String =
-            system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect();
-        kr_hold::windows::pipe::renumber(&paths::main_socket(), &number)?;
-    }
+    renumber(&paths::main_socket())?;
     // Before anything else: a new version that can't start gives way to the old one. Only the one
     // that got the lock counts as a start.
     update::on_start();
@@ -68,6 +64,13 @@ fn run() -> anyhow::Result<()> {
     }
     drop(lock);
     Ok(())
+}
+
+/// Gives the pipe of this socket a number that nobody can guess.
+#[cfg(windows)]
+pub(super) fn renumber(socket: &std::path::Path) -> std::io::Result<()> {
+    let number: String = system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect();
+    kr_hold::windows::pipe::renumber(socket, &number)
 }
 
 /// The folders, and the lock that says who the main process is. Nothing if another one has it.

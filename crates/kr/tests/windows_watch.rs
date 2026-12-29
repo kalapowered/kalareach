@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! `kr main --watch`, as Windows runs it at logon: a main process that dies comes back, and one
-//! that is asked to end takes the watcher with it.
+//! What Windows alone does around the main process: `kr main --watch`, as it runs at logon, brings
+//! one that dies back and ends with one that is asked to, and a session that comes back after a
+//! restart does so whoever holds its pipe's name.
 
 #![cfg(windows)]
 
@@ -10,11 +11,17 @@
 mod machine;
 
 use kr_hold::windows::{console, pipe, sys};
-use machine::{SOON, Socket, kr, read};
+use machine::{Machine, SOON, Socket, kr, read};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
 use windows_sys::Win32::System::Threading::{
     EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_TERMINATE, SetEvent, TerminateProcess,
 };
@@ -83,4 +90,70 @@ fn a_main_process_that_dies_comes_back_and_the_watcher_ends_with_it() {
     };
     assert!(status.success());
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A pipe of this name that somebody else holds: only the system may open it.
+fn squat(name: String) {
+    let (name, text) = (sys::wide(name), sys::wide("D:P(A;;GA;;;SY)"));
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: a text that ends in NUL, a pointer to what the call allocates, which is freed once
+    // the pipe has it, and a pipe that stays until the test ends.
+    unsafe {
+        let made = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        );
+        assert_ne!(made, 0);
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        let pipe = CreateNamedPipeW(
+            name.as_ptr(),
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_BYTE,
+            1,
+            0,
+            0,
+            0,
+            &attributes,
+        );
+        LocalFree(descriptor);
+        assert_ne!(pipe, INVALID_HANDLE_VALUE);
+    }
+}
+
+#[test]
+fn a_session_comes_back_although_somebody_else_has_its_pipes_name() {
+    let mut machine = Machine::start();
+    let id = "0123456789abcdef";
+    machine.restart_after(|home| {
+        let root = home.join(".kalareach");
+        let file = root.join("sessions.json");
+        let start = Instant::now();
+        let mut list: serde_json::Value = loop {
+            if let Some(list) =
+                std::fs::read(&file).ok().and_then(|json| serde_json::from_slice(&json).ok())
+            {
+                break list;
+            }
+            assert!(start.elapsed() < SOON, "no list of sessions");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let folder = home.to_str().unwrap();
+        list["sessions"] = serde_json::json!([
+            { "id": id, "number": 1, "folder": folder, "restored": true, "start": true }
+        ]);
+        std::fs::write(&file, list.to_string()).unwrap();
+        squat(pipe::name(&root.join("run").join("s").join(id)).unwrap());
+    });
+    machine.sessions.push(id.to_owned());
+    let start = Instant::now();
+    while machine.status()["sessions"].as_array().is_none_or(Vec::is_empty) {
+        assert!(start.elapsed() < SOON, "the session didn't come back: {}", machine.status());
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }

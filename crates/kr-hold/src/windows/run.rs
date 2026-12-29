@@ -103,6 +103,7 @@ fn hold(start: Start) -> io::Result<()> {
     say("ok");
     quiet()?;
     holder.keep();
+    let _ = std::fs::remove_file(start.socket.with_extension("pipe"));
     let _ = std::fs::remove_file(&start.socket);
     Ok(())
 }
