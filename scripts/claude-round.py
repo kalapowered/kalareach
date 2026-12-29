@@ -578,7 +578,12 @@ def no_main(r):
     reply = r.wait("the reply", lambda: [i for i in r.items() if i["place"] > mark
                                         and i["what"]["is"] == "wrote" and "ALONE" in i["what"]["text"]], 30)
     check(reply[-1]["at"] < back, "it was written while the main process was gone")
-    r.finished()
+    try:
+        r.finished(30)
+    except Failed as why:
+        written = os.path.expanduser("~/.claude/sessions")
+        files = {name: open(os.path.join(written, name)).read()[:300] for name in os.listdir(written)}
+        raise Failed(f"{why}: {r.state()} {r.info()} {files}")
 
 
 def interrupt(r):

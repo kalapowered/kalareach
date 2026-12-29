@@ -4,16 +4,19 @@
 //! still there.
 
 use super::follow::{Follow, Msg};
-use super::{links, screen, trust};
+use super::{links, screen, sessions, trust};
+use crate::hub::now;
 use crate::system;
-use kr_wire::What;
-use std::time::Duration;
+use kr_wire::{SessionState, What};
+use std::time::{Duration, Instant};
 
 /// How long without a single hook before Conversation says that it can't follow.
 const SILENT: Duration = Duration::from_secs(20);
 /// A Claude Code that hasn't asked for pastes after this long shows something else than its own
 /// screens, and that may wait for a key too.
 const SLOW: Duration = Duration::from_secs(5);
+/// How long it has to be written down as idle: the word changes a moment after a prompt's hook.
+const AT_REST: Duration = Duration::from_secs(3);
 
 impl Follow {
     /// Returns false once Claude Code is gone.
@@ -33,6 +36,7 @@ impl Follow {
         let rows = self.screen.rows();
         self.watch_dialog(&rows);
         self.watch_shown();
+        self.watch_rest();
         if let Some(mode) = screen::mode(&rows)
             && mode != self.mode
         {
@@ -69,6 +73,21 @@ impl Follow {
                     self.cx.put("claude:connected", note);
                 }
             }
+        }
+    }
+
+    /// A hook can get lost, one that fires while the main process is away for one. What Claude Code
+    /// writes down about itself then says that it has stopped.
+    fn watch_rest(&mut self) {
+        let working = self.cx.info().is_some_and(|info| {
+            matches!(info.state, SessionState::Working { .. }) && self.asks.is_empty()
+        });
+        let written = self.owner.and_then(|pid| sessions::of(&self.moved.config, pid));
+        if !working || written.and_then(|written| written.status).as_deref() != Some("idle") {
+            self.resting_since = None;
+        } else if self.resting_since.get_or_insert_with(Instant::now).elapsed() > AT_REST {
+            self.resting_since = None;
+            self.turn_over(SessionState::Finished { at: now(), failed: false });
         }
     }
 

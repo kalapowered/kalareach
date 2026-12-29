@@ -142,6 +142,8 @@ pub struct Follow {
     /// What the turn has written and run so far, for the files that it made.
     made: Option<made::Turn>,
     pub(super) submitted: u64,
+    /// Since when Claude Code has written itself down as idle, while we take it for working.
+    pub(super) resting_since: Option<Instant>,
     pub(super) model: String,
     pub(super) effort: String,
     pub(super) mode: String,
@@ -186,6 +188,7 @@ impl Follow {
             working: None,
             made: None,
             submitted: 0,
+            resting_since: None,
             model: String::new(),
             effort: String::new(),
             mode: String::new(),
@@ -409,7 +412,7 @@ impl Follow {
         }
     }
 
-    fn turn_over(&mut self, state: SessionState) {
+    pub(super) fn turn_over(&mut self, state: SessionState) {
         self.settle_of(&None);
         for (id, what) in self.live.stop() {
             self.cx.put(id, what);

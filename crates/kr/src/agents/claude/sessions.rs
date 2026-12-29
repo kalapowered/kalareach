@@ -16,6 +16,8 @@ pub struct Process {
     pub parked_job_id: Option<String>,
     /// What the conversation is called, in the list and on the line above the prompt.
     pub name: Option<String>,
+    /// "busy", "waiting" or "idle".
+    pub status: Option<String>,
 }
 
 pub fn of(config: &Path, pid: u32) -> Option<Process> {
