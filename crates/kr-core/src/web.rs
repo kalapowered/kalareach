@@ -32,6 +32,21 @@ const HEAD: usize = 64 * 1024;
 /// A web view connects ahead of time and may ask only later.
 const FIRST_WORD: Duration = Duration::from_secs(30);
 
+/// The name of the web view's data store for a machine, so that cookies and what pages keep don't
+/// pass from one machine to another. A UUID, the same for as long as the machine has its key.
+#[uniffi::export]
+pub fn web_store(machine: String) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, machine.as_bytes());
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest.as_ref()[..16]);
+    // Version 8 of RFC 9562: made in one's own way.
+    id[6] = id[6] & 0x0f | 0x80;
+    id[8] = id[8] & 0x3f | 0x80;
+    let hex = data_encoding::HEXLOWER.encode(&id);
+    let (a, b, c) = (&hex[..8], &hex[8..12], &hex[12..16]);
+    format!("{a}-{b}-{c}-{}-{}", &hex[16..20], &hex[20..])
+}
+
 /// A port of a machine, on this phone, until it is dropped.
 #[derive(uniffi::Object)]
 pub struct WebApp {
