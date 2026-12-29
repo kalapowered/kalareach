@@ -36,7 +36,7 @@ KalaReach: remote control for your terminals.
   kr uninstall           remove KalaReach from this computer
   kr help                this list
 
-A session is a terminal that keeps running, also when its window is closed.
+A session is a terminal. Close its window and what runs in it goes on.
 kr status shows the number of each session and phone.
 ";
 

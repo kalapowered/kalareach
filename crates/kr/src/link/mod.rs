@@ -222,7 +222,7 @@ impl Link {
                     no(Why::Other, "Notifications couldn't be set up.")
                 }
             }
-            _ => no(Why::Unsupported, "This version of kr can't do that yet."),
+            _ => no(Why::Unsupported, "Type kr update on your computer first."),
         }
     }
 }

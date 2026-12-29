@@ -91,7 +91,7 @@ pub(super) async fn call(
             Some(link) => link.call(who, call).await,
             None => no(Why::NotNow, "Phones can't be changed right now."),
         },
-        Call::Unknown => no(Why::Unsupported, "This version of kr can't do that yet."),
+        Call::Unknown => no(Why::Unsupported, "Type kr update on your computer first."),
     }
 }
 

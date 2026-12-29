@@ -53,7 +53,7 @@ async fn open(
         Open::Download { path } => files::download(&path, to).await,
         Open::Forward { port } => forward::run(port, to, from.into_stream()).await,
         Open::Unknown => {
-            let failure = failure(Why::Unsupported, "This version of kr can't do that yet.");
+            let failure = failure(Why::Unsupported, "Type kr update on your computer first.");
             let _ = send(&mut to, &Opened::No { failure }).await;
             let _ = to.finish();
         }

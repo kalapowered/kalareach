@@ -132,7 +132,7 @@ pub async fn show_pairing(
                     lines += text.lines().count();
                 }
                 None => {
-                    println!("\r\x1b[2K  KalaReach stopped before a phone was paired.");
+                    println!("\r\x1b[2K  No phone was paired.");
                     return ExitCode::FAILURE;
                 }
             },
@@ -184,7 +184,7 @@ pub fn get_the_app() -> String {
 fn block(code: &str, link: &str, account: Option<&str>, again: bool, first: bool) -> String {
     let mut block = String::new();
     let intro = if again {
-        "That code has expired. Here is a new one."
+        "Here is a new code."
     } else {
         "Open KalaReach on your phone, then scan this or type the code."
     };

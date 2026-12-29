@@ -159,7 +159,13 @@ fn draw(
     });
     if let Some(waits) = waits {
         let n = waits.number;
-        let _ = writeln!(text, "\nAnswer on your phone, or type kr open {n}.");
+        // With no phone added there is none to answer on.
+        let how = if status.phones.is_empty() {
+            format!("Type kr open {n} to answer.")
+        } else {
+            format!("Answer on your phone, or type kr open {n}.")
+        };
+        let _ = writeln!(text, "\n{how}");
     }
     if details {
         let awake = match status.awake {
