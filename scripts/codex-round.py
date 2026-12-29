@@ -301,6 +301,9 @@ def phone_allows(r):
     r.answer(ask, {"is": "allow"})
     wait("a.txt", lambda: r.there("a.txt"))
     assert r.reply_of(ask) == "Allowed"
+    # The command stands once: what was asked about it is part of its own row.
+    run = wait("its row", lambda: r.find("ran", lambda i: "touch a.txt" in i["title"]), 30)
+    assert r.find("asked", lambda i: i["ask"] == ask["id"])["id"] == run["id"] + "/ask"
     r.settle()
 
 
@@ -634,6 +637,31 @@ def resume_last(r):
     ids = [item["id"] for item in r.items()]
     assert len(ids) == len(set(ids))
     leave_codex(r)
+
+
+def phone_quits(r):
+    """Init and Quit on the phone, the button or the typed word. What is picked from a list is
+    picked with its button, and Codex says which."""
+    for number, leave in enumerate((lambda: r.press("codex/quit"), lambda: r.say("/exit"))):
+        keys("clear && codex", "Enter")
+        wait("Codex's buttons", lambda: r.button("codex/quit"), 60)
+        if number == 0:
+            session = r.session()
+            refused = r.main.call(
+                do="say", session=session["id"], front=session["front"],
+                text="/model", files=[], when="queue",
+            )
+            assert refused["got"] == "no" and "Model button" in refused["failure"]["text"], refused
+            r.press("codex/init")
+            wait("AGENTS.md", lambda: r.there("AGENTS.md"), 180)
+            r.idle()
+            os.remove(os.path.join(work, "AGENTS.md"))
+        processes = ours()
+        leave()
+        gone(processes)
+        wait("the shell", lambda: r.session()["app"] == "shell", 10)
+        keys(f"echo left-{number}", "Enter")
+        wait("the shell to answer", lambda: f"\nleft-{number}" in screen(), 10)
 
 
 def card(r, says, seconds=30):
@@ -1039,7 +1067,7 @@ STEPS = [
     send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     mid_menus,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
-    made_files, own_reviewer, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, script,
+    made_files, phone_quits, own_reviewer, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, script,
     started_from_phone, server_dies,
     killed,
 ]
