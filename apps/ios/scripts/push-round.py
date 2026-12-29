@@ -130,7 +130,12 @@ def screen(r, watch, seen, phone, times):
         done(kind, number, expected in r.said_by_claude(mark))
 
     for number in range(1, times + 1):
-        question("choose", number, f"Which colour, number {number}?", "Red, Green and Blue", "Green")
+        choices = "Red, Green, Blue and Yellow"
+        if number == times:
+            # Long ones, to see that they can be read on their buttons.
+            choices = ("'Green', 'Keep the colour scheme as it is', 'Ask the designer before any change' "
+                       "and 'Wait until the next release is out'")
+        question("choose", number, f"Which colour, number {number}?", choices, "Green")
     for number in range(1, times + 1):
         question("type", number, f"Which fruit {number}?", "Apple and Pear", f"Mango {number}")
 

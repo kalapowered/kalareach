@@ -19,8 +19,8 @@ enum PushCategories {
     static let reply = "reply"
     static let choicePrefix = "choice."
 
-    /// How many buttons fit, the one for typing included. A question with more opens the app.
-    private static let mostButtons = 4
+    /// How many buttons a question gets, the one for typing included. A question with more opens the app.
+    private static let mostButtons = 5
 
     /// The category of the notification for a note, or nothing for one without buttons. The app acts on a
     /// button only if the notification has this one.

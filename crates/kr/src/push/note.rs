@@ -6,8 +6,9 @@ use kr_net::hides;
 use kr_wire::push::{MAX_NOTE, Note, NoteChoice, NoteWhat};
 use kr_wire::{Ask, AskWhat, Machine, Question, Session};
 
-/// How many buttons fit under a notification, the one for typing included.
-const MOST_BUTTONS: usize = 4;
+/// How many buttons a question gets, the one for typing included: an agent's four choices and
+/// something of one's own.
+const MOST_BUTTONS: usize = 5;
 const TITLE: usize = 100;
 const BODY: usize = 600;
 const CHOICE: usize = 40;
@@ -309,14 +310,15 @@ mod tests {
     #[test]
     fn only_a_question_that_buttons_can_answer_gets_them() {
         let asks = |questions| ask(&machine(), &waiting(AskWhat::Question { questions })).what;
-        assert!(matches!(asks(vec![question(4, false, false)]), NoteWhat::Question { .. }));
+        assert!(matches!(asks(vec![question(4, false, true)]), NoteWhat::Question { .. }));
+        assert!(matches!(asks(vec![question(5, false, false)]), NoteWhat::Question { .. }));
         assert!(matches!(asks(vec![question(0, false, true)]), NoteWhat::Question { .. }));
         let mut alike = question(2, false, false);
         alike.choices[1].name = alike.choices[0].name.clone();
         for questions in [
-            vec![question(4, false, true)],
+            vec![question(5, false, true)],
             vec![alike],
-            vec![question(5, false, false)],
+            vec![question(6, false, false)],
             vec![question(2, true, false)],
             vec![question(0, false, false)],
             vec![question(2, false, false), question(2, false, false)],
@@ -349,6 +351,22 @@ mod tests {
             }
         }
         assert!((1..BODY - 450).contains(&allowed), "{allowed}");
+    }
+
+    #[test]
+    fn the_longest_choices_fit_a_push_with_their_buttons() {
+        let mut long = question(4, false, true);
+        long.text = "Which of these should the service keep its data in? ".repeat(10);
+        for (n, choice) in long.choices.iter_mut().enumerate() {
+            choice.name = format!("{n} {}", "a long name of a choice ".repeat(4));
+        }
+        let mut note = ask(&machine(), &waiting(AskWhat::Question { questions: vec![long] }));
+        note.sent = u64::MAX;
+        note.open = Some(vec!["0123456789abcdef0123456789abcdef".into(); 8]);
+        let sent: Note = serde_json::from_slice(&bytes(&note)).unwrap();
+        let NoteWhat::Question { choices, free: true, .. } = sent.what else { panic!("{sent:?}") };
+        assert_eq!(choices.len(), 4);
+        assert!(choices.iter().all(|choice| choice.name.chars().count() == CHOICE));
     }
 
     #[test]
