@@ -46,7 +46,7 @@
     <string name="close">Close</string>
     <string name="code_field">Code, %1$d of 8 characters typed</string>
     <string name="computer">Computer</string>
-    <string name="computer_shows_code">Your computer shows the code after you run the install line or kr pair.</string>
+    <string name="computer_shows_code">Your computer shows the code at the end of the install.</string>
     <string name="connecting">Connecting</string>
     <string name="file_unreadable">This file couldn’t be read.</string>
     <string name="connecting_session">Connecting…</string>
@@ -73,7 +73,7 @@
     <string name="edited">Edited</string>
     <string name="eight_characters">Eight letters and digits, shown by your computer.</string>
     <string name="end_session">End session</string>
-    <string name="end_session_stops">That stops %1$s.</string>
+    <string name="end_session_stops">%1$s stops.</string>
     <string name="end_session_title">End this session?</string>
     <string name="failed">Failed</string>
     <string name="failed_after">Failed after %1$s</string>
