@@ -474,15 +474,18 @@ def todos_and_a_web_app(r):
     todo = r.find("todo", after=before)
     assert todo and len(todo["entries"]) == 2, ("no to-do list", todo)
     r.idle()
-    server = f"python3 -m http.server 8765 --bind 127.0.0.1 --directory {work}"
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = f"python3 -m http.server {port} --bind 127.0.0.1 --directory {work}"
     # The sandbox lets nothing listen.
-    r.say(f"Ask to run `{server}` outside the sandbox and leave it running in the background. "
-          "Then reply: STARTED")
+    r.say(f"Ask to run `{server}` outside the sandbox and leave it running in the background, "
+          "as a command that you don't wait for, without & or nohup. Then reply: STARTED")
 
     def link():
         for ask in r.main.status()["asks"]:
             r.main.call(do="answer", ask=ask["id"], answer={"is": "allow"})
-        return r.find("link", lambda i: i["port"] == 8765 and i["up"])
+        return r.find("link", lambda i: i["port"] == port and i["up"])
 
     wait("the web app", link, 90)
     r.settle()
