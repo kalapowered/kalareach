@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
-# What the README's badge shows: how the newest finished check of main ended. GitHub's own badge
-# for `check` says "failing" for a run that only made way for a newer push.
+# What the README's badge shows: green when the newest finished `check` and the newest finished
+# `iphone` on main both are. GitHub's own badge says "failing" for a run that only made way for a
+# newer push.
 name: checks
 
 on:
   workflow_run:
-    workflows: [check]
+    workflows: [check, iphone]
     branches: [main]
     types: [completed]
 
@@ -20,12 +21,9 @@ jobs:
     permissions:
       actions: read
     steps:
-      - env:
+      # The script as it is on main: a run started by hand may be of another commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: scripts/badge.sh
+        env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          # A pull request from a branch that its author also calls main is not ours.
-          ended=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?branch=main&status=completed&per_page=100" \
-            --jq '[.workflow_runs[] | select(.event != "pull_request" and .conclusion != "cancelled")]
-                  | max_by(.updated_at) | .conclusion // "success"')
-          echo "The newest finished check of main: $ended"
-          [ "$ended" = success ]

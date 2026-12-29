@@ -24,4 +24,5 @@ cd apps/ios
 xcodegen generate
 # The project builds for Apple silicon only, so an Intel Mac has to say that it is one.
 xcodebuild -project KalaReach.xcodeproj -scheme KalaReach -destination 'generic/platform=iOS Simulator' \
-    -derivedDataPath "$derived" -skipPackagePluginValidation -quiet ARCHS="$(uname -m)" build
+    -derivedDataPath "$derived" -skipPackagePluginValidation -quiet ARCHS="$(uname -m)" \
+    COMPILER_INDEX_STORE_ENABLE=NO build

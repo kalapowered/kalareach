@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
-# The one gate. Its jobs run at the same time, and `check` at the end is the status to require.
+# The one gate for a change. Its jobs run at the same time, and `check` at the end is the status to
+# require.
 name: check
 
 on:
@@ -33,8 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         # The Intel Mac: releases are built for both kinds, and jobs for the other kind waited
-        # up to a quarter of an hour for a runner and were then dropped. Only the iPhone app has
-        # to have one.
+        # up to a quarter of an hour for a runner and were then dropped.
         os: [ubuntu-24.04, macos-26-intel, windows-2025]
         do: [lint, test]
     steps:
@@ -57,26 +57,9 @@ jobs:
       - if: matrix.do == 'test'
         run: cargo test --workspace --locked --no-fail-fast
 
-  # Both apps are built and started, because one can compile and still stop at its first screen.
-  iphone:
-    runs-on: xcode-27
-    timeout-minutes: 30
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: rustup target add aarch64-apple-ios-sim
-      - run: scripts/ios-build.sh "$RUNNER_TEMP/derived"
-      - run: scripts/ios-launch.sh "$RUNNER_TEMP/derived/Build/Products/Debug-iphonesimulator/KalaReach.app"
-
-  # GitHub often has no Apple silicon Mac to give and drops the job above. The app is then at least
-  # built on the Intel Mac, with that one's older Xcode, and `retry` starts the job above again.
-  iphone-intel:
-    needs: iphone
-    # GitHub calls a job that no machine took "abandoned" here, and "cancelled" everywhere else.
-    if: ${{ !cancelled() && contains(fromJSON('["abandoned", "cancelled"]'), needs.iphone.result) }}
+  # The iPhone app is built here, on the Intel Mac, which GitHub has to give at once. `iphone` builds
+  # it on an Apple silicon Mac and starts it, apart from this gate, because that one is often late.
+  iphone-build:
     runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
@@ -85,7 +68,10 @@ jobs:
       - run: rustup toolchain install || { sleep 30; rustup toolchain install; }
         shell: bash
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { cache-on-failure: true }
       - run: rustup target add x86_64-apple-ios
+      # This Mac's Xcode comes without the tool that compiles the terminal's shaders.
+      - run: xcodebuild -downloadComponent MetalToolchain
       - run: scripts/ios-build.sh "$RUNNER_TEMP/derived"
 
   android:
@@ -213,7 +199,7 @@ jobs:
 
   check:
     if: always()
-    needs: [rust, iphone, iphone-intel, android, install, rules, cla]
+    needs: [rust, android, install, rules, cla]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -222,10 +208,6 @@ jobs:
       - if: always()
         env:
           NEEDS: ${{ toJSON(needs) }}
-        # An iPhone job that GitHub dropped doesn't count when the Intel Mac built the app.
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
-          jq -e '
-              (if (.iphone.result | IN("abandoned", "cancelled")) and ."iphone-intel".result == "success"
-               then del(.iphone) else . end)
-              | [.[].result] | all(. == "success" or . == "skipped")' <<<"$NEEDS" >/dev/null
+          jq -e '[.[].result] | all(. == "success" or . == "skipped")' <<<"$NEEDS" >/dev/null

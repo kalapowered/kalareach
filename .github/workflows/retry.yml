@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
-# GitHub often has no Apple silicon Mac to give, and drops the iPhone job after a quarter of an
-# hour without having run it. This starts that one job again, at most every twenty minutes.
+# GitHub often has no Apple silicon Mac to give, and drops the job of `iphone` after a quarter of an
+# hour without having run it. This starts it again, at most every twenty minutes.
 name: retry
 
 on:

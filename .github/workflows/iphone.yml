@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# The iPhone app built on an Apple silicon Mac and started on a simulator, because an app that
+# compiles can still stop at its first screen. GitHub often has no such Mac to give, so this stands
+# apart from `check`: no change is held up by it, and the README's badge is green only when this has
+# passed as well. `retry` starts it again when GitHub drops it.
+name: iphone
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+# One at a time, and of the commits that wait only the newest. A run started by hand stands alone.
+concurrency:
+  group: iphone-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+
+jobs:
+  iphone:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { cache-on-failure: true }
+      - run: rustup target add aarch64-apple-ios-sim
+      - run: scripts/ios-build.sh "$RUNNER_TEMP/derived"
+      - run: scripts/ios-launch.sh "$RUNNER_TEMP/derived/Build/Products/Debug-iphonesimulator/KalaReach.app"
