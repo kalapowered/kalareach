@@ -1,10 +1,14 @@
 # KalaReach
 
-KalaReach lets you access your computer's terminals from your phone. Launch Claude Code or Codex, watch its progress, chat with it and allow or deny its requests, all from your phone including the lock screen.
+Remote control for your terminals.
+
+Claude Code and Codex run for hours at a time and may interrupt you with questions. With KalaReach, you receive notifications on your phone, even when it's locked, and you can allow or deny them to let the agent continue. You can also launch agents from your phone, chat with them, and view their outputs.
 
 ![Three KalaReach screens on a phone: the machines list, a Claude Code conversation asking to run a command, and a terminal.](docs/screens.webp)
 
 ## Install
+
+Run the command below in a terminal on your computer. It will install itself and ask you almost nothing. Then download the app from https://reach.kala.to and scan the code it displays. You can start Claude Code by tapping Start Claude Code. You will also see any terminal sessions you have opened on your computer, which you can interact with from your phone or computer.
 
 On macOS and Linux:
 
@@ -12,21 +16,13 @@ On macOS and Linux:
 curl -fsSL https://reach.kala.to/install | sh
 ```
 
-On Windows, in PowerShell:
-
-```powershell
-irm https://reach.kala.to/install.ps1 | iex
-```
-
-Install the command-line program on your computer, download the app from [https://reach.kala.to](https://reach.kala.to) and scan the code it shows. Finally, tap Start Claude Code.
-
 ## What works where
 
-Supports macOS 13 and above, x86-64 and ARM Linux, and Windows on the computer side. Requires iOS 26 and above on iPhone or Android 12 and above on Android for the phone side. Claude Code and Codex are presented in a chat interface, with permission requests sent to your phone. Other programs and shells are presented as a terminal.
+Your computer must run macOS 13 or newer or Linux on x86-64 or ARM, and your phone must be an iPhone running iOS 26 or newer or an Android phone running Android 12 or newer. Claude Code and Codex are displayed as chats and can request permissions on your phone. Other programs are displayed as terminals.
 
 ## How safe it is
 
-Your phone and computer communicate via QUIC and TLS 1.3 with end-to-end encryption, direct where possible. Only paired phones may connect to your computer, requiring the code shown on your computer. A relay is used when a direct connection is not possible, which only passes the encrypted data on and can't read it. No account is required, and there is no tracking. [How it works](docs/architecture.md).
+All communication between your phone and your computer is end-to-end encrypted. If a direct connection is not possible, it is relayed through our servers without being decrypted. Only phones that you have added can connect, and doing so requires a single-use and time-limited code. Phones can be removed if they are lost. You don't have to open any ports or run an SSH server or VPN. [How it works](docs/architecture.md).
 
 ## Build it
 
@@ -54,8 +50,8 @@ cd apps/android && ./gradlew assembleDebug
 
 ## Licences
 
-The program and apps and branding code are licensed [GPL version 3 or later](LICENSE) with the [plugin exception](PLUGIN-EXCEPTION). Wire types under `crates/kr-wire` are licensed [Apache 2.0](LICENSES/Apache-2.0.txt). The name and logo are [trademarks](brand/TRADEMARKS.md) not covered by the licences.
+The software is licensed under the [GNU General Public License, version 3 or later](LICENSE), with the [plugin exception](PLUGIN-EXCEPTION), except for the wire types in `crates/kr-wire`, which are licensed under [Apache 2.0](LICENSES/Apache-2.0.txt). The name and logo are [trademarks](brand/TRADEMARKS.md) that are not covered by the licences.
 
 ## Bugs and contributing
 
-Please file bugs on [GitHub issues](https://github.com/kalapowered/kalareach/issues). Please report security issues to support@reach.kala.to before disclosing them publicly. Contributions are accepted via pull request with a [contributor licence agreement](CLA.md), accepted by commenting its line.
+To report a bug, [create an issue on GitHub](https://github.com/kalapowered/kalareach/issues). To report a security vulnerability, please contact support@reach.kala.to first. To contribute code, create a pull request and agree to the [contributor licence agreement](CLA.md) by leaving a comment with its signing line.
