@@ -4,6 +4,8 @@ You can get everything without an account, by pairing a phone with a code. Using
 
 Signing in never grants access to a computer. Our server only says who is there. Access to something is granted either by your comparing six digits between two of your screens, or by a phone that gained access in that way signing for it.
 
+When the code sent to your email is entered correctly, the new phone or computer is added to your account. It does not gain access to any computers by being listed on the account.
+
 ## What you do
 
 ### Your first computer and phone
@@ -153,7 +155,7 @@ A removal that our server lists counts if `sig` is valid, `account` is the compu
 
 The signer doesn't have to be on the list, so a phone can remove another from a computer that it never got into. With `at`, the computer takes off the entry for `removed` if `at` names its pairing, and takes off one that came in on a grant in any case. A pairing that a person made there since stays. The entry for `removed` is removed if `at` names no pairing with this computer, such as if the computer had not yet announced who was in it, unless the entry was created more than 10 minutes after the removal. If the key is not on the list at all, the computer bars it all the same, since a grant for it may still be good. Without `at`, which is an older app, the removal counts as if a phone had sent it.
 
-A phone can also forward a removal to a computer it is in. This is accepted if `sig` is valid, `signer` is in its list and still allowed to remove as above, it hasn't been processed already, and it doesn't predate a pairing by a user on this computer with the removed phone (with 10 minutes clock skew). Grants do not establish pairings, and a removal outranks a grant even if the grant arrives later. If an older app forwards a removal that does not count, while the phone is still on the list, the computer responds that it didn't remove the phone, and the app will continue to indicate that.
+A phone can also forward a removal to a computer it is in. This is accepted if `sig` is valid and `signer` is in its list and still allowed to remove as above. With `at` for this computer, it takes what it would take from the account. Without, it is not acted on if it was before or if it predates a pairing by a user on this computer with the removed phone (with 10 minutes clock skew). Grants do not establish pairings, and a removal outranks a grant even if the grant arrives later. If an older app forwards a removal that does not count, while the phone is still on the list, the computer responds that it didn't remove the phone, and the app will continue to indicate that.
 
 A computer that takes a removal forgets the key, closes its connections, tells the phones that stay, and adds the key to its list of removed keys. `kr remove` and a phone that removes a computer add to that list too. A key on it can't get in with a grant. Only a code or a numeric comparison at that computer takes it off. A computer that is taken off the account hears the removals of that account with the answer, and applies them before it signs out.
 

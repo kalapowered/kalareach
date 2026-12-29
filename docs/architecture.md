@@ -13,9 +13,9 @@ If there is a conflict between this and the code, change the code or the docs.
 
 **Apps** that are native (SwiftUI, Compose) on top of a shared Rust core, `crates/kr-core`. The core manages the connection, keys and state. The apps manage UI, notifications and an existing terminal view.
 
-**Our server** performs a few limited functions and retains minimal data: helping a phone and computer find each other for pairing, forwarding encrypted pushes via Apple and Google, and providing signed updates. Our server can see what phone a push is being sent to, from what computer and at what time, and Apple or Google can see that the phone received a push. They cannot see its contents. We use a separate server running a release of `iroh-relay` as the relay.
+**Our server** performs a few limited functions and retains minimal data: helping a phone and computer find each other for pairing, forwarding encrypted pushes via Apple and Google, and providing signed updates. Our server can see what phone a push is being sent to, from what computer and at what time, and Apple or Google can see that the phone received a push. They cannot see its contents. If you have signed in, our server stores your account, which contains the information listed in [accounts.md](accounts.md#what-our-server-keeps). If a new phone or computer signs in, our server sends a notice to the other phones in the account. This notice to the other phones is not encrypted end to end. The notice only states that a phone or computer has joined; it does not include a name. We use a separate server running a release of `iroh-relay` as the relay.
 
-Local sockets are Unix sockets in a user-readable-only directory, or on Windows user-readable-only named pipes. We do not use TCP, since that would be accessible to all users and web pages open on the computer. Note that admins on a computer can access anything on the computer, including KalaReach.
+Local sockets are Unix sockets in a user-readable-only directory, or on Windows user-readable-only named pipes. We don't use TCP because it could be accessed by all users or webpages open on the computer. The exception is OpenCode, which is accessed only via TCP. The server for `kr opencode` runs on 127.0.0.1 with a random password, the terminal screen and KalaReach reach it through an address of `kr`'s own on 127.0.0.1, and `kr` does not use a server that answers a request without the password. Note that admins on a computer can access anything on the computer, including KalaReach, and on Windows so can the SYSTEM account.
 
 ## Starting a session
 
@@ -78,7 +78,7 @@ Pairing codes are valid for five minutes, can be used once and support three seq
 
 Removing a phone immediately disconnects it. Removing a computer on the phone instructs it to remove the phone and revokes its push token.
 
-Signing in with the same email address on a computer and a phone can introduce them to each other, but gives nobody control: a human still verifies a short number on two screens to authorize it. A trusted phone can sign to admit a new phone, with each computer independently verifying that signature. Our server just relays messages. A phone removed on another phone is cut off by each signed-in computer. Any phone on the account can do that, because removing only takes access away. Details in [accounts.md](accounts.md).
+Signing in with the same email address on a computer and a phone can introduce them to each other, but gives nobody control: a human still verifies a short number on two screens to authorize it. A trusted phone can sign to admit a new phone, with each computer independently verifying that signature. Our server passes that signature on and cannot make one. A phone removed on another phone is cut off by each signed-in computer. Any phone on the account can do that, because removing only takes access away. Details in [accounts.md](accounts.md).
 
 ## The connection
 
