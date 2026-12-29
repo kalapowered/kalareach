@@ -8,6 +8,7 @@ import SwiftUI
 struct PaletteSheet: View {
     let commands: Commands
 
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var picking: PaletteCommand?
     @State private var find = ""
@@ -61,6 +62,8 @@ struct PaletteSheet: View {
             }
             .scrollContentBackground(.hidden)
             .background(Color.sheet)
+            // Why one failed is said here: the conversation's own line is under this sheet.
+            .safeAreaInset(edge: .bottom, spacing: 0) { ProblemLine().padding(.bottom, Space.xs) }
             // A short list is found by eye.
             .modifier(Finder(on: commands.entries.count > 12, text: $find))
             .navigationTitle("Commands")
@@ -80,10 +83,16 @@ struct PaletteSheet: View {
         .presentationDetents([.medium, .large])
         .presentationBackground(Color.sheet)
         .fillAlert(commands)
+        // Only a command that asked for a line of text is still on its way while this is open. Once
+        // the computer has it, the list has done its work.
+        .onChange(of: commands.onItsWay) { sent, now in
+            if sent != nil, now == nil, model.problem == nil { dismiss() }
+        }
     }
 
     private func row(_ entry: PaletteEntry) -> some View {
         let command = entry.command
+        let sent = commands.onItsWay == command.id
         return Button {
             switch command.does {
             case .pick: picking = command
@@ -100,17 +109,21 @@ struct PaletteSheet: View {
                     .frame(width: 24)
                 Text(command.name).foregroundStyle(.ink)
                 Spacer(minLength: Space.xs)
-                // What it is in the terminal, for people who know it by that.
-                Text(command.hint).font(Type.monoSmall).foregroundStyle(.inkThird)
-                if case .pick = command.does {
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.inkThird)
+                if sent {
+                    ProgressView().controlSize(.small)
+                } else {
+                    // What it is in the terminal, for people who know it by that.
+                    Text(command.hint).font(Type.monoSmall).foregroundStyle(.inkThird)
+                    if case .pick = command.does {
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.inkThird)
+                    }
                 }
             }
             .frame(minHeight: 32)
             .contentShape(Rectangle())
         }
         .disabled(commands.onItsWay != nil)
-        .opacity(commands.onItsWay == nil ? 1 : 0.4)
+        .opacity(commands.onItsWay == nil || sent ? 1 : 0.4)
         .swipeActions(edge: .trailing) {
             Button("Hide") { commands.hide(command, true) }.tint(Color.inkThird)
         }
