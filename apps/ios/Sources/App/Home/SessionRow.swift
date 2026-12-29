@@ -78,7 +78,8 @@ struct SessionRow: View {
             case .question(let questions):
                 second(questions.first?.text ?? "Has a question")
             case .inTerminal(let text, _, _, _):
-                if !text.isEmpty { second(text) }
+                // With no words of its own, the row says what Android's says.
+                second(text.isEmpty ? "Asks in the terminal, waiting \(waited)" : text)
             case .unknown:
                 second("Waiting for you")
             }
