@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! Terminal keeps a window on the screen after its program has ended. When the session behind a
-//! window is over, the window goes too, as it does in other terminal apps.
+//! What Terminal on a Mac does with a window. It keeps it on the screen after its program has
+//! ended, so when the session behind a window is over, the window goes too, as it does in other
+//! terminal apps. And it asks before it closes one with a child that nobody has waited for.
 
 use super::tty;
 use std::os::unix::process::CommandExt;
@@ -38,4 +39,21 @@ pub fn when_gone() {
         });
     }
     let _ = helper.spawn();
+}
+
+/// The first step of the lines in a start file, `kr new`, is a child of this process: the shell
+/// started it and then execed into us. Only a wait takes it off Terminal's list. Call it before
+/// this process starts anything, so that what is listed was all handed to us.
+pub fn reap_inherited() {
+    let mut children = [0 as libc::pid_t; 32];
+    let size = std::mem::size_of_val(&children) as libc::c_int;
+    // SAFETY: the buffer has the size given.
+    unsafe { libc::proc_listchildpids(libc::getpid(), children.as_mut_ptr().cast(), size) };
+    for child in children.into_iter().filter(|&child| child > 0) {
+        // A thread each: a start file may have left a job that runs as long as the window.
+        let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
+            // SAFETY: nothing else in this process waits for a child that it didn't start.
+            unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) }
+        });
+    }
 }

@@ -45,6 +45,8 @@ pub fn from_lines() -> Option<Vec<String>> {
     };
     let (session, back, login) = (take("KR_WINDOW"), take("KR_BACK"), take("KR_LOGIN"));
     let mut args = vec![session?];
+    #[cfg(target_os = "macos")]
+    close::reap_inherited();
     if let Some(back) = back {
         args.extend(["--back".to_owned(), back]);
     }
