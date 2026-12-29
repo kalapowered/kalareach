@@ -493,6 +493,71 @@ fn sessions_come_back_after_a_restart_of_the_computer() {
     assert_eq!(status(&home)[0]["number"], 1);
 }
 
+/// Terminal apps open their windows again after a restart, all at once. Each takes the place of a
+/// session that had a window, and none takes one that a phone started without.
+#[test]
+fn windows_opened_after_a_restart_take_the_places_of_sessions_that_had_one() {
+    let announce = |home: &Home, id: &str| {
+        Socket::open(home).ask(json!({ "to": "announce", "session": id }));
+    };
+    // Once with the windows there before the sessions come back, and once after.
+    for (name, windows_first) in [("before", true), ("after", false)] {
+        let home = Home::new(name);
+        let main = Main::start(&home);
+        start(&home, name);
+        for id in ["desk01", "desk02"] {
+            home.window_session(id);
+            announce(&home, id);
+        }
+        until("all are listed", || home.list()["sessions"].as_array().map_or(0, Vec::len) == 3);
+        let desk: Vec<Value> = status(&home)
+            .iter()
+            .filter(|listed| listed["session"]["id"].as_str().unwrap().starts_with("desk"))
+            .map(|listed| listed["number"].clone())
+            .collect();
+        drop(main);
+        for socket in std::fs::read_dir(home.0.join("run/s")).unwrap().flatten() {
+            Conn::connect(&socket.path(), "test", false).unwrap().close().unwrap();
+            until("the holder is gone", || !socket.path().exists());
+        }
+        let mut list = home.list();
+        list["boot"] = json!("an earlier one");
+        std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+
+        let again = ["again1", "again2"];
+        if windows_first {
+            again.iter().for_each(|id| home.window_session(id));
+        }
+        let _main = Main::start(&home);
+        if !windows_first {
+            until("all are back", || status(&home).len() == 3);
+            again.iter().for_each(|id| home.window_session(id));
+            std::thread::scope(|scope| {
+                again.iter().for_each(|id| {
+                    scope.spawn(|| announce(&home, id));
+                });
+            });
+        }
+        let taken = |listed: &[Value]| {
+            let has = |id: &str| {
+                listed.iter().any(|one| one["session"]["id"] == id && desk.contains(&one["number"]))
+            };
+            listed.len() == 3 && again.iter().all(|id| has(id))
+        };
+        until("the windows have taken their places", || taken(&status(&home)));
+        std::thread::sleep(Duration::from_secs(2));
+        let now = status(&home);
+        assert!(taken(&now), "{now:?}");
+
+        // Another window there takes nothing: what is left never had one.
+        home.window_session("again3");
+        announce(&home, "again3");
+        std::thread::sleep(Duration::from_secs(2));
+        let now = status(&home);
+        assert_eq!(now.len(), 4, "{now:?}");
+    }
+}
+
 /// An update ends one main process and starts the next one. A person sees no difference: not the
 /// name, the folder, the last command or the place in either list.
 #[test]

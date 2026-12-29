@@ -289,16 +289,18 @@ pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
             hub.forget_later(&entry.id);
             continue;
         }
-        // A window that the system opened again after the restart stands for one of them.
-        if let Some(window) = hub.window_session_in(&entry.folder).await
-            && hub.stand_for(&window)
+        // A window that the system opened again after the restart stands for one that had one.
+        if entry.had_window
+            && let Some(window) = hub.window_session_in(&entry.folder).await
+            && hub.stand_for(&window, entry.number)
         {
             hub.forget_later(&entry.id);
             continue;
         }
         let note = format!("Started again after {name} restarted.");
         let note = Some(note);
-        let pending = Pending { note, restored: true, number: entry.number, ..Pending::default() };
+        let (number, had_window) = (entry.number, entry.had_window);
+        let pending = Pending { note, restored: true, number, had_window, ..Pending::default() };
         hub.pending(&entry.id, pending);
         let there = PathBuf::from(&entry.folder);
         let folder = system::aside(move || there.is_dir().then_some(there)).await.flatten();
@@ -309,7 +311,8 @@ pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
             continue;
         }
         // Or one opened while this one started.
-        if let Some(window) = hub.window_session_in(&entry.folder).await
+        if entry.had_window
+            && let Some(window) = hub.window_session_in(&entry.folder).await
             && let Some(mail) = hub.stand_in(&window, &entry.id)
         {
             let (done, _) = oneshot::channel();

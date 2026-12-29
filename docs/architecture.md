@@ -48,7 +48,7 @@ Program output is recorded in a ring buffer by the holder, with an offset for ev
 - **Terminal queries**: if there is a desktop window, the desktop terminal responds to terminal queries from programs. If not, the main process does.
 - **Closing**: a session can be closed from any client, which terminates the programs in the session and closes the desktop window. If a desktop window alone is closed, then if the shell is the only thing running in the session it is closed, but otherwise (including if there are background jobs) it is left running.
 - **Staying awake**: on mains power, a computer with a paired phone doesn't go to sleep by itself, so the phone can always reach it. On battery it sleeps as usual, unless the user changes that in the app.
-- **Reboot**: when the user logs in after a reboot, any sessions that were open are restarted, as new sessions, in their directories. If a desktop window is opened in the same directory, it replaces any session that has not been used.
+- **Reboot**: when the user logs in after a reboot, any sessions that were open are restarted, as new sessions, in their directories. If a desktop window is opened in the same directory, it takes the place, and the number, of a session there that had a window and has not been used. A session that never had a window is not replaced.
 
 ## Conversation
 

@@ -98,6 +98,18 @@ struct State {
     stood_for: BTreeSet<String>,
 }
 
+/// The window's session takes over the number of the one it stands for, so that it is the same
+/// terminal in `kr status`. Whoever has that number meanwhile gets the window's.
+fn renumber(state: &mut State, window: &str, number: u32) {
+    let Some(old) = state.sessions.get(window).map(|live| live.number) else { return };
+    if let Some(other) = state.sessions.values_mut().find(|live| live.number == number) {
+        other.number = old;
+    }
+    if let Some(live) = state.sessions.get_mut(window) {
+        live.number = number;
+    }
+}
+
 /// A session that runs now.
 struct Live {
     /// What the phones see of it.
@@ -122,6 +134,9 @@ struct Live {
     /// Its short number in `kr status`.
     number: u32,
     from_window: bool,
+    /// A window has shown it. A window that opens after a restart takes only such a session's
+    /// place: a terminal app opens its own windows again, and nothing else.
+    had_window: bool,
     /// Started again after a reboot, and not used since.
     restored: bool,
 }
@@ -499,6 +514,7 @@ impl Hub {
                 id: live.info.id.clone(),
                 number: live.number,
                 folder: live.info.folder.clone(),
+                had_window: live.had_window,
                 restored: live.restored,
                 start: false,
             })
@@ -547,9 +563,16 @@ impl Hub {
         same_place(folder, windows).await
     }
 
-    /// Notes that this window's session takes the place of a restored one. False if it has before.
-    fn stand_for(&self, window: &str) -> bool {
-        self.state().stood_for.insert(window.to_owned())
+    /// Lets the window's session stand for a restored one that hasn't started. False if it has
+    /// taken a place already.
+    fn stand_for(&self, window: &str, number: u32) -> bool {
+        let mut state = self.state();
+        if !state.stood_for.insert(window.to_owned()) {
+            return false;
+        }
+        renumber(&mut state, window, number);
+        self.list.notify_one();
+        true
     }
 
     /// Id and folder of each session that fits. Comparing folders asks the file system, which
@@ -560,16 +583,26 @@ impl Hub {
         fitting.map(|live| (live.info.id.clone(), live.info.folder.clone())).collect()
     }
 
-    /// A session that was started again after a reboot, in this folder, that nobody has used. The
-    /// window's session `new` takes its place.
+    /// A session that was started again after a reboot, in this folder, that had a window and that
+    /// nobody has used. The window's session `new` takes its place.
     async fn unused_restored(
         &self,
         folder: &str,
         new: &str,
     ) -> Option<mpsc::Sender<session::Mail>> {
-        let restored = self.folders_of(|live| live.restored && live.info.id != new);
-        let id = same_place(folder, restored).await?;
-        self.stand_in(new, &id)
+        // A terminal app opens its windows all at once: where another one took the session that
+        // was found, the next one is taken.
+        loop {
+            let restored =
+                self.folders_of(|live| live.restored && live.had_window && live.info.id != new);
+            let id = same_place(folder, restored).await?;
+            if let Some(mail) = self.stand_in(new, &id) {
+                return Some(mail);
+            }
+            if self.state().stood_for.contains(new) {
+                return None;
+            }
+        }
     }
 
     /// Lets the window's session stand for a restored one, and says how to close that one. Nothing
@@ -582,8 +615,10 @@ impl Hub {
         }
         let live = state.sessions.get_mut(restored)?;
         live.restored = false;
+        let (mail, number) = (live.mail.clone(), live.number);
+        renumber(&mut state, window, number);
         self.list.notify_one();
-        Some(live.mail.clone())
+        Some(mail)
     }
 
     /// A session that is still to start, or didn't, stays in the list.
@@ -612,6 +647,7 @@ impl Hub {
             id: session.to_owned(),
             number: live.number,
             folder: live.info.folder,
+            had_window: live.had_window,
             restored: live.restored,
             start: false,
         });
@@ -658,10 +694,10 @@ impl Hub {
         let State { sessions, asks, .. } = &mut *state;
         let Some(live) = sessions.get_mut(session) else { return };
         let before = live.info.clone();
-        let unused = live.restored;
+        let kept = (live.had_window, live.restored);
         change(live);
         live.refresh(asks);
-        if live.restored != unused {
+        if (live.had_window, live.restored) != kept {
             self.list.notify_one();
         }
         if live.info != before {
@@ -768,6 +804,7 @@ impl Hub {
             desk: Desk { window: true, typed },
             number: 0,
             from_window: true,
+            had_window: true,
             restored: false,
             info,
         });

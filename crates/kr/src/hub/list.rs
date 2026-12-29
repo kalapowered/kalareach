@@ -29,6 +29,8 @@ pub struct Entry {
     pub id: String,
     pub number: u32,
     pub folder: String,
+    /// A window has shown it.
+    pub had_window: bool,
     /// Started again after a reboot and not used since.
     pub restored: bool,
     /// Its holder is still to be started, after a reboot.

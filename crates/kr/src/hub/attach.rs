@@ -27,6 +27,8 @@ pub struct Pending {
     /// Said first in its conversation.
     pub note: Option<String>,
     pub restored: bool,
+    /// The restored session had a window before the restart.
+    pub had_window: bool,
     pub number: u32,
     /// This main process makes the session itself, so no other one has answered its programs.
     pub made_here: bool,
@@ -154,6 +156,11 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         .find(|number| *number != 0)
         .unwrap_or(0);
     let restored = pending.restored || entry.as_ref().is_some_and(|entry| entry.restored);
+    let had_window = info.from_window
+        || info.own_window
+        || info.desk.window
+        || pending.had_window
+        || entry.as_ref().is_some_and(|entry| entry.had_window);
     let session = Session {
         id: id.to_owned(),
         title,
@@ -187,6 +194,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         desk: info.desk,
         number,
         from_window: info.from_window,
+        had_window,
         restored,
     });
     let cx = Cx::new(hub.clone(), id.to_owned(), client);

@@ -692,6 +692,7 @@ impl Task {
         self.cx.hub.update(&self.cx.session, |live| {
             live.info.window = desk.window;
             live.desk = desk;
+            live.had_window |= desk.window;
             // Somebody has a restored session in front of them.
             live.restored &= !desk.window;
             if closed && matches!(live.state, SessionState::Finished { .. }) {
