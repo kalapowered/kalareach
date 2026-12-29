@@ -13,12 +13,26 @@ homepage.workspace = true
 crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
+data-encoding = "2"
 kr-brand.workspace = true
 kr-net.workspace = true
 kr-wire = { workspace = true, features = ["uniffi"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
 thiserror = "2"
 tokio.workspace = true
 uniffi = { version = "0.33", features = ["tokio"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[dev-dependencies]
+data-encoding = "2"
+kr-net = { workspace = true, features = ["testing"] }
+ring = "0.17"
+serde_json.workspace = true
 
 [lints]
 workspace = true

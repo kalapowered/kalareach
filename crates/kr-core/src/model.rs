@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What the core knows. The part about machines is also written down, so that the first screen is
+//! there at once at the next start.
+
+use crate::machines::{MachineCard, MachineLink, MachinesNews};
+use crate::mailbox::Mailbox;
+use crate::palette::Order;
+use crate::talk::Talk;
+use kr_wire::{Ask, InstalledApp, Machine, Os, Session, SessionState};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Weak;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(crate) fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Record {
+    pub machine: Machine,
+    /// The id of this phone's pairing with it.
+    pub pairing: String,
+    /// The pairing broke off at the last step: the machine may or may not have kept this phone.
+    #[serde(default)]
+    pub unsure: bool,
+    #[serde(default)]
+    pub removed: bool,
+    /// When it was last connected.
+    #[serde(default)]
+    pub seen: u64,
+    #[serde(default)]
+    pub sessions: Vec<Session>,
+    #[serde(default)]
+    pub asks: Vec<Ask>,
+    #[serde(default)]
+    pub apps: Vec<InstalledApp>,
+    #[serde(skip)]
+    pub link: Option<MachineLink>,
+}
+
+impl Record {
+    /// A machine that was just paired and hasn't said anything yet.
+    pub(crate) fn new(id: String, name: String, pairing: String) -> Record {
+        let machine = Machine {
+            id,
+            name,
+            os: Os::Other,
+            system: String::new(),
+            version: String::new(),
+            home: String::new(),
+            can_show_windows: false,
+            updating: false,
+            settings: Default::default(),
+        };
+        Record {
+            machine,
+            pairing,
+            unsure: false,
+            removed: false,
+            seen: now(),
+            sessions: Vec::new(),
+            asks: Vec::new(),
+            apps: Vec::new(),
+            link: None,
+        }
+    }
+
+    pub(crate) fn link(&self) -> MachineLink {
+        match &self.link {
+            _ if self.removed => MachineLink::Removed,
+            Some(link) => link.clone(),
+            None => MachineLink::Connecting { since: self.seen },
+        }
+    }
+
+    pub(crate) fn session(&mut self, id: &str) -> Option<&mut Session> {
+        self.sessions.iter_mut().find(|session| session.id == id)
+    }
+
+    fn card(&self) -> MachineCard {
+        let mut sessions = self.sessions.clone();
+        sessions.sort_by_key(|session| {
+            let rank = match session.state {
+                SessionState::NeedsYou { .. } => 0,
+                SessionState::Working { .. } => 1,
+                SessionState::Finished { .. } => 2,
+                SessionState::Idle | SessionState::Unknown => 3,
+            };
+            (rank, std::cmp::Reverse(session.active))
+        });
+        let mut asks = self.asks.clone();
+        asks.sort_by_key(|ask| std::cmp::Reverse(ask.since));
+        MachineCard {
+            machine: self.machine.clone(),
+            link: self.link(),
+            sessions,
+            asks,
+            apps: self.apps.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Model {
+    pub machines: Vec<Record>,
+    pub talks: HashMap<(String, String), Talk>,
+    pub order: Order,
+    watchers: Vec<Weak<Mailbox<MachinesNews>>>,
+}
+
+impl Model {
+    /// As it was written down at the last start.
+    pub(crate) fn new(machines: Vec<Record>, order: Order) -> Model {
+        Model { machines, order, ..Model::default() }
+    }
+
+    pub(crate) fn machine(&mut self, id: &str) -> Option<&mut Record> {
+        self.machines.iter_mut().find(|record| record.machine.id == id)
+    }
+
+    pub(crate) fn name_of(&self, id: &str) -> String {
+        let found = self.machines.iter().find(|record| record.machine.id == id);
+        found.map_or_else(|| "the computer".into(), |record| record.machine.name.clone())
+    }
+
+    pub(crate) fn cards(&self) -> Vec<MachineCard> {
+        self.machines.iter().map(Record::card).collect()
+    }
+
+    pub(crate) fn watch(&mut self, watcher: Weak<Mailbox<MachinesNews>>) {
+        if let Some(watcher) = watcher.upgrade() {
+            watcher.post(MachinesNews::List(self.cards()));
+        }
+        self.watchers.push(watcher);
+    }
+
+    /// Tells every screen that shows machines.
+    pub(crate) fn tell(&mut self, news: impl Fn(&Model) -> MachinesNews) {
+        self.watchers.retain(|watcher| watcher.strong_count() > 0);
+        for watcher in self.watchers.iter().filter_map(Weak::upgrade) {
+            watcher.post(news(self));
+        }
+    }
+}

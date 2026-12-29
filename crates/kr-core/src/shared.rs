@@ -1,0 +1,574 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What the core's parts share, and what the machines' messages change.
+
+use crate::calls::{Done, Waiting};
+use crate::core::CoreSetup;
+use crate::machines::{MachineLink, MachinesNews};
+use crate::model::{Model, Record, now};
+use crate::net::Net;
+use crate::palette::Order;
+use crate::push::Push;
+use crate::remote::{self, Remote, Tell};
+use crate::store::{Folder, Secrets};
+use crate::talk::{Talk, TalkNews};
+use crate::trouble::Trouble;
+use kr_net::iroh::endpoint::Connection;
+use kr_wire::{AskOver, Call, Event, Got, Machine, SessionKind};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::runtime::Handle;
+use tokio::sync::{Notify, oneshot, watch};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+
+/// A connection that doesn't answer for this long after the network changed is dead.
+const PROBE: Duration = Duration::from_millis(700);
+/// How long something that the machine accepted waits for its item before it goes anyway.
+const ITEM: Duration = Duration::from_secs(5);
+const MACHINES: &str = "machines.json";
+const PALETTE: &str = "palette.json";
+const TALKS: &str = "talk";
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    machines: Vec<Record>,
+    /// Removed here, and still to be told. Machine and pairing id.
+    leaving: Vec<(String, String)>,
+}
+
+pub(crate) struct Shared {
+    pub setup: CoreSetup,
+    pub folder: Folder,
+    pub secrets: Secrets,
+    pub net: Net,
+    /// The app is in front.
+    pub active: watch::Sender<bool>,
+    pub handle: Handle,
+    pub push: Push,
+    model: Mutex<Model>,
+    remotes: Mutex<HashMap<String, Remote>>,
+    leaving: Mutex<Vec<(String, String)>>,
+    changed_talks: Mutex<HashSet<(String, String)>>,
+    save: Notify,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn talk_file(machine: &str, session: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, session.as_bytes());
+    format!("{TALKS}/{machine}-{}.json", data_encoding::HEXLOWER.encode(&digest.as_ref()[..16]))
+}
+
+impl Shared {
+    pub(crate) fn new(
+        setup: CoreSetup,
+        folder: Folder,
+        secrets: Secrets,
+        net: Net,
+        handle: Handle,
+    ) -> Arc<Shared> {
+        let saved: Saved = folder.read(MACHINES).unwrap_or_default();
+        let order: Order = folder.read(PALETTE).unwrap_or_default();
+        let model = Model::new(saved.machines, order);
+        let shared = Arc::new(Shared {
+            push: Push::new(&folder),
+            setup,
+            folder,
+            secrets,
+            net,
+            active: watch::Sender::new(false),
+            handle,
+            model: Mutex::new(model),
+            remotes: Mutex::default(),
+            leaving: Mutex::new(saved.leaving.clone()),
+            changed_talks: Mutex::default(),
+            save: Notify::new(),
+        });
+        let ids: Vec<String> =
+            shared.model().machines.iter().map(|r| r.machine.id.clone()).collect();
+        for id in ids {
+            shared.start_remote(&id, None);
+        }
+        for (id, pairing) in saved.leaving {
+            shared.start_remote(&id, Some(pairing));
+        }
+        shared.handle.spawn(saver(shared.clone()));
+        shared
+    }
+
+    pub(crate) fn model(&self) -> MutexGuard<'_, Model> {
+        lock(&self.model)
+    }
+
+    /// Changes the model, tells the screens and writes it down soon.
+    pub(crate) fn update<R>(&self, change: impl FnOnce(&mut Model) -> R) -> R {
+        let mut model = self.model();
+        let result = change(&mut model);
+        model.tell(|model| MachinesNews::List(model.cards()));
+        drop(model);
+        self.save_soon();
+        result
+    }
+
+    pub(crate) fn save_soon(&self) {
+        self.save.notify_one();
+    }
+
+    pub(crate) fn save_now(&self) {
+        let changed: Vec<(String, String)> = lock(&self.changed_talks).drain().collect();
+        let (saved, order, talks) = {
+            let model = self.model();
+            let talks: Vec<_> = changed
+                .iter()
+                .filter_map(|key| {
+                    Some((talk_file(&key.0, &key.1), model.talks.get(key)?.written()))
+                })
+                .collect();
+            let saved =
+                Saved { machines: model.machines.clone(), leaving: lock(&self.leaving).clone() };
+            (saved, model.order.clone(), talks)
+        };
+        self.folder.write(MACHINES, &saved);
+        self.folder.write(PALETTE, &order);
+        for (file, written) in talks {
+            self.folder.write(&file, &written);
+        }
+    }
+
+    // Machines.
+
+    pub(crate) fn remote(&self, machine: &str) -> Result<Remote, Trouble> {
+        lock(&self.remotes)
+            .get(machine)
+            .cloned()
+            .ok_or_else(|| Trouble::here("That computer isn't paired with this phone."))
+    }
+
+    /// Starts the task for a machine, in place of one that may be there.
+    pub(crate) fn start_remote(self: &Arc<Shared>, machine: &str, leave: Option<String>) {
+        let remote = remote::start(self.clone(), machine.to_owned(), leave);
+        let old = match remote {
+            Some(remote) => lock(&self.remotes).insert(machine.to_owned(), remote),
+            None => None,
+        };
+        if let Some(old) = old {
+            let _ = old.tell.send(Tell::Forget);
+        }
+    }
+
+    pub(crate) fn tell(&self, machine: &str, tell: Tell) {
+        if let Some(remote) = lock(&self.remotes).get(machine) {
+            let _ = remote.tell.send(tell);
+        }
+    }
+
+    pub(crate) fn remotes(&self) -> Vec<Remote> {
+        lock(&self.remotes).values().cloned().collect()
+    }
+
+    /// Asks a machine something and waits for its reply, over as many connections as it takes.
+    pub(crate) async fn call(
+        &self,
+        machine: &str,
+        call: Call,
+        limit: Duration,
+    ) -> Result<Got, Trouble> {
+        let remote = self.remote(machine)?;
+        let (answer, answered) = oneshot::channel();
+        let until = Some(Instant::now() + limit);
+        let waiting = Waiting { call, until, done: Done::Reply(answer) };
+        let gone = || Trouble::unreachable(&self.model().name_of(machine));
+        remote.tell.send(Tell::Call(waiting)).map_err(|_| gone())?;
+        answered.await.map_err(|_| gone())?
+    }
+
+    /// The connection to a machine, waiting for one if need be. `stop` is asked while it waits.
+    pub(crate) async fn connection(
+        &self,
+        machine: &str,
+        within: Duration,
+        mut stop: impl FnMut() -> bool,
+    ) -> Result<Connection, Trouble> {
+        let remote = self.remote(machine)?;
+        let mut connection = remote.connection.clone();
+        let _ = remote.tell.send(Tell::Hurry);
+        let until = Instant::now() + within;
+        let gone = || Trouble::unreachable(&self.model().name_of(machine));
+        loop {
+            if let Some(connection) = connection.borrow_and_update().clone() {
+                return Ok(connection);
+            }
+            tokio::select! {
+                changed = connection.changed() => changed.map_err(|_| gone())?,
+                () = sleep_until(until) => return Err(gone()),
+                () = sleep(Duration::from_millis(250)) => if stop() {
+                    return Err(Trouble::stopped());
+                },
+            }
+        }
+    }
+
+    /// Forgets a machine here at once and tells it when it can.
+    pub(crate) fn remove_machine(self: &Arc<Shared>, machine: &str) -> Result<(), Trouble> {
+        let pairing = self.update(|model| {
+            let at = model.machines.iter().position(|r| r.machine.id == machine)?;
+            let record = model.machines.remove(at);
+            model.talks.retain(|key, _| key.0 != machine);
+            Some((record.pairing, record.removed))
+        });
+        let Some((pairing, removed)) = pairing else { return Ok(()) };
+        self.forget_files(machine, &[]);
+        self.secrets.change_machines(|list| list.retain(|kept| kept.id != machine))?;
+        if removed {
+            self.tell(machine, Tell::Forget);
+        } else {
+            lock(&self.leaving).push((machine.to_owned(), pairing.clone()));
+            self.start_remote(machine, Some(pairing));
+        }
+        self.save_soon();
+        Ok(())
+    }
+
+    /// The machine has heard the goodbye, or didn't know this phone anyway.
+    pub(crate) fn left(&self, machine: &str) {
+        lock(&self.leaving).retain(|(id, _)| id != machine);
+        self.save_soon();
+    }
+
+    /// Pairing again ends what was left to say goodbye to.
+    pub(crate) fn not_leaving(&self, machine: &str) {
+        lock(&self.leaving).retain(|(id, _)| id != machine);
+    }
+
+    pub(crate) fn set_link(&self, machine: &str, link: MachineLink) {
+        let mut model = self.model();
+        let Some(record) = model.machine(machine) else { return };
+        if matches!(link, MachineLink::Connected) {
+            record.seen = now();
+        }
+        if record.link() == link {
+            return;
+        }
+        record.link = Some(link.clone());
+        for (_, talk) in model.talks.iter().filter(|(key, _)| key.0 == machine) {
+            talk.tell(|| TalkNews::Link(link.clone()));
+        }
+        model.tell(|model| MachinesNews::List(model.cards()));
+        drop(model);
+        self.save_soon();
+    }
+
+    /// The machine doesn't know this phone any more.
+    pub(crate) fn removed_there(&self, machine: &str) {
+        self.update(|model| {
+            // A pairing that broke off at the last step and never happened leaves nothing behind.
+            if model.machine(machine).is_some_and(|record| record.unsure) {
+                model.machines.retain(|record| record.machine.id != machine);
+            } else if let Some(record) = model.machine(machine) {
+                record.removed = true;
+                record.sessions.clear();
+                record.asks.clear();
+            }
+        });
+        let _ = self.secrets.change_machines(|list| list.retain(|kept| kept.id != machine));
+    }
+
+    // What machines say.
+
+    pub(crate) fn welcomed(&self, machine: &str, welcome: Event) {
+        let Event::Welcome { pairing, machine: info, sessions, asks, apps, .. } = welcome else {
+            return;
+        };
+        let live: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
+        self.update(|model| {
+            let Some(record) = model.machine(machine) else { return };
+            // Asks that went while the phone was away.
+            let gone: Vec<String> = record
+                .asks
+                .iter()
+                .filter(|old| !asks.iter().any(|new| new.id == old.id))
+                .map(|old| old.id.clone())
+                .collect();
+            for ask in gone {
+                model.tell(|_| MachinesNews::AskOver {
+                    machine: machine.to_owned(),
+                    ask: ask.clone(),
+                    over: AskOver::Gone,
+                });
+            }
+            let Some(record) = model.machine(machine) else { return };
+            record.machine = Machine { id: machine.to_owned(), ..info.clone() };
+            record.sessions = sessions.clone();
+            record.asks = asks;
+            record.apps = apps;
+            record.pairing = pairing;
+            record.unsure = false;
+            record.removed = false;
+            record.seen = now();
+            for ((_, id), talk) in model.talks.iter().filter(|(key, _)| key.0 == machine) {
+                match sessions.iter().find(|s| &s.id == id) {
+                    Some(session) => {
+                        talk.tell(|| TalkNews::Session(Box::new(session.clone())));
+                    }
+                    None => talk.tell(|| TalkNews::Ended),
+                }
+            }
+        });
+        self.forget_files(machine, &live);
+        self.name_machine(machine, &info.name);
+    }
+
+    pub(crate) fn name_machine(&self, machine: &str, name: &str) {
+        let _ = self.secrets.change_machines(|list| {
+            match list.iter_mut().find(|kept| kept.id == machine) {
+                Some(kept) => kept.name = name.to_owned(),
+                None => list.push(crate::store::KeptMachine {
+                    id: machine.to_owned(),
+                    name: name.to_owned(),
+                    seal: None,
+                }),
+            }
+        });
+    }
+
+    pub(crate) fn heard(&self, machine: &str, event: Event) {
+        match event {
+            Event::Machine { machine: info } => {
+                self.name_machine(machine, &info.name);
+                self.update(|model| {
+                    if let Some(record) = model.machine(machine) {
+                        record.machine = Machine { id: machine.to_owned(), ..info };
+                    }
+                });
+            }
+            Event::Apps { apps } => self.update(|model| {
+                if let Some(record) = model.machine(machine) {
+                    record.apps = apps;
+                }
+            }),
+            Event::Session { session } => self.update(|model| {
+                let Some(record) = model.machine(machine) else { return };
+                match record.session(&session.id) {
+                    Some(old) => *old = session.clone(),
+                    None => record.sessions.push(session.clone()),
+                }
+                if let Some(talk) = model.talks.get_mut(&(machine.to_owned(), session.id.clone())) {
+                    talk.tell(|| TalkNews::Session(Box::new(session.clone())));
+                    if session.kind != SessionKind::Screen && talk.screen.take().is_some() {
+                        talk.tell(|| TalkNews::Screen(None));
+                    }
+                }
+            }),
+            Event::Ended { session } => {
+                self.update(|model| {
+                    let Some(record) = model.machine(machine) else { return };
+                    record.sessions.retain(|s| s.id != session);
+                    let gone: Vec<String> = record
+                        .asks
+                        .iter()
+                        .filter(|a| a.session == session)
+                        .map(|a| a.id.clone())
+                        .collect();
+                    record.asks.retain(|a| a.session != session);
+                    for ask in gone {
+                        model.tell(|_| MachinesNews::AskOver {
+                            machine: machine.to_owned(),
+                            ask: ask.clone(),
+                            over: AskOver::Gone,
+                        });
+                    }
+                    if let Some(talk) = model.talks.get(&(machine.to_owned(), session.clone())) {
+                        talk.tell(|| TalkNews::Ended);
+                    }
+                });
+                self.folder.remove(&talk_file(machine, &session));
+            }
+            Event::Ask { ask } => self.update(|model| {
+                if let Some(record) = model.machine(machine) {
+                    match record.asks.iter_mut().find(|a| a.id == ask.id) {
+                        Some(old) => *old = ask,
+                        None => record.asks.push(ask),
+                    }
+                }
+            }),
+            Event::AskOver { ask, over } => self.update(|model| {
+                model.tell(|_| MachinesNews::AskOver {
+                    machine: machine.to_owned(),
+                    ask: ask.clone(),
+                    over: over.clone(),
+                });
+                if let Some(record) = model.machine(machine) {
+                    record.asks.retain(|a| a.id != ask);
+                }
+            }),
+            Event::Items { session, epoch, fresh, older, items } => {
+                let key = (machine.to_owned(), session);
+                if let Some(talk) = self.model().talks.get_mut(&key) {
+                    talk.take(epoch, fresh, older, items);
+                    lock(&self.changed_talks).insert(key);
+                }
+                self.save_soon();
+            }
+            Event::Screen { session, screen } => {
+                if let Some(talk) = self.model().talks.get_mut(&(machine.to_owned(), session)) {
+                    talk.screen = Some(screen.clone());
+                    talk.tell(|| TalkNews::Screen(Some(screen.clone())));
+                }
+            }
+            Event::Welcome { .. } | Event::Reply { .. } | Event::Unknown => {}
+        }
+    }
+
+    pub(crate) fn replied(self: &Arc<Shared>, machine: &str, waiting: Waiting, got: Got) {
+        match waiting.done {
+            Done::Reply(answer) => {
+                let _ = answer.send(Ok(got));
+            }
+            Done::Probe(answer) => {
+                let _ = answer.send(true);
+            }
+            Done::Push => {
+                if !matches!(got, Got::No { .. }) {
+                    self.push.delivered(self, machine);
+                }
+            }
+            Done::Say { session, sending } => {
+                let key = (machine.to_owned(), session);
+                match got {
+                    Got::No { failure } => {
+                        if let Some(talk) = self.model().talks.get_mut(&key) {
+                            if let Some(out) = talk.outbox.iter_mut().find(|o| o.id == sending) {
+                                out.failed = Some(failure);
+                            }
+                            talk.tell_sending();
+                        }
+                    }
+                    // Its item usually takes its place. If none comes, it goes by itself.
+                    _ => {
+                        let shared = self.clone();
+                        self.handle.spawn(async move {
+                            sleep(ITEM).await;
+                            if let Some(talk) = shared.model().talks.get_mut(&key) {
+                                let before = talk.outbox.len();
+                                talk.outbox.retain(|o| o.id != sending);
+                                if talk.outbox.len() != before {
+                                    talk.tell_sending();
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            Done::Nothing => {}
+        }
+    }
+
+    /// Sends something that nobody waits for.
+    pub(crate) fn send_quietly(&self, machine: &str, call: Call) {
+        let until = Some(Instant::now() + Duration::from_secs(20));
+        self.tell(machine, Tell::Call(Waiting { call, until, done: Done::Nothing }));
+    }
+
+    /// Sends what is in the outbox under `sending`. It waits until the person takes it back.
+    pub(crate) fn say(&self, machine: &str, session: &str, front: u64, sending: &str) {
+        let key = (machine.to_owned(), session.to_owned());
+        let call = self.model().talks.get(&key).and_then(|talk| {
+            let out = talk.outbox.iter().find(|o| o.id == sending)?;
+            Some(Call::Say {
+                session: session.to_owned(),
+                front,
+                text: out.text.clone(),
+                files: out.files.iter().map(|f| f.file.path.clone()).collect(),
+                when: out.when,
+            })
+        });
+        let Some(call) = call else { return };
+        let done = Done::Say { session: session.to_owned(), sending: sending.to_owned() };
+        self.tell(machine, Tell::Call(Waiting { call, until: None, done }));
+    }
+
+    /// Looks whether the connections outlived a change of the network, and starts anew if not.
+    pub(crate) async fn network_changed(&self) {
+        let mut probes = JoinSet::new();
+        for remote in self.remotes() {
+            if remote.connection.borrow().is_some() {
+                let (answer, answered) = oneshot::channel();
+                let _ = remote.tell.send(Tell::Probe(answer));
+                probes.spawn(async move { matches!(timeout(PROBE, answered).await, Ok(Ok(true))) });
+            }
+        }
+        let alive = !probes.is_empty() && probes.join_all().await.into_iter().all(|alive| alive);
+        if alive {
+            for remote in self.remotes() {
+                let _ = remote.tell.send(Tell::Hurry);
+            }
+        } else {
+            self.net.restart().await;
+        }
+    }
+
+    // Conversations.
+
+    /// The conversation of a session, read from disk the first time.
+    pub(crate) fn talk<'a>(
+        &self,
+        model: &'a mut Model,
+        machine: &str,
+        session: &str,
+    ) -> &'a mut Talk {
+        let key = (machine.to_owned(), session.to_owned());
+        model.talks.entry(key).or_insert_with(|| {
+            self.folder
+                .read(&talk_file(machine, session))
+                .map(Talk::from_written)
+                .unwrap_or_default()
+        })
+    }
+
+    pub(crate) fn follow(&self, machine: &str, session: String) -> Call {
+        let model = self.model();
+        let talk = model.talks.get(&(machine.to_owned(), session.clone()));
+        let epoch = talk.map(|t| t.epoch.clone()).unwrap_or_default();
+        let after = talk.map_or(0, |t| t.rev);
+        Call::Follow { session, epoch, after }
+    }
+
+    /// What to ask for again on a new connection.
+    pub(crate) fn follows(&self, machine: &str) -> Vec<Call> {
+        let watched: Vec<String> = self
+            .model()
+            .talks
+            .iter_mut()
+            .filter(|(key, _)| key.0 == machine)
+            .filter_map(|(key, talk)| talk.watched().then(|| key.1.clone()))
+            .collect();
+        watched.into_iter().map(|session| self.follow(machine, session)).collect()
+    }
+
+    /// Removes what was written down for conversations of sessions that are over.
+    fn forget_files(&self, machine: &str, live: &[String]) {
+        let keep: HashSet<String> = live.iter().map(|s| talk_file(machine, s)).collect();
+        let Ok(files) = std::fs::read_dir(self.folder.path(TALKS)) else { return };
+        for name in files.filter_map(|f| f.ok()?.file_name().into_string().ok()) {
+            let file = format!("{TALKS}/{name}");
+            if name.starts_with(machine) && !keep.contains(&file) {
+                self.folder.remove(&file);
+            }
+        }
+    }
+}
+
+/// Writes the model down a moment after it changed.
+async fn saver(shared: Arc<Shared>) {
+    loop {
+        shared.save.notified().await;
+        sleep(Duration::from_millis(300)).await;
+        shared.save_now();
+    }
+}

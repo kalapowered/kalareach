@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
+use crate::mailbox::{Mailbox, News};
 use kr_wire::{Ask, AskOver, InstalledApp, Machine, Session};
+use std::sync::Arc;
 
 /// How this phone stands with a machine.
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
@@ -41,12 +43,33 @@ pub trait MachinesListener: Send + Sync {
     fn ask_over(&self, machine: String, ask: String, over: AskOver);
 }
 
+pub(crate) enum MachinesNews {
+    List(Vec<MachineCard>),
+    AskOver { machine: String, ask: String, over: AskOver },
+}
+
+impl News for MachinesNews {
+    fn absorb(&mut self, next: MachinesNews) -> Option<MachinesNews> {
+        match (self, next) {
+            (MachinesNews::List(old), MachinesNews::List(new)) => {
+                *old = new;
+                None
+            }
+            (_, next) => Some(next),
+        }
+    }
+}
+
 /// Something that goes on until this is dropped.
 #[derive(uniffi::Object)]
-pub struct Watch {}
+pub struct Watch {
+    pub(crate) mailbox: Arc<Mailbox<MachinesNews>>,
+}
 
 #[uniffi::export]
 impl Watch {
     /// For languages that don't drop things at once.
-    pub fn stop(&self) {}
+    pub fn stop(&self) {
+        self.mailbox.stop();
+    }
 }

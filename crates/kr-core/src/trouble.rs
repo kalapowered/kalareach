@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-use kr_wire::{Failure, Why};
+use kr_wire::{Failure, Got, Why};
 
 /// Why something didn't work. `text` is a whole sentence for the person, ready to show.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -22,12 +22,44 @@ pub enum Trouble {
     Here { text: String },
 }
 
+impl Trouble {
+    pub(crate) fn here(text: impl Into<String>) -> Trouble {
+        Trouble::Here { text: text.into() }
+    }
+
+    pub(crate) fn unreachable(name: &str) -> Trouble {
+        Trouble::NoAnswer { text: format!("Can't reach {name}. Check that it is on and online.") }
+    }
+
+    pub(crate) fn not_paired(name: &str) -> Trouble {
+        Trouble::NotPaired {
+            text: format!("This phone isn't paired with {name} any more. Run kr pair on it."),
+        }
+    }
+
+    pub(crate) fn stopped() -> Trouble {
+        Trouble::here("Stopped.")
+    }
+}
+
 impl From<Failure> for Trouble {
     fn from(failure: Failure) -> Trouble {
         Trouble::Refused { why: failure.why, text: failure.text }
     }
 }
 
-pub(crate) fn not_built() -> Trouble {
-    Trouble::Here { text: "This isn't built yet.".into() }
+/// What a machine replied, when all that matters is whether it did it.
+pub(crate) fn done(got: Got) -> Result<(), Trouble> {
+    match got {
+        Got::No { failure } => Err(failure.into()),
+        _ => Ok(()),
+    }
+}
+
+/// A reply of a kind that this call never gets.
+pub(crate) fn surprise(got: Got) -> Trouble {
+    match got {
+        Got::No { failure } => failure.into(),
+        _ => Trouble::here("The computer's reply made no sense. Update KalaReach on both."),
+    }
 }

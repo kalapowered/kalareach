@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! A machine for the tests, in this process: it speaks `kr-wire` as `kr` does, over the test relay,
+//! and can drop its connections or go deaf in the middle of anything.
+
+use kr_net::iroh::endpoint::{Connection, SendStream};
+use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
+use kr_net::{Frames, Intro, LIVES, Offer, send, send_term};
+use kr_wire::term::Term;
+use kr_wire::*;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::broadcast;
+
+pub const SESSION: &str = "s1";
+
+#[derive(Default)]
+pub struct Done {
+    pub said: Vec<String>,
+    pub answered: Vec<(String, Answer)>,
+    pub typed: Vec<u8>,
+    pub uploads: Vec<(String, Vec<u8>)>,
+    pub left: Vec<String>,
+}
+
+#[derive(Default)]
+struct State {
+    phones: HashMap<EndpointId, String>,
+    items: Vec<Item>,
+    asks: Vec<Ask>,
+    /// Keys that were done, with the reply that they got.
+    keys: HashMap<String, Got>,
+    typed_up_to: HashMap<String, u64>,
+    output: Vec<u8>,
+    done: Done,
+}
+
+pub struct Fake {
+    pub id: String,
+    key: SecretKey,
+    endpoint: Endpoint,
+    offer: Mutex<Option<Arc<Offer>>>,
+    state: Mutex<State>,
+    connections: Mutex<Vec<Connection>>,
+    events: broadcast::Sender<Event>,
+    output: broadcast::Sender<()>,
+    /// Drop the connection once the next say has been done, before the reply.
+    pub drop_after_say: AtomicBool,
+    /// Drop the connection once this many bytes of an upload have come.
+    pub drop_upload_at: AtomicUsize,
+    /// Answer nothing on the control streams that are open now.
+    deaf: Mutex<HashSet<usize>>,
+}
+
+impl Fake {
+    pub async fn start() -> Arc<Fake> {
+        kr_net::testing::local();
+        let key = SecretKey::generate();
+        let endpoint =
+            kr_net::endpoint(key.clone(), &[ALPN, PAIR_ALPN]).await.expect("an endpoint");
+        endpoint.online().await;
+        let fake = Arc::new(Fake {
+            id: key.public().to_string(),
+            key,
+            endpoint,
+            offer: Mutex::new(None),
+            state: Mutex::default(),
+            connections: Mutex::default(),
+            events: broadcast::channel(256).0,
+            output: broadcast::channel(256).0,
+            drop_after_say: AtomicBool::new(false),
+            drop_upload_at: AtomicUsize::new(0),
+            deaf: Mutex::default(),
+        });
+        tokio::spawn(fake.clone().accept());
+        fake
+    }
+
+    /// Shows a new code, as `kr pair` does.
+    pub async fn code(&self) -> String {
+        let offer = Arc::new(Offer::new(self.key.public()));
+        Intro::new(&self.endpoint)
+            .announce(&self.key, offer.code().label(), LIVES)
+            .await
+            .expect("announced");
+        let code = offer.code().link();
+        *self.offer.lock().unwrap() = Some(offer);
+        code
+    }
+
+    pub fn done<R>(&self, look: impl FnOnce(&Done) -> R) -> R {
+        look(&self.state.lock().unwrap().done)
+    }
+
+    /// Every connection breaks, as when the network goes.
+    pub fn drop_connections(&self) {
+        for connection in self.connections.lock().unwrap().drain(..) {
+            connection.close(0u32.into(), b"");
+        }
+    }
+
+    /// The connections that are open stay open and say nothing more.
+    pub fn go_deaf(&self) {
+        let open = self.connections.lock().unwrap().iter().map(Connection::stable_id).collect();
+        *self.deaf.lock().unwrap() = open;
+    }
+
+    pub fn ask(&self, id: &str) {
+        let ask = Ask {
+            id: id.into(),
+            session: SESSION.into(),
+            app: "claude".into(),
+            app_name: "Claude Code".into(),
+            folder: "/home/me".into(),
+            since: 1,
+            what: AskWhat::Permission {
+                title: "Run a command".into(),
+                detail: "npm install".into(),
+                why: None,
+                diff: None,
+                always: Vec::new(),
+            },
+        };
+        self.state.lock().unwrap().asks.push(ask.clone());
+        let _ = self.events.send(Event::Ask { ask });
+    }
+
+    /// The program in the session prints something.
+    pub fn print(&self, bytes: &[u8]) {
+        self.state.lock().unwrap().output.extend_from_slice(bytes);
+        let _ = self.output.send(());
+    }
+
+    fn put(&self, what: What) {
+        let mut state = self.state.lock().unwrap();
+        let place = state.items.len() as u64 + 1;
+        let item = Item { id: format!("i{place}"), rev: place, place, at: place, what };
+        state.items.push(item.clone());
+        let _ = self.events.send(Event::Items {
+            session: SESSION.into(),
+            epoch: "e1".into(),
+            fresh: false,
+            older: false,
+            items: vec![item],
+        });
+    }
+
+    fn welcome(&self, pairing: String) -> Event {
+        let machine = Machine {
+            id: self.id.clone(),
+            name: "Studio Mac".into(),
+            os: Os::Mac,
+            system: "macOS 27.2".into(),
+            version: "0.1.0".into(),
+            home: "/home/me".into(),
+            can_show_windows: true,
+            updating: false,
+            settings: MachineSettings::default(),
+        };
+        let session = Session {
+            id: SESSION.into(),
+            title: "Claude Code".into(),
+            app: Some("claude".into()),
+            front: 1,
+            folder: "/home/me".into(),
+            state: SessionState::Idle,
+            line: String::new(),
+            kind: SessionKind::Agent,
+            window: true,
+            size: TermSize { cols: 80, rows: 24 },
+            started: 1,
+            active: 1,
+            commands: Vec::new(),
+            can_queue: false,
+        };
+        let asks = self.state.lock().unwrap().asks.clone();
+        Event::Welcome { wire: WIRE, pairing, machine, sessions: vec![session], asks, apps: vec![] }
+    }
+
+    async fn accept(self: Arc<Fake>) {
+        while let Some(incoming) = self.endpoint.accept().await {
+            let fake = self.clone();
+            tokio::spawn(async move {
+                let Ok(connection) = incoming.await else { return };
+                if connection.alpn() == PAIR_ALPN {
+                    fake.pair(connection).await;
+                } else {
+                    fake.serve(connection).await;
+                }
+            });
+        }
+    }
+
+    async fn pair(&self, connection: Connection) {
+        let offer = self.offer.lock().unwrap().clone();
+        let Some(offer) = offer else { return };
+        offer
+            .serve(&connection, "Studio Mac", |phone| {
+                self.state.lock().unwrap().phones.insert(phone.key, phone.pairing.clone());
+                true
+            })
+            .await;
+    }
+
+    async fn serve(self: Arc<Fake>, connection: Connection) {
+        let pairing = self.state.lock().unwrap().phones.get(&connection.remote_id()).cloned();
+        let Some(pairing) = pairing else {
+            connection.close(closed::NOT_PAIRED.into(), b"");
+            return;
+        };
+        self.connections.lock().unwrap().push(connection.clone());
+        while let Ok((to, from)) = connection.accept_bi().await {
+            let (fake, connection, pairing) = (self.clone(), connection.clone(), pairing.clone());
+            tokio::spawn(async move {
+                let mut from = Frames::new(from);
+                match from.next::<Open>().await {
+                    Ok(Some(Open::Control { .. })) => {
+                        fake.control(connection, to, from, pairing).await
+                    }
+                    Ok(Some(Open::Terminal { from: at, size, screen, .. })) => {
+                        fake.terminal(to, from, at, size, screen).await
+                    }
+                    Ok(Some(Open::Upload { name, size, .. })) => {
+                        fake.upload(connection, to, from, name, size).await
+                    }
+                    Ok(Some(Open::Download { path })) => fake.download(to, path).await,
+                    Ok(Some(Open::Forward { port })) => fake.forward(to, from, port).await,
+                    _ => {}
+                }
+            });
+        }
+    }
+
+    async fn control(
+        &self,
+        connection: Connection,
+        mut to: SendStream,
+        mut from: Frames,
+        pairing: String,
+    ) {
+        let mut events = self.events.subscribe();
+        if send(&mut to, &self.welcome(pairing)).await.is_err() {
+            return;
+        }
+        loop {
+            let deaf = self.deaf.lock().unwrap().contains(&connection.stable_id());
+            tokio::select! {
+                event = events.recv() => {
+                    let Ok(event) = event else { return };
+                    let deaf = self.deaf.lock().unwrap().contains(&connection.stable_id());
+                    if !deaf && send(&mut to, &event).await.is_err() {
+                        return;
+                    }
+                }
+                request = from.next::<Request>() => {
+                    let Ok(Some(request)) = request else { return };
+                    if deaf || self.deaf.lock().unwrap().contains(&connection.stable_id()) {
+                        continue;
+                    }
+                    let (got, then) = self.answer(&request);
+                    if matches!(request.call, Call::Say { .. })
+                        && self.drop_after_say.swap(false, Ordering::SeqCst)
+                    {
+                        connection.close(0u32.into(), b"");
+                        return;
+                    }
+                    if send(&mut to, &Event::Reply { id: request.id, got }).await.is_err() {
+                        return;
+                    }
+                    if let Some(event) = then
+                        && send(&mut to, &event).await.is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Does a call once for each key, as `kr` does.
+    fn answer(&self, request: &Request) -> (Got, Option<Event>) {
+        let known =
+            request.key.as_ref().and_then(|k| self.state.lock().unwrap().keys.get(k).cloned());
+        if let Some(got) = known {
+            return (got, None);
+        }
+        let mut then = None;
+        let got = match &request.call {
+            Call::Follow { epoch, after, .. } => {
+                let state = self.state.lock().unwrap();
+                let fresh = epoch != "e1";
+                let after = if fresh { 0 } else { *after };
+                let items = state.items.iter().filter(|i| i.rev > after).cloned().collect();
+                let session = SESSION.into();
+                let epoch = "e1".into();
+                then = Some(Event::Items { session, epoch, fresh, older: false, items });
+                Got::Done
+            }
+            Call::Say { text, .. } => {
+                self.state.lock().unwrap().done.said.push(text.clone());
+                self.put(What::Said { text: text.clone(), files: Vec::new(), queued: false });
+                Got::Done
+            }
+            Call::Answer { ask, answer } => {
+                let mut state = self.state.lock().unwrap();
+                match state.asks.iter().position(|a| &a.id == ask) {
+                    Some(at) => {
+                        state.asks.remove(at);
+                        state.done.answered.push((ask.clone(), answer.clone()));
+                        let over = AskOver::Answered { by: None, reply: "Allowed".into() };
+                        let _ = self.events.send(Event::AskOver { ask: ask.clone(), over });
+                        Got::Done
+                    }
+                    None => Got::No {
+                        failure: Failure {
+                            why: Why::AlreadyAnswered,
+                            text: "Already answered: Allowed".into(),
+                        },
+                    },
+                }
+            }
+            Call::Leave { pairing } => {
+                self.state.lock().unwrap().done.left.push(pairing.clone());
+                Got::Done
+            }
+            Call::Output { .. } => Got::Text { text: "all of it".into() },
+            _ => Got::Done,
+        };
+        if let Some(key) = &request.key {
+            self.state.lock().unwrap().keys.insert(key.clone(), got.clone());
+        }
+        (got, then)
+    }
+
+    async fn terminal(
+        &self,
+        mut to: SendStream,
+        mut from: Frames,
+        at: Option<u64>,
+        size: TermSize,
+        screen: String,
+    ) {
+        let mut more = self.output.subscribe();
+        if send(&mut to, &Opened::Terminal { size }).await.is_err() {
+            return;
+        }
+        let mut next = at.unwrap_or(0) as usize;
+        loop {
+            let output = self.state.lock().unwrap().output[next..].to_vec();
+            if !output.is_empty() {
+                let frame = Term::Output { offset: next as u64, bytes: output };
+                next = self.state.lock().unwrap().output.len().max(next);
+                if send_term(&mut to, &frame).await.is_err() {
+                    return;
+                }
+            }
+            tokio::select! {
+                changed = more.recv() => if changed.is_err() { return },
+                frame = from.term() => match frame {
+                    Ok(Some(Term::Input { number, bytes })) => {
+                        let new = {
+                            let mut state = self.state.lock().unwrap();
+                            let last = state.typed_up_to.entry(screen.clone()).or_default();
+                            let new = number > *last;
+                            *last = number.max(*last);
+                            if new {
+                                state.done.typed.extend_from_slice(&bytes);
+                            }
+                            new
+                        };
+                        if new {
+                            self.print(&bytes);
+                        }
+                        if send_term(&mut to, &Term::Typed { number }).await.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    _ => return,
+                },
+            }
+        }
+    }
+
+    async fn upload(
+        &self,
+        connection: Connection,
+        mut to: SendStream,
+        from: Frames,
+        name: String,
+        size: u64,
+    ) {
+        let mut from = from.into_stream();
+        let mut bytes = Vec::new();
+        let mut chunk = vec![0; 64 * 1024];
+        while let Ok(Some(n)) = from.read(&mut chunk).await {
+            bytes.extend_from_slice(&chunk[..n]);
+            let drop_at = self.drop_upload_at.load(Ordering::SeqCst);
+            if drop_at != 0 && bytes.len() >= drop_at {
+                self.drop_upload_at.store(0, Ordering::SeqCst);
+                connection.close(0u32.into(), b"");
+                return;
+            }
+        }
+        if bytes.len() as u64 != size {
+            return;
+        }
+        self.state.lock().unwrap().done.uploads.push((name.clone(), bytes));
+        let file = FileRef { path: format!("/tmp/{name}"), name, size, mime: String::new() };
+        if send(&mut to, &Opened::Uploaded { file }).await.is_ok() {
+            let _ = to.finish();
+        }
+    }
+
+    /// Any uploaded file can be downloaded by its path.
+    async fn download(&self, mut to: SendStream, path: String) {
+        let found = self.done(|done| {
+            done.uploads.iter().find(|(name, _)| path == format!("/tmp/{name}")).cloned()
+        });
+        let Some((name, bytes)) = found else {
+            let failure = Failure { why: Why::Gone, text: "That file is gone.".into() };
+            let _ = send(&mut to, &Opened::No { failure }).await;
+            let _ = to.finish();
+            return;
+        };
+        let file = FileRef { path, name, size: bytes.len() as u64, mime: String::new() };
+        if send(&mut to, &Opened::Sending { file }).await.is_ok() {
+            let _ = to.write_all(&bytes).await;
+            let _ = to.finish();
+        }
+    }
+
+    async fn forward(&self, mut to: SendStream, from: Frames, port: u16) {
+        let Ok(tcp) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+            let failure = Failure { why: Why::NothingThere, text: "Nothing listens there.".into() };
+            let _ = send(&mut to, &Opened::No { failure }).await;
+            let _ = to.finish();
+            return;
+        };
+        if send(&mut to, &Opened::Forwarding).await.is_err() {
+            return;
+        }
+        let mut tcp = tcp;
+        let mut stream = tokio::io::join(from.into_stream(), to);
+        let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
+    }
+}
+
+/// A web server that answers every request with the same page.
+pub async fn page() -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = listener.local_addr().expect("bound").port();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = [0; 2048];
+                if socket.read(&mut request).await.is_ok_and(|n| n > 0) {
+                    let body = "hello from the machine";
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                }
+            });
+        }
+    });
+    port
+}
+
+#[allow(dead_code)]
+pub const CODE_LIVES: Duration = LIVES;

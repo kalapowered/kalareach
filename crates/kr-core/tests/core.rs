@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What the apps do with the core, against a machine in this process and a relay on this computer,
+//! with the connection breaking in the middle.
+
+mod machine;
+
+use kr_core::*;
+use kr_wire::push::{Note, NoteWhat, SEAL_AAD, SEAL_VERSION};
+use kr_wire::{Answer, Item, ScreenText, Session, TermSize, What, When};
+use machine::{Fake, SESSION, page};
+use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[derive(Default)]
+struct Keychain(Mutex<HashMap<String, Vec<u8>>>);
+
+impl SecretStore for Keychain {
+    fn load(&self, name: String) -> Result<Option<Vec<u8>>, Unreadable> {
+        Ok(self.0.lock().unwrap().get(&name).cloned())
+    }
+    fn save(&self, name: String, value: Vec<u8>) -> bool {
+        self.0.lock().unwrap().insert(name, value);
+        true
+    }
+    fn delete(&self, name: String) {
+        self.0.lock().unwrap().remove(&name);
+    }
+}
+
+#[derive(Default)]
+struct Screen {
+    cards: Mutex<Vec<MachineCard>>,
+    over: Mutex<Vec<String>>,
+    items: Mutex<Vec<Item>>,
+    sending: Mutex<Vec<Sending>>,
+    drawn: Mutex<Vec<u8>>,
+    progress: Mutex<u64>,
+    steps: Mutex<Vec<PairStep>>,
+}
+
+impl MachinesListener for Screen {
+    fn machines(&self, machines: Vec<MachineCard>) {
+        *self.cards.lock().unwrap() = machines;
+    }
+    fn ask_over(&self, _machine: String, ask: String, _over: kr_wire::AskOver) {
+        self.over.lock().unwrap().push(ask);
+    }
+}
+
+impl ConversationListener for Screen {
+    fn items(&self, items: Vec<Item>, fresh: bool, _older: bool) {
+        let mut held = self.items.lock().unwrap();
+        if fresh {
+            held.clear();
+        }
+        for item in items {
+            match held.iter_mut().find(|h| h.id == item.id) {
+                Some(old) => *old = item,
+                None => held.push(item),
+            }
+        }
+    }
+    fn sending(&self, sending: Vec<Sending>) {
+        *self.sending.lock().unwrap() = sending;
+    }
+    fn session(&self, _session: Session) {}
+    fn screen(&self, _screen: Option<ScreenText>) {}
+    fn link(&self, _link: MachineLink) {}
+    fn ended(&self) {}
+}
+
+impl TerminalScreen for Screen {
+    fn clear(&self) {
+        self.drawn.lock().unwrap().clear();
+    }
+    fn draw(&self, bytes: Vec<u8>) {
+        self.drawn.lock().unwrap().extend(bytes);
+    }
+    fn size(&self, _size: TermSize) {}
+    fn link(&self, _link: MachineLink) {}
+    fn ended(&self) {}
+}
+
+impl TransferProgress for Screen {
+    fn progress(&self, done: u64, _total: u64) -> bool {
+        *self.progress.lock().unwrap() = done;
+        true
+    }
+}
+
+impl PairListener for Screen {
+    fn step(&self, step: PairStep) {
+        self.steps.lock().unwrap().push(step);
+    }
+}
+
+fn folder(name: &str) -> String {
+    let folder = std::env::temp_dir().join(format!("kr-core-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    folder.to_string_lossy().into_owned()
+}
+
+fn setup(folder: &str) -> CoreSetup {
+    CoreSetup {
+        folder: folder.into(),
+        phone: "Test iPhone".into(),
+        system: "iOS 27.2".into(),
+        version: "0.1.0 (1)".into(),
+    }
+}
+
+async fn wait(what: &str, mut until: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !until() {
+        assert!(started.elapsed() < Duration::from_secs(20), "waited too long for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+struct Phone {
+    core: Arc<Core>,
+    keep: Arc<Keychain>,
+    screen: Arc<Screen>,
+    _watch: Arc<Watch>,
+    folder: String,
+}
+
+/// A core that is paired with the machine and connected to it.
+async fn paired(name: &str, fake: &Fake) -> Phone {
+    let folder = folder(name);
+    let keep = Arc::new(Keychain::default());
+    let core = Core::new(setup(&folder), keep.clone()).expect("a core");
+    let screen = Arc::new(Screen::default());
+    let watch = core.watch_machines(screen.clone());
+    core.active(true);
+    let id = core.pair(fake.code().await, screen.clone()).await.expect("paired");
+    assert_eq!(id, fake.id);
+    wait("the machine", || {
+        screen.cards.lock().unwrap().first().is_some_and(|c| c.link == MachineLink::Connected)
+    })
+    .await;
+    Phone { core, keep, screen, _watch: watch, folder }
+}
+
+fn said(screen: &Screen) -> Vec<String> {
+    let items = screen.items.lock().unwrap();
+    let said = items.iter().filter_map(|item| match &item.what {
+        What::Said { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    said.collect()
+}
+
+impl Phone {
+    fn say(&self, fake: &Fake, text: &str) {
+        self.core.say(fake.id.clone(), SESSION.into(), 1, text.into(), Vec::new(), When::Queue);
+    }
+
+    fn file(&self, size: usize) -> (String, Vec<u8>) {
+        let bytes: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        let path = format!("{}/photo.bin", self.folder);
+        std::fs::write(&path, &bytes).expect("written");
+        (path, bytes)
+    }
+
+    async fn upload(&self, fake: &Fake, path: String) -> Result<Attachment, Trouble> {
+        let (machine, name) = (fake.id.clone(), "photo.bin".to_owned());
+        self.core.upload(machine, SESSION.into(), path, name, self.screen.clone()).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_does_everything() {
+    let fake = Fake::start().await;
+    let phone = paired("everything", &fake).await;
+    let (core, screen) = (&phone.core, &phone.screen);
+    let steps = screen.steps.lock().unwrap().clone();
+    assert_eq!(steps[..3], [PairStep::Looking, PairStep::Connecting, PairStep::Checking]);
+    assert!(matches!(steps.last(), Some(PairStep::Done { name, .. }) if name == "Studio Mac"));
+    assert_eq!(screen.cards.lock().unwrap()[0].sessions[0].title, "Claude Code");
+
+    // Conversation: what is sent shows at once and then as the machine's own item, once.
+    let talk = core.watch_conversation(fake.id.clone(), SESSION.into(), screen.clone());
+    phone.say(&fake, "hello");
+    wait("the item", || said(screen) == ["hello"]).await;
+    wait("nothing left to send", || screen.sending.lock().unwrap().is_empty()).await;
+    assert_eq!(talk.output("i1".into()).await.expect("output"), "all of it");
+
+    // An ask: the first answer counts.
+    fake.ask("a1");
+    wait("the ask", || screen.cards.lock().unwrap()[0].asks.len() == 1).await;
+    let allow = Answer::Allow { always: None };
+    core.answer(fake.id.clone(), "a1".into(), allow.clone()).await.expect("answered");
+    wait("the ask to end", || screen.cards.lock().unwrap()[0].asks.is_empty()).await;
+    assert_eq!(*screen.over.lock().unwrap(), ["a1"]);
+    let again = core.answer(fake.id.clone(), "a1".into(), allow).await;
+    assert!(matches!(again, Err(Trouble::Refused { why: kr_wire::Why::AlreadyAnswered, .. })));
+
+    // Terminal.
+    let size = TermSize { cols: 60, rows: 30 };
+    let terminal = core.terminal(fake.id.clone(), SESSION.into(), size, screen.clone());
+    fake.print(b"$ ");
+    terminal.type_in(b"ls\r".to_vec());
+    wait("the echo", || *screen.drawn.lock().unwrap() == b"$ ls\r").await;
+
+    // Files.
+    let (path, bytes) = phone.file(3_000_000);
+    let file = phone.upload(&fake, path).await.expect("uploaded");
+    assert_eq!(file.file.path, "/tmp/photo.bin");
+    assert_eq!(*screen.progress.lock().unwrap(), 3_000_000);
+    let here =
+        core.download(fake.id.clone(), file.file.path, screen.clone()).await.expect("downloaded");
+    assert!(here.ends_with("/photo.bin"));
+    assert!(std::fs::read(here).expect("there") == bytes);
+
+    // A web app on the machine. Its port is taken here, because both are this computer.
+    let port = page().await;
+    let web = core.open_web_app(fake.id.clone(), port).await.expect("opened");
+    let local: u16 = web.url().trim_end_matches('/').rsplit(':').next().unwrap().parse().unwrap();
+    assert_ne!(local, port);
+    for address in ["127.0.0.1", "::1"] {
+        let mut tcp = tokio::net::TcpStream::connect((address, local)).await.expect("listens");
+        tcp.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.expect("sent");
+        let mut reply = String::new();
+        tcp.read_to_string(&mut reply).await.expect("read");
+        assert!(reply.ends_with("hello from the machine"), "{reply}");
+    }
+    let nothing = core.open_web_app(fake.id.clone(), 1).await;
+    assert!(matches!(nothing, Err(Trouble::Refused { why: kr_wire::Why::NothingThere, .. })));
+
+    // Removing the machine tells it.
+    core.remove_machine(fake.id.clone()).await.expect("removed");
+    assert!(core.machines().is_empty());
+    wait("the goodbye", || fake.done(|d| d.left.len() == 1)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_lost_or_done_twice() {
+    let fake = Fake::start().await;
+    let phone = paired("breaks", &fake).await;
+    let (core, screen) = (&phone.core, &phone.screen);
+    let _talk = core.watch_conversation(fake.id.clone(), SESSION.into(), screen.clone());
+
+    // The connection breaks after the machine did it and before it could say so.
+    fake.drop_after_say.store(true, Ordering::SeqCst);
+    phone.say(&fake, "once");
+    wait("the item", || said(screen) == ["once"]).await;
+    wait("nothing left to send", || screen.sending.lock().unwrap().is_empty()).await;
+    assert_eq!(fake.done(|d| d.said.clone()), ["once"]);
+
+    // Typing goes on while the connection is away, and output goes on where it stopped.
+    let size = TermSize { cols: 60, rows: 30 };
+    let terminal = core.terminal(fake.id.clone(), SESSION.into(), size, screen.clone());
+    terminal.type_in(b"one ".to_vec());
+    wait("the echo", || *screen.drawn.lock().unwrap() == b"one ").await;
+    fake.drop_connections();
+    terminal.type_in(b"two ".to_vec());
+    fake.print(b"three ");
+    wait("all of it", || screen.drawn.lock().unwrap().len() >= 14).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let drawn = String::from_utf8(screen.drawn.lock().unwrap().clone()).unwrap();
+    assert!(drawn == "one two three " || drawn == "one three two ", "{drawn:?}");
+    assert_eq!(fake.done(|d| d.typed.clone()), b"one two ");
+
+    // A file that breaks off half way is sent again.
+    let (path, bytes) = phone.file(5_000_000);
+    fake.drop_upload_at.store(1_000_000, Ordering::SeqCst);
+    phone.upload(&fake, path).await.expect("uploaded");
+    fake.done(|d| {
+        assert_eq!(d.uploads.len(), 1);
+        assert!(d.uploads[0].1 == bytes);
+    });
+
+    // A connection that goes silent is noticed and replaced.
+    fake.go_deaf();
+    let started = Instant::now();
+    phone.say(&fake, "anybody there");
+    wait("the item", || said(screen).len() == 2).await;
+    assert!(started.elapsed() < Duration::from_secs(12), "{:?}", started.elapsed());
+
+    // The network changed: the connection is looked at and the next thing goes through.
+    core.network_changed();
+    core.active(false);
+    core.active(true);
+    phone.say(&fake, "back again");
+    wait("the item", || said(screen).len() == 3).await;
+    assert_eq!(fake.done(|d| d.said.clone()), ["once", "anybody there", "back again"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_start_and_the_notifications() {
+    let fake = Fake::start().await;
+    let phone = paired("next", &fake).await;
+    let talk = phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    phone.say(&fake, "remember me");
+    wait("the item", || said(&phone.screen) == ["remember me"]).await;
+    drop(talk);
+    fake.ask("a2");
+    wait("the ask", || phone.screen.cards.lock().unwrap()[0].asks.len() == 1).await;
+    let Phone { core, keep, screen, folder, _watch } = phone;
+    core.active(false);
+    drop((core, _watch));
+
+    // Notifications: the note opens with the machine's key, and answering needs no open app.
+    let seal = [7u8; 32];
+    let kept = serde_json::json!([{
+        "id": fake.id, "name": "Studio Mac",
+        "seal": data_encoding::BASE64.encode(&seal),
+    }]);
+    keep.save("machines".into(), kept.to_string().into_bytes());
+    let note = Note {
+        machine: fake.id.clone(),
+        session: SESSION.into(),
+        at: 1,
+        title: "Claude Code on Studio Mac".into(),
+        body: "Run: npm install".into(),
+        what: NoteWhat::Permission { ask: "a2".into() },
+    };
+    let mut sealed = serde_json::to_vec(&note).unwrap();
+    let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &seal).unwrap());
+    let nonce = [3u8; 12];
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(SEAL_AAD),
+        &mut sealed,
+    )
+    .unwrap();
+    let sealed = [&[SEAL_VERSION][..], &nonce, &sealed].concat();
+    let opened = open_note(data_encoding::BASE64.encode(&sealed), keep.clone()).expect("opens");
+    assert_eq!((opened.machine.as_str(), &opened.note), ("Studio Mac", &note));
+    let allow = Answer::Allow { always: None };
+    answer_from_push(opened.note, allow, 20, keep.clone()).await.expect("answered");
+    assert_eq!(fake.done(|d| d.answered.len()), 1);
+
+    // The next start shows what was there, before anything is connected.
+    let core = Core::new(setup(&folder), keep).expect("a core");
+    let cards = core.machines();
+    assert_eq!(cards[0].machine.name, "Studio Mac");
+    assert_eq!(cards[0].sessions[0].title, "Claude Code");
+    assert!(matches!(cards[0].link, MachineLink::Connecting { since } if since > 0));
+    screen.items.lock().unwrap().clear();
+    let _talk = core.watch_conversation(fake.id.clone(), SESSION.into(), screen.clone());
+    wait("the last screenful", || said(&screen) == ["remember me"]).await;
+}

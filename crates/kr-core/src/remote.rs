@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! One task for each machine. It keeps the connection while the app is in front, sends what was
+//! asked, and puts what the machine says into the model.
+
+use crate::calls::{Calls, Done, Waiting};
+use crate::machines::MachineLink;
+use crate::model::now;
+use crate::shared::Shared;
+use crate::trouble::Trouble;
+use kr_net::iroh::EndpointId;
+use kr_net::iroh::endpoint::{Connection, SendStream};
+use kr_net::{Frames, send};
+use kr_wire::{Call, Event, Hello, Open, closed};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::{Instant, sleep_until, timeout};
+
+/// For each step of connecting.
+const STEP: Duration = Duration::from_secs(8);
+/// How long a reply may take before the connection is asked whether it still works.
+const QUIET: Duration = Duration::from_secs(4);
+/// The longest pause between two tries.
+const PAUSE: Duration = Duration::from_secs(5);
+
+pub(crate) enum Tell {
+    Call(Waiting),
+    /// Take back something the person said.
+    Cancel(String),
+    /// Does the connection still work? True when the machine replies.
+    Probe(oneshot::Sender<bool>),
+    /// Follow a conversation that a screen now shows.
+    Follow(String),
+    Unfollow(String),
+    /// Try to connect now.
+    Hurry,
+    /// The machine was removed from this phone, or paired again.
+    Forget,
+}
+
+#[derive(Clone)]
+pub(crate) struct Remote {
+    pub tell: mpsc::UnboundedSender<Tell>,
+    /// The connection, while there is one, for terminals, files and ports.
+    pub connection: watch::Receiver<Option<Connection>>,
+    pub link: watch::Receiver<MachineLink>,
+}
+
+/// Starts the task. With `leave` it only connects to say goodbye with that pairing id.
+pub(crate) fn start(shared: Arc<Shared>, id: String, leave: Option<String>) -> Option<Remote> {
+    let machine: EndpointId = id.parse().ok()?;
+    let (tell, inbox) = mpsc::unbounded_channel();
+    let (connection, connections) = watch::channel(None);
+    let (link, links) = watch::channel(MachineLink::Connecting { since: 0 });
+    let actor = Actor {
+        active: shared.active.subscribe(),
+        generation: shared.net.generations(),
+        shared: shared.clone(),
+        id,
+        machine,
+        leave,
+        inbox,
+        connection,
+        link,
+        calls: Calls::default(),
+    };
+    shared.handle.spawn(actor.run());
+    Some(Remote { tell, connection: connections, link: links })
+}
+
+struct Actor {
+    shared: Arc<Shared>,
+    id: String,
+    machine: EndpointId,
+    leave: Option<String>,
+    inbox: mpsc::UnboundedReceiver<Tell>,
+    connection: watch::Sender<Option<Connection>>,
+    link: watch::Sender<MachineLink>,
+    active: watch::Receiver<bool>,
+    generation: watch::Receiver<u64>,
+    calls: Calls,
+}
+
+/// Why a connection, or a try at one, ended.
+enum End {
+    Forget,
+    /// The app went to the back.
+    Back,
+    /// The network changed.
+    Restart,
+    Lost,
+    /// The machine closed it with a code of `kr_wire::closed`.
+    Closed(u32),
+}
+
+enum Told {
+    Gone,
+    Hurry,
+    Kept,
+}
+
+struct Line {
+    connection: Connection,
+    to: SendStream,
+    events: Frames,
+    welcome: Event,
+}
+
+impl Actor {
+    async fn run(mut self) {
+        let mut pause = Duration::ZERO;
+        loop {
+            while !*self.active.borrow_and_update() {
+                let deadline = self.calls.next_deadline();
+                tokio::select! {
+                    changed = self.active.changed() => if changed.is_err() { return },
+                    tell = self.inbox.recv() => if let Told::Gone = self.offline(tell) { return },
+                    () = until(deadline) => self.expire(),
+                }
+                pause = Duration::ZERO;
+            }
+            if !pause.is_zero() && !self.pause(pause).await {
+                return;
+            }
+            self.generation.mark_unchanged();
+            let end = match self.dial().await {
+                Ok(open) => {
+                    pause = Duration::ZERO;
+                    self.serve(open).await
+                }
+                Err(end) => {
+                    if matches!(end, End::Lost) {
+                        pause = (pause * 2).clamp(Duration::from_millis(250), PAUSE);
+                        self.set_link(MachineLink::Away { since: self.seen() });
+                    }
+                    end
+                }
+            };
+            match end {
+                End::Forget => return,
+                End::Back | End::Restart => {
+                    pause = Duration::ZERO;
+                    self.set_link(MachineLink::Connecting { since: self.seen() });
+                }
+                End::Lost => {}
+                End::Closed(closed::NOT_PAIRED) => return self.removed().await,
+                End::Closed(closed::APP_TOO_OLD) => {
+                    pause = Duration::from_secs(60);
+                    self.set_link(MachineLink::UpdateApp);
+                }
+                // It updates itself or stops.
+                End::Closed(_) => pause = Duration::from_secs(1),
+            }
+        }
+    }
+
+    /// Waits out a pause. False when the task has to end.
+    async fn pause(&mut self, pause: Duration) -> bool {
+        let over = Instant::now() + pause;
+        loop {
+            let deadline = self.calls.next_deadline();
+            tokio::select! {
+                () = sleep_until(over) => return true,
+                _ = self.generation.changed() => return true,
+                _ = self.active.changed() => return true,
+                tell = self.inbox.recv() => match self.offline(tell) {
+                    Told::Gone => return false,
+                    Told::Hurry => return true,
+                    Told::Kept => {}
+                },
+                () = until(deadline) => self.expire(),
+            }
+        }
+    }
+
+    /// What to do with a message while there is no connection.
+    fn offline(&mut self, tell: Option<Tell>) -> Told {
+        match tell {
+            None | Some(Tell::Forget) => {
+                self.fail_all(Trouble::stopped);
+                Told::Gone
+            }
+            Some(Tell::Call(waiting)) => {
+                self.calls.add(waiting);
+                Told::Hurry
+            }
+            Some(Tell::Cancel(sending)) => {
+                self.calls.cancel(&sending);
+                Told::Kept
+            }
+            Some(Tell::Probe(answer)) => {
+                let _ = answer.send(false);
+                Told::Kept
+            }
+            Some(Tell::Hurry | Tell::Follow(_)) => Told::Hurry,
+            Some(Tell::Unfollow(_)) => Told::Kept,
+        }
+    }
+
+    async fn dial(&mut self) -> Result<Line, End> {
+        let attempt = connect(self.shared.clone(), self.machine);
+        tokio::pin!(attempt);
+        loop {
+            let deadline = self.calls.next_deadline();
+            tokio::select! {
+                open = &mut attempt => return open,
+                _ = self.generation.changed() => return Err(End::Restart),
+                _ = self.active.changed() => if !*self.active.borrow() { return Err(End::Back) },
+                tell = self.inbox.recv() => if let Told::Gone = self.offline(tell) {
+                    return Err(End::Forget);
+                },
+                () = until(deadline) => self.expire(),
+            }
+        }
+    }
+
+    async fn serve(&mut self, open: Line) -> End {
+        let Line { connection, mut to, mut events, welcome } = open;
+        self.calls.lost();
+        self.shared.welcomed(&self.id, welcome);
+        self.set_link(MachineLink::Connected);
+        self.connection.send_replace(Some(connection.clone()));
+        if let Some(pairing) = &self.leave {
+            let call = Call::Leave { pairing: pairing.clone() };
+            self.calls.add(Waiting { call, until: None, done: Done::Nothing });
+        }
+        for follow in self.shared.follows(&self.id) {
+            self.calls.add(Waiting { call: follow, until: None, done: Done::Nothing });
+        }
+
+        let mut heard = Instant::now();
+        let mut asked: Option<Instant> = None;
+        let mut end = None;
+        for id in self.calls.unsent() {
+            if !self.write(&mut to, id).await {
+                end = Some(End::Lost);
+                break;
+            }
+        }
+        while end.is_none() {
+            let deadline = self.calls.next_deadline();
+            let quiet = match asked {
+                Some(at) => Some(at + QUIET),
+                None => self.calls.waiting_since().map(|since| since.max(heard) + QUIET),
+            };
+            tokio::select! {
+                event = events.next::<Event>() => match event {
+                    Ok(Some(event)) => {
+                        heard = Instant::now();
+                        asked = None;
+                        if self.hear(event) {
+                            end = Some(End::Forget);
+                        }
+                    }
+                    _ => end = Some(End::Lost),
+                },
+                tell = self.inbox.recv() => {
+                    let waiting = match tell {
+                        None | Some(Tell::Forget) => {
+                            end = Some(End::Forget);
+                            None
+                        }
+                        Some(Tell::Call(waiting)) => Some(waiting),
+                        Some(Tell::Cancel(sending)) => {
+                            self.calls.cancel(&sending);
+                            None
+                        }
+                        Some(Tell::Probe(answer)) => {
+                            Some(Waiting { call: Call::Ping, until: None, done: Done::Probe(answer) })
+                        }
+                        Some(Tell::Follow(session)) => {
+                            let call = self.shared.follow(&self.id, session);
+                            Some(Waiting { call, until: None, done: Done::Nothing })
+                        }
+                        Some(Tell::Unfollow(session)) => {
+                            let call = Call::Unfollow { session };
+                            Some(Waiting { call, until: None, done: Done::Nothing })
+                        }
+                        Some(Tell::Hurry) => None,
+                    };
+                    if let Some(waiting) = waiting {
+                        let id = self.calls.add(waiting);
+                        if !self.write(&mut to, id).await {
+                            end = Some(End::Lost);
+                        }
+                    }
+                }
+                _ = self.active.changed() => if !*self.active.borrow() { end = Some(End::Back) },
+                _ = self.generation.changed() => end = Some(End::Restart),
+                () = until(deadline) => self.expire(),
+                () = until(quiet) => {
+                    if asked.is_some() {
+                        end = Some(End::Lost);
+                    } else {
+                        let waiting = Waiting { call: Call::Ping, until: None, done: Done::Nothing };
+                        let id = self.calls.add(waiting);
+                        asked = Some(Instant::now());
+                        if !self.write(&mut to, id).await {
+                            end = Some(End::Lost);
+                        }
+                    }
+                }
+            }
+        }
+
+        let end = end.unwrap_or(End::Lost);
+        self.connection.send_replace(None);
+        self.calls.lost();
+        if let Some(code) = connection.close_reason().as_ref().and_then(kr_net::closed_with) {
+            return End::Closed(code);
+        }
+        connection.close(0u32.into(), b"");
+        if matches!(end, End::Lost) {
+            self.set_link(MachineLink::Connecting { since: now() });
+        }
+        end
+    }
+
+    async fn write(&mut self, to: &mut SendStream, id: u64) -> bool {
+        match self.calls.request(id) {
+            // A machine that takes nothing for this long is gone.
+            Some(request) => matches!(timeout(STEP, send(to, &request)).await, Ok(Ok(()))),
+            None => true,
+        }
+    }
+
+    /// True when there is nothing left to do for this machine.
+    fn hear(&mut self, event: Event) -> bool {
+        match event {
+            Event::Reply { id, got } => {
+                if let Some(waiting) = self.calls.answered(id) {
+                    if self.leave.is_some() && matches!(waiting.call, Call::Leave { .. }) {
+                        self.shared.left(&self.id);
+                        return true;
+                    }
+                    self.shared.replied(&self.id, waiting, got);
+                }
+            }
+            event if self.leave.is_none() => self.shared.heard(&self.id, event),
+            _ => {}
+        }
+        false
+    }
+
+    fn expire(&mut self) {
+        for (waiting, sent) in self.calls.expired() {
+            if let Done::Reply(answer) = waiting.done {
+                let name = self.shared.model().name_of(&self.id);
+                let trouble = if sent {
+                    Trouble::NoAnswer {
+                        text: format!("{name} didn't answer. It may still have done it."),
+                    }
+                } else {
+                    Trouble::unreachable(&name)
+                };
+                let _ = answer.send(Err(trouble));
+            }
+        }
+    }
+
+    fn fail_all(&mut self, trouble: impl Fn() -> Trouble) {
+        for waiting in self.calls.drain() {
+            if let Done::Reply(answer) = waiting.done {
+                let _ = answer.send(Err(trouble()));
+            }
+        }
+    }
+
+    /// The machine doesn't know this phone any more. Nothing gets done there from now on.
+    async fn removed(mut self) {
+        if self.leave.is_some() {
+            return self.shared.left(&self.id);
+        }
+        self.set_link(MachineLink::Removed);
+        self.shared.removed_there(&self.id);
+        let name = self.shared.model().name_of(&self.id);
+        self.fail_all(|| Trouble::not_paired(&name));
+        while let Some(tell) = self.inbox.recv().await {
+            match tell {
+                Tell::Call(Waiting { done: Done::Reply(answer), .. }) => {
+                    let _ = answer.send(Err(Trouble::not_paired(&name)));
+                }
+                Tell::Probe(answer) => {
+                    let _ = answer.send(false);
+                }
+                Tell::Forget => return,
+                _ => {}
+            }
+        }
+    }
+
+    fn seen(&self) -> u64 {
+        self.shared.model().machine(&self.id).map_or(0, |record| record.seen)
+    }
+
+    fn set_link(&self, link: MachineLink) {
+        self.link.send_replace(link.clone());
+        if self.leave.is_none() {
+            self.shared.set_link(&self.id, link);
+        }
+    }
+}
+
+/// Sleeps until then, or for ever.
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn connect(shared: Arc<Shared>, machine: EndpointId) -> Result<Line, End> {
+    let endpoint = shared.net.endpoint().await.map_err(|_| End::Lost)?;
+    let connecting = endpoint.connect(kr_net::address(machine), kr_wire::ALPN);
+    let connection = match timeout(STEP, connecting).await {
+        Ok(Ok(connection)) => connection,
+        _ => return Err(End::Lost),
+    };
+    let hello = Hello {
+        wire: kr_wire::WIRE,
+        app: shared.setup.version.clone(),
+        name: shared.setup.phone.clone(),
+        system: shared.setup.system.clone(),
+    };
+    let control = async {
+        let (mut to, from) = connection.open_bi().await.ok()?;
+        send(&mut to, &Open::Control { hello }).await.ok()?;
+        let mut events = Frames::new(from);
+        let welcome = events.next::<Event>().await.ok()??;
+        matches!(welcome, Event::Welcome { .. }).then_some((to, events, welcome))
+    };
+    match timeout(STEP, control).await {
+        Ok(Some((to, events, welcome))) => Ok(Line { connection, to, events, welcome }),
+        _ => {
+            // A machine that won't have this phone closes with a reason.
+            let reason = timeout(Duration::from_secs(1), connection.closed()).await.ok();
+            let code = reason.as_ref().and_then(kr_net::closed_with);
+            connection.close(0u32.into(), b"");
+            Err(code.map_or(End::Lost, End::Closed))
+        }
+    }
+}

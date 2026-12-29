@@ -2005,9 +2005,15 @@ version = "0.1.0"
 name = "kr-core"
 version = "0.1.0"
 dependencies = [
+ "data-encoding",
+ "jni 0.21.1",
  "kr-brand",
  "kr-net",
  "kr-wire",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
  "thiserror 2.0.27",
  "tokio",
  "uniffi",

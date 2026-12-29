@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 use crate::machines::MachineLink;
-use kr_wire::{Failure, FileRef, Item, PaletteCommand, ScreenText, Session};
+use crate::mailbox::Mailbox;
+use crate::remote::Tell;
+use crate::shared::Shared;
+use crate::talk::TalkNews;
+use crate::trouble::{Trouble, surprise};
+use kr_wire::{Call, Failure, FileRef, Got, Item, PaletteCommand, ScreenText, Session};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// What the app shows of a conversation. Called from any thread, in order.
 #[uniffi::export(with_foreign)]
@@ -26,28 +33,110 @@ pub trait ConversationListener: Send + Sync {
 
 /// Follows a conversation until it is dropped.
 #[derive(uniffi::Object)]
-pub struct Conversation {}
+pub struct Conversation {
+    shared: Arc<Shared>,
+    machine: String,
+    session: String,
+    mailbox: Arc<Mailbox<TalkNews>>,
+}
+
+impl Conversation {
+    pub(crate) fn new(
+        shared: Arc<Shared>,
+        machine: String,
+        session: String,
+        mailbox: Arc<Mailbox<TalkNews>>,
+    ) -> Arc<Conversation> {
+        Arc::new(Conversation { shared, machine, session, mailbox })
+    }
+
+    fn key(&self) -> (String, String) {
+        (self.machine.clone(), self.session.clone())
+    }
+}
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Conversation {
     /// Gets items before the first one. They come through the listener.
-    pub async fn older(&self) {}
+    pub async fn older(&self) {
+        let first = {
+            let model = self.shared.model();
+            model.talks.get(&self.key()).and_then(|talk| talk.items.first().map(|item| item.place))
+        };
+        let call = Call::Older {
+            session: self.session.clone(),
+            before: first.unwrap_or(u64::MAX),
+            limit: 60,
+        };
+        let got = self.shared.call(&self.machine, call, Duration::from_secs(15)).await;
+        if let Ok(Got::Items { items, older }) = got
+            && let Some(talk) = self.shared.model().talks.get_mut(&self.key())
+        {
+            talk.take_older(items, older);
+        }
+    }
 
     /// The whole output of a `Ran` item.
-    pub async fn output(&self, _item: String) -> Result<String, crate::Trouble> {
-        Err(crate::trouble::not_built())
+    pub async fn output(&self, item: String) -> Result<String, Trouble> {
+        let call = Call::Output { session: self.session.clone(), item };
+        match self.shared.call(&self.machine, call, Duration::from_secs(20)).await? {
+            Got::Text { text } => Ok(text),
+            other => Err(surprise(other)),
+        }
     }
 
     /// The person has seen the end, so "finished" becomes "idle".
-    pub fn seen(&self) {}
+    pub fn seen(&self) {
+        self.shared.send_quietly(&self.machine, Call::Seen { session: self.session.clone() });
+    }
 
     /// Sends something again that failed.
-    pub fn retry(&self, _sending: String) {}
+    pub fn retry(&self, sending: String) {
+        let front = {
+            let mut model = self.shared.model();
+            let front = model
+                .machine(&self.machine)
+                .and_then(|r| r.session(&self.session))
+                .map(|s| s.front);
+            let Some(talk) = model.talks.get_mut(&self.key()) else { return };
+            let Some(out) = talk.outbox.iter_mut().find(|o| o.id == sending) else { return };
+            if out.failed.take().is_none() {
+                return;
+            }
+            talk.tell_sending();
+            front
+        };
+        self.shared.say(&self.machine, &self.session, front.unwrap_or(0), &sending);
+    }
 
     /// Takes back something that wasn't sent.
-    pub fn cancel(&self, _sending: String) {}
+    pub fn cancel(&self, sending: String) {
+        self.shared.tell(&self.machine, Tell::Cancel(sending.clone()));
+        if let Some(talk) = self.shared.model().talks.get_mut(&self.key()) {
+            talk.outbox.retain(|o| o.id != sending);
+            talk.tell_sending();
+        }
+    }
 
-    pub fn stop(&self) {}
+    pub fn stop(&self) {
+        self.mailbox.stop();
+        let unwatched = {
+            let mut model = self.shared.model();
+            model.talks.get_mut(&self.key()).is_some_and(|talk| {
+                talk.unwatch(&Arc::downgrade(&self.mailbox));
+                !talk.watched()
+            })
+        };
+        if unwatched {
+            self.shared.tell(&self.machine, Tell::Unfollow(self.session.clone()));
+        }
+    }
+}
+
+impl Drop for Conversation {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 /// Something the person said that the machine hasn't confirmed.

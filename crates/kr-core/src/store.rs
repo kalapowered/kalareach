@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What stays between starts: small files in the app's folder, and secrets in the Keychain or the
+//! Keystore. Nothing from a terminal goes into either.
+
+use crate::core::SecretStore;
+use crate::trouble::Trouble;
+use kr_net::iroh::SecretKey;
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// The app's own folder.
+#[derive(Clone)]
+pub(crate) struct Folder(PathBuf);
+
+impl Folder {
+    pub(crate) fn new(path: &str) -> Result<Folder, Trouble> {
+        let folder = PathBuf::from(path);
+        std::fs::create_dir_all(&folder)
+            .map_err(|_| Trouble::here("KalaReach can't write to its folder."))?;
+        Ok(Folder(folder))
+    }
+
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    /// Nothing when there is no file or it can't be read. All of it can be fetched again.
+    pub(crate) fn read<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
+        serde_json::from_slice(&std::fs::read(self.path(name)).ok()?).ok()
+    }
+
+    /// The whole file or the old one, never half of one.
+    pub(crate) fn write(&self, name: &str, value: &impl Serialize) {
+        let path = self.path(name);
+        let new = path.with_extension("new");
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let Ok(bytes) = serde_json::to_vec(value) else { return };
+        if std::fs::write(&new, bytes).is_ok() {
+            let _ = std::fs::rename(&new, &path);
+        }
+    }
+
+    pub(crate) fn remove(&self, name: &str) {
+        let _ = std::fs::remove_file(self.path(name));
+    }
+
+    /// A new folder for one download, so that the file keeps its own name.
+    pub(crate) fn fresh(&self, under: &str) -> std::io::Result<PathBuf> {
+        let folder = self.path(under).join(random_name());
+        std::fs::create_dir_all(&folder)?;
+        Ok(folder)
+    }
+}
+
+/// The last part of a path from another computer, safe to use as a file name here.
+pub(crate) fn file_name(path: &str) -> String {
+    let last = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name: String = last.chars().filter(|c| !c.is_control()).take(120).collect();
+    match Path::new(&name).file_name() {
+        Some(_) if name != "." && name != ".." => name,
+        _ => "file".into(),
+    }
+}
+
+/// Random bytes as hex: ids and keys that nobody can guess.
+pub(crate) fn random_name() -> String {
+    data_encoding::HEXLOWER.encode(&random::<16>())
+}
+
+pub(crate) fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    SystemRandom::new().fill(&mut bytes).expect("the system has random numbers");
+    bytes
+}
+
+/// A machine as the notification extension needs to know it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct KeptMachine {
+    pub id: String,
+    pub name: String,
+    /// The key that this machine seals its pushes with, in base64.
+    #[serde(default)]
+    pub seal: Option<String>,
+}
+
+/// Who this phone says it is, for an answer that is sent without the app being open.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct KeptPhone {
+    pub name: String,
+    pub system: String,
+    pub version: String,
+}
+
+const KEY: &str = "key";
+const MACHINES: &str = "machines";
+const PHONE: &str = "phone";
+
+#[derive(Clone)]
+pub(crate) struct Secrets {
+    keep: Arc<dyn SecretStore>,
+    /// Changes to the list of machines read it first.
+    changing: Arc<Mutex<()>>,
+}
+
+impl Secrets {
+    pub(crate) fn new(keep: Arc<dyn SecretStore>) -> Secrets {
+        Secrets { keep, changing: Arc::default() }
+    }
+
+    fn load(&self, name: &str) -> Result<Option<Vec<u8>>, Trouble> {
+        self.keep.load(name.into()).map_err(|unreadable| Trouble::here(unreadable.to_string()))
+    }
+
+    fn save(&self, name: &str, value: Vec<u8>) -> Result<(), Trouble> {
+        if self.keep.save(name.into(), value) {
+            Ok(())
+        } else {
+            Err(Trouble::here("This phone couldn't save KalaReach's key. Try again."))
+        }
+    }
+
+    /// This phone's key. It is made on first use and only when there is certainly none: a new key
+    /// would end every pairing.
+    pub(crate) fn key(&self) -> Result<SecretKey, Trouble> {
+        if let Some(key) = self.known_key()? {
+            return Ok(key);
+        }
+        let key = random::<32>();
+        self.save(KEY, key.to_vec())?;
+        Ok(SecretKey::from_bytes(&key))
+    }
+
+    /// The key, without making one.
+    pub(crate) fn known_key(&self) -> Result<Option<SecretKey>, Trouble> {
+        match self.load(KEY)? {
+            None => Ok(None),
+            Some(bytes) => <[u8; 32]>::try_from(bytes.as_slice())
+                .map(|bytes| Some(SecretKey::from_bytes(&bytes)))
+                .map_err(|_| Trouble::here("KalaReach's key on this phone is damaged.")),
+        }
+    }
+
+    pub(crate) fn machines(&self) -> Result<Vec<KeptMachine>, Trouble> {
+        let bytes = self.load(MACHINES)?;
+        Ok(bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default())
+    }
+
+    /// Changes the list and saves it if anything changed.
+    pub(crate) fn change_machines(
+        &self,
+        change: impl FnOnce(&mut Vec<KeptMachine>),
+    ) -> Result<(), Trouble> {
+        let _one = self.changing.lock().unwrap_or_else(|p| p.into_inner());
+        let old = self.machines()?;
+        let mut new = old.clone();
+        change(&mut new);
+        if new != old {
+            self.save(MACHINES, serde_json::to_vec(&new).expect("plain data"))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn phone(&self) -> Result<Option<KeptPhone>, Trouble> {
+        Ok(self.load(PHONE)?.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
+    }
+
+    pub(crate) fn set_phone(&self, phone: &KeptPhone) -> Result<(), Trouble> {
+        if self.phone()?.as_ref() == Some(phone) {
+            return Ok(());
+        }
+        self.save(PHONE, serde_json::to_vec(phone).expect("plain data"))
+    }
+}

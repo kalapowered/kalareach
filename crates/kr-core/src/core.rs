@@ -1,16 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-use crate::machines::{MachineCard, MachinesListener, Watch};
-use crate::pairing::PairListener;
-use crate::push::PushToken;
+use crate::calls::{Done, Waiting};
+use crate::machines::{MachineCard, MachineLink, MachinesListener, MachinesNews, Watch};
+use crate::mailbox::Mailbox;
+use crate::model::{Record, now};
+use crate::net::Net;
+use crate::pairing::{self, PairListener};
+use crate::push::{self, PushToken};
+use crate::remote::Tell;
 use crate::session::{
     Attachment, Conversation, ConversationListener, PaletteEntry, TransferProgress,
 };
-use crate::terminal::{RemoteTerminal, TerminalScreen};
-use crate::trouble::{Trouble, not_built};
-use crate::web::WebApp;
-use kr_wire::{Answer, MachineSettings, Phone, TermSize, When};
-use std::sync::Arc;
+use crate::shared::Shared;
+use crate::store::{Folder, KeptPhone, Secrets, random_name};
+use crate::talk::{Outgoing, TalkNews};
+use crate::terminal::{self, RemoteTerminal, TerminalScreen};
+use crate::trouble::{Trouble, done, surprise};
+use crate::web::{self, WebApp};
+use kr_wire::{Answer, Call, Got, MachineSettings, Phone, TermSize, When};
+use std::future::Future;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+use tokio::runtime::Runtime;
+use tokio::sync::Notify;
+use tokio::time::{Instant, sleep};
+
+/// An answer to an ask gives up after this.
+const ANSWER: Duration = Duration::from_secs(20);
+/// Keys and scrolling are only worth something now.
+const NOW: Duration = Duration::from_secs(10);
+const ASKING: Duration = Duration::from_secs(20);
 
 /// Small secrets, kept by the Keychain or the Keystore. The notification extensions read them too.
 #[uniffi::export(with_foreign)]
@@ -49,69 +68,163 @@ pub struct CoreSetup {
     pub version: String,
 }
 
+/// The core that is running in this process, so that an answer from a notification can go over its
+/// connections. A second endpoint with the same key would take the first one's place at the relay.
+static RUNNING: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+
+pub(crate) fn running() -> Option<Arc<Shared>> {
+    let shared = RUNNING.lock().unwrap_or_else(|p| p.into_inner()).upgrade()?;
+    shared.active.borrow().then_some(shared.clone())
+}
+
 /// One for the whole app.
 #[derive(uniffi::Object)]
-pub struct Core {}
+pub struct Core {
+    shared: Arc<Shared>,
+    changed_network: Arc<Notify>,
+    runtime: Option<Runtime>,
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        self.shared.save_now();
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Core {
     /// Quick: reads the last state and connects to nothing.
     #[uniffi::constructor]
-    pub fn new(_setup: CoreSetup, _keep: Arc<dyn SecretStore>) -> Result<Arc<Core>, Trouble> {
-        Err(not_built())
+    pub fn new(setup: CoreSetup, keep: Arc<dyn SecretStore>) -> Result<Arc<Core>, Trouble> {
+        let folder = Folder::new(&setup.folder)?;
+        let secrets = Secrets::new(keep);
+        let key = secrets.key()?;
+        let (name, system) = (setup.phone.clone(), setup.system.clone());
+        secrets.set_phone(&KeptPhone { name, system, version: setup.version.clone() })?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("kr-core")
+            .enable_all()
+            .build()
+            .map_err(|_| Trouble::here("KalaReach couldn't start."))?;
+        let handle = runtime.handle().clone();
+        let shared = Shared::new(setup, folder, secrets, Net::new(key), handle);
+        *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) = Arc::downgrade(&shared);
+        let changed_network = Arc::new(Notify::new());
+        let (changes, theirs) = (changed_network.clone(), shared.clone());
+        shared.handle.spawn(async move {
+            // A change that comes while one is being looked at is looked at afterwards.
+            loop {
+                changes.notified().await;
+                theirs.network_changed().await;
+            }
+        });
+        Ok(Arc::new(Core { shared, changed_network, runtime: Some(runtime) }))
     }
 
     /// The app came to the front (connect to every machine) or went away (close cleanly).
-    pub fn active(&self, _active: bool) {}
+    pub fn active(&self, active: bool) {
+        if self.shared.active.send_replace(active) == active {
+            return;
+        }
+        if active {
+            push::retry(&self.shared);
+        } else {
+            self.shared.save_now();
+            let shared = self.shared.clone();
+            self.shared.handle.spawn(async move {
+                // The connections say goodbye first.
+                sleep(Duration::from_millis(300)).await;
+                if !*shared.active.borrow() {
+                    shared.net.restart().await;
+                }
+            });
+        }
+    }
 
     /// Wi-Fi and mobile data changed places.
-    pub fn network_changed(&self) {}
+    pub fn network_changed(&self) {
+        self.changed_network.notify_one();
+    }
 
     // The first screen.
 
     /// Every machine with its sessions and what waits for an answer. The listener gets the list at
     /// once, as it was last time, and again whenever something in it changes.
-    pub fn watch_machines(&self, _listener: Arc<dyn MachinesListener>) -> Arc<Watch> {
-        Arc::new(Watch {})
+    pub fn watch_machines(&self, listener: Arc<dyn MachinesListener>) -> Arc<Watch> {
+        let mailbox = Arc::new(Mailbox::new(move |news| match news {
+            MachinesNews::List(machines) => listener.machines(machines),
+            MachinesNews::AskOver { machine, ask, over } => listener.ask_over(machine, ask, over),
+        }));
+        self.shared.model().watch(Arc::downgrade(&mailbox));
+        Arc::new(Watch { mailbox })
     }
 
     pub fn machines(&self) -> Vec<MachineCard> {
-        Vec::new()
+        self.shared.model().cards()
     }
 
     /// Takes a scanned link, a pasted one, or a typed code, and gives the machine's id.
     pub async fn pair(
         &self,
-        _code: String,
-        _listener: Arc<dyn PairListener>,
+        code: String,
+        listener: Arc<dyn PairListener>,
     ) -> Result<String, Trouble> {
-        Err(not_built())
+        let shared = self.shared.clone();
+        self.on_runtime(async move { pairing::pair(shared, &code, listener).await }).await
     }
 
     /// Forgets the machine here at once, and tells it to forget this phone when it can.
-    pub async fn remove_machine(&self, _machine: String) -> Result<(), Trouble> {
-        Err(not_built())
+    pub async fn remove_machine(&self, machine: String) -> Result<(), Trouble> {
+        let shared = self.shared.clone();
+        self.on_runtime(async move {
+            shared.remove_machine(&machine)?;
+            push::forget(&shared, &machine).await;
+            Ok(())
+        })
+        .await
     }
 
-    pub async fn rename_machine(&self, _machine: String, _name: String) -> Result<(), Trouble> {
-        Err(not_built())
+    pub async fn rename_machine(&self, machine: String, name: String) -> Result<(), Trouble> {
+        let call = Call::Rename { name: name.clone() };
+        done(self.shared.call(&machine, call, ASKING).await?)?;
+        self.shared.name_machine(&machine, &name);
+        self.shared.update(|model| {
+            if let Some(record) = model.machine(&machine) {
+                record.machine.name = name;
+            }
+        });
+        Ok(())
     }
 
     pub async fn set_settings(
         &self,
-        _machine: String,
-        _settings: MachineSettings,
+        machine: String,
+        settings: MachineSettings,
     ) -> Result<(), Trouble> {
-        Err(not_built())
+        let call = Call::SetSettings { settings: settings.clone() };
+        done(self.shared.call(&machine, call, ASKING).await?)?;
+        self.shared.update(|model| {
+            if let Some(record) = model.machine(&machine) {
+                record.machine.settings = settings;
+            }
+        });
+        Ok(())
     }
 
     /// The phones that can get into a machine.
-    pub async fn phones(&self, _machine: String) -> Result<Vec<Phone>, Trouble> {
-        Err(not_built())
+    pub async fn phones(&self, machine: String) -> Result<Vec<Phone>, Trouble> {
+        match self.shared.call(&machine, Call::Phones, ASKING).await? {
+            Got::Phones { phones } => Ok(phones),
+            other => Err(surprise(other)),
+        }
     }
 
-    pub async fn remove_phone(&self, _machine: String, _phone: String) -> Result<(), Trouble> {
-        Err(not_built())
+    pub async fn remove_phone(&self, machine: String, phone: String) -> Result<(), Trouble> {
+        done(self.shared.call(&machine, Call::RemovePhone { phone }, ASKING).await?)
     }
 
     // Sessions.
@@ -119,44 +232,92 @@ impl Core {
     /// Starts a program, or a plain shell, and gives the session's id.
     pub async fn start(
         &self,
-        _machine: String,
-        _app: Option<String>,
-        _folder: Option<String>,
-        _window: bool,
+        machine: String,
+        app: Option<String>,
+        folder: Option<String>,
+        window: bool,
     ) -> Result<String, Trouble> {
-        Err(not_built())
+        if let Some(app) = &app {
+            self.shared.model().order.used(&format!("start/{app}"), now());
+        }
+        let call = Call::Start { app, folder, window };
+        match self.shared.call(&machine, call, Duration::from_secs(30)).await? {
+            Got::Started { session } => Ok(session),
+            other => Err(surprise(other)),
+        }
     }
 
-    pub async fn close(&self, _machine: String, _session: String) -> Result<(), Trouble> {
-        Err(not_built())
+    pub async fn close(&self, machine: String, session: String) -> Result<(), Trouble> {
+        done(self.shared.call(&machine, Call::Close { session }, ASKING).await?)
     }
 
     /// Folders to start in: the recent ones, or those that begin with `like`.
-    pub async fn folders(&self, _machine: String, _like: String) -> Result<Vec<String>, Trouble> {
-        Err(not_built())
+    pub async fn folders(&self, machine: String, like: String) -> Result<Vec<String>, Trouble> {
+        match self.shared.call(&machine, Call::Folders { like }, NOW).await? {
+            Got::Folders { folders } => Ok(folders),
+            other => Err(surprise(other)),
+        }
     }
 
     /// The person has seen that this program can be started here now.
-    pub fn app_seen(&self, _machine: String, _app: String) {}
+    pub fn app_seen(&self, machine: String, app: String) {
+        self.shared.update(|model| {
+            if let Some(record) = model.machine(&machine) {
+                record.apps.iter_mut().filter(|a| a.id == app).for_each(|a| a.new = false);
+            }
+        });
+        self.send(&machine, Call::AppSeen { app }, ASKING);
+    }
 
     /// Follows a session's conversation for as long as the watch lives.
     pub fn watch_conversation(
         &self,
-        _machine: String,
-        _session: String,
-        _listener: Arc<dyn ConversationListener>,
+        machine: String,
+        session: String,
+        listener: Arc<dyn ConversationListener>,
     ) -> Arc<Conversation> {
-        Arc::new(Conversation {})
+        let mailbox = Arc::new(Mailbox::new(move |news| match news {
+            TalkNews::Items { items, fresh, older } => listener.items(items, fresh, older),
+            TalkNews::Sending(sending) => listener.sending(sending),
+            TalkNews::Session(session) => listener.session(*session),
+            TalkNews::Screen(screen) => listener.screen(screen),
+            TalkNews::Link(link) => listener.link(link),
+            TalkNews::Ended => listener.ended(),
+        }));
+        {
+            let mut model = self.shared.model();
+            let record = model.machine(&machine);
+            let link = record.as_ref().map(|r| r.link());
+            let known = record.and_then(|r| r.session(&session).cloned());
+            let talk = self.shared.talk(&mut model, &machine, &session);
+            talk.watch(Arc::downgrade(&mailbox));
+            let (items, older) = (talk.items.clone(), talk.older);
+            mailbox.post(TalkNews::Items { items, fresh: true, older });
+            mailbox.post(TalkNews::Sending(talk.sending()));
+            if let Some(screen) = talk.screen.clone() {
+                mailbox.post(TalkNews::Screen(Some(screen)));
+            }
+            match known {
+                Some(known) => mailbox.post(TalkNews::Session(Box::new(known))),
+                None if link == Some(MachineLink::Connected) => mailbox.post(TalkNews::Ended),
+                None => {}
+            }
+            if let Some(link) = link {
+                mailbox.post(TalkNews::Link(link));
+            }
+        }
+        self.shared.tell(&machine, Tell::Follow(session.clone()));
+        Conversation::new(self.shared.clone(), machine, session, mailbox)
     }
 
     pub fn terminal(
         &self,
-        _machine: String,
-        _session: String,
-        _fits: TermSize,
-        _screen: Arc<dyn TerminalScreen>,
+        machine: String,
+        session: String,
+        fits: TermSize,
+        screen: Arc<dyn TerminalScreen>,
     ) -> Arc<RemoteTerminal> {
-        Arc::new(RemoteTerminal {})
+        terminal::open(self.shared.clone(), machine, session, fits, screen)
     }
 
     // `front` in the next five is `Session.front` from the session that the screen showed when the
@@ -166,93 +327,127 @@ impl Core {
     /// from the machine as an item. Files are paths on the machine, from `upload`.
     pub fn say(
         &self,
-        _machine: String,
-        _session: String,
-        _front: u64,
-        _text: String,
-        _files: Vec<Attachment>,
-        _when: When,
+        machine: String,
+        session: String,
+        front: u64,
+        text: String,
+        files: Vec<Attachment>,
+        when: When,
     ) {
+        let id = random_name();
+        {
+            let mut model = self.shared.model();
+            let talk = self.shared.talk(&mut model, &machine, &session);
+            talk.outbox.push(Outgoing { id: id.clone(), text, files, when, failed: None });
+            talk.tell_sending();
+        }
+        self.shared.say(&machine, &session, front, &id);
     }
 
     /// Runs a command of the palette, with what the person picked or filled in.
     pub async fn run(
         &self,
-        _machine: String,
-        _session: String,
-        _front: u64,
-        _command: String,
-        _value: Option<String>,
+        machine: String,
+        session: String,
+        front: u64,
+        command: String,
+        value: Option<String>,
     ) -> Result<(), Trouble> {
-        Err(not_built())
+        self.shared.model().order.used(&command, now());
+        self.shared.save_soon();
+        let call = Call::Run { session, front, command, value };
+        done(self.shared.call(&machine, call, ASKING).await?)
     }
 
     /// Keys for a full-screen program: "up", "ctrl+o", "enter", "x".
-    pub fn press(&self, _machine: String, _session: String, _front: u64, _keys: Vec<String>) {}
-
-    pub fn move_cursor(
-        &self,
-        _machine: String,
-        _session: String,
-        _front: u64,
-        _row: u32,
-        _col: u32,
-    ) {
+    pub fn press(&self, machine: String, session: String, front: u64, keys: Vec<String>) {
+        self.send(&machine, Call::Press { session, front, keys }, NOW);
     }
 
-    pub fn scroll(&self, _machine: String, _session: String, _front: u64, _rows: i32) {}
+    pub fn move_cursor(&self, machine: String, session: String, front: u64, row: u32, col: u32) {
+        let to = kr_wire::Spot { row, col };
+        self.send(&machine, Call::MoveCursor { session, front, to }, NOW);
+    }
+
+    pub fn scroll(&self, machine: String, session: String, front: u64, rows: i32) {
+        self.send(&machine, Call::Scroll { session, front, rows }, NOW);
+    }
 
     // Asks.
 
     /// Answers a permission or a question. If somebody was faster, the error says who and what.
     pub async fn answer(
         &self,
-        _machine: String,
-        _ask: String,
-        _answer: Answer,
+        machine: String,
+        ask: String,
+        answer: Answer,
     ) -> Result<(), Trouble> {
-        Err(not_built())
+        done(self.shared.call(&machine, Call::Answer { ask, answer }, ANSWER).await?)
     }
 
     // The palette's order. Kept on this phone, by app.
 
-    pub fn palette(&self, _machine: String, _session: String) -> Vec<PaletteEntry> {
-        Vec::new()
+    pub fn palette(&self, machine: String, session: String) -> Vec<PaletteEntry> {
+        let mut model = self.shared.model();
+        let commands = model
+            .machine(&machine)
+            .and_then(|r| r.session(&session))
+            .map(|s| s.commands.clone())
+            .unwrap_or_default();
+        model.order.entries(&commands)
     }
 
-    pub fn pin(&self, _command: String, _pinned: bool) {}
+    pub fn pin(&self, command: String, pinned: bool) {
+        self.shared.model().order.pin(command, pinned);
+        self.shared.save_soon();
+    }
 
-    pub fn move_pin(&self, _command: String, _to: u32) {}
+    pub fn move_pin(&self, command: String, to: u32) {
+        self.shared.model().order.move_pin(&command, to as usize);
+        self.shared.save_soon();
+    }
 
-    pub fn hide(&self, _command: String, _hidden: bool) {}
+    pub fn hide(&self, command: String, hidden: bool) {
+        self.shared.model().order.hide(command, hidden);
+        self.shared.save_soon();
+    }
 
     // Files and web apps.
 
     /// Brings a file on this phone to the session's machine.
     pub async fn upload(
         &self,
-        _machine: String,
-        _session: String,
-        _path: String,
-        _name: String,
-        _progress: Arc<dyn TransferProgress>,
+        machine: String,
+        session: String,
+        path: String,
+        name: String,
+        progress: Arc<dyn TransferProgress>,
     ) -> Result<Attachment, Trouble> {
-        Err(not_built())
+        let shared = self.shared.clone();
+        self.on_runtime(async move {
+            crate::files::upload(&shared, &machine, session, path, name, progress).await
+        })
+        .await
     }
 
     /// Brings a file from a machine to this phone and gives its path here.
     pub async fn download(
         &self,
-        _machine: String,
-        _path: String,
-        _progress: Arc<dyn TransferProgress>,
+        machine: String,
+        path: String,
+        progress: Arc<dyn TransferProgress>,
     ) -> Result<String, Trouble> {
-        Err(not_built())
+        let shared = self.shared.clone();
+        self.on_runtime(
+            async move { crate::files::download(&shared, &machine, path, progress).await },
+        )
+        .await
     }
 
     /// Makes a port of a machine's localhost reachable on this phone while the web app lives.
-    pub async fn open_web_app(&self, _machine: String, _port: u16) -> Result<Arc<WebApp>, Trouble> {
-        Err(not_built())
+    pub async fn open_web_app(&self, machine: String, port: u16) -> Result<Arc<WebApp>, Trouble> {
+        let shared = self.shared.clone();
+        self.on_runtime(async move { web::open(shared, machine, port).await }).await
     }
 
     // Notifications.
@@ -260,7 +455,37 @@ impl Core {
     /// What Apple or Google gave the app, or nothing when the person turns notifications off. Call
     /// it at every start. The core registers it with our server and gives every machine its own
     /// pass and key, also machines that are paired later.
-    pub async fn set_push_token(&self, _token: Option<PushToken>) -> Result<(), Trouble> {
-        Err(not_built())
+    pub async fn set_push_token(&self, token: Option<PushToken>) -> Result<(), Trouble> {
+        let shared = self.shared.clone();
+        self.on_runtime(async move { push::set_token(&shared, token).await }).await
+    }
+}
+
+impl Core {
+    /// Sends something that has no result the person waits for.
+    fn send(&self, machine: &str, call: Call, limit: Duration) {
+        let until = Some(Instant::now() + limit);
+        self.shared.tell(machine, Tell::Call(Waiting { call, until, done: Done::Nothing }));
+    }
+
+    /// Runs on the core's own threads, and stops if the app stops waiting.
+    async fn on_runtime<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, Trouble>> + Send + 'static,
+    ) -> Result<T, Trouble> {
+        struct Stop<T>(tokio::task::JoinHandle<T>);
+        impl<T> Drop for Stop<T> {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let mut task = Stop(self.shared.handle.spawn(work));
+        (&mut task.0).await.map_err(|_| Trouble::here("KalaReach had a problem. Try again."))?
+    }
+
+    /// A machine as the model has it, for tests.
+    #[doc(hidden)]
+    pub fn record_of(&self, machine: &str) -> Option<String> {
+        self.shared.model().machine(machine).map(|record: &mut Record| record.pairing.clone())
     }
 }

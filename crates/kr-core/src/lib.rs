@@ -3,14 +3,26 @@
 //! What the phone apps run on: the connection, the keys, the state and the actions. The apps have
 //! screens and nothing clever.
 //!
-//! A screen starts a watch with a listener and gets whole values, from any thread. It keeps the
-//! [`Watch`] and drops it when it goes away.
+//! A screen starts a watch with a listener and gets whole values, on a thread of the core's own. It
+//! keeps the [`Watch`] and drops it when it goes away.
 
+#[cfg(target_os = "android")]
+mod android;
+mod calls;
 mod core;
+mod files;
 mod machines;
+mod mailbox;
+mod model;
+mod net;
 mod pairing;
+mod palette;
 mod push;
+mod remote;
 mod session;
+mod shared;
+mod store;
+mod talk;
 mod terminal;
 mod trouble;
 mod web;
