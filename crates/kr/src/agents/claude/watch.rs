@@ -95,7 +95,8 @@ impl Follow {
     pub(super) fn look_for_dialog(&mut self) {
         // While we type, for a message or a picker, what is on the screen is our doing.
         let Ok(_free) = self.keyboard.try_lock() else { return };
-        if !self.asks.is_empty() || self.trust.is_some() {
+        let trusting = self.trust.as_ref().is_some_and(|open| !open.is_closed());
+        if !self.asks.is_empty() || trusting {
             self.card.withdraw();
             return;
         }

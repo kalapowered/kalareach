@@ -89,11 +89,17 @@ fn wanted(answer: &Answer) -> Option<bool> {
     }
 }
 
-async fn wait(mut ticket: AskTicket, settled: oneshot::Receiver<()>, dialog: Dialog, asked: Asked) {
+async fn wait(
+    mut ticket: AskTicket,
+    // Kept to the end: once it is gone, the watcher knows that this question is over.
+    mut settled: oneshot::Receiver<()>,
+    dialog: Dialog,
+    asked: Asked,
+) {
     let Asked { id, item, title } = asked;
     let reply = tokio::select! {
         biased;
-        _ = settled => None,
+        _ = &mut settled => None,
         reply = ticket.reply() => reply,
     };
     let said = match reply {
