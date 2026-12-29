@@ -372,6 +372,30 @@ def question(r):
     r.idle()
 
 
+def question_in_passing(r):
+    """A question that doesn't stop Codex is still on the phone after its turn, and the answer
+    starts the next one."""
+    before = len(r.items())
+    r.say(
+        "Call your request_user_input_async tool once, with one question whose title is 'Which "
+        "way?' and the options North and South, and end your turn at once without any text. When "
+        "my answer comes, reply with only the way I chose, in capitals."
+    )
+    ask = r.asked("question")
+    # Once the turn is over, the question is still open. A model may also wait with its turn.
+    try:
+        wait("the turn to end", lambda: "esc to interrupt" not in screen(), 30)
+        time.sleep(3)
+    except AssertionError:
+        print("      Codex didn't end its turn", flush=True)
+    assert any(open["id"] == ask["id"] for open in r.main.status()["asks"]), "the question is gone"
+    asked = ask["what"]["questions"][0]
+    south = next(c["id"] for c in asked["choices"] if "south" in c["id"].lower())
+    r.answer(ask, {"is": "replies", "replies": [{"question": asked["id"], "choices": [south]}]})
+    r.wrote("SOUTH", before)
+    r.idle()
+
+
 def plan(r):
     """A plan is approved from the phone, and the screen at the desk no longer asks."""
     r.press("codex/plan", "plan")
@@ -652,10 +676,14 @@ def phone_quits(r):
                 text="/model", files=[], when="queue",
             )
             assert refused["got"] == "no" and "Model button" in refused["failure"]["text"], refused
+            before = len(r.items())
             r.press("codex/init")
-            wait("AGENTS.md", lambda: r.there("AGENTS.md"), 180)
-            r.idle()
-            os.remove(os.path.join(work, "AGENTS.md"))
+            r.wrote("", before)
+            r.idle(180)
+            # Whether the file gets written is the model's doing, and a small one may only say so.
+            print(f"      AGENTS.md written: {r.there('AGENTS.md')}", flush=True)
+            if r.there("AGENTS.md"):
+                os.remove(os.path.join(work, "AGENTS.md"))
         processes = ours()
         leave()
         gone(processes)
@@ -1063,7 +1091,7 @@ def gone(processes):
 
 
 STEPS = [
-    talk, phone_allows, quoted_command, phone_denies, desk_allows, desk_denies, question, plan, queue, stop,
+    talk, phone_allows, quoted_command, phone_denies, desk_allows, desk_denies, question, question_in_passing, plan, queue, stop,
     send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     mid_menus,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
