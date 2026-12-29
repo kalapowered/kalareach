@@ -341,12 +341,12 @@ impl Screen {
                 step.repeat(count.div_ceil(3)).into()
             }
             // What only reads lines has nothing above to scroll, and an arrow would bring back an
-            // old command.
-            None if !view.full_screen() => return Got::Done,
+            // old command. A pager scrolls wherever it draws.
+            None if !view.full_screen() && !system::is_pager(&self.program) => return Got::Done,
             None if page => key(if back { "pageup" } else { "pagedown" }),
             _ => key(if back { "up" } else { "down" }).repeat(count),
         };
-        agents::type_in(cx, &bytes).await
+        agents::type_to(cx, self.pid, &bytes).await
     }
 
     pub async fn full_output(&mut self, _cx: &Cx, _item: &str) -> Got {
