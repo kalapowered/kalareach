@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// The keys a phone keyboard lacks. Ctrl and Alt stick for one key; a double tap locks them. A drag
-// across the arrows moves the cursor.
+// The keys a phone keyboard lacks. Ctrl and Alt stick for one key; a double tap locks them. A
+// swipe scrolls the row and types nothing; an arrow that is held repeats, or, if the finger then
+// moves, drags the cursor.
 
 package to.kala.reach.ui.terminal
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,16 +32,26 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -47,6 +60,11 @@ import to.kala.reach.R
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.design.pressable
+
+/** How long a finger rests on an arrow before the arrow is held, and before it repeats. */
+private const val HOLD_MS = 250L
+private const val REPEAT_AFTER_MS = 400L
+private const val REPEAT_MS = 80L
 
 enum class Sticky { Off, Once, Locked }
 
@@ -167,29 +185,35 @@ fun KeyRow(
 }
 
 @Composable
-private fun Key(text: String, onClick: () -> Unit, label: String? = null, held: Sticky = Sticky.Off, modifier: Modifier = Modifier) {
-    val p = kala
+private fun Key(text: String, onClick: () -> Unit, label: String? = null, held: Sticky = Sticky.Off) {
     val haptics = LocalHapticFeedback.current
+    Cap(text, label, held, Modifier.pressable({
+        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+        onClick()
+    }))
+}
+
+/** How a key looks; [touch] is what it does. */
+@Composable
+private fun Cap(text: String, label: String?, held: Sticky, touch: Modifier, down: Boolean = false) {
+    val p = kala
     val state = when (held) {
         Sticky.Off -> null
         Sticky.Once -> stringResource(R.string.held)
         Sticky.Locked -> stringResource(R.string.locked)
     }
     Box(
-        modifier
+        Modifier
             .height(48.dp)
             .widthIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(
                 when (held) {
-                    Sticky.Off -> p.surface
+                    Sticky.Off -> if (down) p.fillStrong else p.surface
                     Sticky.Once -> p.sageTint
                     Sticky.Locked -> p.sage
                 })
-            .pressable({
-                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                onClick()
-            })
+            .then(touch)
             .semantics {
                 if (label != null) contentDescription = label
                 if (state != null) stateDescription = state
@@ -201,29 +225,120 @@ private fun Key(text: String, onClick: () -> Unit, label: String? = null, held: 
     }
 }
 
-/** The four arrows; a drag across them moves the cursor a step for every few pixels. */
+/** The four arrows. */
 @Composable
 private fun Arrows(move: (Int) -> Unit) {
-    Row(
-        Modifier.pointerInput(Unit) {
-            var x = 0f
-            var y = 0f
-            val step = 14.dp.toPx()
-            detectDragGestures(onDragStart = { x = 0f; y = 0f }) { change, amount ->
-                change.consume()
-                x += amount.x
-                y += amount.y
-                while (x >= step) { move(VTermKey.RIGHT); x -= step }
-                while (x <= -step) { move(VTermKey.LEFT); x += step }
-                while (y >= step * 2) { move(VTermKey.DOWN); y -= step * 2 }
-                while (y <= -step * 2) { move(VTermKey.UP); y += step * 2 }
+    Arrow("←", VTermKey.LEFT, stringResource(R.string.left), move)
+    Arrow("↑", VTermKey.UP, stringResource(R.string.up), move)
+    Arrow("↓", VTermKey.DOWN, stringResource(R.string.down), move)
+    Arrow("→", VTermKey.RIGHT, stringResource(R.string.right), move)
+}
+
+@Composable
+private fun Arrow(text: String, code: Int, label: String, move: (Int) -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    // The gesture outlives the composition that started it, so it reads what is current.
+    val send by rememberUpdatedState(move)
+    var down by remember { mutableStateOf(false) }
+    val touch = Modifier
+        .graphicsLayer {
+            scaleX = if (down) 0.97f else 1f
+            scaleY = scaleX
+        }
+        .pointerInput(code) {
+            awaitEachGesture {
+                val first = awaitFirstDown()
+                down = true
+                val tap = {
+                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                    send(code)
+                }
+                when (early(first, HOLD_MS)) {
+                    Early.Up -> tap()
+                    // A swipe: the row takes it and scrolls.
+                    Early.Moved -> {}
+                    Early.Still -> {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        hold(first, send, code)
+                    }
+                }
+                down = false
             }
-        },
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Key("←", { move(VTermKey.LEFT) }, label = stringResource(R.string.left))
-        Key("↑", { move(VTermKey.UP) }, label = stringResource(R.string.up))
-        Key("↓", { move(VTermKey.DOWN) }, label = stringResource(R.string.down))
-        Key("→", { move(VTermKey.RIGHT) }, label = stringResource(R.string.right))
+        }
+        .semantics {
+            role = Role.Button
+            onClick { send(code); true }
+        }
+    Cap(text, label, Sticky.Off, touch, down)
+}
+
+private enum class Early { Up, Moved, Still }
+
+/** What the finger does in the first [millis]. Nothing is consumed, so that a swipe still scrolls. */
+private suspend fun AwaitPointerEventScope.early(first: PointerInputChange, millis: Long): Early =
+    withTimeoutOrNull(millis) {
+        var seen: Early? = null
+        while (seen == null) {
+            val change = awaitPointerEvent().changes.firstOrNull { it.id == first.id }
+            seen = when {
+                change == null -> Early.Moved
+                change.changedToUp() -> Early.Up
+                change.isConsumed || (change.position - first.position).getDistance() > viewConfiguration.touchSlop -> Early.Moved
+                else -> null
+            }
+        }
+        seen
+    } ?: Early.Still
+
+/**
+ * The arrow is held: the finger is the key's now. Resting, it repeats; moving, it drags the cursor,
+ * a step for every few pixels; lifted before either, it was a tap.
+ */
+private suspend fun AwaitPointerEventScope.hold(first: PointerInputChange, send: (Int) -> Unit, code: Int) {
+    val id = first.id
+    var at = first.position
+    var moved = Offset.Zero
+    var dragging = false
+    var repeated = false
+    // A moment, not a wait after the last event: a resting finger still sends events.
+    var repeatAt = SystemClock.uptimeMillis() + REPEAT_AFTER_MS - HOLD_MS
+    val step = 14.dp.toPx()
+    while (true) {
+        // Never nothing or less: the pointer scope fails on a wait that has already passed.
+        val change = next(id, if (dragging) null else (repeatAt - SystemClock.uptimeMillis()).coerceAtLeast(1))
+        if (change == null) {
+            send(code)
+            repeated = true
+            repeatAt = SystemClock.uptimeMillis() + REPEAT_MS
+            continue
+        }
+        if (change.changedToUp()) {
+            change.consume()
+            if (!dragging && !repeated) send(code)
+            return
+        }
+        if (!change.pressed) return
+        change.consume()
+        if (!dragging && (change.position - first.position).getDistance() <= viewConfiguration.touchSlop) continue
+        dragging = true
+        moved += change.position - at
+        at = change.position
+        var x = moved.x
+        var y = moved.y
+        while (x >= step) { send(VTermKey.RIGHT); x -= step }
+        while (x <= -step) { send(VTermKey.LEFT); x += step }
+        while (y >= step * 2) { send(VTermKey.DOWN); y -= step * 2 }
+        while (y <= -step * 2) { send(VTermKey.UP); y += step * 2 }
+        moved = Offset(x, y)
+    }
+}
+
+/** The finger's next event, or null after [millis] without one. */
+private suspend fun AwaitPointerEventScope.next(id: PointerId, millis: Long?): PointerInputChange? =
+    if (millis == null) of(id) else withTimeoutOrNull(millis) { of(id) }
+
+private suspend fun AwaitPointerEventScope.of(id: PointerId): PointerInputChange {
+    while (true) {
+        awaitPointerEvent().changes.firstOrNull { it.id == id }?.let { return it }
     }
 }
