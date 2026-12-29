@@ -559,7 +559,7 @@ impl Follow {
         let line = match item["type"].as_str().unwrap_or_default() {
             "commandExecution" => {
                 let line = item["command"].as_str().unwrap_or_default();
-                format!("Running {}", items::unwrapped(line))
+                format!("Running {}", items::headline(&items::unwrapped(line)).0)
             }
             "fileChange" => "Editing files".into(),
             "agentMessage" => "Writing".into(),

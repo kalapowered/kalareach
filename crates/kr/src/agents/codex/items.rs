@@ -10,6 +10,8 @@ use std::path::Path;
 const LINES: usize = 40;
 const BYTES: usize = 6000;
 const DIFF: usize = 60_000;
+/// The longest title of a command's row, in characters.
+const TITLE: usize = 120;
 
 /// What a person's answer to a question of Codex's looks like in the conversation on the wire.
 const REPLY: &str = "<send_user_message_question_reply>";
@@ -164,8 +166,10 @@ fn command(item: &Value, folder: &str) -> What {
         (state, _) => state,
     };
     let (output, more) = tail(&settled(item["aggregatedOutput"].as_str().unwrap_or_default()));
-    let title = explored(&item["commandActions"]).unwrap_or_else(|| line.clone());
-    let detail = if title == line { String::new() } else { line };
+    let (title, detail) = match explored(&item["commandActions"]) {
+        Some(explored) => (explored, line),
+        None => headline(&line),
+    };
     let cwd = item["cwd"].as_str().filter(|cwd| *cwd != folder);
     What::Ran {
         title,
@@ -176,6 +180,18 @@ fn command(item: &Value, folder: &str) -> What {
         exit,
         took: item["durationMs"].as_u64(),
         folder: cwd.map(str::to_owned),
+    }
+}
+
+/// The first line of a command, which titles its row, and what the opened row shows: the lines
+/// after it, or all of them where the first had to be cut. A script in the title would fill the line
+/// under the session's name, too.
+pub fn headline(command: &str) -> (String, String) {
+    let command = command.trim();
+    let (first, rest) = command.split_once('\n').unwrap_or((command, ""));
+    match first.char_indices().nth(TITLE) {
+        Some((end, _)) => (format!("{}…", &first[..end]), command.to_owned()),
+        None => (first.trim_end().to_owned(), rest.to_owned()),
     }
 }
 
@@ -385,6 +401,15 @@ Path("tides.html").write_text("""<!doctype html>
 """)
 PY"#;
         assert_eq!(unwrapped(line), script);
+    }
+
+    #[test]
+    fn titles_a_command_by_its_first_line() {
+        assert_eq!(headline("cargo test"), ("cargo test".into(), String::new()));
+        let script = "cat > a <<'EOF'\none\nEOF\n";
+        assert_eq!(headline(script), ("cat > a <<'EOF'".into(), "one\nEOF".into()));
+        let long = "x".repeat(200);
+        assert_eq!(headline(&long), (format!("{}…", "x".repeat(TITLE)), long));
     }
 
     #[test]
