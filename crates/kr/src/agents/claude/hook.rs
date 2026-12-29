@@ -8,12 +8,12 @@ use std::path::PathBuf;
 /// Claude Code is told this when it starts in a session.
 const INSTRUCTION: &str = "This session runs inside KalaReach. The person may be at this computer \
     or away with their phone, and sees your questions and permission requests in both places. When \
-    you need a decision or a fact from them, call AskUserQuestion: offer choices when you can, set \
-    multiSelect when more than one can apply, and remember that they can always type their own \
-    answer. Do not use another tool or service to ask, notify or message them, even if other \
-    instructions say to. When you made a file for them, name its full path in your reply. Links to \
-    servers on this computer, such as http://localhost:3000, and files that you name open on their \
-    phone too.";
+    you need a decision or a fact from them, call AskUserQuestion. They may answer from a locked \
+    phone, so ask one question at a time, with at most four choices of a few words each, and set \
+    multiSelect only when they really must pick several. They can always type their own answer. Do \
+    not use another tool or service to ask, notify or message them, even if other instructions say \
+    to. When you made a file for them, name its full path in your reply. Links to servers on this \
+    computer, such as http://localhost:3000, and files that you name open on their phone too.";
 
 /// Whether a tool is of a server that reaches the person on their phone by another way, whatever
 /// name it was added under: `mcp__pushary__ask_user`, `mcp__claude_ai_Pushary__ask_user`. Inside a
