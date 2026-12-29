@@ -160,7 +160,7 @@
     <string name="pin">Pin</string>
     <string name="pinned">Pinned</string>
     <string name="plan">Plan</string>
-    <string name="point_at_code">Point the camera at the code.</string>
+    <string name="point_at_code">Point the camera at the code</string>
     <string name="previous_session">Previous session</string>
     <string name="privacy">Privacy</string>
     <string name="program_asks">%1$s asks</string>
@@ -238,7 +238,7 @@
     <string name="type_answer">Your answer</string>
     <string name="type_command">Type a command</string>
     <string name="type_here">Type here</string>
-    <string name="type_instead">Type it instead</string>
+    <string name="type_instead">Type the code instead</string>
     <string name="type_into">Type into %1$s</string>
     <string name="screen_coming">Nothing to show here yet.</string>
     <string name="type_command_below">Type a command below.</string>
