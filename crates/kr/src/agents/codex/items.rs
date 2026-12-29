@@ -208,19 +208,22 @@ fn explored(actions: &Value) -> Option<String> {
     Some(other.join(", "))
 }
 
-/// The command inside `/bin/zsh -lc '...'`.
+/// The command inside `/bin/zsh -lc '...'`, or on Windows `pwsh.exe -Command '...'`.
 pub fn unwrapped(line: &str) -> String {
     // Codex writes the words of the command as a POSIX shell would read them.
     let words = shlex::split(line).unwrap_or_default();
-    match words.as_slice() {
-        [shell, flag, script]
-            if matches!(shell.rsplit('/').next(), Some("sh" | "bash" | "zsh" | "fish"))
-                && matches!(flag.as_str(), "-c" | "-lc") =>
-        {
-            script.clone()
+    if let [shell, between @ .., flag, script] = words.as_slice() {
+        let name = shell.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+        let posix = matches!(name.as_str(), "sh" | "bash" | "zsh" | "fish")
+            && between.is_empty()
+            && matches!(flag.as_str(), "-c" | "-lc");
+        let power = matches!(name.as_str(), "pwsh.exe" | "powershell.exe")
+            && flag.eq_ignore_ascii_case("-command");
+        if posix || power {
+            return script.clone();
         }
-        _ => line.to_owned(),
     }
+    line.to_owned()
 }
 
 fn settled(raw: &str) -> String {
@@ -356,6 +359,8 @@ mod tests {
         assert_eq!(unwrapped("/bin/bash -lc 'echo '\\''a'\\'''"), "echo 'a'");
         assert_eq!(unwrapped("zsh -c ls"), "ls");
         assert_eq!(unwrapped("git log -c"), "git log -c");
+        let windows = r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command 'New-Item a.txt'"#;
+        assert_eq!(unwrapped(windows), "New-Item a.txt");
         // Quotes of both kinds and several lines, quoted in pieces.
         let script = "cat > e.html <<'EOF'\n<p class=\"a\">it's $HOME \\ # here</p>\nEOF";
         let line = shlex::try_join(["/bin/zsh", "-lc", script]).expect("a line");
