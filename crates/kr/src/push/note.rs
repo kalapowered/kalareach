@@ -14,6 +14,10 @@ const TITLE: usize = 100;
 const BODY: usize = 600;
 const CHOICE: usize = 40;
 const CUT: &str = "Only the start is shown";
+/// What an opened notification shows on a phone that is not wide, with text of the usual size:
+/// about this many rows of this many letters. The rest is cut off without a word.
+const ROWS: usize = 8;
+const ACROSS: usize = 32;
 /// How Codex words a yes to writing under a folder, in place of the files.
 const ANYWHERE: &str = "Write anywhere in ";
 
@@ -25,7 +29,7 @@ pub fn in_words(text: &str) -> &str {
 /// Something waits for a person.
 pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     let needs_you = || NoteWhat::NeedsYou { ask: ask.id.clone() };
-    let note = |body: String, what| Note {
+    let note = |body: String, what, cut_ok| Note {
         machine: machine.id.clone(),
         session: ask.session.clone(),
         at: ask.since,
@@ -34,10 +38,13 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
         what,
         sent: 0,
         open: None,
-        see_first: ask.see_first,
+        cut_ok,
     };
     // Where what is shown may not be all of it.
     let mut partly = false;
+    // A change inside the session's folder is there to be allowed from the lock screen, also when
+    // only its start shows.
+    let mut cut_ok = false;
     let (body, mut what) = match &ask.what {
         AskWhat::Permission { title, detail, diff, .. } => {
             // Empty lines and characters that don't show are left out of the words below.
@@ -46,15 +53,18 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
             // A change to files says what changes, as far as it fits.
             let body = match diff.as_deref().filter(|_| !ask.changed.is_empty()) {
                 Some(diff) => {
-                    let room = |body: &str| fits(&note(body.to_owned(), allow.clone()));
+                    let room = |body: &str| fits(&note(body.to_owned(), allow.clone(), true));
                     let (body, all) = changes(machine, ask, title, detail, diff, room);
                     partly |= ask.see_first && !all;
+                    cut_ok = !ask.see_first;
                     body
                 }
-                // One that has to be seen and has nothing to show can't be seen here.
+                // Anything else is allowed only where all of it is on the screen, and one that has
+                // to be seen and has nothing to show is not seen here.
                 None => {
-                    partly |= ask.see_first;
-                    permission(title, detail)
+                    let body = permission(title, detail);
+                    partly |= ask.see_first || !on_screen(&body);
+                    body
                 }
             };
             (body, allow)
@@ -84,7 +94,33 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     if partly || body.chars().count() > BODY {
         what = needs_you();
     }
-    note(body, what)
+    note(body, what, cut_ok)
+}
+
+/// Whether all of these words are on the screen where a notification is opened.
+fn on_screen(body: &str) -> bool {
+    body.split('\n').map(rows).sum::<usize>() <= ROWS
+}
+
+/// The rows that a line takes, wrapped word by word as a phone wraps it.
+fn rows(line: &str) -> usize {
+    let (mut rows, mut filled) = (1, 0);
+    for (number, word) in line.split(' ').enumerate() {
+        // A letter outside ASCII may be twice as wide: an emoji, or one of Chinese.
+        let wide: usize = word.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+        let gap = usize::from(number > 0);
+        if filled > 0 && filled + gap + wide > ACROSS {
+            rows += 1;
+            filled = wide;
+        } else {
+            filled += gap + wide;
+        }
+        while filled > ACROSS {
+            rows += 1;
+            filled -= ACROSS;
+        }
+    }
+    rows
 }
 
 /// Whether a note goes out as it is, buttons and all: the words can all be read, and it fits in a
@@ -96,7 +132,7 @@ fn fits(note: &Note) -> bool {
 }
 
 /// What a change to files says: which files, how much, and as much of the change as fits. Also
-/// whether that is all of it.
+/// whether all of it is on the screen. Where it isn't, the third line says so, above what gets cut.
 fn changes(
     machine: &Machine,
     ask: &Ask,
@@ -123,8 +159,7 @@ fn changes(
         Line::Added(text) => Some(format!("+{}", plain(text))),
         Line::Removed(text) => Some(format!("-{}", plain(text))),
     });
-    let mut body = head;
-    let mut whole = body.clone();
+    let mut whole = head.clone();
     for line in shown.clone() {
         whole.push('\n');
         whole.push_str(&line);
@@ -133,12 +168,13 @@ fn changes(
             break;
         }
     }
-    if fits(&whole) {
+    if fits(&whole) && on_screen(&whole) {
         return (whole, true);
     }
+    let mut body = format!("{head}\n{CUT}");
     for line in shown.by_ref() {
         let next = format!("{body}\n{line}");
-        if fits(&format!("{next}\n{CUT}")) {
+        if fits(&next) {
             body = next;
             continue;
         }
@@ -146,11 +182,11 @@ fn changes(
         let part = (10..line.chars().count().min(BODY))
             .rev()
             .map(|most| format!("{body}\n{}", clip(&line, most)))
-            .find(|part| fits(&format!("{part}\n{CUT}")));
+            .find(|part| fits(part));
         body = part.unwrap_or(body);
         break;
     }
-    (format!("{body}\n{CUT}"), false)
+    (body, false)
 }
 
 /// A line of a change with nothing in it that hides, or that turns the text around.
@@ -228,7 +264,7 @@ pub fn finished(machine: &Machine, session: &Session, at: u64, failed: bool) -> 
         what: NoteWhat::Finished,
         sent: 0,
         open: None,
-        see_first: false,
+        cut_ok: false,
     }
 }
 
@@ -243,7 +279,7 @@ pub fn paired(machine: &Machine, phone: &str, name: &str, at: u64) -> Note {
         what: NoteWhat::Paired { phone: phone.to_owned(), name: name.to_owned() },
         sent: 0,
         open: None,
-        see_first: false,
+        cut_ok: false,
     }
 }
 
@@ -258,7 +294,7 @@ pub fn code_used(machine: &Machine, at: u64) -> Note {
         what: NoteWhat::CodeUsed,
         sent: 0,
         open: None,
-        see_first: false,
+        cut_ok: false,
     }
 }
 
@@ -445,20 +481,16 @@ mod tests {
     }
 
     #[test]
-    fn a_note_that_has_to_be_cut_to_fit_has_no_allow_button() {
-        // Few enough letters to be read, and about too many bytes once it is stamped.
-        let mut allowed = 0;
-        for letters in 450..=BODY - "Run: ".len() {
-            let command = "😀".repeat(letters);
-            let mut note = ask(&machine(), &waiting(run(&command)));
-            note.sent = u64::MAX;
-            let sent: Note = serde_json::from_slice(&bytes(&note)).unwrap();
-            if sent.what == (NoteWhat::Permission { ask: "ask-1".into() }) {
-                assert_eq!(sent.body, format!("Run: {command}"));
-                allowed += 1;
-            }
-        }
-        assert!((1..BODY - 450).contains(&allowed), "{allowed}");
+    fn a_command_has_allow_only_where_all_of_it_is_on_the_screen() {
+        let asks = |command: &str| ask(&machine(), &waiting(run(command))).what;
+        // Eight rows of thirty-two, with the words wrapped as a phone wraps them.
+        assert_eq!(asks(&"ab ".repeat(82)), allowed());
+        assert_eq!(asks(&"ab ".repeat(90)), needs_you());
+        // Fewer letters, in words that each take a row.
+        assert_eq!(asks(&"abcdefghijklmnopq ".repeat(9)), needs_you());
+        // Wide letters take two places.
+        assert_eq!(asks(&"😀".repeat(100)), allowed());
+        assert_eq!(asks(&"😀".repeat(140)), needs_you());
     }
 
     #[test]
@@ -505,7 +537,7 @@ mod tests {
         let body = "Change: tides/web/index.html\n2 lines added, 1 removed\n\
                     -  <li>low</li>\n+  <li>high</li>\n+  <li>low</li>";
         assert_eq!(note.body, body);
-        assert_eq!((note.what, note.see_first), (allowed(), false));
+        assert_eq!((note.what, note.cut_ok), (allowed(), true));
     }
 
     #[test]
@@ -516,16 +548,17 @@ mod tests {
         let body = "Change: tides/a.rs, /etc/b\n2 lines added, 1 removed\n\
                     tides/a.rs:\n-a\n+b\n/etc/b:\n+c";
         assert_eq!(note.body, body);
-        assert_eq!((note.what, note.see_first), (allowed(), true));
+        assert_eq!((note.what, note.cut_ok), (allowed(), false));
     }
 
     #[test]
     fn a_long_change_keeps_allow_inside_the_folder_and_says_that_it_is_cut() {
         let long: String = (1..=200).map(|n| format!("+line {n} of the new page\n")).collect();
         let inside = ask(&machine(), &edit("index.html", &long, false));
-        assert_eq!(inside.what, allowed());
-        assert!(inside.body.starts_with("Change: tides/index.html\n200 lines added\n+line 1 of"));
-        assert!(inside.body.ends_with("\nOnly the start is shown"), "{}", inside.body);
+        assert_eq!((inside.what.clone(), inside.cut_ok), (allowed(), true));
+        let start =
+            "Change: tides/index.html\n200 lines added\nOnly the start is shown\n+line 1 of";
+        assert!(inside.body.starts_with(start), "{}", inside.body);
         assert!(inside.body.chars().count() <= BODY);
         // As it goes out, stamped and sealed, it still has its buttons and its last line.
         let mut stamped = inside.clone();
@@ -535,7 +568,7 @@ mod tests {
         assert_eq!((sent.what, sent.body), (allowed(), inside.body));
         // The same change to a file that something runs by itself has to be seen.
         let outside = ask(&machine(), &edit("/Users/riley/.zshrc", &long, true));
-        assert_eq!(outside.what, needs_you());
+        assert_eq!((outside.what, outside.cut_ok), (needs_you(), false));
         assert!(outside.body.starts_with("Change: ~/.zshrc\n200 lines added\n"));
     }
 
@@ -548,12 +581,14 @@ mod tests {
             assert_eq!(note.what == allowed(), all, "{lines}: {}", note.body);
             if all {
                 assert_eq!(note.body.matches("+export").count(), lines);
+                assert!(on_screen(&note.body));
             }
+            assert_eq!(all, lines <= ROWS - 2, "{lines}");
         }
         // One very long line.
         let note = ask(&machine(), &edit(".env", &format!("+{}\n", "😀".repeat(900)), true));
         assert_eq!(note.what, needs_you());
-        assert!(note.body.contains("+😀") && note.body.ends_with(CUT), "{}", note.body);
+        assert!(note.body.contains("+😀") && note.body.contains(CUT), "{}", note.body);
         assert!(bytes(&note).len() <= MAX_NOTE);
     }
 

@@ -47,11 +47,11 @@ pub struct Note {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub open: Option<Vec<String>>,
-    /// The ask's `see_first`. Allow is there only because the body holds the whole change, so a
-    /// notification that can't show all of the body has no Allow.
+    /// A change to files inside the session's folder: Allow stays also where the notification cuts
+    /// the body, which says so. Anything else is allowed only where all of the body shows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "uniffi", uniffi(default = false))]
-    pub see_first: bool,
+    pub cut_ok: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
