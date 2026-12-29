@@ -32,6 +32,8 @@ const GAP: Duration = Duration::from_secs(3);
 const ACTIVE: u64 = 5000;
 /// A window's session goes this long after the window, if nothing runs in it.
 const LEAVE: Duration = Duration::from_secs(30);
+/// And again after this long, if something else still ran in it.
+const LEAVE_AGAIN: Duration = Duration::from_secs(600);
 /// A command that ran longer than this is "finished" until somebody has looked.
 const FINISHED: Duration = Duration::from_secs(5);
 /// A shell without our marks has its prompt when it has been quiet this long.
@@ -594,11 +596,10 @@ impl Task {
         });
         let Ok(info) = self.cx.hold.info().await else { return };
         // With anything else in it, or when in doubt, it stays.
-        if info.alone
-            && !unseen
-            && !info.desk.window
-            && self.cx.hub.lookers(&self.cx.session).is_empty()
-        {
+        if !info.alone {
+            // What else runs in it may end without a word.
+            self.leave = Some(Instant::now() + LEAVE_AGAIN);
+        } else if !unseen && !info.desk.window && self.cx.hub.lookers(&self.cx.session).is_empty() {
             let _ = self.cx.hold.close().await;
         }
     }
