@@ -5,6 +5,7 @@
 
 package to.kala.reach.ui.asks
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -28,11 +30,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +48,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,8 +75,8 @@ import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Question
 import uniffi.kr_wire.QuestionReply
 
-/** The longest question that the card takes as its headline. */
-private const val HEADLINE = 140
+/** Whether the card can show a question as its headline, which has no place to scroll. */
+private fun headline(text: String) = text.length <= 140 && text.count { it == '\n' } < 3
 
 /** The card at the bottom of a conversation: as small as it can be. */
 @Composable
@@ -94,13 +100,14 @@ fun AskCard(model: AppModel, open: OpenAsk, modifier: Modifier = Modifier) {
         val line = when (what) {
             is AskWhat.Permission -> stringResource(R.string.program_wants, open.ask.appName, what.title.replaceFirstChar { it.lowercase() })
             // A short question is its own headline.
-            is AskWhat.Question -> what.questions.singleOrNull()?.text?.takeIf { it.length <= HEADLINE }
+            is AskWhat.Question -> what.questions.singleOrNull()?.text?.takeIf(::headline)
                 ?: stringResource(R.string.program_asks, open.ask.appName)
             else -> stringResource(R.string.program_needs_you, open.ask.appName)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
             Leaf()
-            Text(line, style = Type.secondaryStrong, maxLines = if (what is AskWhat.Question) 4 else 2, overflow = TextOverflow.Ellipsis)
+            // A question is never cut: what is asked has to be there before it is answered.
+            Text(line, style = Type.secondaryStrong, maxLines = if (what is AskWhat.Question) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
         }
         AskBody(model, open, compact = true)
     }
@@ -110,13 +117,24 @@ fun AskCard(model: AppModel, open: OpenAsk, modifier: Modifier = Modifier) {
 @Composable
 fun Overtaken(model: AppModel, open: OpenAsk): String? {
     val over = model.overtaken[open.id] ?: return null
-    return over.by?.let { stringResource(R.string.already_answered_by, it, over.reply) }
-        ?: stringResource(R.string.already_answered_there, over.reply)
+    // A secret is not said again.
+    val secret = (open.ask.what as? AskWhat.Question)?.questions?.any { it.secret } == true
+    return over.by?.let {
+        if (secret) stringResource(R.string.already_answered_by_secret, it)
+        else stringResource(R.string.already_answered_by, it, over.reply)
+    } ?: if (secret) stringResource(R.string.already_answered_there_secret)
+    else stringResource(R.string.already_answered_there, over.reply)
 }
 
 /** The command or the question, and the buttons. */
 @Composable
 fun AskBody(model: AppModel, open: OpenAsk, compact: Boolean) {
+    // Another ask in the same place starts fresh: nothing scrolled, typed or half tapped is its.
+    key(open.id) { Asked(model, open, compact) }
+}
+
+@Composable
+private fun Asked(model: AppModel, open: OpenAsk, compact: Boolean) {
     when (val what = open.ask.what) {
         is AskWhat.Permission -> Permission(model, open, what, compact)
         is AskWhat.Question -> Questions(model, open, what.questions, compact)
@@ -149,28 +167,46 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     // type into the terminal. A notification's Allow still asks.
     fun allow(always: String?) = model.answer(open, Answer.Allow(always))
 
+    // Nobody allows what they can't read: not what was cut, and not before the end of what
+    // scrolls has been on screen.
+    val cut = open.ask.partlyShown
+    val detail = rememberScrollState()
+    val changes = rememberScrollState()
+    var read by remember { mutableStateOf(false) }
+    LaunchedEffect(detail, changes) {
+        snapshotFlow {
+            (what.detail.isBlank() || detail.reachedEnd) && (what.diff.isNullOrBlank() || changes.reachedEnd)
+        }.collect { if (it) read = true }
+    }
+
     if (what.detail.isNotBlank()) {
         // In full; a long one scrolls inside its own place.
         if (compact) {
-            Box(Modifier.fillMaxWidth().heightIn(max = 112.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+            Box(Modifier.fillMaxWidth().heightIn(max = 112.dp).verticalScroll(detail).padding(vertical = 6.dp)) {
                 Text(what.detail, style = Type.mono)
             }
         } else {
             CodeBlock(Modifier.fillMaxWidth().padding(vertical = Space.xs).heightIn(max = 200.dp), scroll = false) {
-                Box(Modifier.verticalScroll(rememberScrollState())) {
+                Box(Modifier.verticalScroll(detail)) {
                     Text(what.detail, style = Type.mono, color = p.blockText)
                 }
             }
         }
     }
     what.diff?.takeIf { it.isNotBlank() }?.let { diff ->
-        DiffView(diff, Modifier.fillMaxWidth().heightIn(max = if (compact) 160.dp else 260.dp).padding(bottom = Space.xs))
+        DiffView(diff, Modifier.fillMaxWidth().heightIn(max = if (compact) 160.dp else 260.dp).padding(bottom = Space.xs), changes)
     }
     if (!compact) {
         what.why?.takeIf { it.isNotBlank() }?.let {
             Text("“$it”", style = Type.secondary, color = p.inkSecond, modifier = Modifier.padding(bottom = Space.s))
         }
     }
+    val hint = when {
+        cut -> R.string.too_long
+        !read -> R.string.scroll_to_allow
+        else -> null
+    }
+    hint?.let { Text(stringResource(it), Modifier.padding(bottom = Space.xs), style = Type.footnoteStrong, color = p.inkSecond) }
     Failure(answering)
     say?.let { text ->
         OutlinedTextField(
@@ -196,17 +232,19 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
             Modifier.weight(1f).testTag("deny"), kind = ButtonKind.Quiet, height = height,
             enabled = !sending && !done, icon = if (denied) Icons.Rounded.Check else null,
         )
-        KalaButton(
-            stringResource(if (allowed) R.string.allowed else if (sending && answering?.allows == true) R.string.sending else R.string.allow),
-            { allow(null) },
-            Modifier.weight(1f).testTag("allow"), height = height,
-            enabled = !sending && !done, icon = if (allowed) Icons.Rounded.Check else null,
-        )
+        if (!cut) {
+            KalaButton(
+                stringResource(if (allowed) R.string.allowed else if (sending && answering?.allows == true) R.string.sending else R.string.allow),
+                { allow(null) },
+                Modifier.weight(1f).testTag("allow"), height = height,
+                enabled = read && !sending && !done, icon = if (allowed) Icons.Rounded.Check else null,
+            )
+        }
     }
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         TextAction(stringResource(R.string.more), { more = true }, color = p.inkSecond, enabled = !sending && !done)
         DropdownMenu(more, { more = false }) {
-            for (choice in what.always) {
+            for (choice in if (read && !cut) what.always else emptyList()) {
                 // The detail says for how long and where, which the name alone may not.
                 DropdownMenuItem({
                     Column {
@@ -219,6 +257,9 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         }
     }
 }
+
+/** Whether the end of what scrolls has been laid out in view. */
+private val ScrollState.reachedEnd get() = value >= maxValue
 
 @Composable
 private fun Failure(answering: Answering?) {
@@ -239,7 +280,7 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
     Column(Modifier.heightIn(max = if (compact) 260.dp else 420.dp).verticalScroll(rememberScrollState())) {
         for (q in questions) {
             // A single question is already the headline of the sheet, and of the card if it is short.
-            if (questions.size > 1 || compact && q.text.length > HEADLINE) {
+            if (questions.size > 1 || compact && !headline(q.text)) {
                 Text(
                     q.text,
                     Modifier.padding(top = Space.xs, bottom = Space.xxs).semantics { heading() },
@@ -277,6 +318,8 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
                     Modifier.fillMaxWidth().padding(vertical = Space.xs).testTag("free-${q.id}"),
                     placeholder = { Text(stringResource(if (q.choices.isEmpty()) R.string.type_answer else R.string.something_else)) },
                     visualTransformation = if (q.secret) PasswordVisualTransformation() else VisualTransformation.None,
+                    // The keyboard neither shows nor learns a secret.
+                    keyboardOptions = if (q.secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else KeyboardOptions.Default,
                 )
             }
         }
