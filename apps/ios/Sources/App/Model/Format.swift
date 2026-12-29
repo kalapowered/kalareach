@@ -98,7 +98,7 @@ extension Session {
         case .needsYou: "Needs you"
         case .working(let since): "Working \(Words.span(now.timeIntervalSince(since.date)))"
         case .finished(let at, let failed): "\(failed ? "Failed" : "Done") \(Words.ago(at, now: now))"
-        case .idle: "Idle"
+        case .idle: isAgent ? "Ready" : "Idle"
         case .unknown: ""
         }
     }
