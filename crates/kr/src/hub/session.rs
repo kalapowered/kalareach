@@ -1037,7 +1037,13 @@ impl Task {
         let pid = program.as_ref().map_or(0, |program| program.pid);
         let kept = self.kept.take();
         let as_before = kept == Some(pid);
-        let same = program == self.program && kept.is_none_or(|kept| kept == pid);
+        // The mark is that program's alone: its number may be another's later.
+        if pid != self.unconnected {
+            self.unconnected = 0;
+        }
+        // A Codex that turns out not to answer gives its place to its screen.
+        let unreached = self.unconnected != 0 && matches!(self.over, Some(Front::Codex(_)));
+        let same = !unreached && program == self.program && kept.is_none_or(|kept| kept == pid);
         if same && (full_screen == self.full_screen || self.is_agent()) {
             self.full_screen = full_screen;
             return;
@@ -1207,8 +1213,6 @@ impl Task {
             Mail::Unconnected { program } => {
                 if self.program.as_ref().is_some_and(|front| front.pid == program) {
                     self.unconnected = program;
-                    // Looked at as if it had just come, so that the module's place is taken.
-                    self.program = None;
                     self.look_in_front().await;
                 }
             }
