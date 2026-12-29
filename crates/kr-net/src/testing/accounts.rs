@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What our server does for accounts. A test can change what it keeps, to play a server that lies.
+
+use super::{Request, signed};
+use crate::account::{Listed, Listing};
+use kr_wire::{Grant, Removal};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, MutexGuard};
+
+/// The code that every mail has here.
+pub const CODE: &str = "123456";
+
+#[derive(Default)]
+pub struct Account {
+    pub id: String,
+    pub email: String,
+    pub devices: Vec<Listed>,
+    pub grants: Vec<Grant>,
+    pub removals: Vec<Removal>,
+}
+
+#[derive(Default)]
+pub struct Book {
+    pub accounts: Vec<Account>,
+    /// The sign-in of each key.
+    tokens: HashMap<String, String>,
+    made: u64,
+}
+
+static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(Mutex::default);
+
+/// What the server keeps, for as long as the result is held.
+pub fn book() -> MutexGuard<'static, Book> {
+    BOOK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Book {
+    pub fn account(&mut self, email: &str) -> &mut Account {
+        self.accounts.iter_mut().find(|account| account.email == email).expect("an account")
+    }
+}
+
+fn refuse(status: &'static str, word: &str) -> (&'static str, String) {
+    (status, json!({ "error": word }).to_string())
+}
+
+pub(super) fn handle(request: &Request, now: u64) -> (&'static str, String) {
+    let Some((key, _)) = signed(request, now) else {
+        return refuse("401 Unauthorized", "signature");
+    };
+    let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+    let word = |name: &str| body[name].as_str().unwrap_or_default().to_owned();
+    let mut book = book();
+    let path = request.path.strip_prefix("/api/v1").unwrap_or_default();
+    match (request.method.as_str(), path) {
+        ("POST", "/signin") => return ("200 OK", "{}".into()),
+        ("POST", "/signin/code") => {
+            if word("code") != CODE {
+                return refuse("400 Bad Request", "wrong_code");
+            }
+            book.made += 1;
+            let made = book.made;
+            let email = word("email").to_lowercase();
+            if !book.accounts.iter().any(|account| account.email == email) {
+                let id = format!("{made:032x}");
+                book.accounts.push(Account { id, email: email.clone(), ..Account::default() });
+            }
+            let token = format!("token-{made}");
+            book.tokens.insert(key.clone(), token.clone());
+            let account = book.account(&email);
+            account.devices.retain(|device| device.key != key);
+            let listed = Listed { key, kind: word("kind"), name: word("name"), added: now };
+            account.devices.push(listed);
+            let answer = json!({ "account": account.id, "email": email, "token": token });
+            return ("200 OK", answer.to_string());
+        }
+        _ => {}
+    }
+    let token = request.headers.get("authorization").and_then(|a| a.strip_prefix("Bearer "));
+    let signed_in = token.is_some() && book.tokens.get(&key).map(String::as_str) == token;
+    let mine = book.accounts.iter().position(|a| a.devices.iter().any(|d| d.key == key));
+    let Some(mine) = mine.filter(|_| signed_in) else {
+        return refuse("401 Unauthorized", "signed_out");
+    };
+    let account = &mut book.accounts[mine];
+    match (request.method.as_str(), path) {
+        ("POST", "/account") => {
+            let listing = Listing {
+                account: account.id.clone(),
+                email: account.email.clone(),
+                devices: account.devices.clone(),
+                grants: account.grants.clone(),
+                removals: account.removals.clone(),
+            };
+            return ("200 OK", serde_json::to_string(&listing).unwrap_or_default());
+        }
+        ("PUT", "/account/grants") => {
+            let grants: Vec<Grant> =
+                serde_json::from_value(body["grants"].clone()).unwrap_or_default();
+            account.grants.retain(|grant| grant.signer != key);
+            account.grants.extend(grants);
+        }
+        ("POST", "/account/remove") => {
+            let Ok(removal) = serde_json::from_value::<Removal>(body["removal"].clone()) else {
+                return refuse("400 Bad Request", "bad_request");
+            };
+            let gone = removal.removed.clone();
+            account.devices.retain(|device| device.key != gone);
+            account.grants.retain(|g| g.signer != gone && g.phone != gone && g.computer != gone);
+            account.removals.push(removal);
+            book.tokens.remove(&gone);
+        }
+        ("DELETE", "/account/device") => {
+            account.devices.retain(|device| device.key != key);
+            account.grants.retain(|g| g.signer != key && g.phone != key && g.computer != key);
+            book.tokens.remove(&key);
+        }
+        ("DELETE", "/account") => {
+            book.accounts.remove(mine);
+        }
+        _ => return refuse("404 Not Found", "not_found"),
+    }
+    ("200 OK", "{}".into())
+}

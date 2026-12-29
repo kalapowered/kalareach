@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! Two relays and a pairing server on this computer, for tests. A relay is the released
-//! `iroh-relay` without TLS. The server does what ours does for pairing and for a phone's passes,
-//! signatures included.
+//! `iroh-relay` without TLS. The server does what ours does for pairing, for a phone's passes and
+//! for accounts, signatures included.
+
+mod accounts;
+
+pub use accounts::{Account, Book, CODE, book};
 
 use crate::intro::signed_text;
 use data_encoding::BASE64URL_NOPAD;
@@ -133,7 +137,7 @@ async fn read(socket: &mut TcpStream) -> Option<Request> {
         .collect();
     let length: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut body = data.split_off(end + 4);
-    while body.len() < length.min(4096) {
+    while body.len() < length.min(128 * 1024) {
         if socket.read_buf(&mut body).await.ok()? == 0 {
             return None;
         }
@@ -156,6 +160,10 @@ fn handle(request: &Request, entries: &Entries) -> (&'static str, String) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     let mut entries = entries.lock().expect("no test holds this across a panic");
     let Some(label) = request.path.strip_prefix("/api/v1/pair/") else {
+        if request.path.starts_with("/api/v1/signin") || request.path.starts_with("/api/v1/account")
+        {
+            return accounts::handle(request, now);
+        }
         return pass(request, now, &mut entries.passes);
     };
     let shown = entries.shown.entry(label.to_owned()).or_default();
