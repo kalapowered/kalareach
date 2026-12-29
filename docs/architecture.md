@@ -27,6 +27,8 @@ Setup adds a few lines to the start file that the person's shell really reads. T
 
 A session with a window always starts from that window, also when a phone asked for it: the main process opens a terminal window that runs `kr`. So its programs get the terminal app's environment and, on macOS, its permission to open files. Only a session without a window is started by the main process, as the person's own shell in the chosen folder. Both ways give the holder the same start record: environment, folder, shell and size. A request from a phone has an id, the session's name is made from it, and so a request that is sent twice starts one session.
 
+On a Mac, what a session without a window opens counts as `kr`'s. So macOS asks about the person's folders right after a phone is paired, and Conversation says when a command waits for an answer or was refused.
+
 Holders don't belong to whoever started them. On macOS they have their own process session. On Linux they have their own systemd scope, the main process's unit never kills more than itself, and setup turns lingering on. Where there is no systemd, `kr` starts the main process itself.
 
 ## In a session
