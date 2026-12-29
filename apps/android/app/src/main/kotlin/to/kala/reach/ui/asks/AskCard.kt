@@ -193,7 +193,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     val cut = open.ask.partlyShown || blind
     // Read at one width and text size is not read at another: when the phone is turned, the lines
     // wrap anew, and the same place may be past what was never on screen.
-    val shape = LocalConfiguration.current.let { it.screenWidthDp to it.fontScale }
+    val shape = LocalConfiguration.current.let { Triple(it.screenWidthDp, it.screenHeightDp, it.fontScale) }
     val detail = remember(shape, what.detail) { ScrollState(0) }
     val changes = remember(shape, diff) { ScrollState(0) }
     var read by remember(shape, what.detail, diff) { mutableStateOf(false) }
@@ -232,7 +232,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     }
     if (diff != null) {
         DiffView(
-            diff,
+            diff, what.detail,
             Modifier.fillMaxWidth().heightIn(max = if (compact) 160.dp else 260.dp)
                 .clickable(onClickLabel = stringResource(if (cut) R.string.open else R.string.show_all), role = Role.Button) {
                     inFull = true
@@ -243,7 +243,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         val more = changes.maxValue in 1 until Int.MAX_VALUE
         if (cut) {
             Text(
-                stringResource(R.string.only_the_start), Modifier.padding(bottom = Space.xs),
+                stringResource(R.string.not_all_shown), Modifier.padding(bottom = Space.xs),
                 style = Type.footnoteStrong, color = p.inkSecond,
             )
         } else if (more) {

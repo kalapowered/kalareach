@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class DiffTest {
-    private fun files(diff: String) = parse(diff).filter { it.mark == 'f' }.map { it.text }
+    private fun files(diff: String, under: String = "/w/a.rs") = parse(diff, under).filter { it.mark == 'f' }.map { it.text }
 
     @Test
     fun each_file_of_a_change_of_several_is_named_above_its_lines() {
@@ -16,7 +16,9 @@ class DiffTest {
     }
 
     @Test
-    fun a_change_of_one_file_names_none() {
-        assertEquals(emptyList<String>(), files("--- /w/a.rs\n+++ /w/a.rs\n@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@\n-c\n+d\n"))
+    fun one_file_is_named_only_where_nothing_above_the_change_names_it() {
+        val diff = "--- /w/a.rs\n+++ /w/a.rs\n@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@\n-c\n+d\n"
+        assertEquals(emptyList<String>(), files(diff))
+        assertEquals(listOf("/w/a.rs"), files(diff, under = "Write anywhere in /w"))
     }
 }

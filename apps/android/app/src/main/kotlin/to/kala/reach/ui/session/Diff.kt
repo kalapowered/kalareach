@@ -32,7 +32,7 @@ import to.kala.reach.design.kala
 
 internal data class Line(val number: Int?, val mark: Char, val text: String)
 
-internal fun parse(diff: String): List<Line> {
+internal fun parse(diff: String, under: String): List<Line> {
     // Where the lines are in the file is known only from a hunk's header; without one, no numbers.
     var old: Int? = null
     var new: Int? = null
@@ -91,15 +91,16 @@ internal fun parse(diff: String): List<Line> {
             }
         }
     }
-    // One file is named by what the change stands under.
-    if (lines.count { it.mark == 'f' } < 2) lines.removeAll { it.mark == 'f' }
+    // A single file that stands above the change already isn't named a second time.
+    val files = lines.filter { it.mark == 'f' }
+    if (files.size == 1 && files[0].text in under) lines.removeAll { it.mark == 'f' }
     return lines
 }
 
 @Composable
-fun DiffView(diff: String, modifier: Modifier = Modifier, down: ScrollState = rememberScrollState()) {
+fun DiffView(diff: String, under: String, modifier: Modifier = Modifier, down: ScrollState = rememberScrollState()) {
     val p = kala
-    val lines = remember(diff) { parse(diff) }
+    val lines = remember(diff, under) { parse(diff, under) }
     val numbered = lines.any { it.number != null }
     val added = p.ok.copy(alpha = 0.14f)
     val removed = p.danger.copy(alpha = 0.14f)

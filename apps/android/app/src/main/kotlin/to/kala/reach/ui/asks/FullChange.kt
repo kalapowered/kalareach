@@ -6,6 +6,10 @@ package to.kala.reach.ui.asks
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +25,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -36,21 +41,23 @@ fun FullChange(file: String, diff: String, cut: Boolean, seen: () -> Unit, close
     val reached by rememberUpdatedState(seen)
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
         // Where it was scrolled to at one width says nothing at another: see the card.
-        val shape = LocalConfiguration.current.let { it.screenWidthDp to it.fontScale }
+        val shape = LocalConfiguration.current.let { Triple(it.screenWidthDp, it.screenHeightDp, it.fontScale) }
         val down = remember(shape, diff) { ScrollState(0) }
         LaunchedEffect(down) {
             snapshotFlow { down.maxValue != Int.MAX_VALUE && down.value >= down.maxValue }.collect { if (it) reached() }
         }
         Column(Modifier.fillMaxSize().background(kala.ground).padding(Space.page)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // All of each path: its end is the file's name.
-                Text(file, Modifier.weight(1f), style = Type.mono)
+                // All of each path: its end is the file's name. Many of them scroll in their own place.
+                Box(Modifier.weight(1f).heightIn(max = 96.dp).verticalScroll(rememberScrollState())) {
+                    Text(file, style = Type.mono)
+                }
                 TextAction(stringResource(R.string.close), close)
             }
             if (cut) {
-                Text(stringResource(R.string.only_the_start), style = Type.footnoteStrong, color = kala.inkSecond)
+                Text(stringResource(R.string.not_all_shown), style = Type.footnoteStrong, color = kala.inkSecond)
             }
-            DiffView(diff, Modifier.fillMaxWidth().weight(1f).padding(top = Space.xs), down)
+            DiffView(diff, file, Modifier.fillMaxWidth().weight(1f).padding(top = Space.xs), down)
         }
     }
 }
