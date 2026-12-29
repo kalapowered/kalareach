@@ -38,19 +38,16 @@ pub async fn ask_for_folders() -> bool {
         && access(USUAL.map(|name| paths::home().join(name)).to_vec()).await == Access::Asking
 }
 
-/// Why a command waits or failed: it runs in, or names, a place that may not be opened. `failed`
-/// says which of the two it is. In a terminal's window macOS asks about the terminal, and `ours` is
-/// false: then only the folders that `kr` was asked about at pairing are tried, so that trying adds
-/// no question of its own. While a question about one of them is up, `kr` waits for it too.
-pub async fn why_no_folder(folder: &Path, line: &str, failed: bool, ours: bool) -> Option<String> {
+/// Why a command waits or failed: it runs in, or names, a place that `kr` may not open. `failed`
+/// says which of the two it is.
+pub async fn why_no_folder(folder: &Path, line: &str, failed: bool) -> Option<String> {
     if !cfg!(target_os = "macos") {
         return None;
     }
     // Looking for them reads the disk, and a disk on a server may not answer.
     let (folder, line) = (folder.to_path_buf(), line.to_owned());
     let places = aside(move || places(&paths::home(), &folder, &line)).await?;
-    let asked = USUAL.map(|name| paths::home().join(name));
-    for (place, name) in places.into_iter().filter(|(place, _)| ours || asked.contains(place)) {
+    for (place, name) in places {
         match access(vec![place]).await {
             Access::Asking if !failed => {
                 return Some(format!(

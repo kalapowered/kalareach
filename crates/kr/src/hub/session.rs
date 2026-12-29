@@ -17,7 +17,6 @@ use kr_wire::{
     SessionState, Spot, TermSize, What, When, Why,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
@@ -41,8 +40,6 @@ const LEAVE_AGAIN: Duration = Duration::from_secs(600);
 const FINISHED: Duration = Duration::from_secs(5);
 /// A command that ran longer than this may have had a person answer what it asked.
 const ANSWERING: Duration = Duration::from_secs(2);
-/// By now a command has reached the folder that macOS asks about, if it goes there soon at all.
-const REACHED: Duration = Duration::from_secs(3);
 /// A shell without our marks has its prompt when it has been quiet this long.
 const PROMPT: Duration = Duration::from_millis(1500);
 /// A shell with our marks has printed one by now, also one that is slow to start.
@@ -278,8 +275,6 @@ pub(super) struct Start {
     /// The main process started it without a window, so macOS takes what runs in it for `kr`,
     /// and closing no window ends it.
     pub by_kr: bool,
-    /// A phone started it, with a window or without, so nobody may be at the computer.
-    pub by_phone: bool,
     pub resumed: Option<stash::Resumed>,
     pub startup: Option<String>,
 }
@@ -307,9 +302,6 @@ pub(super) struct Task {
     marked: bool,
     old: u64,
     by_kr: bool,
-    by_phone: bool,
-    /// Goes up as a command starts and as it ends, so that a look knows whether its own still runs.
-    commands: Arc<AtomicU64>,
     /// What the module for this program said that it needs to go on.
     resume: Option<(String, Vec<u8>)>,
     startup: Option<String>,
@@ -386,8 +378,6 @@ impl Task {
             marked,
             old: start.old,
             by_kr: start.by_kr,
-            by_phone: start.by_phone,
-            commands: Arc::default(),
             resume,
             startup,
             startup_at,
@@ -556,14 +546,12 @@ impl Task {
                     self.command =
                         Some(Running { line, since: Instant::now(), interactive: false });
                     self.tries = 3;
-                    self.commands.fetch_add(1, Ordering::Relaxed);
                     self.explain_folders(command_line, false);
                     // A retry that waits for the command before this one is too late for this one.
                     self.look = None;
                     self.describe();
                 }
                 Mark::Ended { exit } => {
-                    self.commands.fetch_add(1, Ordering::Relaxed);
                     if let Some(command) = self.command.take() {
                         // A person may have been answering what it asked. An answer that comes
                         // late mustn't reach the shell, which would run it.
@@ -585,7 +573,6 @@ impl Task {
                 }
                 Mark::Prompt => {
                     self.marked = true;
-                    self.commands.fetch_add(1, Ordering::Relaxed);
                     self.command = None;
                     self.cx.hub.update(&self.cx.session, |live| {
                         if matches!(
@@ -618,23 +605,13 @@ impl Task {
         }
     }
 
-    /// A command that a phone runs can wait for, or be refused by, a question that macOS puts on
-    /// its own screen. Then the conversation says so. A waiting one is looked at once the command
-    /// has had time to reach the folder, and only if it still runs.
+    /// A command in a session that `kr` started can wait for, or be refused by, a question that
+    /// macOS puts to `kr`. Then the conversation says so.
     fn explain_folders(&self, line: String, failed: bool) {
-        let Some(info) = self.by_phone.then(|| self.cx.info()).flatten() else { return };
-        let (cx, ours) = (self.cx.clone(), self.by_kr);
-        let commands = self.commands.clone();
-        let this = commands.load(Ordering::Relaxed);
+        let Some(info) = self.by_kr.then(|| self.cx.info()).flatten() else { return };
+        let cx = self.cx.clone();
         tokio::spawn(async move {
-            if !failed {
-                tokio::time::sleep(REACHED).await;
-                if commands.load(Ordering::Relaxed) != this {
-                    return;
-                }
-            }
-            let folder = info.folder.as_ref();
-            if let Some(text) = system::why_no_folder(folder, &line, failed, ours).await {
+            if let Some(text) = system::why_no_folder(info.folder.as_ref(), &line, failed).await {
                 cx.put(format!("folder-{}", now()), What::Note { text, bad: false });
             }
         });
