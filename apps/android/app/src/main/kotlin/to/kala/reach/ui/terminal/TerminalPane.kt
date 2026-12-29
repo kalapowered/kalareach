@@ -203,9 +203,10 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
             val theirs = session.kind == SessionKind.SCREEN
             // A grid taller than the room shows the line being typed on. The keyboard takes half
             // the room before the machine takes the new size, and the end of the grid may be empty.
-            LaunchedEffect(gridRows, rows, remote.drawn) {
-                // Two frames: the room and the drawing have both settled.
-                repeat(2) { withFrameNanos {} }
+            // Keyed on how far it can scroll: the room shrinks a little at a time as the keyboard rises.
+            LaunchedEffect(down.maxValue, gridRows, remote.drawn) {
+                // A frame for the drawing to settle.
+                withFrameNanos {}
                 val under = ((Cursor.row(emulator) + 3) * cellHeight).roundToInt()
                 down.scrollTo((under - down.viewportSize).coerceIn(0, down.maxValue))
             }
