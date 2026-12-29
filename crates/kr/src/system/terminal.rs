@@ -17,12 +17,15 @@ pub fn remember_terminal() {
         return;
     }
     let env = |name| std::env::var(name).unwrap_or_default();
-    let app = match env("TERM_PROGRAM").as_str() {
-        "Apple_Terminal" => "terminal",
-        "iTerm.app" => "iterm",
-        "ghostty" => "ghostty",
-        "WezTerm" => "wezterm",
-        "WarpTerminal" => "warp",
+    // On a Mac every app says which it is to what it starts, also through tmux.
+    let app = match env("__CFBundleIdentifier").as_str() {
+        "com.apple.Terminal" => "terminal",
+        "com.googlecode.iterm2" => "iterm",
+        "com.mitchellh.ghostty" => "ghostty",
+        "com.github.wez.wezterm" => "wezterm",
+        "org.alacritty" => "alacritty",
+        "net.kovidgoyal.kitty" => "kitty",
+        "dev.warp.Warp-Stable" => "warp",
         _ if !env("KITTY_PID").is_empty() => "kitty",
         _ if !env("ALACRITTY_WINDOW_ID").is_empty() => "alacritty",
         _ if !env("PTYXIS_VERSION").is_empty() => "ptyxis",
@@ -68,11 +71,11 @@ pub fn open_window(session: &str, folder: &Path) -> anyhow::Result<()> {
 
 fn open_mac(kr: &Path, args: &[&str], session: &str) -> anyhow::Result<()> {
     let app = remembered();
-    // These run a program in a new window themselves.
+    // These run a program in a new window themselves, and close it when the program ends.
     let direct: Option<(&str, &[&str])> = match app.as_str() {
-        "ghostty" => Some(("Ghostty", &["-e"])),
+        "ghostty" => Some(("Ghostty", &["--quit-after-last-window-closed=true", "-e"])),
         "kitty" => Some(("kitty", &[])),
-        "wezterm" => Some(("WezTerm", &["start", "--"])),
+        "wezterm" => Some(("WezTerm", &["start", "--always-new-process", "--"])),
         "alacritty" => Some(("Alacritty", &["-e"])),
         _ => None,
     };
