@@ -51,9 +51,14 @@ pub fn prompt(
 /// While a command runs: the app has its own button to stop it.
 pub fn running() -> Vec<PaletteCommand> {
     agents::numbered(vec![
+        // A question with a menu, as `npm create` asks, is answered with the arrows.
+        button("shell/up", "Up", "↑", ""),
+        button("shell/down", "Down", "↓", ""),
         button("shell/enter", "Enter", "⏎", ""),
         button("shell/yes", "y", "y", ""),
         button("shell/no", "n", "n", ""),
+        button("shell/tab", "Tab", "⇥", ""),
+        button("shell/escape", "Esc", "Esc", ""),
     ])
 }
 

@@ -147,6 +147,22 @@ with socketserver.TCPServer(at, http.server.SimpleHTTPRequestHandler) as server:
     server.serve_forever()
 "#;
 
+/// A question with a menu, as `npm create` asks it: the arrows move, Enter takes.
+const MENU: &str = r#"
+import os, tty, termios
+items, at = ["one", "two", "three"], 0
+before = termios.tcgetattr(0)
+tty.setcbreak(0)
+while True:
+    print("\r> " + items[at] + "   ", end="", flush=True)
+    key = os.read(0, 16)
+    if key.endswith(b"A"): at = max(at - 1, 0)
+    elif key.endswith(b"B"): at = min(at + 1, 2)
+    elif key == b"\n": break
+termios.tcsetattr(0, termios.TCSADRAIN, before)
+print("\npicked " + items[at])
+"#;
+
 struct Shell {
     core: Arc<Core>,
     phone: Arc<Phone>,
@@ -727,6 +743,20 @@ async fn a_phone_follows_a_real_shell() {
     // What was typed for a password is in no item and in no file, neither here nor on the phone.
     assert!(!format!("{:?}", shell.items()).contains("sekret"));
     assert_eq!(holding(&machine.home, b"sekret"), Vec::<PathBuf>::new());
+
+    // A question with a menu is answered with the arrows. The buttons wait until the program has
+    // drawn it, as a person would.
+    std::fs::write(work.join("menu.py"), MENU).unwrap();
+    shell.start_program("python3 menu.py").await;
+    shell.offers("shell/down").await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    for key in ["shell/down", "shell/down", "shell/up", "shell/enter"] {
+        shell.button(key, None).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let done = shell.done("python3 menu.py").await;
+    shell.back().await;
+    assert!(done.output.contains("picked two"), "{done:?}");
 
     // A half typed line at the desk is put aside for what comes from the phone.
     let size = TermSize { cols: 80, rows: 24 };

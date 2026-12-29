@@ -55,6 +55,7 @@ final class Commands {
         }
         guard let front else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if command.isKey { return key(command, front) }
         taps += 1
         let tap = taps
         onItsWay = command.id
@@ -77,6 +78,18 @@ final class Commands {
                 model.problem = Trouble.words(error)
             }
             self.free(tap)
+        }
+    }
+
+    /// A key is one step through a menu and the next one follows at once, so nothing is greyed.
+    private func key(_ command: PaletteCommand, _ front: UInt64) {
+        Task { [model, ref] in
+            do {
+                try await model.core.run(
+                    machine: ref.machine, session: ref.session, front: front, command: command.id, value: nil)
+            } catch {
+                model.problem = Trouble.words(error)
+            }
         }
     }
 
@@ -124,6 +137,14 @@ final class Commands {
 extension PaletteCommand {
     /// One of the person's own shell aliases.
     var isAlias: Bool { id.hasPrefix("alias/") }
+
+    /// One of the buttons of `kr` itself that stands for a key of the keyboard. A plugin's "up" may
+    /// start something, so it is no key.
+    var isKey: Bool {
+        let parts = id.split(separator: "/").map(String.init)
+        return parts.count == 2 && ["screen", "shell", "nano"].contains(parts[0])
+            && ["up", "down", "left", "right", "tab", "escape"].contains(parts[1])
+    }
 
     /// A skill of an app, "codex/skill/notes".
     var isSkill: Bool { id.split(separator: "/").dropFirst().first == "skill" }

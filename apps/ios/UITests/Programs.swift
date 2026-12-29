@@ -13,6 +13,12 @@ extension Real {
         say("nano \(folder)/long.txt")
         XCTAssertTrue(element("screen-text").waitForExistence(timeout: 20), "no screen of nano")
         shot("s01-nano")
+        // Far along a line that is wider than the phone, and back.
+        for _ in 0..<6 { app.buttons["arrow-down"].tap() }
+        app.buttons["arrow-right"].press(forDuration: 5)
+        shot("s01-across")
+        app.buttons["arrow-left"].press(forDuration: 7)
+        shot("s01-back")
         // Ten lines down, as fast as the taps come.
         for _ in 0..<10 { app.buttons["arrow-down"].tap() }
         shot("s02-ten-down")
@@ -31,6 +37,66 @@ extension Real {
         shot("s07-back-left")
         app.buttons["arrow-up"].press(forDuration: 2.5)
         shot("s08-back-up")
+    }
+
+    /// What didn't get through says so, a photo stays where nothing would take it and goes to an
+    /// agent as its path, and a menu is answered with its keys. The folder also holds `menu.py`, an
+    /// arrow-key menu, and `echoagent`, which a plugin file calls an agent.
+    func testUnsentPhotoAndMenu() throws {
+        let folder = try desk()
+        say("cd \(folder) && nano long.txt")
+        XCTAssertTrue(element("screen-text").waitForExistence(timeout: 20), "no screen of nano")
+        tap("command-nano/help")
+        XCTAssertTrue(element("command-nano/close").waitForExistence(timeout: 10), "no help")
+        say("typed while the help was open")
+        XCTAssertTrue(text(beginning: "Close the help first").waitForExistence(timeout: 10))
+        shot("s10-refused")
+        tap("command-nano/close")
+        XCTAssertTrue(element("command-nano/save").waitForExistence(timeout: 10))
+        app.buttons["Send again"].firstMatch.tap()
+        XCTAssertTrue(text(beginning: "Close the help first").waitForNonExistence(timeout: 10))
+        shot("s11-sent-again")
+        tap("command-nano/exit")
+        tap("command-nano/no")
+
+        // At the shell a photo that the line doesn't name stays in the bar.
+        XCTAssertTrue(element("command-shell/clear").waitForExistence(timeout: 20), "no prompt")
+        attachPhoto()
+        say("echo without it")
+        XCTAssertTrue(text(beginning: "echo without it").waitForExistence(timeout: 10))
+        shot("s12-photo-stays")
+
+        // An agent that shows as its screen gets the path.
+        say("./echoagent")
+        XCTAssertTrue(element("screen-text").waitForExistence(timeout: 20), "no screen of the agent")
+        say("what is in this?")
+        Thread.sleep(forTimeInterval: 3)
+        shot("s13-photo-to-agent")
+        tap("command-screen/stop")
+
+        // A menu that a command shows.
+        say("python3 menu.py")
+        XCTAssertTrue(element("command-shell/down").waitForExistence(timeout: 20), "no keys")
+        Thread.sleep(forTimeInterval: 1)
+        shot("s14-menu")
+        tap("command-shell/down")
+        tap("command-shell/down")
+        tap("command-shell/up")
+        tap("command-shell/enter")
+        // Its output is one text, with the menu's line above the answer.
+        let picked = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'picked two'")).firstMatch
+        XCTAssertTrue(picked.waitForExistence(timeout: 10))
+        shot("s15-picked")
+    }
+
+    private func attachPhoto() {
+        tap("attach")
+        app.buttons["Photo Library"].firstMatch.tap()
+        let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 20), "no photos")
+        photo.tap()
+        app.buttons["Add"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 4)
     }
 
     /// Pairs, opens a shell on the machine and gives the folder that the test works in.

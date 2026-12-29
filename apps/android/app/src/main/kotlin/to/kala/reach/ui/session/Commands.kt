@@ -120,6 +120,17 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
             return
         }
         val front = (if (value == null) shown else askedOf ?: shown) ?: return
+        // A key is one step through a menu and the next one follows at once, so nothing is greyed.
+        if (command.isKey) {
+            model.scope.launch {
+                try {
+                    model.core.run(ref.machine, ref.session, front, command.id, null)
+                } catch (e: Trouble) {
+                    model.problem = model.words(e)
+                }
+            }
+            return
+        }
         sending = command.id
         model.scope.launch {
             // Grey for a second at least, so that a quick answer can't be tapped twice. The core
@@ -174,6 +185,14 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
 private val PaletteCommand.starting get() = start || id.startsWith("start/")
 
 internal val PaletteCommand.alias get() = id.startsWith("alias/")
+
+/**
+ * One of the buttons of `kr` itself that stands for a key of the keyboard. A plugin's "up" may start
+ * something, so it is no key.
+ */
+private val PaletteCommand.isKey
+    get() = id.substringBefore('/') in setOf("screen", "shell", "nano") &&
+        id.substringAfter('/') in setOf("up", "down", "left", "right", "tab", "escape")
 
 /** A skill of an app, "codex/skill/notes". */
 private val PaletteCommand.skill get() = id.split('/').getOrNull(1) == "skill"

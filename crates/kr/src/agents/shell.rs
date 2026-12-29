@@ -16,7 +16,7 @@ use crate::paths;
 use crate::plugins;
 use crate::shell::SET_ASIDE;
 use crate::system;
-use crate::term::{Mark, Marked, View};
+use crate::term::{Mark, Marked, View, key_bytes};
 use data_encoding::BASE64;
 use kr_wire::{Got, PaletteCommand, SessionKind, When, Why};
 use serde::{Deserialize, Serialize};
@@ -425,10 +425,18 @@ impl Shell {
     pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
         match (command, value) {
             // They answer what a command asks, and the prompt asks nothing.
-            ("shell/enter" | "shell/yes" | "shell/no" | "shell/stop", _)
-                if self.run.is_none() && self.marked =>
-            {
+            (
+                "shell/enter" | "shell/yes" | "shell/no" | "shell/stop" | "shell/up" | "shell/down"
+                | "shell/tab" | "shell/escape",
+                _,
+            ) if self.run.is_none() && self.marked => {
                 agents::no(Why::NotNow, "That command has ended.")
+            }
+            ("shell/up" | "shell/down" | "shell/tab" | "shell/escape", _) => {
+                match key_bytes(command.trim_start_matches("shell/"), self.app_cursor) {
+                    Some(keys) => agents::type_in(cx, &keys).await,
+                    None => agents::not_now(),
+                }
             }
             ("shell/enter", _) => agents::type_in(cx, b"\r").await,
             ("shell/yes", _) => agents::type_in(cx, b"y\r").await,
