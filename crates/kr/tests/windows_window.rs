@@ -9,121 +9,21 @@
 #[allow(dead_code)]
 mod machine;
 
-use kr_hold::windows::conpty::Pseudoconsole;
+// Each of the two Windows tests uses part of it.
+#[allow(dead_code)]
+mod console;
+
+use console::{Terminal, cmd, sessions};
 use kr_wire::TermSize;
-use machine::{Machine, SOON, read, write};
-use serde_json::json;
-use std::ffi::OsString;
-use std::fs::File;
-use std::io::{Read, Write};
-use std::os::windows::io::{AsRawHandle, OwnedHandle};
-use std::path::PathBuf;
-use std::sync::mpsc;
+use machine::{Machine, SOON};
 use std::time::Instant;
-use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
-
-/// What a terminal app holds: the other side of a console.
-struct Terminal {
-    console: Pseudoconsole,
-    keyboard: File,
-    output: mpsc::Receiver<Vec<u8>>,
-    seen: Vec<u8>,
-    /// How much of what was seen has been matched.
-    matched: usize,
-    shell: OwnedHandle,
-}
-
-impl Terminal {
-    /// `cmd` in a console, with `KR_HOME` set for whatever is typed into it.
-    fn open(home: &std::path::Path) -> Terminal {
-        let size = TermSize { cols: 90, rows: 30 };
-        let (console, keyboard, mut screen) = Pseudoconsole::open(home, size).unwrap();
-        let mut env: Vec<(OsString, OsString)> =
-            std::env::vars_os().filter(|(name, _)| name != "KR_SESSION").collect();
-        env.push(("KR_HOME".into(), home.join(".kalareach").into()));
-        let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap());
-        let (shell, _) = console.spawn(&cmd, &["/d".as_ref()], &env, home).unwrap();
-        let (tell, output) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut bytes = [0; 4096];
-            while let Ok(length @ 1..) = screen.read(&mut bytes) {
-                if tell.send(bytes[..length].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
-        Terminal { console, keyboard, output, seen: Vec::new(), matched: 0, shell }
-    }
-
-    fn type_in(&mut self, text: &str) {
-        self.keyboard.write_all(text.as_bytes()).unwrap();
-    }
-
-    /// The text without escape sequences and spaces.
-    fn text(&self) -> String {
-        let all = String::from_utf8_lossy(&self.seen);
-        let mut text = String::new();
-        let mut chars = all.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '\x1b' => match chars.next() {
-                    Some('[') => while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {},
-                    Some(']') => while chars.next().is_some_and(|c| c != '\x07' && c != '\x1b') {},
-                    _ => {}
-                },
-                ' ' | '\r' | '\n' => {}
-                c => text.push(c),
-            }
-        }
-        text
-    }
-
-    /// Waits until this shows up after what was matched before.
-    fn until(&mut self, wanted: &str) {
-        let start = Instant::now();
-        loop {
-            let text = self.text();
-            if let Some(at) = text.get(self.matched..).and_then(|rest| rest.find(wanted)) {
-                self.matched += at + wanted.len();
-                return;
-            }
-            let left = SOON.checked_sub(start.elapsed());
-            let left = left.unwrap_or_else(|| panic!("no {wanted:?} in {text:?}"));
-            if let Ok(bytes) = self.output.recv_timeout(left) {
-                self.seen.extend(bytes);
-            }
-        }
-    }
-}
-
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        self.console.close();
-        // SAFETY: a handle that lives.
-        unsafe {
-            if WaitForSingleObject(self.shell.as_raw_handle(), 3000) != WAIT_OBJECT_0 {
-                TerminateProcess(self.shell.as_raw_handle(), 1);
-            }
-        }
-    }
-}
-
-/// The sessions as `kr main` lists them.
-fn sessions(machine: &Machine) -> Vec<String> {
-    let mut socket = machine.socket();
-    write(&mut socket, &json!({"to": "status"}));
-    let status = read(&mut socket).unwrap();
-    let sessions = status["status"]["sessions"].as_array().unwrap();
-    sessions.iter().map(|session| session["session"]["id"].as_str().unwrap().to_owned()).collect()
-}
 
 #[test]
 fn kr_typed_in_a_console_shows_a_session_and_gives_the_console_back() {
     // With `kr main` there already, `kr` doesn't start one that would stay behind.
     let machine = Machine::start();
     let kr = env!("CARGO_BIN_EXE_kr");
-    let mut terminal = Terminal::open(&machine.home);
+    let mut terminal = Terminal::open(&machine.home, &cmd(), &["/d"]);
     terminal.until(">");
     terminal.type_in("chcp 437\r");
     terminal.until("437");
@@ -177,7 +77,7 @@ fn kr_typed_in_a_console_shows_a_session_and_gives_the_console_back() {
 fn a_session_outlives_its_window_and_opens_in_another() {
     let machine = Machine::start();
     let kr = env!("CARGO_BIN_EXE_kr");
-    let mut first = Terminal::open(&machine.home);
+    let mut first = Terminal::open(&machine.home, &cmd(), &["/d"]);
     first.until(">");
     first.type_in(&format!("\"{kr}\"\r"));
     first.type_in("set /a 6*1000+4\r");
@@ -188,7 +88,7 @@ fn a_session_outlives_its_window_and_opens_in_another() {
     std::thread::sleep(std::time::Duration::from_secs(5));
     assert_eq!(sessions(&machine), std::slice::from_ref(&session));
 
-    let mut second = Terminal::open(&machine.home);
+    let mut second = Terminal::open(&machine.home, &cmd(), &["/d"]);
     second.until(">");
     second.type_in(&format!("\"{kr}\" window {session}\r"));
     // What was on the screen is there again, and the shell goes on.

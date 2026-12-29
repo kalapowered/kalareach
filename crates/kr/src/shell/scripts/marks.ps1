@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# Inside a session: marks where prompts and commands start and end (OSC 133) and which folder the
+# shell is in (OSC 7), so that the phone can follow. Nothing that you see changes.
+
+if ($global:__kr) { return }
+if (-not $function:PSConsoleHostReadLine) { Import-Module PSReadLine -ErrorAction Ignore }
+if (-not $function:PSConsoleHostReadLine) { return }
+
+$global:__kr = @{
+    Read = $function:PSConsoleHostReadLine; Prompt = $null; Ran = $false; Folder = ''
+    Aside = $null; Cursor = 0; Back = $false
+}
+
+function global:__kr_mark([string]$mark) { "$([char]27)]$mark$([char]7)" }
+
+# The mark for the folder, when it is another one than before.
+function global:__kr_folder {
+    $at = $ExecutionContext.SessionState.Path.CurrentLocation
+    if ($at.Provider.Name -ne 'FileSystem' -or $at.ProviderPath -ceq $global:__kr.Folder) { return }
+    $global:__kr.Folder = $at.ProviderPath
+    $parts = $at.ProviderPath.Split('\') | ForEach-Object { [Uri]::EscapeDataString($_) }
+    __kr_mark "7;file://$env:COMPUTERNAME/$($parts -join '/')"
+}
+
+# At the first line that is read: everything in the person's profile has run, so it is their
+# prompt that is wrapped and their key bindings that are added to.
+function global:__kr_hook {
+    $global:__kr.Prompt = $function:prompt
+    function global:prompt {
+        $ok = $global:?
+        $code = $global:LASTEXITCODE
+        $marks = ''
+        if ($global:__kr.Ran) {
+            $global:__kr.Ran = $false
+            # A program's exit code, or 1 for what PowerShell itself calls a failure.
+            $exit = if ($ok) { 0 } elseif ($code) { $code } else { 1 }
+            $marks = __kr_mark "133;D;$exit;aid=$env:KR_SESSION"
+        }
+        # Written before their prompt runs, which may write some of itself.
+        [Console]::Write("$marks$(__kr_folder)$(__kr_mark "133;A;aid=$env:KR_SESSION")")
+        # It may show whether the last command worked.
+        if (-not $ok) { Write-Error 'kr' -ErrorAction Ignore }
+        $text = & $global:__kr.Prompt
+        "$($text -join '')$(__kr_mark "133;B;aid=$env:KR_SESSION")"
+    }
+
+    # The phone sends this key, which no keyboard has, before a command of its own.
+    Set-PSReadLineKeyHandler -Chord F24 -ScriptBlock {
+        $line = $null
+        $cursor = $null
+        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+        if ($line) {
+            $global:__kr.Aside = $line
+            $global:__kr.Cursor = $cursor
+            [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
+        }
+    }
+    # The line comes back at the next prompt, once that one waits for keys.
+    $null = Register-EngineEvent -SourceIdentifier PowerShell.OnIdle -Action {
+        if ($global:__kr.Back) {
+            $global:__kr.Back = $false
+            [Microsoft.PowerShell.PSConsoleReadLine]::Insert($global:__kr.Aside)
+            [Microsoft.PowerShell.PSConsoleReadLine]::SetCursorPosition($global:__kr.Cursor)
+            $global:__kr.Aside = $null
+        }
+    }
+
+    # Where installed programs are found from.
+    $file = '@ROOT@\path'
+    try {
+        if (-not [IO.File]::Exists($file) -or [IO.File]::ReadAllText($file) -cne $env:Path) {
+            [IO.File]::WriteAllText($file, $env:Path)
+        }
+    } catch {}
+
+    # This prompt is drawn already.
+    [Console]::Write("$(__kr_folder)$(__kr_mark "133;B;aid=$env:KR_SESSION")")
+}
+
+function global:PSConsoleHostReadLine {
+    $ok = $?
+    if ($function:__kr_hook) {
+        __kr_hook
+        Remove-Item function:__kr_hook
+    }
+    $global:__kr.Back = $null -ne $global:__kr.Aside
+    # PSReadLine shows whether the last command worked.
+    if (-not $ok) { Write-Error 'kr' -ErrorAction Ignore }
+    $line = & $global:__kr.Read
+    if ("$line".Trim()) {
+        $global:__kr.Ran = $true
+        $text = "$line"
+        if ($text.Length -gt 4000) { $text = $text.Substring(0, 4000) }
+        [Console]::Write((__kr_mark "133;C;cmdline_url=$([Uri]::EscapeDataString($text));aid=$env:KR_SESSION"))
+    }
+    $line
+}

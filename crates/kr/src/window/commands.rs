@@ -151,6 +151,10 @@ fn over(code: ExitCode) -> ExitCode {
 /// `kr new [--shell <path>] [--login]`: the first step of the lines in a start file. Starts a
 /// session and prints its name. The shell waits two seconds for that and then goes on without us.
 pub fn new(args: &[String]) -> ExitCode {
+    // The PowerShell lines ask whether to mark a session or to join one.
+    if args.iter().any(|arg| arg == "--inside") {
+        return if inside() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
     let mut shell = None;
     let mut login = false;
     let mut args = args.iter();

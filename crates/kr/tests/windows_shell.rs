@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What the lines in a PowerShell profile load, in a real PowerShell in a console: the window
+//! becomes a session, the session is marked for the phone, and a `kr` that is stuck leaves a normal
+//! prompt. The profile itself is left alone: the test loads the file that its line would load.
+
+#![cfg(windows)]
+
+// Only part of what the phone tests use is needed here.
+#[allow(dead_code)]
+mod machine;
+
+// Each of the two Windows tests uses part of it.
+#[allow(dead_code)]
+mod console;
+
+use console::{Terminal, sessions};
+use kr_hold::{Conn, From, proto::Msg};
+use machine::{Machine, SOON};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// The files as `kr setup` writes them, in the folder of this test.
+fn set_up(root: &Path) -> PathBuf {
+    let folder = root.join("shell");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(root.join("bin")).unwrap();
+    let scripts = [
+        ("start.ps1", include_str!("../src/shell/scripts/start.ps1")),
+        ("join.ps1", include_str!("../src/shell/scripts/join.ps1")),
+        ("marks.ps1", include_str!("../src/shell/scripts/marks.ps1")),
+    ];
+    for (name, script) in scripts {
+        let text = script.replace("@ROOT@", root.to_str().unwrap());
+        fs::write(folder.join(name), format!("\u{feff}{text}")).unwrap();
+    }
+    fs::copy(env!("CARGO_BIN_EXE_kr"), root.join(r"bin\kr.exe")).unwrap();
+    folder.join("start.ps1")
+}
+
+/// What a phone gets of a session: its output, byte for byte.
+struct Watcher {
+    output: mpsc::Receiver<Vec<u8>>,
+    typing: kr_hold::Sender,
+    typed: u64,
+    seen: String,
+    matched: usize,
+}
+
+impl Watcher {
+    fn of(root: &Path, session: &str) -> Watcher {
+        let mut conn = Conn::connect(&root.join(r"run\s").join(session), "test", false).unwrap();
+        let typing = conn.sender().unwrap();
+        conn.attach(From::Now).unwrap();
+        let (tell, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(Some(message)) = conn.receive() {
+                if let Msg::Output { bytes, .. } = message
+                    && tell.send(bytes).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Watcher { output, typing, typed: 0, seen: String::new(), matched: 0 }
+    }
+
+    /// Types as the main process does for a phone.
+    fn type_in(&mut self, bytes: &[u8]) {
+        self.typed += 1;
+        self.typing.input(self.typed, bytes).unwrap();
+    }
+
+    fn until(&mut self, wanted: &str) {
+        let start = Instant::now();
+        loop {
+            if let Some(at) = self.seen[self.matched..].find(wanted) {
+                self.matched += at + wanted.len();
+                return;
+            }
+            let left = SOON.checked_sub(start.elapsed());
+            let left = left.unwrap_or_else(|| panic!("no {wanted:?} in {:?}", self.seen));
+            if let Ok(bytes) = self.output.recv_timeout(left) {
+                self.seen.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    }
+}
+
+/// Waits for the next prompt. A line that is typed is redrawn with `>` in it, but not with `PS`.
+fn prompt(window: &mut Terminal) {
+    window.until("PS");
+    window.until(">");
+}
+
+/// The key that sets the line aside, as `kr main` sends it.
+const SET_ASIDE: &[u8] = b"\x1b[135;0;0;1;0;1_\x1b[135;0;0;0;0;1_";
+
+fn check(shell: &Path) {
+    let machine = Machine::start();
+    let root = machine.home.join(".kalareach");
+    let start = set_up(&root);
+    let load = format!(". \"{}\"\r", start.display());
+
+    let mut window = Terminal::open(&machine.home, shell, &["-NoLogo", "-NoProfile"]);
+    prompt(&mut window);
+    // One line at a time: PSReadLine keeps what is typed while it runs a line.
+    window.type_in(&load);
+    // The window is a session now, with a PowerShell of the same kind in it.
+    prompt(&mut window);
+    window.type_in("\"in=$env:KR_SESSION.\"\r");
+    window.until("in=");
+    window.until(".");
+    let session = sessions(&machine).pop().expect("a session");
+    window.until(&format!("in={session}."));
+
+    // The session's own profile would do this.
+    prompt(&mut window);
+    window.type_in(&load);
+    prompt(&mut window);
+    window.type_in("'mar' + 'ked'\r");
+    window.until("marked");
+    let mut phone = Watcher::of(&root, &session);
+    phone.type_in(b"cmd /c exit 3\r");
+    phone.until(&format!("\x1b]133;C;cmdline_url=cmd%20%2Fc%20exit%203;aid={session}\x07"));
+    phone.until(&format!("\x1b]133;D;3;aid={session}\x07"));
+    phone.until(&format!("\x1b]133;A;aid={session}\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session}\x07"));
+    phone.type_in(b"cd C:\\Windows\r");
+    phone.until("/C%3A/Windows\x07");
+
+    // A half-typed line makes way for a command from the phone, and comes back after it.
+    phone.type_in(b"'ha' + 'lf'");
+    std::thread::sleep(Duration::from_secs(1));
+    phone.type_in(SET_ASIDE);
+    phone.type_in(b"'from' + 'phone'\r");
+    phone.until("fromphone");
+    phone.until(&format!("\x1b]133;B;aid={session}\x07"));
+    std::thread::sleep(Duration::from_secs(2));
+    phone.type_in(b"\r");
+    phone.until(&format!("\x1b]133;D;0;aid={session}\x07"));
+    assert!(phone.seen[..phone.matched].contains("half\r\n"), "{:?}", phone.seen);
+
+    // The window ends as the shell in the session does.
+    phone.type_in(b"exit 7\r");
+    assert_eq!(window.ended(), 7);
+
+    // A `kr` that waits for something leaves the prompt after a moment. `cmd` waits for a line.
+    let kr = root.join(r"bin\kr.exe");
+    fs::rename(&kr, root.join(r"bin\kr.old")).unwrap();
+    fs::copy(console::cmd(), &kr).unwrap();
+    let mut window = Terminal::open(&machine.home, shell, &["-NoLogo", "-NoProfile"]);
+    prompt(&mut window);
+    window.type_in(&load);
+    window.until("KalaReachdidnotstart.Thisisanormalterminal.");
+    window.type_in("'st' + 'ill'\r");
+    window.until("still");
+}
+
+#[test]
+fn a_powershell_window_joins_or_keeps_its_prompt() {
+    let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    check(&windows.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+    let seven =
+        PathBuf::from(std::env::var_os("ProgramFiles").unwrap()).join(r"PowerShell\7\pwsh.exe");
+    if seven.is_file() {
+        check(&seven);
+    }
+}

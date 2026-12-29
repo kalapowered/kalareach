@@ -3,8 +3,10 @@
 //! A few marked lines at the top of a start file. The rest of the file stays as it was, byte for
 //! byte, a link stays a link, and the file keeps its mode and owner.
 
+use std::borrow::Cow;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, fchown};
 use std::path::{Path, PathBuf};
 
@@ -14,6 +16,9 @@ const LAST: &[u8] = b"# <<< KalaReach";
 const MADE: &[u8] = b"(made for these lines)";
 /// The byte order mark that some editors put at the start of a file.
 const BOM: &[u8] = b"\xef\xbb\xbf";
+/// That of UTF-16, in which Windows PowerShell writes a profile that a line is redirected into.
+const WIDE: &[u8] = b"\xff\xfe";
+const END: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 /// Where the lines are in a file, and whether the file was made for them.
 struct Found {
@@ -38,8 +43,12 @@ pub fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
         block.push(b' ');
         block.extend(MADE);
     }
-    for part in [b"\n", lines, b"\n", LAST, b"\n"] {
+    for part in [END.as_bytes(), lines, END.as_bytes(), LAST, END.as_bytes()] {
         block.extend(part);
+    }
+    if old.starts_with(WIDE) {
+        let units = String::from_utf8_lossy(&block).encode_utf16().collect::<Vec<_>>();
+        block = units.into_iter().flat_map(u16::to_le_bytes).collect();
     }
     let (from, to) = found.map_or_else(|| (top(&old), top(&old)), |found| (found.from, found.to));
     let new = [&old[..from], &block, &old[to..]].concat();
@@ -64,7 +73,26 @@ pub fn remove(file: &Path) -> io::Result<()> {
     write(file, &new)
 }
 
+/// A file as one byte for each character that matters here: the lines that are looked for are all
+/// ASCII. The second part says where a place in it is in the file.
+fn narrow(content: &[u8]) -> (Cow<'_, [u8]>, impl Fn(usize) -> usize + use<>) {
+    let wide = content.starts_with(WIDE);
+    let length = content.len();
+    let seen = if wide {
+        let units = content[WIDE.len()..].chunks(2);
+        let seen = units.map(|unit| match *unit {
+            [low @ 0..=0x7f, 0] => low,
+            _ => 0x80,
+        });
+        Cow::Owned(seen.collect())
+    } else {
+        Cow::Borrowed(content)
+    };
+    (seen, move |at| if wide { (WIDE.len() + 2 * at).min(length) } else { at })
+}
+
 fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
+    let (content, place) = narrow(content);
     let mut at = 0;
     let mut first: Option<(usize, bool)> = None;
     for line in content.split_inclusive(|&byte| byte == b'\n') {
@@ -79,7 +107,7 @@ fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
                 first = Some((at_text, made));
             }
             Some((from, made)) if line.starts_with(LAST) => {
-                return Ok(Some(Found { from, to: next, made }));
+                return Ok(Some(Found { from: place(from), to: place(next), made }));
             }
             _ => {}
         }
@@ -96,6 +124,9 @@ fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
 
 /// The place for new lines: the start of the file, after a byte order mark or a `#!` line.
 fn top(content: &[u8]) -> usize {
+    if content.starts_with(WIDE) {
+        return WIDE.len();
+    }
     let mark = if content.starts_with(BOM) { BOM.len() } else { 0 };
     if content[mark..].starts_with(b"#!")
         && let Some(end) = content.iter().position(|&byte| byte == b'\n')
@@ -105,6 +136,40 @@ fn top(content: &[u8]) -> usize {
     mark
 }
 
+/// Replaced whole, so that a full disk can't leave half a profile. `ReplaceFileW` keeps who may
+/// read the file, and its attributes.
+#[cfg(windows)]
+fn write(file: &Path, content: &[u8]) -> io::Result<()> {
+    use kr_hold::windows::sys;
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let target = follow(file)?;
+    if let Some(folder) = target.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let new = target.with_file_name(format!("{name}.kr-{}", std::process::id()));
+    let written = (|| {
+        let mut out = OpenOptions::new().write(true).create(true).truncate(true).open(&new)?;
+        out.write_all(content)?;
+        out.sync_all()?;
+        drop(out);
+        if !target.exists() {
+            return fs::rename(&new, &target);
+        }
+        let (old, new) = (sys::wide(target.as_os_str()), sys::wide(new.as_os_str()));
+        let none = std::ptr::null();
+        // SAFETY: two paths that end with a NUL, and nothing else.
+        sys::check(unsafe {
+            ReplaceFileW(old.as_ptr(), new.as_ptr(), none, 0, none.cast(), none.cast())
+        })
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    written
+}
+
+#[cfg(unix)]
 fn write(file: &Path, content: &[u8]) -> io::Result<()> {
     let target = follow(file)?;
     if let Some(folder) = target.parent() {
@@ -147,6 +212,7 @@ fn write(file: &Path, content: &[u8]) -> io::Result<()> {
 }
 
 /// The old content is kept beside the file until the new one is all there.
+#[cfg(unix)]
 fn in_place(target: &Path, content: &[u8]) -> io::Result<()> {
     let put = |content: &[u8]| {
         let mut file = OpenOptions::new().write(true).truncate(true).open(target)?;
@@ -188,6 +254,34 @@ fn follow(file: &Path) -> io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_encoding_of_a_profile() {
+        let folder = std::env::temp_dir().join(format!("kr-profile-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let profile = folder.join("profile.ps1");
+        // As Windows PowerShell writes it when a line is redirected into it.
+        let units = "Set-Alias g git\r\nfunction h\u{e9} {}".encode_utf16();
+        let original: Vec<u8> =
+            [0xff, 0xfe].into_iter().chain(units.flat_map(u16::to_le_bytes)).collect();
+        fs::write(&profile, &original).unwrap();
+        add(&profile, b". x").unwrap();
+        add(&profile, b". y").unwrap();
+        let with = fs::read(&profile).unwrap();
+        let units = with[2..].chunks(2).map(|unit| u16::from_le_bytes([unit[0], unit[1]]));
+        let text = String::from_utf16(&units.collect::<Vec<_>>()).unwrap();
+        assert!(text.starts_with("# >>> KalaReach"), "{text}");
+        assert!(text.contains(". y") && !text.contains(". x"));
+        assert!(text.ends_with("function h\u{e9} {}"));
+        remove(&profile).unwrap();
+        assert_eq!(fs::read(&profile).unwrap(), original);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
 

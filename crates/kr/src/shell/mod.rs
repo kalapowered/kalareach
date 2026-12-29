@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! The lines in the shells' start files that make new terminals join, and the marks that shells
-//! print around commands (OSC 133 and OSC 7). zsh, bash and fish. Plain sh only finds the `kr`
-//! command. PowerShell comes with Windows.
+//! print around commands (OSC 133 and OSC 7). zsh, bash and fish, and on Windows the two
+//! PowerShells. Plain sh only finds the `kr` command.
 //!
 //! - `scripts/`: what the shells run. `start.*` is what the few lines in a start file load.
 //! - `files.rs`: writes them, and the links that stand in for `claude` and `codex`.
+//! - `unix.rs`, `windows.rs`: which start files there are.
 //! - `block.rs`: puts the lines into a start file and takes them out again.
 
-#[cfg(unix)]
 mod block;
 #[cfg(unix)]
 mod files;
@@ -25,33 +25,59 @@ mod windows;
 pub use windows::{add, remove, shells, write_files};
 
 /// Typed into the shell's prompt, this puts what is on the line aside until the next prompt. It is
-/// a key from the private range, which no keyboard sends, in the one form that fish reads too.
-pub const SET_ASIDE: &[u8] = b"\x1b[57999u";
+/// a key that no keyboard has: one from the private range, in the one form that fish reads too, or
+/// on Windows F24, going down and up as a pseudoconsole is told a key.
+pub const SET_ASIDE: &[u8] =
+    if cfg!(windows) { b"\x1b[135;0;0;1;0;1_\x1b[135;0;0;0;0;1_" } else { b"\x1b[57999u" };
 
 /// A shell that `kr` has lines for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shell {
+    #[cfg(unix)]
     Zsh,
+    #[cfg(unix)]
     Bash,
+    #[cfg(unix)]
     Fish,
     /// sh, ash and dash.
+    #[cfg(unix)]
     Sh,
+    /// The PowerShell that is part of Windows, 5.1.
+    #[cfg(windows)]
+    WindowsPowerShell,
+    /// PowerShell 7, which a person installs.
+    #[cfg(windows)]
+    PowerShell,
 }
 
 impl Shell {
+    #[cfg(unix)]
     pub const ALL: [Shell; 4] = [Shell::Zsh, Shell::Bash, Shell::Fish, Shell::Sh];
+    #[cfg(windows)]
+    pub const ALL: [Shell; 2] = [Shell::WindowsPowerShell, Shell::PowerShell];
 
     /// Whether a new terminal with this shell becomes a session.
     pub fn joins(self) -> bool {
-        self != Shell::Sh
+        #[cfg(unix)]
+        return self != Shell::Sh;
+        #[cfg(windows)]
+        true
     }
 
     fn name(self) -> &'static str {
         match self {
+            #[cfg(unix)]
             Shell::Zsh => "zsh",
+            #[cfg(unix)]
             Shell::Bash => "bash",
+            #[cfg(unix)]
             Shell::Fish => "fish",
+            #[cfg(unix)]
             Shell::Sh => "sh",
+            #[cfg(windows)]
+            Shell::WindowsPowerShell => "Windows PowerShell",
+            #[cfg(windows)]
+            Shell::PowerShell => "PowerShell",
         }
     }
 }
