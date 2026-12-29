@@ -57,8 +57,22 @@ object Notifications {
     private const val TEXT_LINES = 8
     private const val ROW_LINES = 2
 
-    /** How old a note may be and still be shown. */
+    /** How long a phone remembers a note, and the oldest that one from a `kr` without a send time may be. */
     private const val OLDEST = 31 * DAY
+
+    /**
+     * Older than Google keeps it for a phone that is off (a day, a week for one about pairing), with a
+     * day for clocks that differ. A `kr` that doesn't say when it sent keeps trying for a month.
+     */
+    private fun old(note: Note, now: Long): Boolean {
+        val sent = note.sent.toLong()
+        if (sent <= 0) return now - note.at.toLong() > OLDEST
+        val days = when (note.what) {
+            is NoteWhat.Paired, NoteWhat.CodeUsed -> 8
+            else -> 2
+        }
+        return now - sent > days * DAY
+    }
 
     /** The name a note is remembered by, whatever way its bytes are written down. */
     private fun once(sealed: String): String {
@@ -90,13 +104,16 @@ object Notifications {
         // Whoever keeps an old push can send it again: it is too old, or it has been here before
         // and its notification is gone.
         val now = System.currentTimeMillis()
-        if (now - at > OLDEST) return
+        if (old(note, now)) return
         val once = once(sealed)
-        if (memory.contains(once) && !shown(context, push)) return
+        // Google hands a push over twice now and then: while the first one shows, it stays, quietly.
+        val again = memory.contains(once)
+        if (again && !shown(context, push)) return
         memory.edit {
             putLong("at.$push", at)
             putLong(once, now)
         }
+        keep(context, note)
         prune(context)
         val prefs = Prefs(context)
         when (val what = note.what) {
@@ -121,8 +138,27 @@ object Notifications {
                 putStringSet(key, memory.getStringSet(key, emptySet())!! + push)
             }
         }
-        post(context, id(push), build(context, opened, sealed, push, loud).build())
+        post(context, id(push), build(context, opened, sealed, push, loud && !again).build())
         Log.i("kalareach", "notification shown")
+    }
+
+    /**
+     * A push says what still waits on its machine. The quiet push that takes a notification away can
+     * go missing, so what was asked before this one and isn't listed goes now.
+     */
+    private fun keep(context: Context, note: Note) {
+        val open = note.open ?: return
+        val memory = memory(context)
+        val waiting = open.map { OpenAsk.key(note.machine, it) }.toSet() + listOfNotNull(askOf(note))
+        val mine = OpenAsk.key(note.machine, "")
+        for ((key, value) in memory.all) {
+            if (!key.startsWith("ask.") || value !is String || !value.startsWith(mine) || value in waiting) continue
+            val push = key.removePrefix("ask.")
+            // One that doesn't say when it was asked may be newer than this word: it stays.
+            if (memory.getLong("at.$push", Long.MAX_VALUE) >= note.sent.toLong()) continue
+            done(context, value)
+            cancel(context, push)
+        }
     }
 
     /** The ask a note is about, as it is kept: under its machine and its id. */
