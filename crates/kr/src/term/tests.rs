@@ -286,6 +286,21 @@ fn sequences() -> Vec<&'static str> {
 }
 
 #[test]
+fn a_wider_screen_keeps_the_oldest_lines() {
+    // Two rows each at 80 columns, where they just fit. One each at 160, where less scrollback is
+    // kept: all of it fits there too, also on a screen with fewer rows.
+    let mut view = View::new(SIZE, 0, "here");
+    for n in 0..2511 {
+        view.output(format!("{n:04} {}\r\n", "x".repeat(150)).as_bytes());
+    }
+    view.size(TermSize { cols: 160, rows: 21 });
+    let grid = view.emulator().term.grid();
+    let top = Line(-(grid.history_size() as i32));
+    let first: String = (0..4).map(|column| grid[top][Column(column)].c).collect();
+    assert_eq!(first, "0000");
+}
+
+#[test]
 fn snapshot_in_insert_mode() {
     let output = b"one two three\r\x1b[4hzero \x1b[4Cinserted\r\n\x1b[4lover\rOV";
     for cut in 0..=output.len() {

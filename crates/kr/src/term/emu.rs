@@ -96,8 +96,14 @@ impl Emulator {
 
     pub fn resize(&mut self, size: TermSize) {
         let size = sane(size);
-        self.term.set_options(config((self.history)(size.cols)));
+        // Room for scrollback is made before the rows are wrapped again and taken back after, so
+        // that no row is dropped which the new width has room for. A shorter screen puts its top
+        // rows there before it wraps them.
+        let had = (self.history)(self.term.columns() as u16);
+        let has = (self.history)(size.cols);
+        self.term.set_options(config(has.max(had) + self.term.screen_lines()));
         self.term.resize(Dim(size));
+        self.term.set_options(config(has));
     }
 
     /// What the programs' questions are answered with.
