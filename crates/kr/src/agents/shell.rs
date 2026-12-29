@@ -20,6 +20,7 @@ use crate::term::{Mark, Marked, View};
 use data_encoding::BASE64;
 use kr_wire::{Got, PaletteCommand, SessionKind, When, Why};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -62,6 +63,10 @@ pub struct Shell {
     links: links::Links,
     files: files::Files,
     aliases: Vec<Alias>,
+    /// Those of other kinds of shell, started inside the session's.
+    inner_aliases: BTreeMap<String, Vec<Alias>>,
+    /// The kind of the one that is in front, if it is not the session's own.
+    inner: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -92,6 +97,12 @@ struct Saved {
     #[serde(default)]
     interactive: bool,
     raw: String,
+}
+
+/// What says which start files a shell reads, and so which aliases it knows.
+fn kind(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    if name == "pwsh" { "powershell".to_owned() } else { name }
 }
 
 impl Shell {
@@ -216,8 +227,30 @@ impl Shell {
         }
     }
 
-    pub fn aliases(&mut self, aliases: Vec<Alias>) {
-        self.aliases = aliases;
+    /// The aliases of the session's own shell are also what a new session can start with.
+    pub fn aliases(&mut self, cx: &Cx, from: &str, aliases: Vec<Alias>) {
+        let from = kind(from);
+        if self.name.is_empty() || from == kind(&self.name) {
+            cx.offer_aliases(aliases.clone());
+            self.aliases = aliases;
+        } else {
+            self.inner_aliases.insert(from, aliases);
+        }
+    }
+
+    pub fn at_shell(&mut self, inner: Option<&str>) -> bool {
+        let inner = inner.map(kind).filter(|inner| *inner != kind(&self.name));
+        let changed = inner != self.inner;
+        self.inner = inner;
+        changed
+    }
+
+    /// Those of the shell that a line would be typed into now.
+    fn aliases_now(&self) -> &[Alias] {
+        match &self.inner {
+            Some(inner) => self.inner_aliases.get(inner).map_or(&[], Vec::as_slice),
+            None => &self.aliases,
+        }
     }
 
     /// The program that runs took the keyboard, so its command waits for the person.
@@ -356,7 +389,7 @@ impl Shell {
             palette::running()
         } else {
             let folders = (&self.folders, self.folder.as_str());
-            palette::prompt(&cx.apps(), &self.aliases, &self.history, folders)
+            palette::prompt(&cx.apps(), self.aliases_now(), &self.history, folders)
         }
     }
 
@@ -409,7 +442,7 @@ impl Shell {
                 }
                 // Its name and Enter, as if the person had typed it.
                 if let Some(name) = command.strip_prefix("alias/")
-                    && self.aliases.iter().any(|alias| alias.name == name)
+                    && self.aliases_now().iter().any(|alias| alias.name == name)
                 {
                     return self.submit(cx, name).await;
                 }

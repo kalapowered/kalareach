@@ -70,9 +70,18 @@ impl Front {
     }
 
     /// The aliases that the shell knows.
-    pub fn aliases(&mut self, aliases: Vec<aliases::Alias>) {
+    pub fn aliases(&mut self, cx: &Cx, from: &str, aliases: Vec<aliases::Alias>) {
         if let Front::Shell(shell) = self {
-            shell.aliases(aliases);
+            shell.aliases(cx, from, aliases);
+        }
+    }
+
+    /// Which shell is in front: `inner` names one started inside the session's shell. True when
+    /// that changed.
+    pub fn at_shell(&mut self, inner: Option<&str>) -> bool {
+        match self {
+            Front::Shell(shell) => shell.at_shell(inner),
+            _ => false,
         }
     }
 

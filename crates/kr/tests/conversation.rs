@@ -330,13 +330,21 @@ fn start_files(home: &Path) {
     let at = home.display();
     let write = |file: &str, lines: String| std::fs::write(home.join(file), lines).unwrap();
     let alias = "alias greet='echo hello from an alias'";
+    // Each also has one that no other shell knows.
     write(
         ".zshrc",
-        format!("PROMPT='$ '\nHISTFILE=~/.zsh_history\n{alias}\nsource '{at}/marks.zsh'\n"),
+        format!(
+            "PROMPT='$ '\nHISTFILE=~/.zsh_history\n{alias}\nalias only_zsh=true\n\
+             source '{at}/marks.zsh'\n"
+        ),
     );
-    write(".bashrc", format!("PS1='$ '\n{alias}\nsource '{at}/marks.bash'\n"));
+    write(
+        ".bashrc",
+        format!("PS1='$ '\n{alias}\nalias only_bash=true\nsource '{at}/marks.bash'\n"),
+    );
     write(".bash_profile", "source ~/.bashrc\n".to_owned());
-    let fish = format!("set fish_greeting\n{alias}\nsource '{at}/marks.fish'\n");
+    let fish =
+        format!("set fish_greeting\n{alias}\nalias only_fish=true\nsource '{at}/marks.fish'\n");
     write(".config/fish/config.fish", fish);
     // The history says how much it is used.
     write(".zsh_history", ": 1:0;greet\n".repeat(3));
@@ -487,6 +495,27 @@ async fn a_phone_follows_a_real_shell() {
     shell.button("alias/greet", None).await;
     let done = shell.done("greet").await;
     assert_eq!(done.output.trim(), "hello from an alias");
+
+    // A shell of another kind started inside has its own aliases, and they don't follow out of it.
+    let runs = |name: &&str| {
+        let tried = std::process::Command::new(name).args(["-c", "true"]).status();
+        *name != shell.name && tried.is_ok_and(|status| status.success())
+    };
+    if let Some(other) = ["bash", "zsh", "fish"].into_iter().find(runs) {
+        shell.back().await;
+        let knows = |of: &str| {
+            let id = format!("alias/only_{of}");
+            shell.now().commands.iter().any(|command| command.id == id)
+        };
+        shell.start_program(other).await;
+        shell.offers(&format!("alias/only_{other}")).await;
+        assert!(!knows(&shell.name), "{:?}", shell.now().commands);
+        shell.say("exit", Vec::new());
+        shell.done(other).await;
+        shell.back().await;
+        shell.offers(&format!("alias/only_{}", shell.name)).await;
+        assert!(!knows(other), "{:?}", shell.now().commands);
+    }
     shell.back().await;
     // The list for a new session has it too, and starts it at the first prompt.
     let offered =

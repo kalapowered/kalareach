@@ -29,7 +29,7 @@ fn hand_over(args: &[String]) -> Option<()> {
     let history = args.get(1).and_then(|file| end_of(file)).unwrap_or_default();
     let aliases = aliases::read(&shell, &String::from_utf8_lossy(&printed), &history);
     let mut main = Main::connect().ok()?;
-    main.send(&ToMain::Aliases { session, aliases }).ok()?;
+    main.send(&ToMain::Aliases { session, shell, aliases }).ok()?;
     main.recv().ok()?;
     Some(())
 }

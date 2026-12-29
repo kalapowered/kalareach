@@ -76,7 +76,8 @@ pub enum Mail {
         program: u32,
     },
     /// What the session's shell calls its aliases, when it has just started.
-    Aliases(Vec<Alias>),
+    /// From the shell named first.
+    Aliases(String, Vec<Alias>),
     Close {
         done: Done,
     },
@@ -962,6 +963,14 @@ impl Task {
             }
             self.prompt_in = at;
         }
+        // A command of a shell inside the session's shell leaves that shell the one to type into.
+        let inner = program.as_ref().filter(|program| system::is_shell(&program.name));
+        if (info.front == info.shell || inner.is_some())
+            && self.shell.at_shell(inner.map(|program| program.name.as_str()))
+            && self.over.is_none()
+        {
+            self.shell.shown(&self.cx, &self.view);
+        }
         let full_screen = self.view.full_screen();
         let known = program.as_ref().and_then(agents::apps::known).is_some();
         if !known && self.command.is_some() && self.tries > 0 {
@@ -1173,8 +1182,8 @@ impl Task {
                 self.look_in_front().await;
                 self.front().hook(&cx, hook).await;
             }
-            Mail::Aliases(aliases) => {
-                self.shell.aliases(aliases);
+            Mail::Aliases(shell, aliases) => {
+                self.shell.aliases(&self.cx, &shell, aliases);
                 if self.over.is_none() {
                     self.shell.shown(&cx, &self.view);
                 }
