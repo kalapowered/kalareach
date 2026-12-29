@@ -178,7 +178,9 @@ private fun Inline(node: Node, style: TextStyle, onLink: (String) -> Unit) {
 }
 
 /** A web address written out, or one on the machine itself without the http. */
-private val ADDRESS = Regex("""https?://[^\s<>"'`]+|(?<![\w/.:@-])(?:localhost|127\.0\.0\.1):\d{2,5}(?:/[^\s<>"'`]*)?""")
+private val ADDRESS = Regex(
+    """https?://[^\s<>"'`]+|(?<![\w/.:@-])(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?]):\d{2,5}(?:[/?#][^\s<>"'`]*)?""",
+)
 
 /** Without the full stop, comma or bracket that only follows it in the sentence. */
 private fun address(found: String): String {
