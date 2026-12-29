@@ -269,7 +269,9 @@ impl Core {
             self.shared.model().order.used(&button_of(app), 0, now());
         }
         let call = Call::Start { app, folder, window };
-        match self.shared.call(&machine, call, TAPPED).await? {
+        // The computer may wait ten seconds for the window it was asked for before it starts.
+        let wait = if window { TAPPED + Duration::from_secs(10) } else { TAPPED };
+        match self.shared.call(&machine, call, wait).await? {
             Got::Started { session } => {
                 // The reply and the news of the session travel apart, and whoever opens it at
                 // once must find it.
