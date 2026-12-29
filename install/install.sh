@@ -60,15 +60,16 @@ install_kalareach() {
         fetch "$downloads/test.txt" "$work/list" ||
             stop "Couldn't reach $downloads. Check the internet connection and run this again."
     fi
-    # Each line of the list: file name, checksum, place.
+    # Each line of the list: file name, checksum, place. Read them apart: zsh doesn't split words.
     line=$(grep "^$name " "$work/list") || stop "There is no version for this computer yet."
-    # shellcheck disable=SC2086
-    set -- $line
+    read -r _ checksum place <<EOF
+$line
+EOF
 
     echo "Downloading KalaReach..."
-    fetch "$downloads/$3" "$work/kr.gz" || stop "The download broke off. Run this again."
+    fetch "$downloads/$place" "$work/kr.gz" || stop "The download broke off. Run this again."
     sum=$(hash_of "$work/kr.gz")
-    [ "${sum%% *}" = "$2" ] || stop "The download arrived damaged. Run this again."
+    [ "${sum%% *}" = "$checksum" ] || stop "The download arrived damaged. Run this again."
     gzip -dc "$work/kr.gz" >"$work/kr" || stop "Couldn't unpack it. Is the disk full?"
     chmod 755 "$work/kr"
 
