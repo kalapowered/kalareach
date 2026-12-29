@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 /// How long it tries to reach a main process that went away while it waited, for an update for
 /// example. A question that was asked must not get lost.
 const AGAIN: Duration = Duration::from_secs(60);
-/// No agent gives a hook more than this.
-const MOST: u64 = 16 * 1024 * 1024;
+/// No agent gives a hook more than this. It fits into one frame.
+const MOST: u64 = 4 * 1024 * 1024;
+/// A main process that hangs up this often right after the question won't answer it.
+const HUNG_UP: u32 = 5;
 
 pub fn run(args: &[String]) -> ExitCode {
     let _ = pass_on(args);
@@ -32,7 +34,9 @@ fn pass_on(args: &[String]) -> Option<()> {
     let question = ToMain::Hook { agent, session, id, event };
 
     let mut main = Main::connect().ok()?;
-    loop {
+    let mut hung_up = 0;
+    while hung_up < HUNG_UP {
+        let asked = Instant::now();
         if main.send(&question).and_then(|()| main.wait_for(None)).is_ok() {
             match main.recv() {
                 Ok(FromMain::Print { value }) => {
@@ -45,8 +49,12 @@ fn pass_on(args: &[String]) -> Option<()> {
                 Err(_) => {}
             }
         }
+        if asked.elapsed() < Duration::from_secs(1) {
+            hung_up += 1;
+        }
         main = again()?;
     }
+    None
 }
 
 fn again() -> Option<Main> {

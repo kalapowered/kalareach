@@ -16,22 +16,20 @@ use std::path::{Path, PathBuf};
 /// The program that leads this process group. A coding agent in the group wins over its leader,
 /// so that one that a script or a wrapper runs is found too.
 pub fn program(front: u32) -> Option<Program> {
-    let mut leader = None;
-    let mut other = None;
-    for pid in os::members(front) {
+    let mut members = os::members(front);
+    // The leader first, then the oldest, so that the same one is found each time.
+    members.sort_unstable_by_key(|pid| (*pid != front, *pid));
+    let mut first = None;
+    for pid in members {
         let Some(path) = os::exe(pid) else { continue };
         let args = os::args(pid);
         let program = Program { pid, name: names::name(&path, &args), path, args };
         if apps::known(&program).is_some_and(|app| app.agent) {
             return Some(program);
         }
-        if pid == front {
-            leader = Some(program);
-        } else {
-            other.get_or_insert(program);
-        }
+        first.get_or_insert(program);
     }
-    leader.or(other)
+    first
 }
 
 /// The folder that a process is in.

@@ -21,9 +21,13 @@ use tokio::time::{Instant, sleep_until};
 const LOOK: Duration = Duration::from_millis(80);
 /// Output after this long without any means that something new may have started.
 const PAUSE: Duration = Duration::from_millis(400);
-/// What it knows is saved when the output pauses this long, and at least this often when it doesn't.
+/// What it knows is saved when the output pauses this long, and at least this often when it doesn't,
+/// but never more often than the gap, because a snapshot of a long scrollback costs something.
 const QUIET: Duration = Duration::from_secs(1);
 const UNSAVED: Duration = Duration::from_secs(20);
+const GAP: Duration = Duration::from_secs(3);
+/// Phones hear that something happened in a session at most this often.
+const ACTIVE: u64 = 5000;
 /// A window's session goes this long after the window, if nothing runs in it.
 const LEAVE: Duration = Duration::from_secs(30);
 /// A command that ran longer than this is "finished" until somebody has looked.
@@ -237,6 +241,7 @@ pub(super) struct Task {
     tries: u8,
     save: Option<Instant>,
     unsaved: Option<Instant>,
+    saved: Option<Instant>,
     leave: Option<Instant>,
 }
 
@@ -296,6 +301,7 @@ impl Task {
             tries: 0,
             save: None,
             unsaved: None,
+            saved: None,
             leave: None,
         }
     }
@@ -337,7 +343,8 @@ impl Task {
     }
 
     fn is_agent(&self) -> bool {
-        matches!(self.over, Some(Front::Claude(_)))
+        self.over.is_some()
+            && self.program.as_ref().and_then(agents::apps::known).is_some_and(|app| app.agent)
     }
 
     async fn output(&mut self, offset: u64, bytes: &[u8]) {
@@ -365,7 +372,12 @@ impl Task {
         let after_pause = now.duration_since(self.last_output) > PAUSE;
         self.last_output = now;
         if after_pause {
-            self.cx.hub.update(&self.cx.session, |live| live.info.active = self::now());
+            let at = self::now();
+            self.cx.hub.update(&self.cx.session, |live| {
+                if at.saturating_sub(live.info.active) > ACTIVE {
+                    live.info.active = at;
+                }
+            });
         }
         if after_pause || !marks.is_empty() || self.view.full_screen() != self.full_screen {
             self.look.get_or_insert(now + LOOK);
@@ -483,7 +495,8 @@ impl Task {
     fn changed(&mut self) {
         let now = Instant::now();
         let latest = *self.unsaved.get_or_insert(now) + UNSAVED;
-        self.save = Some((now + QUIET).min(latest));
+        let earliest = self.saved.map_or(now, |saved| saved + GAP);
+        self.save = Some((now + QUIET).min(latest).max(earliest));
     }
 
     fn consider_leaving(&mut self) {
@@ -523,8 +536,10 @@ impl Task {
             .flatten()
             .filter(|program| program.pid != info.shell);
         let full_screen = self.view.full_screen();
-        if program.is_none() && self.command.is_some() && self.tries > 0 {
-            // The shell marks a command before its program has taken the terminal.
+        let known = program.as_ref().and_then(agents::apps::known).is_some();
+        if !known && self.command.is_some() && self.tries > 0 {
+            // The shell marks a command before its program has taken the terminal, and a wrapper
+            // takes a moment to start what it wraps.
             self.tries -= 1;
             let wait = [2000, 500, 200][usize::from(self.tries)];
             self.look = Some(Instant::now() + Duration::from_millis(wait));
@@ -621,6 +636,7 @@ impl Task {
     async fn save(&mut self) {
         self.save = None;
         self.unsaved = None;
+        self.saved = Some(Instant::now());
         let command = self.command.as_ref().map(|command| {
             let ago = command.since.elapsed().as_millis() as u64;
             (command.line.clone(), now().saturating_sub(ago))

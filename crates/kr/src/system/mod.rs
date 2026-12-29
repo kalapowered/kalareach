@@ -17,7 +17,7 @@ mod windows;
 
 pub use awake::{Awake, keep_awake};
 pub use service::{ensure_main, install_service, remove_service};
-pub use terminal::{can_open_windows, open_window, remember_terminal};
+pub use terminal::{can_open_windows, forget_window, open_window, remember_terminal};
 #[cfg(unix)]
 pub use unix::{folder_of, login_shell, make_private, program, random};
 #[cfg(windows)]

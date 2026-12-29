@@ -7,7 +7,7 @@ use super::{Hub, list};
 use crate::agents::{apps, no};
 use crate::hold;
 use crate::{paths, system};
-use kr_wire::{Event, Got, TermSize, Why};
+use kr_wire::{Got, TermSize, Why};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -47,7 +47,10 @@ pub async fn start(
     if window && system::can_open_windows() {
         match system::open_window(&id, &folder) {
             Ok(()) if appears(hub, &id).await => return Got::Started { session: id },
-            Ok(()) => tracing::warn!("no window came up, so the session starts without one"),
+            Ok(()) => {
+                system::forget_window(&id);
+                tracing::warn!("no window came up, so the session starts without one");
+            }
             Err(error) => tracing::warn!("couldn't open a window: {error:#}"),
         }
     }
@@ -61,23 +64,15 @@ pub async fn start(
     }
 }
 
-/// The session's window says that it is there.
+/// The window that was just opened makes the session, and it is taken in.
 async fn appears(hub: &Arc<Hub>, id: &str) -> bool {
-    let (_, mut changes) = hub.watch();
-    if hub.session(id).is_some() {
-        return true;
-    }
-    let shown = async {
-        loop {
-            match changes.recv().await {
-                Ok(Event::Session { session }) if session.id == id => break true,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break false,
-                _ if hub.session(id).is_some() => break true,
-                _ => {}
-            }
+    let there = async {
+        // The window says when its holder is up. This also finds it when that word gets lost.
+        while !attach::attach(hub, id).await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    timeout(WINDOW, shown).await.unwrap_or(false)
+    timeout(WINDOW, there).await.is_ok()
 }
 
 /// A session that no window shows: the person's login shell, as a new terminal would start it.
@@ -145,25 +140,35 @@ pub fn expand(folder: &str) -> PathBuf {
 }
 
 /// After a new start of the computer: the sessions that were open start again in their folders.
-pub async fn restore(hub: &Arc<Hub>, saved: list::Saved) {
-    if saved.boot == system::boot_id() {
-        return;
+///
+/// The list with their new ids is written before the first one starts, so that a main process that
+/// ends half way goes on with the rest, and none is started twice.
+pub async fn restore(hub: &Arc<Hub>, mut saved: list::Saved) {
+    if saved.boot != system::boot_id() {
+        saved.boot = system::boot_id();
+        for entry in &mut saved.sessions {
+            entry.id = hold::new_id();
+            entry.restored = true;
+            entry.start = true;
+        }
+        if let Err(error) = list::write(&saved) {
+            tracing::warn!("couldn't write the list of sessions: {error}");
+        }
     }
     let name = hub.machine().name;
-    for entry in saved.sessions {
+    for entry in saved.sessions.into_iter().filter(|entry| entry.start) {
         // A window that the system opened again after the restart is there already.
-        if hub.has_window_session_in(&entry.folder) {
+        if hub.session(&entry.id).is_some() || hub.has_window_session_in(&entry.folder) {
             continue;
         }
-        let id = hold::new_id();
         let note = format!("Started again after {name} restarted.");
         let pending =
             Pending { startup: None, note: Some(note), restored: true, number: entry.number };
-        hub.pending(&id, pending);
+        hub.pending(&entry.id, pending);
         let folder = Some(PathBuf::from(&entry.folder))
             .filter(|folder| folder.is_dir())
             .unwrap_or_else(paths::home);
-        if let Err(error) = headless(hub, &id, &folder).await {
+        if let Err(error) = headless(hub, &entry.id, &folder).await {
             tracing::warn!("couldn't start a session in {} again: {error:#}", entry.folder);
         }
     }

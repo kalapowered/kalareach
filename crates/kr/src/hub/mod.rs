@@ -135,6 +135,12 @@ fn waits_for(ask: &Ask) -> String {
     }
 }
 
+/// A shell reports the folder it went to, the system the folder behind the links.
+fn same_folder(one: &str, other: &str) -> bool {
+    let real = |folder: &str| std::fs::canonicalize(folder).unwrap_or_else(|_| folder.into());
+    one == other || real(one) == real(other)
+}
+
 /// What a phone gets when it connects.
 pub struct Now {
     pub machine: Machine,
@@ -343,6 +349,7 @@ impl Hub {
                 number: live.number,
                 folder: live.info.folder.clone(),
                 restored: live.restored,
+                start: false,
             })
             .collect();
         for entry in &open {
@@ -369,16 +376,18 @@ impl Hub {
 
     fn has_window_session_in(&self, folder: &str) -> bool {
         let state = self.state();
-        state.sessions.values().any(|live| live.from_window && live.info.folder == folder)
+        state
+            .sessions
+            .values()
+            .any(|live| live.from_window && same_folder(&live.info.folder, folder))
     }
 
     /// A session that was started again after a reboot, in this folder, that nobody has used.
     fn unused_restored(&self, folder: &str, not: &str) -> Option<mpsc::Sender<session::Mail>> {
         let mut state = self.state();
-        let live = state
-            .sessions
-            .values_mut()
-            .find(|live| live.restored && live.info.folder == folder && live.info.id != not)?;
+        let live = state.sessions.values_mut().find(|live| {
+            live.restored && live.info.id != not && same_folder(&live.info.folder, folder)
+        })?;
         live.restored = false;
         Some(live.mail.clone())
     }
@@ -392,6 +401,7 @@ impl Hub {
             number: live.number,
             folder: live.info.folder,
             restored: live.restored,
+            start: false,
         };
         self.send(Event::Ended { session: session.to_owned() });
         let (hub, session) = (self.clone(), session.to_owned());

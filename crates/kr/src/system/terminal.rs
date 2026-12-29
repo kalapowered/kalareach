@@ -6,7 +6,7 @@
 
 use crate::paths;
 use anyhow::{Context, bail};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Which terminal app `kr` is running in, kept for the next window that a phone asks for.
@@ -88,9 +88,8 @@ fn open_mac(kr: &Path, args: &[&str], session: &str) -> anyhow::Result<()> {
         "warp" => "Warp",
         _ => "Terminal",
     };
-    let folder = paths::run().join("open");
-    std::fs::create_dir_all(&folder)?;
-    let file = folder.join(format!("{session}.command"));
+    let file = command_file(session);
+    std::fs::create_dir_all(paths::run().join("open"))?;
     let line: Vec<String> = std::iter::once(kr.to_string_lossy().as_ref())
         .chain(args.iter().copied())
         .map(quoted)
@@ -102,9 +101,20 @@ fn open_mac(kr: &Path, args: &[&str], session: &str) -> anyhow::Result<()> {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700))?;
     }
     if !run(Command::new("/usr/bin/open").args(["-a", name]).arg(&file)) {
+        forget_window(session);
         bail!("couldn't open a {name} window");
     }
     Ok(())
+}
+
+/// While this file is there, `kr` knows that a new shell belongs to a window that it opened.
+fn command_file(session: &str) -> PathBuf {
+    paths::run().join("open").join(format!("{session}.command"))
+}
+
+/// The window didn't come.
+pub fn forget_window(session: &str) {
+    let _ = std::fs::remove_file(command_file(session));
 }
 
 fn quoted(word: &str) -> String {

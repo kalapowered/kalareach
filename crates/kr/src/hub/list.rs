@@ -30,6 +30,8 @@ pub struct Entry {
     pub folder: String,
     /// Started again after a reboot and not used since.
     pub restored: bool,
+    /// Its holder is still to be started, after a reboot.
+    pub start: bool,
 }
 
 pub fn load() -> Saved {
