@@ -7,6 +7,7 @@
 use super::phones::Cut;
 use super::{Link, Tell};
 use crate::system;
+use kr_net::iroh::EndpointId;
 use kr_net::{AccountError, Accounts, Answer, SignedIn, removal_is_signed};
 use kr_wire::{Removal, closed};
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,9 @@ const AT_THE_DOOR: Duration = Duration::from_millis(1500);
 const RETRY: Duration = Duration::from_secs(5);
 /// How long the connection may take to be there for a request of a person who waits.
 const CONNECTING: Duration = Duration::from_secs(10);
+/// The most that one removal that the account lists may be, as it is kept. One names a pairing or
+/// two on each computer of its account, which is far less.
+const LARGEST_REMOVAL: usize = 16 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Kept {
@@ -219,9 +223,9 @@ impl Link {
         // In the order that they came in: the clock of whoever signed one says nothing.
         for removal in &removals {
             let counts = removal.account == account
-                && removal_is_signed(removal)
                 && removal.removed != me
-                && self.signer_counts(removal);
+                && keeps(removal)
+                && removal_is_signed(removal);
             if !counts {
                 continue;
             }
@@ -229,26 +233,12 @@ impl Link {
                 Some(doors) => {
                     let here = doors.iter().filter(|door| door.computer == me);
                     let here: Vec<&str> = here.map(|door| door.pairing.as_str()).collect();
-                    self.close(removal, self.inner.phones.cut(removal, &here));
+                    self.close(removal, self.inner.phones.cut(removal, &me, &here));
                 }
                 // From an app that doesn't name pairings: it counts as if its phone had brought
                 // it here.
                 None => drop(self.removed_by(removal)),
             }
-        }
-    }
-
-    /// Whether whoever signed a removal may still remove a phone here: one that was lost, or that
-    /// signs in again by mail, must not lock the others out.
-    fn signer_counts(&self, removal: &Removal) -> bool {
-        let me = self.inner.key.public().to_string();
-        match removal.by.iter().flatten().find(|door| door.computer == me) {
-            // It was made with a pairing here, and counts only while that pairing is in.
-            Some(door) => {
-                self.inner.phones.pairing_of(&removal.signer).as_ref() == Some(&door.pairing)
-            }
-            // It names none: not from a key that was removed here once.
-            None => !self.inner.phones.distrusts(&removal.signer),
         }
     }
 
@@ -315,15 +305,18 @@ impl Link {
         // One that names this computer is from before its sign-in: our server signs out a
         // computer that is taken off. One that doesn't count is taken too, so that it isn't
         // brought again.
-        if removal.removed == self.inner.key.public().to_string() {
+        let me = self.inner.key.public().to_string();
+        if removal.removed == me {
             return true;
         }
-        if self.signer_counts(removal) {
-            return self.close(removal, self.inner.phones.apply(removal));
+        match self.inner.phones.apply(removal, &me) {
+            Some(cut) => self.close(removal, cut),
+            // It isn't acted on. Not so for one from an app that names no pairing while the phone
+            // is still in: yes would tell the person that it is gone.
+            None => {
+                removal.by.is_some() || self.inner.phones.pairing_of(&removal.removed).is_none()
+            }
         }
-        // It isn't acted on. Not so for one from an app that names no pairing while the phone is
-        // still in: yes would tell the person that it is gone.
-        removal.by.is_some() || self.inner.phones.pairing_of(&removal.removed).is_none()
     }
 
     /// Closes what a removed phone has open and tells the phones that stay. Returns whether the
@@ -341,6 +334,13 @@ impl Link {
         }
         cut.failed.is_none()
     }
+}
+
+/// Whether a removal that the account lists is one that can be kept. The kept ones are sent to
+/// every phone that connects, so one of any size would shut them all out.
+fn keeps(removal: &Removal) -> bool {
+    removal.removed.parse::<EndpointId>().is_ok()
+        && serde_json::to_vec(removal).is_ok_and(|bytes| bytes.len() <= LARGEST_REMOVAL)
 }
 
 /// Looks at the account while this computer is signed in: at the start, every few minutes, when
@@ -373,7 +373,11 @@ pub async fn keep_fresh(link: Link) {
                 Ok(()) = phones.changed() => {}
             }
         } else {
-            changed.await;
+            // Woken now and then all the same: a list that the disk didn't take is tried again.
+            tokio::select! {
+                () = changed => {}
+                () = sleep(AGAIN) => {}
+            }
         }
     }
 }

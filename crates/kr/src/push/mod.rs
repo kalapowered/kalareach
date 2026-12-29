@@ -327,8 +327,9 @@ impl<O: Out> Pusher<O> {
     fn removed(self: &Arc<Self>, name: String) {
         let at = now();
         let shown = Arc::new(note::removed(&self.hub.machine(), &name, at));
+        let id = format!("removed-{at}-{name}");
         for phone in self.phones() {
-            let name = format!("removed-{at}");
+            let name = id.clone();
             tokio::spawn(self.clone().deliver(phone, shown.clone(), name, PAIRED));
         }
     }

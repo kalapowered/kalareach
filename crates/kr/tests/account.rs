@@ -472,6 +472,13 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
         first.account().devices.iter().any(|d| d.id == second.id() && d.newer && !d.here)
     })
     .await;
+    // Somebody else's removal of its key, from just before the two compare digits, doesn't undo
+    // that afterwards.
+    let stranger = SecretKey::from_bytes(&[31; 32]);
+    let account = testing::book().account(EMAIL).id.clone();
+    let theirs = removal(&account, second.id(), now(), &stranger);
+    testing::book().account(EMAIL).removals.push(theirs);
+    first.core.refresh_account().await.expect("refreshed");
     let letting = first.core.add_phone(second.id(), first.seen.clone());
     let (theirs, ours) = (second.numbers().await, first.numbers().await);
     let same: Vec<&String> = ours.iter().filter(|n| theirs.contains(n)).collect();
@@ -498,6 +505,19 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
         second.account().devices.iter().any(|d| d.id == first.id() && d.here)
     })
     .await;
+
+    // An app of before names no pairings, and a computer takes nothing on the word of a phone
+    // that it removed. Another phone that is in brings such a removal itself.
+    let spare = SecretKey::from_bytes(&[25; 32]);
+    let approved = pairing(&machine, "Riley's iPhone");
+    let approval = grant(&account, &spare, &computer, &approved, now());
+    let approval = sign_grant(&first.key(), approval).expect("signed");
+    assert!(shows(&spare, &computer, approval).await, "approved");
+    machine.remove(&pairing(&machine, "Riley's Pixel"));
+    let gone = removal(&account, spare.public().to_string(), now(), &second.key());
+    testing::book().account(EMAIL).removals.push(gone);
+    first.core.refresh_account().await.expect("refreshed");
+    wait("the computer to be told", || phones(&machine) == 1).await;
 
     // Removing the new phone takes it off the account and off the computer.
     first.core.remove_device(second.id()).await.expect("removed");
@@ -692,6 +712,10 @@ async fn a_phone_removed_on_the_account_is_cut_off_and_cannot_undo_it() {
     // No clock is asked: a removal that names the pairing from before takes nothing away, also
     // one that says it was made tomorrow.
     let tomorrow = now() + 24 * 60 * 60_000;
+    let huge = SecretKey::from_bytes(&[27; 32]).public().to_string();
+    let endless = Door { computer: computer.id.clone(), pairing: "x".repeat(20_000) };
+    let made_up = naming(removal(&account, huge.clone(), now(), &third), vec![endless]);
+    testing::book().account(OWNER).removals.push(made_up);
     let stale = removal(&account, lost.id(), tomorrow, &third);
     testing::book().account(OWNER).removals.push(naming(stale, first_pairing));
     let marker = SecretKey::from_bytes(&[19; 32]).public().to_string();
@@ -700,6 +724,8 @@ async fn a_phone_removed_on_the_account_is_cut_off_and_cannot_undo_it() {
     machine.restart();
     barred(&machine, &marker).await;
     assert_eq!(phones(&machine), 2, "the old removal took the new pairing");
+    let kept = std::fs::read_to_string(machine.home.join(".kalareach").join("phones.json"));
+    assert!(!kept.expect("a list").contains(&huge), "a removal of any size was kept");
 
     // A key that the computer doesn't know is barred too: a lost phone may hold an approval for
     // it that is still good.

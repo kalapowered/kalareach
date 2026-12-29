@@ -94,6 +94,9 @@ struct Written {
     /// Computers and phones that were removed. A grant doesn't bring one of them back.
     removed: Vec<String>,
     removals: Vec<Sent>,
+    /// Removals by phones that aren't this phone's own that it has taken into account: the key
+    /// and when each was made.
+    dropped: Vec<(String, Millis)>,
     devices: Vec<Listed>,
     /// What was signed for the other phones last: a digest, and when.
     given: Option<(String, Millis)>,
@@ -110,6 +113,7 @@ impl Written {
             mine: std::mem::take(&mut self.mine),
             removed: std::mem::take(&mut self.removed),
             removals: std::mem::take(&mut self.removals),
+            dropped: std::mem::take(&mut self.dropped),
             ..Written::default()
         }
     }

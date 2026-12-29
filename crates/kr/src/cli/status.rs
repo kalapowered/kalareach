@@ -89,8 +89,12 @@ fn draw(
         text.push_str(&phone_rows(&status.phones, &all, now, colours));
     }
     for (name, at) in &status.left {
+        let then = match status.account {
+            Some(_) => "type kr sign-out",
+            None => "add it again with kr pair",
+        };
         let line = format!(
-            "{} was removed from your account {}. If that wasn't you, type kr sign-out.",
+            "{} was removed from your account {}. If that wasn't you, {then}.",
             clean(name),
             ago(*at, now)
         );

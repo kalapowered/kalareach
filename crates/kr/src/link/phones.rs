@@ -25,6 +25,9 @@ use tokio::sync::watch;
 
 /// Signed removals that are kept, to tell phones.
 const MOST_REMOVALS: usize = 100;
+/// The most keys that are barred before the account can add none that this computer never let in:
+/// whoever can make removals up could fill the file without end.
+const MOST_BARRED: usize = 1000;
 /// How long `kr status` says that the account removed a phone.
 const LATELY: u64 = 7 * 24 * 60 * 60_000;
 /// How often a connection may rewrite the file only to note when a phone was last seen.
@@ -191,7 +194,10 @@ impl Phones {
         self.write(saved).or_else(|error| {
             tracing::error!("couldn't write {}: {error}", self.file.display());
             match std::fs::remove_file(&self.file) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    self.unsaved.store(true, Ordering::Relaxed);
+                    return Err(error);
+                }
                 _ => {}
             }
             if let Err(error) = self.write(saved) {
@@ -275,26 +281,33 @@ impl Phones {
         state.saved.phones.iter().find(|entry| entry.key == key).map(|entry| entry.pairing.clone())
     }
 
-    /// Acts on a signed removal that a phone brought, which the caller has checked. One that was
-    /// acted on before, or that is older than a pairing that a person made here with its key, does
-    /// nothing. A grant doesn't outrank a removal: it may have come late.
-    pub fn apply(&self, removal: &Removal) -> Cut {
+    /// Acts on a signed removal that a phone brought, which the caller has checked. Nothing if
+    /// its signer no longer counts here. One that was acted on before, or that is older than a
+    /// pairing that a person made here with its key, does nothing. A grant doesn't outrank a
+    /// removal: it may have come late.
+    pub fn apply(&self, removal: &Removal, me: &str) -> Option<Cut> {
         let mut state = self.state();
+        if !signer_counts(&state.saved, removal, me) {
+            return None;
+        }
         // Each phone that passes a removal on signs it again, so the signer doesn't tell two apart.
         let done = state.saved.removals.iter().any(|done| same(done, removal));
         let mut phones = state.saved.phones.iter();
         if done || phones.any(|entry| entry.key == removal.removed && since(entry, removal)) {
-            return Cut::default();
+            return Some(Cut::default());
         }
-        self.take_for(&mut state, removal, |entry| entry.key == removal.removed)
+        Some(self.take_for(&mut state, removal, |entry| entry.key == removal.removed))
     }
 
     /// Acts on a removal that the account lists and that names pairings. Of this computer's, the
     /// one that it names goes, and one from a grant; one that a person made here since, which it
     /// can't have named, stays. A key that isn't on the list gets in on no grant from now on. No
     /// clock is asked.
-    pub fn cut(&self, removal: &Removal, here: &[&str]) -> Cut {
+    pub fn cut(&self, removal: &Removal, me: &str, here: &[&str]) -> Cut {
         let mut state = self.state();
+        if !signer_counts(&state.saved, removal, me) {
+            return Cut::default();
+        }
         let goes = |entry: &Entry| {
             entry.key == removal.removed
                 && (entry.granted || here.contains(&entry.pairing.as_str()))
@@ -304,6 +317,7 @@ impl Phones {
             !phones.iter().any(goes)
         } else {
             state.saved.removed.contains(&removal.removed)
+                || state.saved.removed.len() >= MOST_BARRED
         };
         if nothing {
             return Cut::default();
@@ -337,11 +351,6 @@ impl Phones {
             names: gone.into_iter().map(|entry| entry.name).collect(),
             failed,
         }
-    }
-
-    /// Whether this key was removed here once.
-    pub fn distrusts(&self, key: &str) -> bool {
-        self.state().saved.taken.iter().flatten().any(|removed| removed == key)
     }
 
     /// The phones that the account removed from here in the last week, newest last.
@@ -566,6 +575,21 @@ fn since(entry: &Entry, removal: &Removal) -> bool {
     !entry.granted && removal.made + CLOCKS < entry.paired
 }
 
+/// Whether whoever signed a removal may still remove a phone here: one that was lost, or that
+/// signs in again by mail, must not lock the others out. Asked under the lock that the change is
+/// made in, so that no removal of the signer comes between.
+fn signer_counts(saved: &Saved, removal: &Removal, me: &str) -> bool {
+    match removal.by.iter().flatten().find(|door| door.computer == me) {
+        // It was made with a pairing here, and counts only while that pairing is in.
+        Some(door) => {
+            let mut phones = saved.phones.iter();
+            phones.any(|entry| entry.key == removal.signer && entry.pairing == door.pairing)
+        }
+        // It names none: not from a key that was removed here once.
+        None => !saved.taken.iter().flatten().any(|key| *key == removal.signer),
+    }
+}
+
 /// Whether two are the same removal, whoever passed it on.
 fn same(one: &Removal, other: &Removal) -> bool {
     one.account == other.account && one.removed == other.removed && one.made == other.made
@@ -604,6 +628,37 @@ mod tests {
     use super::*;
     use kr_net::iroh::SecretKey;
 
+    fn new_phone(name: &str) -> NewPhone {
+        NewPhone {
+            key: SecretKey::generate().public(),
+            pairing: name.into(),
+            name: name.into(),
+            system: String::new(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_that_the_disk_would_not_take_is_written_once_it_does() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("kr-unsaved-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("phones.json");
+        let phones = Phones::load(file.clone()).unwrap();
+        phones.add(&new_phone("removed")).unwrap();
+        let mode = |bits| {
+            let permissions = std::fs::Permissions::from_mode(bits);
+            std::fs::set_permissions(&folder, permissions).unwrap();
+        };
+        // No file there can be written or deleted.
+        mode(0o500);
+        assert!(phones.remove("removed").is_none());
+        mode(0o700);
+        phones.save_again();
+        assert!(Phones::load(file).unwrap().list("").is_empty(), "it is back");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn a_removal_that_cannot_be_written_holds_after_a_restart() {
         let folder = std::env::temp_dir().join(format!("kr-removal-{}", std::process::id()));
@@ -611,13 +666,7 @@ mod tests {
         let file = folder.join("phones.json");
         let phones = Phones::load(file.clone()).unwrap();
         for name in ["kept", "removed"] {
-            let phone = NewPhone {
-                key: SecretKey::generate().public(),
-                pairing: name.into(),
-                name: name.into(),
-                system: String::new(),
-            };
-            phones.add(&phone).unwrap();
+            phones.add(&new_phone(name)).unwrap();
         }
         // No new list can be written, as on a full disk.
         std::fs::create_dir(file.with_extension("new")).unwrap();

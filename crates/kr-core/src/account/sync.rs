@@ -29,6 +29,8 @@ const RENEW: Millis = 7 * 24 * 60 * 60_000;
 const AGAIN: Duration = Duration::from_secs(15);
 /// For each step of reaching a computer.
 const STEP: Duration = Duration::from_secs(10);
+/// Removals by other people's phones that are remembered as taken into account.
+const MOST_DROPPED: usize = 200;
 
 /// Goes on for as long as the core does.
 pub(crate) async fn keep_fresh(shared: Arc<Shared>) {
@@ -150,11 +152,19 @@ pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
         }
         if !trusted {
             // A removed phone isn't one of this phone's own any more, whoever removed it: that
-            // only takes away. Its removals of others count for nothing from here on.
-            let own = written.mine.iter().any(|phone| phone.key == removal.removed);
+            // only takes away. Its removals of others count for nothing from here on. Once only:
+            // the person may compare digits with it again.
+            let seen = (removal.removed.clone(), removal.made);
+            let new = !written.dropped.contains(&seen);
             drop(written);
-            if own {
-                change(shared, |written| written.mine.retain(|phone| phone.key != removal.removed));
+            if new {
+                change(shared, |written| {
+                    written.mine.retain(|phone| phone.key != removal.removed);
+                    written.dropped.push(seen);
+                    if written.dropped.len() > MOST_DROPPED {
+                        written.dropped.remove(0);
+                    }
+                });
             }
             return false;
         }
@@ -239,7 +249,12 @@ pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Tro
     };
     let removal = sign_removal(shared.net.key(), removal)
         .ok_or_else(|| Trouble::here("That can't be removed."))?;
-    server.remove(shared.net.key(), &signed.at, &removal).await.map_err(trouble)?;
+    // Our server hears only of the pairings on computers that are on the account.
+    let mut said = removal.clone();
+    if let Some(by) = &mut said.by {
+        by.retain(|door| computers.contains_key(&door.computer));
+    }
+    server.remove(shared.net.key(), &signed.at, &said).await.map_err(trouble)?;
     // Every computer has to hear that a phone is gone: those that this phone is in from it, and
     // the others on the account are asked to look.
     let mut waiting = if computer { Vec::new() } else { paired(shared, device) };
@@ -334,7 +349,10 @@ async fn reach(shared: &Arc<Shared>, computer: &str, removal: &Removal) -> Reach
         let listed = written.devices.iter().any(|device| device.key == computer);
         (listed, written.removed.iter().any(|removed| removed == computer))
     };
-    if listed {
+    // A computer acts on a removal that names no pairing, from an app of before, only when a
+    // phone that it knows brings it. Looking at the account doesn't do that.
+    let brings = removal.at.is_none() && shared.remote(computer).is_ok();
+    if listed && !brings {
         match look(shared, computer).await {
             Reach::No => {}
             done => return done,

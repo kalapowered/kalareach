@@ -25,7 +25,7 @@ const MOST: usize = 20;
 const TIMEOUT: Duration = Duration::from_secs(8);
 const MOST_LOOKUP: usize = 64 * 1024;
 /// The largest one is an account with all that its phones signed.
-const MOST_ANSWER: usize = 1024 * 1024;
+const MOST_ANSWER: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum IntroError {
