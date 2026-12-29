@@ -132,7 +132,7 @@ fn detach() -> std::io::Result<()> {
 /// process to become another program.
 #[cfg(windows)]
 pub fn replace_main() -> std::io::Result<()> {
-    start_main(&paths::bin(), &["main", "--replace"])
+    start_main(&paths::this_kr(), &["main", "--replace"])
 }
 
 #[cfg(windows)]

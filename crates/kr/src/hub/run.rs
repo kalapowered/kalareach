@@ -80,8 +80,9 @@ fn prepare() -> anyhow::Result<Option<File>> {
         system::make_private(&folder)?;
     }
     let lock = File::options().create(true).truncate(false).write(true).open(paths::main_lock())?;
-    // Windows can't turn one main process into its successor, so that one waits for the lock.
-    if cfg!(windows) && std::env::args().any(|arg| arg == "--replace") {
+    // One that takes over waits for the lock. Windows can't turn one main process into its
+    // successor, and elsewhere a child that was just being started may still hold it.
+    if std::env::args().any(|arg| arg == "--replace") {
         lock.lock()?;
     } else {
         match lock.try_lock() {

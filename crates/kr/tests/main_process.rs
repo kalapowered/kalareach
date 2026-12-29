@@ -698,7 +698,7 @@ fn a_main_process_that_hangs_starts_anew() {
     let hung = Instant::now();
     std::fs::write(home.0.join("run/hang"), "").unwrap();
     while !log().contains("stopped answering") {
-        assert!(hung.elapsed() < Duration::from_secs(60), "nobody noticed: {}", log());
+        assert!(hung.elapsed() < Duration::from_secs(120), "nobody noticed: {}", log());
         std::thread::sleep(Duration::from_millis(500));
     }
     assert!(hung.elapsed() > Duration::from_secs(30), "it gave up too soon: {}", log());

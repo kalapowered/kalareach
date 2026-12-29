@@ -11,10 +11,15 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 const EVERY: Duration = Duration::from_secs(5);
-/// How long each ask in turn waits, 30 seconds together: longer each time, for a computer that is
-/// only busy. So a hang is over within 35 seconds.
-const PATIENCE: [Duration; 3] =
-    [Duration::from_secs(5), Duration::from_secs(10), Duration::from_secs(15)];
+/// How long each ask in turn waits, longer each time, for a computer that is only busy. The last is
+/// short and looks once more right before the end: an ask that failed at once says nothing about the
+/// time since. So a hang is over within 40 seconds.
+const PATIENCE: [Duration; 4] = [
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(15),
+    Duration::from_secs(5),
+];
 /// An ask that ends this much later than it was waited for says that this thread didn't run
 /// either: the computer slept, or somebody stopped the process.
 const LATE: Duration = Duration::from_secs(3);
