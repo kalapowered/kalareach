@@ -255,4 +255,16 @@ fn what_a_program_leaves_unread_never_reaches_the_shell() {
     screen.type_in("echo done\r");
     screen.until("done");
     assert!(!screen.text().contains("LEAKED"), "{}", screen.text());
+
+    // One that runs behind another still runs, but it isn't the one that reads.
+    screen.type_in("start /b ping -n 100 127.0.0.1 >nul\r");
+    let behind = session.wait_for("ping behind", |info| info.front != info.shell).front;
+    screen.type_in("findstr word\r");
+    session.wait_for("findstr before it", |info| ![info.shell, behind].contains(&info.front));
+    let error = main.type_to(behind, b"a word astray\r").unwrap_err();
+    assert_eq!(error.to_string(), "gone");
+    screen.type_in("\x1a\r");
+    screen.type_in("echo after\r");
+    screen.until("after");
+    assert!(!screen.text().contains("astray"), "{}", screen.text());
 }
