@@ -372,7 +372,8 @@ private fun RunMark(state: RunState, exit: Int?, took: ULong?) {
 @Composable
 private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, asked: RunAsk?) {
     ToolRow(
-        Icons.Outlined.PlayCircle, ran.title, ran.detail.takeIf { it != ran.title },
+        // "Ran npm test" has said "npm test": the title gets the room.
+        Icons.Outlined.PlayCircle, ran.title, ran.detail.takeIf { !" ${ran.title} ".contains(" $it ") },
         trailing = { if (asked != null) AskMark(asked) else RunMark(ran.state, ran.exit, ran.took) },
         content = if (ran.output.isBlank() && !ran.more) null else {
             { Output(store, item.id, ran.output, ran.more) }
