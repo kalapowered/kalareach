@@ -18,11 +18,14 @@ struct ConversationPane: View {
     @State private var atEnd = true
     @State private var typing = false
 
+    /// Counts what the person did that moves a full-screen program's cursor.
+    @State private var acted = 0
+
     var body: some View {
         Group {
             if let commands {
                 if let screen = store.screen {
-                    ScreenPane(store: store, screen: screen, session: session)
+                    ScreenPane(store: store, screen: screen, session: session, acted: acted)
                 } else {
                     ItemList(
                         store: store, session: session, commands: commands, openTerminal: openTerminal,
@@ -37,7 +40,12 @@ struct ConversationPane: View {
             if commands == nil { commands = Commands(model: model, ref: store.ref) }
         }
         .onChange(of: session) { _, _ in commands?.reload() }
-        .onChange(of: typing) { _, typing in model.typing = typing }
+        .onChange(of: typing) { _, typing in
+            model.typing = typing
+            acted += 1
+        }
+        .onChange(of: store.sending.count) { acted += 1 }
+        .onChange(of: commands?.onItsWay) { acted += 1 }
         .onChange(of: visible) { _, visible in if !visible { typing = false } }
     }
 

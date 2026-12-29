@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 // A full-screen program such as nano: its screen as text, its own commands in one row, the arrows,
-// and the bar to type into it. A tap moves the cursor there.
+// and the bar to type into it. A tap moves the cursor there, and the view follows the cursor unless
+// a hand has just moved it.
 
 package to.kala.reach.ui.session
 
 import android.icu.lang.UCharacter
 import android.icu.lang.UProperty
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,12 +30,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -75,6 +82,7 @@ import kotlinx.coroutines.launch
 import org.connectbot.terminal.VTermKey
 import to.kala.reach.ui.terminal.Arrow
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScreenPane(
     model: AppModel,
@@ -87,12 +95,20 @@ fun ScreenPane(
     val p = kala
     val screen = store.screen
     val front = session.front
-    fun press(key: String) = model.core.press(store.ref.machine, store.ref.session, front, listOf(key))
+    val hand = remember { Hand() }
+    // Counts what the person did that moves the cursor, after which the view follows again.
+    var acted by remember { mutableIntStateOf(0) }
+    val typing = WindowInsets.isImeVisible
+    LaunchedEffect(typing, store.sending.size, commands.sending, acted) { hand.scrolled = 0 }
+    fun press(key: String) {
+        acted++
+        model.core.press(store.ref.machine, store.ref.session, front, listOf(key))
+    }
     Column(modifier) {
         Column(Modifier.weight(1f).fillMaxWidth()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (screen != null) {
-                    Rows(model, store, front, screen)
+                    Rows(model, store, front, screen, hand, acted)
                 } else {
                     // Until the program's text arrives, say so and offer the terminal, which has it now.
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -157,7 +173,14 @@ private fun keyElsewhere(id: String, editing: Boolean): Boolean {
  * scrolls the program.
  */
 @Composable
-private fun Rows(model: AppModel, store: ConversationStore, front: ULong, screen: ScreenText) {
+private fun Rows(
+    model: AppModel,
+    store: ConversationStore,
+    front: ULong,
+    screen: ScreenText,
+    hand: Hand,
+    acted: Int,
+) {
     val p = kala
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -166,21 +189,38 @@ private fun Rows(model: AppModel, store: ConversationStore, front: ULong, screen
     lines.count = screen.rows.take(last + 1).size
     var height by remember { mutableIntStateOf(0) }
     val past = remember(front) {
-        PastEnd(with(density) { 44.dp.toPx() }) { direction ->
+        PastEnd(with(density) { 44.dp.toPx() }, hand) { direction ->
             val half = (height / with(density) { 20.dp.toPx() } / 2).toInt().coerceAtLeast(1)
             model.core.scroll(store.ref.machine, store.ref.session, front, direction * half)
         }
     }
     val scope = rememberCoroutineScope()
-    fun move(cell: Pair<Int, Int>) =
+    fun move(cell: Pair<Int, Int>) {
+        hand.scrolled = 0
         model.core.moveCursor(store.ref.machine, store.ref.session, front, cell.first.toUInt(), cell.second.toUInt())
+    }
+    val across = rememberScrollState()
+    // The cursor's line comes into view when it moves or the room changes.
+    LaunchedEffect(screen.cursor, height, acted) {
+        // Once the lines are laid out.
+        withFrameNanos {}
+        val cursor = screen.cursor ?: return@LaunchedEffect
+        if (across.isScrollInProgress || hand.busy) return@LaunchedEffect
+        val (top, bottom) = lines.span(cursor.row.toInt(), cursor.col.toInt()) ?: return@LaunchedEffect
+        val margin = bottom - top
+        if (top < across.value) {
+            across.scrollTo(top - margin)
+        } else if (bottom > across.value + height) {
+            across.scrollTo(bottom + margin - height)
+        }
+    }
 
     Column(
         Modifier
             .fillMaxSize()
             .onSizeChanged { height = it.height }
             .nestedScroll(past)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(across)
             .onPlaced { lines.all = it }
             .pointerInput(front) {
                 awaitEachGesture {
@@ -192,6 +232,7 @@ private fun Rows(model: AppModel, store: ConversationStore, front: ULong, screen
                     if (up != null) {
                         lines.cell(up.position)?.let(::move)
                     } else if (!taken) {
+                        hand.holds = true
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         var sent = lines.cell(down.position)?.also(::move)
                         var sentAt = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
@@ -211,6 +252,7 @@ private fun Rows(model: AppModel, store: ConversationStore, front: ULong, screen
                                 sentAt = now
                             }
                         }
+                        hand.holds = false
                         val last = wanted.takeIf { it != sent }
                         if (last != null) scope.launch {
                             delay((sentAt + MOVE_EVERY_MS - now).coerceIn(0, MOVE_EVERY_MS))
@@ -248,12 +290,32 @@ private fun Rows(model: AppModel, store: ConversationStore, front: ULong, screen
 
 private const val MOVE_EVERY_MS = 120L
 
+/** A hand on the lines: the view isn't moved under it, nor just after it has moved them. */
+private class Hand {
+    var holds = false
+
+    /** When a hand last scrolled, by the uptime clock. */
+    var scrolled = 0L
+    val busy get() = holds || SystemClock.uptimeMillis() - scrolled < 2_000
+}
+
 /** Where each line was drawn, to tell which row and column a finger is on. */
 private class Lines {
     var all: LayoutCoordinates? = null
     var count = 0
     val places = HashMap<Int, LayoutCoordinates>()
     val layouts = HashMap<Int, TextLayoutResult>()
+
+    /** The top and the bottom of the line that a column of a row is drawn on, from the first row. */
+    fun span(row: Int, col: Int): Pair<Int, Int>? {
+        val column = all?.takeIf { it.isAttached } ?: return null
+        val place = places[row]?.takeIf { it.isAttached } ?: return null
+        val layout = layouts[row] ?: return null
+        val top = column.localPositionOf(place, Offset.Zero).y
+        // A long line is wrapped, so the column may be further down in it.
+        val line = layout.getLineForOffset(offsetOf(layout.layoutInput.text.text, col).coerceAtMost(layout.layoutInput.text.length))
+        return (top + layout.getLineTop(line)).toInt() to (top + layout.getLineBottom(line)).toInt()
+    }
 
     fun cell(finger: Offset): Pair<Int, Int>? {
         val column = all ?: return null
@@ -272,11 +334,16 @@ private class Lines {
 }
 
 /** Tells a pull past the top (-1) or the bottom (1) of what is shown, once for each pull. */
-private class PastEnd(private val enough: Float, private val scroll: (Int) -> Unit) : NestedScrollConnection {
+private class PastEnd(
+    private val enough: Float,
+    private val hand: Hand,
+    private val scroll: (Int) -> Unit,
+) : NestedScrollConnection {
     private var beyond = 0f
 
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
         if (source == NestedScrollSource.UserInput) {
+            hand.scrolled = SystemClock.uptimeMillis()
             // A pull that comes back and moves the lines again is taken back.
             if (consumed.y * beyond < 0) beyond = 0f
             beyond += available.y
