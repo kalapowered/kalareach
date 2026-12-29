@@ -100,9 +100,10 @@ struct WelcomeView: View {
 
     private var install: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            HStack(spacing: Space.l) {
-                system("macOS or Linux", on: !windows) { windows = false }
-                system("Windows", on: windows) { windows = true }
+            // One above the other when the words are too large to sit side by side.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.l) { systems }
+                VStack(alignment: .leading, spacing: 0) { systems }
             }
             .padding(.top, Space.xs)
 
@@ -162,6 +163,12 @@ struct WelcomeView: View {
             try? await Task.sleep(for: .seconds(1.6))
             copied = false
         }
+    }
+
+    @ViewBuilder
+    private var systems: some View {
+        system("macOS or Linux", on: !windows) { windows = false }
+        system("Windows", on: windows) { windows = true }
     }
 
     private func system(_ title: String, on: Bool, pick: @escaping () -> Void) -> some View {
