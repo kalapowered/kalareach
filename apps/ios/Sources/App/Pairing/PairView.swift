@@ -20,6 +20,8 @@ struct PairView: View {
     @State private var odd = false
     /// The code was typed, so the screen stays as it was while it connects.
     @State private var byHand = false
+    /// Closed while it was still pairing: the computer is listed, and nothing else moves.
+    @State private var closed = false
     @FocusState private var focused: Bool
 
     private var busy: Bool { step != nil && failure == nil }
@@ -37,7 +39,10 @@ struct PairView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                RoundButton(symbol: "xmark", label: "Close") { dismiss() }
+                RoundButton(symbol: "xmark", label: "Close") {
+                    closed = true
+                    dismiss()
+                }
                     .accessibilityIdentifier("close-pairing")
                 Spacer()
             }
@@ -60,7 +65,10 @@ struct PairView: View {
                             .disabled(busy)
                         }
                         if focused, Scanner.hasCamera {
-                            Button("Scan instead") { focused = false }
+                            Button("Scan instead") {
+                                focused = false
+                                askForCamera()
+                            }
                                 .buttonStyle(.plainLink)
                         }
                     }
@@ -243,16 +251,17 @@ struct PairView: View {
         case .typing:
             focused = true
         case .camera:
-            if Scanner.hasCamera, camera == .notDetermined {
-                Task {
-                    _ = await AVCaptureDevice.requestAccess(for: .video)
-                    camera = AVCaptureDevice.authorizationStatus(for: .video)
-                }
-            } else if !Scanner.hasCamera {
-                focused = true
-            }
+            if Scanner.hasCamera { askForCamera() } else { focused = true }
         case .link(let text):
             link = text
+        }
+    }
+
+    private func askForCamera() {
+        guard camera == .notDetermined else { return }
+        Task {
+            _ = await AVCaptureDevice.requestAccess(for: .video)
+            camera = AVCaptureDevice.authorizationStatus(for: .video)
         }
     }
 
@@ -304,6 +313,7 @@ struct PairView: View {
     }
 
     private func finish() {
+        guard !closed else { return }
         model.tab = .machines
         model.path = []
         model.justPaired = true
@@ -362,36 +372,40 @@ struct NotificationsOffer: View {
     @State private var height: CGFloat = 320
 
     var body: some View {
-        VStack(spacing: Space.m) {
-            Image(systemName: "bell.badge")
-                .font(.system(size: 34, weight: .medium))
-                .foregroundStyle(.amberText)
-                .padding(.top, Space.l)
-            Text("Answer from your lock screen")
-                .font(Type.machineName)
-                .multilineTextAlignment(.center)
-            Text("KalaReach can tell you when something on your computer waits for you, so you can allow or deny it there.")
-                .font(Type.second)
-                .foregroundStyle(.inkSecond)
-                .multilineTextAlignment(.center)
-            VStack(spacing: 0) {
-                Button("Turn on notifications") {
-                    Task {
-                        await Notifications.ask()
-                        dismiss()
+        // It scrolls when large text makes it taller than the screen.
+        ScrollView {
+            VStack(spacing: Space.m) {
+                Image(systemName: "bell.badge")
+                    .font(.system(size: 34, weight: .medium))
+                    .foregroundStyle(.amberText)
+                    .padding(.top, Space.l)
+                Text("Answer from your lock screen")
+                    .font(Type.machineName)
+                    .multilineTextAlignment(.center)
+                Text("KalaReach can tell you when something on your computer waits for you, so you can allow or deny it there.")
+                    .font(Type.second)
+                    .foregroundStyle(.inkSecond)
+                    .multilineTextAlignment(.center)
+                VStack(spacing: 0) {
+                    Button("Turn on notifications") {
+                        Task {
+                            await Notifications.ask()
+                            dismiss()
+                        }
                     }
+                    .buttonStyle(.primary)
+                    .accessibilityIdentifier("allow-notifications")
+                    Button("Not now") { dismiss() }
+                        .buttonStyle(.plainLink)
+                        .accessibilityIdentifier("not-now")
                 }
-                .buttonStyle(.primary)
-                .accessibilityIdentifier("allow-notifications")
-                Button("Not now") { dismiss() }
-                    .buttonStyle(.plainLink)
-                    .accessibilityIdentifier("not-now")
             }
+            .padding(.horizontal, Space.page)
+            .padding(.bottom, Space.s)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
-        .padding(.horizontal, Space.page)
-        .padding(.bottom, Space.s)
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .scrollBounceBehavior(.basedOnSize)
         .presentationDetents([.height(height)])
         .presentationBackground(Color.sheet)
     }

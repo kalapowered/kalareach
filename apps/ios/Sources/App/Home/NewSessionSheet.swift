@@ -230,6 +230,9 @@ struct NewSessionSheet: View {
             ?? (lastApp == "" ? nil : card.apps.first { $0.agent }?.id)
         folder = UserDefaults.standard.string(forKey: "start.folder.\(machine)")
         folders = []
+        matches = []
+        other = ""
+        choosingOther = false
         let recent = (try? await model.core.folders(machine: machine, like: "")) ?? []
         folders = recent
         if let folder, !recent.contains(folder) { folders.insert(folder, at: 0) }
