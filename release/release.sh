@@ -149,6 +149,8 @@ target=${RELEASE_TARGET:-$WORK/target}
     export KR_VERSION=$version MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_TARGET_DIR=$target
     # Folders of this computer don't belong in the program.
     remap="--remap-path-prefix=$WORK/src=/kr --remap-path-prefix=$target=/target"
+    # With the rust-src component, the standard library's paths are the local ones.
+    remap="$remap --remap-path-prefix=$(rustc --print sysroot)=/rust"
     export RUSTFLAGS="$remap --remap-path-prefix=$cargo_home=/cargo"
     export CFLAGS="-ffile-prefix-map=$WORK/src=/kr -ffile-prefix-map=$cargo_home=/cargo"
     ${BUILD_WRAPPER:-} cargo build --release --locked -p kr \
@@ -169,6 +171,7 @@ ${BUILD_SETUP:-}
 cd '$BUILD_DIR/src'
 export KR_VERSION=$version CARGO_TARGET_DIR='$BUILD_DIR/target' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
 remap="--remap-path-prefix=$BUILD_DIR/src=/kr --remap-path-prefix=$BUILD_DIR/target=/target"
+remap="\$remap --remap-path-prefix=\$(rustc --print sysroot)=/rust"
 export RUSTFLAGS="\$remap --remap-path-prefix=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
 export CFLAGS="-ffile-prefix-map=$BUILD_DIR/src=/kr -ffile-prefix-map=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
 cargo zigbuild --release --locked -p kr --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
