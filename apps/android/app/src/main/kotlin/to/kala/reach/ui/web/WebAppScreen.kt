@@ -74,8 +74,13 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
     var canGoBack by remember { mutableStateOf(false) }
     val name = model.card(machine)?.machine?.name.orEmpty()
 
+    val oldView = stringResource(R.string.update_web_view)
     LaunchedEffect(machine, port, attempt) {
         failed = null
+        if (!WebStores.separate()) {
+            failed = oldView
+            return@LaunchedEffect
+        }
         try {
             app = model.core.openWebApp(machine, port.toUShort())
         } catch (e: Exception) {
@@ -180,10 +185,7 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                             loadUrl(open.url(path))
                         }
                     },
-                    onRelease = {
-                        WebStores.leave(it, model.prefs)
-                        it.destroy()
-                    },
+                    onRelease = { it.destroy() },
                     modifier = Modifier.fillMaxSize().testTag("web"),
                 )
             }

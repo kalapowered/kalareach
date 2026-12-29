@@ -16,7 +16,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Prefs
-import to.kala.reach.model.WebStores
 import to.kala.reach.push.Notifications
 import to.kala.reach.push.PushSetup
 import to.kala.reach.push.Unanswered
@@ -71,7 +70,6 @@ class ReachApp : Application() {
         CoreFactory.prepare(this)
         Notifications.channels(this)
         Unanswered.report(this)
-        WebStores.clearLeft(this, prefs)
         // Copies for messages that were never sent, left by a process that has ended.
         File(cacheDir, "outgoing").deleteRecursively()
     }

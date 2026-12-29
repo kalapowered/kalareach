@@ -244,6 +244,7 @@
     <string name="waiting_line">%1$s · %2$s</string>
     <string name="wants_permission">Wants your permission</string>
     <string name="web_app">Web app</string>
+    <string name="update_web_view">Update Android System WebView to open web apps.</string>
     <string name="when_finishes">When work finishes</string>
     <string name="when_needs_me">When something needs me</string>
     <string name="when_needs_me_note">Allow or deny from the lock screen</string>
