@@ -9,6 +9,8 @@ import SwiftUI
 struct Composer: View {
     let store: ConversationStore
     let session: Session?
+    /// False while the program is still starting: what is sent then would answer its first question.
+    let ready: Bool
     @Binding var focused: Bool
 
     @Environment(AppModel.self) private var model
@@ -112,21 +114,21 @@ struct Composer: View {
     }
 
     private var sendButton: some View {
-        let ready = store.canSend
+        let on = store.canSend && ready
         return Button {
             store.send(when: .queue)
         } label: {
             Image(systemName: agent ? "arrow.up" : "return")
                 .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(ready ? Color.onSage : Color.inkThird)
+                .foregroundStyle(on ? Color.onSage : Color.inkThird)
                 .frame(width: 34, height: 34)
-                .background(ready ? Color.sageFill : Color.fill, in: Circle())
+                .background(on ? Color.sageFill : Color.fill, in: Circle())
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle(scale: 0.92))
-        .disabled(!ready)
-        .animation(Motion.fade, value: ready)
+        .disabled(!on)
+        .animation(Motion.fade, value: on)
         .accessibilityLabel(agent ? "Send" : "Run")
         .accessibilityIdentifier("send")
     }

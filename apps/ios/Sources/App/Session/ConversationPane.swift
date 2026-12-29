@@ -24,7 +24,9 @@ struct ConversationPane: View {
                 if let screen = store.screen {
                     ScreenPane(store: store, screen: screen, session: session)
                 } else {
-                    ItemList(store: store, session: session, commands: commands, atEnd: $atEnd)
+                    ItemList(
+                        store: store, session: session, commands: commands, openTerminal: openTerminal,
+                        atEnd: $atEnd)
                 }
             } else {
                 Color.clear
@@ -43,8 +45,17 @@ struct ConversationPane: View {
         if case .working = session?.state { true } else { false }
     }
 
+    /// An empty shell shows its programs as big buttons, so the row of commands stays away.
+    private var showsStarts: Bool {
+        guard let commands, store.screen == nil, store.loaded, store.items.isEmpty, store.sending.isEmpty else {
+            return false
+        }
+        return session?.isAgent != true && !commands.starts.isEmpty
+    }
+
     private var bottom: some View {
         let cards = model.cards(for: store.ref)
+        let starting = model.startingName(store.ref)
         return VStack(spacing: Space.xxs) {
             ProblemLine()
             // With the keyboard up only the commands and the bar stay. A half-written message keeps the
@@ -74,12 +85,12 @@ struct ConversationPane: View {
                     .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
             // The commands make room while the person reads back.
-            if let commands, typing || atEnd || store.screen != nil {
+            if let commands, starting == nil, !showsStarts, typing || atEnd || store.screen != nil {
                 CommandRow(commands: commands, working: working && cards.isEmpty)
                     .transition(.opacity)
                     .fillAlert(commands)
             }
-            Composer(store: store, session: session, focused: $typing)
+            Composer(store: store, session: session, ready: starting == nil, focused: $typing)
         }
         .padding(.top, Space.xxs)
         .padding(.bottom, Space.xs)
@@ -128,8 +139,10 @@ private struct ItemList: View {
     let store: ConversationStore
     let session: Session?
     let commands: Commands
+    let openTerminal: () -> Void
     @Binding var atEnd: Bool
 
+    @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var position = ScrollPosition(edge: .bottom)
     /// Something arrived while the person was reading further up.
@@ -157,7 +170,9 @@ private struct ItemList: View {
                 if let since = workingSince {
                     WorkingLine(name: session?.displayName ?? "", since: since)
                 }
-                if !store.loaded, store.items.isEmpty {
+                if let name = model.startingName(store.ref) {
+                    StartingLine(name: name, openTerminal: openTerminal)
+                } else if !store.loaded, store.items.isEmpty {
                     QuietLine(text: "Getting the conversation", busy: true)
                         .frame(maxWidth: .infinity)
                 } else if store.items.isEmpty, store.sending.isEmpty {
@@ -258,9 +273,39 @@ private struct ItemList: View {
     }
 }
 
+/// A program that was started and isn't ready. Some ask something first, and only the terminal
+/// shows that.
+private struct StartingLine: View {
+    let name: String
+    let openTerminal: () -> Void
+    @State private var late = false
+
+    var body: some View {
+        VStack(spacing: Space.s) {
+            QuietLine(text: "Starting \(name)", busy: true)
+            if late {
+                Text("If it asks something first, answer in the terminal.")
+                    .font(Type.second)
+                    .foregroundStyle(.inkThird)
+                    .multilineTextAlignment(.center)
+                Button("Open Terminal", action: openTerminal)
+                    .buttonStyle(CapsuleStyle(kind: .quiet, height: 44, wide: false))
+                    .accessibilityIdentifier("starting-terminal")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, Space.xl)
+        .task {
+            try? await Task.sleep(for: .seconds(5))
+            late = true
+        }
+    }
+}
+
 private struct EmptyConversation: View {
     let session: Session?
     let commands: Commands
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(spacing: Space.m) {
@@ -271,8 +316,12 @@ private struct EmptyConversation: View {
             if session?.isAgent != true, !commands.starts.isEmpty {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xs), GridItem(.flexible())], spacing: Space.xs) {
                     ForEach(commands.starts) { command in
-                        Button(command.name) { commands.run(command) }
-                            .buttonStyle(CapsuleStyle(kind: .quiet, height: 52))
+                        Button { commands.run(command) } label: {
+                            Text(command.name)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .buttonStyle(CapsuleStyle(kind: .quiet, height: 52))
                             .accessibilityIdentifier("start-\(command.id)")
                     }
                 }

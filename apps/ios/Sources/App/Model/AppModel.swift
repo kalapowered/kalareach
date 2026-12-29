@@ -66,6 +66,9 @@ final class AppModel {
     /// The keyboard is up for a session, so a sheet must not jump in front of the typing.
     var typing = false
 
+    /// What this phone just started, by session, until that program is in front there.
+    private var starting: [SessionRef: String] = [:]
+
     @ObservationIgnored private var watch: Watch?
     @ObservationIgnored private var stores: [SessionRef: ConversationStore] = [:]
 
@@ -73,7 +76,10 @@ final class AppModel {
         self.core = core
         machines = core.machines()
         watch = core.watchMachines(listener: MachinesRelay(
-            { [weak self] cards in self?.machines = cards },
+            { [weak self] cards in
+                self?.machines = cards
+                self?.arrived()
+            },
             over: { [weak self] ask, over in self?.ended[ask] = over }))
     }
 
@@ -114,6 +120,20 @@ final class AppModel {
     /// Coming back to the app shows again what was put aside.
     func bringBackAll() { putAside = [] }
 
+    /// The name of a program that is on its way in a session: started from this phone and not yet in
+    /// front, or an agent in front that hasn't said what it can do. Claude Code is so until its
+    /// question about a new folder is answered.
+    func startingName(_ ref: SessionRef) -> String? {
+        let session = session(ref)
+        if let session, session.isAgent, session.commands.isEmpty { return session.displayName }
+        guard let app = starting[ref], session?.app != app else { return nil }
+        return card(ref.machine)?.apps.first { $0.id == app }?.name
+    }
+
+    private func arrived() {
+        for (ref, app) in starting where session(ref)?.app == app { starting[ref] = nil }
+    }
+
     // MARK: Conversations
 
     /// One store per session, so that coming back shows what was there at once.
@@ -147,7 +167,17 @@ final class AppModel {
     func start(machine: String, app: String?, folder: String?, window: Bool) async throws {
         let id = try await core.start(machine: machine, app: app, folder: folder, window: window)
         newSession = nil
-        open(SessionRef(machine: machine, session: id))
+        let ref = SessionRef(machine: machine, session: id)
+        if let app, app != "shell" {
+            starting[ref] = app
+            arrived()
+            // A program that ended at once never shows in front. What it printed does.
+            Task {
+                try? await Task.sleep(for: .seconds(10))
+                starting[ref] = nil
+            }
+        }
+        open(ref)
     }
 
     /// What ending a session would stop, or nothing if nothing runs in it.
