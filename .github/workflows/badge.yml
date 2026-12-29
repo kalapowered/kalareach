@@ -13,10 +13,7 @@ on:
 permissions:
   contents: read
 
-# One after the other, so that an older answer never comes last.
-concurrency:
-  group: checks
-
+# No concurrency group: a run that one cancels shows as "failing" on the badge.
 jobs:
   newest:
     runs-on: ubuntu-24.04
