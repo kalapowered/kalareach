@@ -700,6 +700,73 @@ def no_main(r):
         raise Failed(f"{why}: {r.state()} {r.info()} {files}")
 
 
+def background_ask(r):
+    """A subagent in the background asks while its conversation rests: a phone gets the question,
+    unless a key is pressed at the desk first, and then the desk does."""
+    if WINDOWS:
+        print("      skipped: the window at the desk is a Unix terminal")
+        return
+    import fcntl
+    import pty
+    import termios
+
+    desk, far = pty.openpty()
+    fcntl.ioctl(far, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+    window = subprocess.Popen([r.kr, "open", r.session], stdin=far, stdout=far, stderr=far,
+                              env=r.env | {"SHELL": "/bin/sh"}, start_new_session=True)
+    os.close(far)
+
+    def drain():
+        try:
+            while os.read(desk, 65536):
+                pass
+        except OSError:
+            pass
+
+    threading.Thread(target=drain, daemon=True).start()
+
+    def key():
+        # To the right of an empty prompt: nothing happens, but somebody was there.
+        os.write(desk, b"\x1b[C")
+
+    def helper(name):
+        r.say("Use the Agent tool once, with run_in_background true and subagent_type "
+              f"general-purpose. Its whole task: run the {TOOL} command `{touch(name)}`, then say "
+              "done. After you have started it, reply only STARTED and don't wait for it.")
+
+    def permissions():
+        return [a for a in r.asks() if a["what"]["is"] == "permission"]
+
+    try:
+        time.sleep(2)
+        key()
+        helper("left-alone.txt")
+        ask = r.wait("the helper's question on the phone", permissions, 90)[0]
+        got = r.answer(ask, **{"is": "allow"})
+        check(got["got"] == "done", f"allow: {got}")
+        r.wait("its file", lambda: r.exists("left-alone.txt"), 30)
+        r.finished()
+
+        # Somebody who goes on typing gets the dialog at the desk, and no phone is asked.
+        key()
+        helper("at-desk.txt")
+
+        def at_desk():
+            key()
+            time.sleep(1)
+            check(not permissions(), "a phone was asked while the desk was busy")
+            return "doyouwanttoproceed" in "".join(r.screen().split()).lower()
+
+        r.wait("the dialog at the desk", at_desk, 90)
+        os.write(desk, b"\r")
+        r.wait("its file", lambda: r.exists("at-desk.txt"), 30)
+        r.finished()
+    finally:
+        window.kill()
+        window.wait()
+        os.close(desk)
+
+
 def interrupt(r):
     r.say(f"Run exactly this with {TOOL}, in the foreground: sleep 45")
     sleeping = lambda: any(i["what"]["is"] == "ran" and i["what"]["state"] == "running"
@@ -1415,7 +1482,7 @@ def quit(r):
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
-         question, edits, made_files, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
+         question, edits, background_ask, made_files, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
          own_command, printed, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
          autocompact_notice, killed_midway, quit]
 

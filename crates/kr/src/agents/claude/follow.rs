@@ -15,7 +15,7 @@ use crate::agents::made;
 use crate::agents::no;
 use crate::agents::terminal_card::TerminalCard;
 use crate::hold;
-use crate::hub::{Cx, Done, Hook, now};
+use crate::hub::{Cx, Done, Hook, HookReply, now};
 use crate::system::{self, Program};
 use kr_wire::{Got, PickChoice, SessionState, What, When, Why};
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,12 @@ pub enum Msg {
     Output {
         item: String,
         done: oneshot::Sender<Got>,
+    },
+    /// A subagent's question that the desk did not take.
+    Ask {
+        id: String,
+        event: Value,
+        hook: HookReply,
     },
     /// Goes on where the follower of an earlier main process was.
     Restore(Vec<u8>),
@@ -257,6 +263,7 @@ impl Follow {
                 self.deliver();
             }
             Msg::Changed(changed) => self.changed(changed),
+            Msg::Ask { id, event, hook } => self.ask_phones(id, &event, hook),
             Msg::Run { command, value, done } => {
                 self.command(&command, value.as_deref(), done);
             }

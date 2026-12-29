@@ -5,13 +5,18 @@
 
 use super::ask;
 use super::follow::{Follow, Msg};
-use crate::hub::{AskTicket, HookReply, Reply, now};
+use crate::hub::{AskTicket, Cx, HookReply, Reply, now};
 use kr_wire::What;
 use serde_json::Value;
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, sleep};
 
-/// A question of a subagent isn't held back if somebody typed at the desk this recently.
+/// A question of a subagent waits a moment for the desk, if somebody typed there this recently.
 const AT_DESK: u64 = 120_000;
+/// How long it waits for a key: as long as a push does for somebody who is there.
+const LEAVES: Duration = Duration::from_secs(10);
+const LOOK: Duration = Duration::from_millis(200);
 
 /// An ask that waits.
 pub struct Open {
@@ -38,16 +43,25 @@ impl Open {
 
 impl Follow {
     pub(super) fn ask(&mut self, id: String, event: &Value, hook: HookReply) {
+        // While a subagent in the background waits for us, the desk shows no dialog. Somebody who
+        // may be there gets a moment to press a key.
+        let desk = self.cx.desk();
+        if event["agent_id"].is_string()
+            && desk.window
+            && now().saturating_sub(desk.typed) < AT_DESK
+        {
+            let (cx, me) = (self.cx.clone(), self.me.clone());
+            tokio::spawn(unless_at_desk(cx, desk.typed, me, id, event.clone(), hook));
+            return;
+        }
+        self.ask_phones(id, event, hook);
+    }
+
+    pub(super) fn ask_phones(&mut self, id: String, event: &Value, hook: HookReply) {
         let tool = event["tool_name"].as_str().unwrap_or_default().to_owned();
         let input = event["tool_input"].clone();
         let suggestions = event["permission_suggestions"].clone();
         let agent = event["agent_id"].as_str().map(str::to_owned);
-        // While a subagent in the background waits for us, the desk shows no dialog. Somebody who
-        // is there gets it at once.
-        let desk = self.cx.desk();
-        if agent.is_some() && desk.window && now().saturating_sub(desk.typed) < AT_DESK {
-            return;
-        }
         let call = self.call_of(&agent, &tool, &input);
         let what = ask::what(&tool, &input, &suggestions);
         let (title, detail) = ask::headline(&what);
@@ -166,6 +180,31 @@ impl Follow {
             let Open { item, title, detail, .. } = open;
             self.cx.put(item, What::Asked { ask, title, detail, reply });
         }
+    }
+}
+
+/// Gives the phones a subagent's question, unless a key is pressed at the desk first: then the
+/// hook ends without a word, and Claude Code shows its dialog there.
+async fn unless_at_desk(
+    cx: Cx,
+    typed: u64,
+    me: mpsc::WeakUnboundedSender<Msg>,
+    id: String,
+    event: Value,
+    mut hook: HookReply,
+) {
+    let end = Instant::now() + LEAVES;
+    while Instant::now() < end {
+        tokio::select! {
+            () = sleep(LOOK) => {}
+            () = hook.gone() => return,
+        }
+        if cx.desk().typed != typed {
+            return;
+        }
+    }
+    if let Some(me) = me.upgrade() {
+        let _ = me.send(Msg::Ask { id, event, hook });
     }
 }
 
