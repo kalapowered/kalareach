@@ -12,6 +12,7 @@ use super::transcript::{Entry, Reading};
 use super::watch::Shown;
 use super::{Screen, past, say, screen, tools};
 use crate::agents::no;
+use crate::hold;
 use crate::hub::{Cx, Done, Hook, now};
 use crate::system::{self, Program};
 use kr_wire::{Got, PickChoice, SessionState, What, When, Why};
@@ -436,8 +437,8 @@ impl Follow {
                 }
             } else if ready {
                 for pending in std::mem::take(&mut self.waiting) {
-                    self.type_message(pending.text, pending.files, pending.when);
-                    let _ = pending.done.send(Got::Done);
+                    let done = Some(pending.done);
+                    self.type_message(pending.text, pending.files, pending.when, done);
                 }
             }
             return;
@@ -464,15 +465,31 @@ impl Follow {
         }
     }
 
-    pub(super) fn type_message(&mut self, text: String, files: Vec<String>, when: When) {
+    /// `done`: hears whether Claude Code took the message from its prompt.
+    pub(super) fn type_message(
+        &mut self,
+        text: String,
+        files: Vec<String>,
+        when: When,
+        done: Option<Done>,
+    ) {
         let now_too = when == When::Now && self.working.is_some();
         let draft = self.draft();
         self.submitted = now();
         let (cx, keyboard) = (self.cx.clone(), Arc::clone(&self.keyboard));
+        let (screen, pid) = (self.screen.clone(), self.program.pid);
         tokio::spawn(async move {
             let _turn = keyboard.lock().await;
-            // It fails only when the session has ended, and then nobody waits for it.
-            let _ = say::message(&cx, &text, &files, draft, now_too).await;
+            let gone = || !system::alive(pid);
+            let taken = say::message(&cx, &screen, &text, &files, draft, now_too, gone).await;
+            let got = match taken {
+                Ok(true) => Got::Done,
+                Ok(false) => no(Why::NotNow, "Claude Code didn't send this. Look at the terminal."),
+                Err(hold::Closed) => no(Why::Gone, "This session has ended."),
+            };
+            if let Some(done) = done {
+                let _ = done.send(got);
+            }
         });
     }
 

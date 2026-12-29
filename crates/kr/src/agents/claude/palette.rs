@@ -109,7 +109,7 @@ impl Follow {
         if let Some(why) = self.held() {
             return no(Why::NotNow, why);
         }
-        self.type_message(typed, Vec::new(), When::Queue);
+        self.type_message(typed, Vec::new(), When::Queue, None);
         Got::Done
     }
 

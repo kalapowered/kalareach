@@ -85,6 +85,15 @@ pub fn dialog(rows: &[String]) -> Option<&'static Dialog> {
     })
 }
 
+/// What stands in the prompt, as words only and with its sign, if the prompt is on the screen: it
+/// lies between the last two rules.
+pub fn prompt(rows: &[String]) -> Option<String> {
+    let rule = |row: &String| row.trim_start().starts_with("────");
+    let bottom = rows.iter().rposition(rule)?;
+    let top = rows[..bottom].iter().rposition(rule)?;
+    Some(packed(&rows[top + 1..bottom])).filter(|held| held.starts_with('❯'))
+}
+
 /// The row that a dialog's cursor is on, as words only.
 pub fn cursor(rows: &[String]) -> Option<String> {
     // The last one: a dialog is at the bottom, and a shell's prompt above it may use the same sign.
@@ -183,6 +192,17 @@ mod tests {
         rows.resize(30, String::new());
         assert_eq!(mode(&rows), Some("acceptEdits"));
         assert!(dialog(&rows).is_none());
+    }
+
+    #[test]
+    fn reads_what_stands_in_the_prompt() {
+        let typed = rows(
+            "❯ an earlier message\n────────\n❯\u{a0}Ask me which of the two I want, then \n  answer.\n\
+             ────────\n  ⏵⏵ bypass permissions on\n",
+        );
+        assert_eq!(prompt(&typed).as_deref(), Some("❯askmewhichofthetwoiwant,thenanswer."));
+        let dialog = rows("────────\n Do you want to proceed?\n ❯ 1. Yes\n────────\n  2. No");
+        assert_eq!(prompt(&dialog), None);
     }
 
     #[test]
