@@ -12,6 +12,8 @@ const FIRST: &[u8] = b"# >>> KalaReach";
 const LAST: &[u8] = b"# <<< KalaReach";
 /// In the first line when the file didn't exist before.
 const MADE: &[u8] = b"(made for these lines)";
+/// The byte order mark that some editors put at the start of a file.
+const BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// Where the lines are in a file, and whether the file was made for them.
 struct Found {
@@ -56,7 +58,8 @@ pub fn remove(file: &Path) -> io::Result<()> {
     let Some(found) = find(&old, file)? else { return Ok(()) };
     let new = [&old[..found.from], &old[found.to..]].concat();
     if new.is_empty() && found.made {
-        return fs::remove_file(file);
+        // What was made is where the links end. The links were there before.
+        return fs::remove_file(follow(file)?);
     }
     write(file, &new)
 }
@@ -66,10 +69,14 @@ fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
     let mut first: Option<(usize, bool)> = None;
     for line in content.split_inclusive(|&byte| byte == b'\n') {
         let next = at + line.len();
+        let (at_text, line) = match line.strip_prefix(BOM) {
+            Some(text) if at == 0 => (BOM.len(), text),
+            _ => (at, line),
+        };
         match first {
             None if line.starts_with(FIRST) => {
                 let made = line.windows(MADE.len()).any(|part| part == MADE);
-                first = Some((at, made));
+                first = Some((at_text, made));
             }
             Some((from, made)) if line.starts_with(LAST) => {
                 return Ok(Some(Found { from, to: next, made }));
@@ -89,7 +96,7 @@ fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
 
 /// The place for new lines: the start of the file, after a byte order mark or a `#!` line.
 fn top(content: &[u8]) -> usize {
-    let mark = if content.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
+    let mark = if content.starts_with(BOM) { BOM.len() } else { 0 };
     if content[mark..].starts_with(b"#!")
         && let Some(end) = content.iter().position(|&byte| byte == b'\n')
     {
@@ -110,8 +117,7 @@ fn write(file: &Path, content: &[u8]) -> io::Result<()> {
     };
     // SAFETY: takes no pointer.
     let me = unsafe { libc::geteuid() };
-    // Replaced whole, so that a full disk can't leave half a start file. Writing in place is the
-    // way to keep another owner or a second name of the file.
+    // Replaced whole, so that a full disk can't leave half a start file.
     match found {
         Some(found) if found.uid() == me && found.nlink() == 1 => {
             let name = target.file_name().unwrap_or_default().to_string_lossy();
@@ -132,8 +138,40 @@ fn write(file: &Path, content: &[u8]) -> io::Result<()> {
             }
             written
         }
-        _ => fs::write(&target, content),
+        // Writing into the file itself keeps another owner and a second name of it.
+        Some(_) => in_place(&target, content),
+        None => fs::write(&target, content).inspect_err(|_| {
+            let _ = fs::remove_file(&target);
+        }),
     }
+}
+
+/// The old content is kept beside the file until the new one is all there.
+fn in_place(target: &Path, content: &[u8]) -> io::Result<()> {
+    let put = |content: &[u8]| {
+        let mut file = OpenOptions::new().write(true).truncate(true).open(target)?;
+        file.write_all(content)?;
+        file.sync_all()
+    };
+    // Fails here if the file can't be written at all.
+    OpenOptions::new().write(true).open(target)?;
+    let old = fs::read(target)?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let kept = target.with_file_name(format!("{name}.before-kalareach"));
+    let mut backup = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&kept)?;
+    if let Err(e) = backup.write_all(&old).and_then(|()| backup.sync_all()) {
+        let _ = fs::remove_file(&kept);
+        return Err(e);
+    }
+    if let Err(e) = put(content) {
+        if put(&old).is_err() {
+            let why = format!("{e}. What {} held is in {}", target.display(), kept.display());
+            return Err(io::Error::new(e.kind(), why));
+        }
+        let _ = fs::remove_file(&kept);
+        return Err(e);
+    }
+    fs::remove_file(&kept)
 }
 
 /// The file that a chain of links ends at, whether it is there yet or not.
@@ -184,6 +222,28 @@ mod tests {
         add(&new, b". x").unwrap();
         remove(&new).unwrap();
         assert_eq!(fs::read(&new).unwrap(), b"");
+
+        // A byte order mark stays first, and the lines behind it are found again.
+        let marked = folder.join("marked");
+        fs::write(&marked, b"\xef\xbb\xbfa\n").unwrap();
+        add(&marked, b". x").unwrap();
+        add(&marked, b". y").unwrap();
+        remove(&marked).unwrap();
+        assert_eq!(fs::read(&marked).unwrap(), b"\xef\xbb\xbfa\n");
+
+        // A link to nothing is a link to nothing again, and two names of one file stay one file.
+        let dangling = folder.join("dangling");
+        symlink("dotfiles/later", &dangling).unwrap();
+        add(&dangling, b". x").unwrap();
+        remove(&dangling).unwrap();
+        assert!(fs::symlink_metadata(&dangling).unwrap().is_symlink() && !dangling.exists());
+        let other = folder.join("other");
+        fs::hard_link(&marked, &other).unwrap();
+        add(&marked, b". x").unwrap();
+        assert_eq!(fs::read(&other).unwrap(), fs::read(&marked).unwrap());
+        remove(&marked).unwrap();
+        assert_eq!(fs::read(&other).unwrap(), b"\xef\xbb\xbfa\n");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 6);
         fs::remove_dir_all(&folder).unwrap();
     }
 }
