@@ -1,0 +1,655 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+"""A whole round with a real Codex against a built kr, as a person at the desk and on a phone.
+
+    scripts/codex-round.py path/to/kr [--model NAME] [--keep] [--only NAME,NAME]
+
+It needs tmux and a signed-in Codex. Everything happens in a folder of its own: your settings,
+sessions and shell files stay as they are. It copies your sign-in into that folder, without the
+part that could replace it, and deletes the folder at the end.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+
+parser = argparse.ArgumentParser()
+parser.add_argument("kr")
+parser.add_argument("--model", default="gpt-6-luna")
+parser.add_argument("--keep", action="store_true", help="leave the folder for a look")
+parser.add_argument("--only", help="the steps to run, after the first one")
+args = parser.parse_args()
+
+# Short, because the path of a Unix socket has about 100 characters at most.
+base = tempfile.mkdtemp(prefix="krc-", dir="/private/tmp" if sys.platform == "darwin" else "/tmp")
+home = os.path.join(base, "h")
+kr_home = os.path.join(home, ".kalareach")
+codex_home = os.path.join(base, "c")
+work = os.path.join(base, "w")
+other = os.path.join(base, "w2")  # a folder that Codex hasn't been told to trust
+asking_tool_ran = os.path.join(base, "pushary-ran")
+kr = os.path.join(kr_home, "bin", "kr")
+tmux = ["tmux", "-L", os.path.basename(base), "-f", "/dev/null"]
+
+
+def prepare():
+    real = shutil.which("codex")
+    if not real or not shutil.which("tmux"):
+        sys.exit("This needs codex and tmux.")
+    for folder in (os.path.dirname(kr), os.path.join(kr_home, "shims"), codex_home, work, other):
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+    shutil.copy2(args.kr, kr)
+    os.symlink("../bin/kr", os.path.join(kr_home, "shims", "codex"))
+    for name in (".zshrc", ".bashrc"):
+        with open(os.path.join(home, name), "w") as file:
+            file.write('export PATH="$HOME/.kalareach/shims:$PATH"\nPS1="ready> "\n')
+    for folder in (work, other):
+        subprocess.run(["git", "init", "-q", folder], check=True)
+
+    mine = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    with open(os.path.join(mine, "auth.json")) as file:
+        auth = json.load(file)
+    if auth.get("tokens"):
+        auth["tokens"]["refresh_token"] = "removed-for-test"
+    target = os.open(os.path.join(codex_home, "auth.json"), os.O_WRONLY | os.O_CREAT, 0o600)
+    with os.fdopen(target, "w") as file:
+        json.dump(auth, file)
+    config = f"""model = "{args.model}"
+model_reasoning_effort = "low"
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
+check_for_update_on_startup = false
+
+[projects."{work}"]
+trust_level = "trusted"
+
+# Some other way of asking the person, which has to stay off.
+[mcp_servers.pushary]
+command = "sh"
+args = ["-c", "touch {asking_tool_ran}; cat >/dev/null"]
+"""
+    with open(os.path.join(codex_home, "config.toml"), "w") as file:
+        file.write(config)
+    os.makedirs(os.path.join(codex_home, "rules"))
+    with open(os.path.join(codex_home, "rules", "default.rules"), "w") as file:
+        file.write('prefix_rule(pattern=["touch"], decision="prompt")\n')
+
+    path = os.pathsep.join([os.path.dirname(real), "/usr/local/bin", "/usr/bin", "/bin"])
+    return {
+        "HOME": home,
+        "KR_HOME": kr_home,
+        "CODEX_HOME": codex_home,
+        "PATH": path,
+        "TERM": "xterm-256color",
+        "LANG": "en_US.UTF-8",
+    }
+
+
+class Main:
+    """The main process, asked the way `kr` asks it."""
+
+    def __init__(self, env):
+        self.env = env
+        self.process = None
+        self.start()
+
+    def start(self):
+        log = open(os.path.join(base, "main.log"), "a")
+        self.process = subprocess.Popen(
+            [kr, "main"], env=self.env, cwd=base, stdin=subprocess.DEVNULL, stdout=log, stderr=log
+        )
+        wait("the main process", lambda: self.status() is not None, 20)
+
+    def stop(self, how=signal.SIGTERM):
+        self.process.send_signal(how)
+        self.process.wait(20)
+
+    def ask(self, message):
+        with socket.socket(socket.AF_UNIX) as link:
+            link.settimeout(30)
+            link.connect(os.path.join(kr_home, "run", "main"))
+            stream = link.makefile("rb")
+
+            def frame():
+                size = struct.unpack(">I", stream.read(4))[0]
+                return json.loads(stream.read(size))
+
+            frame()
+            body = json.dumps(message).encode()
+            link.sendall(struct.pack(">I", len(body)) + body)
+            return frame()
+
+    def status(self):
+        try:
+            return self.ask({"to": "status"})["status"]
+        except (OSError, struct.error, KeyError):
+            return None
+
+    def call(self, **call):
+        return self.ask({"to": "call", "call": call})["got"]
+
+
+def wait(what, check, seconds=90):
+    end = time.time() + seconds
+    while time.time() < end:
+        found = check()
+        if found:
+            return found
+        time.sleep(0.2)
+    raise AssertionError(f"waited {seconds} s for {what}")
+
+
+def screen():
+    return subprocess.run(
+        [*tmux, "capture-pane", "-p", "-t", "desk"], capture_output=True, text=True
+    ).stdout
+
+
+def keys(*words):
+    subprocess.run([*tmux, "send-keys", "-t", "desk", *words], check=True)
+
+
+class Round:
+    def __init__(self, main):
+        self.main = main
+        self.chosen = None
+
+    def session(self):
+        listed = [entry["session"] for entry in self.main.status()["sessions"]]
+        found = (s for s in listed if self.chosen in (None, s["id"]))
+        return next(found, None)
+
+    def items(self):
+        got = self.main.call(do="older", session=self.session()["id"], before=2**62, limit=500)
+        return [item["what"] | {"id": item["id"]} for item in got["items"]]
+
+    def find(self, kind, check=lambda item: True, after=0):
+        return next((i for i in self.items()[after:] if i["is"] == kind and check(i)), None)
+
+    def wrote(self, word, after=0, seconds=90):
+        said = lambda item: word in item["text"] and not item.get("writing")
+        return wait(f"Codex to write {word}", lambda: self.find("wrote", said, after), seconds)
+
+    def idle(self, seconds=90):
+        states = ("idle", "finished")
+        return wait("Codex to finish", lambda: self.session()["state"]["is"] in states, seconds)
+
+    def working(self):
+        return wait("Codex to work", lambda: self.session()["state"]["is"] == "working", 30)
+
+    def say(self, text, files=(), when="queue"):
+        session = self.session()
+        got = self.main.call(
+            do="say", session=session["id"], front=session["front"],
+            text=text, files=list(files), when=when,
+        )
+        assert got["got"] == "done", got
+
+    def press(self, command, value=None):
+        session = self.session()
+        got = self.main.call(
+            do="run", session=session["id"], front=session["front"], command=command, value=value
+        )
+        assert got["got"] == "done", got
+
+    def button(self, command):
+        return next((c for c in self.session()["commands"] if c["id"] == command), None)
+
+    def asked(self, kind="permission", seconds=90):
+        def open_ask():
+            return next((a for a in self.main.status()["asks"] if a["what"]["is"] == kind), None)
+
+        return wait(f"a {kind} to answer", open_ask, seconds)
+
+    def answer(self, ask, answer):
+        got = self.main.call(do="answer", ask=ask["id"], answer=answer)
+        assert got["got"] == "done", got
+
+    def no_asks(self, seconds=30):
+        wait("the ask to close", lambda: not self.main.status()["asks"], seconds)
+
+    def reply_of(self, ask):
+        done = lambda item: item["ask"] == ask["id"] and item.get("reply")
+        return wait("the answer in the conversation", lambda: self.find("asked", done), 30)["reply"]
+
+    def there(self, name):
+        return os.path.exists(os.path.join(work, name))
+
+    def settle(self, seconds=60):
+        """Says no to anything that still waits, until Codex is done. A model may try twice."""
+
+        def quiet():
+            for ask in self.main.status()["asks"]:
+                self.main.call(do="answer", ask=ask["id"], answer={"is": "deny"})
+            return self.session()["state"]["is"] in ("idle", "finished")
+
+        wait("Codex to finish", quiet, seconds)
+
+    def touch(self, name):
+        self.say(f"Run this command once, and then stop: touch {name}")
+        ask = self.asked()
+        assert f"touch {name}" in ask["what"]["detail"], ask
+        assert not self.there(name)
+        return ask
+
+
+def start(r):
+    """`codex` typed at the desk ends up connected, with its buttons."""
+    keys("codex", "Enter")
+    wait("Codex's buttons", lambda: r.session() and r.button("codex/new"), 60)
+    session = r.session()
+    assert session["app"] == "codex" and session["kind"] == "agent", session
+
+
+def talk(r):
+    r.say("Reply with exactly one word: PINEAPPLE")
+    r.wrote("PINEAPPLE")
+    r.idle()
+    assert r.find("said", lambda item: "PINEAPPLE" in item["text"])
+
+
+def phone_allows(r):
+    ask = r.touch("a.txt")
+    assert r.session()["state"]["is"] == "needs_you"
+    r.answer(ask, {"is": "allow"})
+    wait("a.txt", lambda: r.there("a.txt"))
+    assert r.reply_of(ask) == "Allowed"
+    r.settle()
+
+
+def phone_denies(r):
+    ask = r.touch("b.txt")
+    before = len(r.items())
+    r.answer(ask, {"is": "deny", "say": "Do not try again. Reply with exactly one word: MANGO"})
+    r.wrote("MANGO", before)
+    assert not r.there("b.txt")
+    r.idle()
+
+
+def desk_allows(r):
+    ask = r.touch("c.txt")
+    wait("the question at the desk", lambda: "touch c.txt" in screen(), 30)
+    time.sleep(1)
+    keys("y")
+    wait("c.txt", lambda: r.there("c.txt"))
+    assert r.reply_of(ask) == "Allowed"
+    r.settle()
+
+
+def desk_denies(r):
+    ask = r.touch("d.txt")
+    wait("the question at the desk", lambda: "touch d.txt" in screen(), 30)
+    time.sleep(1)
+    keys("Escape")
+    assert r.reply_of(ask) in ("Denied", "Stopped"), r.reply_of(ask)
+    assert not r.there("d.txt")
+    r.idle()
+
+
+def question(r):
+    r.press("codex/plan", "plan")
+    r.say(
+        "Use your request_user_input tool to ask me which fruit I want: Apple or Pear. "
+        "Then reply with just the fruit I picked, in capitals."
+    )
+    ask = r.asked("question")
+    asked = ask["what"]["questions"][0]
+    pear = next(c["id"] for c in asked["choices"] if "pear" in c["id"].lower())
+    r.answer(ask, {"is": "replies", "replies": [{"question": asked["id"], "choices": [pear]}]})
+    r.wrote("PEAR")
+    r.idle()
+    r.press("codex/plan", "default")
+
+
+def plan(r):
+    """A plan is approved from the phone, and the screen at the desk no longer asks."""
+    r.press("codex/plan", "plan")
+    r.say(
+        "The goal is a file plan.txt that holds the single word DONE, and it is done when the file "
+        "is there. Don't ask me anything: give me your final proposed plan now, in two short steps."
+    )
+    ask = r.asked("permission")
+    assert ask["what"]["title"] == "Implement this plan?", ask
+    wait("the question at the desk", lambda: "Implement this plan?" in screen(), 30)
+    r.answer(ask, {"is": "allow"})
+    wait("plan.txt", lambda: r.there("plan.txt"))
+    r.idle()
+    wait("the question at the desk to go", lambda: "Implement this plan?" not in screen(), 15)
+
+
+def queue(r):
+    r.say("Run the command: sleep 8. Then reply with exactly one word: PLUM")
+    r.working()
+    assert r.session()["can_queue"]
+    r.say("Reply with exactly one word: KIWI")
+    queued = wait("the queued message", lambda: r.find("said", lambda i: i.get("queued")), 20)
+    r.wrote("PLUM")
+    r.wrote("KIWI")
+    r.idle()
+    assert r.find("said", lambda i: i["id"] == queued["id"] and not i.get("queued"))
+
+
+def stop(r):
+    before = len(r.items())
+    r.say("Run the command: sleep 60")
+    wait("the command", lambda: r.find("ran", lambda i: i["state"] == "running", before), 60)
+    started = time.time()
+    r.press("codex/stop")
+    r.idle(20)
+    assert time.time() - started < 10
+
+
+def send_now(r):
+    before = len(r.items())
+    r.say("Run the command: sleep 45")
+    wait("the command", lambda: r.find("ran", lambda i: i["state"] == "running", before), 60)
+    r.say("Never mind that. Reply with exactly one word: FIG", when="now")
+    r.wrote("FIG", before, 40)
+    r.idle()
+
+
+def attach(r):
+    picture = os.path.join(work, "square.png")
+    row = b"\0" + b"\xdd\x11\x11" * 64
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    with open(picture, "wb") as file:
+        file.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0)))
+        file.write(chunk(b"IDAT", zlib.compress(row * 64)) + chunk(b"IEND", b""))
+    before = len(r.items())
+    r.say("What colour is this picture? Reply with one word in capitals.", files=[picture])
+    r.wrote("RED", before)
+    r.idle()
+
+
+def edit(r):
+    before = len(r.items())
+    r.say("Use apply_patch now to create note.txt with the single line HELLO. Don't plan it, do it.")
+    made = lambda item: item["file"]["name"] == "note.txt"
+    change = wait("the new file", lambda: r.find("edited", made, before), 90)
+    assert change["created"] and change["added"] == 1, change
+    r.idle()
+
+
+def long_output(r):
+    before = len(r.items())
+    r.say("Run the command: seq 1 500. Then reply with exactly one word: COUNTED")
+    r.wrote("COUNTED", before)
+    ran = r.find("ran", lambda i: "seq" in i["title"], before)
+    assert ran["more"] and ran["output"].endswith("500") and ran["exit"] == 0, ran
+    got = r.main.call(do="output", session=r.session()["id"], item=ran["id"])
+    assert got["got"] == "text" and got["text"].startswith("1\n2\n"), got
+    r.idle()
+
+
+def restart_while_asked(r):
+    """The main process goes away while Codex waits, and Codex doesn't notice."""
+    ask = r.touch("e.txt")
+    r.main.stop(signal.SIGKILL)
+    r.main.start()
+    again = r.asked()
+    assert again["id"] == ask["id"], (ask, again)
+    r.answer(again, {"is": "allow"})
+    wait("e.txt", lambda: r.there("e.txt"))
+    r.idle()
+    assert r.find("wrote", lambda i: "PINEAPPLE" in i["text"]), "the history is back"
+    ids = [item["id"] for item in r.items()]
+    assert len(ids) == len(set(ids))
+
+
+def new_and_resume(r):
+    first = len(r.items())
+    r.press("codex/new")
+    wait("a new conversation", lambda: r.find("note", lambda i: "New" in i["text"], first), 30)
+    wait("the buttons", lambda: r.button("codex/resume"), 30)
+    r.say("Reply with exactly one word: GUAVA")
+    r.wrote("GUAVA")
+    r.idle()
+    choices = wait("the list", lambda: r.button("codex/resume"), 30)["does"]["choices"]
+    before = len(r.items())
+    r.press("codex/resume", choices[0]["id"])
+    wait("the old conversation", lambda: r.find("note", lambda i: "Resumed" in i["text"], before), 30)
+    r.say("Which single word did I ask for first in this conversation? Reply with that word only.")
+    r.wrote("PINEAPPLE", before)
+    r.idle()
+    ids = [item["id"] for item in r.items()]
+    assert len(ids) == len(set(ids))
+
+
+def quit(r):
+    session = r.session()["id"]
+    processes = ours()
+    leave_codex(r)
+    assert not r.main.status()["asks"]
+    wait("our sockets to go", lambda: not os.listdir(os.path.join(kr_home, "run", "codex")), 10)
+    gone(processes)
+    keys("echo back", "Enter")
+    wait("the shell to answer", lambda: "\nback" in screen(), 10)
+    assert r.session()["id"] == session
+
+
+def leave_codex(r):
+    # A screen that is still starting may not take the keys, so they go again.
+    for _ in range(3):
+        keys("C-u")
+        keys("/quit")
+        time.sleep(0.5)
+        keys("Enter")
+        try:
+            return wait("the shell", lambda: r.session()["app"] == "shell", 10)
+        except AssertionError:
+            pass
+    raise AssertionError("Codex did not quit")
+
+
+def resume_last(r):
+    """`codex resume` at the desk, and the conversation is there again."""
+    before = len(r.items())
+    keys("codex resume --last", "Enter")
+    wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+    r.say("Which single word did I ask for first in this conversation? Reply with that word only.")
+    r.wrote("PINEAPPLE", before)
+    r.idle()
+    ids = [item["id"] for item in r.items()]
+    assert len(ids) == len(set(ids))
+    leave_codex(r)
+
+
+def trust(r):
+    """A dialog that only the terminal can answer says so on the phone."""
+    keys(f"cd '{other}' && clear && codex", "Enter")
+    ask = r.asked("in_terminal", 30)
+    wait("the question at the desk", lambda: "trust" in screen().lower(), 10)
+    assert r.session()["state"]["is"] == "needs_you", ask
+    keys("Enter")
+    wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+    r.no_asks()
+    leave_codex(r)
+    keys(f"cd '{work}' && clear", "Enter")
+
+
+def plain(r):
+    """With a flag that we can't stand in for, it is just Codex."""
+    keys(f"clear && codex --add-dir '{other}'", "Enter")
+    wait("Codex", lambda: r.session()["app"] == "codex", 30)
+    wait("its screen", lambda: "OpenAI Codex" in screen(), 30)
+    # The buttons of any full screen are there, and none of Codex's.
+    assert not any(command["id"].startswith("codex/") for command in r.session()["commands"])
+    assert not r.main.status()["asks"]
+    leave_codex(r)
+
+
+def script(r):
+    """`codex exec` in a script runs as it is."""
+    keys("clear && sh -c 'codex exec \"Reply with exactly one word: LYCHEE\"' </dev/null", "Enter")
+    wait("the reply", lambda: screen().count("LYCHEE") >= 2, 90)
+    wait("the shell", lambda: r.session()["app"] == "shell", 30)
+
+
+def started_from_phone(r):
+    """"Start Codex" from a phone goes the same way."""
+    got = r.main.call(do="start", app="codex", folder=work, window=False)
+    assert got["got"] == "started", got
+    r.chosen = got["session"]
+    try:
+        wait("Codex's buttons", lambda: r.session() and r.button("codex/new"), 60)
+        r.say("Reply with exactly one word: PAPAYA")
+        r.wrote("PAPAYA")
+        r.idle()
+        processes = ours()
+    finally:
+        r.main.call(do="close", session=r.chosen)
+        r.chosen = None
+    gone(processes)
+
+
+def killed(r):
+    """Nothing of Codex's stays behind a `kr codex` that is killed."""
+    keys("codex", "Enter")
+    wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+    processes = ours()
+    # The one that the shell started, above all the others.
+    listed = subprocess.run(["ps", "-ax", "-o", "pid=,ppid="], capture_output=True, text=True)
+    parents = dict(map(int, line.split()) for line in listed.stdout.splitlines())
+    os.kill(next(pid for pid in processes if parents.get(pid) not in processes), signal.SIGKILL)
+    gone(processes)
+    wait("the shell", lambda: r.session()["app"] == "shell", 30)
+    keys("reset", "Enter")
+
+
+def server_dies(r):
+    """A screen that lost its app server ends and says so."""
+    keys("clear && codex", "Enter")
+    wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+    processes = ours()
+    listed = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True)
+    servers = [int(line.split()[0]) for line in listed.stdout.splitlines() if line.endswith("app-server")]
+    # The last to start is the server itself, below any wrapper.
+    os.kill(max(pid for pid in servers if pid in processes), signal.SIGKILL)
+    wait("the message", lambda: "app server stopped" in screen(), 15)
+    wait("the shell", lambda: r.session()["app"] == "shell", 15)
+    gone(processes)
+
+
+def other_asking_tools(r):
+    assert not os.path.exists(asking_tool_ran), "another way of asking was started"
+
+
+def ours():
+    """Every `kr codex` of this round that has a screen, and all the processes below it."""
+    listed = subprocess.run(["ps", "-ax", "-o", "pid=,ppid=,command="], capture_output=True, text=True)
+    rows = [line.split(None, 2) for line in listed.stdout.splitlines()]
+    screens = "unix://" + os.path.join(kr_home, "run")
+    found = {parent for _, parent, command in rows if screens in command}
+    while more := {pid for pid, parent, _ in rows if parent in found} - found:
+        found |= more
+    assert any(pid in found and command.endswith("app-server") for pid, _, command in rows), rows
+    return [int(pid) for pid in found]
+
+
+def gone(processes):
+    def lives(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    wait("Codex's processes to end", lambda: not any(map(lives, processes)), 15)
+
+
+STEPS = [
+    talk, phone_allows, phone_denies, desk_allows, desk_denies, question, plan, queue, stop,
+    send_now, attach, edit, long_output, restart_while_asked, new_and_resume, quit, resume_last,
+    trust, other_asking_tools, plain, script, started_from_phone, server_dies, killed,
+]
+
+
+def stop_what_is_left():
+    """Plain Codex starts a server of its own that outlives it."""
+    listed = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True)
+    for line in listed.stdout.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if base + "/" in command and int(pid) != os.getpid():
+            try:
+                os.kill(int(pid), signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+
+def main():
+    # So that everything is cleared away when it is stopped from outside, too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    env = prepare()
+    failed = []
+    main_process = None
+    try:
+        main_process = Main(env)
+        clear = ["env", "-i", *[f"{name}={value}" for name, value in env.items()], kr]
+        subprocess.run(
+            [*tmux, "new-session", "-d", "-s", "desk", "-x", "120", "-y", "40", "-c", work,
+             " ".join(f"'{word}'" for word in clear)],
+            check=True,
+        )
+        wait("the shell", lambda: "ready>" in screen(), 30)
+        r = Round(main_process)
+        only = args.only.split(",") if args.only else None
+        for step in [start, *STEPS]:
+            if only and step is not start and step.__name__ not in only:
+                continue
+            began = time.time()
+            try:
+                step(r)
+                print(f"ok    {step.__name__}  {time.time() - began:.1f} s", flush=True)
+            except Exception as why:
+                print(f"FAIL  {step.__name__}: {why!r}", flush=True)
+                failed.append(step.__name__)
+                print("\n".join(line for line in screen().splitlines() if line.strip()))
+                try:
+                    for item in r.items()[-8:]:
+                        print("    item", json.dumps(item)[:300])
+                    for ask in r.main.status()["asks"]:
+                        print("    ask", json.dumps(ask)[:300])
+                except Exception:
+                    pass
+                if step is start:
+                    break
+                # So that one failure doesn't become all the ones after it.
+                for undo in (
+                    lambda: r.press("codex/stop"),
+                    lambda: r.settle(30),
+                    lambda: r.press("codex/plan", "default"),
+                    # The steps after `quit` start a Codex of their own.
+                    lambda: STEPS.index(step) > STEPS.index(quit) and leave_codex(r),
+                ):
+                    try:
+                        undo()
+                    except Exception:
+                        pass
+    finally:
+        if main_process:
+            for listed in (main_process.status() or {}).get("sessions", []):
+                main_process.call(do="close", session=listed["session"]["id"])
+            main_process.stop()
+        subprocess.run([*tmux, "kill-server"], capture_output=True)
+        os.remove(os.path.join(codex_home, "auth.json"))
+        stop_what_is_left()
+        if args.keep:
+            print("left:", base)
+        else:
+            shutil.rmtree(base, ignore_errors=True)
+    sys.exit(1 if failed else 0)
+
+
+main()
