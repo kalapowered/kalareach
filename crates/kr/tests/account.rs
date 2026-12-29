@@ -1071,15 +1071,15 @@ async fn a_phone_removed_on_the_account_is_cut_off_and_cannot_undo_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_computer_that_could_not_save_a_removal_does_not_say_that_it_has_looked() {
     use std::os::unix::fs::PermissionsExt;
-    const WHO: &str = "noor@example.com";
+    const WHO: &str = "mira@example.com";
     let machine = Machine::start();
     sign_in_machine(&machine, WHO);
-    let lost = Phone::new(&machine, "lost", "Noor's iPhone", Arc::default());
+    let lost = Phone::new(&machine, "lost", "Mira's iPhone", Arc::default());
     lost.sign_in_as(WHO).await;
     let computer = lost.account().devices.iter().find(|d| d.computer).expect("it").clone();
     add(&lost, &machine, &computer.id).await;
     wait("the computer to connect", || lost.connected()).await;
-    let new = Phone::new(&machine, "new", "Noor's Pixel", Arc::default());
+    let new = Phone::new(&machine, "new", "Mira's Pixel", Arc::default());
     new.sign_in_as(WHO).await;
     let at_it = [computer.name.as_str()];
     gets_into("the lost phone on the computer", &new, &lost.id(), &at_it).await;
