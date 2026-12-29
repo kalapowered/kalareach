@@ -57,21 +57,22 @@ jobs:
         with: { persist-credentials: false }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: rustup target add aarch64-apple-ios-sim
-      - name: Get XcodeGen, checked against its published sum
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
-          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
-          unzip -q xcodegen.zip
-          echo "$PWD/xcodegen/bin" >>"$GITHUB_PATH"
-      - run: scripts/core-ios.sh check
-      - name: Build the app for the simulator
-        working-directory: apps/ios
-        run: |
-          xcodegen generate
-          xcodebuild -project KalaReach.xcodeproj -scheme KalaReach -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/derived" -skipPackagePluginValidation -quiet build
+      - run: scripts/ios-build.sh "$RUNNER_TEMP/derived"
       - run: scripts/ios-launch.sh "$RUNNER_TEMP/derived/Build/Products/Debug-iphonesimulator/KalaReach.app"
+
+  # GitHub often has no Apple silicon Mac to give and drops the job above. The app is then at least
+  # built on the Intel Mac, with that one's older Xcode, and `retry` starts the job above again.
+  iphone-intel:
+    needs: iphone
+    if: ${{ !cancelled() && needs.iphone.result == 'cancelled' }}
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: rustup target add x86_64-apple-ios
+      - run: scripts/ios-build.sh "$RUNNER_TEMP/derived"
 
   android:
     runs-on: ubuntu-24.04
@@ -198,7 +199,7 @@ jobs:
 
   check:
     if: always()
-    needs: [rust, iphone, android, install, rules, cla]
+    needs: [rust, iphone, iphone-intel, android, install, rules, cla]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -206,7 +207,11 @@ jobs:
       # would pass although other jobs never ran.
       - if: always()
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
+        # An iPhone job that GitHub dropped doesn't count when the Intel Mac built the app.
         run: |
-          echo "$RESULTS"
-          case " $RESULTS " in *" failure "* | *" cancelled "*) exit 1 ;; esac
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e '
+              (if .iphone.result == "cancelled" and ."iphone-intel".result == "success"
+               then del(.iphone) else . end)
+              | [.[].result] | all(. == "success" or . == "skipped")' <<<"$NEEDS" >/dev/null

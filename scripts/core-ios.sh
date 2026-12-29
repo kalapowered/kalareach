@@ -20,6 +20,8 @@ if [ "${1:-}" = check ]; then
     profile=dev
     built=debug
     triples=aarch64-apple-ios-sim
+    # On an Intel Mac, what its own simulator runs.
+    [ "$(uname -m)" != x86_64 ] || triples=x86_64-apple-ios
 fi
 # `rustc --crate-type`, because cargo leaves link time optimisation out when `lib` is built too.
 set --
