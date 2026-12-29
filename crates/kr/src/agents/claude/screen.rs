@@ -15,7 +15,7 @@ pub struct Dialog {
     pub text: &'static str,
 }
 
-const DIALOGS: [Dialog; 10] = [
+const DIALOGS: [Dialog; 12] = [
     Dialog {
         words: &["trustthisfolder"],
         end: "entertoconfirm",
@@ -33,6 +33,18 @@ const DIALOGS: [Dialog; 10] = [
         end: "entertocontinue",
         trust: false,
         text: "Claude Code wants to be set up first.",
+    },
+    Dialog {
+        words: &["securitynotes"],
+        end: "pressentertocontinue",
+        trust: false,
+        text: "Claude Code wants to be set up first.",
+    },
+    Dialog {
+        words: &["updatestoconsumerterms"],
+        end: "",
+        trust: false,
+        text: "Claude Code asks you to accept new terms.",
     },
     Dialog {
         words: &["newmcpserverfoundin"],
@@ -180,13 +192,22 @@ pub fn panel(rows: &[String]) -> Option<&[String]> {
 /// Claude Code draws a dialog below such a rule, and the conversation has none. A dialog may draw
 /// more rules inside, and what is above those is asked about too.
 pub fn below_the_rule(rows: &[String]) -> &[String] {
-    let rule = |row: &String| {
-        let row = row.trim();
-        row.chars().count() >= 40 && row.chars().all(|c| matches!(c, '─' | '▔' | '━' | '═'))
-    };
     let drawn = |rows: &[String]| rows.iter().any(|row| !row.trim().is_empty());
-    let at = rows.iter().position(rule).filter(|at| drawn(&rows[at + 1..]));
+    let at = rows.iter().position(|row| rule_across(row)).filter(|at| drawn(&rows[at + 1..]));
     &rows[at.map_or(0, |at| at + 1)..]
+}
+
+fn rule_across(row: &str) -> bool {
+    let row = row.trim();
+    row.chars().count() >= 40 && row.chars().all(|c| matches!(c, '─' | '▔' | '━' | '═'))
+}
+
+/// Whether the top of what waits is on the screen. A dialog that is too tall for it has lost its
+/// title: then no rule, title or empty row stands where it began.
+pub fn top_in_view(rows: &[String]) -> bool {
+    rows.first().is_none_or(|row| row.trim().is_empty())
+        || dialog(rows).is_some()
+        || rows.iter().any(|row| rule_across(row))
 }
 
 /// Claude Code is on its way out: it says how to come back, and waits for nothing.
@@ -389,6 +410,10 @@ mod tests {
              enter to continue · esc to cancel\n{rule}\n❯\n{rule}\n  manual mode on"
         );
         assert_eq!(panel(&rows(&open)).map(<[String]>::len), Some(4));
+        // Where a dialog began can be told, unless it is too tall for the screen.
+        let tall = rows("  and a part of it\n ❯ 1. Yes\n   2. No\n enter to confirm");
+        assert!(!top_in_view(&tall));
+        assert!(top_in_view(&rows("\n Do you want this?\n ❯ 1. Yes")));
         // A rule inside a dialog cuts none of it off.
         let ruled = rows(&format!("● hi\n{rule}\n Delete these?\n{rule}\n ❯ 1. Yes\n   2. No"));
         assert_eq!(below_the_rule(&ruled)[0], " Delete these?");

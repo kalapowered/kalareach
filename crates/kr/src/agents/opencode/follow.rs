@@ -270,7 +270,7 @@ impl Follow {
         };
         let waits = seen.full_screen && !working && !seen.takes_a_message();
         let waits = waits.then_some("");
-        self.card.look(&self.cx, &seen.rows, (seen.app_cursor, group), "OpenCode", waits);
+        self.card.look(&self.cx, &seen.rows, (seen.app_cursor, group), "OpenCode", waits, false);
     }
 
     /// Another conversation came to the screen. It takes over once we know what it is.

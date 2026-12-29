@@ -1243,7 +1243,10 @@ def dialogs(r):
     time.sleep(1)
     r.desk(*f"{BASE} --dangerously-skip-permissions --setting-sources 'project,local'", "enter")
     ask = card("bypasspermissionsmode", 20)
-    check(tap(ask, "enter")["got"] == "done", "no, exit")
+    # Saying yes to this one is for the terminal.
+    check(ask["what"]["keys"] == ["esc"], ask["what"]["keys"])
+    check(tap(ask, "enter")["got"] == "no", "enter isn't taken")
+    check(tap(ask, "esc")["got"] == "done", "no, exit")
     r.wait("shell", lambda: r.info().get("app") == "shell", 20)
     gone()
     time.sleep(1)

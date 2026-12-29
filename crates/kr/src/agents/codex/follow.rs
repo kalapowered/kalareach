@@ -799,7 +799,7 @@ impl Follow {
             if free { None } else { menus::name(&seen.rows) }
         });
         let keys_to = (seen.app_cursor, self.group);
-        self.card.look(&self.cx, &seen.rows, keys_to, "Codex", waits);
+        self.card.look(&self.cx, &seen.rows, keys_to, "Codex", waits, false);
     }
 
     fn wait(

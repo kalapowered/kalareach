@@ -104,7 +104,8 @@ impl Follow {
         let waits = self.waits(&rows);
         let keys = (self.screen.app_cursor(), self.program.pid);
         let shown = screen::below_the_rule(screen::panel(&rows).unwrap_or(&rows));
-        self.card.look(&self.cx, shown, keys, "Claude Code", waits);
+        let cut = !screen::top_in_view(&rows);
+        self.card.look(&self.cx, shown, keys, "Claude Code", waits, cut);
     }
 
     /// What to call it, if something on the screen waits for a key.

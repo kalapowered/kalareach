@@ -19,6 +19,39 @@ const WAITS: Duration = Duration::from_millis(1200);
 /// two phones would answer two dialogs with what one of them saw.
 const SHOWS: Duration = Duration::from_secs(2);
 
+/// Words of screens where a key buys something or agrees to terms, as they read without spaces. A
+/// phone may only back out of one: what it costs or says is answered in the terminal.
+const BUYS: [&str; 20] = [
+    "acceptterms",
+    "consumerterms",
+    "youagreeto",
+    "youacceptallresponsibility",
+    "detectedacustomapikey",
+    "usagecredits",
+    "extrausage",
+    "billingnotice",
+    "addfunds",
+    "addcredits",
+    "buycredits",
+    "upgradeyourplan",
+    "upgradetomax",
+    "upgradetopro",
+    "upgradetoplus",
+    // OpenCode's offers at a limit, by their titles and words: on a short screen the buttons are
+    // off it and Enter still buys.
+    "freelimitreached",
+    "golimitreached",
+    "subscribetoopencodegofor",
+    "opencodegogivesyou",
+    "opencode.ai/go",
+];
+
+fn buys(rows: &[String]) -> bool {
+    let chars = rows.iter().flat_map(|row| row.chars()).filter(|c| !c.is_whitespace());
+    let shown: String = chars.flat_map(char::to_lowercase).collect();
+    BUYS.iter().any(|words| shown.contains(words))
+}
+
 #[derive(Default)]
 pub struct TerminalCard {
     since: Option<Instant>,
@@ -31,6 +64,8 @@ struct Up {
     headline: String,
     /// Which picture of the screen the phone has.
     seen: u64,
+    /// Only Esc is offered and taken: the rest is for the terminal.
+    back_only: bool,
     /// The picture that the last key of a phone went in on, and when.
     pressed: Option<(u64, Instant)>,
 }
@@ -43,6 +78,7 @@ impl TerminalCard {
     /// Call it on every look at the screen. `waits`: what to call it, while something on the screen
     /// waits for a key that nothing else explains. Once it is `None` again, it was answered.
     /// `program` gets the keys, and nothing else does; `app_cursor` is how it wants the arrows.
+    /// `cut`: the top of what waits has left the screen, so nothing may be said yes to.
     pub fn look(
         &mut self,
         cx: &Cx,
@@ -50,6 +86,7 @@ impl TerminalCard {
         (app_cursor, program): (bool, u32),
         app_name: &str,
         waits: Option<&str>,
+        cut: bool,
     ) {
         let Some(headline) = waits else {
             self.since = None;
@@ -62,11 +99,14 @@ impl TerminalCard {
         let since = *self.since.get_or_insert_with(Instant::now);
         let rows = piece(rows);
         let seen = picture(&rows);
-        let shown = |rows: Vec<String>| AskWhat::InTerminal {
-            text: headline.to_owned(),
-            keys: keys(&rows),
-            rows,
-            seen,
+        let back_only = cut || buys(&rows);
+        let shown = |rows: Vec<String>| {
+            let text = match headline {
+                "" if back_only => "Answer this one in the terminal.",
+                headline => headline,
+            };
+            let keys = if back_only { vec!["esc".to_owned()] } else { keys(&rows) };
+            AskWhat::InTerminal { text: text.to_owned(), keys, rows, seen }
         };
         match &mut self.up {
             None if since.elapsed() >= WAITS && !rows.is_empty() => {
@@ -75,12 +115,13 @@ impl TerminalCard {
                 let mut ticket = cx.ask(id, app_name, shown(rows));
                 let taps = ticket.taps();
                 let headline = headline.to_owned();
-                self.up = Some(Up { ticket, taps, headline, seen, pressed: None });
+                self.up = Some(Up { ticket, taps, headline, seen, back_only, pressed: None });
             }
             None => {}
             Some(up) => {
-                if up.seen != seen || up.headline != headline {
+                if up.seen != seen || up.headline != headline || up.back_only != back_only {
                     up.seen = seen;
+                    up.back_only = back_only;
                     headline.clone_into(&mut up.headline);
                     up.ticket.show(shown(rows));
                 }
@@ -92,6 +133,10 @@ impl TerminalCard {
                         }
                         None => {
                             let _ = tap.done.send(no(Why::Unsupported, "That isn't a key."));
+                        }
+                        Some(_) if up.back_only && tap.key != "esc" => {
+                            let text = "Answer this one in the terminal.";
+                            let _ = tap.done.send(no(Why::NotNow, text));
                         }
                         Some(_)
                             if up
@@ -207,6 +252,18 @@ mod tests {
             keys,
             ["up", "down", "left", "right", "enter", "esc", "1", "2", "y", "n", "tab"]
         );
+    }
+
+    #[test]
+    fn a_screen_that_sells_or_binds_is_only_backed_out_of() {
+        assert!(buys(&rows(
+            " Fast mode\n Draws from usage  credits at a higher rate.\n esc to cancel"
+        )));
+        assert!(buys(&rows(" Updates to Consumer Terms and Policies\n ❯ Accept terms")));
+        // OpenCode 1.19 on a short screen, and what only speaks of its plan.
+        assert!(buys(&rows("   Free limit reached        esc\n\n   Subscribe to OpenCode Go for")));
+        assert!(!buys(&rows("Free usage limit reached. Subscribe to OpenCode Go to keep going")));
+        assert!(!buys(&rows(" Select model\n ❯ 1. Haiku\n enter to confirm")));
     }
 
     #[test]
