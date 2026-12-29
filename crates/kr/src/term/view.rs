@@ -299,7 +299,15 @@ impl View {
     /// Escape sequences that draw the scrollback and the screen in an empty terminal, and set the
     /// modes that the program in it uses.
     pub fn snapshot(&mut self) -> Vec<u8> {
-        snapshot::draw(&mut self.emulator, &self.extra)
+        // A phone takes no more than this at once, so with a lot of colour the oldest lines go.
+        let mut lines = history(self.size.cols);
+        loop {
+            let drawn = snapshot::draw(&mut self.emulator, &self.extra, lines);
+            if drawn.len() <= kr_wire::term::MAX - 1024 || lines == 0 {
+                return drawn;
+            }
+            lines /= 2;
+        }
     }
 
     /// What to type back for the queries in the last output (cursor position, colours, device).

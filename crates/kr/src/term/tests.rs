@@ -373,3 +373,19 @@ fn questions_are_answered_only_once() {
     let mut resumed = View::restore(SIZE, view.offset(), &snapshot);
     assert!(resumed.replies().is_empty());
 }
+
+#[test]
+fn a_snapshot_fits_what_a_phone_takes() {
+    let mut view = View::new(TermSize { cols: 200, rows: 50 }, 0);
+    // Each letter in a colour of its own, which is about the longest that a cell gets.
+    for line in 0..3000 {
+        let row: String = (0..199)
+            .map(|at| format!("\x1b[38;2;{};{};{}mx", line % 256, at, (line + at) % 256))
+            .collect();
+        view.output(format!("{row}\r\n").as_bytes());
+    }
+    view.output(b"\x1b[0mthe newest line");
+    let drawn = view.snapshot();
+    assert!(drawn.len() <= kr_wire::term::MAX - 8, "{}", drawn.len());
+    assert!(drawn.windows(15).any(|window| window == b"the newest line"));
+}

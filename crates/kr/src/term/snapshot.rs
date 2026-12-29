@@ -16,7 +16,8 @@ use std::fmt::Write;
 /// again can't see on the screen. Terminals ignore numbers that they don't know.
 pub const STATE: &str = "7717";
 
-pub fn draw(emulator: &mut Emulator, extra: &Extra) -> Vec<u8> {
+/// `lines` is how much of the scrollback to draw at most.
+pub fn draw(emulator: &mut Emulator, extra: &Extra, lines: usize) -> Vec<u8> {
     let mut out = String::new();
     colors(emulator, &mut out);
     if let Some(title) = &extra.title {
@@ -27,7 +28,7 @@ pub fn draw(emulator: &mut Emulator, extra: &Extra) -> Vec<u8> {
         if !alt {
             saved(grid, &mut out);
         }
-        history(grid, &mut out);
+        history(grid, lines, &mut out);
         if alt {
             // What the program goes back to when it leaves: the cursor and the keyboard.
             place(grid, &mut out, 0);
@@ -85,8 +86,8 @@ fn colors(emulator: &Emulator, out: &mut String) {
 }
 
 /// The scrollback and the screen, written as they were so that wrapped rows stay wrapped.
-fn history(grid: &Grid<Cell>, out: &mut String) {
-    let top = -(grid.history_size() as i32);
+fn history(grid: &Grid<Cell>, lines: usize, out: &mut String) {
+    let top = -(grid.history_size().min(lines) as i32);
     let mut last = grid.screen_lines() as i32 - 1;
     // Without scrollback nothing has to be pushed off the top, so empty rows at the end are left out,
     // but not the one that a wrapped row goes on in.
