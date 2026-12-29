@@ -6,6 +6,14 @@
 import Foundation
 
 enum FakeData {
+    static let account = AccountCard(
+        email: "riley@example.com",
+        devices: [
+            AccountDevice(id: "mini", name: "Riley's Mac mini", computer: true, here: false, newer: true),
+            AccountDevice(id: "ipad", name: "Riley's iPad", computer: false, here: false, newer: false),
+        ],
+        waiting: [])
+
     static let home = "/Users/riley"
 
     static func ago(_ seconds: Double) -> UInt64 { Date.now.addingTimeInterval(-seconds).millis }

@@ -56,6 +56,26 @@ final class ConversationRelay: ConversationListener {
     func ended() { pass(.ended) }
 }
 
+final class AccountRelay: AccountListener {
+    private let receive: @MainActor @Sendable (AccountCard) -> Void
+    init(_ receive: @escaping @MainActor @Sendable (AccountCard) -> Void) { self.receive = receive }
+
+    func account(account: AccountCard) {
+        let receive = receive
+        onMain { receive(account) }
+    }
+}
+
+final class JoinRelay: JoinListener {
+    private let receive: @MainActor @Sendable (JoinStep) -> Void
+    init(_ receive: @escaping @MainActor @Sendable (JoinStep) -> Void) { self.receive = receive }
+
+    func step(step: JoinStep) {
+        let receive = receive
+        onMain { receive(step) }
+    }
+}
+
 final class PairRelay: PairListener {
     private let receive: @MainActor @Sendable (PairStep) -> Void
     init(_ receive: @escaping @MainActor @Sendable (PairStep) -> Void) { self.receive = receive }

@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The account as the app holds it, and what rises by itself when something new is on it.
+
+import Foundation
+
+extension AccountDevice: Identifiable {}
+
+/// What a comparison of numbers is for.
+struct JoinRequest: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case computer(AccountDevice), phone(AccountDevice)
+        /// This phone waits for another one to let it in.
+        case waiting
+    }
+    let id = UUID()
+    let kind: Kind
+    /// It rose by itself, so it asks before it does anything.
+    var offered = false
+}
+
+extension AccountCard {
+    /// Whether another phone of the account was there first, and can let this one in.
+    var hasOlderPhone: Bool { devices.contains { !$0.computer && !$0.here && !$0.newer } }
+}
+
+extension AppModel {
+    var signedIn: Bool { account.email != nil }
+
+    /// The computers of the account that this phone doesn't have yet.
+    var newComputers: [AccountDevice] { account.devices.filter { $0.computer && !$0.here } }
+
+    /// Whether another phone of the account was there first, and can let this one in.
+    var hasOlderPhone: Bool { account.hasOlderPhone }
+
+    /// A computer or a newer phone that joined rises by itself, once. What needs an answer comes first.
+    func offerIfNew() {
+        guard join == nil, !accountShown, pairing == nil, newSession == nil, !offerNotifications,
+              !asksToShow.contains(where: { $0.ref != onScreen }),
+              let device = account.devices.first(where: {
+            !$0.here && ($0.computer || $0.newer) && !declined.contains($0.id)
+        }) else { return }
+        join = JoinRequest(kind: device.computer ? .computer(device) : .phone(device), offered: true)
+    }
+
+    /// What was put aside stays on the account page.
+    func decline(_ device: String) {
+        declined.insert(device)
+        UserDefaults.standard.set(Array(declined), forKey: Self.declinedKey)
+    }
+
+    /// Notifications are offered after signing in too: that is how a new computer says it is there.
+    func accountClosed() {
+        justPaired = signedIn
+        Task { await offerNotificationsIfNeverAsked() }
+    }
+
+    static let declinedKey = "account.declined"
+}

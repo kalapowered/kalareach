@@ -133,6 +133,53 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
     }
 
     func setPushToken(token: PushToken?) async throws {}
+
+    // MARK: The account
+
+    func watchAccount(listener: any AccountListener) -> AccountWatch {
+        main { $0.accountListener = listener }
+        return FakeAccountWatch(noHandle: .init())
+    }
+
+    func sendCode(email: String) async throws {}
+    func signIn(email: String, code: String) async throws -> AccountCard { try await world.signIn(email, code) }
+    func signOut() async throws { await world.signOut() }
+    func deleteAccount() async throws { await world.signOut() }
+    func refreshAccount() async throws {}
+    func removeDevice(device: String) async throws { await world.removeDevice(device) }
+
+    func addComputer(device: String, listener: any JoinListener) -> Joining {
+        main { $0.compare(device, listener) }
+    }
+
+    func addPhone(device: String, listener: any JoinListener) -> Joining {
+        main { $0.compare(device, listener) }
+    }
+
+    func waitToBeAdded(listener: any JoinListener) -> Joining {
+        main { $0.compare(nil, listener) }
+    }
+}
+
+private final class FakeAccountWatch: AccountWatch, @unchecked Sendable {
+    override func stop() {}
+}
+
+/// Says yes a moment after a number is tapped.
+final class FakeJoining: Joining, @unchecked Sendable {
+    var listener: (any JoinListener)?
+    var done: (@MainActor () -> Void)?
+
+    override func pick(number: String) {
+        let listener = listener
+        let done = done
+        listener?.step(step: .confirming)
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            done?()
+        }
+    }
+    override func stop() { listener = nil }
 }
 
 private final class FakeWatch: Watch, @unchecked Sendable {

@@ -10,11 +10,12 @@ import SwiftUI
 final class NeedsYouPresenter {
     private weak var sheet: UIViewController?
     private var height: CGFloat = 420
+    var isUp: Bool { sheet != nil }
 
     func update(model: AppModel, active: Bool) {
         // Never in front of pairing or typing, and not for what the session on screen already shows.
         guard active, sheet == nil, model.pairing == nil, !model.typing,
-              !model.justPaired, !model.offerNotifications,
+              !model.justPaired, !model.offerNotifications, model.join?.offered != false,
               model.asksToShow.contains(where: { !model.hasCard($0) }), let top = Self.top()
         else { return }
         let host = UIHostingController(rootView: AnyView(EmptyView()))
@@ -28,6 +29,8 @@ final class NeedsYouPresenter {
                         host?.sheetPresentationController?.invalidateDetents()
                     }
                 })
+                // What waited for this sheet to go comes up now.
+                .onDisappear { model.offerIfNew() }
                 .environment(model)
                 .tint(Color.sageText))
         host.view.backgroundColor = UIColor(Color.sheet)

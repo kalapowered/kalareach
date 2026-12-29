@@ -16,6 +16,18 @@ struct SettingsView: View {
                 .listRowBackground(Color.ground)
                 .listSectionSeparator(.hidden)
 
+            Section("Account") {
+                NavigationLink(value: Route.account) {
+                    if let email = model.account.email {
+                        LabeledContent("Signed in", value: email)
+                    } else {
+                        Text("Sign in")
+                    }
+                }
+                .accessibilityIdentifier("settings-account")
+                if model.signedIn { AccountEnd() }
+            }
+
             Section("Machines") {
                 ForEach(model.machines) { card in
                     NavigationLink(value: Route.machine(card.machine.id)) {

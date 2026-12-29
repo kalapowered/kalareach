@@ -10,6 +10,7 @@ struct SessionRef: Hashable, Sendable {
 enum Route: Hashable {
     case session(SessionRef)
     case machine(String)
+    case account
 }
 
 enum HomeTab: Hashable { case machines, settings }
@@ -85,9 +86,19 @@ final class AppModel {
     /// What this phone just started, by session, until that program is in front there.
     private var starting: [SessionRef: String] = [:]
 
+    /// The account as the core last told it.
+    private(set) var account = AccountCard(email: nil, devices: [], waiting: [])
+    /// The account page is up, from the first screen or from Settings.
+    var accountShown = false
+    /// The comparison sheet that rose by itself.
+    var join: JoinRequest?
+    /// New things on the account that the person said "Not now" to.
+    var declined = Set(UserDefaults.standard.stringArray(forKey: AppModel.declinedKey) ?? [])
+
     @ObservationIgnored private var watch: Watch?
     @ObservationIgnored private var tidied: [String] = []
     @ObservationIgnored private var tidying: Task<Void, Never>?
+    @ObservationIgnored private var accountWatch: AccountWatch?
     @ObservationIgnored private var stores: [SessionRef: ConversationStore] = [:]
 
     init(core: any CoreProtocol) {
@@ -102,6 +113,10 @@ final class AppModel {
                 self?.tidy()
             },
             over: { [weak self] machine, ask, over in self?.ended[OpenAsk.key(machine, ask)] = over }))
+        accountWatch = core.watchAccount(listener: AccountRelay { [weak self] card in
+            self?.account = card
+            self?.offerIfNew()
+        })
     }
 
     // MARK: Looking things up

@@ -69,6 +69,22 @@ struct MachinesList: View {
                 }
             }
 
+            ForEach(model.newComputers) { device in
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(device.name).font(Type.machineName).foregroundStyle(.inkThird)
+                        Text("Signed in to your account").font(Type.note).foregroundStyle(.inkThird)
+                    }
+                    Spacer(minLength: Space.s)
+                    Button("Add") { model.join = JoinRequest(kind: .computer(device)) }
+                        .buttonStyle(CapsuleStyle(kind: .quiet, height: 44, wide: false))
+                        .accessibilityLabel("Add \(device.name)")
+                        .accessibilityIdentifier("add-account-\(device.name)")
+                }
+                .padding(.horizontal, Space.page)
+                .plainRow(top: Space.l, bottom: Space.xxs)
+            }
+
             Button {
                 model.pairing = PairingRequest(start: .camera)
             } label: {

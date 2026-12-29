@@ -36,6 +36,8 @@ struct HomeView: View {
                     SessionView(ref: ref).id(ref)
                 case .machine(let id):
                     MachineView(machine: id)
+                case .account:
+                    AccountView()
                 }
             }
         }

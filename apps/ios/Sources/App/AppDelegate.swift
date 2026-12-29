@@ -95,6 +95,11 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let info = notification.request.content.userInfo
+        // Something joined the account. The app shows that itself.
+        if info["kr_joined"] != nil, case .ready(let model) = launch {
+            try? await model.core.refreshAccount()
+            return []
+        }
         // What is on screen needs no banner over it. What became of a button always does.
         if info["outcome"] == nil, case .ready(let model) = launch,
            let machine = info["machine"] as? String, let session = info["session"] as? String,
@@ -112,6 +117,13 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
             return
         }
         let info = response.notification.request.content.userInfo
+        if info["kr_joined"] != nil, case .ready(let model) = launch {
+            // Its sheet rises on the first screen.
+            model.path = []
+            model.tab = .machines
+            try? await model.core.refreshAccount()
+            return
+        }
         guard case .ready(let model) = launch, let machine = info["machine"] as? String else { return }
         if let ask = info["ask"] as? String { model.bringBack(OpenAsk.key(machine, ask)) }
         if let session = info["session"] as? String, !session.isEmpty {

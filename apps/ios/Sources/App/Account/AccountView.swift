@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// Signing in with a mailed code, and what is on the account.
+
+import SwiftUI
+
+struct AccountView: View {
+    @Environment(AppModel.self) private var model
+    @State private var email = ""
+    @State private var code = ""
+    /// The address that a code went to.
+    @State private var mailed: String?
+    @State private var busy = false
+    @State private var problem: String?
+    @State private var join: JoinRequest?
+    @State private var removing: AccountDevice?
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        List {
+            if let address = model.account.email {
+                signedIn(address)
+            } else {
+                signedOut
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Color.ground)
+        .navigationTitle("Account")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $join) { request in
+            JoinSheet(request: request).environment(model).tint(Color.sageText)
+        }
+        .confirmationDialog(
+            "Remove \(removing?.name ?? "it")? It leaves your account and this phone.",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            titleVisibility: .visible, presenting: removing
+        ) { device in
+            Button("Remove", role: .destructive) { run { try await model.core.removeDevice(device: device.id) } }
+        }
+        .onAppear { model.accountShown = true }
+        .onDisappear { if join == nil { model.accountShown = false } }
+    }
+
+    @ViewBuilder
+    private var signedOut: some View {
+        Section {
+            if let mailed {
+                TextField("6-digit code", text: $code)
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .font(Type.mono)
+                    .focused($typing)
+                    .accessibilityIdentifier("account-code")
+                Button("Sign in") { signIn(mailed) }
+                    .disabled(busy || code.filter(\.isNumber).count < 6)
+                    .accessibilityIdentifier("sign-in")
+                Button("Use another address") {
+                    self.mailed = nil
+                    code = ""
+                    problem = nil
+                }
+            } else {
+                TextField("Email address", text: $email)
+                    .keyboardType(.emailAddress)
+                    .textContentType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($typing)
+                    .submitLabel(.send)
+                    .onSubmit(send)
+                    .accessibilityIdentifier("account-email")
+                Button("Send me a code", action: send)
+                    .disabled(busy || !email.contains("@"))
+                    .accessibilityIdentifier("send-code")
+            }
+        } header: {
+            Text(mailed.map { "We mailed a code to \($0)" } ?? "Sign in")
+        } footer: {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                if let problem { Text(problem).foregroundStyle(.danger) }
+                Text("Sign in with the same address on your computer and this phone, and your computers show up here by themselves. Nothing gets in until you compare numbers.")
+            }
+            .font(Type.note)
+        }
+    }
+
+    @ViewBuilder
+    private func signedIn(_ address: String) -> some View {
+        Section("Signed in as") {
+            Text(address)
+        }
+        let computers = model.account.devices.filter(\.computer)
+        Section("Computers") {
+            if computers.isEmpty {
+                Text("None yet. Type kr sign-in on your computer.").foregroundStyle(.inkSecond)
+            }
+            ForEach(computers) { device in row(device) }
+        }
+        let phones = model.account.devices.filter { !$0.computer }
+        if !phones.isEmpty {
+            Section {
+                ForEach(phones) { device in row(device) }
+                if model.hasOlderPhone {
+                    Button("Let this phone in from another phone") { join = JoinRequest(kind: .waiting) }
+                        .accessibilityIdentifier("wait-to-be-added")
+                }
+            } header: {
+                Text("Phones")
+            }
+        }
+        if !model.account.waiting.isEmpty {
+            Section {
+                Text("\(model.account.waiting.formatted(.list(type: .and))) will hear of a removal when next on.")
+                    .foregroundStyle(.inkSecond)
+            }
+        }
+        Section {
+            AccountEnd()
+        } footer: {
+            if let problem { Text(problem).font(Type.note).foregroundStyle(.danger) }
+        }
+    }
+
+    private func row(_ device: AccountDevice) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.name)
+                if device.here { Text("Added").font(Type.note).foregroundStyle(.inkThird) }
+            }
+            Spacer()
+            if !device.here, device.computer || device.newer {
+                Button("Add") { join = JoinRequest(kind: device.computer ? .computer(device) : .phone(device)) }
+                    .buttonStyle(CapsuleStyle(kind: .quiet, height: 44, wide: false))
+                    .accessibilityLabel("Add \(device.name)")
+                    .accessibilityIdentifier("add-\(device.name)")
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("Remove") { removing = device }.tint(Color.danger)
+        }
+        .contextMenu {
+            Button("Remove", systemImage: "trash", role: .destructive) { removing = device }
+        }
+    }
+
+    private func send() {
+        let address = email.trimmingCharacters(in: .whitespaces).lowercased()
+        guard address.contains("@"), !busy else { return }
+        run {
+            try await model.core.sendCode(email: address)
+            mailed = address
+            typing = true
+        }
+    }
+
+    private func signIn(_ address: String) {
+        run {
+            let account = try await model.core.signIn(email: address, code: code)
+            mailed = nil
+            code = ""
+            // A new phone beside an older one waits for it straight away.
+            if account.hasOlderPhone, !model.hasMachines { join = JoinRequest(kind: .waiting) }
+        }
+    }
+
+    private func run(_ work: @escaping @MainActor () async throws -> Void) {
+        busy = true
+        problem = nil
+        Task {
+            do { try await work() } catch { problem = Trouble.words(error) }
+            busy = false
+        }
+    }
+}
+
+/// Sign out and Delete account, side by side: on the account page and in Settings.
+struct AccountEnd: View {
+    @Environment(AppModel.self) private var model
+    @State private var busy = false
+    @State private var deleting = false
+    @State private var problem: String?
+
+    var body: some View {
+        Button("Sign out") { run { try await model.core.signOut() } }
+            .disabled(busy)
+            .accessibilityIdentifier("sign-out")
+        Button("Delete account", role: .destructive) { deleting = true }
+            .disabled(busy)
+            .accessibilityIdentifier("delete-account")
+            .confirmationDialog(
+                "Delete your account? Our server forgets your address and your devices. What you added keeps working.",
+                isPresented: $deleting, titleVisibility: .visible
+            ) {
+                Button("Delete account", role: .destructive) { run { try await model.core.deleteAccount() } }
+            }
+        if let problem { Text(problem).font(Type.note).foregroundStyle(.danger) }
+    }
+
+    private func run(_ work: @escaping @MainActor () async throws -> Void) {
+        busy = true
+        problem = nil
+        Task {
+            do { try await work() } catch { problem = Trouble.words(error) }
+            busy = false
+        }
+    }
+}
+
+/// The account page on its own, from the first screen.
+struct AccountSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            AccountView()
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { dismiss() }.accessibilityIdentifier("account-done")
+                    }
+                }
+        }
+    }
+}

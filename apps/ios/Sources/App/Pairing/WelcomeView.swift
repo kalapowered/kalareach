@@ -11,6 +11,7 @@ struct WelcomeView: View {
     /// Some computers, Ubuntu among them, come without curl.
     @State private var wget = false
     @State private var copied = false
+    @State private var account = false
 
     private var line: String {
         windows ? Brand.installWindows : wget ? Brand.installUnixWget : Brand.installUnix
@@ -60,6 +61,12 @@ struct WelcomeView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !type.isAccessibilitySize { ways.background(Color.ground.ignoresSafeArea()) }
         }
+        .sheet(isPresented: $account, onDismiss: {
+            model.accountShown = false
+            model.accountClosed()
+        }) {
+            AccountSheet().environment(model).tint(Color.sageText)
+        }
     }
 
     private var ways: some View {
@@ -74,6 +81,15 @@ struct WelcomeView: View {
             Button("Type the code") { model.pairing = PairingRequest(start: .typing) }
                 .buttonStyle(.plainLink)
                 .accessibilityIdentifier("type-code")
+            // The code comes first; an account is for those who want one.
+            Button(model.account.email.map { "Signed in as \($0)" } ?? "Sign in") {
+                model.accountShown = true
+                account = true
+            }
+            .font(Type.note)
+            .foregroundStyle(.inkSecond)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("open-account")
         }
         .frame(maxWidth: 520)
         .padding(.horizontal, Space.page)

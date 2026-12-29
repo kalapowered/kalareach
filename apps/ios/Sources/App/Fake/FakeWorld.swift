@@ -26,6 +26,45 @@ final class FakeWorld {
     init(_ scenario: String) {
         self.scenario = scenario
         cards = FakeData.scenario(scenario)
+        if scenario == "account" { account = FakeData.account }
+    }
+
+    // MARK: The account
+
+    private(set) var account = AccountCard(email: nil, devices: [], waiting: []) {
+        didSet { accountListener?.account(account: account) }
+    }
+    var accountListener: (any AccountListener)? {
+        didSet { accountListener?.account(account: account) }
+    }
+
+    func signIn(_ email: String, _ code: String) throws -> AccountCard {
+        if code != "123456" { throw Trouble.BadCode(text: "That isn't the code. Try again.") }
+        var signed = FakeData.account
+        signed.email = email
+        account = signed
+        return signed
+    }
+
+    func signOut() { account = AccountCard(email: nil, devices: [], waiting: []) }
+
+    func removeDevice(_ id: String) { account.devices.removeAll { $0.id == id } }
+
+    func compare(_ device: String?, _ listener: any JoinListener) -> Joining {
+        let joining = FakeJoining(noHandle: .init())
+        joining.listener = listener
+        let name = account.devices.first { $0.id == device }?.name ?? "Riley's iPad"
+        listener.step(step: .connecting)
+        after(700) {
+            joining.listener?.step(step: .pick(name: name, numbers: ["408 113", "271 828", "930 562"]))
+        }
+        joining.done = { [weak self] in
+            if let index = self?.account.devices.firstIndex(where: { $0.id == device }) {
+                self?.account.devices[index].here = true
+            }
+            joining.listener?.step(step: .done(name: name))
+        }
+        return joining
     }
 
     private func publish() {

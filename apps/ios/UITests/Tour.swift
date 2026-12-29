@@ -106,6 +106,48 @@ class Screens: XCTestCase {
         shot("17-new-session")
     }
 
+    /// Signing in on a new phone, being let in by another one, then adding a computer by its number.
+    func testAccount() {
+        open("empty")
+        tap("open-account")
+        tap("account-email")
+        app.typeText("riley@example.com")
+        shot("40-account-sign-in")
+        tap("send-code")
+        tap("account-code")
+        app.typeText("123456")
+        tap("sign-in")
+        XCTAssertTrue(exists("number", timeout: 10))
+        shot("41-account-let-in-numbers")
+        button("408 113")
+        XCTAssertTrue(app.staticTexts["This phone is in"].waitForExistence(timeout: 6))
+        shot("42-account-let-in")
+        XCTAssertTrue(app.staticTexts["This phone is in"].waitForNonExistence(timeout: 6))
+        shot("43-account")
+        tap("add-Riley's Mac mini")
+        XCTAssertTrue(exists("number", timeout: 10))
+        shot("44-account-computer-number")
+        button("408 113")
+        XCTAssertTrue(app.staticTexts["Riley's Mac mini is added"].waitForExistence(timeout: 6))
+        shot("45-account-computer-added")
+    }
+
+    /// A new computer on the account says so by itself; signing out and deleting are in Settings.
+    func testAccountInSettings() {
+        open("account")
+        // What waits for an answer comes first.
+        XCTAssertTrue(exists("ask-card", timeout: 10))
+        notNow()
+        XCTAssertTrue(exists("offer-add", timeout: 10))
+        shot("46-account-offer")
+        tap("not-now")
+        tap("tab-settings")
+        XCTAssertTrue(exists("delete-account"))
+        shot("47-account-settings")
+        tap("delete-account")
+        shot("48-account-delete")
+    }
+
     func testClaudeSession() {
         open("demo")
         notNow()

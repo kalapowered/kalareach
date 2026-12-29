@@ -24,16 +24,22 @@ struct RootView: View {
         }) { request in
             PairView(request: request).environment(model).tint(Color.sageText)
         }
-        .sheet(item: $model.newSession) { request in
+        .sheet(item: $model.newSession, onDismiss: model.offerIfNew) { request in
             NewSessionSheet(request: request).environment(model).tint(Color.sageText)
         }
-        .sheet(isPresented: $model.offerNotifications) {
+        .sheet(isPresented: $model.offerNotifications, onDismiss: model.offerIfNew) {
             NotificationsOffer().tint(Color.sageText)
+        }
+        .sheet(item: $model.join, onDismiss: model.offerIfNew) { request in
+            JoinSheet(request: request).environment(model).tint(Color.sageText)
         }
         .onOpenURL { model.open(url: $0) }
         // A program that asks a session for its colours is told what the person looks at.
         .onChange(of: scheme, initial: true) { _, scheme in model.core.appearance(dark: scheme == .dark) }
-        .onChange(of: waiting, initial: true) { _, _ in showAsks() }
+        .onChange(of: waiting, initial: true) { _, _ in
+            showAsks()
+            if !needsYou.isUp { model.offerIfNew() }
+        }
         .onChange(of: phase) { old, phase in
             // Opening the app brings up what waits, like a bank asking to confirm a payment.
             if old == .background { model.bringBackAll() }
@@ -45,7 +51,11 @@ struct RootView: View {
                 if let shown = model.onScreen { PushHooks.seen(shown) }
             }
         }
-        .onChange(of: model.pairing) { _, _ in showAsks() }
+        .onChange(of: model.pairing) { _, _ in
+            showAsks()
+            model.offerIfNew()
+        }
+        .onChange(of: model.join) { _, _ in showAsks() }
         .onChange(of: model.justPaired) { _, _ in showAsks() }
         .onChange(of: model.offerNotifications) { _, _ in showAsks() }
         .onChange(of: model.typing) { _, _ in showAsks() }
