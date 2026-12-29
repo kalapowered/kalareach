@@ -8,6 +8,7 @@ use crate::agents::no;
 use crate::hub::{Cx, Done, now};
 use kr_wire::{Does, Got, PaletteCommand, PickChoice, What, When, Why};
 use std::sync::Arc;
+use tokio::sync::oneshot;
 
 /// The person's own commands and skills come after ours.
 const OWN: u32 = 20;
@@ -94,9 +95,7 @@ impl Follow {
                 let _ = done.send(no(Why::NotNow, why));
             }
             (None, Some(change)) => change(self, value, done),
-            (None, None) => {
-                let _ = done.send(self.press_button(command, value));
-            }
+            (None, None) => self.press_button(command, value, done),
         }
     }
 
@@ -119,12 +118,20 @@ impl Follow {
         }
     }
 
-    /// A button that types a command of Claude Code, or its stop key.
-    fn press_button(&mut self, command: &str, value: &str) -> Got {
+    /// A button that types a command of Claude Code, or its stop key. The phone hears of it once
+    /// the keys are in, or why they are not.
+    fn press_button(&mut self, command: &str, value: &str, done: Done) {
         if command == "claude/stop" {
             let (cx, screen) = (self.cx.clone(), self.screen.clone());
-            tokio::spawn(async move { screen.type_in(&cx, b"\x1b").await });
-            return Got::Done;
+            tokio::spawn(async move {
+                let got = match screen.type_in(&cx, b"\x1b").await {
+                    Ok(true) => Got::Done,
+                    Ok(false) => no(Why::Gone, "Claude Code isn't in front now."),
+                    Err(_) => no(Why::Gone, "This session has ended."),
+                };
+                let _ = done.send(got);
+            });
+            return;
         }
         let own = ["claude/cmd/", "claude/skill/"].iter().find_map(|id| command.strip_prefix(id));
         let typed = match command {
@@ -139,11 +146,15 @@ impl Follow {
                 Some(name) if self.catalog.commands.iter().any(|own| own.name == name) => {
                     format!("/{name} {value}").trim_end().to_owned()
                 }
-                _ => return no(Why::Unsupported, "That button isn't there any more."),
+                _ => {
+                    let _ = done.send(no(Why::Unsupported, "That button isn't there any more."));
+                    return;
+                }
             },
         };
         if let Some(why) = self.held() {
-            return no(Why::NotNow, why);
+            let _ = done.send(no(Why::NotNow, why));
+            return;
         }
         self.presses(&typed);
         // The others leave a note of their own in the conversation.
@@ -152,11 +163,23 @@ impl Follow {
             "claude/init" => Some("Init"),
             _ => own,
         };
-        if let Some(note) = note {
-            self.note(note.to_owned());
-        }
-        self.type_message(typed, Vec::new(), When::Queue, None);
-        Got::Done
+        let note = note.map(str::to_owned);
+        let (told, sent) = oneshot::channel();
+        self.type_message(typed.clone(), Vec::new(), When::Queue, Some(told));
+        let me = self.me.clone();
+        tokio::spawn(async move {
+            let got = sent.await.unwrap_or_else(|_| no(Why::Gone, "This session has ended."));
+            if let Some(me) = me.upgrade() {
+                let changed = match got {
+                    Got::Done => note.map(Changed::Pressed),
+                    _ => Some(Changed::NotTyped(typed)),
+                };
+                if let Some(changed) = changed {
+                    let _ = me.send(Msg::Changed(changed));
+                }
+            }
+            let _ = done.send(got);
+        });
     }
 
     fn change_mode(&mut self, mode: &str, done: Done) {
@@ -245,6 +268,9 @@ impl Follow {
                 self.note(format!("Effort: {}", effort_name(&level).unwrap_or(&level)));
                 self.effort = level;
             }
+            Changed::Pressed(note) => self.note(note),
+            // Should the person type it at the desk now, it is theirs.
+            Changed::NotTyped(command) => self.not_pressed(&command),
         }
         self.palette();
     }

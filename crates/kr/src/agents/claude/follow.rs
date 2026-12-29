@@ -79,8 +79,15 @@ pub enum Msg {
 
 pub enum Changed {
     Mode(String),
-    Model { full: String, name: String },
+    Model {
+        full: String,
+        name: String,
+    },
     Effort(String),
+    /// A button's command is in: what the conversation says of it.
+    Pressed(String),
+    /// A button's command did not go in.
+    NotTyped(String),
 }
 
 /// What a follower of a later main process needs.
@@ -685,6 +692,14 @@ impl Follow {
     pub(super) fn presses(&mut self, command: &str) {
         let name = command.split_whitespace().next().unwrap_or_default();
         self.pressed.push((name.to_owned(), now()));
+    }
+
+    /// The command of a button did not go in after all.
+    pub(super) fn not_pressed(&mut self, command: &str) {
+        let name = command.split_whitespace().next().unwrap_or_default();
+        if let Some(at) = self.pressed.iter().rposition(|(pressed, _)| pressed == name) {
+            self.pressed.remove(at);
+        }
     }
 
     /// True for a command that a button typed. Claude Code writes it down as the person's own
