@@ -26,6 +26,7 @@ struct TerminalPane: View {
         }
         .background(Color.tty)
         .onAppear {
+            terminal?.resume()
             if terminal == nil {
                 terminal = TerminalController(core: model.core, ref: ref) { model.problem = $0 } open: { openURL($0) }
             }

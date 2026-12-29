@@ -49,6 +49,13 @@ struct TerminalSurface: UIViewRepresentable {
             addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinch)))
             applyFont()
             colours()
+            controller.resized = { [weak self] size in
+                guard let self else { return }
+                sessionSize = size
+                setNeedsLayout()
+                layoutIfNeeded()
+                controller.view.layoutIfNeeded()
+            }
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Container, _) in self.colours() }
         }
 

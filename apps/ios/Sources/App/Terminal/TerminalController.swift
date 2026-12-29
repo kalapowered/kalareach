@@ -26,6 +26,8 @@ final class TerminalController {
     @ObservationIgnored fileprivate let tell: (String) -> Void
     /// Opens an address that was tapped in the output.
     @ObservationIgnored fileprivate let open: (URL) -> Void
+    /// Lays the emulator out at a new size at once: what is drawn next is made for it.
+    @ObservationIgnored var resized: (TermSize) -> Void = { _ in }
 
     init(
         core: any CoreProtocol, ref: SessionRef, tell: @escaping (String) -> Void, open: @escaping (URL) -> Void
@@ -63,6 +65,11 @@ final class TerminalController {
         remote = nil
     }
 
+    /// Connects again when the screen comes back after another one covered it.
+    func resume() {
+        if fits.cols > 0 { start(fits: fits) }
+    }
+
     fileprivate func draw(_ bytes: Data) {
         feeding = true
         view.feed(byteArray: [UInt8](bytes)[...])
@@ -75,7 +82,9 @@ final class TerminalController {
     }
 
     fileprivate func sized(_ new: TermSize) {
-        if size != new { size = new }
+        guard size != new else { return }
+        size = new
+        resized(new)
     }
 
     /// From SwiftTerm: keys of the system keyboard, pasted text and mouse events.
