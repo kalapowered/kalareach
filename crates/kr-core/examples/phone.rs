@@ -276,6 +276,12 @@ async fn act(
             core.close(machine, arg(0)?).await.map_err(trouble)?;
             say(&json!({ "closed": true }));
         }
+        "remove" => {
+            core.remove_machine(machine).await.map_err(trouble)?;
+            // The machine is told on its own time.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            say(&json!({ "removed": true }));
+        }
         "say" | "items" => {
             let session = arg(0)?;
             let watch = core.watch_conversation(machine.clone(), session.clone(), seen.clone());
