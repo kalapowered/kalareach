@@ -35,8 +35,9 @@ $ask.StandardOutputEncoding = New-Object Text.UTF8Encoding $false
 try {
     $asked = [Diagnostics.Process]::Start($ask)
     $line = $asked.StandardOutput.ReadLineAsync()
-    if (-not $asked.WaitForExit(1500)) {
-        $asked.Kill()
+    # A child of its own can keep the output open after it has ended.
+    if (-not $line.Wait(1500) -or -not $asked.WaitForExit(500)) {
+        try { $asked.Kill() } catch {}
         Write-Host $gone
         return
     }
@@ -47,7 +48,7 @@ try {
 }
 if ($session -eq '-') { return }
 # Not a name: kr said why, or said nothing at all.
-if ($session -cnotmatch '^[a-z0-9]+$') {
+if ($session -cnotmatch '^[2-9a-hjkmnp-z]{6}$') {
     Write-Host $(if ($session) { $session } else { $gone })
     return
 }

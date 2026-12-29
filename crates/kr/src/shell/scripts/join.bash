@@ -2,6 +2,9 @@
 # Asks kr for a session and moves this terminal into it, unless it is somewhere that shouldn't:
 # inside tmux or screen, an editor or IDE, a terminal that can't draw, or with KR_OFF set.
 
+# A shell that was given back carries the mark that it was asked. Terminals that are started from
+# it must not.
+[[ -n ${__kr_asked-} ]] && export -n __kr_asked
 if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${NVIM-}${ZED_TERM-}${__kr_asked-} &&
   -n ${TERM-} && ${TERM-} != dumb && ${TERM_PROGRAM-} != vscode && ${TERM_PROGRAM-} != zed &&
   ${TERMINAL_EMULATOR-} != JetBrains* && ${__CFBundleIdentifier-} != com.apple.dt.Xcode &&
@@ -17,7 +20,7 @@ if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${N
     read -t 2 -r session < <("$kr" new --shell "$BASH" $login 2>/dev/null) || session=
     eval "${int:-trap - INT}"
     [[ $session == - ]] && return
-    if [[ -z $session || $session == *[!a-z0-9]* ]]; then
+    if [[ ${#session} != 6 || $session == *[!23456789abcdefghjkmnpqrstuvwxyz]* ]]; then
       # Not a name: kr said why, or said nothing at all.
       printf '%s\n' "${session:-KalaReach did not start. This is a normal terminal.}"
       return

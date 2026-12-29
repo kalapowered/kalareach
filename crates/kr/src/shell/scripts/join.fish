@@ -39,7 +39,7 @@ function __kr_join
     end
     command rm -f $answer
     test "$session" = -; and return
-    if not string match -qr '^[a-z0-9]+$' -- "$session"
+    if not string match -qr '^[23456789abcdefghjkmnpqrstuvwxyz]{6}$' -- "$session"
         # Not a name: kr said why, or said nothing at all.
         test -n "$session"; and echo $session
         or echo 'KalaReach did not start. This is a normal terminal.'
@@ -52,8 +52,12 @@ function __kr_join
     set -gx KR_BACK (status fish-path)
     set -gx KR_LOGIN $login
     exec $kr
+    set -e KR_WINDOW KR_BACK KR_LOGIN
 end
 
+# A shell that was given back carries the mark that it was asked. Terminals that are started from
+# it must not.
+set -q __kr_asked; and set -gu __kr_asked 1
 if not __kr_elsewhere
     set -g __kr_asked 1
     __kr_join

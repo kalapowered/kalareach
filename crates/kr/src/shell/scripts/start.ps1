@@ -12,8 +12,14 @@ function global:__kr_start {
     }
     # A window that was opened from a session has the variable and isn't one, so kr is asked.
     if ($env:KR_SESSION) {
-        & $kr new --inside
-        if ($LASTEXITCODE -eq 0) { . '@ROOT@\shell\marks.ps1'; return }
+        # With a time limit: a program that hangs must not hold the profile.
+        $ask = New-Object Diagnostics.ProcessStartInfo $kr, 'new --inside'
+        $ask.UseShellExecute = $false
+        try {
+            $asked = [Diagnostics.Process]::Start($ask)
+            if (-not $asked.WaitForExit(1500)) { $asked.Kill(); return }
+        } catch { return }
+        if ($asked.ExitCode -eq 0) { . '@ROOT@\shell\marks.ps1'; return }
     }
     . '@ROOT@\shell\join.ps1'
 }

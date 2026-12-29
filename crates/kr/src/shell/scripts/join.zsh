@@ -2,6 +2,9 @@
 # Asks kr for a session and moves this terminal into it, unless it is somewhere that shouldn't:
 # inside tmux or screen, an editor or IDE, a terminal that can't draw, or with KR_OFF set.
 
+# A shell that was given back carries the mark that it was asked. Terminals that are started from
+# it must not.
+[[ -n ${__kr_asked-} ]] && typeset -g +x __kr_asked
 if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${NVIM-}${ZED_TERM-}${__kr_asked-}
     && ${TERM-} != (dumb|) && ${TERM_PROGRAM-} != (vscode|zed)
     && ${TERMINAL_EMULATOR-} != JetBrains*
@@ -23,12 +26,17 @@ if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${N
       sysread -i $fd -t 2 session
       [[ $session == *$'\n' ]] && session=${session%$'\n'} || session=
     else
-      read -t 2 -u $fd -r session
+      # One character at a time, so that each has its limit.
+      local char=
+      while read -t 2 -u $fd -k 1 char 2>/dev/null && [[ $char != $'\n' ]]; do
+        session+=$char
+      done
+      [[ $char == $'\n' ]] || session=
     fi
     exec {fd}<&-
     trap - INT
     [[ $session == - ]] && return
-    if [[ -z $session || $session == *[^a-z0-9]* ]]; then
+    if [[ ${#session} != 6 || $session == *[^23456789abcdefghjkmnpqrstuvwxyz]* ]]; then
       # Not a name: kr said why, or said nothing at all.
       print -r -- ${session:-'KalaReach did not start. This is a normal terminal.'}
       return
