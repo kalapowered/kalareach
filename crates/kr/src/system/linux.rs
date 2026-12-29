@@ -41,6 +41,22 @@ fn group_of(pid: u32) -> Option<u32> {
     after.split_ascii_whitespace().nth(2)?.parse().ok()
 }
 
+/// The file names of the programs that started this process, the nearest first.
+pub fn above() -> impl Iterator<Item = String> {
+    let parent = |pid: u32| -> Option<u32> {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let after = &stat[stat.rfind(')')? + 1..];
+        after.split_ascii_whitespace().nth(1)?.parse().ok().filter(|pid| *pid > 1)
+    };
+    let ancestors = std::iter::successors(parent(std::process::id()), move |pid| parent(*pid));
+    // The command line, not the file: another person's program, such as a server, hides its file.
+    ancestors.take(16).filter_map(|pid| {
+        let first = args(pid).into_iter().next()?;
+        let name = Path::new(&first).file_name()?.to_string_lossy().into_owned();
+        Some(name)
+    })
+}
+
 pub fn exe(pid: u32) -> Option<PathBuf> {
     fs::read_link(format!("/proc/{pid}/exe")).ok()
 }

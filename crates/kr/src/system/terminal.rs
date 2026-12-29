@@ -6,9 +6,30 @@
 
 use super::environment;
 use crate::paths;
-use anyhow::{Context, bail};
+use anyhow::bail;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+/// The terminal apps that a window can be opened in on Linux, each with what goes between its name
+/// and the program to run. Where the person's own isn't known, the first that is there is taken.
+const APPS: [(&str, &[&str]); 16] = [
+    ("ptyxis", &["--new-window", "--"]),
+    ("gnome-terminal", &["--"]),
+    ("konsole", &["-e"]),
+    ("kgx", &["--"]),
+    ("xfce4-terminal", &["-x"]),
+    ("mate-terminal", &["-x"]),
+    ("lxterminal", &["-e"]),
+    ("qterminal", &["-e"]),
+    ("cosmic-term", &["-e"]),
+    ("tilix", &["-e"]),
+    ("kitty", &[]),
+    ("ghostty", &["-e"]),
+    ("alacritty", &["-e"]),
+    ("wezterm", &["start", "--"]),
+    ("foot", &[]),
+    ("xterm", &["-e"]),
+];
 
 /// Which terminal app `kr` is running in, kept for the next window that a phone asks for.
 pub fn remember_terminal() {
@@ -16,9 +37,28 @@ pub fn remember_terminal() {
     if std::env::var_os("SSH_CONNECTION").is_some() {
         return;
     }
+    let Some(app) = started_by().or_else(told_by) else { return };
+    if std::fs::read_to_string(paths::terminal()).unwrap_or_default() != app {
+        let _ = std::fs::write(paths::terminal(), app);
+    }
+}
+
+/// Most terminals on Linux say nothing about themselves, and one that was started from another
+/// carries the other's variables. What started this process is the surer sign.
+fn started_by() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    return super::linux::above()
+        .find_map(|program| APPS.iter().find(|(app, _)| program.starts_with(app)))
+        .map(|(app, _)| *app);
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// What the terminal put in the environment.
+fn told_by() -> Option<&'static str> {
     let env = |name| std::env::var(name).unwrap_or_default();
     // On a Mac every app says which it is to what it starts, also through tmux.
-    let app = match env("__CFBundleIdentifier").as_str() {
+    Some(match env("__CFBundleIdentifier").as_str() {
         "com.apple.Terminal" => "terminal",
         "com.googlecode.iterm2" => "iterm",
         "com.mitchellh.ghostty" => "ghostty",
@@ -34,11 +74,8 @@ pub fn remember_terminal() {
         _ if env("TERM_PROGRAM") == "ghostty" => "ghostty",
         _ if env("TERM_PROGRAM") == "WezTerm" => "wezterm",
         _ if env("TERM") == "foot" => "foot",
-        _ => return,
-    };
-    if std::fs::read_to_string(paths::terminal()).unwrap_or_default() != app {
-        let _ = std::fs::write(paths::terminal(), app);
-    }
+        _ => return None,
+    })
 }
 
 /// There is a screen that a window can open on.
@@ -71,20 +108,22 @@ pub fn expects_screen() -> bool {
     cfg!(target_os = "linux") && Path::new("/etc/systemd/system/display-manager.service").exists()
 }
 
-/// A window that runs `kr window <session> --new --folder <folder>`.
-pub fn open_window(session: &str, folder: &Path) -> anyhow::Result<()> {
+/// A window that runs `kr window <session> --new --folder <folder>`. False if no terminal app was
+/// found.
+pub fn open_window(session: &str, folder: &Path) -> anyhow::Result<bool> {
     let kr = paths::this_kr();
     let folder = folder.to_string_lossy();
     let args = ["window", session, "--new", "--folder", &folder];
+    if cfg!(target_os = "linux") {
+        return open_linux(&kr, &args);
+    }
     if cfg!(target_os = "macos") {
-        open_mac(&kr, &args, session)
-    } else if cfg!(target_os = "linux") {
-        open_linux(&kr, &args)
+        open_mac(&kr, &args, session)?;
     } else {
         #[cfg(windows)]
         open_windows(&kr, &args)?;
-        Ok(())
     }
+    Ok(true)
 }
 
 /// Services and logins over SSH run in session 0, which has no screen.
@@ -191,39 +230,37 @@ fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-fn open_linux(kr: &Path, args: &[&str]) -> anyhow::Result<()> {
-    // Each with what goes between its name and the program to run.
-    const APPS: [(&str, &[&str]); 9] = [
-        ("ptyxis", &["--new-window", "--"]),
-        ("gnome-terminal", &["--"]),
-        ("konsole", &["-e"]),
-        ("kitty", &[]),
-        ("ghostty", &["-e"]),
-        ("alacritty", &["-e"]),
-        ("wezterm", &["start", "--"]),
-        ("foot", &[]),
-        ("xterm", &["-e"]),
-    ];
+fn open_linux(kr: &Path, args: &[&str]) -> anyhow::Result<bool> {
     let environment = environment();
     if !has_screen(&environment) {
         bail!("nobody is logged in at a screen");
     }
     let mine = remembered();
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let (app, before) = APPS
+    let Some((app, before)) = APPS
         .iter()
         .filter(|(app, _)| std::env::split_paths(&path).any(|dir| dir.join(app).is_file()))
         .min_by_key(|(app, _)| *app != mine)
-        .context("no terminal app was found")?;
+    else {
+        return Ok(false);
+    };
     let mut command = Command::new(app);
-    command.args(*before).arg(kr).args(args).env_clear().envs(environment);
+    command.args(*before).env_clear().envs(environment);
+    // Tilix takes a program and its arguments as one line, which it splits as a shell would.
+    if *app == "tilix" {
+        let kr = kr.to_string_lossy();
+        let words = std::iter::once(&*kr).chain(args.iter().copied());
+        command.arg(words.map(quoted).collect::<Vec<_>>().join(" "));
+    } else {
+        command.arg(kr).args(args);
+    }
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.spawn()?;
     // Some stay as long as their window does.
     std::thread::spawn(move || child.wait());
-    Ok(())
+    Ok(true)
 }
 
 fn run(command: &mut Command) -> bool {

@@ -54,16 +54,25 @@ pub async fn start(
             },
         },
     };
-    hub.pending(&id, Pending { startup, ..Pending::default() });
+    hub.pending(&id, Pending { startup: startup.clone(), ..Pending::default() });
     if window {
-        match open_window(&id, &folder).await {
-            Ok(false) => {}
-            Ok(true) if appears(hub, &id).await => return Got::Started { session: id },
-            Ok(true) => {
+        // What the phone is told where it asked for a window and there is none.
+        let note = match open_window(&id, &folder).await {
+            Ok(None) => None,
+            Ok(Some(true)) if appears(hub, &id).await => return Got::Started { session: id },
+            Ok(Some(true)) => {
                 system::forget_window(&id);
                 tracing::warn!("no window came up, so the session starts without one");
+                Some("No window opened, so it runs without one.")
             }
-            Err(error) => tracing::warn!("couldn't open a window: {error:#}"),
+            Ok(Some(false)) => Some("No terminal app was found, so it runs without a window."),
+            Err(error) => {
+                tracing::warn!("couldn't open a window: {error:#}");
+                Some("No window opened, so it runs without one.")
+            }
+        };
+        if let Some(note) = note {
+            hub.pending(&id, Pending { startup, note: Some(note.into()), ..Pending::default() });
         }
     }
     match headless(hub, &id, &folder).await {
@@ -76,14 +85,15 @@ pub async fn start(
     }
 }
 
-/// Asks the system for a window that starts the session. False where there is no screen.
-async fn open_window(id: &str, folder: &Path) -> anyhow::Result<bool> {
+/// Asks the system for a window that starts the session. `None` where there is no screen, and
+/// `Some(false)` where no terminal app was found.
+async fn open_window(id: &str, folder: &Path) -> anyhow::Result<Option<bool>> {
     let (id, folder) = (id.to_owned(), folder.to_path_buf());
     tokio::task::spawn_blocking(move || {
         if !system::can_open_windows() {
-            return Ok(false);
+            return Ok(None);
         }
-        system::open_window(&id, &folder).map(|()| true)
+        system::open_window(&id, &folder).map(Some)
     })
     .await?
 }
