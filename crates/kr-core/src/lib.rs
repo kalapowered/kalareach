@@ -44,7 +44,7 @@ pub use push::{OpenedNote, PushToken, answer_from_push, open_note};
 pub use session::{
     Attachment, Conversation, ConversationListener, PaletteEntry, Sending, TransferProgress,
 };
-pub use terminal::{RemoteTerminal, TerminalScreen};
+pub use terminal::{RemoteTerminal, TerminalScreen, safe_paste};
 pub use trouble::Trouble;
 pub use web::WebApp;
 

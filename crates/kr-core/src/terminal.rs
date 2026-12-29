@@ -39,6 +39,14 @@ pub(crate) fn drawable(size: TermSize) -> TermSize {
     TermSize { cols: size.cols.clamp(1, 1000), rows: size.rows.clamp(1, 500) }
 }
 
+/// Pasted text as a terminal may get it. Without its control characters it can't end the bracketed
+/// paste it arrives in (a Ctrl+C does that in bash, as an escape sequence does) and so can't run what
+/// follows. Tabs and line ends stay.
+#[uniffi::export]
+pub fn safe_paste(text: String) -> String {
+    text.chars().filter(|&c| !c.is_control() || matches!(c, '\t' | '\n' | '\r')).collect()
+}
+
 /// The app's terminal view.
 #[uniffi::export(with_foreign)]
 pub trait TerminalScreen: Send + Sync {
@@ -484,4 +492,13 @@ impl Terminal {
 
 fn too_old(at: u64) -> bool {
     at < now().saturating_sub(STALE.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_pasted_control_character_does_not_reach_the_terminal() {
+        let pasted = "echo a\u{3}rm -rf x\u{4}\u{15}\u{1a}\0\u{7f}\u{1b}[201~\u{9b}201~b\r\n\tc";
+        assert_eq!(super::safe_paste(pasted.into()), "echo arm -rf x[201~201~b\r\n\tc");
+    }
 }

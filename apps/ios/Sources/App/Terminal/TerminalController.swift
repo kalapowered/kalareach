@@ -155,9 +155,10 @@ final class TerminalController {
     }
 
     func paste() {
-        // An escape in pasted text could end the paste and type a command of its own.
-        guard let text = UIPasteboard.general.string?.filter({ $0 != "\u{1B}" && $0 != "\u{9B}" }), !text.isEmpty
-        else { return }
+        // A control character in pasted text could end the paste and type a command of its own.
+        guard let pasted = UIPasteboard.general.string else { return }
+        let text = safePaste(text: pasted)
+        guard !text.isEmpty else { return }
         let bracketed = view.getTerminal().bracketedPasteMode
         let body = bracketed ? "\u{1B}[200~\(text)\u{1B}[201~" : text
         remote?.typeIn(bytes: Data(body.utf8))
