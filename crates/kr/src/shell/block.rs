@@ -10,7 +10,8 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, fchown};
 use std::path::{Path, PathBuf};
 
-const FIRST: &[u8] = b"# >>> KalaReach";
+/// The colon and the whole last line keep a person's own lines under such a heading theirs.
+const FIRST: &[u8] = b"# >>> KalaReach:";
 const LAST: &[u8] = b"# <<< KalaReach";
 /// In the first line when the file didn't exist before.
 const MADE: &[u8] = b"(made for these lines)";
@@ -38,7 +39,7 @@ pub fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
     let found = find(&old, file)?;
     let made = found.as_ref().map_or(made, |found| found.made);
     let mut block =
-        [FIRST, b": new terminal windows join by themselves. Delete these lines to stop."].concat();
+        [FIRST, b" new terminal windows join by themselves. Delete these lines to stop."].concat();
     if made {
         block.push(b' ');
         block.extend(MADE);
@@ -106,7 +107,7 @@ fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
                 let made = line.windows(MADE.len()).any(|part| part == MADE);
                 first = Some((at_text, made));
             }
-            Some((from, made)) if line.starts_with(LAST) => {
+            Some((from, made)) if line.trim_ascii_end() == LAST => {
                 return Ok(Some(Found { from: place(from), to: place(next), made }));
             }
             _ => {}
@@ -291,7 +292,8 @@ mod unix_tests {
         fs::create_dir_all(folder.join("dotfiles")).unwrap();
         let real = folder.join("dotfiles/rc");
         let link = folder.join(".zshrc");
-        let original = b"#!/bin/zsh\nalias a=b\r\n\xff no newline at the end";
+        let original = b"#!/bin/zsh\nalias a=b\r\n\
+            # >>> KalaReach aliases\nalias k=kr\n# <<< KalaReach aliases\n\xff no newline at the end";
         fs::write(&real, original).unwrap();
         fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
         symlink("dotfiles/rc", &link).unwrap();
