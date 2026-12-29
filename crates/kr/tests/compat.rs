@@ -439,6 +439,9 @@ async fn everything(
     wait("no question left", || phone.screen.asks().is_empty()).await;
     let terminal = phone.core.terminal(id.into(), plain.clone(), size, phone.screen.clone());
     terminal.type_in(b"quit\n".to_vec());
+    // The computer has to have seen it go. A kr that restarts before that finds another program in
+    // front than the phone does, and the app rightly drops what is typed for the one that left.
+    wait("the shell again", || app(&phone.screen).as_deref() == Some("shell")).await;
 
     // Files, both ways.
     let bytes: Vec<u8> = (0..2_000_000).map(|i| (i % 251) as u8).collect();
