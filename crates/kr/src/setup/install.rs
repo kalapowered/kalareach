@@ -83,6 +83,7 @@ pub fn run(args: &[String]) -> ExitCode {
     } else {
         println!("Start it in a terminal with: {}", shown(&paths::bin()));
     }
+    note_search_path();
     start();
     traces::note_made(&missing);
     if interrupt::asked() {
@@ -174,6 +175,16 @@ fn add_lines() -> (Vec<String>, bool) {
         }
     }
     (joins, on_path)
+}
+
+/// Where the main process looks for installed programs: this PATH, without the folder of our own
+/// stand-ins. A service's PATH is short, and the shells write theirs only at a first prompt.
+fn note_search_path() {
+    let Some(path) = std::env::var_os("PATH") else { return };
+    let shims = paths::root().join("shims");
+    let folders = std::env::split_paths(&path).filter(|folder| *folder != shims);
+    let Ok(found) = std::env::join_paths(folders) else { return };
+    let _ = std::fs::write(paths::root().join("path"), found.as_encoded_bytes());
 }
 
 fn paths_are_private() -> anyhow::Result<()> {
