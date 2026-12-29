@@ -279,6 +279,9 @@ class AppModel(
         putAside = putAside + ask
     }
 
+    /** A camera or a picker was asked for: coming back from it is not opening the app again. */
+    var picking = false
+
     /** Coming back to the app shows again what was put aside. */
     fun bringBackAll() {
         putAside = emptySet()

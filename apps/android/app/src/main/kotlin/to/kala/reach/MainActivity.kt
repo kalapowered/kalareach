@@ -37,6 +37,18 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handle(asked)
     }
 
+    // The camera and the pickers are asked for a result; what else leaves the app is not.
+    @Deprecated("Deprecated in Java")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        model?.picking = true
+        super.startActivityForResult(intent, requestCode, options)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        model?.picking = false
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handle(intent)
