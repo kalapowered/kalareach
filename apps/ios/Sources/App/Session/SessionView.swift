@@ -62,11 +62,13 @@ struct SessionView: View {
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             model.onScreen = ref
+            model.shown = ref
             store.follow()
         }
         .onChange(of: model.terminalWanted, initial: true) { _, wanted in
             guard wanted == ref else { return }
             model.terminalWanted = nil
+            web = nil
             pane = .terminal
         }
         .onDisappear {
@@ -76,6 +78,9 @@ struct SessionView: View {
         }
         .onChange(of: ref) { old, new in
             model.onScreen = new
+            model.shown = new
+            // The keyboard went with the session that was swiped away.
+            model.typing = false
             model.conversation(old).stop()
             model.conversation(new).follow()
         }

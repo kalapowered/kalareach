@@ -65,6 +65,8 @@ final class AppModel {
     private(set) var ended: [String: AskOver] = [:]
     /// The session on screen, whose asks show in its conversation already.
     var onScreen: SessionRef?
+    /// The session of the screen at the top of the path, also while a web app covers it.
+    @ObservationIgnored var shown: SessionRef?
     /// The keyboard is up for a session, so a sheet must not jump in front of the typing.
     var typing = false
     /// The session whose Terminal was asked for, until its screen has turned to it.
@@ -178,8 +180,9 @@ final class AppModel {
     // MARK: Going places
 
     func open(_ ref: SessionRef) {
-        // A swipe changes the session on screen and leaves the path as it was, so the screen decides.
-        if case .session? = path.last, onScreen == ref { return }
+        newSession = nil
+        // A swipe changes the session shown and leaves the path as it was, so the screen decides.
+        if case .session? = path.last, shown == ref { return }
         path.append(.session(ref))
     }
 
@@ -216,7 +219,7 @@ final class AppModel {
     }
 
     func end(_ ref: SessionRef) {
-        if case .session? = path.last, onScreen == ref { path.removeLast() }
+        if case .session? = path.last, shown == ref { path.removeLast() }
         Task {
             do {
                 try await core.close(machine: ref.machine, session: ref.session)
