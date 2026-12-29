@@ -7,10 +7,13 @@ use super::contain::contained;
 use super::draw;
 use super::emu::Emulator;
 use super::scan::{Found, Scanner, Sequence};
+use alacritty_terminal::grid::Dimensions;
 use kr_wire::TermSize;
 
 /// Programs move the cursor up over their own progress bars, so it has to be taller than they are.
 const ROWS: u16 = 200;
+/// The most lines of a command's output that are kept.
+const HISTORY: usize = 5000;
 
 /// Takes a command's output as it comes.
 pub struct Settler {
@@ -22,7 +25,7 @@ pub struct Settler {
 
 impl Settler {
     pub fn new(cols: u16) -> Settler {
-        let emulator = Emulator::new(TermSize { cols, rows: ROWS }, |_| 5000);
+        let emulator = Emulator::new(TermSize { cols, rows: ROWS }, |_| HISTORY);
         Settler { emulator, scanner: Scanner::new(0), found: Vec::new(), cols }
     }
 
@@ -72,7 +75,12 @@ impl Settler {
 
     /// The last `most` lines, and whether there is more above them.
     pub fn tail(&mut self, most: usize) -> (String, bool) {
-        let read = || self.emulator.with_primary(|grid, _| draw::lines(grid, most));
+        let read = || {
+            self.emulator.with_primary(|grid, _| {
+                let (lines, more) = draw::lines(grid, most);
+                (lines, more || grid.history_size() >= HISTORY)
+            })
+        };
         let Some((lines, more)) = contained(read) else {
             self.start_over();
             return (String::new(), true);
