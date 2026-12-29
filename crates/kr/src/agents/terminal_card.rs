@@ -17,6 +17,9 @@ use tokio::sync::mpsc;
 const WAITS: Duration = Duration::from_millis(1200);
 /// The most rows that a phone gets.
 const ROWS: usize = 40;
+/// How long a key may take to show. Until then, or until the screen changes, no other key goes in:
+/// two phones would answer two dialogs with what one of them saw.
+const SHOWS: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct TerminalCard {
@@ -32,6 +35,8 @@ struct Up {
     seen: u64,
     /// The last key on it was a phone's.
     tapped: bool,
+    /// The picture that the last key of a phone went in on, and when.
+    pressed: Option<(u64, Instant)>,
 }
 
 impl TerminalCard {
@@ -74,7 +79,7 @@ impl TerminalCard {
                 let mut ticket = cx.ask(id, app_name, shown(rows));
                 let taps = ticket.taps();
                 let headline = headline.to_owned();
-                self.up = Some(Up { ticket, taps, headline, seen, tapped: false });
+                self.up = Some(Up { ticket, taps, headline, seen, tapped: false, pressed: None });
             }
             None => {}
             Some(up) => {
@@ -92,8 +97,17 @@ impl TerminalCard {
                         None => {
                             let _ = tap.done.send(no(Why::Unsupported, "That isn't a key."));
                         }
+                        Some(_)
+                            if up
+                                .pressed
+                                .is_some_and(|(on, at)| on == seen && at.elapsed() < SHOWS) =>
+                        {
+                            let text = "A key was just pressed. Look again.";
+                            let _ = tap.done.send(no(Why::NotNow, text));
+                        }
                         Some(bytes) => {
                             up.tapped = true;
+                            up.pressed = Some((seen, Instant::now()));
                             let cx = cx.clone();
                             tokio::spawn(async move {
                                 let got = match cx.type_to(program, &bytes).await {
@@ -136,14 +150,27 @@ fn piece(rows: &[String]) -> Vec<String> {
 /// The same for two screens that differ only in what moves by itself: counts and spinners.
 fn picture(rows: &[String]) -> u64 {
     let mut hasher = DefaultHasher::new();
+    let spins = |c| matches!(c, '✻' | '✽' | '✶' | '✳' | '✢' | '·' | '\u{2800}'..='\u{28ff}');
     for row in rows {
-        let still = row.chars().map(|c| match c {
-            '0'..='9' => '0',
-            '✻' | '✽' | '✶' | '✳' | '✢' | '·' | '⠂' | '⠐' => '*',
-            '\u{2800}'..='\u{28ff}' => '*',
-            c => c,
-        });
-        still.collect::<String>().hash(&mut hasher);
+        // A spinner's row counts seconds and tokens. Elsewhere only a time or a share moves by
+        // itself: "file-12" and "file-13" are two questions.
+        let spinning = row.trim_start().starts_with(spins);
+        let mut still: Vec<char> = row.chars().map(|c| if spins(c) { '*' } else { c }).collect();
+        let mut end = 0;
+        while end < still.len() {
+            let start = end;
+            while still.get(end).is_some_and(char::is_ascii_digit) {
+                end += 1;
+            }
+            let timed = matches!(still.get(end), Some('s' | 'm' | 'h' | '%'))
+                && still.get(end + 1).is_none_or(|c| !c.is_alphanumeric());
+            if end > start && (spinning || timed) {
+                still.splice(start..end, ['0']);
+                end = start + 1;
+            }
+            end += usize::from(end == start);
+        }
+        still.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -199,10 +226,14 @@ mod tests {
 
     #[test]
     fn counts_and_spinners_don_t_make_another_picture() {
-        let one = rows("✻ Waiting 12s\n❯ 1. Yes");
-        let same = rows("✽ Waiting 13s\n❯ 1. Yes");
-        let moved = rows("✻ Waiting 12s\n  1. Yes\n❯ 2. No");
+        let one = rows("✻ Waiting 9 (12s · 800 tokens)\n Closes in 5s · 40%\n❯ 1. Yes");
+        let same = rows("✽ Waiting 10 (13s · 950 tokens)\n Closes in 14s · 7%\n❯ 1. Yes");
+        let moved = rows("✻ Waiting 9 (12s · 800 tokens)\n  1. Yes\n❯ 2. No");
         assert_eq!(picture(&one), picture(&same));
         assert_ne!(picture(&one), picture(&moved));
+        assert_ne!(
+            picture(&rows("Delete file-12? (y/n)")),
+            picture(&rows("Delete file-13? (y/n)"))
+        );
     }
 }
