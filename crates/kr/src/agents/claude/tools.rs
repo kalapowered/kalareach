@@ -116,9 +116,34 @@ pub fn edited(name: &str, result: &Value) -> Option<What> {
     Some(What::Edited { file, created, added, removed, diff: start_of(&diff, DIFF) })
 }
 
-/// A change that isn't made yet, as lines taken out and put in.
+/// A change that isn't made yet, as lines taken out and put in. The lines that both texts start
+/// and end with stay, so that they aren't counted or read as a change.
 pub fn change(old: &str, new: &str) -> String {
-    let taken = old.lines().map(|line| format!("-{line}\n"));
-    let put = new.lines().map(|line| format!("+{line}\n"));
-    taken.chain(put).collect()
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let first = old.iter().zip(&new).take_while(|(old, new)| old == new).count();
+    let ends = old[first..].iter().rev().zip(new[first..].iter().rev());
+    let last = ends.take_while(|(old, new)| old == new).count();
+    let marked = |mark: char, lines: &[&str]| -> String {
+        lines.iter().map(|line| format!("{mark}{line}\n")).collect()
+    };
+    [
+        marked(' ', &old[..first]),
+        marked('-', &old[first..old.len() - last]),
+        marked('+', &new[first..new.len() - last]),
+        marked(' ', &old[old.len() - last..]),
+    ]
+    .concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_that_stay_are_not_counted_as_a_change() {
+        assert_eq!(change("a\nb\nc", "a\nB\nc"), " a\n-b\n+B\n c\n");
+        assert_eq!(change("a\na", "a"), " a\n-a\n");
+        assert_eq!(change("", "x\ny"), "+x\n+y\n");
+    }
 }

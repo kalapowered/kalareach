@@ -4,6 +4,7 @@
 
 use super::text::short;
 use super::tools;
+use crate::change::Files;
 use kr_wire::{Answer, AskWhat, Choice, Question};
 use serde_json::{Value, json};
 use std::borrow::Borrow;
@@ -33,7 +34,13 @@ pub fn what(tool: &str, input: &Value, suggestions: &Value) -> AskWhat {
             diff = Some(tools::change("", &field("content")));
             ("Write a file".to_owned(), field("file_path"))
         }
-        "NotebookEdit" => ("Change a notebook".to_owned(), field("notebook_path")),
+        "NotebookEdit" => {
+            diff = input["new_source"]
+                .as_str()
+                .filter(|_| input["edit_mode"] != "delete")
+                .map(|source| tools::change("", source));
+            ("Change a notebook".to_owned(), field("notebook_path"))
+        }
         "Read" => ("Read a file".to_owned(), field("file_path")),
         "Glob" | "Grep" => {
             let detail = format!("{} {}", field("pattern"), field("path"));
@@ -56,6 +63,20 @@ pub fn what(tool: &str, input: &Value, suggestions: &Value) -> AskWhat {
         _ => always(suggestions),
     };
     AskWhat::Permission { title, detail, why, diff, always }
+}
+
+/// The files that a tool would change.
+pub fn files(tool: &str, input: &Value) -> Files {
+    let key = match tool {
+        "Edit" | "Write" => "file_path",
+        "NotebookEdit" => "notebook_path",
+        _ => return Files::default(),
+    };
+    Files {
+        paths: input[key].as_str().map(str::to_owned).into_iter().collect(),
+        every_place: input["replace_all"] == true,
+        more: false,
+    }
 }
 
 /// The ask as a line of the conversation.
@@ -205,5 +226,24 @@ pub fn in_words(answer: &Answer) -> String {
             said.cloned().collect::<Vec<_>>().join(", ")
         }
         Answer::Key { .. } | Answer::Unknown => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_which_files_a_tool_would_change() {
+        let input = json!({ "file_path": "/w/a", "old_string": "x", "new_string": "y", "replace_all": true });
+        let changed = files("Edit", &input);
+        assert_eq!((changed.paths, changed.every_place), (vec!["/w/a".to_owned()], true));
+        let input = json!({ "notebook_path": "/w/n.ipynb", "new_source": "print(1)" });
+        assert_eq!(files("NotebookEdit", &input).paths, ["/w/n.ipynb"]);
+        let AskWhat::Permission { diff, .. } = what("NotebookEdit", &input, &Value::Null) else {
+            panic!("not a permission")
+        };
+        assert_eq!(diff.as_deref(), Some("+print(1)\n"));
+        assert!(files("Bash", &json!({ "command": "ls" })).paths.is_empty());
     }
 }

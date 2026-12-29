@@ -3,28 +3,22 @@
 //! What Codex waits for a person to decide: its requests as asks, and a person's answers as its
 //! replies.
 
+use crate::change::Files;
 use kr_wire::{Answer, AskWhat, Choice, Question, QuestionReply};
 use serde_json::{Map, Value, json};
 
 /// How to write the answer to a request.
 pub enum Kind {
     /// A command or network access, with what "don't ask again" would send.
-    Command {
-        always: Vec<(String, Value)>,
-    },
-    Files,
+    Command { always: Vec<(String, Value)> },
+    /// Changes to these files.
+    Files(Files),
     /// More access, as asked for.
-    Access {
-        permissions: Value,
-    },
+    Access { permissions: Value },
     /// Questions, and the ids of those whose answers aren't to be shown.
-    Questions {
-        secret: Vec<String>,
-    },
+    Questions { secret: Vec<String> },
     /// A tool of some MCP server, with the ways to remember a yes.
-    Tool {
-        remember: Vec<String>,
-    },
+    Tool { remember: Vec<String> },
     /// Only the terminal can answer it.
     Terminal,
 }
@@ -77,11 +71,19 @@ fn files(params: &Value, why: Option<String>, item: Option<&Value>) -> (AskWhat,
     let changes = item.map(|item| &item["changes"]).and_then(Value::as_array);
     let mut paths = Vec::new();
     let mut diffs = Vec::new();
+    // A yes to writing under a folder lets through more than what is shown here.
+    let mut files = Files { more: params["grantRoot"].is_string(), ..Files::default() };
     for change in changes.into_iter().flatten() {
         let Some(path) = change["path"].as_str() else { continue };
         let kind = change["kind"]["type"].as_str().unwrap_or_default();
         let new = change["kind"]["move_path"].as_str();
-        let diff = super::items::diff(kind, change["diff"].as_str().unwrap_or_default());
+        let mut diff = super::items::diff(kind, change["diff"].as_str().unwrap_or_default());
+        // A file that only moves still needs a hunk, so that its names aren't read as lines.
+        if diff.is_empty() {
+            diff = "@@ -0,0 +0,0 @@".into();
+        }
+        files.paths.push(path.to_owned());
+        files.paths.extend(new.map(str::to_owned));
         paths.push(match new {
             Some(new) => format!("{path} -> {new}"),
             None => path.to_owned(),
@@ -104,7 +106,7 @@ fn files(params: &Value, why: Option<String>, item: Option<&Value>) -> (AskWhat,
         diff: (!diffs.is_empty()).then(|| diffs.join("\n")),
         always: vec![choice("session", "Yes, and don't ask again for these files", "")],
     };
-    (what, Kind::Files)
+    (what, Kind::Files(files))
 }
 
 fn choice(id: &str, name: &str, detail: &str) -> Choice {
@@ -305,7 +307,7 @@ pub fn reply(kind: &Kind, answer: &Answer) -> Option<(Value, Option<String>)> {
             Some(id) => json!({ "decision": sends.iter().find(|(known, _)| known == id)?.1 }),
             None => json!({ "decision": "accept" }),
         },
-        Kind::Files => json!({ "decision": match (allow, always) {
+        Kind::Files(_) => json!({ "decision": match (allow, always) {
             (false, _) => "decline",
             (true, None) => "accept",
             (true, Some(_)) => "acceptForSession",
@@ -438,6 +440,25 @@ mod tests {
             reply(&kind, &deny).unwrap(),
             (json!({ "decision": "decline" }), Some("use a branch".into()))
         );
+    }
+
+    #[test]
+    fn says_which_files_it_would_change() {
+        let item = json!({ "changes": [
+            { "path": "/w/a", "kind": { "type": "add" }, "diff": "x\n" },
+            { "path": "/w/b", "kind": { "type": "update", "move_path": "/w/c" }, "diff": "" },
+        ] });
+        let method = "item/fileChange/requestApproval";
+        let (what, kind) = ask(method, &json!({}), Some(&item), "/w").unwrap();
+        let Kind::Files(files) = kind else { panic!() };
+        assert_eq!(
+            (files.paths, files.more),
+            (vec!["/w/a".into(), "/w/b".into(), "/w/c".into()], false)
+        );
+        let AskWhat::Permission { diff: Some(diff), .. } = what else { panic!() };
+        assert_eq!(crate::change::size(&diff, false), "1 line added");
+        let (_, kind) = ask(method, &json!({ "grantRoot": "/w" }), Some(&item), "/w").unwrap();
+        assert!(matches!(kind, Kind::Files(files) if files.more));
     }
 
     #[test]

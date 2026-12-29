@@ -7,6 +7,7 @@ use super::asks::{self, Kind};
 use super::link::Down;
 use super::palette;
 use super::shared::{Shared, UNHEARD};
+use crate::change::Files;
 use crate::hub::{AskTicket, Cx};
 use kr_wire::{Answer, AskWhat, Question, What};
 use serde_json::{Value, json};
@@ -100,7 +101,11 @@ impl Waiting {
     /// Ends when somebody has answered, or when `answered` closes because nobody has to any more.
     pub async fn run(self, what: AskWhat, mut answered: mpsc::UnboundedReceiver<Answered>) {
         self.show(None);
-        let mut ticket: AskTicket = self.cx.ask(self.ask.clone(), "Codex", what);
+        let files = match &self.wanted {
+            For::Request { kind: Kind::Files(files), .. } => files.clone(),
+            _ => Files::default(),
+        };
+        let mut ticket: AskTicket = self.cx.ask_change(self.ask.clone(), "Codex", what, &files);
         let first = tokio::select! {
             reply = ticket.reply() => Ok(reply),
             answered = answered.recv() => Err(answered),

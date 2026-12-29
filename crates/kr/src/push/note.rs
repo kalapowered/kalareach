@@ -2,6 +2,7 @@
 
 //! The words of a notification and what its buttons do.
 
+use crate::change::{self, Line};
 use kr_net::hides;
 use kr_wire::push::{MAX_NOTE, Note, NoteChoice, NoteWhat};
 use kr_wire::{Ask, AskWhat, Machine, Question, Session};
@@ -12,6 +13,9 @@ const MOST_BUTTONS: usize = 5;
 const TITLE: usize = 100;
 const BODY: usize = 600;
 const CHOICE: usize = 40;
+const CUT: &str = "Only the start is shown";
+/// How Codex words a yes to writing under a folder, in place of the files.
+const ANYWHERE: &str = "Write anywhere in ";
 
 /// The words of a screen that waits for a key, where no card around them says that it does.
 pub fn in_words(text: &str) -> &str {
@@ -21,13 +25,39 @@ pub fn in_words(text: &str) -> &str {
 /// Something waits for a person.
 pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     let needs_you = || NoteWhat::NeedsYou { ask: ask.id.clone() };
+    let note = |body: String, what| Note {
+        machine: machine.id.clone(),
+        session: ask.session.clone(),
+        at: ask.since,
+        title: clip(&format!("{} on {}", ask.app_name, machine.name), TITLE),
+        body,
+        what,
+        sent: 0,
+        open: None,
+        see_first: ask.see_first,
+    };
     // Where what is shown may not be all of it.
     let mut partly = false;
     let (body, mut what) = match &ask.what {
-        AskWhat::Permission { title, detail, .. } => {
+        AskWhat::Permission { title, detail, diff, .. } => {
             // Empty lines and characters that don't show are left out of the words below.
             partly = ask.partly_shown || detail.chars().count() > BODY || detail.chars().any(hides);
-            (permission(title, detail), NoteWhat::Permission { ask: ask.id.clone() })
+            let allow = NoteWhat::Permission { ask: ask.id.clone() };
+            // A change to files says what changes, as far as it fits.
+            let body = match diff.as_deref().filter(|_| !ask.changed.is_empty()) {
+                Some(diff) => {
+                    let room = |body: &str| fits(&note(body.to_owned(), allow.clone()));
+                    let (body, all) = changes(machine, ask, title, detail, diff, room);
+                    partly |= ask.see_first && !all;
+                    body
+                }
+                // One that has to be seen and has nothing to show can't be seen here.
+                None => {
+                    partly |= ask.see_first;
+                    permission(title, detail)
+                }
+            };
+            (body, allow)
         }
         AskWhat::Question { questions } => match questions.as_slice() {
             [one] => match choices(one) {
@@ -54,29 +84,97 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     if partly || body.chars().count() > BODY {
         what = needs_you();
     }
-    Note {
-        machine: machine.id.clone(),
-        session: ask.session.clone(),
-        at: ask.since,
-        title: format!("{} on {}", ask.app_name, machine.name),
-        body,
-        what,
-        sent: 0,
-        open: None,
-        see_first: false,
+    note(body, what)
+}
+
+/// Whether a note goes out as it is, buttons and all: the words can all be read, and it fits in a
+/// push also with the time on it.
+fn fits(note: &Note) -> bool {
+    let stamped = Note { sent: u64::MAX, ..note.clone() };
+    let json = serde_json::to_vec(&stamped).expect("wire types always serialise");
+    note.body.chars().count() <= BODY && json.len() <= MAX_NOTE
+}
+
+/// What a change to files says: which files, how much, and as much of the change as fits. Also
+/// whether that is all of it.
+fn changes(
+    machine: &Machine,
+    ask: &Ask,
+    title: &str,
+    detail: &str,
+    diff: &str,
+    fits: impl Fn(&str) -> bool,
+) -> (String, bool) {
+    let named = |path: &str| change::named(path, &ask.folder, &machine.home);
+    let anywhere = detail.starts_with(ANYWHERE);
+    let head = if anywhere {
+        one_line(detail)
+    } else {
+        let moved = |line: &str| line.split(" -> ").map(named).collect::<Vec<_>>().join(" → ");
+        let names = detail.lines().map(moved).collect::<Vec<_>>().join(", ");
+        format!("{}: {}", verb(title), one_line(&names))
+    };
+    let head = format!("{head}\n{}", ask.changed);
+    let lines = change::lines(diff);
+    // Which file a line is in goes without saying where the head names the only one.
+    let several = lines.iter().filter(|line| matches!(line, Line::File(_))).count() > 1;
+    let mut shown = lines.iter().filter_map(|line| match line {
+        Line::File(path) => (several || anywhere).then(|| format!("{}:", named(path))),
+        Line::Added(text) => Some(format!("+{}", plain(text))),
+        Line::Removed(text) => Some(format!("-{}", plain(text))),
+    });
+    let mut body = head;
+    let mut whole = body.clone();
+    for line in shown.clone() {
+        whole.push('\n');
+        whole.push_str(&line);
+        // No need to go through all of a long change to see that it is too long.
+        if whole.len() > 4 * BODY {
+            break;
+        }
     }
+    if fits(&whole) {
+        return (whole, true);
+    }
+    for line in shown.by_ref() {
+        let next = format!("{body}\n{line}");
+        if fits(&format!("{next}\n{CUT}")) {
+            body = next;
+            continue;
+        }
+        // As much of this line as there is room for, if that says anything.
+        let part = (10..line.chars().count().min(BODY))
+            .rev()
+            .map(|most| format!("{body}\n{}", clip(&line, most)))
+            .find(|part| fits(&format!("{part}\n{CUT}")));
+        body = part.unwrap_or(body);
+        break;
+    }
+    (format!("{body}\n{CUT}"), false)
+}
+
+/// A line of a change with nothing in it that hides, or that turns the text around.
+fn plain(line: &str) -> String {
+    let shown = line.replace('\t', "  ");
+    let shown = shown.chars().filter(|c| !hides(*c));
+    let shown: String = shown.map(|c| if c.is_control() { ' ' } else { c }).collect();
+    shown.trim_end().to_owned()
 }
 
 /// "Run: npm install" from "Run a command" and "npm install".
 fn permission(title: &str, detail: &str) -> String {
-    let verb = match title.split_once(' ') {
+    match one_line(detail).as_str() {
+        "" => title.to_owned(),
+        detail => format!("{}: {detail}", verb(title)),
+    }
+}
+
+/// The word of a title that says what would be done.
+fn verb(title: &str) -> &str {
+    match title.split_once(' ') {
         // "Use github": which server it is says what the call does.
         Some(("Use", _)) | None => title,
         Some((verb, _)) => verb,
-    };
-    match one_line(detail).as_str() {
-        "" => title.to_owned(),
-        detail => format!("{verb}: {detail}"),
     }
 }
 
@@ -379,6 +477,96 @@ mod tests {
         assert!(choices.iter().all(|choice| choice.name.chars().count() == CHOICE));
     }
 
+    /// An ask about a change to files, as the hub hands it on.
+    fn edit(detail: &str, diff: &str, see_first: bool) -> Ask {
+        let what = AskWhat::Permission {
+            title: "Change a file".into(),
+            detail: detail.into(),
+            why: None,
+            diff: Some(diff.into()),
+            always: Vec::new(),
+        };
+        let changed = crate::change::size(diff, false);
+        Ask { folder: "/Users/riley/tides".into(), see_first, changed, ..waiting(what) }
+    }
+
+    fn allowed() -> NoteWhat {
+        NoteWhat::Permission { ask: "ask-1".into() }
+    }
+
+    fn needs_you() -> NoteWhat {
+        NoteWhat::NeedsYou { ask: "ask-1".into() }
+    }
+
+    #[test]
+    fn a_change_says_where_and_how_much_and_shows_the_change() {
+        let diff = " <ul>\n-\t<li>low</li>\n+\t<li>high</li>\n+\t<li>low</li>\n </ul>\n";
+        let note = ask(&machine(), &edit("/Users/riley/tides/web/index.html", diff, false));
+        let body = "Change: tides/web/index.html\n2 lines added, 1 removed\n\
+                    -  <li>low</li>\n+  <li>high</li>\n+  <li>low</li>";
+        assert_eq!(note.body, body);
+        assert_eq!((note.what, note.see_first), (allowed(), false));
+    }
+
+    #[test]
+    fn a_change_of_several_files_names_each_of_them() {
+        let diff =
+            "--- a.rs\n+++ a.rs\n@@ -1 +1 @@\n-a\n+b\n--- /etc/b\n+++ /etc/b\n@@ -0,0 +1 @@\n+c";
+        let note = ask(&machine(), &edit("a.rs\n/etc/b", diff, true));
+        let body = "Change: tides/a.rs, /etc/b\n2 lines added, 1 removed\n\
+                    tides/a.rs:\n-a\n+b\n/etc/b:\n+c";
+        assert_eq!(note.body, body);
+        assert_eq!((note.what, note.see_first), (allowed(), true));
+    }
+
+    #[test]
+    fn a_long_change_keeps_allow_inside_the_folder_and_says_that_it_is_cut() {
+        let long: String = (1..=200).map(|n| format!("+line {n} of the new page\n")).collect();
+        let inside = ask(&machine(), &edit("index.html", &long, false));
+        assert_eq!(inside.what, allowed());
+        assert!(inside.body.starts_with("Change: tides/index.html\n200 lines added\n+line 1 of"));
+        assert!(inside.body.ends_with("\nOnly the start is shown"), "{}", inside.body);
+        assert!(inside.body.chars().count() <= BODY);
+        // As it goes out, stamped and sealed, it still has its buttons and its last line.
+        let mut stamped = inside.clone();
+        stamped.sent = u64::MAX;
+        stamped.open = Some(vec!["0123456789abcdef0123456789abcdef".into(); 8]);
+        let sent: Note = serde_json::from_slice(&bytes(&stamped)).unwrap();
+        assert_eq!((sent.what, sent.body), (allowed(), inside.body));
+        // The same change to a file that something runs by itself has to be seen.
+        let outside = ask(&machine(), &edit("/Users/riley/.zshrc", &long, true));
+        assert_eq!(outside.what, needs_you());
+        assert!(outside.body.starts_with("Change: ~/.zshrc\n200 lines added\n"));
+    }
+
+    #[test]
+    fn a_change_that_has_to_be_seen_has_allow_only_where_the_note_holds_all_of_it() {
+        for lines in 1..60 {
+            let diff: String = (0..lines).map(|n| format!("+export A{n}=\"é\"\n")).collect();
+            let note = ask(&machine(), &edit("/Users/riley/.zshrc", &diff, true));
+            let all = !note.body.contains(CUT);
+            assert_eq!(note.what == allowed(), all, "{lines}: {}", note.body);
+            if all {
+                assert_eq!(note.body.matches("+export").count(), lines);
+            }
+        }
+        // One very long line.
+        let note = ask(&machine(), &edit(".env", &format!("+{}\n", "😀".repeat(900)), true));
+        assert_eq!(note.what, needs_you());
+        assert!(note.body.contains("+😀") && note.body.ends_with(CUT), "{}", note.body);
+        assert!(bytes(&note).len() <= MAX_NOTE);
+    }
+
+    #[test]
+    fn a_change_that_has_to_be_seen_and_shows_nothing_has_no_allow_button() {
+        let mut ask_ = edit("/Users/riley/.zshrc", "+a", true);
+        if let AskWhat::Permission { diff, .. } = &mut ask_.what {
+            *diff = None;
+        }
+        ask_.changed.clear();
+        assert_eq!(ask(&machine(), &ask_).what, needs_you());
+    }
+
     #[test]
     fn a_choice_that_a_button_would_cut_has_no_buttons() {
         let asks = |name: &str| {
@@ -386,9 +574,8 @@ mod tests {
             asked.choices[1].name = name.into();
             ask(&machine(), &waiting(AskWhat::Question { questions: vec![asked] })).what
         };
-        let needs_you = NoteWhat::NeedsYou { ask: "ask-1".into() };
         assert!(matches!(asks(&"x".repeat(CHOICE)), NoteWhat::Question { .. }));
-        assert_eq!(asks(&"x".repeat(CHOICE + 1)), needs_you);
-        assert_eq!(asks("Keep\u{202e}it"), needs_you);
+        assert_eq!(asks(&"x".repeat(CHOICE + 1)), needs_you());
+        assert_eq!(asks("Keep\u{202e}it"), needs_you());
     }
 }

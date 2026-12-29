@@ -82,7 +82,8 @@ impl Follow {
             reply: None,
         };
         self.cx.put(item.clone(), line);
-        let ticket = self.cx.ask(id.clone(), "Claude Code", what);
+        let files = ask::files(&tool, &input);
+        let ticket = self.cx.ask_change(id.clone(), "Claude Code", what, &files);
         let (settle, settled) = oneshot::channel();
         let open = Open {
             call,

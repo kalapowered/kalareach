@@ -7,6 +7,7 @@
 use super::api::Api;
 use super::asks::{self, Wanted};
 use super::shared::Shared;
+use crate::change::Files;
 use crate::hub::{AskTicket, Cx};
 use kr_wire::{AskWhat, What};
 use serde_json::{Value, json};
@@ -55,6 +56,10 @@ impl Waiting {
             AskWhat::InTerminal { text, .. } => (text.clone(), String::new()),
             AskWhat::Unknown => return,
         };
+        let files = match &self.wanted {
+            Wanted::Permission(files) => files.clone(),
+            _ => Files::default(),
+        };
         // As often as a phone's answer doesn't arrive, while OpenCode still waits for one.
         for time in 1.. {
             // An ask that was answered is over, so each time has its own id on the same card.
@@ -67,7 +72,8 @@ impl Waiting {
                 self.cx.put(self.item.clone(), What::Asked { ask, title, detail, reply });
             };
             show(None);
-            let mut ticket: AskTicket = self.cx.ask(ask.clone(), "OpenCode", what.clone());
+            let mut ticket: AskTicket =
+                self.cx.ask_change(ask.clone(), "OpenCode", what.clone(), &files);
             let reply = tokio::select! {
                 reply = ticket.reply() => reply,
                 said = &mut elsewhere => {
@@ -113,7 +119,7 @@ impl Waiting {
     /// Whether OpenCode still has this request. Not knowing, we take it that it has.
     async fn still_waits(&self) -> bool {
         let kind = match self.wanted {
-            Wanted::Permission => "permission",
+            Wanted::Permission(_) => "permission",
             _ => "form",
         };
         let path = format!("/api/session/{}/{kind}", self.session);

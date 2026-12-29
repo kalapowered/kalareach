@@ -6,6 +6,7 @@
 use super::{AskTicket, Hub, ran, stash};
 use crate::agents::aliases::Alias;
 use crate::agents::{self, Front, Shell};
+use crate::change::{self, Files};
 use crate::hold::{self, Client, Desk, News};
 use crate::paths;
 use crate::system::{self, Program};
@@ -244,20 +245,40 @@ impl Cx {
 
     /// Asks the person. `id` must never have been used before.
     pub fn ask(&self, id: impl Into<String>, app_name: &str, what: AskWhat) -> AskTicket {
+        self.ask_change(id, app_name, what, &Files::default())
+    }
+
+    /// Asks the person about a change to these files: also says how much changes, and whether
+    /// they have to see all of it before they allow it.
+    pub fn ask_change(
+        &self,
+        id: impl Into<String>,
+        app_name: &str,
+        what: AskWhat,
+        files: &Files,
+    ) -> AskTicket {
         let info = self.info();
+        let folder = info.as_ref().map(|info| info.folder.clone()).unwrap_or_default();
+        let see_first = change::see_first(files, &folder, &paths::home());
+        let changed = match &what {
+            AskWhat::Permission { diff: Some(diff), .. } if !files.paths.is_empty() => {
+                change::size(diff, files.every_place)
+            }
+            _ => String::new(),
+        };
         self.hub.ask(Ask {
             id: id.into(),
             session: self.session.clone(),
             app: info.as_ref().and_then(|info| info.app.clone()).unwrap_or_default(),
             app_name: app_name.to_owned(),
-            folder: info.map(|info| info.folder).unwrap_or_default(),
+            folder,
             // The hub says when.
             since: 0,
             what,
             // The hub says so, if it is so.
             partly_shown: false,
-            see_first: false,
-            changed: String::new(),
+            see_first,
+            changed,
         })
     }
 

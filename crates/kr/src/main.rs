@@ -3,6 +3,7 @@
 //! `kr`: remote control for your terminals. See `docs/architecture.md`.
 
 mod agents;
+mod change;
 mod cli;
 mod hold;
 mod hub;

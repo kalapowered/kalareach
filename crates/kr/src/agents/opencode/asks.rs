@@ -2,12 +2,14 @@
 
 //! OpenCode's permissions and questions as asks, and the person's answers as what its API takes.
 
+use crate::change::Files;
 use kr_wire::{Answer, AskWhat, Choice, Question, QuestionReply};
 use serde_json::{Map, Number, Value, json};
 
 /// What a request wants, which says how to answer it.
 pub enum Wanted {
-    Permission,
+    /// A yes or no, about changes to these files if it is about changes.
+    Permission(Files),
     /// The keys of a question and the type of each.
     Form(Vec<(String, String)>),
     /// Something that only the terminal can answer.
@@ -45,7 +47,14 @@ pub fn permission(asked: &Value) -> (AskWhat, Wanted) {
     };
     // All of it: the hub cuts what is too long, and says so beside Allow.
     let files = asked["metadata"]["files"].as_array().into_iter().flatten();
-    let diff: String = files.filter_map(|file| file["patch"].as_str()).collect();
+    let diff: String = files.clone().filter_map(|file| file["patch"].as_str()).collect();
+    let mut changes = Files::default();
+    if action == "edit" {
+        let named = files.filter_map(|file| file["file"].as_str());
+        changes.paths = list("resources").into_iter().chain(named).map(str::to_owned).collect();
+        changes.paths.sort();
+        changes.paths.dedup();
+    }
     let save = list("save");
     let always = match save.as_slice() {
         [] => Vec::new(),
@@ -64,7 +73,7 @@ pub fn permission(asked: &Value) -> (AskWhat, Wanted) {
         diff: (!diff.is_empty()).then_some(diff),
         always,
     };
-    (what, Wanted::Permission)
+    (what, Wanted::Permission(changes))
 }
 
 /// A form, which OpenCode's question tool and connected tool servers ask with.
@@ -127,12 +136,12 @@ pub fn form(form: &Value) -> (AskWhat, Wanted) {
 /// The person's answer for OpenCode, if it is an answer to this kind of ask.
 pub fn reply(wanted: &Wanted, answer: &Answer) -> Option<Send> {
     match (wanted, answer) {
-        (Wanted::Permission, Answer::Allow { always }) => {
+        (Wanted::Permission(_), Answer::Allow { always }) => {
             let decision = if always.is_some() { "always" } else { "once" };
             Some(Send::Permission(json!({ "decision": decision }), None))
         }
         // Not as the reply's own `message`, which OpenCode 2.0 drops.
-        (Wanted::Permission, Answer::Deny { say }) => {
+        (Wanted::Permission(_), Answer::Deny { say }) => {
             Some(Send::Permission(json!({ "decision": "reject" }), said(say)))
         }
         (Wanted::Form(keys), Answer::Replies { replies }) => {
@@ -216,6 +225,15 @@ mod tests {
         };
         assert_eq!(body, json!({ "answer": { "q0": "Pear" } }));
         assert_eq!(words(&body["answer"]), "Pear");
+    }
+
+    #[test]
+    fn says_which_files_an_edit_would_change() {
+        let patch = "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-a\n+b\n";
+        let asked = json!({ "action": "edit", "resources": ["a.txt"],
+            "metadata": { "files": [{ "file": "a.txt", "patch": patch }] } });
+        let (_, Wanted::Permission(files)) = permission(&asked) else { panic!() };
+        assert_eq!(files.paths, ["a.txt"]);
     }
 
     #[test]
