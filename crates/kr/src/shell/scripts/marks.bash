@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# Inside a session: marks where prompts and commands start and end (OSC 133) and which folder the
+# shell is in (OSC 7), so that the phone can follow. Nothing that you see changes. It has to work
+# with the bash 3.2 of macOS too.
+
+[[ -n ${__kr_marks-} ]] && return 0
+__kr_marks=1 __kr_installed= __kr_ran=0 __kr_waiting= __kr_saved= __kr_point=0 __kr_pwd=
+__kr_number= __kr_line= __kr_history=
+__kr_c=('' '')
+__kr_new= __kr_booted=
+((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) && __kr_new=1
+
+# The bytes of $1 as they go into a URL, in REPLY.
+__kr_encode() {
+  local LC_ALL=C text=${1:0:4000} i char code
+  REPLY=
+  for ((i = 0; i < ${#text}; i++)); do
+    char=${text:i:1}
+    case $char in
+      [a-zA-Z0-9._~/-]) REPLY+=$char ;;
+      *)
+        printf -v code %d "'$char"
+        printf -v char '%%%02X' $((code & 255))
+        REPLY+=$char
+        ;;
+    esac
+  done
+}
+
+# The last line of the history and its number, in __kr_line and __kr_number.
+__kr_read_history() {
+  local entry
+  entry=$(HISTTIMEFORMAT= builtin history 1)
+  entry=${entry#"${entry%%[![:space:]]*}"}
+  __kr_number=${entry%%[!0-9]*}
+  entry=${entry#"$__kr_number"}
+  entry=${entry#\*}
+  __kr_line=${entry#"${entry%%[![:space:]]*}"}
+}
+
+# The mark for a command that starts.
+__kr_output() {
+  __kr_read_history
+  # A repeated command doesn't get a new number. A hidden one (ignorespace) has no line at all.
+  case "$__kr_number/${HISTCONTROL-}" in
+    "$__kr_history/"*ignoredups* | "$__kr_history/"*ignoreboth* | "$__kr_history/"*erasedups*) ;;
+    "$__kr_history/"*) __kr_line= ;;
+  esac
+  if [[ -n $__kr_line ]]; then
+    local REPLY
+    __kr_encode "$__kr_line"
+    printf '\033]133;C;cmdline_url=%s;aid=%s\007' "$REPLY" "$KR_SESSION"
+  else
+    printf '\033]133;C;aid=%s\007' "$KR_SESSION"
+  fi
+}
+
+# First in PROMPT_COMMAND, where $? is still the command's.
+__kr_first() {
+  local code=$?
+  __kr_waiting=
+  if ((__kr_ran)); then
+    printf '\033]133;D;%s;aid=%s\007' "$code" "$KR_SESSION"
+    __kr_ran=0
+  fi
+  return "$code"
+}
+
+# Last in PROMPT_COMMAND, right before the prompt.
+__kr_last() {
+  if [[ $PWD != "$__kr_pwd" ]]; then
+    __kr_pwd=$PWD
+    local REPLY
+    __kr_encode "$PWD"
+    printf '\033]7;file://%s%s\007' "${HOSTNAME-}" "$REPLY"
+  fi
+  __kr_path
+  printf '\033]133;A;aid=%s\007' "$KR_SESSION"
+  case ${PS1-} in
+    *'133;B'*) ;;
+    *) PS1="${PS1-}"'\[\033]133;B;aid='"$KR_SESSION"'\007\]' ;;
+  esac
+  __kr_read_history
+  __kr_history=$__kr_number
+  # The terminal answers this with a key that brings back the line that was put aside.
+  if [[ -n $__kr_saved ]]; then
+    [[ -n $__kr_new ]] || { __kr_saved= && bind -m emacs '"\e[0n": "\C-y\C-h\C-x\C-]"'; }
+    printf '\033[5n'
+  fi
+  __kr_waiting=1
+}
+
+# kr's own claude and codex come first, so that they are connected however they are started.
+__kr_path() {
+  local shims=@ROOT@/shims rest
+  [[ -d $shims && $PATH != "$shims":* ]] || return 0
+  rest=":$PATH:"
+  rest=${rest//:"$shims":/:}
+  rest=${rest#:}
+  PATH=$shims:${rest%:}
+}
+
+__kr_aside() {
+  __kr_saved=$READLINE_LINE __kr_point=$READLINE_POINT
+  READLINE_LINE= READLINE_POINT=0
+}
+
+__kr_back() {
+  [[ -n $__kr_saved ]] || return 0
+  READLINE_LINE=$__kr_saved$READLINE_LINE READLINE_POINT=$__kr_point __kr_saved=
+}
+
+__kr_flag() {
+  __kr_saved=1
+}
+
+__kr_unbind() {
+  bind '"\e[0n": redraw-current-line'
+}
+
+__kr_bind() {
+  local map
+  if [[ -n $__kr_new ]]; then
+    for map in emacs vi-insert vi-command; do
+      bind -m "$map" -x '"\e[57999u": __kr_aside'
+      bind -m "$map" -x '"\e[0n": __kr_back'
+    done
+  else
+    # bash 3.2 can't change the line from a function: it goes through the kill ring, with a letter
+    # behind it so that an empty line kills something too. It runs functions only for keys of two
+    # characters. In vi mode the line is only cleared: Ctrl-Y brings it back.
+    bind -x '"\C-x\C-^": __kr_flag'
+    bind -x '"\C-x\C-]": __kr_unbind'
+    bind -m emacs '"\e[57999u": "\C-e#\C-u\C-x\C-^"'
+    bind -m vi-insert '"\e[57999u": kill-whole-line'
+    bind -m vi-command '"\e[57999u": "0Di"'
+  fi
+} 2>/dev/null
+
+# Sets up everything once the person's start files have run.
+__kr_install() {
+  [[ -n $__kr_installed ]] && return
+  __kr_installed=1
+  # __kr_boot stays where it is, among the person's own, and does nothing after the first time.
+  if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
+    PROMPT_COMMAND=(__kr_first "${PROMPT_COMMAND[@]}" __kr_last)
+  else
+    PROMPT_COMMAND=$'__kr_first\n'"${PROMPT_COMMAND:-:}"$'\n__kr_last'
+  fi
+  if [[ -n $__kr_new ]]; then
+    PS0='${__kr_c[__kr_ran=1]}$(__kr_output)'"${PS0-}"
+  fi
+  __kr_bind
+  __kr_path
+  # Where installed programs are found from: this shell's PATH, without our own folder.
+  local file=@ROOT@/path found=${PATH#@ROOT@/shims:} old=
+  [[ -r $file ]] && IFS= read -r old <"$file"
+  [[ $old == "$found" ]] || { printf '%s\n' "$found" >|"$file"; } 2>/dev/null
+}
+
+# Sets up at the first prompt and draws its marks. Later prompts have the others for that.
+__kr_boot() {
+  local code=$?
+  if [[ -z $__kr_booted ]]; then
+    __kr_booted=1
+    __kr_install
+    __kr_last
+  fi
+  return $code
+}
+
+# The DEBUG trap: it finds the first command outside every start file, and on bash 3.2, which has
+# no PS0, the start of each command.
+__kr_debug() {
+  ((${#FUNCNAME[@]} == 1)) || return 0
+  if [[ -z $__kr_installed ]]; then
+    __kr_install
+    if [[ -n $__kr_new ]]; then
+      eval "${__kr_prior:-trap - DEBUG}"
+    fi
+  fi
+  if [[ -z $__kr_new ]]; then
+    if [[ -n $__kr_waiting && $BASH_COMMAND != __kr_* && ${PROMPT_COMMAND-} != *"$BASH_COMMAND"* ]]; then
+      __kr_waiting= __kr_ran=1
+      __kr_output
+    fi
+    eval "${__kr_prior_command-}"
+  fi
+}
+
+__kr_prior=$(trap -p DEBUG)
+__kr_prior_command=
+if [[ -n $__kr_prior ]]; then
+  eval "__kr_words=($__kr_prior)"
+  __kr_prior_command=${__kr_words[2]-}
+  unset __kr_words
+fi
+trap '__kr_debug "$_"; : "$_"' DEBUG
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
+  PROMPT_COMMAND+=(__kr_boot)
+else
+  PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__kr_boot
+fi

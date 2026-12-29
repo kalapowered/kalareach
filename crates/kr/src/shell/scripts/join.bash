@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# Asks kr for a session and moves this terminal into it, unless it is somewhere that shouldn't:
+# inside tmux or screen, an editor or IDE, a terminal that can't draw, or with KR_OFF set.
+
+if [[ -z ${KR_OFF-}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${NVIM-}${ZED_TERM-}${__kr_asked-} &&
+  -n ${TERM-} && ${TERM-} != dumb && ${TERM_PROGRAM-} != vscode && ${TERM_PROGRAM-} != zed &&
+  ${TERMINAL_EMULATOR-} != JetBrains* && ${__CFBundleIdentifier-} != com.apple.dt.Xcode &&
+  ${__CFBundleIdentifier-} != com.jetbrains.* ]]; then
+  __kr_asked=1
+  __kr_join() {
+    local kr=@ROOT@/bin/kr session= login= int
+    shopt -q login_shell && login=--login
+    int=$(trap -p INT)
+    # The shell keeps the time: a program that hangs can't.
+    trap '' INT
+    read -t 2 -r session < <("$kr" new --shell "$BASH" $login 2>/dev/null)
+    eval "${int:-trap - INT}"
+    [[ $session == - ]] && return
+    if [[ -z $session || $session == *[!a-z0-9]* ]]; then
+      # Not a name: kr said why, or said nothing at all.
+      printf '%s\n' "${session:-KalaReach did not start. This is a normal terminal.}"
+      return
+    fi
+    # The terminal is kr's from here: closing it asks no questions, and a session that can't be
+    # shown gives it back with a new shell.
+    exec "$kr" window "$session" --back "$BASH" $login
+  }
+  __kr_join
+  unset -f __kr_join
+fi

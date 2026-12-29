@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# Written by kr, which replaces this file: changes here are lost.
+# Sourced at the top of .bashrc (and of the login file). It does nothing when kr is gone.
+
+if [ -x @ROOT@/bin/kr ]; then
+  case ":$PATH:" in
+    *:@ROOT@/bin:*) ;;
+    *) PATH=@ROOT@/bin:$PATH ;;
+  esac
+  if [[ $- == *i* && -t 0 && -t 1 ]]; then
+    if [[ -n ${KR_SESSION-} && ${KR_TTY-} == "$(tty)" ]]; then
+      . @ROOT@/shell/marks.bash
+    else
+      . @ROOT@/shell/join.bash
+    fi
+  fi
+fi

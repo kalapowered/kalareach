@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# Asks kr for a session and moves this terminal into it, unless it is somewhere that shouldn't:
+# inside tmux or screen, an editor or IDE, a terminal that can't draw, or with KR_OFF set.
+
+function __kr_elsewhere
+    for name in KR_OFF TMUX STY ZELLIJ INSIDE_EMACS VIM_TERMINAL NVIM ZED_TERM __kr_asked
+        set -q $name; and test -n "$$name"; and return 0
+    end
+    test -z "$TERM" -o "$TERM" = dumb; and return 0
+    contains -- "$TERM_PROGRAM" vscode zed; and return 0
+    string match -q 'JetBrains*' -- "$TERMINAL_EMULATOR"; and return 0
+    test "$__CFBundleIdentifier" = com.apple.dt.Xcode; and return 0
+    string match -q 'com.jetbrains.*' -- "$__CFBundleIdentifier"
+end
+
+function __kr_join
+    set -l kr @ROOT@/bin/kr
+    set -l login
+    status is-login; and set login --login
+    set -l answer (command mktemp 2>/dev/null)
+    or return
+    # The shell keeps the time: a program that hangs can't. fish has no read with a time limit.
+    $kr new --shell (status fish-path) $login >$answer 2>/dev/null &
+    set -l pid $last_pid
+    set -l session
+    set -l tries 200
+    while test $tries -gt 0
+        read session <$answer; and break
+        jobs -q $pid; or break
+        command sleep 0.01
+        set tries (math $tries - 1)
+    end
+    test -n "$session"; or read session <$answer
+    if jobs -q $pid
+        command kill $pid 2>/dev/null
+    end
+    command rm -f $answer
+    test "$session" = -; and return
+    if not string match -qr '^[a-z0-9]+$' -- "$session"
+        # Not a name: kr said why, or said nothing at all.
+        test -n "$session"; and echo $session
+        or echo 'KalaReach did not start. This is a normal terminal.'
+        return
+    end
+    # The terminal is kr's from here: closing it asks no questions, and a session that can't be
+    # shown gives it back with a new shell.
+    exec $kr window $session --back (status fish-path) $login
+end
+
+if not __kr_elsewhere
+    set -g __kr_asked 1
+    __kr_join
+end
+functions -e __kr_join __kr_elsewhere
