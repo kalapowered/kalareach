@@ -132,7 +132,7 @@ struct SaidBubble: View {
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, Space.xl)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("You said: \(text)")
+        .accessibilityLabel("You said: \(([text] + files).filter { !$0.isEmpty }.joined(separator: ", "))")
     }
 }
 
@@ -143,7 +143,9 @@ struct SendingView: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: Space.xxs) {
-            SaidBubble(text: sending.text, files: sending.files.map(\.name), outlined: sending.failed != nil)
+            SaidBubble(
+                text: store.concealed.contains(sending.text) ? "••••••" : sending.text,
+                files: sending.files.map(\.name), outlined: sending.failed != nil)
             if let failed = sending.failed {
                 Text(failed.text)
                     .font(Type.small)

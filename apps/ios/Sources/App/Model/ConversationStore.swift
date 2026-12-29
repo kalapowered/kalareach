@@ -35,6 +35,8 @@ final class ConversationStore {
     /// What the person is writing. It stays when they leave and come back.
     var draft = ""
     var files: [PendingFile] = []
+    /// Words typed while a command ran, which may have asked for a password: they aren't shown.
+    private(set) var concealed: Set<String> = []
     /// What was in front when this draft was begun, for as long as there is a draft.
     @ObservationIgnored private var begunOver: (app: String?, front: UInt64)?
 
@@ -204,6 +206,7 @@ final class ConversationStore {
             return nil
         }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !screen.isAgent, case .working = screen.state { concealed.insert(text) }
         draft = ""
         files = files.filter { if case .failed = $0.state { true } else { false } }
         core.say(machine: ref.machine, session: ref.session, front: front, text: text, files: attached, when: when)
