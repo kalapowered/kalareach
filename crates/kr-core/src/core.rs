@@ -5,7 +5,7 @@ use crate::calls::{Done, Waiting};
 use crate::direct;
 use crate::machines::{MachineCard, MachineLink, MachinesListener, MachinesNews, Watch};
 use crate::mailbox::Mailbox;
-use crate::model::now;
+use crate::model::{button_of, now};
 use crate::net::Net;
 use crate::outbox::{LONGEST, Outgoing};
 use crate::pairing::{self, PairListener};
@@ -266,12 +266,7 @@ impl Core {
         window: bool,
     ) -> Result<String, Trouble> {
         if let Some(app) = &app {
-            // An alias has the same id on its button at a prompt.
-            let button = match app.starts_with("alias/") {
-                true => app.clone(),
-                false => format!("start/{app}"),
-            };
-            self.shared.model().order.used(&button, 0, now());
+            self.shared.model().order.used(&button_of(app), 0, now());
         }
         let call = Call::Start { app, folder, window };
         match self.shared.call(&machine, call, TAPPED).await? {

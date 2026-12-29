@@ -67,6 +67,11 @@ impl Order {
         entries
     }
 
+    /// How much a command was used on this phone, 0 for never.
+    pub(crate) fn count(&self, command: &str) -> u32 {
+        self.counts.get(command).copied().unwrap_or(0)
+    }
+
     /// Counts one use. `before` is what the machine knows of earlier ones.
     pub(crate) fn used(&mut self, command: &str, before: u32, at: u64) {
         self.halve(at);

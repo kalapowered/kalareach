@@ -104,6 +104,14 @@ impl Record {
     }
 }
 
+/// The id of the button that starts an app: an alias has the same id at a prompt.
+pub(crate) fn button_of(app: &str) -> String {
+    match app.starts_with("alias/") {
+        true => app.to_owned(),
+        false => format!("start/{app}"),
+    }
+}
+
 /// A machine's name as it is shown. Two machines with one name are told apart, so that neither
 /// passes for the other. `all` are the ids and names of the machines.
 pub(crate) fn told_apart<'a>(
@@ -179,6 +187,8 @@ impl Model {
         let card = |record: &Record| {
             let mut card = record.card();
             card.machine.name = self.shown_name(record);
+            // What was started most comes first; the machine's own order stays among equals.
+            card.apps.sort_by_key(|app| std::cmp::Reverse(self.order.count(&button_of(&app.id))));
             card
         };
         self.machines.iter().map(card).collect()
