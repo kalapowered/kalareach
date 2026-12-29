@@ -224,7 +224,7 @@ struct NewSessionSheet: View {
                         Text("Starting")
                     }
                 } else {
-                    Text(chosen.map { "Start \($0.name)" } ?? "New terminal")
+                    Text(chosen.map { "Start \($0.name)" } ?? "Open a terminal")
                 }
             }
             .buttonStyle(.primary)
