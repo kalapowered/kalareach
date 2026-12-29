@@ -93,8 +93,7 @@ async fn answer(
 ) -> io::Result<()> {
     match to {
         ToMain::Ping => {
-            // Every lock that a window's question takes, and none of what may take long.
-            drop(hub.status());
+            hub.ping();
             say(write, &FromMain::Done).await
         }
         ToMain::Status => {

@@ -302,6 +302,14 @@ impl Hub {
         state
     }
 
+    /// Takes every lock that a window's question takes and reads no file: a slow disk is no hang.
+    fn ping(&self) {
+        if let Some(link) = self.link() {
+            let _ = (link.phones(), link.reach(), link.signed_in());
+        }
+        drop(self.state());
+    }
+
     /// Where the lock was taken, if somebody has it now.
     fn held_by(&self) -> Option<&'static Location<'static>> {
         let held = matches!(self.state.try_lock(), Err(TryLockError::WouldBlock));

@@ -38,15 +38,23 @@ fn watch(hub: &Arc<Hub>) {
         let patience = PATIENCE[missed];
         // The time of day goes on while a computer sleeps, which the other clock may not.
         let (asked, started) = (SystemTime::now(), Instant::now());
-        if answers(patience) {
-            missed = 0;
-            continue;
+        match answers(patience) {
+            Some(true) => {
+                missed = 0;
+                continue;
+            }
+            // Nothing is known, so nothing is counted either way.
+            None => {
+                std::thread::sleep(EVERY);
+                continue;
+            }
+            Some(false) => {}
         }
         // Also when nothing could be connected to, which is known at once.
         std::thread::sleep(patience.saturating_sub(started.elapsed()));
-        if asked.elapsed().is_ok_and(|took| took < patience + LATE) {
-            missed += 1;
-        }
+        // One that ends late says that this thread didn't run either: nothing before it counts.
+        let on_time = asked.elapsed().is_ok_and(|took| took < patience + LATE);
+        missed = if on_time { missed + 1 } else { 0 };
     }
     let what = match hub.held_by() {
         Some(taker) => format!("the lock over the sessions is held, last taken at {taker}"),
@@ -56,8 +64,8 @@ fn watch(hub: &Arc<Hub>) {
     start_anew();
 }
 
-/// True if the main process answers within `patience`.
-fn answers(patience: Duration) -> bool {
+/// Whether the main process answers within `patience`. Nothing if it couldn't be asked.
+fn answers(patience: Duration) -> Option<bool> {
     let (told, heard) = mpsc::channel();
     // A thread for the ask itself: on Linux, to connect to a process that hangs can block with no
     // time limit at all, and this thread has to stay free.
@@ -70,13 +78,13 @@ fn answers(patience: Duration) -> bool {
         };
         let _ = told.send(ask().unwrap_or(false));
     });
-    // With no thread to ask from, nothing is known, and that is not a miss.
-    asker.is_err() || heard.recv_timeout(patience).unwrap_or(false)
+    asker.ok()?;
+    Some(heard.recv_timeout(patience).unwrap_or(false))
 }
 
 /// True if it answers now. Asked before a new version is taken for good.
 pub fn answers_now() -> bool {
-    answers(PATIENCE[0])
+    answers(PATIENCE[0]) == Some(true)
 }
 
 /// Ends this process where it stands and has the next one start: no exit handler and no drop, as
@@ -94,6 +102,12 @@ fn start_anew() -> ! {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        // With nobody watching, the next one is started from here. It waits until this is gone.
+        if !std::env::args().any(|arg| arg == "--watched")
+            && let Err(error) = crate::system::replace_main()
+        {
+            log::last_words(&format!("Couldn't start anew: {error}"));
+        }
         // SAFETY: this process. Whoever watches it starts the next one at once.
         unsafe { TerminateProcess(GetCurrentProcess(), crate::update::RESTART as u32) };
         std::process::abort()

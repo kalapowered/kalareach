@@ -683,11 +683,11 @@ fn closing_a_window_ends_its_session_after_a_long_command_too() {
 
 /// The main process takes a lock and never gives it back. It notices, writes down what hangs,
 /// starts anew where it stands, and the session that ran meanwhile is there again.
+// The switch that hangs it is in builds from source only.
+#[cfg(debug_assertions)]
 #[test]
 fn a_main_process_that_hangs_starts_anew() {
     let home = Home::new("hang");
-    std::fs::create_dir_all(home.0.join("bin")).unwrap();
-    std::os::unix::fs::symlink(KR, home.0.join("bin/kr")).unwrap();
     let _main = Main::start(&home);
     let id = start(&home, "one");
     home.type_into(&id, "sleep 120\r");
@@ -703,9 +703,9 @@ fn a_main_process_that_hangs_starts_anew() {
     }
     assert!(hung.elapsed() > Duration::from_secs(30), "it gave up too soon: {}", log());
     assert!(log().contains("the lock over the sessions is held, last taken at"), "{}", log());
-    until("it answers again", || {
-        UnixStream::connect(home.0.join("run/main")).is_ok() && status(&home).len() == 1
-    });
+    // The old one listens until it is replaced, so the new one says that it runs first.
+    until("the next one runs", || log().matches(" runs\n").count() == 2);
+    until("the session is there", || status(&home).len() == 1);
     assert_eq!(status(&home)[0]["session"]["id"], before[0]["session"]["id"]);
     assert_eq!(status(&home)[0]["session"]["state"], before[0]["session"]["state"]);
 }

@@ -104,7 +104,9 @@ pub fn restart() -> std::io::Error {
     {
         use std::os::unix::process::CommandExt;
         crate::system::let_sleep();
-        std::process::Command::new(paths::bin()).arg("main").exec()
+        // One that was built here and never installed has no fixed place, and starts itself. It
+        // waits for the lock: a child that is just being started may still hold it for a moment.
+        std::process::Command::new(paths::this_kr()).args(["main", "--replace"]).exec()
     }
     #[cfg(windows)]
     {
