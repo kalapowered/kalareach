@@ -57,7 +57,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         let version = info?["CFBundleShortVersionString"] as? String ?? "0"
         let build = info?["CFBundleVersion"] as? String ?? "0"
         return CoreSetup(
-            folder: folder.path, phone: UIDevice.current.name,
+            folder: folder.path, phone: DeviceName.model,
             system: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
             version: "\(version) (\(build))")
     }
