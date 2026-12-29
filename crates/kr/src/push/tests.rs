@@ -13,6 +13,8 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 const KEY: [u8; 32] = [7; 32];
+/// An ask's id as Claude Code's asks have them.
+const RANDOM: &str = "0123456789abcdef0123456789abcdef";
 
 struct Sent {
     pass: String,
@@ -161,15 +163,15 @@ fn session(kind: SessionKind, state: SessionState) -> Session {
 #[tokio::test(start_paused = true)]
 async fn an_ask_rings_every_phone_once_and_is_taken_back_when_it_is_over() {
     let mut test = Test::new(&["p1", "p2"]).await;
-    let ticket = test.pusher.hub.ask(ask("a1"));
+    let ticket = test.pusher.hub.ask(ask(RANDOM));
     let mut passes = Vec::new();
     for _ in 0..2 {
         let push = test.next().await;
         assert!(push.loud);
-        assert_eq!(push.id, "a1");
+        assert_eq!(push.id, RANDOM);
         assert_eq!(push.note.title, "Claude Code on Studio Mac");
         assert_eq!(push.note.body, "Run: npm install");
-        assert_eq!(push.note.what, NoteWhat::Permission { ask: "a1".into() });
+        assert_eq!(push.note.what, NoteWhat::Permission { ask: RANDOM.into() });
         passes.push(push.pass);
     }
     passes.sort();
@@ -179,10 +181,22 @@ async fn an_ask_rings_every_phone_once_and_is_taken_back_when_it_is_over() {
     for _ in 0..2 {
         let push = test.next().await;
         assert!(!push.loud);
-        assert_eq!(push.id, "a1");
-        assert_eq!(push.note.what, NoteWhat::Over { ask: "a1".into() });
+        assert_eq!(push.id, RANDOM);
+        assert_eq!(push.note.what, NoteWhat::Over { ask: RANDOM.into() });
     }
     test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_id_that_says_which_agent_asks_is_hidden_from_the_server() {
+    let mut test = Test::new(&["p1"]).await;
+    let ticket = test.pusher.hub.ask(ask("codex-4f2a-7"));
+    let rang = test.next().await;
+    assert_eq!(rang.note.what, NoteWhat::Permission { ask: "codex-4f2a-7".into() });
+    assert!(note::random(&rang.id) && !rang.id.contains("codex"), "{}", rang.id);
+    // What takes it away names it the same way.
+    drop(ticket);
+    assert_eq!(test.next().await.id, rang.id);
 }
 
 #[tokio::test(start_paused = true)]

@@ -195,14 +195,9 @@ pub fn hidden(key: &str, name: &str) -> String {
     data_encoding::HEXLOWER.encode(&digest.as_ref()[..16])
 }
 
-/// The id of a push: a later one with the same id takes the earlier one's place on the phone.
-/// Apple takes 64 characters.
-pub fn id(of: &str) -> String {
-    if (1..=64).contains(&of.len()) && of.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return of.to_owned();
-    }
-    let digest = ring::digest::digest(&ring::digest::SHA256, of.as_bytes());
-    data_encoding::HEXLOWER.encode(digest.as_ref())
+/// Whether an id is one of our random ones, which says nothing about what it names.
+pub fn random(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn clip(text: &str, most: usize) -> String {
@@ -378,12 +373,5 @@ mod tests {
         let NoteWhat::Question { choices, free: true, .. } = sent.what else { panic!("{sent:?}") };
         assert_eq!(choices.len(), 4);
         assert!(choices.iter().all(|choice| choice.name.chars().count() == CHOICE));
-    }
-
-    #[test]
-    fn ids_fit_apple() {
-        assert_eq!(id("abc-1"), "abc-1");
-        assert_eq!(id(&"x".repeat(65)).len(), 64);
-        assert_eq!(id("has space").len(), 64);
     }
 }

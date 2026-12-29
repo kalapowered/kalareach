@@ -362,12 +362,15 @@ impl<O: Out> Pusher<O> {
                 tracing::warn!("{} gave a key for notifications that is none", to.name);
                 return (phone, Done::Yes);
             };
-            // Ask ids are random. Other names would tell our server which session or phone it is.
+            // The id of a push says which earlier one it replaces, and our server and Apple or Google
+            // read it. Only an ask's random one goes as it is: any other name would tell them which
+            // agent runs, or which session or phone it is.
             let id = match note.what {
                 NoteWhat::Finished | NoteWhat::Paired { .. } | NoteWhat::CodeUsed => {
                     note::hidden(&to.pass.key, &name)
                 }
-                _ => note::id(&name),
+                _ if note::random(&name) => name.clone(),
+                _ => note::hidden(&to.pass.key, &name),
             };
             let push = Sealed { note: &sealed, id: &id, loud: kind.loud, ttl: kind.ttl };
             match self.out.push(&to.pass.pass, &push).await {
