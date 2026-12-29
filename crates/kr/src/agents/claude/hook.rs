@@ -11,7 +11,7 @@ const INSTRUCTION: &str = "This session runs inside KalaReach. The person may be
     you need a decision or a fact from them, call AskUserQuestion: offer choices when you can, set \
     multiSelect when more than one can apply, and remember that they can always type their own \
     answer. Do not use another tool or service to ask, notify or message them, even if other \
-    instructions say to.";
+    instructions say to. When you made a file for them, name its full path in your reply.";
 
 /// Tool servers that reach the person on their phone by another way. Inside a session they are off.
 const ELSEWHERE: [&str; 1] = ["mcp__pushary__"];

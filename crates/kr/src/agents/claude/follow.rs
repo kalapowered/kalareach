@@ -11,6 +11,7 @@ use super::moved::Moved;
 use super::text::{end_of, short};
 use super::transcript::{Entry, Reading};
 use super::{Screen, past, say, screen, tools};
+use crate::agents::made;
 use crate::agents::no;
 use crate::agents::terminal_card::TerminalCard;
 use crate::hold;
@@ -24,7 +25,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{MissedTickBehavior, interval};
 
@@ -138,6 +139,8 @@ pub struct Follow {
     pub(super) connected: Option<Instant>,
     waiting: Vec<Pending>,
     pub(super) working: Option<u64>,
+    /// What the turn has written and run so far, for the files that it made.
+    made: Option<made::Turn>,
     pub(super) submitted: u64,
     pub(super) model: String,
     pub(super) effort: String,
@@ -181,6 +184,7 @@ impl Follow {
             connected: None,
             waiting: Vec::new(),
             working: None,
+            made: None,
             submitted: 0,
             model: String::new(),
             effort: String::new(),
@@ -291,6 +295,13 @@ impl Follow {
             }
             // Also for a message that waits its turn, so an open ask stays.
             "UserPromptSubmit" => {
+                self.made.get_or_insert_with(|| made::Turn {
+                    folder: event["cwd"].as_str().unwrap_or_default().into(),
+                    since: SystemTime::now(),
+                    reply: String::new(),
+                    ran: Vec::new(),
+                    shown: Vec::new(),
+                });
                 self.submitted = now();
                 self.live.new_turn();
                 self.work();
@@ -319,6 +330,7 @@ impl Follow {
                 }
             }
             "PostToolUse" | "PostToolUseFailure" => {
+                self.note_for_files(tool, &event);
                 let how = match tool {
                     "AskUserQuestion" => tools::answers(&event["tool_response"]),
                     "ExitPlanMode" => "Approved".to_owned(),
@@ -331,7 +343,11 @@ impl Follow {
                 }
             }
             "PermissionRequest" => self.ask(id, &event, reply),
-            "Stop" => self.turn_over(SessionState::Finished { at: now(), failed: false }),
+            "Stop" => {
+                // The transcript may not have it yet.
+                self.wrote(event["last_assistant_message"].as_str().unwrap_or_default());
+                self.turn_over(SessionState::Finished { at: now(), failed: false });
+            }
             "StopFailure" => {
                 self.turn_over(SessionState::Finished { at: now(), failed: true });
                 let message = event["last_assistant_message"].as_str().unwrap_or_default();
@@ -398,7 +414,38 @@ impl Follow {
         for (id, what) in self.live.stop() {
             self.cx.put(id, what);
         }
+        if let Some(made) = self.made.take() {
+            let began = made.since.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+            made::show(&self.cx, &format!("claude-{began}"), made);
+        }
         self.rest(state);
+    }
+
+    fn wrote(&mut self, text: &str) {
+        if let Some(made) = &mut self.made {
+            made.reply.push_str(text);
+            made.reply.push('\n');
+        }
+    }
+
+    /// A command may have made files. What an edit tool wrote shows already.
+    fn note_for_files(&mut self, tool: &str, event: &Value) {
+        let Some(made) = &mut self.made else { return };
+        let input = &event["tool_input"];
+        match tool {
+            "Bash" | "PowerShell" => {
+                if let Some(command) = input["command"].as_str() {
+                    let folder = event["cwd"].as_str().map(PathBuf::from);
+                    let folder = folder.unwrap_or_else(|| made.folder.clone());
+                    made.ran.push((command.to_owned(), folder));
+                }
+            }
+            "Write" | "Edit" | "NotebookEdit" => {
+                let path = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str());
+                made.shown.extend(path.map(PathBuf::from));
+            }
+            _ => {}
+        }
     }
 
     fn rest(&mut self, state: SessionState) {
@@ -578,10 +625,11 @@ impl Follow {
         }
         for (place, line) in lines {
             for mut entry in self.reading.line(place, &line) {
-                if let What::Wrote { text, .. } = &entry.what
-                    && let Some(id) = self.live.taken(text)
-                {
-                    entry.id = id;
+                if let What::Wrote { text, .. } = &entry.what {
+                    self.wrote(text);
+                    if let Some(id) = self.live.taken(text) {
+                        entry.id = id;
+                    }
                 }
                 self.put(entry);
             }
