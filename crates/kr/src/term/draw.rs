@@ -128,8 +128,9 @@ fn color(out: &mut String, base: u16, color: Color) {
     };
 }
 
-/// Nothing shows in this cell.
-fn blank(cell: &Cell, links: bool) -> bool {
+/// Nothing shows in this cell. `exact`: and the emulator takes it for empty, which tells how many
+/// rows a later clear of the screen moves into the scrollback.
+fn blank(cell: &Cell, exact: bool) -> bool {
     matches!(cell.c, ' ' | '\t')
         && cell.bg == Color::Named(NamedColor::Background)
         && !cell.flags.intersects(
@@ -139,12 +140,13 @@ fn blank(cell: &Cell, links: bool) -> bool {
                 .union(Flags::WIDE_CHAR_SPACER),
         )
         && cell.zerowidth().is_none_or(<[char]>::is_empty)
-        && !(links && cell.hyperlink().is_some())
+        && !(exact
+            && (cell.hyperlink().is_some() || cell.fg != Color::Named(NamedColor::Foreground)))
 }
 
 /// How many cells of a row have something to show.
-pub fn used(row: &[Cell], links: bool) -> usize {
-    row.iter().rposition(|cell| !blank(cell, links)).map_or(0, |last| last + 1)
+pub fn used(row: &[Cell], exact: bool) -> usize {
+    row.iter().rposition(|cell| !blank(cell, exact)).map_or(0, |last| last + 1)
 }
 
 /// The row goes on in the next one.

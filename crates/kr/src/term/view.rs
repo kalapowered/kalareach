@@ -2,6 +2,7 @@
 
 //! Follows one session's output.
 
+use super::contain::contained;
 use super::draw;
 use super::emu::{Emulator, sane};
 use super::marks::{self, Mark, Marked};
@@ -16,6 +17,9 @@ use std::collections::BTreeSet;
 fn history(cols: u16) -> usize {
     (500_000 / usize::from(cols.max(1))).clamp(1000, 5000)
 }
+
+/// How many keyboard modes are remembered on each screen.
+const PUSHED: usize = 64;
 
 /// Modes that the emulator keeps itself.
 const KNOWN_MODES: [u16; 16] =
@@ -37,7 +41,8 @@ pub struct Extra {
     pub shifted: bool,
     /// Private modes that are on and that the emulator doesn't know, such as 2031.
     pub modes: BTreeSet<u16>,
-    /// What programs pushed for the kitty keyboard protocol on the primary and the other screen.
+    /// The kitty keyboard protocol's flags on the primary and the other screen: the one that is set
+    /// without pushing, then what programs pushed. The last is in force.
     pub keys: [Vec<u16>; 2],
     /// The session that the local shell's marks name. Marks that name another one come from
     /// somewhere else, such as a shell over ssh.
@@ -51,7 +56,7 @@ pub struct View {
     emulator: Emulator,
     scanner: Scanner,
     found: Vec<Found>,
-    extra: Extra,
+    pub(super) extra: Extra,
     kitty: marks::Kitty,
     replies: Vec<u8>,
     size: TermSize,
@@ -89,8 +94,18 @@ impl View {
         if size != self.size {
             self.size = size;
             self.extra.region = None;
-            self.emulator.resize(size);
+            if contained(|| self.emulator.resize(size)).is_none() {
+                self.start_over(self.scanner.consumed());
+            }
         }
+    }
+
+    /// A new view in place of one whose emulator panicked. It shows what comes from here on.
+    fn start_over(&mut self, offset: u64) {
+        tracing::warn!("a session's screen started over after an error in the terminal emulator");
+        let restoring = self.restoring;
+        *self = View::new(self.size, offset);
+        self.restoring = restoring;
     }
 
     pub fn dimensions(&self) -> TermSize {
@@ -101,13 +116,23 @@ impl View {
     pub fn skip_to(&mut self, offset: u64) {
         if offset > self.scanner.consumed() {
             // Cancels a sequence that was only half there.
-            self.emulator.feed(b"\x18");
+            if contained(|| self.emulator.feed(b"\x18")).is_none() {
+                self.start_over(offset);
+            }
             self.scanner = Scanner::new(offset);
         }
     }
 
     /// Takes the next output and says which marks were in it.
     pub fn output(&mut self, bytes: &[u8]) -> Vec<Marked> {
+        let end = self.scanner.consumed() + bytes.len() as u64;
+        contained(|| self.take(bytes)).unwrap_or_else(|| {
+            self.start_over(end);
+            Vec::new()
+        })
+    }
+
+    fn take(&mut self, bytes: &[u8]) -> Vec<Marked> {
         let base = self.scanner.consumed();
         let mut found = std::mem::take(&mut self.found);
         self.scanner.scan(bytes, &mut found);
@@ -129,8 +154,9 @@ impl View {
                         let end = (at - base) as usize;
                         self.screens(&params, last, bytes, &mut fed, end, &mut mark);
                     }
-                    if last == b'u' && matches!(params.first(), Some(b'>' | b'<')) {
-                        // Which screen it is for is only known once the emulator is this far.
+                    if last == b'u' && matches!(params.first(), Some(b'>' | b'<' | b'=' | b'?')) {
+                        // Which screen it is for is only known once the emulator is this far, and
+                        // an answer comes after the answers to what was asked before.
                         let end = (at - base) as usize;
                         self.emulator.feed(&bytes[fed..end]);
                         fed = end;
@@ -257,14 +283,44 @@ impl View {
         }
     }
 
-    /// `CSI > flags u` and `CSI < count u`.
+    /// The kitty keyboard protocol: `CSI > flags u` pushes, `CSI < count u` pops,
+    /// `CSI = flags ; how u` sets and `CSI ? u` asks.
     fn keys(&mut self, params: &[u8]) {
         let stack = &mut self.extra.keys[usize::from(self.emulator.alt())];
-        let number = numbers(&params[1..]).next().unwrap_or(0);
-        if params[0] == b'<' {
-            stack.truncate(stack.len().saturating_sub(number.max(1).into()));
-        } else if stack.len() < 64 {
-            stack.push(number);
+        if stack.is_empty() {
+            stack.push(0);
+        }
+        let mut values = numbers(&params[1..]);
+        let value = values.next().unwrap_or(0);
+        match params[0] {
+            b'>' if stack.len() <= PUSHED => stack.push(value & 31),
+            b'<' => {
+                let left = stack.len().saturating_sub(value.max(1).into());
+                stack.truncate(left.max(1));
+                // Popping more than was pushed resets everything.
+                if left == 0 {
+                    stack[0] = 0;
+                }
+            }
+            b'=' => {
+                if let Some(flags) = stack.last_mut() {
+                    *flags = match values.next() {
+                        Some(2) => *flags | value & 31,
+                        Some(3) => *flags & !value,
+                        _ => value & 31,
+                    };
+                }
+            }
+            b'?' => {
+                let flags = stack.last().copied().unwrap_or(0);
+                self.emulator.answers(&mut self.replies);
+                self.replies.extend(format!("\x1b[?{flags}u").bytes());
+            }
+            _ => {}
+        }
+        let stack = &mut self.extra.keys[usize::from(self.emulator.alt())];
+        if stack == &[0] {
+            stack.clear();
         }
     }
 
@@ -299,6 +355,13 @@ impl View {
     /// Escape sequences that draw the scrollback and the screen in an empty terminal, and set the
     /// modes that the program in it uses.
     pub fn snapshot(&mut self) -> Vec<u8> {
+        contained(|| self.drawn()).unwrap_or_else(|| {
+            self.start_over(self.scanner.consumed());
+            Vec::new()
+        })
+    }
+
+    fn drawn(&mut self) -> Vec<u8> {
         // A phone takes no more than this at once, so with a lot of colour the oldest lines go.
         let mut lines = history(self.size.cols);
         loop {
@@ -353,7 +416,9 @@ impl View {
 
     fn each_row(&self, show: fn(&[Cell]) -> String) -> Vec<String> {
         let grid = self.emulator.term.grid();
-        (0..i32::from(self.size.rows)).map(|line| show(draw::row(grid, line))).collect()
+        let rows =
+            || (0..i32::from(self.size.rows)).map(|line| show(draw::row(grid, line))).collect();
+        contained(rows).unwrap_or_default()
     }
 
     #[cfg(test)]

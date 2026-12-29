@@ -3,6 +3,7 @@
 //! The text of a command's output as a person saw it: carriage returns, backspaces, cursor moves and
 //! progress bars applied, colours kept.
 
+use super::contain::contained;
 use super::draw;
 use super::emu::Emulator;
 use kr_wire::TermSize;
@@ -23,19 +24,32 @@ impl Settler {
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.emulator.feed(bytes);
+        if contained(|| self.emulator.feed(bytes)).is_none() {
+            self.start_over();
+        }
+    }
+
+    /// A new emulator in place of one that panicked: what it had is lost.
+    fn start_over(&mut self) {
+        *self = Settler::new(self.cols);
     }
 
     pub fn resize(&mut self, cols: u16) {
         if cols != self.cols {
             self.cols = cols;
-            self.emulator.resize(TermSize { cols, rows: ROWS });
+            if contained(|| self.emulator.resize(TermSize { cols, rows: ROWS })).is_none() {
+                self.start_over();
+            }
         }
     }
 
     /// The last `most` lines, and whether there is more above them.
     pub fn tail(&mut self, most: usize) -> (String, bool) {
-        let (lines, more) = self.emulator.with_primary(|grid, _| draw::lines(grid, most));
+        let read = || self.emulator.with_primary(|grid, _| draw::lines(grid, most));
+        let Some((lines, more)) = contained(read) else {
+            self.start_over();
+            return (String::new(), true);
+        };
         (lines.join("\n"), more)
     }
 }

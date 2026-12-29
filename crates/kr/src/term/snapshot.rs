@@ -3,7 +3,7 @@
 //! Escape sequences that make an empty terminal of the same size look and behave like this one.
 
 use super::draw::{self, Pen};
-use super::emu::{Emulator, kitty_flags};
+use super::emu::Emulator;
 use super::view::Extra;
 use alacritty_terminal::Grid;
 use alacritty_terminal::grid::{Cursor, Dimensions};
@@ -24,7 +24,7 @@ pub fn draw(emulator: &mut Emulator, extra: &Extra, lines: usize) -> Vec<u8> {
         let _ = write!(out, "\x1b]2;{title}\x07");
     }
     let alt = emulator.alt();
-    emulator.with_primary(|grid, mode| {
+    emulator.with_primary(|grid, _| {
         if !alt {
             saved(grid, &mut out);
         }
@@ -33,7 +33,7 @@ pub fn draw(emulator: &mut Emulator, extra: &Extra, lines: usize) -> Vec<u8> {
             // What the program goes back to when it leaves: the cursor and the keyboard.
             place(grid, &mut out, 0);
             charsets(&grid.cursor, &mut out);
-            keyboard(mode, &extra.keys[0], &mut out);
+            keyboard(&extra.keys[0], &mut out);
             out.push_str("\x1b[?1049h");
             // The other screen starts with the pen of this one, also for its empty cells.
             // Its cells are written as they look, so no character set may change them.
@@ -61,7 +61,7 @@ pub fn draw(emulator: &mut Emulator, extra: &Extra, lines: usize) -> Vec<u8> {
         out.push('\x0e');
     }
     modes(mode, extra, &mut out);
-    keyboard(mode, &extra.keys[usize::from(alt)], &mut out);
+    keyboard(&extra.keys[usize::from(alt)], &mut out);
     let _ = write!(out, "\x1b]{STATE}");
     if let Some(aid) = &extra.aid {
         let _ = write!(out, ";aid={aid}");
@@ -263,14 +263,13 @@ fn modes(mode: TermMode, extra: &Extra, out: &mut String) {
     }
 }
 
-/// The kitty keyboard protocol keeps a stack of these for each screen.
-fn keyboard(mode: TermMode, stack: &[u16], out: &mut String) {
-    for flags in stack {
-        let _ = write!(out, "\x1b[>{flags}u");
+/// The kitty keyboard protocol's flags of one screen.
+fn keyboard(stack: &[u16], out: &mut String) {
+    let Some((set, pushed)) = stack.split_first() else { return };
+    if *set != 0 {
+        let _ = write!(out, "\x1b[={set};1u");
     }
-    // Set without pushing.
-    let flags = kitty_flags(mode);
-    if u16::from(flags) != stack.last().copied().unwrap_or(0) {
-        let _ = write!(out, "\x1b[={flags};1u");
+    for flags in pushed {
+        let _ = write!(out, "\x1b[>{flags}u");
     }
 }

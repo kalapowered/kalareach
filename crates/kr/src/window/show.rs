@@ -94,12 +94,15 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
     let fit = Arc::new(Mutex::new(fit));
     let terminal = Terminal { raw: Raw::enter()?, modes: Arc::default(), fit };
     if let Some(back) = back.cloned() {
-        // Releases abort on a panic, which would leave a raw terminal with nothing in it.
+        // A panic ends the process, which would leave a raw terminal with nothing in it.
         let raw = terminal.raw;
         std::panic::set_hook(Box::new(move |_| {
-            let _ = tty::write(PLAIN);
-            raw.leave();
-            back.take_over("KalaReach stopped unexpectedly.");
+            if !crate::term::is_contained() {
+                let _ = tty::write(PLAIN);
+                raw.leave();
+                back.take_over("KalaReach stopped unexpectedly.");
+                std::process::abort();
+            }
         }));
     }
     // Without an answer the window stays where and as it started.

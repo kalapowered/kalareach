@@ -5,9 +5,7 @@
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::{Config, TermMode};
-use alacritty_terminal::vte::ansi::{
-    Handler, KeyboardModes, KeyboardModesApplyBehavior, Processor, Rgb, Timeout,
-};
+use alacritty_terminal::vte::ansi::{Processor, Rgb, Timeout};
 use alacritty_terminal::{Grid, Term, term::cell::Cell};
 use kr_wire::TermSize;
 use std::sync::{Arc, Mutex};
@@ -119,40 +117,20 @@ impl Emulator {
         if !self.alt() {
             return look(self.term.grid(), *self.term.mode());
         }
-        // Swapping twice wipes the other screen and the keyboard mode, so both are put back.
+        // Swapping twice wipes the other screen, so it is put back.
         let other = self.term.grid().clone();
-        let keys = *self.term.mode() & TermMode::KITTY_KEYBOARD_PROTOCOL;
         self.term.swap_alt();
         let seen = look(self.term.grid(), *self.term.mode());
         self.term.swap_alt();
         *self.term.grid_mut() = other;
-        Handler::set_keyboard_mode(
-            &mut self.term,
-            KeyboardModes::from_bits_truncate(kitty_flags(keys)),
-            KeyboardModesApplyBehavior::Replace,
-        );
         seen
     }
 }
 
-/// The kitty keyboard protocol's number for the flags in a mode.
-pub fn kitty_flags(mode: TermMode) -> u8 {
-    [
-        TermMode::DISAMBIGUATE_ESC_CODES,
-        TermMode::REPORT_EVENT_TYPES,
-        TermMode::REPORT_ALTERNATE_KEYS,
-        TermMode::REPORT_ALL_KEYS_AS_ESC,
-        TermMode::REPORT_ASSOCIATED_TEXT,
-    ]
-    .iter()
-    .enumerate()
-    .filter(|(_, flag)| mode.contains(**flag))
-    .map(|(bit, _)| 1 << bit)
-    .sum()
-}
-
+/// The kitty keyboard protocol stays with the [`super::View`]: the emulator's own stack of its
+/// modes panics when a program pushes more than 4096.
 fn config(history: usize) -> Config {
-    Config { scrolling_history: history, kitty_keyboard: true, ..Config::default() }
+    Config { scrolling_history: history, ..Config::default() }
 }
 
 /// The colours that a program hears about when no screen can say its own: a dark one.

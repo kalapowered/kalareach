@@ -48,7 +48,10 @@ pub fn start() {
     let Ok(open) = open() else { return };
     // Fails only if there is one already.
     let _ = tracing::subscriber::set_global_default(Log(Mutex::new(open)));
-    std::panic::set_hook(Box::new(|panic| tracing::error!("{panic}")));
+    std::panic::set_hook(Box::new(|panic| {
+        tracing::error!("{panic}");
+        crate::term::abort_unless_contained();
+    }));
 }
 
 struct Line(String);

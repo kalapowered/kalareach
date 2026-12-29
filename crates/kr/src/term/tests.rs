@@ -97,6 +97,7 @@ fn state(view: &mut View, wraps: bool) -> String {
         }
     }
     let _ = write!(out, "\ntitle {:?}", view.title());
+    let _ = write!(out, "\nkeyboard {:?}", view.extra.keys);
     out
 }
 
@@ -268,6 +269,10 @@ fn sequences() -> Vec<&'static str> {
         "\x1b[?7h",
         "\x1b[>1u",
         "\x1b[<u",
+        "\x1b[=5u",
+        "\x1b[=2;2u",
+        "\x1b[>3u",
+        "\x1b[<2u",
         "\x1b]8;;file:///tmp/a\x1b\\",
         "\x1b]8;;\x1b\\",
         "\x1b]0;title\x07",
@@ -388,4 +393,13 @@ fn a_snapshot_fits_what_a_phone_takes() {
     let drawn = view.snapshot();
     assert!(drawn.len() <= kr_wire::term::MAX - 8, "{}", drawn.len());
     assert!(drawn.windows(15).any(|window| window == b"the newest line"));
+}
+
+#[test]
+fn output_cannot_make_the_emulator_panic_with_keyboard_modes() {
+    let mut view = View::new(SIZE, 0);
+    // The emulator's own stack of these panics after 4096.
+    view.output(&b"\x1b[>1u".repeat(10_000));
+    view.output(b"\x1b[?u");
+    assert_eq!(view.replies(), b"\x1b[?1u");
 }

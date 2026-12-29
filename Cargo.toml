@@ -30,11 +30,12 @@ unsafe_op_in_unsafe_fn = "deny"
 [profile.dev]
 debug = "line-tables-only"
 
+# A panic unwinds, so that one in the terminal emulator can be caught (crates/kr/src/term). Any
+# other still aborts, by the panic hook.
 [profile.release]
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
-panic = "abort"
 strip = "symbols"
 
 # A stripped proc macro can't be loaded by rustc on recent macOS when it builds for another target.

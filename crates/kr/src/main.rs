@@ -21,6 +21,7 @@ mod web;
 mod window;
 
 fn main() -> std::process::ExitCode {
+    term::set_hook();
     // So that the version that this process runs from stays on disk as long as it does.
     update::mark_in_use();
     // `codex` in a session, which is `kr` under that name. It takes Codex's words as they are.
