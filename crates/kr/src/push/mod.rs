@@ -13,7 +13,7 @@ use crate::hub::{Hub, Now, now};
 use crate::link::Tell;
 use crate::paths;
 use kr_net::IntroError;
-use kr_wire::push::{Note, NoteWhat, OpenAsks};
+use kr_wire::push::{Note, NoteWhat};
 use kr_wire::{Ask, Event, Session, SessionKind, SessionState};
 use send::{Out, Sealed};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -326,9 +326,8 @@ impl<O: Out> Pusher<O> {
                 return (phone, Done::Yes);
             }
             let mut out = Note::clone(&note);
-            if Instant::now() >= self.lists_from {
-                out.open = Some(OpenAsks { at: now(), asks: self.hub.open_asks() });
-            }
+            out.sent = now();
+            out.open = (Instant::now() >= self.lists_from).then(|| self.hub.open_asks());
             let Some(sealed) = seal::seal(&to.pass.key, &note::bytes(&out)) else {
                 tracing::warn!("{} gave a key for notifications that is none", to.name);
                 return (phone, Done::Yes);

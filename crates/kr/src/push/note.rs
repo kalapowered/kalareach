@@ -53,6 +53,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
         title: format!("{} on {}", ask.app_name, machine.name),
         body,
         what,
+        sent: 0,
         open: None,
     };
     let whole = serde_json::to_vec(&note).expect("wire types always serialise");
@@ -119,6 +120,7 @@ pub fn finished(machine: &Machine, session: &Session, at: u64, failed: bool) -> 
         title: format!("{} on {}", session.title, machine.name),
         body: body.to_owned(),
         what: NoteWhat::Finished,
+        sent: 0,
         open: None,
     }
 }
@@ -132,6 +134,7 @@ pub fn paired(machine: &Machine, phone: &str, name: &str, at: u64) -> Note {
         title: machine.name.clone(),
         body: format!("{name} was just paired with it. If that wasn't you, remove it."),
         what: NoteWhat::Paired { phone: phone.to_owned(), name: name.to_owned() },
+        sent: 0,
         open: None,
     }
 }

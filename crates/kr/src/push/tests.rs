@@ -189,8 +189,9 @@ async fn a_push_says_what_waits_once_what_asked_has_had_time_to_come_back() {
     assert_eq!(test.next().await.note.open, None);
     sleep(BACK).await;
     let _second = test.pusher.hub.ask(ask("a2"));
-    let open = test.next().await.note.open.expect("the list");
-    let mut asks = open.asks;
+    let note = test.next().await.note;
+    assert!(note.sent >= note.at);
+    let mut asks = note.open.expect("the list");
     asks.sort();
     assert_eq!(asks, ["a1", "a2"]);
 }

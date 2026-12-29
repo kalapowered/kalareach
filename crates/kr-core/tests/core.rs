@@ -405,6 +405,7 @@ async fn the_next_start_and_the_notifications() {
         title: "Claude Code on Work Laptop".into(),
         body: "Run: npm install".into(),
         what: NoteWhat::Permission { ask: "a2".into() },
+        sent: 0,
         open: None,
     };
     let mut sealed = serde_json::to_vec(&note).unwrap();
@@ -421,7 +422,16 @@ async fn the_next_start_and_the_notifications() {
     let note = Note { title: "Claude Code on Studio Mac".into(), ..note };
     assert_eq!((opened.machine.as_str(), &opened.note), ("Studio Mac", &note));
     let allow = Answer::Allow { always: None };
-    answer_from_push(opened.note, allow, 20, keep.clone()).await.expect("answered");
+    // As the apps run it: UniFFI's own runtime has one thread, and what only works with more would
+    // end the app.
+    let (note, keys) = (opened.note, keep.clone());
+    tokio::task::spawn_blocking(move || {
+        let one = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("one");
+        one.block_on(answer_from_push(note, allow, 20, keys))
+    })
+    .await
+    .expect("ran")
+    .expect("answered");
     assert_eq!(fake.done(|d| d.answered.len()), 1);
 
     // The next start shows what was there, before anything is connected.

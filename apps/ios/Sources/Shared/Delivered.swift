@@ -9,7 +9,9 @@ import Foundation
 enum Delivered {
     /// Takes away a machine's notifications whose ask `isOver` says is over. What became of a button
     /// stays.
-    static func remove(machine: String, where isOver: (_ ask: String, _ shown: UNNotification) -> Bool) async {
+    static func remove(
+        machine: String, where isOver: @Sendable (_ ask: String, _ shown: UNNotification) -> Bool
+    ) async {
         await remove {
             let info = $0.request.content.userInfo
             guard info["outcome"] == nil, info["machine"] as? String == machine,
@@ -19,7 +21,7 @@ enum Delivered {
         }
     }
 
-    static func remove(where isOver: (UNNotification) -> Bool) async {
+    static func remove(where isOver: @Sendable (UNNotification) -> Bool) async {
         let center = UNUserNotificationCenter.current()
         let over = await center.deliveredNotifications().filter(isOver)
         guard !over.isEmpty else { return }
@@ -29,11 +31,12 @@ enum Delivered {
         _ = await center.deliveredNotifications()
     }
 
-    /// What a push says still waits on its machine.
-    static func keep(_ open: OpenAsks, of machine: String) async {
-        await remove(machine: machine) { ask, shown in
+    /// A push says what still waits on its machine: what was asked before it and isn't listed goes.
+    static func keep(_ note: Note) async {
+        guard let open = note.open else { return }
+        await remove(machine: note.machine) { ask, shown in
             let at = shown.request.content.userInfo["at"] as? NSNumber
-            return !open.asks.contains(ask) && (at?.uint64Value ?? 0) < open.at
+            return !open.contains(ask) && (at?.uint64Value ?? 0) < note.sent
         }
     }
 }

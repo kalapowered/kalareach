@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// Every push arrives sealed, with a neutral text in the clear. This opens the seal and writes the real
-// text and buttons. What can't be opened keeps the neutral text and gets no buttons, so nobody can
-// allow something that they cannot read.
+// Every push arrives sealed. This opens the seal and writes the real text and buttons. What can't be
+// opened gets fixed words and no buttons: whoever delivers a push puts no words on the screen, and
+// nobody can allow something that they cannot read.
 
+import CryptoKit
 @preconcurrency import UserNotifications
 
 final class NotificationService: UNNotificationServiceExtension, @unchecked Sendable {
@@ -13,7 +14,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
 
     override func didReceive(_ request: UNNotificationRequest,
                              withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
-        let plain = Self.bare(request.content)
+        let plain = Self.unopened(request.content)
         lock.withLock { pending = contentHandler; neutral = plain }
         guard let sealed = request.content.userInfo["kr"] as? String,
               let opened = try? openNote(sealed: sealed, keep: KeychainStore())
@@ -21,11 +22,13 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             finish(plain)
             return
         }
-        let content = Self.bare(request.content)
+        let content = Self.unopened(request.content)
         let note = opened.note
         content.title = note.title
         content.body = note.body
         content.threadIdentifier = note.session
+        // The button reads the note again from the sealed text.
+        content.userInfo["kr"] = sealed
         content.userInfo["machine"] = note.machine
         content.userInfo["session"] = note.session
         content.userInfo["at"] = NSNumber(value: note.at)
@@ -38,13 +41,30 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         default:
             break
         }
-        // A note that turns up again long after its time gets no buttons.
-        let age = Date().timeIntervalSince1970 - Double(note.at) / 1000
+        // A note is taken once, and only while it is new: whoever delivers pushes could send an old
+        // one again. iOS shows something for every push, so an old one says nothing, quietly.
+        let again = Self.seenBefore(sealed)
+        let stale = Self.isOld(note)
         nonisolated(unsafe) let ready = content
+        nonisolated(unsafe) let quiet = plain
+        let identifier = request.identifier
         Task {
-            if let open = note.open { await Delivered.keep(open, of: note.machine) }
+            // Apple hands a push over twice now and then. While the first one shows, it stays.
+            var repeated = false
+            if again, !stale { repeated = await Self.shows(sealed, as: identifier) }
+            if stale || (again && !repeated) {
+                quiet.interruptionLevel = .passive
+                quiet.sound = nil
+                finish(quiet)
+                return
+            }
+            if repeated {
+                ready.interruptionLevel = .passive
+                ready.sound = nil
+            }
+            await Delivered.keep(note)
             let category = PushCategories.identifier(for: note.what)
-            if !category.isEmpty, age < 7 * 24 * 60 * 60 {
+            if !category.isEmpty {
                 await PushCategories.register(for: note.what)
                 ready.categoryIdentifier = category
             }
@@ -52,12 +72,46 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         }
     }
 
-    /// The push as it came, without anything that whoever delivered it could add around our words.
-    private static func bare(_ content: UNNotificationContent) -> UNMutableNotificationContent {
-        let copy = content.mutableCopy() as! UNMutableNotificationContent
-        copy.subtitle = ""
-        copy.categoryIdentifier = ""
-        return copy
+    /// Older than Apple keeps it for a phone that is off (a day, a week for one about pairing), with a
+    /// day for clocks that differ.
+    private static func isOld(_ note: Note) -> Bool {
+        let days: Double = switch note.what {
+        case .paired, .codeUsed: 8
+        default: 2
+        }
+        // A `kr` that doesn't say when it sent keeps trying for a month after it was asked.
+        let (from, most) = note.sent > 0 ? (note.sent, days) : (note.at, 31)
+        return Date().timeIntervalSince1970 - Double(from) / 1000 > most * 24 * 60 * 60
+    }
+
+    /// Whether these bytes came before, and keeps that they did. `kr` seals every send anew.
+    private static func seenBefore(_ sealed: String) -> Bool {
+        let key = SHA256.hash(data: Data(sealed.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        let now = Date().timeIntervalSince1970
+        var seen = UserDefaults.standard.dictionary(forKey: "seen") as? [String: Double] ?? [:]
+        let before = seen[key] != nil
+        // Anything older is turned away by its age.
+        seen = seen.filter { now - $0.value < 9 * 24 * 60 * 60 }
+        seen[key] = now
+        UserDefaults.standard.set(seen, forKey: "seen")
+        return before
+    }
+
+    private static func shows(_ sealed: String, as identifier: String) async -> Bool {
+        await UNUserNotificationCenter.current().deliveredNotifications().contains {
+            $0.request.identifier == identifier && $0.request.content.userInfo["kr"] as? String == sealed
+        }
+    }
+
+    /// A notification with nothing of what came along with the push: no words, picture, group or
+    /// place to go to. It is as urgent as the push said it was.
+    private static func unopened(_ content: UNNotificationContent) -> UNMutableNotificationContent {
+        let fixed = UNMutableNotificationContent()
+        fixed.title = "KalaReach"
+        fixed.body = "Something on one of your machines needs you."
+        fixed.sound = .default
+        fixed.interruptionLevel = content.interruptionLevel
+        return fixed
     }
 
     override func serviceExtensionTimeWillExpire() {

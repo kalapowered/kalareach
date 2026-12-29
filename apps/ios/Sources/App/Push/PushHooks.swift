@@ -5,11 +5,13 @@
 
 import UIKit
 @preconcurrency import UserNotifications
+import os
 
 @MainActor
 enum PushHooks {
     /// For the one button that needs the whole core.
     private static var core: (any CoreProtocol)?
+    private static let log = Logger(subsystem: "to.kala.reach", category: "push")
 
     static func started(core: any CoreProtocol) {
         self.core = core
@@ -35,9 +37,14 @@ enum PushHooks {
     /// said yes or no, and the notification says which.
     static func handle(_ response: UNNotificationResponse) async {
         guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
-        let background = UIApplication.shared.beginBackgroundTask(withName: "answer")
+        let request = response.notification.request
+        let more = BackgroundTime("answer") {
+            // The system is about to stop the app. What became of the button has to be said first.
+            let words = outcome("That didn't work. Open the app to try again.", on: request, failed: true)
+            UNUserNotificationCenter.current().add(words)
+        }
         await press(response)
-        UIApplication.shared.endBackgroundTask(background)
+        more.end()
     }
 
     private static func press(_ response: UNNotificationResponse) async {
@@ -70,7 +77,7 @@ enum PushHooks {
             await say(words, on: request, failed: false)
         } catch Trouble.Refused(_, let text), Trouble.NotPaired(let text) {
             // The machine said no, mostly because somebody else was faster. Its words say who.
-            await say(text, on: request, failed: false)
+            await say(text, on: request, failed: true)
         } catch {
             await say("That didn't reach \(opened.machine). Open the app to try again.", on: request, failed: true)
         }
@@ -99,8 +106,22 @@ enum PushHooks {
         return nil
     }
 
-    /// Shows the outcome in place of the question.
+    /// Shows the outcome in place of the question. One that didn't take effect (`failed`) is loud.
     private static func say(_ words: String, on request: UNNotificationRequest, failed: Bool) async {
+        let center = UNUserNotificationCenter.current()
+        do {
+            try await center.add(outcome(words, on: request, failed: failed))
+        } catch {
+            // The question stays, so that there is still something to tap.
+            log.error("What became of a button didn't show: \(error.localizedDescription)")
+            return
+        }
+        center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
+    }
+
+    private static func outcome(
+        _ words: String, on request: UNNotificationRequest, failed: Bool
+    ) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = request.content.title
         content.body = words
@@ -113,8 +134,8 @@ enum PushHooks {
         content.userInfo = info
         content.interruptionLevel = failed ? .timeSensitive : .passive
         content.sound = failed ? .default : nil
-        try? await UNUserNotificationCenter.current()
-            .add(UNNotificationRequest(identifier: request.identifier, content: content, trigger: nil))
+        // A name of its own, so that nothing that takes the question away takes this along.
+        return UNNotificationRequest(identifier: request.identifier + "/outcome", content: content, trigger: nil)
     }
 
     /// A quiet push: the question was answered somewhere else, so its notification goes. What became of
@@ -132,7 +153,7 @@ enum PushHooks {
                 && ($0.request.identifier == ask
                     || info["ask"] as? String == ask && info["machine"] as? String == machine)
         }
-        if let open = opened.note.open { await Delivered.keep(open, of: machine) }
+        await Delivered.keep(opened.note)
         return .newData
     }
 

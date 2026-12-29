@@ -406,7 +406,7 @@ fn kept_name(machines: &[KeptMachine], machine: &KeptMachine) -> String {
 }
 
 /// Connects to the machine, answers, and returns when the machine has said yes or no.
-/// Gives up after `seconds`. Closing the connection can take a second more.
+/// Gives up after `seconds`, all of it counted. Closing the connection can take a second more.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn answer_from_push(
     note: Note,
@@ -419,6 +419,7 @@ pub async fn answer_from_push(
         _ => return Err(Trouble::here("There is nothing to answer here.")),
     };
     let limit = Duration::from_secs(seconds.into());
+    let deadline = Instant::now() + limit;
     if let Some(shared) = running()
         && shared.remote(&note.machine).is_ok()
     {
@@ -449,9 +450,9 @@ pub async fn answer_from_push(
         key: Some(format!("push-{}", HEXLOWER.encode(&digest.as_ref()[..16]))),
         call: Call::Answer { ask, answer },
     };
-    let deadline = Instant::now() + limit;
-    let endpoint = kr_net::endpoint(key, &[])
+    let endpoint = timeout_at(deadline, kr_net::endpoint(key, &[]))
         .await
+        .map_err(|_| Trouble::unreachable(&name))?
         .map_err(|_| Trouble::here("This phone couldn't open a connection."))?;
     let result =
         timeout_at(deadline, deliver(&endpoint, machine, &name, &hello, &request, deadline))

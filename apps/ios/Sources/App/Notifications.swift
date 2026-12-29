@@ -38,15 +38,11 @@ enum Notifications {
     /// what is left of setting them up is done before the connections close.
     static func leave(core: any CoreProtocol) {
         guard Registration.shared.busy || core.pushBusy() else { return core.active(active: false) }
-        var task = UIBackgroundTaskIdentifier.invalid
-        let end = { @MainActor in
-            guard task != .invalid else { return }
-            // Back in front meanwhile: the connections stay.
+        // Unless the app is back in front meanwhile.
+        let close = { @MainActor in
             if UIApplication.shared.applicationState == .background { core.active(active: false) }
-            UIApplication.shared.endBackgroundTask(task)
-            task = .invalid
         }
-        task = UIApplication.shared.beginBackgroundTask(withName: "register") { end() }
+        let more = BackgroundTime("register", expired: close)
         // The system gives about half a minute.
         let until = ContinuousClock.now + .seconds(20)
         Task {
@@ -54,8 +50,29 @@ enum Notifications {
                   Registration.shared.busy || core.pushBusy() {
                 try? await Task.sleep(for: .milliseconds(200))
             }
-            end()
+            close()
+            more.end()
         }
+    }
+}
+
+/// A little more time from the system for something that has to finish after the app is left.
+@MainActor
+final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    /// `expired` runs when the system takes the time back, before the app is stopped.
+    init(_ name: String, expired: @escaping @MainActor () -> Void) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            expired()
+            self?.end()
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 

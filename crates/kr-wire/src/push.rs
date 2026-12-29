@@ -36,19 +36,17 @@ pub struct Note {
     pub title: String,
     pub body: String,
     pub what: NoteWhat,
-    /// What waited on this machine when the push went out, if it fits.
+    /// When this push went out, by the machine's clock. Each try to send is stamped anew, and a phone
+    /// takes no note that is much older. Zero from a `kr` that doesn't say.
+    #[serde(default)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = 0))]
+    pub sent: Millis,
+    /// The asks that waited on this machine then, if they fit. The quiet push that takes a
+    /// notification away can go missing, so a phone removes the notification of an ask that is older
+    /// than `sent` and not listed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
-    pub open: Option<OpenAsks>,
-}
-
-/// The quiet push that takes a notification away can go missing, so every push also says what still
-/// waits. A phone removes the notification of an ask that is older than `at` and not listed.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct OpenAsks {
-    pub at: Millis,
-    pub asks: Vec<String>,
+    pub open: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
