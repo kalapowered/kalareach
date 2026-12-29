@@ -44,10 +44,13 @@ final class ConversationStore {
         self.core = core
         self.ref = ref
         self.session = session
-        start()
+        follow()
     }
 
-    private func start() {
+    /// Only while a screen shows it: the machine takes a followed conversation as somebody looking,
+    /// and sends no push. What arrived stays, to be shown at once next time.
+    func follow() {
+        guard handle == nil else { return }
         handle = core.watchConversation(
             machine: ref.machine, session: ref.session,
             listener: ConversationRelay { [weak self] event in self?.take(event) })

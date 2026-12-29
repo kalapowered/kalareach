@@ -51,12 +51,20 @@ struct SessionView: View {
         }
         .background(Color.ground.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .onAppear { model.onScreen = ref }
+        .onAppear {
+            model.onScreen = ref
+            store.follow()
+        }
         .onDisappear {
             if model.onScreen == ref { model.onScreen = nil }
             model.typing = false
+            store.stop()
         }
-        .onChange(of: ref) { _, new in model.onScreen = new }
+        .onChange(of: ref) { old, new in
+            model.onScreen = new
+            model.conversation(old).stop()
+            model.conversation(new).follow()
+        }
         .onChange(of: store.ended) { _, ended in
             if ended { leave() }
         }
