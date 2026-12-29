@@ -215,6 +215,14 @@ fn check(shell: &str) {
     assert!(began.elapsed() < Duration::from_secs(10), "{shell}");
     plain(&mut window);
 
+    // Half an answer is none.
+    script(&home.kr(), "printf abc; exec sleep 30");
+    let began = Instant::now();
+    let mut window = Window::open(&home, shell);
+    window.expect(DID_NOT);
+    assert!(began.elapsed() < Duration::from_secs(10), "{shell}");
+    plain(&mut window);
+
     script(&home.kr(), "kill -9 $$");
     let mut window = Window::open(&home, shell);
     window.expect(DID_NOT);

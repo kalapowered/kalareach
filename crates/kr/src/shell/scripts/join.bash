@@ -13,7 +13,8 @@ if [[ -z ${KR_OFF-}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${NV
     int=$(trap -p INT)
     # The shell keeps the time: a program that hangs can't.
     trap '' INT
-    read -t 2 -r session < <("$kr" new --shell "$BASH" $login 2>/dev/null)
+    # A line that stops half way counts as no answer.
+    read -t 2 -r session < <("$kr" new --shell "$BASH" $login 2>/dev/null) || session=
     eval "${int:-trap - INT}"
     [[ $session == - ]] && return
     if [[ -z $session || $session == *[!a-z0-9]* ]]; then

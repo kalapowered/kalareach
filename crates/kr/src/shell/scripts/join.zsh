@@ -14,7 +14,13 @@ if [[ -z $KR_OFF$TMUX$STY$ZELLIJ$INSIDE_EMACS$VIM_TERMINAL$NVIM$ZED_TERM$__kr_as
     setopt localoptions localtraps
     trap '' INT
     exec {fd}< <("$kr" new --shell "${ZSH_EXEPATH:-$SHELL}" $login 2>/dev/null)
-    read -t 2 -u $fd -r session
+    # `read -t` only times the first byte, so a line that stops half way would hold the prompt.
+    if zmodload zsh/system 2>/dev/null; then
+      sysread -i $fd -t 2 session
+      [[ $session == *$'\n' ]] && session=${session%$'\n'} || session=
+    else
+      read -t 2 -u $fd -r session
+    fi
     exec {fd}<&-
     trap - INT
     [[ $session == - ]] && return

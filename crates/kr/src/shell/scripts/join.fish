@@ -23,14 +23,16 @@ function __kr_join
     $kr new --shell (status fish-path) $login >$answer 2>/dev/null &
     set -l pid $last_pid
     set -l session
-    set -l tries 200
+    # Some two seconds, with what starting `wc` and `sleep` takes.
+    set -l tries 70
     while test $tries -gt 0
-        read session <$answer; and break
+        test (command wc -l <$answer) -gt 0; and break
         jobs -q $pid; or break
-        command sleep 0.01
+        command sleep 0.02
         set tries (math $tries - 1)
     end
-    test -n "$session"; or read session <$answer
+    # A line that stops half way counts as no answer.
+    test (command wc -l <$answer) -gt 0; and read session <$answer
     if jobs -q $pid
         command kill $pid 2>/dev/null
     end
