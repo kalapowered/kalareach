@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -97,8 +98,10 @@ fun ConversationPane(
         snapshotFlow { list.isScrollInProgress to (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 80) }
             .collect { (scrolling, atEnd) -> if (scrolling) following = atEnd else if (atEnd) following = true }
     }
-    LaunchedEffect(store.changes, store.sending.size) {
-        if (following && list.layoutInfo.totalItemsCount > 0) list.scrollToItem(0)
+    // Asked for before the list is measured, so that a new line is never shown a frame late.
+    DisposableEffect(store.changes, store.sending.size) {
+        if (following && !list.isScrollInProgress) list.requestScrollToItem(0)
+        onDispose {}
     }
     val nearTop by remember {
         derivedStateOf {

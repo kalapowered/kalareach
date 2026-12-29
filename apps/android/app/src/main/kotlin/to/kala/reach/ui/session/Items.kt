@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -51,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -217,17 +219,7 @@ private fun Said(model: AppModel, ref: SessionRef, text: String, files: List<Fil
     // My words open a turn.
     Column(Modifier.fillMaxWidth().padding(top = Space.s), horizontalAlignment = Alignment.End) {
         if (text.isNotBlank()) {
-            SelectionContainer {
-                Text(
-                    text,
-                    Modifier
-                        .widthIn(max = 320.dp)
-                        .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
-                        .background(p.fill)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    style = Type.body,
-                )
-            }
+            SelectionContainer { Bubble(text, Modifier.padding(start = Gutter)) }
         }
         for (file in files) {
             TextAction(file.name, { model.go(Go.File(ref.machine, file.path, file.name, file.mime)) }, icon = Icons.Outlined.Description)
@@ -236,29 +228,52 @@ private fun Said(model: AppModel, ref: SessionRef, text: String, files: List<Fil
     }
 }
 
+/** The room left of my own messages, where "Sending" stands. */
+private val Gutter = 56.dp
+
+@Composable
+private fun Bubble(text: String, modifier: Modifier, color: Color = kala.ink) {
+    Text(
+        text,
+        modifier
+            .widthIn(max = 320.dp)
+            .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
+            .background(kala.fill)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        style = Type.body, color = color,
+    )
+}
+
 /** A message on its way, or one that didn't get through. */
 @Composable
 fun SendingView(store: ConversationStore, sending: Sending) {
     val p = kala
     Column(Modifier.fillMaxWidth().padding(horizontal = Space.page), horizontalAlignment = Alignment.End) {
-        Text(
-            sending.text.ifBlank { sending.files.joinToString { it.name } },
-            Modifier
-                .widthIn(max = 320.dp)
-                .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
-                .background(p.fill)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            style = Type.body, color = if (sending.failed == null) p.inkSecond else p.ink,
-        )
         val failed = sending.failed
+        // "Sending" stands beside the message, so that nothing moves when it arrives: a line under
+        // it would drop the conversation just before the answer lifts it again.
+        Row(verticalAlignment = Alignment.Bottom) {
+            Box(Modifier.width(Gutter), contentAlignment = Alignment.BottomEnd) {
+                if (failed == null && !sending.waiting) {
+                    Text(
+                        stringResource(R.string.sending),
+                        Modifier.wrapContentWidth(Alignment.End, unbounded = true).padding(end = Space.xs, bottom = 2.dp),
+                        style = Type.caption, color = p.inkThird, maxLines = 1, softWrap = false,
+                    )
+                }
+            }
+            Bubble(
+                sending.text.ifBlank { sending.files.joinToString { it.name } },
+                Modifier.weight(1f, fill = false),
+                if (failed == null) p.inkSecond else p.ink,
+            )
+        }
         if (failed == null && sending.waiting) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.waiting_to_send), style = Type.caption, color = p.inkThird)
                 TextAction(stringResource(R.string.delete), { store.cancel(sending.id) }, color = p.inkSecond)
             }
-        } else if (failed == null) {
-            Text(stringResource(R.string.sending), style = Type.caption, color = p.inkThird)
-        } else {
+        } else if (failed != null) {
             Text(failed.text, style = Type.footnote, color = p.danger, textAlign = TextAlign.End)
             Row {
                 TextAction(stringResource(R.string.delete), { store.cancel(sending.id) }, color = p.inkSecond)
