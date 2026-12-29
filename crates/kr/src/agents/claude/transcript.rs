@@ -56,8 +56,8 @@ pub struct Reading {
     todo_id: String,
     /// Messages that wait until Claude takes them: item id and text.
     queued: Vec<(String, String)>,
-    /// The one that left the queue last. Its own record follows, and is the same item.
-    dequeued: Option<(String, String)>,
+    /// Those that have left the queue. Their own records follow, and are the same items.
+    dequeued: Vec<(String, String)>,
     /// When the person's last message was written.
     pub asked_at: u64,
     /// The last message of the person, which an attached picture's record comes after.
@@ -197,8 +197,9 @@ impl Reading {
         if self.queued.iter().any(|(_, waiting)| *waiting == text) {
             return self.delivered(&text, at, out);
         }
-        let waited = self.dequeued.take_if(|(_, waiting)| *waiting == text);
-        let id = waited.map_or_else(|| id.to_owned(), |(id, _)| id);
+        let waited = self.dequeued.iter().position(|(_, waiting)| *waiting == text);
+        let waited = waited.map(|at| self.dequeued.remove(at).0);
+        let id = waited.unwrap_or_else(|| id.to_owned());
         self.asked_at = at;
         self.last = Some((id.clone(), text.clone(), Vec::new()));
         out.push(said(&id, at, text, false));
@@ -488,7 +489,7 @@ impl Reading {
                 let which = self.queued.iter().position(|(_, waiting)| waiting == text);
                 let (id, text) = self.queued.remove(which.unwrap_or(0));
                 if operation == "dequeue" {
-                    self.dequeued = Some((id.clone(), text.clone()));
+                    self.dequeued.push((id.clone(), text.clone()));
                 }
                 out.push(said(&id, at, text, false));
             }
@@ -668,5 +669,25 @@ mod tests {
         assert_eq!(entries.len(), 3);
         assert!(entries.iter().all(|entry| entry.id == entries[0].id), "one id for all of them");
         assert!(matches!(&entries[2].what, What::Said { queued: false, .. }));
+        let two = ["six", "seven"];
+        let mut records = Vec::new();
+        for (text, at) in two.iter().zip([at, "2026-12-29T13:53:55.000Z"]) {
+            records.push(json!({"type": "queue-operation", "operation": "enqueue",
+                                "content": text, "timestamp": at}));
+        }
+        let left = json!({"type": "queue-operation", "operation": "dequeue"});
+        records.extend([left.clone(), left]);
+        for text in two {
+            records.push(json!({"type": "user", "uuid": text, "message": {"content": text}}));
+        }
+        let mut reading = Reading::default();
+        let mut ids: Vec<String> = records
+            .iter()
+            .flat_map(|record| reading.line(0, &record.to_string()))
+            .map(|entry| entry.id)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 2, "{ids:?}");
     }
 }
