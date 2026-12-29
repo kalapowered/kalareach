@@ -626,11 +626,12 @@ impl Task {
             let wait = [2000, 500, 200][usize::from(self.tries)];
             self.look = Some(Instant::now() + Duration::from_millis(wait));
         }
-        let same = program == self.program;
         // After a restart of the main process, what was in front may still be there. It keeps its
-        // number, and what is known about it stays.
+        // number, and what is known about it stays. If it has ended since, that is a change too.
         let pid = program.as_ref().map_or(0, |program| program.pid);
-        let as_before = self.kept.take() == Some(pid);
+        let kept = self.kept.take();
+        let as_before = kept == Some(pid);
+        let same = program == self.program && kept.is_none_or(|kept| kept == pid);
         if same && (full_screen == self.full_screen || self.is_agent()) {
             self.full_screen = full_screen;
             return;
