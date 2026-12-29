@@ -53,8 +53,15 @@ pub fn cwd(pid: u32) -> Option<PathBuf> {
     fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
+/// The kernel's id for this start of the computer, and when the first process started. A container
+/// that starts again keeps the kernel, so only the second tells that its sessions are gone.
 pub fn boot_id() -> String {
-    fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().to_owned()
+    let kernel = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    // Unreadable where processes of others are hidden. A container doesn't do that.
+    let first = fs::read_to_string("/proc/1/stat").unwrap_or_default();
+    // The 22nd field, and the name before it may hold anything.
+    let started = first.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(19));
+    format!("{} {}", kernel.trim(), started.unwrap_or_default())
 }
 
 pub fn system_version() -> String {

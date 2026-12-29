@@ -29,7 +29,7 @@ pub fn name(path: &Path, args: &[String]) -> String {
         return known.to_owned();
     }
     let runtime = RUNTIMES.iter().any(|runtime| first == *runtime || *exe == **runtime);
-    if runtime && let Some(script) = args.iter().skip(1).find(|arg| !arg.starts_with('-')) {
+    if runtime && let Some(script) = script(args) {
         if let Some(known) = package(script) {
             return known.to_owned();
         }
@@ -41,6 +41,14 @@ pub fn name(path: &Path, args: &[String]) -> String {
         return stem.to_owned();
     }
     if first.is_empty() { exe.into_owned() } else { first.to_owned() }
+}
+
+/// The first argument that isn't an option, unless the program is given on the command line.
+fn script(args: &[String]) -> Option<&String> {
+    args.iter()
+        .skip(1)
+        .take_while(|arg| !matches!(arg.as_str(), "-c" | "-e" | "--eval" | "-p" | "--print"))
+        .find(|arg| !arg.starts_with('-'))
 }
 
 fn package(path: &str) -> Option<&'static str> {
@@ -69,6 +77,7 @@ mod tests {
             ("/u/.local/share/claude/versions/2.1.0", &["claude"], "claude"),
             ("/u/.local/share/claude/versions/2.1.0", &["/u/.local/bin/sr-claude"], "claude"),
             ("/usr/bin/python3", &["python3", "-m", "aider"], "aider"),
+            ("/usr/bin/python3", &["python3", "-c", "import time"], "python3"),
             ("/usr/bin/nano", &["nano", "notes.md"], "nano"),
         ];
         for (path, args, expected) in cases {
