@@ -94,7 +94,8 @@ fun AskCard(model: AppModel, open: OpenAsk, waiting: Int, modifier: Modifier = M
             .padding(horizontal = Space.s)
             .clip(shape)
             .background(p.surface)
-            .background(washBrush())
+            // Over the dark surface the wash turns olive; the amber border says it needs you.
+            .then(if (p.dark) Modifier else Modifier.background(washBrush()))
             .border(1.dp, p.amber.copy(alpha = 0.55f), shape)
             .padding(start = Space.m, end = Space.m, top = Space.s, bottom = Space.s)
             .testTag("ask-card"),
