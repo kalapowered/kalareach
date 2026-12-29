@@ -8,6 +8,7 @@ package to.kala.reach.ui.asks
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -177,9 +178,16 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     val detail = rememberScrollState()
     val changes = rememberScrollState()
     var read by remember { mutableStateOf(false) }
-    LaunchedEffect(detail, changes) {
+    var readInFull by remember { mutableStateOf(false) }
+    var inFull by remember { mutableStateOf(false) }
+    val diff = what.diff?.takeIf { it.isNotBlank() }
+    LaunchedEffect(detail, changes, open.ask.seeFirst) {
         snapshotFlow {
-            (what.detail.isBlank() || detail.reachedEnd) && (what.diff.isNullOrBlank() || changes.reachedEnd)
+            seenEnough(
+                what.detail.isBlank() || detail.reachedEnd,
+                diff == null || changes.reachedEnd || readInFull,
+                open.ask.seeFirst,
+            )
         }.collect { if (it) read = true }
     }
 
@@ -194,8 +202,28 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
             }
         }
     }
-    what.diff?.takeIf { it.isNotBlank() }?.let { diff ->
-        DiffView(diff, Modifier.fillMaxWidth().heightIn(max = if (compact) 160.dp else 260.dp).padding(bottom = Space.xs), changes)
+    if (open.ask.changed.isNotEmpty()) {
+        Text(open.ask.changed, Modifier.padding(bottom = Space.xxs), style = Type.footnoteStrong, color = p.inkSecond)
+    }
+    if (diff != null) {
+        DiffView(
+            diff,
+            Modifier.fillMaxWidth().heightIn(max = if (compact) 160.dp else 260.dp)
+                .clickable(onClickLabel = stringResource(R.string.show_all), role = Role.Button) { inFull = true },
+            changes,
+        )
+        // More than fits here, or the computer sent only its start: say so, and open what there is.
+        val more = changes.maxValue in 1 until Int.MAX_VALUE
+        Row(Modifier.padding(bottom = Space.xs), verticalAlignment = Alignment.CenterVertically) {
+            if (more || cut) {
+                Text(
+                    stringResource(R.string.only_the_start), Modifier.weight(1f),
+                    style = Type.footnoteStrong, color = p.inkSecond,
+                )
+                if (more && !cut) TextAction(stringResource(R.string.show_all), { inFull = true })
+            }
+        }
+        if (inFull) FullChange(what.detail, diff, seen = { readInFull = true }, close = { inFull = false })
     }
     if (!compact) {
         what.why?.takeIf { it.isNotBlank() }?.let {
@@ -203,7 +231,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         }
     }
     val hint = when {
-        cut -> R.string.too_long
+        cut -> if (diff == null) R.string.too_long else null
         !read -> R.string.scroll_to_allow
         else -> null
     }
@@ -268,6 +296,12 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
 
 /** Whether the end of what scrolls has been laid out in view. */
 private val ScrollState.reachedEnd get() = value >= maxValue
+
+/**
+ * Whether what Allow would allow has been on screen: all of a command, and all of a change that the
+ * computer says must be [seeFirst]. Any other change keeps Allow before its end is reached.
+ */
+internal fun seenEnough(command: Boolean, change: Boolean, seeFirst: Boolean) = command && (change || !seeFirst)
 
 @Composable
 private fun Failure(answering: Answering?) {

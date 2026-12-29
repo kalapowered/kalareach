@@ -5,9 +5,7 @@
 package to.kala.reach.ui.session
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -91,39 +89,36 @@ fun DiffView(diff: String, modifier: Modifier = Modifier, down: ScrollState = re
     val numbered = lines.any { it.number != null }
     val added = p.ok.copy(alpha = 0.14f)
     val removed = p.danger.copy(alpha = 0.14f)
+    // Long lines wrap: nothing of a change is off to the side, where nobody would look.
     Column(
         modifier
             .clip(RoundedCornerShape(Radius.small))
             .background(p.fill)
             .verticalScroll(down)
-            .horizontalScroll(rememberScrollState())
             .padding(vertical = Space.xs),
     ) {
-        Column(Modifier.width(IntrinsicSize.Max)) {
-            for (line in lines) {
-                Row(
-                    Modifier.fillMaxWidth().background(
-                        when (line.mark) {
-                            '+' -> added
-                            '-' -> removed
-                            else -> Color.Transparent
-                        }),
-                ) {
-                    if (numbered) {
-                        Text(
-                            line.number?.toString().orEmpty(),
-                            Modifier.widthIn(min = 34.dp).padding(horizontal = Space.xs),
-                            style = Type.monoSmall, color = p.inkSecond, textAlign = TextAlign.End,
-                        )
-                    } else {
-                        Spacer(Modifier.width(Space.s))
-                    }
+        for (line in lines) {
+            Row(
+                Modifier.fillMaxWidth().background(
+                    when (line.mark) {
+                        '+' -> added
+                        '-' -> removed
+                        else -> Color.Transparent
+                    }),
+            ) {
+                if (numbered) {
                     Text(
-                        "${if (line.mark == '@') ' ' else line.mark} ${line.text}",
-                        Modifier.padding(end = Space.m), style = Type.monoSmall,
-                        color = if (line.mark == '@') p.inkThird else p.ink, softWrap = false,
+                        line.number?.toString().orEmpty(),
+                        Modifier.widthIn(min = 34.dp).padding(horizontal = Space.xs),
+                        style = Type.monoSmall, color = p.inkSecond, textAlign = TextAlign.End,
                     )
+                } else {
+                    Spacer(Modifier.width(Space.s))
                 }
+                val ink = if (line.mark == '@') p.inkThird else p.ink
+                // The mark stands apart, so that a wrapped line goes on under its own words.
+                Text(if (line.mark == '@') "  " else "${line.mark} ", style = Type.monoSmall, color = ink)
+                Text(line.text, Modifier.weight(1f).padding(end = Space.s), style = Type.monoSmall, color = ink)
             }
         }
     }

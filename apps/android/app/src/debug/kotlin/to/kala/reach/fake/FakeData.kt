@@ -107,6 +107,19 @@ object FakeData {
         ),
     )
 
+    /** A change to a file, longer and wider than the card has room for. */
+    fun change(seeFirst: Boolean) = Ask(
+        "ask-change", "claude", "claude", "Claude Code", "$HOME/work/shop", ago(75),
+        AskWhat.Permission(
+            "Edit a file", if (seeFirst) "$HOME/.zshrc" else "$HOME/work/shop/src/basket.ts", null,
+            "@@ -1,2 +1,32 @@\n export function total(basket: Basket): number {\n-  return basket.lines.reduce((sum, line) => sum + line.price, 0)\n" +
+                (1..30).joinToString("") { "+  // step $it: add the price of every line, taking the discount code that applies to it into account\n" } +
+                "+  return rounded(sum)\n }\n",
+            emptyList(),
+        ),
+        seeFirst = seeFirst, changed = "31 lines added, 1 removed",
+    )
+
     /** A menu that only the screen explains, with its [marked] line. */
     fun menu(marked: Int, seen: ULong) = Ask(
         "ask-menu", "claude", "claude", "Claude Code", "$HOME/work/shop", ago(75),
@@ -201,6 +214,7 @@ object FakeData {
                 card.copy(sessions = listOf(release) + card.sessions.drop(1), asks = listOf(release()))
             }
             "waits" -> first { card -> card.copy(asks = listOf(menu(1, 1uL))) }
+            "change", "change-outside" -> first { card -> card.copy(asks = listOf(change(name == "change-outside"))) }
             "new-app" -> first { card ->
                 card.copy(apps = card.apps.map { if (it.id == "opencode") it.copy(new = true) else it })
             }
