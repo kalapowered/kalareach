@@ -53,23 +53,16 @@ pub fn wrapping(session: TermSize, window: TermSize) -> &'static [u8] {
 }
 
 /// The screen of a session as far as it fits in this window, and the offset where the output goes
-/// on. It starts with `undo`, which takes back the modes of the terminal, and sets those of the
-/// session anew: what changed them may be in output that the window skips. Nothing if the main
+/// on. It sets the modes of the session anew, for a terminal that has none. Nothing if the main
 /// process doesn't answer.
-pub fn screen(
-    session: &str,
-    window: TermSize,
-    undo: &[u8],
-    within: Duration,
-) -> Option<(u64, Vec<u8>)> {
+pub fn screen(session: &str, window: TermSize, within: Duration) -> Option<(u64, Vec<u8>)> {
     let (offset, size, snapshot) = crate::hub::client::snapshot(session, within)?;
     // Only for what it looks like, so no marks are read.
     let view = View::restore(size, offset, &snapshot, "");
     let (line, column) = view.cursor();
     // Of a taller screen, the part with the cursor.
     let top = (line + 1).saturating_sub(window.rows);
-    let mut out = undo.to_vec();
-    out.extend(modes::setting(&snapshot));
+    let mut out = modes::setting(&snapshot);
     out.extend(b"\x1b[m\x1b[?7l\x1b[H\x1b[2J");
     let rows = view.rows();
     for (at, row) in rows.iter().skip(top.into()).take(window.rows.into()).enumerate() {
