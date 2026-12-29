@@ -49,11 +49,11 @@ try {
     # A child of its own can keep the output open after it has ended.
     $line = if ($asked.HasExited) { $asked.StandardOutput.ReadLineAsync() }
     if (-not $line -or -not $line.Wait(500)) {
-        Write-Host $gone
         # With nobody left to hear it, a late kr ends the session that it still starts. It gets a
         # moment for that: one that hangs mustn't stay at the keyboard.
         if (-not $line) { $asked.StandardOutput.Close() }
         if (-not $asked.WaitForExit(2000)) { try { $asked.Kill() } catch {} }
+        Write-Host $gone
         return
     }
     $session = "$($line.Result)"
