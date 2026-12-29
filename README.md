@@ -30,7 +30,7 @@ Your computer must run macOS 13 or newer or Linux on x86-64 or ARM, and your pho
 
 ## How safe it is
 
-All communication between your phone and your computer is end-to-end encrypted. If a direct connection is not possible, it is relayed through our servers without being decrypted. Only phones that you have added can connect, and doing so requires a single-use and time-limited code. Phones can be removed if they are lost. You don't have to open any ports or run an SSH server or VPN. [How it works](docs/architecture.md).
+Your phone and computer communicate with end-to-end encryption. If they cannot connect directly, communication is relayed via our servers without decryption. Only phones you have added can connect. You add a phone using a single-use, quickly expiring code, or, if you are signed in, by comparing numbers displayed on two of your own devices. If you lose an added phone, you can remove it. You do not need to open ports, run an SSH server or a VPN. [How it works](docs/architecture.md).
 
 ## Build it
 
