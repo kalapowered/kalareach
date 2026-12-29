@@ -6,6 +6,7 @@
 use super::{Signed, sync};
 use crate::mailbox::{Mailbox, News};
 use crate::pairing::{self, Connect};
+use crate::push;
 use crate::shared::Shared;
 use crate::store::random;
 use kr_net::iroh::endpoint::{Connection, VarInt};
@@ -266,7 +267,15 @@ async fn computer(
                 });
             }
             drop(connect);
+            // The computer is in the list now, so notifications are set up for it too.
+            push::retry(shared);
             refresh_soon(shared);
+            if !kept {
+                let name = &paired.name;
+                return Err(format!(
+                    "{name} didn't confirm it. If it doesn't show up, tap Add again."
+                ));
+            }
             Ok(paired.name)
         }
         Err(error) => {
@@ -377,7 +386,9 @@ async fn compare_phones(
     };
     comparison.stream.finish().await;
     super::met(shared, &key, &name);
-    sync::take(shared, endpoint, &grants).await;
+    // The computers come by themselves: some may be off, and the comparison is over.
+    let (taken, there) = (shared.clone(), endpoint.clone());
+    shared.handle.spawn(async move { sync::take(&taken, &there, &grants).await });
     refresh_soon(shared);
     Ok(())
 }

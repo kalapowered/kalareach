@@ -54,7 +54,10 @@ pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
     let listing = match server.list(shared.net.key(), &signed.at, &name).await {
         Ok(listing) => listing,
         Err(AccountError::SignedOut) => {
-            forget_sign_in(shared);
+            // Not if the person signed in again while this was on its way.
+            if shared.account.signed().is_some_and(|now| now.at.token == signed.at.token) {
+                forget_sign_in(shared, true);
+            }
             return Ok(());
         }
         Err(error) => return Err(trouble(error)),
@@ -71,22 +74,16 @@ pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
             Some(device)
         })
         .collect();
-    let me = shared.net.key().public().to_string();
-    // The answer to a Remove got lost: our server did it, and this phone still lists the device.
-    let lost: Vec<Removal> = {
-        let written = lock(&shared.account.written);
-        let listed = |list: &[Listed], key: &str| list.iter().any(|device| device.key == key);
-        let mine = listing.removals.iter().filter(|removal| removal.signer == me);
-        let gone =
-            mine.filter(|r| listed(&written.devices, &r.removed) && !listed(&devices, &r.removed));
-        gone.cloned().collect()
-    };
-    change(shared, |written| written.devices = devices);
-    for removal in &lost {
-        heed(shared, removal, true).await;
-    }
+    // Before the list is replaced, which is what still says that a removed device was a computer.
+    let mut news = false;
     for removal in &listing.removals {
-        obey(shared, removal).await;
+        news |= heed(shared, removal).await;
+    }
+    change(shared, |written| written.devices = devices);
+    if news {
+        // Not waited for: a computer may be off.
+        let there = shared.clone();
+        shared.handle.spawn(async move { deliver(&there).await });
     }
     take(shared, &endpoint, &listing.grants).await;
     give(shared, &server, &signed).await;
@@ -100,50 +97,50 @@ fn paired(shared: &Shared, not: &str) -> Vec<String> {
     paired.map(|record| record.machine.id.clone()).collect()
 }
 
-/// A removal that one of this phone's own phones signed: forget what it names, and pass it on to
-/// the computers.
-pub(crate) async fn obey(shared: &Arc<Shared>, removal: &Removal) {
-    heed(shared, removal, false).await;
-}
-
-/// `own`: this phone signed it and never heard that it was done.
-async fn heed(shared: &Arc<Shared>, removal: &Removal, own: bool) {
-    let Some(signed) = shared.account.signed() else { return };
-    if removal.account != signed.at.account || !removal_is_signed(removal) {
-        return;
+/// A removal that one of this phone's own phones signed, or this phone itself: forget what it
+/// names, and keep it for the computers. True if it was news.
+pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
+    let Some(signed) = shared.account.signed() else { return false };
+    let me = shared.net.key().public().to_string();
+    // One that names this phone is from before this sign-in: our server signs out a device that
+    // is taken off.
+    if removal.account != signed.at.account || removal.removed == me || !removal_is_signed(removal)
+    {
+        return false;
     }
     let computer = {
         let written = lock(&shared.account.written);
-        let trusted = own || written.mine.iter().any(|phone| phone.key == removal.signer);
+        // Its own, too: the answer to a Remove can get lost.
+        let trusted =
+            removal.signer == me || written.mine.iter().any(|phone| phone.key == removal.signer);
         // Whoever passes one on signs it again, so the signer doesn't tell two apart.
         let done = written.removals.iter().any(|sent| {
             sent.removal.removed == removal.removed && sent.removal.made == removal.made
         });
-        // Signed in again since: this was about the time before.
+        // The person compared digits with it since: this was about the time before. Nothing that
+        // our server says can do that.
         let back = written
-            .devices
+            .mine
             .iter()
-            .any(|device| device.key == removal.removed && device.added > removal.made + CLOCKS);
+            .any(|phone| phone.key == removal.removed && phone.compared > removal.made + CLOCKS);
         if !trusted || done || back {
-            return;
+            return false;
         }
         let listed =
             written.devices.iter().any(|d| d.key == removal.removed && d.kind == "machine");
         listed || shared.model().machine(&removal.removed).is_some()
     };
-    let me = removal.removed == shared.net.key().public().to_string();
-    let waiting = if computer || me { Vec::new() } else { paired(shared, &removal.removed) };
+    let waiting = if computer { Vec::new() } else { paired(shared, &removal.removed) };
     change(shared, |written| {
         written.mine.retain(|phone| phone.key != removal.removed);
         put_removed(written, &removal.removed);
         written.removals.push(Sent { removal: removal.clone(), waiting });
     });
-    if me {
-        forget_sign_in(shared);
-    } else if shared.remote(&removal.removed).is_ok() {
+    if shared.remote(&removal.removed).is_ok() {
         let _ = shared.remove_machine(&removal.removed);
         push::forget(shared, &removal.removed).await;
     }
+    true
 }
 
 /// Takes a device off the account, and off this phone and the computers.
@@ -251,18 +248,24 @@ pub(super) fn grants_for(shared: &Shared, phone: &str, name: &str) -> Vec<Grant>
 async fn give(shared: &Shared, server: &Accounts, signed: &Signed) {
     let (phones, given) = {
         let written = lock(&shared.account.written);
-        let listed = |key: &str| written.devices.iter().any(|device| device.key == key);
-        let phones: Vec<OwnPhone> =
-            written.mine.iter().filter(|phone| listed(&phone.key)).cloned().collect();
+        // With when each joined: one that signed in again gets its grants again.
+        let joined =
+            |key: &str| written.devices.iter().find(|device| device.key == key).map(|d| d.added);
+        let phones: Vec<(OwnPhone, Millis)> = written
+            .mine
+            .iter()
+            .filter_map(|phone| Some((phone.clone(), joined(&phone.key)?)))
+            .collect();
         (phones, written.given.clone())
     };
-    let keys: Vec<&str> = phones.iter().map(|phone| phone.key.as_str()).collect();
+    let keys: Vec<(&str, Millis)> =
+        phones.iter().map(|(phone, joined)| (phone.key.as_str(), *joined)).collect();
     let digest = format!("{keys:?} {:?}", computers(shared));
     if given.is_some_and(|(what, at)| what == digest && now().saturating_sub(at) < RENEW) {
         return;
     }
     let grants: Vec<Grant> =
-        phones.iter().flat_map(|phone| grants_for(shared, &phone.key, &phone.name)).collect();
+        phones.iter().flat_map(|(phone, _)| grants_for(shared, &phone.key, &phone.name)).collect();
     if server.put_grants(shared.net.key(), &signed.at, &grants).await.is_ok() {
         change(shared, |written| written.given = Some((digest, now())));
     }
@@ -283,15 +286,17 @@ pub(super) async fn take(shared: &Arc<Shared>, endpoint: &Endpoint, grants: &[Gr
                 && !written.removed.contains(&grant.computer)
                 && grant_is_sound(grant, now())
                 // A computer that this phone has, or that removed it, is left as it is.
-                && !model.machines.iter().any(|r| r.machine.id == grant.computer)
-                && !wanted.iter().any(|other| other.computer == grant.computer);
+                && !model.machines.iter().any(|r| r.machine.id == grant.computer);
             if fits {
                 wanted.push(grant);
             }
         }
     }
+    // A computer may turn one approval down and take another, so each is tried until one works.
     for grant in wanted {
-        show(shared, endpoint, grant).await;
+        if shared.model().machine(&grant.computer).is_none() {
+            show(shared, endpoint, grant).await;
+        }
     }
 }
 

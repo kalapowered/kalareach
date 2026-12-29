@@ -8,10 +8,11 @@ mod join;
 mod sync;
 
 pub use join::{JoinListener, JoinStep, Joining};
-pub(crate) use sync::{deliver, keep_fresh, obey};
+pub(crate) use sync::{deliver, heed, keep_fresh};
 
 use crate::core::Core;
 use crate::mailbox::{Mailbox, News};
+use crate::model::now;
 use crate::shared::Shared;
 use crate::store::{Folder, Secrets};
 use crate::trouble::Trouble;
@@ -82,6 +83,9 @@ pub(crate) struct Signed {
 struct OwnPhone {
     key: String,
     name: String,
+    /// When they compared. A removal from before then says nothing about it.
+    #[serde(default)]
+    compared: Millis,
 }
 
 /// A removal that this phone signed or obeyed, and the computers that still have to hear it.
@@ -95,6 +99,8 @@ struct Sent {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Written {
+    /// The account that `mine` belongs to.
+    account: String,
     mine: Vec<OwnPhone>,
     /// Computers and phones that were removed. A grant doesn't bring one of them back.
     removed: Vec<String>,
@@ -105,10 +111,13 @@ struct Written {
 }
 
 impl Written {
-    /// What outlives a sign-in: what was removed, and who still has to hear of it.
+    /// What outlives a sign-in: what was removed, who still has to hear of it, and the phones that
+    /// this one compared digits with, for the next sign-in to the same account.
     fn left(&mut self) -> Written {
         let removals = std::mem::take(&mut self.removals);
         Written {
+            account: std::mem::take(&mut self.account),
+            mine: std::mem::take(&mut self.mine),
             removed: std::mem::take(&mut self.removed),
             removals: removals.into_iter().filter(|sent| !sent.waiting.is_empty()).collect(),
             ..Written::default()
@@ -233,29 +242,45 @@ async fn sign_in(shared: &Arc<Shared>, email: &str, code: &str) -> Result<Accoun
     at.email = email;
     let signed = Signed { at };
     shared.secrets.set_account(Some(&signed))?;
+    let account = signed.at.account.clone();
     *lock(&shared.account.signed) = Some(signed);
-    change(shared, |written| *written = written.left());
+    change(shared, |written| {
+        *written = written.left();
+        if written.account != account {
+            written.mine.clear();
+            written.account = account;
+        }
+    });
     // Waits for it, so that the screen that comes next knows who else is there.
     let _ = sync::refresh(shared).await;
     Ok(card(shared))
 }
 
-/// Forgets the sign-in here. What this phone was let into stays.
-fn forget_sign_in(shared: &Shared) {
+/// Forgets the sign-in here. What this phone was let into stays. After another device took it off,
+/// whoever signs in here next compares digits again.
+fn forget_sign_in(shared: &Shared, taken_off: bool) {
     if let Err(error) = shared.secrets.set_account(None) {
         eprintln!("kr-core: {error}");
     }
     *lock(&shared.account.signed) = None;
-    change(shared, |written| *written = written.left());
+    change(shared, |written| {
+        *written = written.left();
+        if taken_off {
+            written.mine.clear();
+        }
+    });
 }
 
 async fn sign_out(shared: &Shared) -> Result<(), Trouble> {
     let Some(signed) = shared.account.signed() else { return Ok(()) };
-    // Signed out here whether our server hears it or not.
-    if let Ok((_endpoint, server)) = server(shared).await {
-        let _ = server.leave(shared.net.key(), &signed.at).await;
-    }
-    forget_sign_in(shared);
+    // Only once our server has heard it, so that nothing of a phone that says it left stays there.
+    let (_endpoint, server) = server(shared).await?;
+    let taken_off = match server.leave(shared.net.key(), &signed.at).await {
+        Ok(()) => false,
+        Err(AccountError::SignedOut) => true,
+        Err(error) => return Err(trouble(error)),
+    };
+    forget_sign_in(shared, taken_off);
     Ok(())
 }
 
@@ -263,7 +288,7 @@ async fn delete(shared: &Shared) -> Result<(), Trouble> {
     let signed = signed(shared)?;
     let (_endpoint, server) = server(shared).await?;
     server.delete(shared.net.key(), &signed.at).await.map_err(trouble)?;
-    forget_sign_in(shared);
+    forget_sign_in(shared, false);
     Ok(())
 }
 
@@ -282,7 +307,8 @@ fn met(shared: &Shared, key: &str, name: &str) {
     change(shared, |written| {
         written.removed.retain(|removed| removed != key);
         written.mine.retain(|phone| phone.key != key);
-        written.mine.push(OwnPhone { key: key.to_owned(), name: name.to_owned() });
+        let phone = OwnPhone { key: key.to_owned(), name: name.to_owned(), compared: now() };
+        written.mine.push(phone);
         written.given = None;
     });
 }
