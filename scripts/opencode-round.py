@@ -375,6 +375,16 @@ def files(r):
     r.settle()
 
 
+def made(r):
+    """A file that a command makes opens on a phone."""
+    before = len(r.items())
+    r.say("Run this command once with your shell tool, and then stop: printf 'a,b' > table.csv")
+    r.answer(r.asked(), {"is": "allow"})
+    named = lambda item: item["file"]["path"].endswith("table.csv")
+    wait("the file", lambda: r.find("file", named, before), 60)
+    r.settle()
+
+
 def queue(r):
     """What is said while it works waits its turn."""
     r.say("Run the command: sleep 8. Then reply with exactly one word: PLUM")
@@ -516,7 +526,7 @@ def killed(r):
 
 
 STEPS = [
-    talk, told, phone_allows, phone_denies, desk_allows, question, files, queue, stop, model,
+    talk, told, phone_allows, phone_denies, desk_allows, question, files, made, queue, stop, model,
     restart_while_asked, new_and_resume, server_dies, quit, plain, started_from_phone, killed,
 ]
 

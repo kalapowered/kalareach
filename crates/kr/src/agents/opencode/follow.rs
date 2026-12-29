@@ -9,13 +9,15 @@ use super::link::{Down, Up};
 use super::palette::{self, Catalog, Now};
 use super::shared::Shared;
 use super::turns::Turns;
+use crate::agents::made;
 use crate::agents::shell::links::Links;
 use crate::hub::{Cx, now};
 use kr_wire::What;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
@@ -87,6 +89,8 @@ struct Follow {
     dirty: HashSet<String>,
     flush: Option<Instant>,
     calls: HashMap<String, Call>,
+    /// What the turn on the screen has done so far, for the files that it made.
+    making: Option<made::Turn>,
     /// What the person said that waits in OpenCode's queue.
     queued: HashMap<String, What>,
     /// Events of the conversation that wait until its history is in.
@@ -126,6 +130,7 @@ pub async fn follow(
         dirty: HashSet::new(),
         flush: None,
         calls: HashMap::new(),
+        making: None,
         queued: HashMap::new(),
         loading: None,
         loads: 0,
@@ -324,6 +329,7 @@ impl Follow {
         self.texts.clear();
         self.dirty.clear();
         self.calls.clear();
+        self.making = None;
         self.queued.clear();
         self.words.clear();
         self.turns.shown();
@@ -468,9 +474,19 @@ impl Follow {
             if shown && kind.starts_with("session.execution.") {
                 if kind == "session.execution.started" {
                     self.words.clear();
+                    self.making = Some(made::Turn {
+                        folder: self.folder().into(),
+                        since: SystemTime::now(),
+                        reply: String::new(),
+                        ran: Vec::new(),
+                        shown: Vec::new(),
+                    });
                 } else {
                     self.finish_texts();
                     self.turns.line(kind, &self.words);
+                    if let Some(turn) = self.making.take() {
+                        made::show(&self.cx, &format!("{session}-{}", now()), turn);
+                    }
                 }
             }
             self.publish();
@@ -532,6 +548,10 @@ impl Follow {
                 self.dirty.remove(&id);
                 if !text.trim().is_empty() {
                     self.words = items::line(text.trim(), 120);
+                    if let Some(turn) = &mut self.making {
+                        turn.reply.push_str(text);
+                        turn.reply.push('\n');
+                    }
                     self.links.look(&self.cx, text);
                     self.cx.put(id, What::Wrote { text: text.to_owned(), writing: false });
                 }
@@ -613,6 +633,9 @@ impl Follow {
         };
         let took = call.started.map(|at| at.elapsed().as_millis() as u64);
         for shown in items::tool(&tool, &folder, took) {
+            if let (What::Edited { file, .. }, Some(turn)) = (&shown.what, &mut self.making) {
+                turn.shown.push(PathBuf::from(&file.path));
+            }
             self.put(shown);
         }
     }
@@ -647,6 +670,13 @@ impl Follow {
         let Some(call) = self.calls.get_mut(id) else { return };
         if !data["metadata"].is_null() {
             call.metadata = data["metadata"].clone();
+        }
+        if call.name == "shell"
+            && let Some(turn) = &mut self.making
+        {
+            let command = call.input["command"].as_str().unwrap_or_default().to_owned();
+            let folder = turn.folder.join(call.input["workdir"].as_str().unwrap_or_default());
+            turn.ran.push((command, folder));
         }
         self.links.look(&self.cx, &items::words(&data["content"]));
         self.show(id, status, &data["content"], &data["error"]);

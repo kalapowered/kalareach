@@ -18,7 +18,8 @@ const ASK_TOOLS: &[&str] = &["pushary"];
 const INSTRUCTION: &str = "KalaReach shows your questions and approval requests to the person, \
 also on their phone. When you need a decision or a fact from them, ask with your question tool, not \
 in your reply: offer choices when you can, and let them pick several when more than one applies. \
-They can always type their own answer. Don't use other tools to ask them or to notify them.";
+They can always type their own answer. Don't use other tools to ask them or to notify them. When \
+you made a file for them, name its full path in your reply.";
 
 const ENTRY: &str = "/instructions/entries/kalareach";
 /// How long a prompt may wait for us.
