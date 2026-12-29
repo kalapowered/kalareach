@@ -134,7 +134,8 @@ fn keys(input: HANDLE) -> usize {
 
 /// How many keys typed at the console that `member` uses nothing has read yet.
 pub fn unread(member: u32) -> usize {
-    input(member, keys).unwrap_or(0)
+    // A console that can't be looked at counts as not read.
+    input(member, keys).unwrap_or(1)
 }
 
 /// Waits while `program` has keys to read on the console that `member` uses: until it has read
