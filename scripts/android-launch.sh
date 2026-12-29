@@ -15,8 +15,9 @@ port=5584
 export ANDROID_SERIAL=emulator-$port ANDROID_AVD_HOME
 ANDROID_AVD_HOME=$(mktemp -d)
 
-[ -d "$sdk/system-images/android-36/google_apis/x86_64" ] && [ -x "$sdk/emulator/emulator" ] ||
+if [ ! -d "$sdk/system-images/android-36/google_apis/x86_64" ] || [ ! -x "$sdk/emulator/emulator" ]; then
     { yes || true; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "$image" emulator platform-tools >/dev/null
+fi
 echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kr-check -k "$image" >/dev/null
 "$sdk/emulator/emulator" -avd kr-check -port $port -no-window -no-audio -no-boot-anim -no-snapshot \
     -gpu swiftshader_indirect >"$ANDROID_AVD_HOME/emulator.log" 2>&1 &
