@@ -11,6 +11,7 @@ mod ask;
 mod asking;
 mod catalog;
 mod drive;
+mod first_start;
 mod follow;
 mod hook;
 mod lines;

@@ -162,6 +162,11 @@ pub fn dialog(rows: &[String]) -> Option<&'static Dialog> {
     })
 }
 
+/// True on the first start's question about the theme.
+pub fn theme(rows: &[String]) -> bool {
+    dialog(rows).is_some_and(|dialog| dialog.words == ["choosethetextstyle"])
+}
+
 /// True while Claude Code waits for the code of the sign-in page.
 pub fn asks_code(rows: &[String]) -> bool {
     dialog(rows).is_some_and(|dialog| dialog.text == SIGN_IN_CODE)

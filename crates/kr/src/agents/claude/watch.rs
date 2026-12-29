@@ -4,7 +4,7 @@
 //! still there.
 
 use super::follow::{Follow, Msg};
-use super::{links, screen, sessions, trust};
+use super::{first_start, links, screen, sessions, trust};
 use crate::hub::now;
 use crate::system;
 use kr_wire::{SessionState, What};
@@ -61,8 +61,9 @@ impl Follow {
     /// The question about a new folder comes before Claude Code starts, and a phone can answer it.
     fn watch_dialog(&mut self, rows: &[String]) {
         let known = screen::dialog(rows);
-        // Setting up and signing in come before the first hook, and a phone follows those.
-        if known.is_some() {
+        // Setting up and signing in come before the first hook, and a phone follows those, also
+        // on a screen under the greeting that isn't one we know.
+        if known.is_some() || first_start::greets(rows) && !screen::input(rows) {
             self.quiet_since = Instant::now();
         }
         let asks = self.connected.is_none() && known.is_some_and(|dialog| dialog.trust);
@@ -129,8 +130,9 @@ impl Follow {
         let waits = self.waits(&rows);
         let keys = (self.screen.app_cursor(), self.program.pid);
         let shown = screen::below_the_rule(screen::panel(&rows).unwrap_or(&rows));
+        let shown = first_start::card(shown, self.screen.link().as_deref());
         let cut = !screen::top_in_view(&rows);
-        self.card.look(&self.cx, shown, keys, "Claude Code", waits, cut);
+        self.card.look(&self.cx, &shown, keys, "Claude Code", waits, cut);
     }
 
     /// What to call it, if something on the screen waits for a key.
