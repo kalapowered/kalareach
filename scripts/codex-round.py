@@ -248,6 +248,8 @@ def start(r):
     wait("Codex's buttons", lambda: r.session() and r.button("codex/new"), 60)
     session = r.session()
     assert session["app"] == "codex" and session["kind"] == "agent", session
+    # Ready for the first words, with nothing that turns.
+    assert session["state"]["is"] == "idle" and not session["line"], session
 
 
 def talk(r):
@@ -296,9 +298,9 @@ def desk_denies(r):
 
 
 def question(r):
-    r.press("codex/plan", "plan")
+    """Codex asks with its question tool, also outside plan mode: a choice, then own words."""
     r.say(
-        "Use your request_user_input tool to ask me which fruit I want: Apple or Pear. "
+        "Ask me with your question tool which fruit I want: Apple or Pear. "
         "Then reply with just the fruit I picked, in capitals."
     )
     ask = r.asked("question")
@@ -307,7 +309,17 @@ def question(r):
     r.answer(ask, {"is": "replies", "replies": [{"question": asked["id"], "choices": [pear]}]})
     r.wrote("PEAR")
     r.idle()
-    r.press("codex/plan", "default")
+    r.say(
+        "Ask me with your question tool what to call the file, offering two names. "
+        "Then reply with just the name that I give, in capitals."
+    )
+    ask = r.asked("question")
+    asked = ask["what"]["questions"][0]
+    assert asked["free"], asked
+    own = {"question": asked["id"], "choices": [], "text": "quince"}
+    r.answer(ask, {"is": "replies", "replies": [own]})
+    r.wrote("QUINCE")
+    r.idle()
 
 
 def plan(r):
@@ -547,6 +559,11 @@ def chosen_permissions(r):
     folder with its own, and one that is opened with permissions at the desk is plain Codex's."""
     keys("clear && codex -s read-only", "Enter")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+
+    def allowed():
+        assert r.button("codex/permissions")["does"].get("now") == "read-only"
+
+    allowed()
     r.say("Reply with exactly one word: MANGO")
     r.wrote("MANGO")
     r.idle()
@@ -556,6 +573,7 @@ def chosen_permissions(r):
     r.say("Reply with exactly one word: LIME")
     r.wrote("LIME", before)
     r.idle()
+    allowed()
     choices = wait("the list", lambda: r.button("codex/resume"), 30)["does"]["choices"]
     old = choices[0]["id"]
     before = len(r.items())
@@ -564,6 +582,7 @@ def chosen_permissions(r):
     r.say("Which single word did I ask for first in this conversation? Reply with that word only.")
     r.wrote("MANGO", before)
     r.idle()
+    allowed()
     leave_codex(r)
 
     before = len(r.items())
@@ -619,14 +638,23 @@ STEPS = [
 
 def stop_what_is_left():
     """Plain Codex starts a server of its own that outlives it."""
-    listed = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True)
-    for line in listed.stdout.splitlines():
-        pid, _, command = line.strip().partition(" ")
-        if base + "/" in command and int(pid) != os.getpid():
-            try:
-                os.kill(int(pid), signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+    def left():
+        ps = ["ps", "-ax", "-o", "pid=,command="]
+        for line in subprocess.run(ps, capture_output=True, text=True).stdout.splitlines():
+            pid, _, command = line.strip().partition(" ")
+            if base + "/" in command and int(pid) != os.getpid():
+                yield int(pid)
+
+    for pid in left():
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    # It writes into the folder while it ends.
+    for _ in range(100):
+        if not any(left()):
+            break
+        time.sleep(0.1)
 
 
 def main():
