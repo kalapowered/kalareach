@@ -7,7 +7,7 @@ use crate::dns::SystemResolver;
 use crate::relays::{map, relays};
 use iroh::dns::DnsResolver;
 use iroh::endpoint::{
-    BindError, Connection, ConnectionError, QuicTransportConfig, VarInt, presets,
+    BindError, Builder, Connection, ConnectionError, QuicTransportConfig, VarInt, presets,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayProtocolVersion, SecretKey};
 use std::time::Duration;
@@ -27,6 +27,16 @@ const STREAMS: u32 = 100;
 
 /// Accepts connections for the protocols in `accept`. Phones pass none.
 pub async fn endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, BindError> {
+    builder(key, accept).bind().await
+}
+
+/// The same without direct paths: it has no sockets of its own, so everything goes through the
+/// relay and nothing is ever sent to the local network.
+pub async fn relayed_endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, BindError> {
+    builder(key, accept).clear_ip_transports().bind().await
+}
+
+fn builder(key: SecretKey, accept: &[&[u8]]) -> Builder {
     let transport = QuicTransportConfig::builder()
         .keep_alive_interval(KEEP_ALIVE)
         .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
@@ -51,8 +61,6 @@ pub async fn endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, Bind
         .min_relay_protocol_version(RelayProtocolVersion::V3)
         .dns_resolver(DnsResolver::custom(SystemResolver))
         .transport_config(transport.build())
-        .bind()
-        .await
 }
 
 /// Gives a connection of a paired phone its full room.

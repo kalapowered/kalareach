@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The endpoint that phones connect to. There is none until a phone is paired or `kr pair` runs:
-//! until then nothing is listened for, and macOS has nothing to ask about the local network.
+//! The endpoint that phones connect to. There is none until a phone is paired or `kr pair` runs.
+//! On a Mac it has no direct paths until a phone is paired and the person has allowed the local
+//! network (see `local`).
 //!
 //! A new one is made after the computer slept, and when the relay can be reached again after an
 //! outage: iroh waits up to 16 seconds by then, and a phone should be back within two.
 
 use super::relays::Relays;
-use super::{Link, stream};
+use super::{Link, local, stream};
 use crate::hub::now;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::iroh::{Endpoint, RelayUrl, Watcher};
@@ -35,6 +36,9 @@ const AGAIN: Duration = Duration::from_secs(30);
 const HANDSHAKES: usize = 64;
 /// How long after the last phone is removed the endpoint stays, so that the phone hears of it.
 const IDLE: Duration = Duration::from_secs(10);
+/// How often it is looked at whether direct paths are still, or now, allowed.
+const ALLOWED: Duration = Duration::from_secs(60);
+const REFUSED: Duration = Duration::from_secs(3);
 /// How long the relay is missing before the person is told. A start and a short gap are not news.
 const SETTLE: u64 = 5_000;
 
@@ -118,6 +122,7 @@ pub async fn keep(link: Link) {
     // When a fresh start was last tried without the relay coming back.
     let mut tried: Option<Instant> = None;
     let mut relays = Relays::new();
+    let mut direct = false;
     while !*stopped.borrow() {
         if !wanted(&link) {
             tried = None;
@@ -128,7 +133,12 @@ pub async fn keep(link: Link) {
             }
         }
         let protocols = [ALPN, PAIR_ALPN, JOIN_ALPN];
-        let endpoint = match kr_net::endpoint(link.inner.key.clone(), &protocols).await {
+        direct = may_go_direct(&link, direct);
+        let made = match direct {
+            true => kr_net::endpoint(link.inner.key.clone(), &protocols).await,
+            false => kr_net::relayed_endpoint(link.inner.key.clone(), &protocols).await,
+        };
+        let endpoint = match made {
             Ok(endpoint) => endpoint,
             Err(error) => {
                 tracing::warn!("can't listen for phones: {error}");
@@ -141,7 +151,7 @@ pub async fn keep(link: Link) {
         net.endpoint.send_replace(Some(endpoint.clone()));
         tokio::select! {
             () = accept(&link, &endpoint) => {}
-            () = stale(&link, &endpoint, &mut relays, &mut tried) => {}
+            () = stale(&link, &endpoint, direct, &mut relays, &mut tried) => {}
             _ = stopped.wait_for(|stopped| *stopped) => return,
         }
         net.endpoint.send_replace(None);
@@ -201,14 +211,29 @@ async fn listen_for_loss(link: Link, endpoint: Endpoint, connection: Connection)
     }
 }
 
+/// Not before a phone is paired: the first look makes a Mac ask its person about the local
+/// network, and that question must not stand between a phone and its pairing. `so_far` holds while
+/// there is no network to ask about.
+fn may_go_direct(link: &Link, so_far: bool) -> bool {
+    !cfg!(target_os = "macos")
+        || (!link.inner.phones.is_empty() && local::allowed().unwrap_or(so_far))
+}
+
 /// Returns when this endpoint should give way to a new one.
-async fn stale(link: &Link, endpoint: &Endpoint, relays: &mut Relays, tried: &mut Option<Instant>) {
+async fn stale(
+    link: &Link,
+    endpoint: &Endpoint,
+    direct: bool,
+    relays: &mut Relays,
+    tried: &mut Option<Instant>,
+) {
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let (mut mono, mut wall) = (Instant::now(), SystemTime::now());
     let mut down: Option<Instant> = None;
     let mut used = Instant::now();
     let mut patience = FIRST;
+    let mut looked = Instant::now();
     let mut gone = link.inner.net.gone.subscribe();
     loop {
         tokio::select! {
@@ -234,6 +259,19 @@ async fn stale(link: &Link, endpoint: &Endpoint, relays: &mut Relays, tried: &mu
         if slept > ASLEEP {
             tracing::info!("the computer slept, connecting afresh");
             return;
+        }
+        // A new endpoint would cut off a phone that is being paired or joined.
+        if link.inner.pairing.is_open() || link.inner.account.is_busy() {
+            looked = Instant::now();
+        }
+        // Looked at again soon while the answer is awaited, and seldom once it is yes.
+        if looked.elapsed() >= if direct { ALLOWED } else { REFUSED }
+            && !link.inner.phones.is_empty()
+        {
+            looked = Instant::now();
+            if may_go_direct(link, direct) != direct {
+                return;
+            }
         }
         if relays.back(endpoint).await {
             (down, patience) = (None, FIRST);

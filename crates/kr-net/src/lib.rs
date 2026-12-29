@@ -17,7 +17,7 @@ pub mod testing;
 
 pub use account::*;
 pub use code::Code;
-pub use endpoint::{KEEP_ALIVE, address, api, closed_with, endpoint, widen};
+pub use endpoint::{KEEP_ALIVE, address, api, closed_with, endpoint, relayed_endpoint, widen};
 pub use frame::{FrameError, Frames, send, send_term};
 pub use intro::{Intro, IntroError, LIVES, signed_text};
 pub use iroh;

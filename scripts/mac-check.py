@@ -204,7 +204,6 @@ class Check:
         self.holds("a code within a minute of the install line", code and took < 60, f"{took:.1f} s")
         if not code:
             raise RuntimeError("no code")
-        self.allow("local-network")
         self.pair_first(code)
         self.mac.line("exit")
         self.holds("a session without a window opens the person's folders", self.opens_folders())
@@ -235,8 +234,9 @@ class Check:
         paired = self.paired(code)
         took = time.time() - began
         self.holds("the machine is on the phone within ten seconds", paired and took < 10, f"{took:.1f} s")
-        for folder in ("documents", "desktop", "downloads"):
-            self.allow(folder)
+        # macOS asks about the local network once a phone is paired, on top of the folders.
+        for question in ("local-network", "documents", "desktop", "downloads"):
+            self.allow(question)
         time.sleep(2)
         self.shot("answered")
 
@@ -468,7 +468,6 @@ class Check:
             code, _ = self.shown_code(f"KR_DOWNLOADS={downloads} ~/kr-first/kr setup --test")
             if not self.holds("the first version sets up", code):
                 return
-            self.allow("local-network")
             self.pair_first(code)
             self.mac.line("exit")
             job = self.new_window()

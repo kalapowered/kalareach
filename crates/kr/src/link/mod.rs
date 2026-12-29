@@ -9,6 +9,7 @@ mod files;
 mod forward;
 mod join;
 mod key;
+mod local;
 mod net;
 mod once;
 mod pairing;

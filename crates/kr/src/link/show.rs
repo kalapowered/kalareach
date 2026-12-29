@@ -97,8 +97,9 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>, say: mpsc::Sender<
                     println!("\r\x1b[2K  {name} is paired.");
                     println!("  Not your phone? Type {}", how_to_remove(&name, &id));
                     if asks {
-                        println!("\n  macOS asks now if kr may open your folders. Click Allow, so that");
-                        println!("  sessions from your phone can open your files.");
+                        println!("\n  macOS asks now if kr may open your folders and use your network.");
+                        println!("  Click Allow, so that sessions from your phone can open your files");
+                        println!("  and your phone can connect straight to this Mac.");
                     }
                     return ExitCode::SUCCESS;
                 }
