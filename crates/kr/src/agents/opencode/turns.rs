@@ -59,6 +59,11 @@ impl Turns {
         }
     }
 
+    /// Whether something waits for the person that a phone is asked about.
+    pub fn asking(&self) -> bool {
+        !self.asks.is_empty()
+    }
+
     /// Another conversation is on the screen.
     pub fn shown(&mut self) {
         self.ended = SessionState::Idle;

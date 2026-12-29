@@ -11,6 +11,7 @@ use super::shared::Shared;
 use super::turns::Turns;
 use crate::agents::made;
 use crate::agents::shell::links::Links;
+use crate::agents::terminal_card::TerminalCard;
 use crate::hub::{Cx, now};
 use kr_wire::What;
 use serde_json::{Value, json};
@@ -21,7 +22,7 @@ use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
 
 /// How often text that is being written reaches the phones.
 const FLUSH: Duration = Duration::from_millis(150);
@@ -32,6 +33,8 @@ const OUTPUT: usize = 256 * 1024;
 /// The server loads what there is to pick from over a few events. This long after the first of
 /// them, it is read once.
 const SOON: Duration = Duration::from_millis(300);
+/// How often the screen is looked at for something that waits for a key.
+const LOOK: Duration = Duration::from_millis(500);
 
 /// What the module's own tasks bring back.
 enum News {
@@ -91,6 +94,8 @@ struct Follow {
     calls: HashMap<String, Call>,
     /// What the turn on the screen has done so far, for the files that it made.
     making: Option<made::Turn>,
+    /// Whatever in the terminal waits for a key and no ask of ours says.
+    card: TerminalCard,
     /// What the person said that waits in OpenCode's queue.
     queued: HashMap<String, What>,
     /// Events of the conversation that wait until its history is in.
@@ -131,6 +136,7 @@ pub async fn follow(
         flush: None,
         calls: HashMap::new(),
         making: None,
+        card: TerminalCard::default(),
         queued: HashMap::new(),
         loading: None,
         loads: 0,
@@ -156,6 +162,8 @@ pub async fn follow(
             }
         });
         let mut lines = BufReader::new(read).lines();
+        let mut look = interval(LOOK);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 line = lines.next_line() => match line {
@@ -167,10 +175,12 @@ pub async fn follow(
                 () = at(follow.flush) => follow.flush(),
                 () = at(follow.stale) => follow.load_catalog(),
                 () = follow.turns.next() => follow.publish(),
+                _ = look.tick() => follow.look_for_a_dialog(group),
                 Some(_) = follow.tasks.join_next() => {}
             }
         }
         follow.disconnected();
+        follow.card.withdraw();
     }
 }
 
@@ -241,6 +251,23 @@ impl Follow {
         let mut state = self.shared.state();
         state.api = None;
         state.out = None;
+    }
+
+    /// Puts on the phone whatever stands where the message box should, while nothing goes on: a
+    /// sign-in, a list to pick from, a notice.
+    fn look_for_a_dialog(&mut self, group: u32) {
+        if self.turns.asking() {
+            self.card.withdraw();
+            return;
+        }
+        let (seen, working) = {
+            let state = self.shared.state();
+            let working = state.session.as_ref().is_some_and(|shown| state.busy.contains(shown));
+            (state.seen.clone(), working)
+        };
+        let waits = seen.full_screen && !working && !seen.takes_a_message();
+        let waits = waits.then_some("OpenCode waits for you.");
+        self.card.look(&self.cx, &seen.rows, (seen.app_cursor, group), "OpenCode", waits);
     }
 
     /// Another conversation came to the screen. It takes over once we know what it is.

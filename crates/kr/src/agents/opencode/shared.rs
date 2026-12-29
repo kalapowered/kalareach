@@ -31,6 +31,8 @@ pub struct State {
     pub session: Option<String>,
     /// The one that is about to take its place. What a person says goes there already.
     pub next: Option<String>,
+    /// What the terminal shows, for what waits there.
+    pub seen: super::screen::Seen,
     pub agent: String,
     /// Provider and model.
     pub model: Option<(String, String)>,

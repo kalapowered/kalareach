@@ -25,6 +25,7 @@ mod prepare;
 mod proxy;
 #[cfg(unix)]
 mod run;
+mod screen;
 #[cfg(unix)]
 mod server;
 mod shared;
@@ -116,7 +117,14 @@ impl OpenCode {
         OpenCode { shared, follow }
     }
 
-    pub fn output(&mut self, _cx: &Cx, _view: &View, _at: u64, _bytes: &[u8], _marks: &[Marked]) {}
+    pub fn output(&mut self, _cx: &Cx, view: &View, _at: u64, _bytes: &[u8], _marks: &[Marked]) {
+        self.shown(view);
+    }
+
+    /// Its palette goes out when the conversation on the screen is found.
+    pub fn shown(&mut self, view: &View) {
+        self.shared.state().seen = screen::Seen::of(view);
+    }
 
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], when: When) -> Got {
         act::say(cx, &self.shared, text, files, when).await

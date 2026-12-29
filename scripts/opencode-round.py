@@ -429,6 +429,25 @@ def model(r):
     r.press("opencode/agent", "build")
 
 
+def dialog(r):
+    """Whatever stands where the message box should is on the phone, with keys that reach it."""
+    r.idle()
+    time.sleep(3)
+    assert not r.main.status()["asks"], "a card while the message box is there"
+    keys("-l", "/themes")
+    time.sleep(1)
+    keys("Enter")
+    opened = time.time()
+    ask = r.asked("in_terminal", 10)
+    assert time.time() - opened < 3, "the card was slow"
+    assert ask["what"]["text"] == "OpenCode waits for you.", ask
+    assert any("Search themes" in row for row in ask["what"]["rows"]), ask
+    assert r.session()["state"]["is"] == "needs_you"
+    r.answer(ask, {"is": "key", "key": "esc", "seen": ask["what"]["seen"]})
+    r.no_asks(10)
+    wait("the list to close", lambda: "Search themes" not in screen(), 10)
+
+
 def restart_while_asked(r):
     """The main process can go and come back while a question waits."""
     ask = r.touch("e.txt")
@@ -528,7 +547,7 @@ def killed(r):
 
 
 STEPS = [
-    talk, told, phone_allows, phone_denies, desk_allows, question, files, made, queue, stop, model,
+    talk, told, phone_allows, phone_denies, desk_allows, question, files, made, queue, stop, model, dialog,
     restart_while_asked, new_and_resume, server_dies, quit, plain, started_from_phone, killed,
 ]
 

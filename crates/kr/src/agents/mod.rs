@@ -184,8 +184,7 @@ impl Front {
             Front::Screen(screen) => screen.shown(cx, view),
             Front::Claude(claude) => claude.shown(view),
             Front::Codex(codex) => codex.shown(view),
-            // Its palette goes out when it has found the conversation on the screen.
-            Front::OpenCode(_) => {}
+            Front::OpenCode(opencode) => opencode.shown(view),
         }
     }
 }
