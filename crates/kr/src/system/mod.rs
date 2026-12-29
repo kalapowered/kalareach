@@ -35,8 +35,8 @@ pub use terminal::{can_open_windows, forget_window, open_window, remember_termin
 pub use unix::{folder_of, login_shell, make_private, program, random, replace};
 #[cfg(windows)]
 pub use windows::{
-    ask, asked, end_with_us, environment, folder_of, login_shell, make_private, program, random,
-    replace, same_file,
+    ask, asked, end_with_us, environment, folder_of, login_shell, make_private, parent_shell,
+    program, random, replace, same_file,
 };
 
 use kr_wire::Os;

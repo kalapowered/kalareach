@@ -7,32 +7,20 @@
 //! - `kr window <session>`: shows one, for windows that `kr` opens. The lines in a start file say
 //!   the same with `KR_WINDOW` and no arguments.
 
-#[cfg_attr(windows, allow(dead_code))]
 mod history;
-#[cfg_attr(windows, allow(dead_code))]
 mod modes;
-#[cfg_attr(windows, allow(dead_code))]
 mod replies;
 
 #[cfg(target_os = "macos")]
 mod close;
-#[cfg(unix)]
+mod commands;
 mod fit;
-#[cfg(unix)]
 mod record;
-#[cfg(unix)]
 mod show;
-#[cfg(unix)]
+#[cfg_attr(windows, path = "tty_windows.rs")]
 mod tty;
-#[cfg(unix)]
-mod unix;
-#[cfg(unix)]
-pub use unix::{here, inside, new, open, run};
 
-#[cfg(windows)]
-mod windows;
-#[cfg(windows)]
-pub use windows::{here, inside, new, open, run};
+pub use commands::{here, inside, new, open, run};
 
 /// What the lines in a start file left in the environment, as arguments of `kr window`. They run
 /// `kr` under the shell's own name and without arguments.

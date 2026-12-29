@@ -18,7 +18,7 @@ use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -85,13 +85,14 @@ fn hold(start: Start) -> io::Result<()> {
         from_window: start.from_window,
         own_window: start.own_window,
     };
-    let system = System { console: console.clone(), shell: pid };
+    let closed = Arc::new(AtomicBool::new(false));
+    let system = System { console: console.clone(), shell: pid, closed: closed.clone() };
     let holder = Holder::new(State::new(size, due), Box::new(system), crate::random(), facts);
     holder.types(typed)?;
     accept(&holder, listener)?;
     let last = Arc::new(AtomicU64::new(holder::now()));
     let (code, ended) = mpsc::channel();
-    watch(console, shell, last.clone(), code)?;
+    watch(console, shell, closed, last.clone(), code)?;
     let title = FirstTitle::of(&start.shell);
     read(&holder, printed, title, last, ended)?;
 
@@ -127,6 +128,8 @@ fn shell(console: &Pseudoconsole, start: &Start) -> io::Result<(OwnedHandle, u32
 struct System {
     console: Arc<Pseudoconsole>,
     shell: u32,
+    /// Somebody asked to close the session.
+    closed: Arc<AtomicBool>,
 }
 
 impl holder::Pty for System {
@@ -143,6 +146,7 @@ impl holder::Pty for System {
     }
 
     fn hang_up(&self) -> Option<thread::JoinHandle<()>> {
+        self.closed.store(true, Ordering::SeqCst);
         let (console, shell) = (self.console.clone(), self.shell);
         holder::spawn(move || {
             // Handles, so that a number that Windows gives to a new process is never hit.
@@ -194,6 +198,7 @@ fn accept(holder: &Arc<Holder>, mut listener: Listener) -> io::Result<()> {
 fn watch(
     console: Arc<Pseudoconsole>,
     shell: OwnedHandle,
+    closed: Arc<AtomicBool>,
     last: Arc<AtomicU64>,
     code: mpsc::Sender<Option<i32>>,
 ) -> io::Result<()> {
@@ -211,7 +216,8 @@ fn watch(
         {
             thread::sleep(Duration::from_millis(10));
         }
-        let _ = code.send(known.then_some(exit as i32));
+        // How a shell ends whose session was closed says nothing about the shell.
+        let _ = code.send((known && !closed.load(Ordering::SeqCst)).then_some(exit as i32));
         console.close();
     })
     .map(drop)

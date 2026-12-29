@@ -3,12 +3,12 @@
 //! Shows one session in this terminal: raw bytes both ways, straight to the holder. It adds nothing
 //! of its own, and it leaves the terminal as it found it.
 
+use super::commands::Back;
 use super::fit::{self, Fit};
 use super::history::redraw;
 use super::modes::Modes;
 use super::replies::only_the_terminal;
-use super::tty::{self, Raw, Signals};
-use super::unix::Back;
+use super::tty::{self, Event, Events, Raw};
 use crate::paths;
 use kr_hold::proto::Msg;
 use kr_hold::{Conn, Ended, From, Sender};
@@ -68,7 +68,7 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
     let mut conn = Conn::connect(&paths::session_socket(session), &screen, true)?;
     // Both threads write to the holder, each a whole message at a time.
     let sender = Arc::new(Mutex::new(conn.sender()?));
-    let signals = tty::signals()?;
+    let events = tty::events()?;
     let mut fit = Fit::default();
     if let Some((size, pixels)) = tty::size() {
         fit.asks(size);
@@ -99,7 +99,7 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
         let typing = terminal.clone();
         let back = back.cloned();
         let again = sender.clone();
-        thread::Builder::new().spawn(move || type_in(&typing, &sender, signals, back.as_ref()))?;
+        thread::Builder::new().spawn(move || type_in(&typing, &sender, events, back.as_ref()))?;
         // In a session that no window has shown yet, what the programs ask is still unanswered.
         let old = if attached.fresh { 0 } else { attached.next };
         let skip = picture.is_none() && attached.first > 0;
@@ -210,47 +210,43 @@ fn lock(sender: &Mutex<Sender>) -> MutexGuard<'_, Sender> {
 }
 
 /// Passes on what is typed and what happens to the window.
-fn type_in(terminal: &Terminal, sender: &Mutex<Sender>, mut signals: Signals, back: Option<&Back>) {
+fn type_in(terminal: &Terminal, sender: &Mutex<Sender>, mut events: Events, back: Option<&Back>) {
     let mut number = 0;
     let mut buffer = vec![0; 64 * 1024];
     loop {
-        let [typed, signal] = tty::poll(&mut [(0, libc::POLLIN), (signals.fd(), libc::POLLIN)]);
-        if signal {
-            match signals.next() {
-                Some(libc::SIGWINCH) => {
-                    if let Some((size, pixels)) = tty::size() {
-                        terminal.fit().asks(size);
-                        let _ = lock(sender).fits(size, pixels);
-                    }
+        match events.next(&mut buffer) {
+            Event::Resized => {
+                if let Some((size, pixels)) = tty::size() {
+                    terminal.fit().asks(size);
+                    let _ = lock(sender).fits(size, pixels);
                 }
-                Some(signal) => {
-                    terminal.leave();
-                    // Told to stop, with the person still there: their shell takes over.
-                    if let Some(back) = back
-                        && signal != libc::SIGHUP
-                    {
-                        back.take_over("KalaReach was stopped.");
-                    }
-                    tty::leave_now(128 + signal);
+            }
+            Event::Stop(signal) => {
+                terminal.leave();
+                // Told to stop, with the person still there: their shell takes over.
+                if let Some(back) = back
+                    && signal != HANG_UP
+                {
+                    back.take_over("KalaReach was stopped.");
                 }
-                None => {}
+                tty::leave_now(128 + signal);
             }
-        }
-        if typed {
-            let n = tty::read(&mut buffer);
-            if n == 0 {
-                // The terminal is gone, and so is this window.
-                tty::leave_now(1);
+            // The terminal is gone, and so is this window.
+            Event::Gone => tty::leave_now(1),
+            Event::Typed(length) => {
+                let bytes = &buffer[..length];
+                let counted = if only_the_terminal(bytes) {
+                    0
+                } else {
+                    number += 1;
+                    number
+                };
+                // A holder that is gone shows on the other side.
+                let _ = lock(sender).input(counted, bytes);
             }
-            let bytes = &buffer[..n];
-            let counted = if only_the_terminal(bytes) {
-                0
-            } else {
-                number += 1;
-                number
-            };
-            // A holder that is gone shows on the other side.
-            let _ = lock(sender).input(counted, bytes);
         }
     }
 }
+
+/// The signal that says that the terminal is closing. Windows has none, and says nothing.
+const HANG_UP: i32 = 1;

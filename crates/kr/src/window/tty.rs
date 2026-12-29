@@ -113,7 +113,7 @@ pub fn write(bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Reads what was typed. Nothing when the terminal is gone.
-pub fn read(buffer: &mut [u8]) -> usize {
+fn read(buffer: &mut [u8]) -> usize {
     // SAFETY: standard input stays open: the file is never dropped.
     let mut input = ManuallyDrop::new(unsafe { File::from_raw_fd(0) });
     loop {
@@ -129,7 +129,7 @@ pub fn read(buffer: &mut [u8]) -> usize {
 }
 
 /// Waits for one of them and says which have something.
-pub fn poll<const N: usize>(wanted: &mut [(RawFd, i16); N]) -> [bool; N] {
+fn poll<const N: usize>(wanted: &mut [(RawFd, i16); N]) -> [bool; N] {
     let mut fds = wanted.map(|(fd, events)| libc::pollfd { fd, events, revents: 0 });
     // SAFETY: a pointer to `N` of them.
     unsafe { libc::poll(fds.as_mut_ptr(), N as libc::nfds_t, -1) };
@@ -144,8 +144,49 @@ extern "C" fn note(signal: libc::c_int) {
     unsafe { libc::write(SIGNALS.load(Ordering::Relaxed), std::ptr::from_ref(&byte).cast(), 1) };
 }
 
-/// From here on a change of size and a request to leave arrive as bytes on the returned file.
-pub fn signals() -> io::Result<Signals> {
+/// What happens at the terminal.
+pub enum Event {
+    /// This much was typed into the buffer.
+    Typed(usize),
+    Resized,
+    /// Somebody asks the window to end, with this signal.
+    Stop(libc::c_int),
+    /// The terminal is gone.
+    Gone,
+}
+
+pub struct Events(Signals);
+
+/// From here on what happens at the terminal is told by [`Events::next`].
+pub fn events() -> io::Result<Events> {
+    signals().map(Events)
+}
+
+impl Events {
+    /// Waits for the next thing. Typed bytes are put into `buffer`.
+    pub fn next(&mut self, buffer: &mut [u8]) -> Event {
+        loop {
+            let [typed, signal] =
+                poll(&mut [(0, libc::POLLIN), (self.0.0.as_raw_fd(), libc::POLLIN)]);
+            if signal {
+                match self.0.next() {
+                    Some(libc::SIGWINCH) => return Event::Resized,
+                    Some(signal) => return Event::Stop(signal),
+                    None => {}
+                }
+            }
+            if typed {
+                return match read(buffer) {
+                    0 => Event::Gone,
+                    length => Event::Typed(length),
+                };
+            }
+        }
+    }
+}
+
+/// From here on a change of size and a request to leave arrive as bytes on a file.
+fn signals() -> io::Result<Signals> {
     let mut fds = [0; 2];
     // SAFETY: two descriptors that the call fills in. The read end belongs to the file and the
     // write end stays open for the handler. The handler only writes a byte.
@@ -168,14 +209,10 @@ pub fn signals() -> io::Result<Signals> {
     }
 }
 
-pub struct Signals(File);
+struct Signals(File);
 
 impl Signals {
-    pub fn fd(&self) -> RawFd {
-        self.0.as_raw_fd()
-    }
-
-    pub fn next(&mut self) -> Option<libc::c_int> {
+    fn next(&mut self) -> Option<libc::c_int> {
         let mut byte = [0];
         self.0.read_exact(&mut byte).ok()?;
         Some(libc::c_int::from(byte[0]))

@@ -188,6 +188,17 @@ pub fn replace(new: &Path, path: &Path) -> io::Result<()> {
     std::fs::rename(new, path)
 }
 
+/// The shell that started this process, if a shell did.
+pub fn parent_shell() -> Option<PathBuf> {
+    let all = console::processes();
+    let (parent, name) = all.get(&std::process::id()).and_then(|(by, _)| {
+        let (_, name) = all.get(by)?;
+        Some((*by, name.to_ascii_lowercase()))
+    })?;
+    let shell = matches!(name.as_str(), "pwsh.exe" | "powershell.exe" | "cmd.exe" | "nu.exe");
+    shell.then(|| exe(parent)).flatten()
+}
+
 /// The person's own shell. Windows has no record of one, so it is PowerShell.
 pub fn login_shell() -> PathBuf {
     kr_hold::windows::powershell()

@@ -7,7 +7,7 @@
 //! - `console.rs`: which processes use a console, and which of them is in front.
 //! - `spawn.rs`: processes that don't belong to whoever starts them.
 
-mod conpty;
+pub mod conpty;
 pub mod console;
 pub mod pipe;
 mod run;

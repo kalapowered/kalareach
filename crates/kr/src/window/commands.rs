@@ -6,9 +6,8 @@ use super::tty;
 use crate::hold::{self, Start};
 use crate::paths;
 use kr_hold::Ended;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::Duration;
 
 /// A session that fails this soon, with nothing typed into it, didn't work.
@@ -20,16 +19,30 @@ const OPENING: Duration = Duration::from_secs(15);
 /// The lines in a start file became `kr window`. This is their shell, which takes the terminal
 /// back if the session can't be shown, so that there is always a prompt.
 #[derive(Clone)]
+#[cfg_attr(windows, allow(dead_code))]
 pub struct Back {
     shell: PathBuf,
     login: bool,
 }
 
+/// The lines in a PowerShell profile go on to a normal prompt when `kr window` ends with this.
+/// PowerShell can't be replaced by `kr`, so it waits, and ends as `kr` does.
+#[cfg(windows)]
+const GIVEN_BACK: i32 = 199;
+
 impl Back {
-    /// Returns only if the shell couldn't be started.
+    #[cfg(windows)]
     pub fn take_over(&self, why: &str) -> ExitCode {
         eprintln!("{why} This is a normal terminal.");
-        let mut shell = Command::new(&self.shell);
+        std::process::exit(GIVEN_BACK)
+    }
+
+    /// Returns only if the shell couldn't be started.
+    #[cfg(unix)]
+    pub fn take_over(&self, why: &str) -> ExitCode {
+        use std::os::unix::process::CommandExt;
+        eprintln!("{why} This is a normal terminal.");
+        let mut shell = std::process::Command::new(&self.shell);
         if self.login {
             shell.arg("-l");
         }
@@ -44,6 +57,12 @@ impl Back {
 pub fn here() -> ExitCode {
     if !tty::on_a_terminal() {
         return complain("kr needs a terminal.");
+    }
+    if more_rights_than_usual() {
+        return complain(
+            "This window runs as administrator, and KalaReach keeps those off your phone. Use a \
+             normal window.",
+        );
     }
     // Terminal windows on a Mac start login shells, and elsewhere they don't.
     let wanted = Wanted {
@@ -143,7 +162,7 @@ pub fn new(args: &[String]) -> ExitCode {
         }
     }
     // The shell reads standard output: a name to open, "-" for nothing to do, or else why not.
-    if inside() || opening_a_window() {
+    if inside() || opening_a_window() || more_rights_than_usual() {
         println!("-");
         return ExitCode::SUCCESS;
     }
@@ -173,7 +192,17 @@ fn opening_a_window() -> bool {
     })
 }
 
+/// Somebody chose to run this window as administrator. A session would let a phone, and every
+/// program of this person, do what they can do.
+fn more_rights_than_usual() -> bool {
+    #[cfg(windows)]
+    return kr_hold::windows::sys::elevated_by_choice();
+    #[cfg(not(windows))]
+    false
+}
+
 /// This terminal is a session already.
+#[cfg(unix)]
 pub fn inside() -> bool {
     let Some(terminal) = tty::name() else { return false };
     let told = std::env::var_os("KR_SESSION").is_some()
@@ -182,6 +211,14 @@ pub fn inside() -> bool {
     told || holders().any(|mut holder| {
         holder.info().is_ok_and(|info| std::ffi::OsStr::new(&info.tty) == terminal)
     })
+}
+
+/// This console is a session already: the shell of a session is one of those that use it. A
+/// variable alone doesn't say that, because a window that was opened from a session inherits it.
+#[cfg(windows)]
+pub fn inside() -> bool {
+    let here = kr_hold::windows::console::mine();
+    holders().any(|mut holder| holder.info().is_ok_and(|info| here.contains(&info.shell)))
 }
 
 fn holders() -> impl Iterator<Item = kr_hold::Conn> {
@@ -218,6 +255,15 @@ fn attach(session: &str, fresh: bool, back: Option<&Back>) -> Result<ExitCode, S
 
 /// The exit status of the shell, so that the terminal treats its window as it would have without
 /// `kr`. Closing a session on request is no failure.
+#[cfg(windows)]
+fn as_the_shell(how: Ended) -> ExitCode {
+    match how.exit {
+        None => ExitCode::SUCCESS,
+        Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+    }
+}
+
+#[cfg(unix)]
 fn as_the_shell(how: Ended) -> ExitCode {
     match (how.exit, how.signal) {
         (Some(code), _) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
