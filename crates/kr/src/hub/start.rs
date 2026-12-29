@@ -3,7 +3,7 @@
 //! Starting sessions: with a window that runs `kr`, or without one, and again after a reboot.
 
 use super::attach::{self, Pending};
-use super::{Hub, list};
+use super::{Hub, list, session};
 use crate::agents::{apps, no};
 use crate::hold;
 use crate::{paths, system};
@@ -33,7 +33,8 @@ pub async fn start(
         Some(folder) => expand(folder),
         None => paths::home(),
     };
-    if !folder.is_dir() {
+    let there = folder.clone();
+    if system::aside(move || there.is_dir()).await != Some(true) {
         return no(Why::Gone, "That folder isn't there.");
     }
     let startup = match app.as_deref() {
@@ -44,10 +45,11 @@ pub async fn start(
         },
     };
     hub.pending(&id, Pending { startup, ..Pending::default() });
-    if window && system::can_open_windows() {
-        match system::open_window(&id, &folder) {
-            Ok(()) if appears(hub, &id).await => return Got::Started { session: id },
-            Ok(()) => {
+    if window {
+        match open_window(&id, &folder).await {
+            Ok(false) => {}
+            Ok(true) if appears(hub, &id).await => return Got::Started { session: id },
+            Ok(true) => {
                 system::forget_window(&id);
                 tracing::warn!("no window came up, so the session starts without one");
             }
@@ -62,6 +64,18 @@ pub async fn start(
             no(Why::Other, "The session didn't start.")
         }
     }
+}
+
+/// Asks the system for a window that starts the session. False where there is no screen.
+async fn open_window(id: &str, folder: &Path) -> anyhow::Result<bool> {
+    let (id, folder) = (id.to_owned(), folder.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        if !system::can_open_windows() {
+            return Ok(false);
+        }
+        system::open_window(&id, &folder).map(|()| true)
+    })
+    .await?
 }
 
 /// The window that was just opened makes the session, and it is taken in.
@@ -124,9 +138,14 @@ pub async fn restore(hub: &Arc<Hub>, mut saved: list::Saved) {
         }
     }
     let name = hub.machine().name;
+    // A window that the system opened again after the restart stands for one of them.
+    let mut taken = Vec::new();
     for entry in saved.sessions.into_iter().filter(|entry| entry.start) {
-        // A window that the system opened again after the restart is there already.
-        if hub.session(&entry.id).is_some() || hub.has_window_session_in(&entry.folder) {
+        if hub.session(&entry.id).is_some() {
+            continue;
+        }
+        if let Some(window) = hub.window_session_in(&entry.folder, &taken) {
+            taken.push(window);
             continue;
         }
         let note = format!("Started again after {name} restarted.");
@@ -138,6 +157,14 @@ pub async fn restore(hub: &Arc<Hub>, mut saved: list::Saved) {
             .unwrap_or_else(paths::home);
         if let Err(error) = headless(hub, &entry.id, &folder).await {
             tracing::warn!("couldn't start a session in {} again: {error:#}", entry.folder);
+        }
+        // Or one opened while this one started.
+        if let Some(window) = hub.window_session_in(&entry.folder, &taken) {
+            taken.push(window);
+            if let Some(mail) = hub.mail_of(&entry.id) {
+                let (done, _) = tokio::sync::oneshot::channel();
+                let _ = mail.try_send(session::Mail::Close { done });
+            }
         }
     }
 }

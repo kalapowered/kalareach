@@ -61,7 +61,8 @@ pub struct Hub {
     /// The computer or the service stops. What is open now is what comes back.
     frozen: AtomicBool,
     /// One holder at a time is taken in.
-    attaching: tokio::sync::Mutex<()>,
+    /// Whose turn it is to take a session in, for each one that somebody has asked about.
+    attaching: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 struct State {
@@ -189,7 +190,7 @@ impl Hub {
             link: OnceLock::new(),
             list: Notify::new(),
             frozen: AtomicBool::new(false),
-            attaching: tokio::sync::Mutex::new(()),
+            attaching: Mutex::default(),
         })
     }
 
@@ -376,20 +377,26 @@ impl Hub {
         Some(self.state().sessions.get(session)?.mail.clone())
     }
 
-    fn has_window_session_in(&self, folder: &str) -> bool {
+    /// A window's session in this folder, other than those named.
+    fn window_session_in(&self, folder: &str, not: &[String]) -> Option<String> {
+        let windows = self.folders_of(|live| live.from_window && !not.contains(&live.info.id));
+        windows.into_iter().find(|(_, theirs)| same_folder(theirs, folder)).map(|(id, _)| id)
+    }
+
+    /// Id and folder of each session that fits. Comparing folders asks the file system, which
+    /// nothing does while it holds the state.
+    fn folders_of(&self, fits: impl Fn(&Live) -> bool) -> Vec<(String, String)> {
         let state = self.state();
-        state
-            .sessions
-            .values()
-            .any(|live| live.from_window && same_folder(&live.info.folder, folder))
+        let fitting = state.sessions.values().filter(|live| fits(live));
+        fitting.map(|live| (live.info.id.clone(), live.info.folder.clone())).collect()
     }
 
     /// A session that was started again after a reboot, in this folder, that nobody has used.
     fn unused_restored(&self, folder: &str, not: &str) -> Option<mpsc::Sender<session::Mail>> {
+        let restored = self.folders_of(|live| live.restored && live.info.id != not);
+        let (id, _) = restored.into_iter().find(|(_, theirs)| same_folder(theirs, folder))?;
         let mut state = self.state();
-        let live = state.sessions.values_mut().find(|live| {
-            live.restored && live.info.id != not && same_folder(&live.info.folder, folder)
-        })?;
+        let live = state.sessions.get_mut(&id)?;
         live.restored = false;
         Some(live.mail.clone())
     }
@@ -510,8 +517,14 @@ impl Hub {
         self.list.notify_one();
     }
 
+    fn attaching(&self, session: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut turns = self.attaching.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        turns.entry(session.to_owned()).or_default().clone()
+    }
+
     /// The session is over for good: the shell ended or somebody closed it.
     fn ended(&self, session: &str) {
+        self.attaching.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
         let mut state = self.state();
         state.ended.push(session.to_owned());
         if state.ended.len() > 100 {

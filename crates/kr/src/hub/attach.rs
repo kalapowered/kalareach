@@ -11,6 +11,7 @@ use crate::{paths, system};
 use kr_wire::{Session, SessionKind, SessionState, What};
 use std::sync::Arc;
 use tokio::sync::{Notify, mpsc};
+use tokio::task::JoinSet;
 
 /// What is known about a session before its holder is there.
 #[derive(Default)]
@@ -23,22 +24,31 @@ pub struct Pending {
     pub number: u32,
 }
 
-/// Every holder that has a socket.
+/// Every holder that has a socket, side by side: one that doesn't answer holds up no other.
 pub async fn all(hub: &Arc<Hub>) {
     let Ok(sockets) = std::fs::read_dir(paths::sockets()) else { return };
+    let mut all = JoinSet::new();
     for socket in sockets.flatten() {
-        if let Some(id) = socket.file_name().to_str() {
-            attach(hub, id).await;
+        if let Ok(id) = socket.file_name().into_string() {
+            let hub = hub.clone();
+            all.spawn(async move { attach(&hub, &id).await });
         }
     }
+    all.join_all().await;
 }
 
 /// True if the session is there now.
 pub async fn attach(hub: &Arc<Hub>, id: &str) -> bool {
-    let _one_at_a_time = hub.attaching.lock().await;
     if hub.session(id).is_some() {
         return true;
     }
+    // One at a time for each session, so that it is taken in once.
+    let turn = hub.attaching(id);
+    let _turn = turn.lock().await;
+    hub.session(id).is_some() || take_in(hub, id).await
+}
+
+async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     let socket = paths::session_socket(id);
     if hub.has_ended(id) || id.is_empty() || id.contains(['/', '\\', '.']) || !socket.exists() {
         return false;
@@ -147,6 +157,15 @@ pub async fn attach(hub: &Arc<Hub>, id: &str) -> bool {
         startup: pending.startup,
     };
     tokio::spawn(Task::new(cx, news, letters, wake, start).run());
+    // A window proves that there is a screen. On a Linux desktop the main process can be up long
+    // before anybody has signed in at it.
+    if info.from_window && !hub.machine().can_show_windows {
+        let hub = hub.clone();
+        tokio::task::spawn_blocking(move || {
+            let can = system::can_open_windows();
+            hub.update_machine(|machine| machine.can_show_windows = can);
+        });
+    }
     if info.from_window && !restored {
         replace_restored(hub, id, &folder);
     }
