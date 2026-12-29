@@ -132,6 +132,12 @@ fn look(hub: &Hub, path: &[PathBuf], all: &[PathBuf]) {
     hub.set_apps(apps);
 }
 
+/// Where this program is, looking in the person's own PATH and where installers put programs.
+pub fn program(name: &str) -> Option<PathBuf> {
+    let (_, all) = folders();
+    all.into_iter().find(|dir| runnable(dir, name)).map(|dir| dir.join(name))
+}
+
 /// The folders of the person's PATH, and all the folders to look in.
 fn folders() -> (Vec<PathBuf>, Vec<PathBuf>) {
     // The shell lines write the PATH of the person's own shell. Services have a shorter one.

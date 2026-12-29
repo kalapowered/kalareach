@@ -5,7 +5,7 @@
 
 mod find;
 
-pub use find::{command, follow, look_again, seen, usual_folders};
+pub use find::{command, follow, look_again, program, seen, usual_folders};
 
 use crate::paths;
 use crate::shell::{self, SHIMS};

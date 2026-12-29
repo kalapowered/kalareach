@@ -5,6 +5,7 @@
 //! permissions.
 
 use super::environment;
+use crate::agents::apps;
 use crate::paths;
 use anyhow::bail;
 use std::path::{Path, PathBuf};
@@ -236,18 +237,17 @@ fn open_linux(kr: &Path, args: &[&str]) -> anyhow::Result<bool> {
         bail!("nobody is logged in at a screen");
     }
     let mine = remembered();
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let Some((app, before)) = APPS
+    let Some((app, before, program)) = APPS
         .iter()
-        .filter(|(app, _)| std::env::split_paths(&path).any(|dir| dir.join(app).is_file()))
-        .min_by_key(|(app, _)| *app != mine)
+        .filter_map(|(app, before)| Some((*app, *before, apps::program(app)?)))
+        .min_by_key(|(app, ..)| *app != mine)
     else {
         return Ok(false);
     };
-    let mut command = Command::new(app);
-    command.args(*before).env_clear().envs(environment);
+    let mut command = Command::new(program);
+    command.args(before).env_clear().envs(environment);
     // Tilix takes a program and its arguments as one line, which it splits as a shell would.
-    if *app == "tilix" {
+    if app == "tilix" {
         let kr = kr.to_string_lossy();
         let words = std::iter::once(&*kr).chain(args.iter().copied());
         command.arg(words.map(quoted).collect::<Vec<_>>().join(" "));
