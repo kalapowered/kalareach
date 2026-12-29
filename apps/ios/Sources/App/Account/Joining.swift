@@ -21,7 +21,9 @@ struct JoinRequest: Identifiable, Equatable {
 
 extension AccountCard {
     /// Whether another phone of the account was there first, and can let this one in.
-    var hasOlderPhone: Bool { devices.contains { !$0.computer && !$0.here && !$0.newer } }
+    var hasOlderPhone: Bool {
+        devices.contains { !$0.computer && $0.signedIn && !$0.here && !$0.newer }
+    }
 }
 
 extension AppModel {

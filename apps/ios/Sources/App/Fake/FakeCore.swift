@@ -171,13 +171,15 @@ private final class FakeAccountWatch: AccountWatch, @unchecked Sendable {
 final class FakeJoining: Joining, @unchecked Sendable {
     var listener: (any JoinListener)?
     var done: (@MainActor () -> Void)?
+    var computer = false
 
     override func pick(number: String) {
         let listener = listener
         let done = done
-        listener?.step(step: .confirming)
+        let computer = computer
+        listener?.step(step: computer ? .digits(digits: "47") : .confirming)
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .seconds(computer ? 3 : 1))
             done?()
         }
     }

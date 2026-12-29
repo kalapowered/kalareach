@@ -7,7 +7,7 @@ mod api;
 mod join;
 mod signed;
 
-pub use api::{AccountError, Accounts, CanGetIn, Listed, Listing, SignedIn};
+pub use api::{AccountError, Accounts, Answer, CanGetIn, Listed, Listing, SignedIn};
 pub use join::{Comparison, JoinError, Me, Stream, answer, ask_to_look, dial, show_grant};
 pub use signed::{
     CLOCKS, GRANT_LIFE, grant_is_signed, grant_is_sound, removal_is_signed, sign_grant,

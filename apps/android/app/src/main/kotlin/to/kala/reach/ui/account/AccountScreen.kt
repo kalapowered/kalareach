@@ -295,7 +295,12 @@ private fun Device(model: AppModel, device: AccountDevice, remove: () -> Unit) {
     val beside: (@Composable RowScope.() -> Unit)? = if (under) null else { { actions() } }
     PlainRow(trailing = beside) {
         Column {
-            TitleAndNote(device.name, if (device.here) stringResource(R.string.added) else null)
+            val into = device.getsInto.joinToString().takeIf { it.isNotEmpty() }
+            val note = listOfNotNull(
+                if (device.here) stringResource(R.string.added) else null,
+                into?.let { stringResource(R.string.can_get_into, it) },
+            )
+            TitleAndNote(device.name, note.joinToString("\n").ifEmpty { null })
             if (under) actions()
         }
     }

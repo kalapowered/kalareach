@@ -341,10 +341,10 @@
     <string name="signed_in_named">Signed in as %1$s</string>
     <string name="signed_in_to_your_account">Signed in to your account</string>
     <string name="still_in">%2$s is still in on %1$s.</string>
-    <string name="still_in_off">%2$s is still in on %1$s, which is off right now. It is cut off as soon as it is on.</string>
+    <string name="still_in_off">%2$s is still in on %1$s, which didn’t answer. It is cut off as soon as it can be reached.</string>
     <string name="cut_off_by_hand">To cut %2$s off on %1$s, type kr remove there.</string>
     <string name="can_get_into">Can get into %1$s</string>
-    <string name="type_this_on">Type this on %1$s</string>
+    <string name="type_this_on">Type this on your computer</string>
     <string name="asks_for_digits">It asks for these two digits now.</string>
     <string name="six_digit_code">6-digit code</string>
     <string name="number_on_both">Tap the number that both phones show</string>

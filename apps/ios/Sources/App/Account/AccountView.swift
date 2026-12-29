@@ -141,7 +141,7 @@ struct AccountView: View {
                         Text("\(left.phone) is still in on \(left.computer).")
                             .foregroundStyle(.inkSecond)
                     case .off:
-                        Text("\(left.phone) is still in on \(left.computer), which is off right now. It is cut off as soon as it is on.")
+                        Text("\(left.phone) is still in on \(left.computer), which didn't answer. It is cut off as soon as it can be reached.")
                             .foregroundStyle(.inkSecond)
                     case .byHand:
                         Label(

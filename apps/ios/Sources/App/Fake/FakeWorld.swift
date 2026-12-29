@@ -59,6 +59,7 @@ final class FakeWorld {
     func compare(_ device: String?, _ listener: any JoinListener) -> Joining {
         let joining = FakeJoining(noHandle: .init())
         joining.listener = listener
+        joining.computer = account.devices.contains { $0.id == device && $0.computer }
         let name = account.devices.first { $0.id == device }?.name ?? "Riley's iPad"
         listener.step(step: .connecting)
         after(700) {

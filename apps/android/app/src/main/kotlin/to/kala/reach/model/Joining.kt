@@ -25,7 +25,8 @@ val AppModel.signedIn get() = account.email != null
 val AppModel.newComputers get() = account.devices.filter { it.computer && !it.here }
 
 /** Whether another phone of the account was there first, and can let this one in. */
-val AccountCard.hasOlderPhone get() = devices.any { !it.computer && !it.here && !it.newer }
+val AccountCard.hasOlderPhone
+    get() = devices.any { !it.computer && it.signedIn && !it.here && !it.newer }
 val AppModel.hasOlderPhone get() = account.hasOlderPhone
 
 /** A computer or a newer phone that joined rises by itself, once. */

@@ -208,7 +208,12 @@ async fn mistyped(phone: &Phone, machine: &Machine, computer: &str, typed: &str)
     joining.pick(spaced(&digits));
     asked(&mut pair);
     let theirs = two(phone).await;
-    let typed = if typed == theirs { "no" } else { typed };
+    let typed = match typed {
+        // Two digits that aren't the ones on the phone.
+        "other" => format!("{:02}", (theirs.parse::<u32>().expect("digits") + 1) % 100),
+        typed if typed == theirs => "no".into(),
+        typed => typed.into(),
+    };
     write(&mut pair, &json!({"to": "confirm", "digits": typed}));
     let why = failed(&mut pair);
     assert!(why.starts_with("Those aren't the two digits"), "{why}");
@@ -446,7 +451,7 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     wait("the failed try to end", || first.account().devices.iter().all(|d| !d.here)).await;
 
     // A yes typed by habit lets nobody in, and nor do other digits. There is one try.
-    for typed in ["y", "", "100"] {
+    for typed in ["y", "", "100", "other"] {
         mistyped(&first, &machine, &computer, typed).await;
         assert_eq!(phones(&machine), 0, "{typed:?} let the phone in");
     }

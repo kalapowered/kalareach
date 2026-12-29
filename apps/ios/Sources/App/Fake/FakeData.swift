@@ -10,11 +10,11 @@ enum FakeData {
         email: "riley@example.com",
         devices: [
             AccountDevice(
-                id: "mini", name: "Riley's Mac mini", computer: true, here: false, newer: true,
-                getsInto: []),
+                id: "mini", name: "Riley's Mac mini", computer: true, signedIn: true, here: false,
+                newer: true, getsInto: []),
             AccountDevice(
-                id: "ipad", name: "Riley's iPad", computer: false, here: false, newer: false,
-                getsInto: ["Riley's Mac mini"]),
+                id: "ipad", name: "Riley's iPad", computer: false, signedIn: true, here: false,
+                newer: false, getsInto: ["Riley's Mac mini"]),
         ],
         waiting: [])
 

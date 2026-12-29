@@ -42,6 +42,14 @@ pub struct Listing {
     pub removals: Vec<Removal>,
 }
 
+/// What a computer is told when it says who it lets in.
+pub enum Answer {
+    On(Listing),
+    /// It was taken off the account. With the word come the removals that our server still has
+    /// for it.
+    TakenOff(Vec<Removal>),
+}
+
 /// A computer or phone of the account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
@@ -140,28 +148,37 @@ impl Accounts {
         key: &SecretKey,
         signed: &SignedIn,
         name: &str,
-        phones: Option<&[CanGetIn]>,
     ) -> Result<Listing, AccountError> {
-        let mut body = json!({"name": name});
-        if let Some(phones) = phones {
-            body["phones"] = json!(phones);
-        }
-        self.ask(Method::POST, key, "/account", Some(signed), body).await
+        self.ask(Method::POST, key, "/account", Some(signed), json!({"name": name})).await
     }
 
-    /// The removals that our server still has for a device that was taken off the account, which it
-    /// sends with the word that it was.
-    pub async fn parting(&self, key: &SecretKey, signed: &SignedIn) -> Vec<Removal> {
+    /// `list` for a computer, which says who it lets in. If it was taken off, the same answer says
+    /// what was removed there: asking again for that could fail.
+    pub async fn report(
+        &self,
+        key: &SecretKey,
+        signed: &SignedIn,
+        name: &str,
+        phones: &[CanGetIn],
+    ) -> Result<Answer, AccountError> {
         #[derive(Default, Deserialize)]
         struct Parting {
             #[serde(default)]
             removals: Vec<Removal>,
         }
-        let (body, path) = (json!({"name": null}), "/account");
-        let answer = self.raw(Method::POST, key, path, Some(signed), body).await;
-        let parting = answer.ok().filter(|(status, _)| *status == StatusCode::UNAUTHORIZED);
-        let parting = parting.and_then(|(_, body)| serde_json::from_slice::<Parting>(&body).ok());
-        parting.unwrap_or_default().removals
+        let body = json!({"name": name, "phones": phones});
+        let (status, answer) = self.raw(Method::POST, key, "/account", Some(signed), body).await?;
+        if status.is_success() {
+            let listing = serde_json::from_slice(&answer).map_err(|_| AccountError::Unreachable)?;
+            return Ok(Answer::On(listing));
+        }
+        match refusal(status, &answer) {
+            AccountError::SignedOut => {
+                let parting = serde_json::from_slice::<Parting>(&answer).unwrap_or_default();
+                Ok(Answer::TakenOff(parting.removals))
+            }
+            error => Err(error),
+        }
     }
 
     /// Replaces every grant that this phone left there before.

@@ -49,13 +49,22 @@ pub(crate) async fn keep_fresh(shared: Arc<Shared>) {
     }
 }
 
+/// One spelling for each key, so that a removal names a device as the list does.
+fn spelled(devices: Vec<Listed>) -> Vec<Listed> {
+    let spelled = devices.into_iter().filter_map(|mut device| {
+        device.key = device.key.parse::<EndpointId>().ok()?.to_string();
+        Some(device)
+    });
+    spelled.collect()
+}
+
 /// Brings this phone up to date with the account.
 pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
     let _one = shared.account.one.lock().await;
     let Some(signed) = shared.account.signed() else { return Ok(()) };
     let (endpoint, server) = server(shared).await?;
     let name = plain_name(&shared.setup.phone, "Phone");
-    let listing = match server.list(shared.net.key(), &signed.at, &name, None).await {
+    let listing = match server.list(shared.net.key(), &signed.at, &name).await {
         Ok(listing) => listing,
         Err(AccountError::SignedOut) => {
             // Not if the person signed in again while this was on its way.
@@ -69,15 +78,7 @@ pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
     if listing.account != signed.at.account {
         return Ok(());
     }
-    // One spelling for each key, so that a removal names a device as the list does.
-    let devices: Vec<Listed> = listing
-        .devices
-        .into_iter()
-        .filter_map(|mut device| {
-            device.key = device.key.parse::<EndpointId>().ok()?.to_string();
-            Some(device)
-        })
-        .collect();
+    let devices = spelled(listing.devices);
     // Before the list is replaced, which is what still says that a removed device was a computer.
     let mut news = false;
     for removal in &listing.removals {
@@ -144,7 +145,17 @@ pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
             .mine
             .iter()
             .any(|phone| phone.key == removal.removed && phone.compared > removal.made + CLOCKS);
-        if !trusted || done || back {
+        if done || back {
+            return false;
+        }
+        if !trusted {
+            // A removed phone isn't one of this phone's own any more, whoever removed it: that
+            // only takes away. Its removals of others count for nothing from here on.
+            let own = written.mine.iter().any(|phone| phone.key == removal.removed);
+            drop(written);
+            if own {
+                change(shared, |written| written.mine.retain(|phone| phone.key != removal.removed));
+            }
             return false;
         }
         let listed = written.devices.iter().find(|d| d.key == removal.removed);
@@ -192,10 +203,10 @@ pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Tro
     let (_endpoint, server) = server(shared).await?;
     // The removal has to name the pairings as they are now. With no fresh list, the last one does.
     let me = plain_name(&shared.setup.phone, "Phone");
-    if let Ok(listing) = server.list(shared.net.key(), &signed.at, &me, None).await
+    if let Ok(listing) = server.list(shared.net.key(), &signed.at, &me).await
         && listing.account == signed.at.account
     {
-        change(shared, |written| written.devices = listing.devices);
+        change(shared, |written| written.devices = spelled(listing.devices));
     }
     let (computer, name, computers, doors) = {
         let written = lock(&shared.account.written);

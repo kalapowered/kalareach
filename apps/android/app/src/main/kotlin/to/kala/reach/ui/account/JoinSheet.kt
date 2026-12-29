@@ -180,7 +180,7 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
                     Cancel(::close)
                 }
                 is JoinStep.Digits -> {
-                    Title(stringResource(R.string.type_this_on, now.computer))
+                    Title(stringResource(R.string.type_this_on))
                     Text(now.digits, Modifier.testTag("digits"), style = Type.mono.copy(fontSize = 64.sp))
                     Note(stringResource(R.string.asks_for_digits))
                     Cancel(::close)

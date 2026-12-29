@@ -37,7 +37,6 @@ pub enum JoinStep {
     /// type there.
     Digits {
         digits: String,
-        computer: String,
     },
     Done {
         name: String,
@@ -247,6 +246,7 @@ async fn computer(
     // knowing. What was there comes back if it says no. If this stops half way, also by Cancel,
     // the computer's first words settle it.
     let mut written = None;
+    let mut full = false;
     let mut connect = Connect { shared, kept: None };
     let mine = async {
         if !right.await {
@@ -254,14 +254,17 @@ async fn computer(
         }
         let (before, saved) = pairing::keep(shared, &paired);
         written = Some(before);
-        if saved {
-            connect.kept = Some((id.to_owned(), paired.name.clone()));
+        full = !saved;
+        if full {
+            return false;
         }
+        connect.kept = Some((id.to_owned(), paired.name.clone()));
+        // No name beside the digits: the other side writes its name, and could put digits in it.
         steps.say(match asks {
-            true => JoinStep::Digits { digits: check, computer: paired.name.clone() },
+            true => JoinStep::Digits { digits: check },
             false => JoinStep::Confirming,
         });
-        saved
+        true
     };
     let agreed = comparison.agree(mine).await;
     match agreed {
@@ -300,6 +303,9 @@ async fn computer(
                 });
             }
             Err(match error {
+                _ if full => {
+                    "This phone couldn't save it. Free some space, then tap Add again.".into()
+                }
                 JoinError::Declined if asks => format!(
                     "The digits typed on {} didn't match. Type kr pair there, then tap Add again.",
                     paired.name

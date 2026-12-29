@@ -23,6 +23,8 @@ pub struct AccountDevice {
     pub id: String,
     pub name: String,
     pub computer: bool,
+    /// Signed in on the account. Not so for a phone that only a computer says it lets in.
+    pub signed_in: bool,
     /// Added here already: a computer that this phone has, or a phone that it let in.
     pub here: bool,
     /// It joined the account after this phone did. The older of two phones lets the newer one in.
@@ -72,7 +74,8 @@ pub(super) fn card(shared: &Shared) -> AccountCard {
             let name = plain_name(&device.name, if computer { "Computer" } else { "Phone" });
             let newer = joined.is_some_and(|joined| device.added > joined);
             let gets_into = gets_into(&written, &device.key);
-            AccountDevice { id: device.key.clone(), name, computer, here, newer, gets_into }
+            let id = device.key.clone();
+            AccountDevice { id, name, computer, signed_in: true, here, newer, gets_into }
         })
         .collect();
     // Phones that a computer lets in and that aren't on the account can be removed too.
@@ -89,6 +92,7 @@ pub(super) fn card(shared: &Shared) -> AccountCard {
             id: key.clone(),
             name: plain_name(&listed.name, "Phone"),
             computer: false,
+            signed_in: false,
             here: written.mine.iter().any(|phone| phone.key == *key),
             newer: false,
             gets_into,
@@ -123,7 +127,9 @@ fn waiting(shared: &Shared, written: &Written) -> Vec<Waiting> {
     let model = shared.model();
     let mut waiting = Vec::new();
     for sent in &written.removals {
-        let Some(phone) = &sent.phone else { continue };
+        // Only a removed phone has computers to hear of it, so one without a name is a removal
+        // that an earlier app kept. That case goes once no such app is installed.
+        let phone = sent.phone.as_deref().unwrap_or("A phone");
         for computer in &sent.waiting {
             let listed = written.devices.iter().find(|device| device.key == *computer);
             let record = model.machines.iter().find(|r| r.machine.id == *computer && !r.removed);
@@ -142,7 +148,7 @@ fn waiting(shared: &Shared, written: &Written) -> Vec<Waiting> {
                 (Some(_), _) | (None, None) => model.name_of(computer),
                 (None, Some(name)) => name.clone(),
             };
-            waiting.push(Waiting { phone: phone.clone(), computer: name, how });
+            waiting.push(Waiting { phone: phone.to_owned(), computer: name, how });
         }
     }
     waiting.sort();

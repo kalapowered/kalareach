@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use tokio::sync::watch;
 
@@ -98,6 +99,8 @@ pub struct Phones {
     file: PathBuf,
     /// Who can get in, which a computer that is signed in tells the account.
     listed: watch::Sender<Vec<CanGetIn>>,
+    /// A phone was taken off and the disk didn't take it. Changed with `state` held.
+    unsaved: AtomicBool,
 }
 
 /// What a removal took off the list.
@@ -143,7 +146,8 @@ impl Phones {
         let mut saved = saved;
         saved.taken.get_or_insert_with(|| saved.removed.clone());
         let listed = watch::Sender::new(can_get_in(&saved));
-        Ok(Phones { state: Mutex::new(State { saved, ..State::default() }), file, listed })
+        let state = Mutex::new(State { saved, ..State::default() });
+        Ok(Phones { state, file, listed, unsaved: AtomicBool::new(false) })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -160,7 +164,10 @@ impl Phones {
             system::replace(&new, &self.file)
         })();
         match &written {
-            Ok(()) => self.list_is(saved),
+            Ok(()) => {
+                self.unsaved.store(false, Ordering::Relaxed);
+                self.list_is(saved);
+            }
             // It would take room that the next try needs.
             Err(_) => drop(std::fs::remove_file(&new)),
         }
@@ -189,9 +196,18 @@ impl Phones {
             }
             if let Err(error) = self.write(saved) {
                 tracing::error!("the list of phones isn't saved: {error}");
+                self.unsaved.store(true, Ordering::Relaxed);
             }
             Ok(())
         })
+    }
+
+    /// Tries again to save a list that the disk didn't take, once there may be room.
+    pub fn save_again(&self) {
+        let state = self.state();
+        if self.unsaved.load(Ordering::Relaxed) {
+            self.write_or_log(&state.saved);
+        }
     }
 
     /// Who can get in, and whenever that changes.

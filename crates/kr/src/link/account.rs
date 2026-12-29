@@ -7,9 +7,10 @@
 use super::phones::Cut;
 use super::{Link, Tell};
 use crate::system;
-use kr_net::{AccountError, Accounts, SignedIn, removal_is_signed};
+use kr_net::{AccountError, Accounts, Answer, SignedIn, removal_is_signed};
 use kr_wire::{Removal, closed};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -23,7 +24,9 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 const AGAIN: Duration = Duration::from_secs(5 * 60);
 /// How long `kr pair` waits to hear what a new phone removed.
 const LOOKING: Duration = Duration::from_secs(5);
-/// How far apart the looks are that a phone asks for.
+/// So many looks in a minute go at once, and further ones this far apart. A phone that connects or
+/// asks without end must not use up what our server gives this address.
+const BURST: usize = 10;
 const APART: Duration = Duration::from_secs(5);
 /// A phone that connects gets in after this long at the latest, with our server or without.
 const AT_THE_DOOR: Duration = Duration::from_millis(1500);
@@ -44,8 +47,15 @@ pub struct Account {
     /// Requests of the person at this computer that are under way.
     busy: AtomicUsize,
     changed: Notify,
-    /// One look at a time, and when the last one that worked had started.
-    looked: tokio::sync::Mutex<Option<Instant>>,
+    /// One look at a time.
+    looks: tokio::sync::Mutex<Looks>,
+}
+
+/// When the last looks started, whether they worked or not, and the last one that did.
+#[derive(Default)]
+struct Looks {
+    tried: VecDeque<Instant>,
+    worked: Option<Instant>,
 }
 
 impl Account {
@@ -61,7 +71,7 @@ impl Account {
             file,
             busy: AtomicUsize::new(0),
             changed: Notify::new(),
-            looked: tokio::sync::Mutex::default(),
+            looks: tokio::sync::Mutex::default(),
         }
     }
 
@@ -173,19 +183,18 @@ impl Link {
         let mut phones = list.borrow().clone();
         loop {
             // Nothing is done with an answer to a sign-in that is over.
-            let listing = server.list(&self.inner.key, &signed, &name, Some(&phones)).await;
+            let answer = server.report(&self.inner.key, &signed, &name, &phones).await;
             if self.inner.account.signed().is_none_or(|now| now.token != signed.token) {
                 return Err(AccountError::SignedOut);
             }
-            match listing {
-                Ok(listing) if listing.account == signed.account => {
+            match answer {
+                Ok(Answer::On(listing)) if listing.account == signed.account => {
                     self.obey(&signed.account, listing.removals);
                 }
-                Ok(_) => return Ok(()),
-                Err(AccountError::SignedOut) => {
+                Ok(Answer::On(_)) => return Ok(()),
+                Ok(Answer::TakenOff(removals)) => {
                     tracing::info!("this computer was taken off the account");
                     // What was removed there while this computer was on it still holds.
-                    let removals = server.parting(&self.inner.key, &signed).await;
                     self.obey(&signed.account, removals);
                     if let Err(error) = self.inner.account.set(None) {
                         tracing::warn!("couldn't sign out: {error}");
@@ -245,25 +254,29 @@ impl Link {
 
     /// Looks, unless a look that started since `good` has worked.
     async fn look_since(&self, good: Instant) -> Result<(), AccountError> {
-        let mut looked = self.inner.account.looked.lock().await;
-        if looked.is_some_and(|started| started >= good) {
+        let mut looks = self.inner.account.looks.lock().await;
+        if looks.worked.is_some_and(|started| started >= good) {
             return Ok(());
         }
+        if looks.tried.len() == BURST
+            && let (Some(first), Some(last)) = (looks.tried.front(), looks.tried.back())
+            && first.elapsed() < Duration::from_secs(60)
+        {
+            sleep_until(*last + APART).await;
+        }
         let started = Instant::now();
+        looks.tried.push_back(started);
+        if looks.tried.len() > BURST {
+            looks.tried.pop_front();
+        }
         self.refresh().await?;
-        *looked = Some(started);
+        looks.worked = Some(started);
         Ok(())
     }
 
-    /// Looks because a phone says that something was removed. Such looks keep their distance,
-    /// whoever asks for them.
+    /// Looks because a phone says that something was removed.
     pub(super) async fn look_now(&self) -> Result<(), AccountError> {
-        let came = Instant::now();
-        let last = *self.inner.account.looked.lock().await;
-        if let Some(last) = last {
-            sleep_until(last + APART).await;
-        }
-        self.look_since(came).await
+        self.look_since(Instant::now()).await
     }
 
     /// Looks before a phone that connects gets anything, without holding it up for long: with no
@@ -302,9 +315,15 @@ impl Link {
         // One that names this computer is from before its sign-in: our server signs out a
         // computer that is taken off. One that doesn't count is taken too, so that it isn't
         // brought again.
-        removal.removed == self.inner.key.public().to_string()
-            || !self.signer_counts(removal)
-            || self.close(removal, self.inner.phones.apply(removal))
+        if removal.removed == self.inner.key.public().to_string() {
+            return true;
+        }
+        if self.signer_counts(removal) {
+            return self.close(removal, self.inner.phones.apply(removal));
+        }
+        // It isn't acted on. Not so for one from an app that names no pairing while the phone is
+        // still in: yes would tell the person that it is gone.
+        removal.by.is_some() || self.inner.phones.pairing_of(&removal.removed).is_none()
     }
 
     /// Closes what a removed phone has open and tells the phones that stay. Returns whether the
@@ -331,6 +350,7 @@ pub async fn keep_fresh(link: Link) {
     let mut retry = RETRY;
     loop {
         let changed = link.inner.account.changed.notified();
+        link.inner.phones.save_again();
         if link.inner.account.signed().is_some() {
             // Also with no phone yet: this is how a computer hears that the account is gone.
             phones.borrow_and_update();

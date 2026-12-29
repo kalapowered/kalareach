@@ -108,8 +108,8 @@ struct JoinSheet: View {
             }
             ProgressView().controlSize(.large)
             Button("Cancel") { dismiss() }.buttonStyle(.plainLink)
-        case .digits(let digits, let computer):
-            title("Type this on \(computer)")
+        case .digits(let digits):
+            title("Type this on your computer")
             Text(digits)
                 .font(.system(size: 64, weight: .semibold, design: .monospaced))
                 .accessibilityIdentifier("digits")

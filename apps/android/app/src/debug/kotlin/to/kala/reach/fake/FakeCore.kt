@@ -156,14 +156,15 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
 
     /** Shows three numbers, and says yes a moment after one is tapped. */
     private fun compare(device: String?, listener: JoinListener): Joining {
+        val computer = account.devices.any { it.id == device && it.computer }
         val name = account.devices.firstOrNull { it.id == device }?.name ?: "Riley’s iPad"
         var stopped = false
         later { listener.step(JoinStep.Connecting) }
         later(700) { if (!stopped) listener.step(JoinStep.Pick(listOf("408 113", "271 828", "930 562"))) }
         return object : Joining(NoHandle) {
             override fun pick(number: String) {
-                listener.step(JoinStep.Confirming)
-                later(1_000) {
+                listener.step(if (computer) JoinStep.Digits("47") else JoinStep.Confirming)
+                later(if (computer) 3_000 else 1_000) {
                     if (stopped) return@later
                     nowAccount(account.copy(devices = account.devices.map { if (it.id == device) it.copy(here = true) else it }))
                     listener.step(JoinStep.Done(name))
