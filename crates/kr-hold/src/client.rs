@@ -30,7 +30,7 @@ impl Conn {
     pub fn connect(socket: &Path, client: &str, window: bool) -> io::Result<Conn> {
         let mut stream = Stream::connect(socket)?;
         stream.set_read_timeout(Some(ANSWER))?;
-        let version = env!("CARGO_PKG_VERSION").into();
+        let version = crate::VERSION.into();
         let hello = Hello { client: client.into(), window, version };
         stream.write_all(&proto::json(proto::HELLO, &hello))?;
         let mut conn = Conn { stream, welcome: Welcome::default(), last: 0, read: Vec::new() };

@@ -24,6 +24,12 @@ pub use unix::{User, run, start, user};
 #[cfg(windows)]
 pub use windows::{User, run, start, user};
 
+/// The version of `kr`, as a release names it.
+pub const VERSION: &str = match option_env!("KR_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// A name for a new session, short enough to type.
 pub fn new_id() -> String {
     const LETTERS: &[u8] = b"23456789abcdefghjkmnpqrstuvwxyz";

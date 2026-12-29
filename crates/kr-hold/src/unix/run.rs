@@ -98,7 +98,7 @@ fn hold(start: Start) -> io::Result<()> {
     };
     let facts = Facts {
         session: start.session.clone(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: crate::VERSION.into(),
         shell: child.id(),
         tty: name.display().to_string(),
         started: holder::now(),

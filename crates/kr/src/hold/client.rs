@@ -144,7 +144,7 @@ impl Client {
 
 async fn connect(session: &str, screen: &str) -> io::Result<(Stream, proto::Welcome)> {
     let mut stream = transport::connect(session).await?;
-    let version = env!("CARGO_PKG_VERSION").into();
+    let version = kr_hold::VERSION.into();
     let hello = Hello { client: screen.into(), window: false, version };
     stream.write_all(&proto::json(proto::HELLO, &hello)).await?;
     loop {

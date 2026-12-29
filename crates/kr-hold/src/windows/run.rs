@@ -78,7 +78,7 @@ fn hold(start: Start) -> io::Result<()> {
     let due = (start.from_window || start.own_window).then(|| Instant::now() + WINDOW_DUE);
     let facts = Facts {
         session: start.session.clone(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: crate::VERSION.into(),
         shell: pid,
         tty: String::new(),
         started: holder::now(),
