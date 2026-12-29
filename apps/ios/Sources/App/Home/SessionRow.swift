@@ -81,12 +81,16 @@ struct SessionRow: View {
                 second("Waiting for you")
             }
         } else if case .working = session.state, !lastWords.isEmpty {
-            // The last words of what works now, and only of that.
-            Text(lastWords)
-                .font(session.kind == .shell ? Type.monoNote : Type.second)
-                .foregroundStyle(.inkSecond)
-                .lineLimit(1)
+            // The last words of what works now.
+            lastLine.foregroundStyle(.inkSecond)
+        } else if case .idle = session.state, !lastWords.isEmpty {
+            // What an idle one did last, which tells shells in one folder apart.
+            lastLine.foregroundStyle(.inkThird)
         }
+    }
+
+    private var lastLine: some View {
+        Text(lastWords).font(session.kind == .shell ? Type.monoNote : Type.second).lineLimit(1)
     }
 
     private func second(_ text: String) -> some View {
