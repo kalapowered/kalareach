@@ -7,7 +7,7 @@
 __kr_marks=1 __kr_installed= __kr_ran=0 __kr_waiting= __kr_saved= __kr_point=0 __kr_pwd=
 __kr_number= __kr_line= __kr_history=
 __kr_c=('' '')
-__kr_new= __kr_booted=
+__kr_new= __kr_booted= __kr_hooked=
 ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) && __kr_new=1
 
 # The bytes of $1 as they go into a URL, in REPLY.
@@ -53,6 +53,13 @@ __kr_output() {
   else
     printf '\033]133;C;aid=%s\007' "$KR_SESSION"
   fi
+}
+
+# bash 3.2 has no PS0, so the DEBUG trap tells when a command starts. bash-preexec takes that trap
+# over, so with it this is one of its functions instead.
+__kr_started() {
+  __kr_waiting= __kr_ran=1
+  __kr_output
 }
 
 # First in PROMPT_COMMAND, where $? is still the command's.
@@ -149,6 +156,9 @@ __kr_install() {
   fi
   if [[ -n $__kr_new ]]; then
     PS0='${__kr_c[__kr_ran=1]}$(__kr_output)'"${PS0-}"
+  elif [[ -n ${bash_preexec_imported-}${__bp_imported-} ]]; then
+    __kr_hooked=1
+    preexec_functions+=(__kr_started)
   fi
   __kr_bind
   __kr_path
@@ -180,9 +190,9 @@ __kr_debug() {
     fi
   fi
   if [[ -z $__kr_new ]]; then
-    if [[ -n $__kr_waiting && $BASH_COMMAND != __kr_* && ${PROMPT_COMMAND-} != *"$BASH_COMMAND"* ]]; then
-      __kr_waiting= __kr_ran=1
-      __kr_output
+    if [[ -z $__kr_hooked && -n $__kr_waiting && $BASH_COMMAND != __kr_* &&
+      ${PROMPT_COMMAND-} != *"$BASH_COMMAND"* ]]; then
+      __kr_started
     fi
     eval "${__kr_prior_command-}"
   fi
