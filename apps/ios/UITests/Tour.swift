@@ -38,7 +38,7 @@ class Screens: XCTestCase {
             return false
         }
         // A card takes no taps for a moment after it appears.
-        if ["allow", "deny", "more-answers", "show-whole"].contains(id) { Thread.sleep(forTimeInterval: 0.7) }
+        if ["allow", "deny", "more-answers", "show-whole"].contains(id) { Thread.sleep(forTimeInterval: 1.4) }
         element.tap()
         return true
     }
@@ -178,7 +178,7 @@ class Screens: XCTestCase {
             button("Close")
         }
         tap("file-discount-flow.png")
-        Thread.sleep(forTimeInterval: 4)
+        Thread.sleep(forTimeInterval: 15)
         shot("51-quicklook")
     }
 

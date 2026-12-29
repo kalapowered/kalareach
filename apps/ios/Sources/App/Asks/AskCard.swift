@@ -15,9 +15,6 @@ struct AskCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.verticalSizeClass) private var screenHeight
     @State private var commandHeight: CGFloat = 52
-    /// A card that has just appeared takes no taps: it may have come up under a finger that was on its
-    /// way to the one before.
-    @State private var settled = false
     @State private var whole = false
 
     private var answering: Answering? { model.answering[open.id] }
@@ -78,11 +75,7 @@ struct AskCard: View {
         .sensoryFeedback(.error, trigger: answering?.state) { _, new in
             if case .failed = new { true } else { false }
         }
-        .allowsHitTesting(settled)
-        .task {
-            try? await Task.sleep(for: .milliseconds(500))
-            settled = true
-        }
+        .settled()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ask-card")
     }
@@ -152,6 +145,7 @@ private struct WholeAsk: View {
                     if let why, !why.isEmpty { Text(why).font(Type.second).foregroundStyle(.inkSecond) }
                     if let diff, !diff.isEmpty { DiffView(diff: diff, most: .max) }
                     PermissionAnswer(open: open, always: always, answering: model.answering[open.id])
+                        .settled()
                     AnswerFailed(answering: model.answering[open.id])
                 }
                 .padding(Space.page)
