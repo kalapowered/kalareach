@@ -153,6 +153,9 @@ class Screens: XCTestCase {
         XCTAssertTrue(app.staticTexts[left].waitForExistence(timeout: 6))
         shot("49-account-not-cut-off")
         app.swipeUp()
+        XCTAssertTrue(app.staticTexts["Signing out takes no access away. To do that, remove the phone or computer above."]
+            .waitForExistence(timeout: 6))
+        shot("50-account-sign-out")
         tap("delete-account")
         shot("50-account-delete")
     }

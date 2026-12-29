@@ -132,7 +132,12 @@ struct AccountView: View {
         Section {
             AccountEnd()
         } footer: {
-            if let problem { Text(problem).font(Type.note).foregroundStyle(.danger) }
+            VStack(alignment: .leading, spacing: Space.xs) {
+                if let problem { Text(problem).foregroundStyle(.danger) }
+                Text("Signing out takes no access away. To do that, remove the phone or computer above.")
+                    .foregroundStyle(.inkSecond)
+            }
+            .font(Type.note)
         }
     }
 
