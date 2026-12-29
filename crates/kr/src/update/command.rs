@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! `kr update`: looks now and says what happened.
+
+use super::{Outcome, VERSION, fetch, install_newest, run, state, versions};
+use std::process::ExitCode;
+
+const HELP: &str = "\
+kr update            get the newest version now
+kr update --test     also get test versions, which are newer and less tried
+kr update --stable   go back to the tried versions
+kr update --details  say where versions come from";
+
+pub fn command(args: &[String]) -> ExitCode {
+    let mut quiet = false;
+    let mut details = false;
+    let mut test = None;
+    for arg in args {
+        match arg.as_str() {
+            "--quiet" => quiet = true,
+            "--details" => details = true,
+            "--test" => test = Some(true),
+            "--stable" => test = Some(false),
+            _ => {
+                println!("{HELP}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let say = |line: &str| {
+        if !quiet {
+            println!("{line}");
+        }
+    };
+    if !versions::running_installed() {
+        say("This copy of KalaReach wasn't installed, so it doesn't update itself.");
+        say(&format!("Install it with: {}", kr_brand::INSTALL));
+        return ExitCode::FAILURE;
+    }
+    if let Some(test) = test {
+        if let Err(error) = state::change(|state| state.test = test) {
+            say(&format!("Couldn't save the setting: {error}"));
+            return ExitCode::FAILURE;
+        }
+        say(if test {
+            "This computer now gets test versions too."
+        } else {
+            "This computer now gets only the tried versions."
+        });
+    }
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(anyhow::Error::from)
+        .and_then(|runtime| runtime.block_on(install_newest(&|_| {})));
+    let code = match result {
+        Ok(Outcome::Newest(current)) => {
+            say(&format!("You have the newest version ({current})."));
+            ExitCode::SUCCESS
+        }
+        Ok(Outcome::Updated { from, to }) => {
+            say(&format!("Updated KalaReach from {from} to {to}. Open sessions keep running."));
+            match run::main_process() {
+                Some(main) => run::ask(main),
+                // It may be down because of the old version. The new one gets its chance now.
+                None => drop(crate::system::ensure_main()),
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(Outcome::Skipped { newest, kept }) => {
+            say(&format!("Version {newest} didn't start on this computer, so you stay on {kept}."));
+            ExitCode::SUCCESS
+        }
+        Ok(Outcome::Busy) => {
+            say("KalaReach is updating already.");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            say(&format!("No update: {error}"));
+            if details {
+                say(&format!("{error:#}"));
+            } else {
+                say("Your version keeps working. `kr update --details` says more.");
+            }
+            ExitCode::FAILURE
+        }
+    };
+    if details {
+        let channel = state::load().channel();
+        say(&format!("This is {VERSION}, on the {channel} versions from {}.", fetch::downloads()));
+    }
+    code
+}

@@ -11,10 +11,15 @@ homepage.workspace = true
 
 [dependencies]
 anyhow = "1"
+data-encoding = "2"
+flate2 = "1"
 kr-brand.workspace = true
 kr-hold.workspace = true
 kr-net.workspace = true
 kr-wire.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

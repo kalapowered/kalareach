@@ -12,12 +12,16 @@ mod hub;
 mod link;
 mod paths;
 mod push;
+mod setup;
 mod shell;
 mod system;
 mod term;
 mod update;
+mod web;
 mod window;
 
 fn main() -> std::process::ExitCode {
+    // So that the version that this process runs from stays on disk as long as it does.
+    update::mark_in_use();
     cli::run()
 }

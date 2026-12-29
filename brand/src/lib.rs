@@ -15,6 +15,13 @@ pub const API: &str = "https://reach.kala.to/api/v1";
 /// Signed updates.
 pub const DOWNLOADS: &str = "https://reach.kala.to/dl";
 
+/// An update is taken only when one of these keys signed it. The second is a spare that stays
+/// offline. Ed25519, as hex.
+pub const RELEASE_KEYS: [&str; 2] = [
+    "2f3759c1f8d2845005e4ce0bdfc8f4b0db5cf5f9b6f3dfdd956c0aad573e20ea",
+    "0a2da7590f96eb2e19ed53ed1e40871780ba162e8a665fcc458acf92072a6434",
+];
+
 /// What a pairing QR code holds, with the code after it. Only our app opens it. A web address would
 /// show the code to our web server when somebody scans it without the app.
 pub const PAIR_LINK: &str = "kalareach:";
