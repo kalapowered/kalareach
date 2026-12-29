@@ -123,8 +123,11 @@ fn defined(shell: &str, printed: &str) -> Vec<(String, String)> {
         // Each ended by a zero byte.
         _ => {
             let parts: Vec<&str> = printed.split('\0').collect();
-            let pairs = parts.chunks_exact(2);
-            pairs.map(|pair| (pair[0].to_owned(), pair[1].to_owned())).collect()
+            let pairs = parts.chunks_exact(2).map(|pair| (pair[0], pair[1]));
+            // Two that zsh has before anyone defines one.
+            let own = pairs
+                .filter(|&pair| !matches!(pair, ("run-help", "man") | ("which-command", "whence")));
+            own.map(|(name, means)| (name.to_owned(), means.to_owned())).collect()
         }
     }
 }
