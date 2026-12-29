@@ -445,6 +445,8 @@ impl Task {
                         Some(Running { line, since: Instant::now(), interactive: false });
                     self.tries = 3;
                     self.explain_folders(command_line, false);
+                    // A retry that waits for the command before this one is too late for this one.
+                    self.look = None;
                     self.describe();
                 }
                 Mark::Ended { exit } => {
@@ -455,6 +457,9 @@ impl Task {
                             self.explain_folders(command.line, true);
                         }
                     }
+                    // Its program is gone, and a phone that acts now has to mean the shell.
+                    self.tries = 0;
+                    self.look = Some(Instant::now());
                 }
                 Mark::Prompt => {
                     self.marked = true;
