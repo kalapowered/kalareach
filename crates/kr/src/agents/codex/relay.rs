@@ -8,12 +8,12 @@
 //! and never waits for anybody.
 
 use super::link::{Down, Thread, Up};
+use super::sock::{Listener, Stream};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 use tokio_websockets::{Limits, Message, ServerBuilder};
@@ -37,8 +37,8 @@ const BEHIND: usize = 8192;
 pub struct Setup {
     pub server_in: ChildStdin,
     pub server_out: Lines<BufReader<ChildStdout>>,
-    pub screen: UnixListener,
-    pub main: UnixListener,
+    pub screen: Listener,
+    pub main: Listener,
     /// The server's own folder.
     pub folder: PathBuf,
     /// The person chose no folder, so a conversation that was saved with another one keeps it.
@@ -213,15 +213,19 @@ fn instance() -> String {
     format!("{:x}{:x}", now.as_nanos(), std::process::id())
 }
 
-async fn accept_screens(listener: UnixListener, events: mpsc::UnboundedSender<Event>) {
+async fn accept_screens(mut listener: Listener, events: mpsc::UnboundedSender<Event>) {
     for conn in 0.. {
-        let Ok((stream, _)) = listener.accept().await else { break };
-        tokio::spawn(screen(conn, stream, events.clone()));
+        let Ok((stream, process)) = listener.accept().await else { break };
+        tokio::spawn(screen(conn, stream, process, events.clone()));
     }
 }
 
-async fn screen(conn: u64, stream: UnixStream, events: mpsc::UnboundedSender<Event>) {
-    let process = stream.peer_cred().ok().and_then(|peer| u32::try_from(peer.pid()?).ok());
+async fn screen(
+    conn: u64,
+    stream: Stream,
+    process: Option<u32>,
+    events: mpsc::UnboundedSender<Event>,
+) {
     let server = ServerBuilder::new().limits(Limits::unlimited());
     let Ok((_, socket)) = server.accept(stream).await else { return };
     let (mut send, mut receive) = socket.split();
@@ -247,14 +251,14 @@ async fn screen(conn: u64, stream: UnixStream, events: mpsc::UnboundedSender<Eve
     writer.abort();
 }
 
-async fn accept_mains(listener: UnixListener, events: mpsc::UnboundedSender<Event>) {
+async fn accept_mains(mut listener: Listener, events: mpsc::UnboundedSender<Event>) {
     for conn in 0.. {
         let Ok((stream, _)) = listener.accept().await else { break };
         tokio::spawn(main_process(conn, stream, events.clone()));
     }
 }
 
-async fn main_process(conn: u64, stream: UnixStream, events: mpsc::UnboundedSender<Event>) {
+async fn main_process(conn: u64, stream: Stream, events: mpsc::UnboundedSender<Event>) {
     let (read, mut write) = stream.into_split();
     let (out, mut outbox) = mpsc::channel::<String>(BEHIND);
     if events.send(Event::Main(conn, out)).is_err() {

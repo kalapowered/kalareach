@@ -203,14 +203,7 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool) -> Option<Fron
     }
     let pages = system::is_pager(&program.name);
     let shows = full_screen || app.is_some() || pages || reads_itself(program);
-    // Windows has no Conversation for Codex yet. It says so instead of showing an empty one.
-    let note = match app {
-        Some(app) if cfg!(windows) && app.id == "codex" => {
-            "Codex has no Conversation on Windows yet. This is its screen."
-        }
-        _ => "",
-    };
-    shows.then(|| Front::Screen(Screen::new(&program.name).saying(note)))
+    shows.then(|| Front::Screen(Screen::new(&program.name)))
 }
 
 /// A shell or a file transfer on another computer. Whatever goes on there, it is the person it

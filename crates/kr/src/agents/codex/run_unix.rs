@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What `kr codex` asks of Unix: signals, process groups and the terminal's settings.
+
+pub use super::watch::Watch;
+use std::ffi::{CString, OsString};
+use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::{ExitCode, ExitStatus};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+use tokio::process::{Child, Command};
+use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::time::{sleep, timeout};
+
+pub fn on_a_terminal() -> bool {
+    // SAFETY: takes no pointer.
+    unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }
+}
+
+/// The process group of this terminal's program, which the screen is in too.
+pub fn group() -> u32 {
+    // SAFETY: takes nothing and can't fail.
+    unsafe { libc::getpgrp() as u32 }
+}
+
+/// A copy of us that removes `names` and puts the terminal back if we are killed.
+pub fn watch(undo: &'static [u8], names: &[&Path]) -> Option<Watch> {
+    let names = names.iter().filter_map(|name| CString::new(name.as_os_str().as_bytes()).ok());
+    Watch::start(undo, names.collect())
+}
+
+/// Plain Codex, in our place.
+pub fn plain(codex: &Path, args: &[OsString]) -> ExitCode {
+    let why = std::process::Command::new(codex).args(args).exec();
+    eprintln!("codex: {why}");
+    ExitCode::from(126)
+}
+
+/// A folder that only this person can read.
+pub fn private_folder(folder: &Path) -> io::Result<()> {
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)
+}
+
+/// Keys at the desk are for the screen only.
+pub fn apart(command: &mut Command) {
+    command.process_group(0);
+}
+
+/// What a process of ours started, to end all of it.
+pub struct Tree(Option<u32>);
+
+impl Tree {
+    pub fn of(child: &Child) -> Tree {
+        Tree(child.id())
+    }
+
+    /// Ends the group that the app server leads.
+    pub fn end(&mut self) {
+        if let Some(group) = self.0.take() {
+            // SAFETY: the server leads a process group of its own.
+            unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+}
+
+/// The status of a screen that was killed, so that it didn't put the terminal back itself.
+pub fn killed_by(status: &ExitStatus) -> Option<u8> {
+    status.signal().map(|signal| (128 + signal) as u8)
+}
+
+fn end(process: u32, with: libc::c_int) -> bool {
+    // SAFETY: takes no pointer.
+    process > 0 && unsafe { libc::kill(process as libc::pid_t, with) } == 0
+}
+
+/// Ends the screen. `codex` may be a script, so both it and the process that draws are asked.
+pub async fn stop(screen: &mut Child, drawing: u32, _tree: &mut Tree, leave: Duration) {
+    let started = screen.id().unwrap_or_default();
+    end(started, libc::SIGTERM);
+    if drawing != started {
+        end(drawing, libc::SIGTERM);
+    }
+    let gone = async {
+        let _ = screen.wait().await;
+        while drawing != started && end(drawing, 0) {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    if timeout(leave, gone).await.is_err() {
+        if drawing != started {
+            end(drawing, libc::SIGKILL);
+        }
+        let _ = screen.kill().await;
+    }
+}
+
+/// So that the screen doesn't stay behind if we break.
+pub fn end_on_panic(screen: &'static AtomicU32) {
+    let broke = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        end(screen.load(Ordering::Relaxed), libc::SIGTERM);
+        broke(info);
+    }));
+}
+
+/// What tells `kr codex` to end.
+pub struct Stops {
+    hangup: Signal,
+    terminate: Signal,
+    /// Ctrl+C and Ctrl+\ are the screen's business while it runs.
+    interrupt: Signal,
+    quit: Signal,
+}
+
+pub struct Stop {
+    pub code: u8,
+    /// The terminal is still there, to be put back.
+    pub restore: bool,
+}
+
+impl Stops {
+    pub fn new() -> Option<Stops> {
+        Some(Stops {
+            hangup: signal(SignalKind::hangup()).ok()?,
+            terminate: signal(SignalKind::terminate()).ok()?,
+            interrupt: signal(SignalKind::interrupt()).ok()?,
+            quit: signal(SignalKind::quit()).ok()?,
+        })
+    }
+
+    pub async fn next(&mut self) -> Stop {
+        loop {
+            tokio::select! {
+                _ = self.hangup.recv() => {
+                    return Stop { code: 128 + libc::SIGHUP as u8, restore: false };
+                }
+                _ = self.terminate.recv() => {
+                    return Stop { code: 128 + libc::SIGTERM as u8, restore: true };
+                }
+                _ = self.interrupt.recv() => {}
+                _ = self.quit.recv() => {}
+            }
+        }
+    }
+}
+
+/// The terminal's settings as they were before the screen.
+pub struct Terminal(Option<libc::termios>);
+
+impl Terminal {
+    pub fn save() -> Terminal {
+        // SAFETY: a pointer to the settings that the call fills in.
+        unsafe {
+            let mut settings: libc::termios = std::mem::zeroed();
+            Terminal((libc::tcgetattr(0, &mut settings) == 0).then_some(settings))
+        }
+    }
+
+    /// Undoes what a screen that didn't end by itself left behind.
+    pub fn undo(&self, switched_on: &str) {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(switched_on.as_bytes()).and_then(|()| out.flush());
+        if let Some(saved) = &self.0 {
+            // SAFETY: settings that tcgetattr filled in.
+            unsafe { libc::tcsetattr(0, libc::TCSADRAIN, saved) };
+        }
+    }
+}

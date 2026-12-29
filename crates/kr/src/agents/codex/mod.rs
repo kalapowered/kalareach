@@ -8,7 +8,6 @@
 //! session's conversation (`follow`). What a person does on a phone goes the same way back (`act`).
 
 mod act;
-#[cfg(unix)]
 mod args;
 mod asks;
 mod follow;
@@ -16,11 +15,15 @@ mod items;
 mod link;
 mod menus;
 mod palette;
-#[cfg(unix)]
 mod relay;
-#[cfg(unix)]
 mod run;
 mod shared;
+#[cfg_attr(windows, path = "sock_windows.rs")]
+#[cfg_attr(unix, path = "sock_unix.rs")]
+mod sock;
+#[cfg_attr(windows, path = "run_windows.rs")]
+#[cfg_attr(unix, path = "run_unix.rs")]
+mod sys;
 mod waiting;
 #[cfg(unix)]
 pub(super) mod watch;
@@ -59,51 +62,33 @@ pub fn asked() -> Option<Vec<OsString>> {
 
 /// Runs Codex in this terminal, with us in between where that works.
 pub fn launch(args: Vec<OsString>) -> ExitCode {
-    #[cfg(unix)]
-    {
-        run::launch(args)
-    }
-    #[cfg(windows)]
-    {
-        let status = crate::agents::which::real_program("codex")
-            .and_then(|codex| std::process::Command::new(codex).args(args).status().ok());
-        status
-            .and_then(|status| status.code())
-            .map_or(ExitCode::FAILURE, |code| ExitCode::from(u8::try_from(code).unwrap_or(1)))
-    }
+    run::launch(args)
 }
 
-/// The process group of the `kr codex` that this program in front belongs to, if it is one.
+/// What the main process finds the `kr codex` of the program in front by, if it is one: its process
+/// group, or on Windows the number of `kr codex` itself.
 pub fn ours(program: &Program) -> Option<u32> {
+    if program.name != "codex" {
+        return None;
+    }
     #[cfg(unix)]
-    {
-        if program.name != "codex" {
-            return None;
-        }
+    let group = {
         // SAFETY: takes no pointer.
         let group = unsafe { libc::getpgid(program.pid as libc::pid_t) };
-        let group = u32::try_from(group).ok()?;
-        // `kr codex` may not have made its socket yet when it is seen first.
-        let is_kr = program.path.file_stem().is_some_and(|name| name == "kr");
-        (is_kr || link::socket(group).exists()).then_some(group)
-    }
+        u32::try_from(group).ok()?
+    };
     #[cfg(windows)]
-    {
-        let _ = program;
-        None
-    }
+    let group = program.pid;
+    // `kr codex` may not have made its socket yet when it is seen first.
+    let is_kr = program.path.file_stem().is_some_and(|name| name == "kr")
+        || cfg!(windows) && program.path.parent() == Some(&crate::paths::root().join("shims"));
+    (is_kr || link::socket(group).exists()).then_some(group)
 }
 
-#[cfg(unix)]
 async fn open(
     socket: &Path,
-) -> Option<(tokio::net::unix::OwnedReadHalf, tokio::net::unix::OwnedWriteHalf)> {
-    tokio::net::UnixStream::connect(socket).await.ok().map(tokio::net::UnixStream::into_split)
-}
-
-#[cfg(windows)]
-async fn open(_socket: &Path) -> Option<(tokio::io::Empty, tokio::io::Sink)> {
-    None
+) -> Option<(tokio::io::ReadHalf<sock::Stream>, tokio::io::WriteHalf<sock::Stream>)> {
+    sock::connect(socket).await.ok().map(tokio::io::split)
 }
 
 /// What a person wrote, on its way to Codex.

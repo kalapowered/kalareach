@@ -29,19 +29,20 @@ serde.workspace = true
 serde_json.workspace = true
 shlex = "2"
 tokio.workspace = true
+tokio-websockets = { version = "0.13", features = ["server", "sha1_smol"] }
+toml = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 unicode-width = "0.2"
 webpki-roots = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-tokio-websockets = { version = "0.13", features = ["server", "sha1_smol"] }
-toml = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
   "Wdk_System_Threading",
   "Win32_Foundation",
+  "Win32_Networking_WinSock",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",

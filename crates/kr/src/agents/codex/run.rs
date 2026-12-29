@@ -9,23 +9,18 @@
 use super::args::{self, Plan};
 use super::link;
 use super::relay::{self, Setup, Told};
-use super::watch::Watch;
+use super::sock::Listener;
+use super::sys::{self, Stops, Terminal, Tree, Watch};
 use crate::agents::which::real_program;
-use std::ffi::{CString, OsString};
-use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::net::UnixListener;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 /// How long our part may take to start before plain Codex runs instead.
 const READY: Duration = Duration::from_secs(2);
@@ -44,12 +39,12 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
         return ExitCode::from(127);
     };
     if let Some(plan) = args::plan(&args)
-        && on_a_terminal()
+        && sys::on_a_terminal()
         && crate::window::inside()
     {
         let sockets = Sockets::ours();
         // Before the runtime, which may start threads.
-        let watch = Watch::start(UNDO.as_bytes(), sockets.names());
+        let watch = sys::watch(UNDO.as_bytes(), &[&sockets.screen, &sockets.main]);
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
             match runtime.block_on(stand_in(&codex, plan, sockets, watch.as_ref())) {
                 Ok(code) => return code,
@@ -60,14 +55,7 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
             }
         }
     }
-    let why = std::process::Command::new(&codex).args(&args).exec();
-    eprintln!("codex: {why}");
-    ExitCode::from(126)
-}
-
-fn on_a_terminal() -> bool {
-    // SAFETY: takes no pointer.
-    unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }
+    sys::plain(&codex, &args)
 }
 
 /// Where the screen and the main process reach us. Removed however we leave.
@@ -78,17 +66,9 @@ struct Sockets {
 
 impl Sockets {
     fn ours() -> Self {
-        // SAFETY: takes nothing and can't fail.
-        let group = unsafe { libc::getpgrp() } as u32;
-        let main = link::socket(group);
+        let main = link::socket(sys::group());
         let screen = main.with_file_name(format!("{}.screen", std::process::id()));
         Self { screen, main }
-    }
-
-    /// For the copy of us that removes them if we are killed.
-    fn names(&self) -> Vec<CString> {
-        let names = [&self.screen, &self.main];
-        names.iter().filter_map(|name| CString::new(name.as_os_str().as_bytes()).ok()).collect()
     }
 }
 
@@ -113,12 +93,12 @@ async fn stand_in(
         plan.resume_cwd.clone().or_else(configured_resume_cwd).as_deref() == Some("current");
     let no_socket = "a socket can't be made";
     let run = sockets.main.parent().ok_or(no_socket)?;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(run).map_err(|_| no_socket)?;
-    let screen = bind(&sockets.screen).ok_or(no_socket)?;
-    let main = bind(&sockets.main).ok_or(no_socket)?;
-    let (mut server, server_in, server_out) = start_server(codex, &plan.server, &folder)
+    sys::private_folder(run).map_err(|_| no_socket)?;
+    let screen = Listener::bind(&sockets.screen).map_err(|_| no_socket)?;
+    let main = Listener::bind(&sockets.main).map_err(|_| no_socket)?;
+    let (mut server, mut tree, server_in, server_out) = start_server(codex, &plan.server, &folder)
         .await
-        .ok_or("its app server didn't answer in two seconds")?;
+        .ok_or("its app server didn't answer in time")?;
 
     let (tell, told) = mpsc::unbounded_channel();
     let relay = tokio::spawn(relay::run(Setup {
@@ -131,22 +111,15 @@ async fn stand_in(
         tell,
     }));
 
-    let broke = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        end(SCREEN.load(Ordering::Relaxed), libc::SIGTERM);
-        broke(info);
-    }));
+    sys::end_on_panic(&SCREEN);
     let ours = Ours { server: &mut server, socket: &sockets.screen, told, watch };
     let ended = show(codex, &plan, &folder, current, ours).await;
 
     // Its input closes with the relay, and the server ends what it runs and then itself.
     relay.abort();
     let _ = relay.await;
-    if timeout(LEAVE, server.wait()).await.is_err()
-        && let Some(group) = server.id()
-    {
-        // SAFETY: the server leads a process group of its own.
-        unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
+    if timeout(LEAVE, server.wait()).await.is_err() {
+        tree.end();
     }
     match ended.ok_or("its screen didn't start")? {
         // An older Codex, or words or settings that only the plain one takes. Nothing was said.
@@ -155,29 +128,22 @@ async fn stand_in(
     }
 }
 
-fn bind(socket: &Path) -> Option<UnixListener> {
-    let _ = std::fs::remove_file(socket);
-    let listener = UnixListener::bind(socket).ok()?;
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)).ok()?;
-    Some(listener)
-}
-
-type Server = (Child, ChildStdin, Lines<BufReader<ChildStdout>>);
+type Server = (Child, Tree, ChildStdin, Lines<BufReader<ChildStdout>>);
 
 /// A server that is too slow is not killed: in the middle of its first start it may hold a lock
 /// that the plain Codex after it would wait for. Its input closes, and it ends by itself.
 async fn start_server(codex: &Path, settings: &[OsString], folder: &Path) -> Option<Server> {
-    let mut server = Command::new(codex)
+    let mut command = Command::new(codex);
+    command
         .arg("app-server")
         .args(settings)
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        // Keys at the desk are for the screen only.
-        .process_group(0)
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    sys::apart(&mut command);
+    let mut server = command.spawn().ok()?;
+    let tree = Tree::of(&server);
     let mut input = server.stdin.take()?;
     let mut output = BufReader::new(server.stdout.take()?).lines();
     // A request before `initialize` is refused, and that is enough to know that it is there.
@@ -189,7 +155,7 @@ async fn start_server(codex: &Path, settings: &[OsString], folder: &Path) -> Opt
         Some(())
     };
     timeout(READY, answered).await.ok()??;
-    Some((server, input, output))
+    Some((server, tree, input, output))
 }
 
 /// `tui.resume_cwd` of the person's configuration.
@@ -230,12 +196,8 @@ async fn show(
     let Ours { server, socket, mut told, watch } = ours;
     let mut remote = OsString::from("unix://");
     remote.push(socket);
-    let saved = terminal_settings();
-    let mut hangup = signal(SignalKind::hangup()).ok()?;
-    let mut terminate = signal(SignalKind::terminate()).ok()?;
-    // Ctrl+C and Ctrl+\ are the screen's business while it runs.
-    let mut interrupt = signal(SignalKind::interrupt()).ok()?;
-    let mut quit = signal(SignalKind::quit()).ok()?;
+    let saved = Terminal::save();
+    let mut stops = Stops::new()?;
     let resume = |thread: &str| {
         let mut words = plan.kept.clone();
         words.extend(["resume".into(), thread.into()]);
@@ -265,6 +227,7 @@ async fn show(
             }
             Err(_) => return None,
         };
+        let mut tree = Tree::of(&screen);
         let running = |process| {
             SCREEN.store(process, Ordering::Relaxed);
             if let Some(watch) = watch {
@@ -280,19 +243,20 @@ async fn show(
                 status = screen.wait() => {
                     running(0);
                     let status = status.ok()?;
-                    let Some(code) = status.code() else {
-                        // Killed, so it didn't put the terminal back itself.
-                        undo(saved.as_ref());
-                        return Some(Ended::Left((128 + status.signal()?) as u8));
-                    };
+                    if let Some(code) = sys::killed_by(&status) {
+                        // So it didn't put the terminal back itself.
+                        saved.undo(UNDO);
+                        return Some(Ended::Left(code));
+                    }
+                    let code = status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1);
                     if code != 0 {
-                        undo(saved.as_ref());
+                        saved.undo(UNDO);
                         if !opened && let Some(thread) = back.take() {
                             words = resume(&thread);
                             here = !plan.folder && current;
                             break None;
                         }
-                        return Some(if begun { Ended::Left(code as u8) } else { Ended::Failed });
+                        return Some(if begun { Ended::Left(code) } else { Ended::Failed });
                     }
                     if let Some(id) = &conversation {
                         // The screen's own last words name our socket, which is gone now.
@@ -313,82 +277,34 @@ async fn show(
                 },
                 status = server.wait() => {
                     // A screen without its server only tries to reach it again and again.
-                    stop(&mut screen, drawing).await;
+                    sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
                     running(0);
-                    undo(saved.as_ref());
+                    saved.undo(UNDO);
                     let how = status.map_or_else(|why| why.to_string(), |status| status.to_string());
                     let id = conversation.unwrap_or_default();
                     eprintln!("codex: its app server stopped ({how}). Go on with: codex resume {id}");
                     return Some(Ended::Left(1));
                 }
-                _ = hangup.recv() => {
-                    stop(&mut screen, drawing).await;
+                how = stops.next() => {
+                    sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
                     running(0);
-                    return Some(Ended::Left(128 + libc::SIGHUP as u8));
+                    if how.restore {
+                        saved.undo(UNDO);
+                    }
+                    return Some(Ended::Left(how.code));
                 }
-                _ = terminate.recv() => {
-                    stop(&mut screen, drawing).await;
-                    running(0);
-                    undo(saved.as_ref());
-                    return Some(Ended::Left(128 + libc::SIGTERM as u8));
-                }
-                _ = interrupt.recv() => {}
-                _ = quit.recv() => {}
             }
         };
         // Nothing when the screen has already gone and the words for the next one are set.
         let Some(other) = again else { continue };
-        stop(&mut screen, drawing).await;
+        sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
         running(0);
-        undo(saved.as_ref());
+        saved.undo(UNDO);
         back = conversation.clone();
         here = !plan.folder && (current || other.is_none());
         words = match other {
             None => plan.options.clone(),
             Some(thread) => resume(&thread),
         };
-    }
-}
-
-fn end(process: u32, with: libc::c_int) -> bool {
-    // SAFETY: takes no pointer.
-    process > 0 && unsafe { libc::kill(process as libc::pid_t, with) } == 0
-}
-
-/// Ends the screen. `codex` may be a script, so both it and the process that draws are asked.
-async fn stop(screen: &mut Child, drawing: u32) {
-    let started = screen.id().unwrap_or_default();
-    end(started, libc::SIGTERM);
-    if drawing != started {
-        end(drawing, libc::SIGTERM);
-    }
-    let gone = async {
-        let _ = screen.wait().await;
-        while drawing != started && end(drawing, 0) {
-            sleep(Duration::from_millis(20)).await;
-        }
-    };
-    if timeout(LEAVE, gone).await.is_err() {
-        if drawing != started {
-            end(drawing, libc::SIGKILL);
-        }
-        let _ = screen.kill().await;
-    }
-}
-
-fn terminal_settings() -> Option<libc::termios> {
-    // SAFETY: a pointer to the settings that the call fills in.
-    unsafe {
-        let mut settings: libc::termios = std::mem::zeroed();
-        (libc::tcgetattr(0, &mut settings) == 0).then_some(settings)
-    }
-}
-
-fn undo(saved: Option<&libc::termios>) {
-    let mut out = std::io::stdout();
-    let _ = out.write_all(UNDO.as_bytes()).and_then(|()| out.flush());
-    if let Some(saved) = saved {
-        // SAFETY: settings that tcgetattr filled in.
-        unsafe { libc::tcsetattr(0, libc::TCSADRAIN, saved) };
     }
 }
