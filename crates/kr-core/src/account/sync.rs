@@ -104,6 +104,10 @@ async fn say(shared: &Shared, server: &Accounts, signed: &Signed) -> bool {
 pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
     let _one = shared.account.one.lock().await;
     let Some(signed) = shared.account.signed() else { return Ok(()) };
+    // Nothing else while somebody is in the account who shouldn't be.
+    if lock(&shared.account.written).unwanted {
+        return super::sign_everybody_out(shared).await;
+    }
     let (endpoint, server) = server(shared).await?;
     let mut news = say(shared, &server, &signed).await;
     let name = plain_name(&shared.setup.phone, "Phone");
@@ -127,6 +131,11 @@ pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
     }
     change(shared, |written| {
         keep_list(written, &listing.account, listing.devices);
+        // A phone that is off the account is no phone to say Done for.
+        let listed = |key: &str| written.devices.iter().any(|device| device.key == key);
+        if written.let_in.as_ref().is_some_and(|let_in| !listed(&let_in.key)) {
+            written.let_in = None;
+        }
         for sent in &mut written.removals {
             // A computer that says the phone is out has nothing more to hear.
             sent.waiting.retain(|computer| {

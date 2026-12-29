@@ -29,7 +29,7 @@ const CONNECT: Duration = Duration::from_secs(20);
 const HELD: &str = "A wrong number was tapped a moment ago. Try again in ten minutes.";
 const WRONG: &str = "That wasn't the number, so nothing was let in. Try again in ten minutes.";
 const NOT_ME: &str = "Nothing was let in. If you didn't just sign in on another phone, somebody can \
-                      read your mail: change its password.";
+                      read your email: change its password.";
 
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum JoinStep {
@@ -417,7 +417,12 @@ async fn new_phone(
         Err(why)
     };
     if let Err(error) = comparison.agree(mine).await {
-        if refused.is_some() || error == JoinError::Wrong {
+        // Only this phone knows whether a number was wrong: the other one saying so is no sign.
+        let error = match error {
+            JoinError::Wrong => JoinError::Broken,
+            error => error,
+        };
+        if refused.is_some() {
             steps.over();
         }
         return Err(match refused {
@@ -429,15 +434,14 @@ async fn new_phone(
     let broke = |error| failed(error, &name);
     let give = Join::Give { grants: sync::grants_for(shared, &key, &name) };
     comparison.stream.send(&give).await.map_err(broke)?;
-    let Join::Give { grants } = comparison.stream.next().await.map_err(broke)? else {
-        return Err(broke(JoinError::Broken));
+    // It answers once it has kept what it was sent. Without that answer this phone doesn't count
+    // it as its own, but it may have everything already.
+    let Ok(Join::Give { .. }) = comparison.stream.next().await else {
+        return Err(format!("The connection broke. If {name} asks you to tap Done, it is let in."));
     };
     comparison.stream.finish().await;
     connection.close(0u32.into(), b"");
     super::met(shared, &key, &name);
-    // The computers come by themselves: some may be off, and the comparison is over.
-    let (taken, there) = (shared.clone(), endpoint.clone());
-    shared.handle.spawn(async move { sync::take(&taken, &there, &grants).await });
     refresh_soon(shared);
     Ok(name)
 }
@@ -466,7 +470,16 @@ async fn wait(
             Ok::<_, JoinError>((stream, first))
         };
         let Ok(Ok((mut stream, first))) = timeout(CONNECT, first).await else { continue };
-        let ours = matches!(&first, Join::Start { account, .. } if *account == signed.at.account);
+        let mut ours =
+            matches!(&first, Join::Start { account, .. } if *account == signed.at.account);
+        if ours {
+            let dialler = connection.remote_id().to_string();
+            if !super::older_phone(shared, &dialler) {
+                // The list may not have come yet.
+                let _ = sync::refresh(shared).await;
+                ours = super::older_phone(shared, &dialler);
+            }
+        }
         if !ours {
             stream.refuse(JoinRefused::NotWaiting).await;
             continue;

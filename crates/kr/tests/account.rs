@@ -742,6 +742,21 @@ async fn a_new_phone_takes_nothing_before_done_and_one_wrong_number_ends_it() {
     let new = Phone::new(&machine, "new", "Nina's iPad", Arc::default());
     new.sign_in_as(OWNER).await;
 
+    // A phone that signed in after it isn't answered, whatever it calls itself.
+    let later = Phone::new(&machine, "later", "Nina's iPhone", Arc::default());
+    later.sign_in_as(OWNER).await;
+    new.forget();
+    let waiting = new.core.wait_to_be_added(new.seen.clone());
+    looked("the new phone on the later one", &later, |card| {
+        card.devices.iter().any(|d| d.id == new.id())
+    })
+    .await;
+    let _dialling = later.core.add_phone(new.id(), later.seen.clone());
+    let (why, _) = refused(&later).await;
+    assert!(why.starts_with("Open KalaReach on Nina's iPad"), "{why}");
+    assert_eq!(new.account().let_in, None);
+    drop(waiting);
+
     // Not me: nothing happens, and the new phone hears it.
     let (_waiting, letting, _, _) = asks(&new, &old).await;
     letting.not_me();
@@ -773,10 +788,16 @@ async fn a_new_phone_takes_nothing_before_done_and_one_wrong_number_ends_it() {
     assert!(!new.connected(), "a computer was taken before Done");
     assert_eq!(phones(&machine), 1, "the new phone got in before Done");
 
-    // That wasn't me: every device is signed out, and what came is gone with it.
-    new.core.reject_let_in().await.expect("signed out");
+    // That wasn't me, while our server can't be told: what came is gone at once, and the account
+    // is told as soon as it can be. Then every device is signed out.
+    testing::book().account(OWNER).down = true;
+    new.core.reject_let_in().await.expect_err("our server is down");
+    looked("that it is on its way", &new, |card| card.signing_out && card.let_in.is_none()).await;
+    testing::book().account(OWNER).down = false;
+    new.core.refresh_account().await.expect("signed out");
     wait("signed out here", || new.account().email.is_none()).await;
-    assert_eq!(new.account().let_in, None);
+    assert!(!new.account().signing_out);
+    assert!(!new.connected(), "a computer was taken after That wasn't me");
     old.core.refresh_account().await.expect("looked");
     wait("signed out there", || old.account().email.is_none()).await;
     assert!(testing::book().account(OWNER).devices.is_empty());

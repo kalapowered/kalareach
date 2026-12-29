@@ -119,6 +119,9 @@ struct Written {
     /// What was signed for the other phones last: a digest, and when.
     given: Option<(String, Millis)>,
     let_in: Option<LetIn>,
+    /// The person said that the phone that let this one in wasn't theirs. Until the account has
+    /// signed everybody out, nothing of it is used and nothing is signed.
+    unwanted: bool,
     /// When a wrong number was last tapped to let a new phone in.
     guessed: Millis,
 }
@@ -343,6 +346,19 @@ fn keep_let_in(shared: &Shared, key: &str, name: &str, grants: Vec<Grant>) {
     change(shared, |written| written.let_in = Some(let_in));
 }
 
+/// Whether the account lists `key` as a phone that was on it before this one. Only such a phone
+/// lets this one in: one that signed in afterwards isn't a phone the person had.
+fn older_phone(shared: &Shared, key: &str) -> bool {
+    let me = shared.net.key().public().to_string();
+    let written = lock(&shared.account.written);
+    let added = |key: &str| {
+        let phone = written.devices.iter().find(|d| d.key == key && d.kind == "phone");
+        phone.map(|phone| phone.added)
+    };
+    let older = matches!((added(key), added(&me)), (Some(theirs), Some(mine)) if theirs < mine);
+    older && !written.unwanted
+}
+
 /// The person saw which phone let this one in and it was them, so what it gave is used.
 fn confirm_let_in(shared: &Arc<Shared>) {
     let Some(let_in) = lock(&shared.account.written).let_in.clone() else { return };
@@ -358,9 +374,17 @@ fn confirm_let_in(shared: &Arc<Shared>) {
     });
 }
 
-/// Somebody else is in the account: everybody is signed out of it, this phone too, and what came
-/// is thrown away with the sign-in.
+/// Somebody else is in the account. What came is thrown away at once, then everybody is signed out
+/// of the account, this phone too. If our server can't be told, the next look at the account does.
 async fn reject_let_in(shared: &Shared) -> Result<(), Trouble> {
+    change(shared, |written| {
+        written.let_in = None;
+        written.unwanted = true;
+    });
+    sign_everybody_out(shared).await
+}
+
+async fn sign_everybody_out(shared: &Shared) -> Result<(), Trouble> {
     let Some(signed) = shared.account.signed() else { return Ok(()) };
     let (_endpoint, server) = server(shared).await?;
     match server.sign_out_all(shared.net.key(), &signed.at).await {
@@ -421,7 +445,9 @@ impl Core {
         confirm_let_in(&self.shared);
     }
 
-    /// "That wasn't me" there: signs every device out of the account.
+    /// "That wasn't me" there: nothing of the other phone is used, and every device is signed out
+    /// of the account. An error says that our server has yet to hear it: see
+    /// `AccountCard::signing_out`.
     pub async fn reject_let_in(&self) -> Result<(), Trouble> {
         let shared = self.shared.clone();
         self.on_runtime(async move { reject_let_in(&shared).await }).await

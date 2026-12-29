@@ -23,6 +23,10 @@ pub struct AccountCard {
     /// that, with Done and "That wasn't me": see `confirm_let_in`.
     #[uniffi(default = None)]
     pub let_in: Option<String>,
+    /// "That wasn't me" was tapped, and the account hasn't heard of it yet. It is tried again by
+    /// itself.
+    #[uniffi(default = false)]
+    pub signing_out: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -113,7 +117,8 @@ pub(super) fn card(shared: &Shared) -> AccountCard {
         });
     }
     let let_in = written.let_in.map(|let_in| let_in.name);
-    AccountCard { email: Some(signed.at.email), devices, waiting, looking, let_in }
+    let signing_out = written.unwanted;
+    AccountCard { email: Some(signed.at.email), devices, waiting, looking, let_in, signing_out }
 }
 
 /// The computers that say they let this phone in, less those that have yet to hear that it was
