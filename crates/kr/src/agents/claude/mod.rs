@@ -42,13 +42,15 @@ use crate::term::{Marked, View};
 use follow::{Follow, Kept, Msg};
 use kr_wire::{Got, When, Why};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 /// The screen of one Claude Code as it is now, for the follower to look at, and its keyboard.
 #[derive(Clone, Default)]
 pub struct Screen {
     seen: Arc<Mutex<Seen>>,
     program: u32,
+    /// Told of each output, for the follower when it is at rest.
+    stirred: Arc<Notify>,
 }
 
 #[derive(Default)]
@@ -84,6 +86,7 @@ impl Screen {
             screen::usual_signs(&mut rows);
         }
         *lock(&self.seen) = Seen { rows, app_cursor, paste: view.bracketed_paste() };
+        self.stirred.notify_one();
     }
 }
 

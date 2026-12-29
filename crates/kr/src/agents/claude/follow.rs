@@ -26,14 +26,22 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::time::sleep_until;
 
-/// How often it looks for new lines in the transcript, and every how many of those at the rest.
+/// How often it looks for new lines in the transcript, and every how many of those looks at all the
+/// rest.
 const LOOK: Duration = Duration::from_millis(150);
 const WATCH: u32 = 4;
 /// How long Claude Code may take to write down a command that a button typed, in milliseconds. It
 /// writes /compact only once it has summarised.
 const WRITES: u64 = 600_000;
+/// It looks that often for this long after anything came: output, a hook or a phone. Then it rests,
+/// so that a laptop on battery doesn't notice a Claude Code that waits.
+const BUSY: Duration = Duration::from_secs(3);
+// A little over `links::LATER`, so that each look at rest finds the ports due.
+const REST: Duration = Duration::from_millis(5100);
+/// A Claude Code that has just started is timed: it may wait for a key, or never say anything.
+const SETTLING: Duration = Duration::from_secs(20);
 /// How much of the end of a long transcript is read when it is opened.
 const TAIL: u64 = 4 * 1024 * 1024;
 /// How many items of an earlier conversation are shown.
@@ -229,24 +237,60 @@ impl Follow {
         }
     }
 
+    /// Nothing that it times is under way.
+    fn can_rest(&self) -> bool {
+        self.waiting.is_empty()
+            && self.born.elapsed() > SETTLING
+            && self.resting_since.is_none()
+            && !self.links.watching()
+            && !self.card.coming()
+    }
+
     pub async fn run(mut self, mut mail: mpsc::UnboundedReceiver<Msg>) {
-        let mut look = interval(LOOK);
-        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let stirred = Arc::clone(&self.screen.stirred);
+        let mut busy_until = Instant::now() + BUSY;
+        let mut next = Instant::now();
         let mut looks = 0_u32;
         loop {
+            let busy = Instant::now() < busy_until;
             tokio::select! {
                 message = mail.recv() => match message {
-                    Some(message) => self.message(message),
+                    Some(message) => {
+                        // What it sends itself is no reason to look often.
+                        let own = matches!(
+                            message,
+                            Msg::Catalog(_) | Msg::PortsBefore(_) | Msg::Ports(_)
+                        );
+                        self.message(message);
+                        if !own {
+                            busy_until = Instant::now() + BUSY;
+                            next = next.min(Instant::now() + LOOK);
+                        }
+                    }
                     None => break,
                 },
-                _ = look.tick() => {
+                // While busy it looks anyway, so output need not wake it.
+                () = stirred.notified(), if !busy => {
+                    busy_until = Instant::now() + BUSY;
+                    next = next.min(Instant::now() + LOOK);
+                }
+                () = self.card.tapped() => {
+                    busy_until = Instant::now() + BUSY;
+                    next = Instant::now();
+                }
+                () = sleep_until(next.into()) => {
                     self.follow();
                     self.look_for_dialog();
                     self.deliver();
                     looks = looks.wrapping_add(1);
-                    if looks.is_multiple_of(WATCH) && !self.watch() {
+                    // At rest every look counts.
+                    let rests = !busy && self.can_rest();
+                    if (rests || looks.is_multiple_of(WATCH)) && !self.watch() {
                         break;
                     }
+                    // `watch` may have begun to time something.
+                    let rests = rests && self.can_rest();
+                    next = Instant::now() + if rests { REST } else { LOOK };
                 }
             }
         }

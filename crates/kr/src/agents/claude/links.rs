@@ -41,6 +41,11 @@ impl Links {
         self.watch = Some((Instant::now() + AFTER_COMMAND, true));
     }
 
+    /// A command's new ports are still wanted.
+    pub fn watching(&self) -> bool {
+        self.watch.is_some()
+    }
+
     /// True when it is time to look.
     pub fn due(&mut self) -> bool {
         if self.watch.is_some_and(|(until, _)| Instant::now() > until) {

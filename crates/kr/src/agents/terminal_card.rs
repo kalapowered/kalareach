@@ -71,11 +71,32 @@ struct Up {
     back_only: bool,
     /// The picture that the last key of a phone went in on, and when.
     pressed: Option<(u64, Instant)>,
+    /// A key that `tapped` has taken in and `look` has not.
+    next: Option<Tap>,
 }
 
 impl TerminalCard {
     pub fn up(&self) -> bool {
         self.up.is_some()
+    }
+
+    /// Something waits, and its card comes when it has waited a moment.
+    pub fn coming(&self) -> bool {
+        self.since.is_some() && self.up.is_none()
+    }
+
+    /// Returns when a phone has pressed a key on the card, for a follower that doesn't look often.
+    /// The next `look` takes the key.
+    pub async fn tapped(&mut self) {
+        if let Some(up) = &mut self.up
+            && up.next.is_none()
+        {
+            up.next = up.taps.recv().await;
+            if up.next.is_some() {
+                return;
+            }
+        }
+        std::future::pending().await
     }
 
     /// Call it on every look at the screen. `waits`: what to call it, while something on the screen
@@ -118,7 +139,8 @@ impl TerminalCard {
                 let mut ticket = cx.ask(id, app_name, shown(rows));
                 let taps = ticket.taps();
                 let headline = headline.to_owned();
-                self.up = Some(Up { ticket, taps, headline, seen, back_only, pressed: None });
+                let (pressed, next) = (None, None);
+                self.up = Some(Up { ticket, taps, headline, seen, back_only, pressed, next });
             }
             None => {}
             Some(up) => {
@@ -128,7 +150,7 @@ impl TerminalCard {
                     headline.clone_into(&mut up.headline);
                     up.ticket.show(shown(rows));
                 }
-                while let Ok(tap) = up.taps.try_recv() {
+                while let Some(tap) = up.next.take().or_else(|| up.taps.try_recv().ok()) {
                     match key_bytes(&tap.key, app_cursor) {
                         _ if tap.seen != seen => {
                             let text = "The screen changed. Look again.";
