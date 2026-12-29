@@ -6,6 +6,7 @@
 # kotlinx-coroutines-android. Needs ANDROID_NDK_HOME, version 28 or later for 16 KB pages.
 # With CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true the library obeys KR_TEST_RELAY and KR_TEST_API,
 # which the app sets (setenv) before it makes the Core. Never ship a library built that way.
+# With `check` as the argument, only what shows that the app compiles: arm64, in debug.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -20,8 +21,17 @@ api=31
 # The Kotlin files are read from the library's symbols. The copies for the app are stripped.
 export CARGO_PROFILE_RELEASE_STRIP=false
 
+profile=release
+built=release
+pairs="aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64"
+if [ "${1:-}" = check ]; then
+    profile=dev
+    built=debug
+    pairs=aarch64-linux-android:arm64-v8a
+fi
+
 rm -rf "${out:?}/jniLibs" "${out:?}/kotlin/uniffi" "${out:?}/kotlin/to/kala/reach/core"
-for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
+for pair in $pairs; do
     triple=${pair%:*}
     abi=${pair#*:}
     upper=$(echo "$triple" | tr 'a-z-' 'A-Z_')
@@ -29,14 +39,15 @@ for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
     env "CARGO_TARGET_${upper}_LINKER=$tools/$triple$api-clang" \
         "CC_$lower=$tools/$triple$api-clang" \
         "AR_$lower=$tools/llvm-ar" \
-        cargo rustc --locked -p kr-core --lib --release --target "$triple" --crate-type cdylib
+        cargo rustc --locked -p kr-core --lib --profile "$profile" --target "$triple" \
+        --crate-type cdylib
     mkdir -p "$out/jniLibs/$abi"
     "$tools/llvm-strip" --strip-all -o "$out/jniLibs/$abi/libkr_core.so" \
-        "$target/$triple/release/libkr_core.so"
+        "$target/$triple/$built/libkr_core.so"
 done
 
 cargo run --locked -q -p kr-bindgen -- generate --no-format --language kotlin \
-    --out-dir "$out/kotlin" --library "$target/aarch64-linux-android/release/libkr_core.so"
+    --out-dir "$out/kotlin" --library "$target/aarch64-linux-android/$built/libkr_core.so"
 mkdir -p "$out/kotlin/to/kala/reach/core"
 cp crates/kr-core/android/Android.kt "$out/kotlin/to/kala/reach/core/"
 ls -l "$out"/jniLibs/*/libkr_core.so
