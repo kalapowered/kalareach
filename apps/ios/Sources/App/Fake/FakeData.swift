@@ -227,6 +227,8 @@ enum FakeData {
             return [item(1, .ran(title: "claude", detail: "", state: .open, output: "", more: false,
                                  exit: nil, took: nil, folder: nil), at: 5)]
         }
+        // An empty shell, where the big buttons are.
+        if scenario == "aliases", session == "shell" { return [] }
         return switch session {
         case "claude", "site":
             [
