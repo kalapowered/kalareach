@@ -2,8 +2,8 @@
 
 // The person with the locked phone, for `scripts/push-round.py`: real pushes through Apple from a
 // real `kr` with a real Claude Code, answered from the lock screen with the app closed. The script
-// gives the runner the code in KR_CODE, the number of rounds in KR_ROUNDS, and in KR_EVENTS the file
-// both sides write to and wait on. Without them the test is skipped.
+// gives the runner the code in KR_CODE, in KR_EVENTS the file both sides write to and wait on, and
+// the number of rounds in KR_ROUNDS or of times in KR_TIMES. Without them a test is skipped.
 
 import XCTest
 
@@ -30,18 +30,103 @@ final class PushRound: XCTestCase {
         }
     }
 
+    /// A choice from several, a typed reply, and "Remove" for a phone that was just paired.
+    func testChooseTypeAndRemove() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let code = environment["KR_CODE"], let file = environment["KR_EVENTS"],
+              let times = environment["KR_TIMES"].flatMap(Int.init)
+        else { throw XCTSkip("no desk to try against") }
+        events = file
+        app.launch()
+        pair(code)
+
+        for round in 1...times {
+            act("choose", round, asked: "number \(round)", button: "Green", outcome: "Green")
+        }
+        for round in 1...times {
+            act("type", round, asked: "fruit \(round)", button: "Reply", outcome: "Mango \(round)",
+                typing: "Mango \(round)")
+        }
+        for round in 1...times { remove(round) }
+    }
+
+    /// One answer from the lock screen with the app closed.
+    private func act(_ kind: String, _ round: Int, asked text: String, button name: String, outcome: String,
+                     typing: String? = nil) {
+        app.terminate()
+        lock()
+        note("ready-\(kind)", round)
+        let asked = notification(containing: text)
+        guard asked.waitForExistence(timeout: 90) else { return note("missed-\(kind)", round) }
+        shot("\(kind)\(round)-asks")
+        guard let button = expand(asked, for: name) else {
+            shot("\(kind)\(round)-no-buttons")
+            return note("no-buttons-\(kind)", round)
+        }
+        shot("\(kind)\(round)-buttons")
+        button.tap()
+        if let typing {
+            let field = board.textViews.firstMatch
+            _ = field.waitForExistence(timeout: 5)
+            (field.exists ? field : board.textFields.firstMatch).typeText(typing)
+            shot("\(kind)\(round)-typing")
+            board.buttons["Send"].firstMatch.tap()
+        }
+        let said = notification(containing: outcome)
+        guard said.waitForExistence(timeout: 30) else {
+            shot("\(kind)\(round)-no-outcome")
+            return note("no-outcome-\(kind)", round)
+        }
+        shot("\(kind)\(round)-outcome")
+        note("outcome-\(kind)", round)
+        clear(said)
+    }
+
+    /// A new phone is paired while this one is locked. "Remove" opens the app and removes it.
+    private func remove(_ round: Int) {
+        app.terminate()
+        lock()
+        note("ready-remove", round)
+        let paired = notification(containing: "was just paired")
+        guard paired.waitForExistence(timeout: 90) else { return note("missed-remove", round) }
+        shot("remove\(round)-asks")
+        guard let button = expand(paired, for: "Remove") else {
+            shot("remove\(round)-no-buttons")
+            return note("no-buttons-remove", round)
+        }
+        shot("remove\(round)-buttons")
+        button.tap()
+        guard app.wait(for: .runningForeground, timeout: 20) else { return note("no-outcome-remove", round) }
+        _ = board.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Removed'")).firstMatch
+            .waitForExistence(timeout: 20)
+        shot("remove\(round)-outcome")
+        note("outcome-remove", round)
+        Thread.sleep(forTimeInterval: 3)
+    }
+
+    /// A swipe to the left and "View" open the buttons, as a long press does for a person.
+    private func expand(_ notification: XCUIElement, for name: String) -> XCUIElement? {
+        notification.swipeLeft()
+        let view = board.buttons["View"].firstMatch
+        if view.waitForExistence(timeout: 3) { view.tap() }
+        let button = board.buttons[name].firstMatch
+        return button.waitForExistence(timeout: 5) ? button : nil
+    }
+
+    /// Out of the way, so that the next round's outcome is its own.
+    private func clear(_ notification: XCUIElement) {
+        notification.swipeLeft()
+        let clear = board.buttons["Clear"].firstMatch
+        if clear.waitForExistence(timeout: 3) { clear.tap() }
+    }
+
     private func answer(_ round: Int, allow: Bool) {
         let asked = notification(containing: "r\(round).txt")
         guard asked.waitForExistence(timeout: 60) else { return note("missed", round) }
         note("shown", round)
         if round <= 2 { shot("round\(round)-asks") }
 
-        // A swipe to the left and "View" open the buttons, as a long press does for a person.
-        asked.swipeLeft()
-        let view = board.buttons["View"].firstMatch
-        if view.waitForExistence(timeout: 3) { view.tap() }
-        let button = board.buttons[allow ? "Allow" : "Deny"].firstMatch
-        guard button.waitForExistence(timeout: 5) else {
+        guard let button = expand(asked, for: allow ? "Allow" : "Deny") else {
             shot("round\(round)-no-buttons")
             return note("no-buttons", round)
         }
@@ -56,10 +141,7 @@ final class PushRound: XCTestCase {
         }
         note("outcome", round)
         if round <= 2 { shot("round\(round)-outcome") }
-        // Out of the way, so that the next round's outcome is its own.
-        outcome.swipeLeft()
-        let clear = board.buttons["Clear"].firstMatch
-        if clear.waitForExistence(timeout: 3) { clear.tap() }
+        clear(outcome)
     }
 
     private func pair(_ code: String) {

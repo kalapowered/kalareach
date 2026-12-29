@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 """Real pushes from end to end: a real Claude Code asks, `kr` sends through our server and Apple,
-and the locked simulator answers Allow and Deny in turn with the app closed. Prints a table of times.
+and the locked simulator answers with the app closed.
 
     scripts/push-round.py path/to/kr <simulator id> <built.xctestrun> [rounds]
+    scripts/push-round.py path/to/kr <simulator id> <built.xctestrun> screen path/to/phone [times]
+
+The first answers Allow and Deny in turn and prints a table of times. The second chooses one of
+several answers, types a reply, and taps "Remove" when another phone is paired; `phone` is the
+example of kr-core (`cargo build -p kr-core --example phone`).
 
 It needs `claude` signed in, a booted simulator, and the app and its tests built for it
 (`xcodebuild build-for-testing`). Everything kr keeps goes into a scratch folder.
@@ -11,6 +16,7 @@ It needs `claude` signed in, a booted simulator, and the app and its tests built
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import statistics
 import struct
@@ -79,11 +85,73 @@ def long_turn(r, device):
     subprocess.run(["xcrun", "simctl", "io", device, "screenshot", "/tmp/kr-push-finished.png"], check=False)
 
 
+def screen(r, watch, seen, phone, times):
+    """The choice, the typed reply and "Remove", the test's order."""
+    rows = []
+
+    def done(kind, number, right):
+        ends = [f"{what}-{kind}" for what in ("outcome", "missed", "no-buttons", "no-outcome")]
+        watch(f"end of {kind} {number}", lambda: any(seen(end, number) for end in ends), 90)
+        miss = next((end for end in ends[1:] if seen(end, number)), None)
+        rows.append({"kind": kind, "round": number, "right": right and not miss, "miss": miss})
+        print(rows[-1], flush=True)
+
+    def question(kind, number, text, choices, expected):
+        watch(f"locked phone for {kind} {number}", lambda: seen(f"ready-{kind}", number), 180)
+        mark = r.place()
+        r.say(f"Use the AskUserQuestion tool to ask me one question, '{text}', with the choices {choices}. "
+              "Then reply with only the words I answered.")
+        ask = watch(f"question {number}", lambda: [a for a in r.asks() if text in json.dumps(a)], 90)[0]
+
+        def over():
+            if any(seen(f"{miss}-{kind}", number) for miss in ("missed", "no-buttons")):
+                r.answer(ask, **{"is": "deny"})
+            return not any(a["id"] == ask["id"] for a in r.asks())
+
+        watch(f"answer to {text}", over, 120)
+        r.finished()
+        done(kind, number, expected in r.said_by_claude(mark))
+
+    for number in range(1, times + 1):
+        question("choose", number, f"Which colour, number {number}?", "Red, Green and Blue", "Green")
+    for number in range(1, times + 1):
+        question("type", number, f"Which fruit {number}?", "Apple and Pear", f"Mango {number}")
+
+    for number in range(1, times + 1):
+        watch(f"locked phone for remove {number}", lambda: seen("ready-remove", number), 180)
+        other = Pairing(r.home)
+        code = other.news("code")["code"].replace("-", "")
+        folder = os.path.join(r.scratch, f"other{number}")
+        home = os.path.join(r.scratch, f"other{number}-home")
+        os.makedirs(home)
+        paired = subprocess.run([phone, folder, "pair", code], env={"HOME": home, "PATH": "/usr/bin:/bin"},
+                                capture_output=True, text=True, timeout=90)
+        claude_round.check(paired.returncode == 0, f"the other phone: {paired.stdout[-300:]}")
+        other.news("paired")
+
+        def removed():
+            with open(os.path.join(r.home, "phones.json")) as file:
+                return not any(p["name"] == "Test phone" for p in json.load(file)["phones"])
+
+        watch(f"the other phone removed {number}", lambda: removed() or seen("no-buttons-remove", number)
+              or seen("missed-remove", number), 120)
+        done("remove", number, removed())
+    for row in rows:
+        print(row)
+    good = sum(1 for row in rows if row["right"])
+    print(f"{good} of {len(rows)} right; folder {r.scratch}")
+    return good == 3 * times
+
+
 def main():
     if len(sys.argv) < 4:
         raise SystemExit(__doc__)
     kr, device, built = sys.argv[1:4]
-    rounds = int(sys.argv[4]) if len(sys.argv) > 4 else 20
+    on_screen = len(sys.argv) > 5 and sys.argv[4] == "screen"
+    if on_screen:
+        phone = sys.argv[5]
+        times = int(sys.argv[6]) if len(sys.argv) > 6 else 3
+    rounds = 0 if on_screen else int(sys.argv[4]) if len(sys.argv) > 4 else 20
     r = claude_round.Round(kr)
     events = os.path.join(r.scratch, "events")
     open(events, "w").close()
@@ -115,9 +183,13 @@ def main():
         subprocess.run(["xcrun", "simctl", "uninstall", device, "to.kala.reach"], check=False)
         env = os.environ | {"TEST_RUNNER_KR_CODE": code.replace("-", ""), "TEST_RUNNER_KR_EVENTS": events,
                             "TEST_RUNNER_KR_ROUNDS": str(rounds)}
+        test = "testAnswerFromTheLockScreen"
+        if on_screen:
+            env["TEST_RUNNER_KR_TIMES"] = str(times)
+            test = "testChooseTypeAndRemove"
         runner = subprocess.Popen(
             ["xcodebuild", "test-without-building", "-xctestrun", built, "-destination", f"id={device}",
-             "-only-testing:KalaReachUITests/PushRound"],
+             f"-only-testing:KalaReachUITests/PushRound/{test}"],
             env=env, stdout=open(os.path.join(r.scratch, "runner.log"), "w"), stderr=subprocess.STDOUT)
         pairing.news("paired")
         paired_at = time.time()
@@ -135,6 +207,9 @@ def main():
         r.session = got["session"]
         r.claude()
 
+        if on_screen:
+            phone = shutil.copy(phone, os.path.join(r.scratch, "phone"))
+            all_right = screen(r, watch, seen, phone, times)
         for number in range(1, rounds + 1):
             allow = number % 2 == 1
             watch(f"locked phone for round {number}", lambda: seen("ready", number), 180)
@@ -166,9 +241,11 @@ def main():
                 "outcome": seen("outcome", number) and seen("outcome", number) - seen("tapped", number),
             })
             print(rows[-1], flush=True)
-        long_turn(r, device)
+        if not on_screen:
+            long_turn(r, device)
     finally:
-        report(rows, rounds, r)
+        if not on_screen:
+            report(rows, rounds, r)
         if runner:
             try:
                 runner.wait(60)
@@ -178,7 +255,7 @@ def main():
             r.call(do="close", session=r.session)
             time.sleep(2)
         r.stop_main()
-    if right(rows) != rounds:
+    if (on_screen and not all_right) or right(rows) != rounds:
         raise SystemExit(1)
 
 
