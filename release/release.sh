@@ -23,6 +23,7 @@
 #   BUCKET                the R2 bucket behind the downloads address
 #   WRANGLER              how to call wrangler, with its account set in the environment
 #   BUILD_WRAPPER         a command to put before a heavy local build, or empty
+#   MAC_CHECK_HOST        a Mac reached over ssh where the Mac programs check themselves, or empty
 
 set -euo pipefail
 
@@ -101,6 +102,14 @@ newer() { # a b: a is a later version than b
     [ -z "$2" ] || { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$1" ]; }
 }
 
+# One release at a time: two would build in the same folders and could publish over each other.
+only_one() {
+    mkdir -p "$WORK"
+    # Let go when the script ends, however it ends.
+    exec 9>"$WORK/release.lock"
+    lockf -s -t 0 9 || die "another release is being made"
+}
+
 # Writes <channel>.manifest and <channel>.txt from a manifest body and its files.
 channel_files() { # channel body folder
     local out=$3
@@ -108,6 +117,8 @@ channel_files() { # channel body folder
     sign "$out/$1.body" "$out/$1.manifest"
     jq -r '.version, (.files | to_entries[] | "kr-\(.key).gz \(.value.sha256) \(.value.path)")' "$2" >"$out/$1.txt"
 }
+
+only_one
 
 if [ -n "$promote" ]; then
     mkdir -p "$WORK/promote"
@@ -123,8 +134,8 @@ if [ -n "$promote" ]; then
     newer "$promote" "$at" || die "the stable version is $at already"
     channel_files stable "$out/body" "$out"
     say "Publishing $promote as the stable version"
-    put stable.txt "$out/stable.txt"
     put stable.manifest "$out/stable.manifest"
+    put stable.txt "$out/stable.txt"
     exit 0
 fi
 
@@ -153,7 +164,9 @@ say "kr $version from ${commit:0:12}"
 # The source as it was committed, so nothing of this checkout gets in.
 rm -rf "${WORK:?}/src"
 mkdir -p "$WORK/src"
-git -C "$repo" archive "$commit" | tar -x -C "$WORK/src"
+# Files get the time of now: cargo takes one that is older than its last build for unchanged, and
+# the time of the commit can well be older than that.
+git -C "$repo" archive "$commit" | tar -xm -C "$WORK/src"
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 
 say "Building for macOS"
@@ -177,7 +190,7 @@ say "Building for Linux"
 # The settings are of this computer, so they are filled in here.
 # shellcheck disable=SC2029,SC2087
 git -C "$repo" archive "$commit" |
-    ssh "$BUILD_HOST" "rm -rf '${BUILD_DIR:?}/src' && mkdir -p '$BUILD_DIR/src' && tar -x -C '$BUILD_DIR/src'"
+    ssh "$BUILD_HOST" "rm -rf '${BUILD_DIR:?}/src' && mkdir -p '$BUILD_DIR/src' && tar -xm -C '$BUILD_DIR/src'"
 # shellcheck disable=SC2087
 ssh "$BUILD_HOST" bash -s <<EOF
 set -euo pipefail
@@ -194,12 +207,15 @@ scp -q "$BUILD_HOST:$BUILD_DIR/target/x86_64-unknown-linux-musl/release/kr" "$ou
 scp -q "$BUILD_HOST:$BUILD_DIR/target/aarch64-unknown-linux-musl/release/kr" "$out/bin/linux-aarch64"
 if [ -n "$windows" ]; then
     cp "$windows/kr.exe" "$out/bin/windows-x86_64"
+    found=$(strings -a "$out/bin/windows-x86_64" | grep -cF "$version" || true)
+    [ "$found" -gt 0 ] || die "$windows/kr.exe isn't version $version"
 fi
 
 say "Checking that no folder of a build machine is in them"
 for program in "$out"/bin/*; do
-    ! strings -a "$program" | grep -E "/Users/|/Volumes/|/home/|$BUILD_DIR" | head -3 | grep . ||
-        die "$(basename "$program") has a build folder in it"
+    # All of it is read: a reader that stops early would fail the pipe, and that would pass.
+    found=$(strings -a "$program" | grep -E "/Users/|/Volumes/|/home/|\\\\Users\\\\|$BUILD_DIR" || true)
+    [ -z "$found" ] || die "$(basename "$program") has a build folder in it: $(head -3 <<<"$found")"
 done
 
 say "Signing for macOS"
@@ -216,11 +232,33 @@ run_folder=$(mktemp -d /private/tmp/kr-release.XXXXXX)
 for cpu in aarch64 x86_64; do
     arch=$([ "$cpu" = aarch64 ] && echo arm64 || echo x86_64)
     arch -"$arch" /usr/bin/true 2>/dev/null || continue
-    cp "$out/bin/macos-$cpu" "$run_folder/kr"
-    [ "$(HOME=$run_folder KR_HOME=$run_folder/home "$run_folder/kr" --version)" = "kr $version" ] ||
+    # A name for each: macOS keeps what it knows of a program that ran, by its file.
+    cp "$out/bin/macos-$cpu" "$run_folder/kr-$cpu"
+    [ "$(HOME=$run_folder KR_HOME=$run_folder/home "$run_folder/kr-$cpu" --version)" = "kr $version" ] ||
         die "the program for macOS on $cpu doesn't start"
 done
 rm -rf "${run_folder:?}"
+
+# An update tries a new version before it takes over, but a new installation has no older one to
+# try it with. So the Mac programs run their own check on a real Mac first.
+if [ -n "${MAC_CHECK_HOST:-}" ]; then
+    say "Letting the Mac programs check themselves on $MAC_CHECK_HOST"
+    for cpu in aarch64 x86_64; do
+        arch=$([ "$cpu" = aarch64 ] && echo arm64 || echo x86_64)
+        # shellcheck disable=SC2029
+        if ! ssh "$MAC_CHECK_HOST" "arch -$arch /usr/bin/true" 2>/dev/null; then
+            [ "$cpu" = x86_64 ] || die "$MAC_CHECK_HOST can't be reached. Start it, or unset MAC_CHECK_HOST."
+            echo "  it can't run x86_64 programs"
+            continue
+        fi
+        there=$(ssh "$MAC_CHECK_HOST" 'mktemp -d /private/tmp/kr-check.XXXXXX')
+        scp -q "$out/bin/macos-$cpu" "$MAC_CHECK_HOST:$there/kr"
+        # shellcheck disable=SC2029
+        said=$(ssh "$MAC_CHECK_HOST" "cd '$there' && HOME='$there' KR_HOME='$there/home' ./kr selftest | tail -1; rm -rf '${there:?}'")
+        [ "$said" = "ok $version" ] || die "the program for macOS on $cpu fails its own check on $MAC_CHECK_HOST"
+        echo "  $said on $cpu"
+    done
+fi
 
 say "Notarising"
 rm -rf "${out:?}/notarise"
@@ -250,8 +288,12 @@ jq -cn --arg channel "$channel" --arg version "$version" --argjson files "$files
 sign "$out/body" "$out/dl/$version/manifest"
 channel_files "$channel" "$out/body" "$out/dl"
 # Test machines also get every stable version.
-if [ "$channel" = stable ] && newer "$version" "$(newest_of test)"; then
-    channel_files test "$out/body" "$out/dl"
+if [ "$channel" = stable ]; then
+    # Asked on a line of its own, so that no answer stops the release.
+    test_at=$(newest_of test)
+    if newer "$version" "$test_at"; then
+        channel_files test "$out/body" "$out/dl"
+    fi
 fi
 git -C "$repo" show "$commit:install/install.sh" >"$out/dl/install.sh"
 if git -C "$repo" cat-file -e "$commit:install/install.ps1" 2>/dev/null; then
@@ -281,11 +323,12 @@ for file in "$out/dl/$version"/*; do
 done
 put install.sh "$out/dl/install.sh"
 [ ! -f "$out/dl/install.ps1" ] || put install.ps1 "$out/dl/install.ps1"
-# The lists last, so they only ever name files that are there.
+# The lists last, so they only ever name files that are there. The manifest goes first: whoever
+# installs from the .txt asks for the manifest next.
 for list in "$out"/dl/*.txt; do
     name=$(basename "$list" .txt)
-    put "$name.txt" "$list"
     put "$name.manifest" "$out/dl/$name.manifest"
+    put "$name.txt" "$list"
 done
 
 say "Checking what anybody gets"
