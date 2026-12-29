@@ -98,7 +98,10 @@ async fn serve() -> anyhow::Result<bool> {
         updating.update_machine(|machine| machine.updating = on);
     }));
 
-    attach::all(&hub).await;
+    let missing = attach::all(&hub).await;
+    if !missing.is_empty() {
+        tokio::spawn(attach::keep_trying(hub.clone(), missing));
+    }
     start::restore(&hub, saved).await;
     tokio::spawn(list::keep(hub.clone()));
     hub.list.notify_one();

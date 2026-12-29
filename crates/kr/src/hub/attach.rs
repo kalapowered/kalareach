@@ -10,8 +10,10 @@ use crate::term::View;
 use crate::{paths, system};
 use kr_wire::{Session, SessionKind, SessionState, What};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
+use tokio::time::sleep;
 
 /// What is known about a session before its holder is there.
 #[derive(Default)]
@@ -24,17 +26,36 @@ pub struct Pending {
     pub number: u32,
 }
 
-/// Every holder that has a socket, side by side: one that doesn't answer holds up no other.
-pub async fn all(hub: &Arc<Hub>) {
-    let Ok(sockets) = std::fs::read_dir(paths::sockets()) else { return };
+/// Every holder that has a socket, side by side: one that doesn't answer holds up no other. Gives
+/// back those that are there and couldn't be taken in.
+pub async fn all(hub: &Arc<Hub>) -> Vec<String> {
+    let Ok(sockets) = std::fs::read_dir(paths::sockets()) else { return Vec::new() };
     let mut all = JoinSet::new();
     for socket in sockets.flatten() {
         if let Ok(id) = socket.file_name().into_string() {
             let hub = hub.clone();
-            all.spawn(async move { attach(&hub, &id).await });
+            all.spawn(async move { (!attach(&hub, &id).await).then_some(id) });
         }
     }
-    all.join_all().await;
+    let mut missing = Vec::new();
+    while let Some(one) = all.join_next().await {
+        missing.extend(one.ok().flatten().filter(|id| paths::session_socket(id).exists()));
+    }
+    missing
+}
+
+/// Tries again now and then to take in holders that didn't answer, until they do or are gone.
+pub async fn keep_trying(hub: Arc<Hub>, mut missing: Vec<String>) {
+    while !missing.is_empty() {
+        sleep(Duration::from_secs(60)).await;
+        let mut still = Vec::new();
+        for id in missing {
+            if !attach(&hub, &id).await && paths::session_socket(&id).exists() {
+                still.push(id);
+            }
+        }
+        missing = still;
+    }
 }
 
 /// True if the session is there now.
@@ -61,7 +82,8 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
             return false;
         };
         let Ok(info) = client.info().await else { return false };
-        let left = client.stashed(stash::NAME).await.ok().flatten();
+        // No answer is not the same as nothing kept: what is kept is not to be written over.
+        let Ok(left) = client.stashed(stash::NAME).await else { return false };
         (info, left.and_then(|blob| stash::unpack(&blob)))
     };
     let from = left.as_ref().map_or(From::Start, |left| From::Offset(left.offset));
