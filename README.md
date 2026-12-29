@@ -26,7 +26,7 @@ wget -qO- https://reach.kala.to/install | sh
 
 ## What works where
 
-You will need a computer with macOS 13 or above, or Linux on x86-64 or ARM, and an iPhone with iOS 26 or above, or an Android phone with Android 12 or above. Claude Code, Codex and OpenCode 2 get a Conversation view, and can ask for permissions on your phone. Other programs are shown as terminals.
+You will need a computer with macOS 13 or above, or Linux on x86-64 or ARM, and an iPhone with iOS 26 or above, or an Android phone with Android 12 or above. Every session has a Conversation view and a Terminal view. Claude Code, Codex and OpenCode 2 can also ask for permission on your phone.
 
 ## How safe it is
 
