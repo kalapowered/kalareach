@@ -5,88 +5,72 @@
 
 use super::proto::{FromMain, ToMain};
 use kr_wire::{Call, Got, TermSize};
-use std::io;
+use std::io::{self, BufReader, Read, Write};
 use std::time::Duration;
 
 /// How long the main process has to say hello. A hook may not hold up its agent longer.
 const GREETING: Duration = Duration::from_millis(300);
 
+#[cfg(windows)]
+use kr_hold::windows::pipe::Stream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Stream;
+
 /// A connection to the main process.
 pub struct Main {
-    #[cfg(unix)]
-    stream: std::io::BufReader<std::os::unix::net::UnixStream>,
+    stream: BufReader<Stream>,
 }
 
 #[cfg(unix)]
-mod unix {
-    use super::*;
-    use std::io::{BufReader, Read, Write};
-    use std::os::unix::net::UnixStream;
-
-    impl Main {
-        /// Fails if the main process isn't there or doesn't greet at once.
-        pub fn connect() -> io::Result<Main> {
-            let stream = UnixStream::connect(crate::paths::main_socket())?;
-            stream.set_read_timeout(Some(GREETING))?;
-            stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-            let mut main = Main { stream: BufReader::new(stream) };
-            match main.recv()? {
-                FromMain::Hello { .. } => {
-                    main.wait_for(Some(Duration::from_secs(20)))?;
-                    Ok(main)
-                }
-                _ => Err(io::Error::other("something else answers on the socket")),
-            }
-        }
-
-        /// How long `recv` waits from now on. Nothing means for as long as it takes.
-        pub fn wait_for(&mut self, time: Option<Duration>) -> io::Result<()> {
-            self.stream.get_ref().set_read_timeout(time)
-        }
-
-        pub fn send(&mut self, to: &ToMain) -> io::Result<()> {
-            self.stream.get_mut().write_all(&kr_wire::frame(to))
-        }
-
-        pub fn recv(&mut self) -> io::Result<FromMain> {
-            let mut len = [0; 4];
-            self.stream.read_exact(&mut len)?;
-            let len = u32::from_be_bytes(len) as usize;
-            if len > kr_wire::MAX_FRAME {
-                return Err(io::Error::other("a frame that is too big"));
-            }
-            let json = self.bytes(len)?;
-            kr_wire::unframe(&json).map_err(io::Error::other)
-        }
-
-        pub fn bytes(&mut self, len: usize) -> io::Result<Vec<u8>> {
-            let mut bytes = vec![0; len];
-            self.stream.read_exact(&mut bytes)?;
-            Ok(bytes)
-        }
-    }
+fn open() -> io::Result<Stream> {
+    let stream = Stream::connect(crate::paths::main_socket())?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    Ok(stream)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn open() -> io::Result<Stream> {
+    Stream::connect(&crate::paths::main_socket())
+}
+
 impl Main {
+    /// Fails if the main process isn't there or doesn't greet at once.
     pub fn connect() -> io::Result<Main> {
-        Err(io::Error::other("not built yet"))
+        let mut main = Main { stream: BufReader::new(open()?) };
+        main.wait_for(Some(GREETING))?;
+        match main.recv()? {
+            FromMain::Hello { .. } => {
+                main.wait_for(Some(Duration::from_secs(20)))?;
+                Ok(main)
+            }
+            _ => Err(io::Error::other("something else answers on the socket")),
+        }
     }
 
-    pub fn wait_for(&mut self, _time: Option<Duration>) -> io::Result<()> {
-        Err(io::Error::other("not built yet"))
+    /// How long `recv` waits from now on. Nothing means for as long as it takes.
+    pub fn wait_for(&mut self, time: Option<Duration>) -> io::Result<()> {
+        self.stream.get_mut().set_read_timeout(time)
     }
 
-    pub fn send(&mut self, _to: &ToMain) -> io::Result<()> {
-        Err(io::Error::other("not built yet"))
+    pub fn send(&mut self, to: &ToMain) -> io::Result<()> {
+        self.stream.get_mut().write_all(&kr_wire::frame(to))
     }
 
     pub fn recv(&mut self) -> io::Result<FromMain> {
-        Err(io::Error::other("not built yet"))
+        let mut len = [0; 4];
+        self.stream.read_exact(&mut len)?;
+        let len = u32::from_be_bytes(len) as usize;
+        if len > kr_wire::MAX_FRAME {
+            return Err(io::Error::other("a frame that is too big"));
+        }
+        let json = self.bytes(len)?;
+        kr_wire::unframe(&json).map_err(io::Error::other)
     }
 
-    pub fn bytes(&mut self, _len: usize) -> io::Result<Vec<u8>> {
-        Err(io::Error::other("not built yet"))
+    pub fn bytes(&mut self, len: usize) -> io::Result<Vec<u8>> {
+        let mut bytes = vec![0; len];
+        self.stream.read_exact(&mut bytes)?;
+        Ok(bytes)
     }
 }
 

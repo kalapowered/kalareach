@@ -173,8 +173,16 @@ fn forget_dead(id: &str) {
     }
 }
 
-#[cfg(not(unix))]
-fn forget_dead(_id: &str) {}
+/// The file that stands for the socket, and no pipe: its holder was killed.
+#[cfg(windows)]
+fn forget_dead(id: &str) {
+    let socket = paths::session_socket(id);
+    if kr_hold::windows::pipe::Stream::connect(&socket)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        let _ = std::fs::remove_file(socket);
+    }
+}
 
 /// A name for a conversation whose revisions start from the beginning.
 fn epoch() -> String {

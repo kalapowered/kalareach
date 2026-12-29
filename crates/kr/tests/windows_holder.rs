@@ -44,7 +44,8 @@ impl Session {
             spawn::Stdio { input: Some(&record_out), output: Some(&answer_in), errors: None };
         let kr = PathBuf::from(env!("CARGO_BIN_EXE_kr"));
         let env: Vec<_> = std::env::vars_os().collect();
-        spawn::detached(&kr, &["hold".as_ref()], &env, &self.home, stdio).unwrap();
+        let none = spawn::Console::None;
+        spawn::detached(&kr, &["hold".as_ref()], &env, &self.home, stdio, none).unwrap();
         drop((record_out, answer_in));
         record_in.write_all(&serde_json::to_vec(&start).unwrap()).unwrap();
         drop(record_in);

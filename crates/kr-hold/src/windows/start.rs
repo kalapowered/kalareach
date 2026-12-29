@@ -2,7 +2,7 @@
 
 //! Starting a holder, the same from a window and from the main process.
 
-use super::spawn::{Stdio, detached};
+use super::spawn::{Console, Stdio, detached};
 use crate::{Start, Started};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ pub fn start(start: &Start) -> io::Result<Started> {
         std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\"), PathBuf::from);
     let env: Vec<_> = std::env::vars_os().collect();
     let stdio = Stdio { input: Some(&record_out), output: Some(&answer_in), errors: None };
-    detached(&kr, &["hold".as_ref()], &env, &folder, stdio)?;
+    detached(&kr, &["hold".as_ref()], &env, &folder, stdio, Console::None)?;
     drop((record_out, answer_in));
     // A holder that fails early closes the pipe. Its answer says why.
     let _ = record_in.write_all(&record);

@@ -12,10 +12,12 @@ mod attach;
 mod call;
 pub mod client;
 mod list;
+#[cfg_attr(unix, path = "listen_unix.rs")]
+#[cfg_attr(windows, path = "listen_windows.rs")]
+mod listen;
 mod log;
 mod proto;
 mod run;
-#[cfg(unix)]
 mod serve;
 mod session;
 mod settings;

@@ -6,7 +6,7 @@
 //! All reads and writes are overlapped, because on a handle that isn't, one thread that waits to
 //! read stops another from writing.
 
-use super::sys::{check, integrity, owned, sid_text, user_sid, wide};
+use super::sys::{check, elevated_by_choice, integrity, owned, sid_text, user_sid, wide};
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::Path;
@@ -48,15 +48,22 @@ pub fn name(socket: &Path) -> io::Result<String> {
     Ok(format!(r"\\.\pipe\kalareach-{}-{hash:016x}", user_sid()?))
 }
 
-/// Only this person, and only programs that are trusted as far as this one: a program without
-/// administrator rights can't type into a session that has them.
+/// Only this person. And where somebody chose to run this program as administrator, only programs
+/// that have those rights too: nothing without them can type into such a session.
+///
+/// A login over SSH has administrator rights without anybody choosing that. Its sessions stay
+/// open to the person's other programs, or the phone would never see them.
 pub struct Security {
     attributes: SECURITY_ATTRIBUTES,
 }
 
 impl Security {
     pub fn new() -> io::Result<Security> {
-        let (sid, level) = (user_sid()?, integrity()?);
+        let level = match integrity()? {
+            "HI" | "SI" if !elevated_by_choice() => "ME",
+            level => level,
+        };
+        let sid = user_sid()?;
         // The owner is named, or an administrator's would be the group of administrators.
         let text = wide(format!("O:{sid}D:P(A;;GA;;;{sid})S:(ML;;NWNR;;;{level})"));
         let mut descriptor = std::ptr::null_mut();

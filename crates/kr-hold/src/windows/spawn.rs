@@ -14,11 +14,11 @@ use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, HANDLE,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT,
-    CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetCurrentProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    UpdateProcThreadAttribute,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
 };
 
 /// The list of extra things that a new process gets.
@@ -128,6 +128,16 @@ pub fn environment(env: &[(OsString, OsString)]) -> Vec<u16> {
     block
 }
 
+/// What a detached process has of a console.
+#[derive(Clone, Copy)]
+pub enum Console {
+    /// None at all. It may look at the consoles of others.
+    None,
+    /// One that nobody sees, which the programs that it starts use too. Without it, each of
+    /// those would open a window.
+    Hidden,
+}
+
 /// What a detached process reads from and writes to. Nothing where there is none.
 #[derive(Default)]
 pub struct Stdio<'a> {
@@ -136,15 +146,16 @@ pub struct Stdio<'a> {
     pub errors: Option<&'a dyn AsRawHandle>,
 }
 
-/// Starts a program that lives on when its starter is gone: without a console, out of the job that
-/// would end it with an SSH login, and with no handle but these three. Without the last, a script
-/// that reads what `kr` says would wait as long as the session lives.
+/// Starts a program that lives on when its starter is gone: apart from the starter's console, out
+/// of the job that would end it with an SSH login, and with no handle but these three. Without the
+/// last, a script that reads what `kr` says would wait as long as the session lives.
 pub fn detached(
     program: &Path,
     args: &[&OsStr],
     env: &[(OsString, OsString)],
     folder: &Path,
     stdio: Stdio<'_>,
+    console: Console,
 ) -> io::Result<(OwnedHandle, u32)> {
     let nothing = std::fs::File::options().read(true).write(true).open("NUL")?;
     // Copies that the new process inherits, gone again when this returns.
@@ -173,8 +184,10 @@ pub fn detached(
     let mut line = command_line(program, args);
     let block = environment(env);
     let folder = wide(folder);
-    let flags = DETACHED_PROCESS
-        | CREATE_NEW_PROCESS_GROUP
+    let flags = match console {
+        Console::None => DETACHED_PROCESS,
+        Console::Hidden => CREATE_NO_WINDOW,
+    } | CREATE_NEW_PROCESS_GROUP
         | CREATE_UNICODE_ENVIRONMENT
         | EXTENDED_STARTUPINFO_PRESENT;
     // Not every job lets go, and then this is as much as can be done.
@@ -199,6 +212,54 @@ pub fn detached(
         if made != 0 {
             drop(owned(process.hThread)?);
             return Ok((owned(process.hProcess)?, process.dwProcessId));
+        }
+        let error = io::Error::last_os_error();
+        if breakaway == 0 || error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
+            return Err(error);
+        }
+    }
+    Err(io::ErrorKind::PermissionDenied.into())
+}
+
+/// Starts a program in a console window of its own, on the screen. It gets the handles of that
+/// window, so none are given.
+pub fn new_window(
+    program: &Path,
+    args: &[&OsStr],
+    env: &[(OsString, OsString)],
+    folder: &Path,
+) -> io::Result<()> {
+    // SAFETY: plain data, and all zeroes is its start.
+    let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    startup.StartupInfo.cb =
+        size_of::<windows_sys::Win32::System::Threading::STARTUPINFOW>() as u32;
+    let name = wide(program);
+    let mut line = command_line(program, args);
+    let block = environment(env);
+    let folder = wide(folder);
+    let flags = CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT;
+    for breakaway in [CREATE_BREAKAWAY_FROM_JOB, 0] {
+        // SAFETY: plain data.
+        let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: texts that end in NUL and structures that live through the call.
+        let made = unsafe {
+            CreateProcessW(
+                name.as_ptr(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                flags | breakaway,
+                block.as_ptr().cast(),
+                folder.as_ptr(),
+                &startup.StartupInfo,
+                &mut process,
+            )
+        };
+        if made != 0 {
+            drop(owned(process.hThread)?);
+            drop(owned(process.hProcess)?);
+            return Ok(());
         }
         let error = io::Error::last_os_error();
         if breakaway == 0 || error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {

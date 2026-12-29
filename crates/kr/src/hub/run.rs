@@ -28,7 +28,10 @@ fn run() -> anyhow::Result<()> {
         system::make_private(&folder)?;
     }
     let lock = File::options().create(true).truncate(false).write(true).open(paths::main_lock())?;
-    if lock.try_lock().is_err() {
+    // Windows can't turn one main process into its successor, so that one waits for the lock.
+    if cfg!(windows) && std::env::args().any(|arg| arg == "--replace") {
+        lock.lock()?;
+    } else if lock.try_lock().is_err() {
         // One is running already, and that is what was wanted.
         return Ok(());
     }
@@ -48,11 +51,8 @@ fn run() -> anyhow::Result<()> {
     ran
 }
 
-#[cfg(unix)]
 async fn serve() -> anyhow::Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut stop = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
+    let stop = stop_asked()?;
 
     let settings = settings::load();
     let hub = Hub::new(Machine {
@@ -66,7 +66,7 @@ async fn serve() -> anyhow::Result<()> {
         updating: false,
         settings: MachineSettings { awake_on_battery: settings.awake_on_battery },
     });
-    let listener = super::serve::bind()?;
+    let listener = super::listen::bind()?;
     let saved = list::load();
     hub.remember(&saved);
     tokio::spawn(super::serve::accept(hub.clone(), listener));
@@ -92,8 +92,7 @@ async fn serve() -> anyhow::Result<()> {
     tracing::info!("kr {} runs", update::VERSION);
 
     let new_version = tokio::select! {
-        _ = stop.recv() => false,
-        _ = interrupt.recv() => false,
+        () = stop => false,
         installed = &mut installed => installed.is_ok(),
     };
     // From here on the list of sessions stays as it is, whatever ends now.
@@ -110,9 +109,33 @@ async fn serve() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-async fn serve() -> anyhow::Result<()> {
-    anyhow::bail!("not built yet")
+/// Somebody wants the main process to end.
+#[cfg(unix)]
+fn stop_asked() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut stop = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = stop.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+}
+
+#[cfg(windows)]
+fn stop_asked() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::windows::{ctrl_c, ctrl_logoff, ctrl_shutdown};
+    let mut asked = system::asked("stop")?;
+    let (mut interrupt, mut logoff, mut shutdown) = (ctrl_c()?, ctrl_logoff()?, ctrl_shutdown()?);
+    Ok(async move {
+        tokio::select! {
+            _ = asked.recv() => {}
+            _ = interrupt.recv() => {}
+            _ = logoff.recv() => {}
+            _ = shutdown.recv() => {}
+        }
+    })
 }
 
 /// Keeps the computer awake while something runs or waits for an answer.

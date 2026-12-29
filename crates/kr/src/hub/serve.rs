@@ -2,31 +2,20 @@
 
 //! The local socket of the main process. It is only for this person.
 
+use super::listen::{Listener, Stream};
 use super::proto::{FromMain, ToMain};
 use super::session::{Hook, HookReply, Mail};
 use super::{Hub, Who, attach};
-use crate::paths;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::time::timeout;
 
-pub fn bind() -> io::Result<UnixListener> {
-    let socket = paths::main_socket();
-    // Left by a main process that was killed. The lock says that no other one runs.
-    let _ = std::fs::remove_file(&socket);
-    let listener = UnixListener::bind(&socket)?;
-    crate::system::make_private(&socket)?;
-    Ok(listener)
-}
-
-pub async fn accept(hub: Arc<Hub>, listener: UnixListener) {
+pub async fn accept(hub: Arc<Hub>, mut listener: Listener) {
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => {
+            Ok(stream) => {
                 tokio::spawn(client(hub.clone(), stream));
             }
             Err(error) => {
@@ -37,14 +26,8 @@ pub async fn accept(hub: Arc<Hub>, listener: UnixListener) {
     }
 }
 
-async fn client(hub: Arc<Hub>, stream: UnixStream) {
-    // The folder keeps others out already. This holds also if somebody opens the folder up.
-    // SAFETY: getuid has no conditions.
-    let me = unsafe { libc::getuid() };
-    if !stream.peer_cred().is_ok_and(|peer| peer.uid() == me) {
-        return;
-    }
-    let (read, mut write) = stream.into_split();
+async fn client(hub: Arc<Hub>, stream: Stream) {
+    let (read, mut write) = tokio::io::split(stream);
     let mut read = BufReader::new(read);
     let hello = FromMain::Hello { version: crate::update::VERSION.to_owned() };
     if say(&mut write, &hello).await.is_err() {
@@ -57,12 +40,12 @@ async fn client(hub: Arc<Hub>, stream: UnixStream) {
     }
 }
 
-async fn say(write: &mut OwnedWriteHalf, from: &FromMain) -> io::Result<()> {
+async fn say(write: &mut WriteHalf<Stream>, from: &FromMain) -> io::Result<()> {
     write.write_all(&kr_wire::frame(from)).await
 }
 
 /// The next frame, or nothing when the other side is done.
-async fn hear(read: &mut BufReader<OwnedReadHalf>) -> Option<ToMain> {
+async fn hear(read: &mut BufReader<ReadHalf<Stream>>) -> Option<ToMain> {
     let len = read.read_u32().await.ok()? as usize;
     if len > kr_wire::MAX_FRAME {
         return None;
@@ -73,7 +56,7 @@ async fn hear(read: &mut BufReader<OwnedReadHalf>) -> Option<ToMain> {
 }
 
 /// Ends when the other side closes the connection.
-async fn gone(read: &mut BufReader<OwnedReadHalf>) {
+async fn gone(read: &mut BufReader<ReadHalf<Stream>>) {
     let mut byte = [0; 1];
     let _ = read.read(&mut byte).await;
 }
@@ -81,8 +64,8 @@ async fn gone(read: &mut BufReader<OwnedReadHalf>) {
 async fn answer(
     hub: &Arc<Hub>,
     to: ToMain,
-    read: &mut BufReader<OwnedReadHalf>,
-    write: &mut OwnedWriteHalf,
+    read: &mut BufReader<ReadHalf<Stream>>,
+    write: &mut WriteHalf<Stream>,
 ) -> io::Result<()> {
     match to {
         ToMain::Status => {
