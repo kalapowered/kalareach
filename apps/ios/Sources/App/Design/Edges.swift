@@ -7,13 +7,13 @@ import SwiftUI
 extension View {
     /// What stands at the bottom of a page gets a band of its own, down to the screen's edge: a row
     /// fades out above it and never shows through or beside it, and the end of the list scrolls clear.
-    func bottomBand() -> some View {
+    func bottomBand(_ ground: Color = .ground) -> some View {
         padding(.top, 24)
             .background {
                 VStack(spacing: 0) {
-                    LinearGradient(colors: [Color.ground.opacity(0), Color.ground], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [ground.opacity(0), ground], startPoint: .top, endPoint: .bottom)
                         .frame(height: 24)
-                    Color.ground
+                    ground
                 }
                 .ignoresSafeArea()
             }

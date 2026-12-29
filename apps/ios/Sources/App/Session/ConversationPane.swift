@@ -178,7 +178,8 @@ private struct ItemList: View {
                     WorkingLine(name: session?.displayName ?? "", since: since)
                 }
                 if let name = model.startingName(store.ref) {
-                    StartingLine(name: name, openTerminal: openTerminal)
+                    // Not beside a card: that already says what it waits for.
+                    if model.cards(for: store.ref).isEmpty { StartingLine(name: name, openTerminal: openTerminal) }
                 } else if !store.loaded, store.items.isEmpty {
                     QuietLine(text: "Getting the conversation", busy: true)
                         .frame(maxWidth: .infinity)

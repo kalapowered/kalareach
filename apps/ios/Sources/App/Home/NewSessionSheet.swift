@@ -240,8 +240,7 @@ struct NewSessionSheet: View {
         }
         .padding(.horizontal, Space.page)
         .padding(.bottom, Space.xs)
-        .padding(.top, Space.xs)
-        .background(Color.sheet)
+        .bottomBand(.sheet)
     }
 
     private func begin() {
