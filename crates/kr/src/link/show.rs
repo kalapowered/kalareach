@@ -129,7 +129,7 @@ pub async fn show_pairing(
                         due = false;
                     }
                     println!("\r\x1b[2K  {text}");
-                    lines += 1;
+                    lines += text.lines().count();
                 }
                 None => {
                     println!("\r\x1b[2K  KalaReach stopped before a phone was paired.");

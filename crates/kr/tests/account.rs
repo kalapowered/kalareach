@@ -14,7 +14,7 @@ mod machine;
 use kr_core::*;
 use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
 use kr_net::{
-    CanGetIn, Frames, JoinError, Me, address, answer, dial, send, show_grant, sign_grant,
+    CanGetIn, Code, Frames, JoinError, Me, address, answer, dial, send, show_grant, sign_grant,
 };
 use kr_net::{sign_removal, testing};
 use kr_wire::{Door, Event, Grant, Hello, JOIN_ALPN, Join, MAX_JOIN_FRAME, Open, Removal};
@@ -228,8 +228,8 @@ async fn mistyped(phone: &Phone, machine: &Machine, computer: &str, typed: &str)
 }
 
 /// Whether the computer refuses an app that shows no digits of its own, and what `kr pair` says.
-async fn an_old_app(machine: &Machine, computer: &str, account: &str) -> String {
-    let mut pair = showing(machine);
+async fn an_old_app(machine: &Machine, computer: &str, account: &str) -> (String, Socket, Code) {
+    let (mut pair, code) = machine.show_code();
     let endpoint = endpoint(&SecretKey::generate(), &[]).await;
     let computer: EndpointId = computer.parse().expect("a key");
     let connection = endpoint.connect(address(computer), JOIN_ALPN).await.expect("connects");
@@ -240,9 +240,15 @@ async fn an_old_app(machine: &Machine, computer: &str, account: &str) -> String 
     let mut from = kr_net::Frames::new(from);
     let answer = from.next_within::<Join>(MAX_JOIN_FRAME).await;
     assert!(matches!(answer, Ok(Some(Join::No { .. }))), "it went on: {answer:?}");
-    let why = failed(&mut pair);
+    let why = loop {
+        let news = read(&mut pair).expect("news from kr pair")["news"].clone();
+        assert_ne!(news["news"], "failed", "kr pair ended, and its code with it");
+        if news["news"] == "trouble" {
+            break news["text"].as_str().expect("words").to_owned();
+        }
+    };
     endpoint.close().await;
-    why
+    (why, pair, code)
 }
 
 /// The digits that the computer's screen shows.
@@ -516,7 +522,7 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
         assert_eq!(phones(&machine), 0, "{typed:?} let the phone in");
     }
     let account = testing::book().account(EMAIL).id.clone();
-    let why = an_old_app(&machine, &computer, &account).await;
+    let (why, ..) = an_old_app(&machine, &computer, &account).await;
     assert!(why.contains("too old"), "{why}");
     assert_eq!(phones(&machine), 0);
 
@@ -714,6 +720,25 @@ async fn a_server_that_calls_a_removed_phone_a_computer_does_not_hide_it() {
     }
     new.core.remove_device(lost.id()).await.expect("removed");
     wait("the lost phone to be cut off", || phones(&machine) == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kr_pair_keeps_its_code_for_an_app_that_is_too_old_to_be_added() {
+    const OWNER: &str = "ike@example.com";
+    let machine = Machine::start();
+    sign_in_machine(&machine, OWNER);
+    let phone = Phone::new(&machine, "phone", "Max's iPhone", Arc::default());
+    phone.sign_in_as(OWNER).await;
+    looked("the computer", &phone, |card| card.devices.iter().any(|d| d.computer)).await;
+    let computer = phone.account().devices.iter().find(|d| d.computer).expect("it").id.clone();
+    let account = testing::book().account(OWNER).id.clone();
+
+    let (why, mut pair, code) = an_old_app(&machine, &computer, &account).await;
+    assert!(why.contains("too old"), "{why}");
+    assert!(why.lines().all(|line| line.len() <= 78), "{why}");
+    phone.core.pair(code.link(), phone.seen.clone()).await.expect("the code still works");
+    paired(&mut pair);
+    assert_eq!(phones(&machine), 1);
 }
 
 /// A phone is removed from another one while the computer is off and hasn't said who is in it, as

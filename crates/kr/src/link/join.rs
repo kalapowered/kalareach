@@ -135,9 +135,10 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
     // A bare yes would let in whoever asked first, so an app that shows no digits to type isn't
     // added this way.
     if !shows {
-        let text = "That phone's KalaReach is too old to be added this way. Update it, \
-                    or scan the code that kr pair shows.";
-        let _ = news.send(PairNews::Failed { text: text.to_owned() }).await;
+        // `kr pair` stays, with its code for that phone to scan. Two lines, to fit 80 columns.
+        let text = "That phone's KalaReach is too old to be added this way. Update it,\n  \
+                    or scan the code above.";
+        let _ = news.send(PairNews::Trouble { text: text.to_owned() }).await;
         return stream.refuse(JoinRefused::NotWaiting).await;
     }
     let machine = link.inner.hub.machine();
