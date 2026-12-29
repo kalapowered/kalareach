@@ -56,7 +56,7 @@ install_kalareach() {
     trap 'rm -rf "$work"' EXIT
     trap 'exit 130' HUP INT TERM
 
-    # Until there is a first tried version, everybody gets the test ones, and stays with them.
+    # Where there is no stable list, take the test one, and stay with it.
     channel=${KR_CHANNEL:-stable}
     if ! fetch "$downloads/$channel.txt" "$work/list" 2>/dev/null; then
         channel='test'

@@ -33,7 +33,7 @@ function Install-KalaReach {
             Invoke-WebRequest -UseBasicParsing -Uri $address -OutFile (Join-Path $work $file)
         }
 
-        # Until there is a first tried version, everybody gets the test ones, and stays with them.
+        # Where there is no stable list, take the test one, and stay with it.
         $channel = if ($env:KR_CHANNEL) { $env:KR_CHANNEL } else { 'stable' }
         try { fetch "$downloads/$channel.txt" 'list' }
         catch {
