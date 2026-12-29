@@ -151,7 +151,6 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         view,
         size: info.size,
         old: info.next,
-        from_window: info.from_window,
         by_kr: !info.from_window && !info.own_window,
         resumed,
         startup: pending.startup,

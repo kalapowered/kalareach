@@ -224,8 +224,8 @@ pub(super) struct Start {
     pub size: TermSize,
     /// Output before this offset was printed before this task came.
     pub old: u64,
-    pub from_window: bool,
-    /// The main process started it, so macOS takes what runs in it for `kr`.
+    /// The main process started it without a window, so macOS takes what runs in it for `kr`,
+    /// and closing no window ends it.
     pub by_kr: bool,
     pub resumed: Option<stash::Resumed>,
     pub startup: Option<String>,
@@ -253,7 +253,6 @@ pub(super) struct Task {
     /// The shell prints our marks.
     marked: bool,
     old: u64,
-    from_window: bool,
     by_kr: bool,
     /// What the module for this program said that it needs to go on.
     resume: Option<(String, Vec<u8>)>,
@@ -325,7 +324,6 @@ impl Task {
             command,
             marked,
             old: start.old,
-            from_window: start.from_window,
             by_kr: start.by_kr,
             resume,
             startup: start.startup,
@@ -344,7 +342,7 @@ impl Task {
 
     pub async fn run(mut self) {
         if let Ok(info) = self.cx.hold.info().await {
-            if self.from_window && info.desk.window {
+            if !self.by_kr && info.desk.window {
                 self.recheck = Some(Instant::now() + WINDOW_DUE + Duration::from_millis(500));
             }
             self.at_the_desk(info.desk);
@@ -586,9 +584,9 @@ impl Task {
     }
 
     fn consider_leaving(&mut self) {
-        let unwatched = self.from_window
-            && !self.desk.window
-            && self.cx.hub.lookers(&self.cx.session).is_empty();
+        // Also the windows that were opened for a phone: closing one is closing a window.
+        let unwatched =
+            !self.by_kr && !self.desk.window && self.cx.hub.lookers(&self.cx.session).is_empty();
         match unwatched {
             true => {
                 self.leave.get_or_insert(Instant::now() + LEAVE);
