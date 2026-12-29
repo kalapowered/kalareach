@@ -14,6 +14,7 @@
 pub mod apps;
 pub mod claude;
 pub mod codex;
+pub mod opencode;
 mod screen;
 mod shell;
 mod typing;
@@ -21,6 +22,7 @@ pub mod which;
 
 pub use claude::Claude;
 pub use codex::Codex;
+pub use opencode::OpenCode;
 pub use screen::Screen;
 pub use shell::Shell;
 pub use typing::{file_name, quote, type_in, typed, with_files};
@@ -39,6 +41,7 @@ pub enum Front {
     Screen(Screen),
     Claude(Claude),
     Codex(Codex),
+    OpenCode(OpenCode),
 }
 
 macro_rules! each {
@@ -48,6 +51,7 @@ macro_rules! each {
             Front::Screen($module) => $do,
             Front::Claude($module) => $do,
             Front::Codex($module) => $do,
+            Front::OpenCode($module) => $do,
         }
     };
 }
@@ -66,6 +70,7 @@ impl Front {
             Front::Shell(shell) => shell.say(cx, text, files, when).await,
             Front::Screen(screen) => screen.say(cx, text, files, when).await,
             Front::Codex(codex) => codex.say(cx, text, files, when).await,
+            Front::OpenCode(opencode) => opencode.say(cx, text, files, when).await,
         };
         // Whoever asked may be gone, and that is fine.
         let _ = done.send(got);
@@ -116,6 +121,8 @@ impl Front {
             Front::Screen(screen) => screen.restore(cx, blob),
             Front::Claude(claude) => claude.restore(blob),
             Front::Codex(_) => {}
+            // It has nothing to get back: the server has it all.
+            Front::OpenCode(_) => {}
         }
     }
 
@@ -127,6 +134,8 @@ impl Front {
             Front::Claude(claude) => claude.shown(view),
             // It publishes what it knows as soon as it has joined `kr codex`.
             Front::Codex(_) => {}
+            // Its palette goes out when it has found the conversation on the screen.
+            Front::OpenCode(_) => {}
         }
     }
 }
@@ -139,6 +148,9 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool) -> Option<Fron
     }
     if let Some(group) = codex::ours(program) {
         return Some(Front::Codex(Codex::new(cx, group)));
+    }
+    if let Some(group) = opencode::ours(program) {
+        return Some(Front::OpenCode(OpenCode::new(cx, group)));
     }
     let shows = full_screen || app.is_some() || reads_itself(program);
     shows.then(|| Front::Screen(Screen::new(&program.name)))

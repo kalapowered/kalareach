@@ -30,9 +30,11 @@ pub fn name(path: &Path, args: &[String]) -> String {
     if let Some(known) = package(path.to_string_lossy().as_ref()) {
         return known.to_owned();
     }
-    // `kr codex` stands in for the program that it names.
-    if (first == "kr" || first == "kr.exe") && args.get(1).is_some_and(|word| word == "codex") {
-        return "codex".to_owned();
+    // `kr codex` and `kr opencode` stand in for the program that they name.
+    if (first == "kr" || first == "kr.exe")
+        && let Some(word) = args.get(1).filter(|word| *word == "codex" || *word == "opencode")
+    {
+        return word.clone();
     }
     let runtime = RUNTIMES.iter().any(|runtime| first == *runtime || *exe == **runtime);
     if runtime && let Some(script) = script(args) {
@@ -93,6 +95,8 @@ mod tests {
             ("/u/.local/share/claude/versions/2.1.0", &["claude"], "claude"),
             ("/u/.local/share/claude/versions/2.1.0", &["/u/.local/bin/sr-claude"], "claude"),
             ("/usr/bin/python3", &["python3", "-m", "aider"], "aider"),
+            ("/u/.kalareach/bin/kr", &["kr", "opencode", "mini"], "opencode"),
+            ("/u/.kalareach/bin/kr", &["opencode"], "opencode"),
             ("/usr/bin/python3", &["python3", "-c", "import time"], "python3"),
             ("/opt/x/Python.app/Contents/MacOS/Python", &["/opt/x/MacOS/Python", "-q"], "python3"),
             ("/u/.kalareach/bin/kr", &["kr", "codex", "resume"], "codex"),

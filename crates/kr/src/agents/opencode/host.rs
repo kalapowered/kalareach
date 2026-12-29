@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! `kr opencode`'s side of the socket that the main process joins.
+
+use super::link::{Down, Up};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{mpsc, watch};
+
+#[derive(Clone)]
+pub struct Host {
+    pub instance: String,
+    /// Where the server is reached: the proxy.
+    pub url: String,
+    pub password: String,
+    pub folder: String,
+    /// The conversation on the screen.
+    pub screen: watch::Receiver<Option<String>>,
+    /// Asked to show another conversation.
+    pub show: mpsc::UnboundedSender<String>,
+}
+
+impl Host {
+    pub async fn run(self, listener: UnixListener) {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(self.clone().serve(stream));
+        }
+    }
+
+    async fn serve(mut self, stream: UnixStream) {
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        let mut up = Some(Up::Hello {
+            instance: self.instance.clone(),
+            url: self.url.clone(),
+            password: self.password.clone(),
+            folder: self.folder.clone(),
+        });
+        self.screen.mark_changed();
+        loop {
+            if let Some(up) = up.take() {
+                let Ok(mut line) = serde_json::to_string(&up) else { continue };
+                line.push('\n');
+                if write.write_all(line.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+            tokio::select! {
+                changed = self.screen.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let session = self.screen.borrow_and_update().clone();
+                    up = session.map(|session| Up::Screen { session });
+                }
+                line = lines.next_line() => {
+                    let Ok(Some(line)) = line else { return };
+                    if let Ok(Down::Show { session }) = serde_json::from_str(&line) {
+                        let _ = self.show.send(session);
+                    }
+                }
+            }
+        }
+    }
+}

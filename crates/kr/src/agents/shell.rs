@@ -5,7 +5,7 @@
 //! A command starts only at the mark for it, so a prompt that redraws adds nothing.
 
 mod files;
-mod links;
+pub(super) mod links;
 mod palette;
 mod run;
 

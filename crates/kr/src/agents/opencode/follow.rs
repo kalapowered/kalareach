@@ -1,0 +1,688 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Follows one `kr opencode`: what its server says becomes the conversation, the state, the asks
+//! and the palette of the session.
+
+use super::api::Api;
+use super::items::{self, Shown, Tool};
+use super::link::{Down, Up};
+use super::palette::{self, Catalog, Now};
+use super::shared::Shared;
+use super::turns::Turns;
+use crate::agents::shell::links::Links;
+use crate::hub::{Cx, now};
+use kr_wire::What;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+use tokio::task::{AbortHandle, JoinSet};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+
+/// How often text that is being written reaches the phones.
+const FLUSH: Duration = Duration::from_millis(150);
+/// How often the output of a running command is read.
+const OUTPUT_EVERY: Duration = Duration::from_millis(700);
+/// The most of a running command's output that is kept.
+const OUTPUT: usize = 256 * 1024;
+/// The server loads what there is to pick from over a few events. This long after the first of
+/// them, it is read once.
+const SOON: Duration = Duration::from_millis(300);
+
+/// What the module's own tasks bring back.
+enum News {
+    /// The event stream is open, or open again: what happened before it is read from the server.
+    Open,
+    Event(Value),
+    /// About the conversation that came to the screen.
+    Session(Value),
+    History {
+        session: String,
+        messages: Vec<Value>,
+        inbox: Vec<Value>,
+    },
+    Output {
+        call: String,
+        output: String,
+    },
+    Catalog(Catalog),
+}
+
+/// A tool call that goes on.
+#[derive(Default)]
+struct Call {
+    name: String,
+    input: Value,
+    metadata: Value,
+    started: Option<Instant>,
+    /// Reads its output while it runs.
+    watch: Option<AbortHandle>,
+}
+
+struct Follow {
+    cx: Cx,
+    shared: Arc<Shared>,
+    api: Option<Api>,
+    /// The conversation on the screen, or the one that is about to be.
+    wanted: Option<String>,
+    /// Another conversation was shown before, so the next one starts with a note.
+    switched: u32,
+    note: bool,
+    title: String,
+    turns: Turns,
+    /// What the agent said last, for the line of a finished turn.
+    words: String,
+    /// The text of the messages that are being written, by item id.
+    texts: HashMap<String, String>,
+    dirty: HashSet<String>,
+    flush: Option<Instant>,
+    calls: HashMap<String, Call>,
+    /// What the person said that waits in OpenCode's queue.
+    queued: HashMap<String, What>,
+    /// Events of the conversation that wait until its history is in.
+    loading: Option<Vec<Value>>,
+    catalog: Catalog,
+    /// When to read the catalog again.
+    stale: Option<Instant>,
+    links: Links,
+    /// The task that reads the event stream.
+    listening: Option<AbortHandle>,
+    tasks: JoinSet<()>,
+    news: mpsc::UnboundedSender<News>,
+}
+
+/// Runs until `kr opencode` is gone. `show` names a conversation that this module put on the
+/// screen itself.
+pub async fn follow(
+    cx: Cx,
+    group: u32,
+    shared: Arc<Shared>,
+    mut show: mpsc::UnboundedReceiver<String>,
+) {
+    let (news, mut inbox) = mpsc::unbounded_channel();
+    let mut follow = Follow {
+        turns: Turns::new(cx.clone(), shared.clone()),
+        cx,
+        shared,
+        api: None,
+        wanted: None,
+        switched: 0,
+        note: false,
+        title: String::new(),
+        words: String::new(),
+        texts: HashMap::new(),
+        dirty: HashSet::new(),
+        flush: None,
+        calls: HashMap::new(),
+        queued: HashMap::new(),
+        loading: None,
+        catalog: Catalog::default(),
+        stale: None,
+        links: Links::default(),
+        listening: None,
+        tasks: JoinSet::new(),
+        news,
+    };
+    // `kr opencode` makes its socket before it starts anything, so this is short unless it is gone.
+    while let Some((read, mut write)) = connect(group).await {
+        let (out, mut outbox) = mpsc::channel::<Down>(16);
+        follow.shared.state().out = Some(out);
+        let mut writing = JoinSet::new();
+        writing.spawn(async move {
+            while let Some(down) = outbox.recv().await {
+                let Ok(mut line) = serde_json::to_string(&down) else { continue };
+                line.push('\n');
+                if write.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut lines = BufReader::new(read).lines();
+        loop {
+            tokio::select! {
+                line = lines.next_line() => match line {
+                    Ok(Some(line)) => follow.up(&line),
+                    _ => break,
+                },
+                Some(news) = inbox.recv() => follow.news(news),
+                Some(session) = show.recv() => follow.screen(session),
+                () = at(follow.flush) => follow.flush(),
+                () = at(follow.stale) => follow.load_catalog(),
+                () = follow.turns.next() => follow.publish(),
+                Some(_) = follow.tasks.join_next() => {}
+            }
+        }
+        follow.disconnected();
+    }
+}
+
+async fn at(when: Option<Instant>) {
+    match when {
+        Some(when) => sleep_until(when).await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(unix)]
+async fn connect(
+    group: u32,
+) -> Option<(tokio::net::unix::OwnedReadHalf, tokio::net::unix::OwnedWriteHalf)> {
+    let socket = super::link::socket(group);
+    let trying = async {
+        loop {
+            if let Ok(stream) = tokio::net::UnixStream::connect(&socket).await {
+                return stream.into_split();
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), trying).await.ok()
+}
+
+#[cfg(windows)]
+async fn connect(_group: u32) -> Option<(tokio::io::Empty, tokio::io::Sink)> {
+    None
+}
+
+/// Reads the server's events for as long as anybody wants them.
+async fn listen(api: Api, news: mpsc::UnboundedSender<News>) {
+    loop {
+        if let Some(mut events) = api.events().await {
+            if news.send(News::Open).is_err() {
+                return;
+            }
+            while let Some(event) = events.next().await {
+                if news.send(News::Event(event)).is_err() {
+                    return;
+                }
+            }
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+impl Follow {
+    fn up(&mut self, line: &str) {
+        match serde_json::from_str::<Up>(line) {
+            Ok(Up::Hello { instance, url, password, folder }) => {
+                let Some(api) = Api::new(&url, password, folder) else { return };
+                self.turns.instance = instance;
+                self.api = Some(api.clone());
+                self.shared.state().api = Some(api.clone());
+                if let Some(old) = self.listening.take() {
+                    old.abort();
+                }
+                self.listening = Some(self.tasks.spawn(listen(api, self.news.clone())));
+            }
+            Ok(Up::Screen { session }) => self.screen(session),
+            Ok(Up::Unknown) | Err(_) => {}
+        }
+    }
+
+    fn disconnected(&mut self) {
+        let mut state = self.shared.state();
+        state.api = None;
+        state.out = None;
+    }
+
+    /// Another conversation came to the screen. It takes over once we know what it is.
+    fn screen(&mut self, session: String) {
+        self.wanted = Some(session.clone());
+        if self.shared.state().session.as_deref() == Some(session.as_str()) {
+            return;
+        }
+        let Some(api) = self.api.clone() else { return };
+        let news = self.news.clone();
+        self.tasks.spawn(async move {
+            if let Ok(info) = api.get(&format!("/api/session/{session}")).await {
+                let _ = news.send(News::Session(info));
+            }
+        });
+    }
+
+    fn news(&mut self, news: News) {
+        match news {
+            News::Open => self.open(),
+            News::Event(event) => self.event(event),
+            News::Session(info) => self.session(&info),
+            News::History { session, messages, inbox } => self.history(&session, messages, inbox),
+            News::Output { call, output } => self.output(&call, &output),
+            News::Catalog(catalog) => {
+                {
+                    let mut state = self.shared.state();
+                    state.commands = catalog.commands.clone();
+                    state.skills = catalog.skills.clone();
+                }
+                self.catalog = catalog;
+                self.publish();
+            }
+        }
+    }
+
+    /// The events start again here, so what they would have told us is read once.
+    fn open(&mut self) {
+        if let Some(api) = self.api.clone() {
+            self.turns.reload(api);
+        }
+        self.load();
+        self.load_catalog();
+    }
+
+    /// The conversation that was asked about, unless it is a helper's, which stays in its parent's.
+    fn session(&mut self, info: &Value) {
+        let Some(id) = info["id"].as_str() else { return };
+        if self.wanted.as_deref() != Some(id) || info["parentID"].is_string() {
+            return;
+        }
+        let before = {
+            let mut state = self.shared.state();
+            state.agent = info["agent"].as_str().unwrap_or("build").to_owned();
+            state.model = model_of(&info["model"]);
+            state.session.replace(id.to_owned())
+        };
+        if before.as_deref() == Some(id) {
+            return;
+        }
+        if before.is_some() {
+            self.switched += 1;
+        }
+        self.note = self.switched > 0;
+        self.title = info["title"].as_str().unwrap_or_default().to_owned();
+        self.texts.clear();
+        self.dirty.clear();
+        self.calls.clear();
+        self.queued.clear();
+        self.words.clear();
+        self.turns.shown();
+        self.load();
+        self.load_catalog();
+        self.publish();
+    }
+
+    /// Reads the conversation on the screen. Its events wait until that is done.
+    fn load(&mut self) {
+        let session = self.shared.state().session.clone();
+        let (Some(api), Some(session)) = (self.api.clone(), session) else { return };
+        self.loading = Some(Vec::new());
+        let news = self.news.clone();
+        self.tasks.spawn(async move {
+            let path = format!("/api/session/{session}");
+            let (of_messages, of_inbox) = (format!("{path}/message"), format!("{path}/inbox"));
+            let newest = [("limit", "200"), ("order", "desc")];
+            let (messages, inbox) =
+                tokio::join!(api.search(&of_messages, &newest), api.search(&of_inbox, &[]));
+            let (messages, inbox) = (messages.unwrap_or_default(), inbox.unwrap_or_default());
+            let _ = news.send(News::History { session, messages, inbox });
+        });
+    }
+
+    fn history(&mut self, session: &str, messages: Vec<Value>, inbox: Vec<Value>) {
+        if self.shared.state().session.as_deref() != Some(session) {
+            return;
+        }
+        let folder = self.folder();
+        if std::mem::take(&mut self.note) {
+            let text = match messages.is_empty() {
+                true => "New conversation".to_owned(),
+                false => format!("Resumed: {}", self.title),
+            };
+            let what = What::Note { text, bad: false };
+            self.cx.put(format!("switch-{}-{session}", self.switched), what);
+        }
+        // The server gives the newest first.
+        for message in messages.iter().rev() {
+            let at = message["time"]["created"].as_u64().unwrap_or_else(now);
+            let running = message["type"] == "assistant" && message["time"]["completed"].is_null();
+            if running {
+                self.going_on(message);
+            }
+            for shown in items::message(message, &folder) {
+                if let What::Wrote { text, .. } = &shown.what {
+                    self.words = items::line(text, 120);
+                }
+                self.put_at(shown, at);
+            }
+        }
+        for waiting in inbox.iter().filter(|waiting| waiting["type"] == "user") {
+            if let Some(id) = waiting["id"].as_str() {
+                self.said(id, &waiting["payload"], waiting["delivery"] == "queue");
+            }
+        }
+        for event in self.loading.take().unwrap_or_default() {
+            self.event(event);
+        }
+        self.publish();
+    }
+
+    /// Keeps what the live events of an unfinished message will add to.
+    fn going_on(&mut self, message: &Value) {
+        let Some(id) = message["id"].as_str() else { return };
+        let mut texts = 0;
+        for content in message["content"].as_array().into_iter().flatten() {
+            match content["type"].as_str() {
+                Some("text") => {
+                    let text = content["text"].as_str().unwrap_or_default().to_owned();
+                    self.texts.insert(items::part(id, 't', texts), text);
+                    texts += 1;
+                }
+                Some("tool") if content["state"]["status"] == "running" => {
+                    let call = Call {
+                        name: content["name"].as_str().unwrap_or_default().to_owned(),
+                        input: content["state"]["input"].clone(),
+                        metadata: content["state"]["metadata"].clone(),
+                        ..Call::default()
+                    };
+                    if let Some(id) = content["id"].as_str() {
+                        self.calls.insert(id.to_owned(), call);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn folder(&self) -> String {
+        self.api.as_ref().map(|api| api.folder().to_owned()).unwrap_or_default()
+    }
+
+    fn put(&mut self, shown: Shown) {
+        self.put_at(shown, now());
+    }
+
+    fn put_at(&mut self, shown: Shown, at: u64) {
+        if let Some(whole) = shown.whole {
+            self.shared.keep_output(&shown.id, whole);
+        }
+        self.cx.put_at(shown.id, shown.what, at);
+    }
+
+    /// Something that the person said, which may still wait.
+    fn said(&mut self, id: &str, payload: &Value, queued: bool) {
+        let text = payload["text"].as_str().unwrap_or_default().to_owned();
+        let what = What::Said { text, files: items::files(payload), queued };
+        if queued {
+            self.queued.insert(id.to_owned(), what.clone());
+        }
+        self.cx.put(id, what);
+    }
+
+    fn event(&mut self, event: Value) {
+        let kind = event["type"].as_str().unwrap_or_default();
+        let data = &event["data"];
+        let listed = ["command", "model", "agent", "skill", "session"];
+        let changed = |what: &&str| kind.strip_prefix(*what).is_some_and(|end| end == ".updated");
+        if listed.iter().any(changed) || kind == "session.renamed" {
+            self.stale.get_or_insert_with(|| Instant::now() + SOON);
+        }
+        let session = data["sessionID"].as_str().unwrap_or_default();
+        let shown = self.shared.state().session.as_deref() == Some(session);
+        if self.turns.event(kind, data) {
+            // A turn of the conversation on the screen starts or ends its text.
+            if shown && kind.starts_with("session.execution.") {
+                if kind == "session.execution.started" {
+                    self.words.clear();
+                } else {
+                    self.finish_texts();
+                    self.turns.line(kind, &self.words);
+                }
+            }
+            self.publish();
+            return;
+        }
+        if !shown {
+            return;
+        }
+        if let Some(held) = &mut self.loading {
+            held.push(event);
+            return;
+        }
+        let message = data["assistantMessageID"].as_str().unwrap_or_default();
+        let ordinal = data["ordinal"].as_u64().unwrap_or_default();
+        let text = data["text"].as_str().unwrap_or_default();
+        match kind {
+            // Says which model and agent a turn uses, also when nobody picked them.
+            "session.step.started" => {
+                let model = model_of(&data["model"]);
+                if let Some(agent) = data["agent"].as_str() {
+                    let mut state = self.shared.state();
+                    state.agent = agent.to_owned();
+                    state.model = model;
+                }
+                self.publish();
+            }
+            "session.inbox.enqueued" if data["item"]["type"] == "user" => {
+                let id = data["inboxID"].as_str().unwrap_or_default();
+                let item = &data["item"];
+                self.said(id, &item["payload"], item["delivery"] == "queue");
+            }
+            "session.inbox.delivered" => {
+                let id = data["inboxID"].as_str().unwrap_or_default();
+                if let Some(What::Said { text, files, .. }) = self.queued.remove(id) {
+                    self.cx.put(id, What::Said { text, files, queued: false });
+                }
+            }
+            "session.inbox.cancelled" => {
+                let id = data["inboxID"].as_str().unwrap_or_default();
+                if self.queued.remove(id).is_some() {
+                    let text = "A queued message was taken back.".to_owned();
+                    self.cx.put(id, What::Note { text, bad: false });
+                }
+            }
+            "session.text.started" => {
+                self.texts.insert(items::part(message, 't', ordinal), String::new());
+                self.cx.line("Writing");
+            }
+            "session.text.delta" => {
+                let id = items::part(message, 't', ordinal);
+                let delta = data["delta"].as_str().unwrap_or_default();
+                self.texts.entry(id.clone()).or_default().push_str(delta);
+                self.dirty.insert(id);
+                self.flush.get_or_insert_with(|| Instant::now() + FLUSH);
+            }
+            "session.text.ended" => {
+                let id = items::part(message, 't', ordinal);
+                self.texts.remove(&id);
+                self.dirty.remove(&id);
+                if !text.trim().is_empty() {
+                    self.words = items::line(text.trim(), 120);
+                    self.links.look(&self.cx, text);
+                    self.cx.put(id, What::Wrote { text: text.to_owned(), writing: false });
+                }
+            }
+            "session.reasoning.ended" if !text.trim().is_empty() => {
+                let id = items::part(message, 'r', ordinal);
+                self.cx.put(id, What::Thought { text: text.to_owned() });
+            }
+            "session.tool.input.started" => {
+                let id = data["id"].as_str().unwrap_or_default();
+                let name = data["name"].as_str().unwrap_or_default().to_owned();
+                let call = Call { name, started: Some(Instant::now()), ..Call::default() };
+                self.calls.insert(id.to_owned(), call);
+            }
+            "session.tool.called" | "session.tool.progress" => self.running(kind, data),
+            "session.tool.success" => self.ended(data, "completed"),
+            "session.tool.failed" => self.ended(data, "error"),
+            "session.step.failed" if data["error"]["type"] != "aborted" => {
+                let text = data["error"]["message"].as_str().unwrap_or("Something went wrong.");
+                let what = What::Note { text: text.to_owned(), bad: true };
+                self.cx.put(format!("{message}:error"), what);
+            }
+            "session.compaction.ended" => self.load(),
+            "session.model.selected" => {
+                self.shared.state().model = model_of(&data["model"]);
+                self.publish();
+            }
+            "session.agent.selected" => {
+                if let Some(agent) = data["agent"].as_str() {
+                    self.shared.state().agent = agent.to_owned();
+                    self.publish();
+                }
+            }
+            "session.renamed" => {
+                self.title = data["title"].as_str().unwrap_or_default().to_owned();
+            }
+            _ => {}
+        }
+    }
+
+    fn flush(&mut self) {
+        self.flush = None;
+        for id in self.dirty.drain() {
+            if let Some(text) = self.texts.get(&id) {
+                self.cx.put(id, What::Wrote { text: text.clone(), writing: true });
+            }
+        }
+    }
+
+    /// Text that was cut off stays as far as it came.
+    fn finish_texts(&mut self) {
+        self.flush = None;
+        self.dirty.clear();
+        for (id, text) in self.texts.drain() {
+            if !text.trim().is_empty() {
+                self.cx.put(id, What::Wrote { text, writing: false });
+            }
+        }
+    }
+
+    /// Puts a call as it stands.
+    fn show(&mut self, id: &str, status: &str, content: &Value, error: &Value) {
+        let folder = self.folder();
+        let Some(call) = self.calls.get(id) else { return };
+        let tool = Tool {
+            id,
+            name: &call.name,
+            input: &call.input,
+            status,
+            content,
+            metadata: &call.metadata,
+            error,
+        };
+        let took = call.started.map(|at| at.elapsed().as_millis() as u64);
+        for shown in items::tool(&tool, &folder, took) {
+            self.put(shown);
+        }
+    }
+
+    /// The call has its input, or says more about where it is.
+    fn running(&mut self, kind: &str, data: &Value) {
+        let id = data["id"].as_str().unwrap_or_default();
+        let Some(call) = self.calls.get_mut(id) else { return };
+        if kind == "session.tool.called" {
+            call.input = data["input"].clone();
+            self.cx.line(items::doing(&call.name, &call.input));
+        } else {
+            call.metadata = data["metadata"].clone();
+        }
+        let shell = data["metadata"]["shellID"].as_str().map(str::to_owned);
+        if let (Some(shell), Some(api), None) = (shell, self.api.clone(), &call.watch) {
+            let (news, call_id) = (self.news.clone(), id.to_owned());
+            call.watch = Some(self.tasks.spawn(watch(api, shell, call_id, news)));
+        }
+        self.show(id, "running", &Value::Null, &Value::Null);
+    }
+
+    /// More output from a command that runs.
+    fn output(&mut self, id: &str, output: &str) {
+        self.links.look(&self.cx, output);
+        let content = json!([{ "type": "text", "text": output }]);
+        self.show(id, "running", &content, &Value::Null);
+    }
+
+    fn ended(&mut self, data: &Value, status: &str) {
+        let id = data["id"].as_str().unwrap_or_default();
+        let Some(call) = self.calls.get_mut(id) else { return };
+        if let Some(watch) = call.watch.take() {
+            watch.abort();
+        }
+        if !data["metadata"].is_null() {
+            call.metadata = data["metadata"].clone();
+        }
+        self.links.look(&self.cx, &items::words(&data["content"]));
+        self.show(id, status, &data["content"], &data["error"]);
+        self.calls.remove(id);
+    }
+
+    fn load_catalog(&mut self) {
+        self.stale = None;
+        let Some(api) = self.api.clone() else { return };
+        let news = self.news.clone();
+        self.tasks.spawn(async move {
+            let folder = api.folder().to_owned();
+            let sessions = [
+                ("limit", "20"),
+                ("order", "desc"),
+                ("parentID", "null"),
+                ("directory", folder.as_str()),
+            ];
+            let (models, agents, commands, skills, sessions) = tokio::join!(
+                api.list("/api/model"),
+                api.list("/api/agent"),
+                api.list("/api/command"),
+                api.list("/api/skill"),
+                api.search("/api/session", &sessions),
+            );
+            let catalog = Catalog {
+                models: models.unwrap_or_default(),
+                agents: agents.unwrap_or_default(),
+                commands: commands.unwrap_or_default(),
+                skills: skills.unwrap_or_default(),
+                sessions: sessions.unwrap_or_default(),
+            };
+            let _ = news.send(News::Catalog(catalog));
+        });
+    }
+
+    /// Sends the palette and whether words can wait in a queue.
+    fn publish(&mut self) {
+        let working = self.turns.working();
+        let (session, agent, model) = {
+            let state = self.shared.state();
+            (state.session.clone(), state.agent.clone(), state.model.clone())
+        };
+        self.cx.can_queue(working && session.is_some());
+        let now = Now {
+            session: session.as_deref(),
+            agent: &agent,
+            model: model.as_ref(),
+            working,
+            time: now(),
+        };
+        self.cx.commands(palette::commands(&self.catalog, &now));
+    }
+}
+
+/// Provider and model of a `Model.Ref`.
+fn model_of(model: &Value) -> Option<(String, String)> {
+    let (provider, id) = (model["providerID"].as_str()?, model["id"].as_str()?);
+    Some((provider.to_owned(), id.to_owned()))
+}
+
+/// Reads what a running command has printed, as it prints it.
+async fn watch(api: Api, shell: String, call: String, news: mpsc::UnboundedSender<News>) {
+    let (mut output, mut cursor) = (String::new(), 0);
+    loop {
+        sleep(OUTPUT_EVERY).await;
+        let path = format!("/api/shell/{shell}/output?cursor={cursor}");
+        let Ok(more) = api.get_here(&path).await else { return };
+        let text = more["output"].as_str().unwrap_or_default();
+        cursor = more["cursor"].as_u64().unwrap_or(cursor);
+        if text.is_empty() {
+            continue;
+        }
+        output.push_str(text);
+        if output.len() > OUTPUT {
+            let mut cut = output.len() - OUTPUT;
+            while !output.is_char_boundary(cut) {
+                cut += 1;
+            }
+            output.drain(..cut);
+        }
+        let call = call.clone();
+        if news.send(News::Output { call, output: output.clone() }).is_err() {
+            return;
+        }
+    }
+}

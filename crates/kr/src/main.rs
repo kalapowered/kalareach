@@ -27,5 +27,9 @@ fn main() -> std::process::ExitCode {
     if let Some(args) = agents::codex::asked() {
         return agents::codex::launch(args);
     }
+    // `opencode` in a session, which is `kr` under that name. It takes OpenCode's words as they are.
+    if let Some(args) = agents::opencode::asked() {
+        return agents::opencode::launch(args);
+    }
     cli::run()
 }

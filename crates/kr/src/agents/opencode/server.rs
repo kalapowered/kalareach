@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The private `opencode serve` of one `kr opencode`. It lives on its standard input, which only
+//! that process holds, so it can't stay behind.
+
+use serde_json::Value;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::time::timeout;
+
+/// The first start of a new version can take a while. After this, plain OpenCode runs instead.
+const READY: Duration = Duration::from_secs(15);
+/// How long it may take to end once its input is closed.
+const LEAVE: Duration = Duration::from_secs(2);
+
+pub struct Server {
+    child: Child,
+    input: Option<ChildStdin>,
+    /// "http://127.0.0.1:4096".
+    pub url: String,
+    pub address: SocketAddr,
+}
+
+impl Server {
+    pub async fn start(opencode: &Path, password: &str, folder: &Path) -> Option<Server> {
+        let mut child = Command::new(opencode)
+            .args(["serve", "--stdio", "--port", "0"])
+            .current_dir(folder)
+            .env("OPENCODE_PASSWORD", password)
+            .env_remove("OPENCODE_SERVER_PASSWORD")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            // Keys at the desk are for the screen only.
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
+        let input = child.stdin.take();
+        let mut output = BufReader::new(child.stdout.take()?).lines();
+        let said = async {
+            loop {
+                let line = output.next_line().await.ok()??;
+                if let Ok(said) = serde_json::from_str::<Value>(&line)
+                    && let Some(url) = said["url"].as_str()
+                {
+                    return Some(url.to_owned());
+                }
+            }
+        };
+        let url = timeout(READY, said).await.ok()??;
+        let address = url.strip_prefix("http://")?.trim_end_matches('/').to_socket_addrs();
+        let address = address.ok()?.find(|address| address.ip().is_loopback())?;
+        // So that it never waits for somebody to read what else it says.
+        tokio::spawn(async move { while let Ok(Some(_)) = output.next_line().await {} });
+        Some(Server { child, input, url, address })
+    }
+
+    /// Ends when the server has.
+    pub async fn ended(&mut self) {
+        let _ = self.child.wait().await;
+    }
+
+    pub async fn stop(mut self) {
+        drop(self.input.take());
+        if timeout(LEAVE, self.child.wait()).await.is_err()
+            && let Some(group) = self.child.id()
+        {
+            // SAFETY: the server leads a process group of its own.
+            unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+}

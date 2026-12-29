@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! OpenCode's permissions and questions as asks, and the person's answers as what its API takes.
+
+use kr_wire::{Answer, AskWhat, Choice, Question, QuestionReply};
+use serde_json::{Map, Number, Value, json};
+
+/// The most of a diff that goes with an ask.
+const DIFF: usize = 16 * 1024;
+
+/// What a request wants, which says how to answer it.
+pub enum Wanted {
+    Permission,
+    /// The keys of a question and the type of each.
+    Form(Vec<(String, String)>),
+    /// Something that only the terminal can answer.
+    Terminal,
+}
+
+/// An answer on its way to OpenCode.
+pub enum Send {
+    Permission(Value),
+    Form(Value),
+    /// The question is dismissed, and these words go to the agent instead.
+    Dismiss(Option<String>),
+}
+
+pub fn permission(asked: &Value) -> (AskWhat, Wanted) {
+    let action = asked["action"].as_str().unwrap_or_default();
+    let title = match action {
+        "shell" => "Run a command",
+        "edit" => "Change a file",
+        "read" => "Read a file",
+        "webfetch" => "Open a web page",
+        "websearch" => "Search the web",
+        "external_directory" => "Use another folder",
+        "doom_loop" => "Keep trying the same step",
+        "subagent" | "task" => "Start a helper",
+        _ => "",
+    };
+    let title = match title {
+        "" => format!("Use {action}"),
+        title => title.to_owned(),
+    };
+    let list = |key: &str| -> Vec<&str> {
+        asked[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+    };
+    let mut diff = String::new();
+    for file in asked["metadata"]["files"].as_array().into_iter().flatten() {
+        if let Some(patch) = file["patch"].as_str()
+            && diff.len() + patch.len() <= DIFF
+        {
+            diff.push_str(patch);
+        }
+    }
+    let save = list("save");
+    let always = match save.as_slice() {
+        [] => Vec::new(),
+        save => {
+            let name = match save {
+                ["*"] => "Always allow".to_owned(),
+                save => format!("Always allow {}", save.join(", ")),
+            };
+            vec![Choice { id: "always".into(), name, detail: String::new() }]
+        }
+    };
+    let what = AskWhat::Permission {
+        title,
+        detail: list("resources").join("\n"),
+        why: asked["message"].as_str().map(str::to_owned),
+        diff: (!diff.is_empty()).then_some(diff),
+        always,
+    };
+    (what, Wanted::Permission)
+}
+
+/// A form, which OpenCode's question tool and connected tool servers ask with.
+pub fn form(form: &Value) -> (AskWhat, Wanted) {
+    let mut questions = Vec::new();
+    let mut keys = Vec::new();
+    let terminal = || {
+        let text = "OpenCode is asking something that only the terminal can answer.".to_owned();
+        (AskWhat::InTerminal { text }, Wanted::Terminal)
+    };
+    for field in form["fields"].as_array().into_iter().flatten() {
+        let (Some(key), Some(kind)) = (field["key"].as_str(), field["type"].as_str()) else {
+            return terminal();
+        };
+        if field["hidden"] == true {
+            continue;
+        }
+        let options = field["options"].as_array().into_iter().flatten();
+        let mut choices: Vec<Choice> = options
+            .filter_map(|option| {
+                let id = option["value"].as_str()?.to_owned();
+                let name = option["label"].as_str().unwrap_or(&id).to_owned();
+                let detail = option["description"].as_str().unwrap_or_default().to_owned();
+                Some(Choice { id, name, detail })
+            })
+            .collect();
+        match kind {
+            "boolean" => {
+                choices = ["true", "false"]
+                    .iter()
+                    .zip(["Yes", "No"])
+                    .map(|(id, name)| Choice {
+                        id: (*id).into(),
+                        name: name.into(),
+                        detail: String::new(),
+                    })
+                    .collect();
+            }
+            "string" | "multiselect" | "number" | "integer" => {}
+            _ => return terminal(),
+        }
+        let text = ["description", "title"].iter().find_map(|name| field[name].as_str());
+        let free = field["custom"] == true || choices.is_empty();
+        questions.push(Question {
+            id: key.to_owned(),
+            text: text.unwrap_or(key).to_owned(),
+            choices,
+            many: kind == "multiselect",
+            free,
+            secret: false,
+        });
+        keys.push((key.to_owned(), kind.to_owned()));
+    }
+    if questions.is_empty() {
+        return terminal();
+    }
+    (AskWhat::Question { questions }, Wanted::Form(keys))
+}
+
+/// The person's answer for OpenCode, if it is an answer to this kind of ask.
+pub fn reply(wanted: &Wanted, answer: &Answer) -> Option<Send> {
+    match (wanted, answer) {
+        (Wanted::Permission, Answer::Allow { always }) => {
+            let decision = if always.is_some() { "always" } else { "once" };
+            Some(Send::Permission(json!({ "decision": decision })))
+        }
+        (Wanted::Permission, Answer::Deny { say }) => {
+            let mut body = json!({ "decision": "reject" });
+            if let Some(say) = say.as_deref().filter(|say| !say.trim().is_empty()) {
+                body["message"] = say.into();
+            }
+            Some(Send::Permission(body))
+        }
+        (Wanted::Form(keys), Answer::Replies { replies }) => {
+            let mut answer = Map::new();
+            for (key, kind) in keys {
+                if let Some(value) =
+                    replies.iter().find(|r| &r.question == key).and_then(|r| value(kind, r))
+                {
+                    answer.insert(key.clone(), value);
+                }
+            }
+            Some(Send::Form(json!({ "answer": answer })))
+        }
+        (Wanted::Form(_), Answer::Deny { say }) => Some(Send::Dismiss(say.clone())),
+        _ => None,
+    }
+}
+
+fn value(kind: &str, reply: &QuestionReply) -> Option<Value> {
+    let typed = reply.text.as_deref().map(str::trim).filter(|text| !text.is_empty());
+    let first = typed.or_else(|| reply.choices.first().map(String::as_str));
+    match kind {
+        "multiselect" => {
+            let picked = reply.choices.iter().map(String::as_str).chain(typed);
+            Some(picked.map(Value::from).collect::<Vec<_>>().into())
+        }
+        "boolean" => first.map(|word| Value::Bool(word == "true")),
+        "integer" => first?.parse::<i64>().ok().map(Value::from),
+        "number" => Number::from_f64(first?.parse().ok()?).map(Value::Number),
+        _ => first.map(Value::from),
+    }
+}
+
+/// An answer that OpenCode has, in words.
+pub fn words(decision_or_answer: &Value) -> String {
+    match decision_or_answer {
+        Value::String(decision) => match decision.as_str() {
+            "once" => "Allowed".into(),
+            "always" => "Always allowed".into(),
+            "reject" => "Denied".into(),
+            other => other.to_owned(),
+        },
+        Value::Object(answers) => {
+            let words = answers.values().map(|value| match value {
+                Value::String(word) => word.clone(),
+                Value::Array(words) => {
+                    words.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+                }
+                Value::Bool(true) => "Yes".into(),
+                Value::Bool(false) => "No".into(),
+                other => other.to_string(),
+            });
+            words.collect::<Vec<_>>().join("; ")
+        }
+        _ => "Answered".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The form that OpenCode 2.0.11 made for a question with two choices.
+    #[test]
+    fn answers_a_question_in_its_own_keys() {
+        let asked = json!({ "title": "Questions", "fields": [{ "key": "q0", "title": "Fruit choice",
+            "description": "Which fruit do you want?", "type": "string", "custom": true,
+            "options": [{ "value": "Apple", "label": "Apple" }, { "value": "Pear", "label": "Pear" }] }] });
+        let (what, wanted) = form(&asked);
+        let AskWhat::Question { questions } = what else { panic!("{what:?}") };
+        assert_eq!(questions[0].text, "Which fruit do you want?");
+        assert!(questions[0].free && !questions[0].many);
+        let replies =
+            vec![QuestionReply { question: "q0".into(), choices: vec!["Pear".into()], text: None }];
+        let Some(Send::Form(body)) = reply(&wanted, &Answer::Replies { replies }) else {
+            panic!("no answer")
+        };
+        assert_eq!(body, json!({ "answer": { "q0": "Pear" } }));
+        assert_eq!(words(&body["answer"]), "Pear");
+    }
+
+    #[test]
+    fn asks_for_a_permission_with_what_it_would_remember() {
+        let asked = json!({ "action": "shell", "resources": ["touch b.txt"], "save": ["touch *"] });
+        let (AskWhat::Permission { title, detail, always, .. }, wanted) = permission(&asked) else {
+            panic!("not a permission")
+        };
+        assert_eq!((title.as_str(), detail.as_str()), ("Run a command", "touch b.txt"));
+        assert_eq!(always[0].name, "Always allow touch *");
+        let deny = Answer::Deny { say: Some("No".into()) };
+        let Some(Send::Permission(body)) = reply(&wanted, &deny) else { panic!("no answer") };
+        assert_eq!(body, json!({ "decision": "reject", "message": "No" }));
+    }
+}

@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What `kr opencode` and the main process say to each other, one JSON object per line.
+//!
+//! A `kr opencode` keeps running while `kr` is updated under it, so these only ever get
+//! additions. It only says where its server is reached and which conversation is on the screen.
+//! The main process talks to the server itself, through the proxy.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Where the main process finds the `kr opencode` that runs in front of a terminal, by its
+/// process group. The OpenCode screen is in the same group, so either process leads here.
+pub fn socket(group: u32) -> PathBuf {
+    crate::paths::run().join("opencode").join(group.to_string())
+}
+
+/// From `kr opencode`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Up {
+    /// First on every connection.
+    Hello {
+        /// New for each `kr opencode`, so that the ids of its asks are new too.
+        instance: String,
+        /// The proxy of `kr opencode`, which stays where it is when a server is started again.
+        url: String,
+        password: String,
+        /// Where OpenCode was started.
+        folder: String,
+    },
+    /// Another conversation is on the screen.
+    Screen { session: String },
+    #[serde(other)]
+    Unknown,
+}
+
+/// From the main process.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Down {
+    /// Start the screen again on this conversation.
+    Show { session: String },
+    #[serde(other)]
+    Unknown,
+}
