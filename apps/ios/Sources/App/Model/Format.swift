@@ -63,8 +63,10 @@ enum Words {
         return "~" + path.dropFirst(home.count)
     }
 
-    static func lastPart(_ path: String) -> String {
+    /// A folder by its own name, and the home folder as "~".
+    static func lastPart(_ path: String, home: String = "") -> String {
         let trimmed = path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path
+        if !home.isEmpty, trimmed == home { return "~" }
         return trimmed.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? trimmed
     }
 

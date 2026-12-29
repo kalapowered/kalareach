@@ -198,7 +198,7 @@ private struct SessionHeader: View {
     private var place: String {
         let machine = card?.machine.name ?? ""
         if file != nil, let program = session?.displayName { return "\(program) on \(machine)" }
-        let folder = session.map { Words.lastPart($0.folder) } ?? ""
+        let folder = session.map { Words.lastPart($0.folder, home: card?.machine.home ?? "") } ?? ""
         return [folder, machine].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -212,7 +212,7 @@ private struct SessionHeader: View {
                             move(to, after(to))
                         } label: {
                             Label(
-                                "\(other.displayName) · \(Words.lastPart(other.folder))",
+                                "\(other.displayName) · \(Words.lastPart(other.folder, home: card.machine.home))",
                                 systemImage: to == ref ? "checkmark" : symbol(other.signal))
                         }
                     }
