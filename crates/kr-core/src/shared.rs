@@ -325,6 +325,15 @@ impl Shared {
         self.save_soon();
     }
 
+    pub(crate) fn seen_now(&self) {
+        let mut model = self.model();
+        for record in &mut model.machines {
+            if matches!(record.link, Some(MachineLink::Connected)) {
+                record.seen = now();
+            }
+        }
+    }
+
     /// The machine doesn't know this phone any more.
     pub(crate) fn removed_there(&self, machine: &str) {
         self.update(|model| {

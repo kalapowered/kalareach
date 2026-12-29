@@ -139,6 +139,8 @@ impl Core {
             // The phone may have slept, and then the connections that look open are not.
             self.changed_network.notify_one();
         } else {
+            // The system may end the app from here on: what is connected was seen until now.
+            self.shared.seen_now();
             self.shared.save_now();
             let shared = self.shared.clone();
             self.shared.handle.spawn(async move {
