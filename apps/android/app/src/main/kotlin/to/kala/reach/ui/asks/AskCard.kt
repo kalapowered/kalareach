@@ -195,6 +195,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
                 what.detail.isBlank() || detail.reachedEnd,
                 diff == null || changes.reachedEnd || readInFull,
                 open.ask.seeFirst,
+                open.ask.changed,
             )
         }.collect { if (it) read = true }
     }
@@ -306,10 +307,12 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
 private val ScrollState.reachedEnd get() = value >= maxValue
 
 /**
- * Whether what Allow would allow has been on screen: all of a command, and all of a change that the
- * computer says must be [seeFirst]. Any other change keeps Allow before its end is reached.
+ * Whether what Allow would allow has been on screen: all of a command, and all of a change. A change
+ * keeps Allow before its end only where the computer says how much is [changed] and not that it must
+ * be [seeFirst]: an older computer says neither.
  */
-internal fun seenEnough(command: Boolean, change: Boolean, seeFirst: Boolean) = command && (change || !seeFirst)
+internal fun seenEnough(command: Boolean, change: Boolean, seeFirst: Boolean, changed: String) =
+    command && (change || !seeFirst && changed.isNotEmpty())
 
 @Composable
 private fun Failure(answering: Answering?) {
