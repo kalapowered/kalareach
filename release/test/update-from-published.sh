@@ -39,13 +39,18 @@ server=\$!
 trap 'kill \$server' EXIT
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s port ] && break; sleep 0.3; done
 engine=\$(command -v podman || command -v docker)
-"\$engine" run --rm --network host -v "\$PWD:/gate:ro" -e KR_DOWNLOADS="http://127.0.0.1:\$(cat port)" \
-    docker.io/library/alpine:3.22 sh -euc '
+"\$engine" run --rm --platform linux/amd64 --network host -v "\$PWD:/gate:ro" \
+    -e KR_DOWNLOADS="http://127.0.0.1:\$(cat port)" docker.io/library/alpine:3.22 sh -euc '
         mkdir -p /root && cd /root
         gzip -dc /gate/old.gz >kr && chmod 755 kr
         ./kr setup --test >/dev/null
         .kalareach/bin/kr --version | grep -qx "kr $published"
         .kalareach/bin/kr update
+        # The main process that setup started may be the one that does it.
+        for _ in \$(seq 60); do
+            .kalareach/bin/kr --version | grep -qx "kr $new" && break
+            sleep 1
+        done
         .kalareach/bin/kr --version | grep -qx "kr $new"
     '
 EOF

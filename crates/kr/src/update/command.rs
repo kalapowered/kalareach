@@ -4,6 +4,7 @@
 
 use super::{Outcome, VERSION, fetch, install_newest, run, state, versions};
 use std::process::ExitCode;
+use std::time::Duration;
 
 const HELP: &str = "\
 kr update            get the newest version now
@@ -48,11 +49,29 @@ pub fn command(args: &[String]) -> ExitCode {
             "This computer now gets only the tried versions."
         });
     }
+    let before = versions::installed();
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(anyhow::Error::from)
-        .and_then(|runtime| runtime.block_on(install_newest(&|_| {})));
+        .and_then(|runtime| {
+            runtime.block_on(async {
+                let first = install_newest(&|_| {}).await?;
+                if !matches!(first, Outcome::Busy) {
+                    return Ok(first);
+                }
+                // The main process looks as it starts, so it may well be at it.
+                say("KalaReach is updating already. Waiting for it...");
+                wait_for_the_other().await
+            })
+        });
+    // Another process may have done it while this one waited.
+    let result = result.map(|outcome| match (outcome, &before, versions::installed()) {
+        (Outcome::Newest(_), Some(before), Some(now)) if *before != now => {
+            Outcome::Updated { from: before.clone(), to: now }
+        }
+        (outcome, ..) => outcome,
+    });
     let code = match result {
         Ok(Outcome::Newest(current)) => {
             say(&format!("You have the newest version ({current})."));
@@ -72,8 +91,8 @@ pub fn command(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Outcome::Busy) => {
-            say("KalaReach is updating already.");
-            ExitCode::SUCCESS
+            say("KalaReach is still updating. Type kr update --details in a while.");
+            ExitCode::FAILURE
         }
         Err(error) => {
             say(&format!("No update: {error}"));
@@ -94,4 +113,16 @@ pub fn command(args: &[String]) -> ExitCode {
         ));
     }
     code
+}
+
+async fn wait_for_the_other() -> anyhow::Result<Outcome> {
+    let mut outcome = Outcome::Busy;
+    for _ in 0..120 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        outcome = install_newest(&|_| {}).await?;
+        if !matches!(outcome, Outcome::Busy) {
+            break;
+        }
+    }
+    Ok(outcome)
 }

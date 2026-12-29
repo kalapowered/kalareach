@@ -83,7 +83,7 @@ run() { # case expected-text [podman options]
     [ "\$name" = cut-off ] && cut=--cut
     python3 serve.py "\$name" \$cut >port & server=\$!
     for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s port ] && break; sleep 0.3; done
-    out=\$("\$engine" run --rm --network host "\$@" -v "\$PWD/old:/old:ro" \
+    out=\$("\$engine" run --rm --platform linux/amd64 --network host "\$@" -v "\$PWD/old:/old:ro" \
         -e KR_DOWNLOADS="http://127.0.0.1:\$(cat port)" docker.io/library/alpine:3.22 sh -uc '
             cd /root
             mkdir -p .kalareach/versions/$old_version .kalareach/bin
