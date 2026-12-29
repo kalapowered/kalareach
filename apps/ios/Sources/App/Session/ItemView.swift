@@ -305,6 +305,7 @@ private struct ToolLine: View {
         if let asked { return asked == .waiting ? "Waiting" : "Denied" }
         return switch state {
         case .running: nil
+        case .open: "Open"
         case .failed: "Failed"
         case .stopped: "Stopped"
         case .good, .unknown: took.flatMap { $0 >= 1000 ? Words.took($0) : nil }
@@ -326,6 +327,7 @@ private struct ToolLine: View {
     private var running: some View {
         switch state {
         case .running: Ring().frame(width: 12, height: 12)
+        case .open: OpenMark(size: 12)
         case .failed: Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(.danger)
         case .stopped: Image(systemName: "stop.circle").font(.footnote).foregroundStyle(.inkThird)
         default: Image(systemName: symbol).font(.footnote).foregroundStyle(.inkThird)
@@ -343,6 +345,17 @@ private struct ToolLine: View {
         case "asked": "questionmark.circle"
         default: "checkmark.circle"
         }
+    }
+}
+
+/// A program that is open and waits for the person: nothing turns, as nothing is being done.
+private struct OpenMark: View {
+    let size: CGFloat
+
+    var body: some View {
+        Circle().strokeBorder(Color.inkThird, lineWidth: 1.5)
+            .frame(width: size - 3, height: size - 3)
+            .frame(width: size, height: size)
     }
 }
 
@@ -418,6 +431,11 @@ private struct CommandBlockItem: View {
             HStack(spacing: 5) {
                 Ring().frame(width: 11, height: 11)
                 Text("Running").font(Type.note).foregroundStyle(.inkSecond)
+            }
+        case .open:
+            HStack(spacing: 5) {
+                OpenMark(size: 11)
+                Text("Open").font(Type.note).foregroundStyle(.inkSecond)
             }
         case .good:
             Label(took.map(Words.took) ?? "Done", systemImage: "checkmark")
