@@ -15,8 +15,6 @@ use tokio::sync::mpsc;
 
 /// How long something has to wait before a phone hears of it: a program draws a screen in pieces.
 const WAITS: Duration = Duration::from_millis(1200);
-/// The most rows that a phone gets.
-const ROWS: usize = 40;
 /// How long a key may take to show. Until then, or until the screen changes, no other key goes in:
 /// two phones would answer two dialogs with what one of them saw.
 const SHOWS: Duration = Duration::from_secs(2);
@@ -132,18 +130,10 @@ impl TerminalCard {
     }
 }
 
-/// What stands at the bottom of the screen: what is below the last rule that runs across it, if
-/// there is enough there, and else its last rows.
+/// Every drawn row. A key is pressed on what a person has read, so nothing is left out.
 fn piece(rows: &[String]) -> Vec<String> {
     let end = rows.iter().rposition(|row| !row.trim().is_empty()).map_or(0, |at| at + 1);
-    let rows = &rows[..end];
-    let rule = |row: &String| {
-        let row = row.trim();
-        row.chars().count() >= 40 && row.chars().all(|c| matches!(c, '─' | '▔' | '━' | '═'))
-    };
-    let below = rows.iter().rposition(rule).map(|at| at + 1).filter(|at| rows.len() - at >= 3);
-    let from = below.unwrap_or(0).max(rows.len().saturating_sub(ROWS));
-    let rows = rows[from..].iter().map(|row| row.trim_end().to_owned());
+    let rows = rows[..end].iter().map(|row| row.trim_end().to_owned());
     rows.skip_while(String::is_empty).collect()
 }
 
@@ -208,12 +198,10 @@ mod tests {
     }
 
     #[test]
-    fn takes_the_dialog_below_the_rule_and_its_keys() {
-        let rule = "─".repeat(60);
-        let screen = rows(&format!(
-            "● an earlier reply, version 2.1.358\n{rule}\n Do you want to go on? (y/n)\n\
-             ❯ 1. Yes\n   2. No\n Enter to confirm · Tab to amend\n\n\n"
-        ));
+    fn takes_every_drawn_row_and_its_keys() {
+        let screen = rows(
+            "\n Do you want to go on? (y/n)  \n❯ 1. Yes\n   2. No\n Enter to confirm · Tab to amend\n\n\n",
+        );
         let piece = piece(&screen);
         assert_eq!(piece[0], " Do you want to go on? (y/n)");
         assert_eq!(piece.len(), 4);

@@ -158,9 +158,23 @@ pub fn panel(rows: &[String]) -> Option<&[String]> {
     if !closes.iter().any(|words| hint.contains(words)) {
         return None;
     }
-    // A rule as wide as the prompt's: what is said in the conversation has none above it.
+    // A rule as wide as the prompt's: what is said in the conversation has none above it. The
+    // first one, as a dialog may draw more inside itself.
     let rule = |row: &String| row.starts_with("────") && row.trim_end().chars().count() >= width;
-    Some(&rows[rows[..end].iter().rposition(rule)?..end])
+    Some(&rows[rows[..end].iter().position(rule)?..end])
+}
+
+/// What a card shows of a screen that waits for a key: all that is below the first rule across it.
+/// Claude Code draws a dialog below such a rule, and the conversation has none. A dialog may draw
+/// more rules inside, and what is above those is asked about too.
+pub fn below_the_rule(rows: &[String]) -> &[String] {
+    let rule = |row: &String| {
+        let row = row.trim();
+        row.chars().count() >= 40 && row.chars().all(|c| matches!(c, '─' | '▔' | '━' | '═'))
+    };
+    let drawn = |rows: &[String]| rows.iter().any(|row| !row.trim().is_empty());
+    let at = rows.iter().position(rule).filter(|at| drawn(&rows[at + 1..]));
+    &rows[at.map_or(0, |at| at + 1)..]
 }
 
 /// Claude Code is on its way out: it says how to come back, and waits for nothing.
@@ -363,6 +377,11 @@ mod tests {
              enter to continue · esc to cancel\n{rule}\n❯\n{rule}\n  manual mode on"
         );
         assert_eq!(panel(&rows(&open)).map(<[String]>::len), Some(4));
+        // A rule inside a dialog cuts none of it off.
+        let ruled = rows(&format!("● hi\n{rule}\n Delete these?\n{rule}\n ❯ 1. Yes\n   2. No"));
+        assert_eq!(below_the_rule(&ruled)[0], " Delete these?");
+        assert_eq!(below_the_rule(&ruled).len(), 4);
+        assert!(!input(&rows(&open)));
         // Words of the conversation, and a box of the side that takes no keys.
         let said = format!("● Press esc to cancel it.\n{rule}\n❯\n{rule}\n  manual mode on");
         let side = format!("╭──╮\n│ esc to close │\n╰──╯\n{rule}\n❯\n{rule}\n  manual mode on");

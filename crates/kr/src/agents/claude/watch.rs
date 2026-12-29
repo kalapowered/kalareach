@@ -103,7 +103,7 @@ impl Follow {
         let rows = self.screen.rows();
         let waits = self.waits(&rows);
         let keys = (self.screen.app_cursor(), self.program.pid);
-        let shown = screen::panel(&rows).unwrap_or(&rows);
+        let shown = screen::below_the_rule(screen::panel(&rows).unwrap_or(&rows));
         self.card.look(&self.cx, shown, keys, "Claude Code", waits);
     }
 
