@@ -1282,8 +1282,12 @@ impl Task {
             return;
         }
         // Words for the conversation are kept there, and these might be the password: an app from
-        // before the password line sends it this way.
-        if self.question.open().is_some() && matches!(act, Act::Say { .. } | Act::Run { .. }) {
+        // before the password line sends it this way, and so does one that hasn't heard of the
+        // question yet. It may not have been noticed here either, so the terminal is asked.
+        if matches!(act, Act::Say { .. } | Act::Run { .. })
+            && (self.question.open().is_some()
+                || self.asker().await.is_some_and(|asker| asker.prompt.is_some()))
+        {
             let _ = done.send(agents::no(
                 Why::NotNow,
                 "Not sent: a password is asked for here. Update KalaReach to type it.",
