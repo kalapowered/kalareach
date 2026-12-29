@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! How a phone finds the machine that shows a code. The machine leaves its public key on our server
+//! under the code's label and the phone looks the label up. The server is not trusted with more
+//! than that: whatever it answers, only a machine that knows the whole code can pair.
+//!
+//! - `PUT /pair/<label>` with `{"key": "<public key>", "until": <ms>}`
+//! - `GET /pair/<label>` gives `{"entries": [{"key": .., "until": ..}]}`, newest first
+//! - `DELETE /pair/<label>` with `{"key": "<public key>"}`
+//!
+//! A change is signed by the key in its body, in `kr-time` and `kr-signature` headers.
+
+use crate::endpoint::test_value;
+use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
+use iroh::{Endpoint, EndpointId, SecretKey};
+use reqwest::{Method, StatusCode};
+use serde::Deserialize;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// How long a code lives.
+pub const LIVES: Duration = Duration::from_secs(5 * 60);
+/// How many machines a phone tries for one label. The server keeps no more.
+const MOST: usize = 20;
+const TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum IntroError {
+    /// The label has too many machines already. Take another code.
+    Full,
+    /// The server said no.
+    Refused(u16),
+    /// The server can't be reached.
+    Unreachable,
+}
+
+impl std::fmt::Display for IntroError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IntroError::Full => out.write_str("too many codes start the same way right now"),
+            IntroError::Refused(status) => write!(out, "our server said no ({status})"),
+            IntroError::Unreachable => out.write_str("can't reach our server"),
+        }
+    }
+}
+
+impl std::error::Error for IntroError {}
+
+pub struct Intro {
+    api: String,
+    http: Option<reqwest::Client>,
+    /// How far the server's clock is ahead of ours, in milliseconds.
+    ahead: AtomicI64,
+}
+
+#[derive(Deserialize)]
+struct Entries {
+    entries: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct Refusal {
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    now: Option<u64>,
+}
+
+impl Intro {
+    /// Uses the trust anchors of the endpoint.
+    pub fn new(endpoint: &Endpoint) -> Intro {
+        let mut http = reqwest::Client::builder()
+            .tls_backend_preconfigured(endpoint.tls_config().clone())
+            .timeout(TIMEOUT);
+        let api = match test_value("KR_TEST_API") {
+            Some(api) => {
+                // A server on this computer is never behind a proxy.
+                http = http.no_proxy();
+                api
+            }
+            None => kr_brand::API.to_owned(),
+        };
+        Intro { api, http: http.build().ok(), ahead: AtomicI64::new(0) }
+    }
+
+    /// Leaves this machine's key under the label.
+    pub async fn announce(
+        &self,
+        key: &SecretKey,
+        label: &str,
+        lives: Duration,
+    ) -> Result<(), IntroError> {
+        let lives = lives.min(LIVES).as_millis() as u64;
+        self.change(Method::PUT, key, label, |now| {
+            format!(r#"{{"key":"{}","until":{}}}"#, key.public(), now + lives)
+        })
+        .await
+    }
+
+    /// Takes it back.
+    pub async fn withdraw(&self, key: &SecretKey, label: &str) -> Result<(), IntroError> {
+        self.change(Method::DELETE, key, label, |_| format!(r#"{{"key":"{}"}}"#, key.public()))
+            .await
+    }
+
+    /// The machines that show a code with this label now.
+    pub async fn lookup(&self, label: &str) -> Result<Vec<EndpointId>, IntroError> {
+        let reply = self.client()?.get(self.url(label)).send().await;
+        let reply = reply.map_err(|_| IntroError::Unreachable)?;
+        if !reply.status().is_success() {
+            return Err(IntroError::Refused(reply.status().as_u16()));
+        }
+        let body = reply.bytes().await.map_err(|_| IntroError::Unreachable)?;
+        let found: Entries = serde_json::from_slice(&body).map_err(|_| IntroError::Unreachable)?;
+        Ok(found.entries.iter().filter_map(|e| e.key.parse().ok()).take(MOST).collect())
+    }
+
+    async fn change(
+        &self,
+        method: Method,
+        key: &SecretKey,
+        label: &str,
+        body: impl Fn(u64) -> String,
+    ) -> Result<(), IntroError> {
+        let url = self.url(label);
+        let path = reqwest::Url::parse(&url).map_err(|_| IntroError::Unreachable)?;
+        // Twice: a computer whose clock is wrong learns the server's and signs again.
+        for _ in 0..2 {
+            let now = self.now();
+            let body = body(now);
+            let signed = signed_text(method.as_str(), path.path(), now, body.as_bytes());
+            let signature = BASE64URL_NOPAD.encode(&key.sign(signed.as_bytes()).to_bytes());
+            let reply = self
+                .client()?
+                .request(method.clone(), &url)
+                .header("content-type", "application/json")
+                .header("kr-time", now)
+                .header("kr-signature", signature)
+                .body(body)
+                .send()
+                .await
+                .map_err(|_| IntroError::Unreachable)?;
+            let status = reply.status();
+            if status.is_success() {
+                return Ok(());
+            }
+            let said = reply.bytes().await.ok();
+            let said = said.and_then(|body| serde_json::from_slice::<Refusal>(&body).ok());
+            match said {
+                Some(Refusal { error, now: Some(theirs) }) if error == "stale" => {
+                    self.ahead.store(theirs as i64 - local_now() as i64, Ordering::Relaxed);
+                }
+                _ if status == StatusCode::CONFLICT => return Err(IntroError::Full),
+                _ => return Err(IntroError::Refused(status.as_u16())),
+            }
+        }
+        Err(IntroError::Refused(StatusCode::UNAUTHORIZED.as_u16()))
+    }
+
+    fn client(&self) -> Result<&reqwest::Client, IntroError> {
+        self.http.as_ref().ok_or(IntroError::Unreachable)
+    }
+
+    fn url(&self, label: &str) -> String {
+        format!("{}/pair/{label}", self.api)
+    }
+
+    fn now(&self) -> u64 {
+        local_now().saturating_add_signed(self.ahead.load(Ordering::Relaxed))
+    }
+}
+
+/// What a signature covers: the request, when it was made, and every byte of its body.
+pub(crate) fn signed_text(method: &str, path: &str, time: u64, body: &[u8]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, body);
+    format!("kalareach-api-1\n{method}\n{path}\n{time}\n{}", HEXLOWER.encode(digest.as_ref()))
+}
+
+fn local_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}

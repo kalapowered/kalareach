@@ -9,9 +9,30 @@ rust-version.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+# Asks the router to open a port, so that more connections go direct. Machines turn it on. Phones
+# don't: iOS needs an entitlement for the multicast that it uses.
+portmapper = ["iroh/portmapper"]
+# A relay and a pairing server on this computer, for tests.
+testing = ["dep:iroh-relay"]
+
 [dependencies]
+data-encoding = "2"
+iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem"] }
+iroh-relay = { version = "1.7", default-features = false, features = ["server"], optional = true }
 kr-brand.workspace = true
 kr-wire.workspace = true
+n0-error = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+# Pinned: the two sides of pairing must compute the same thing.
+spake2 = "=0.4.0"
+tokio.workspace = true
+
+[dev-dependencies]
+kr-net = { path = ".", features = ["testing"] }
 
 [lints]
 workspace = true
