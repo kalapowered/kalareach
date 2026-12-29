@@ -47,8 +47,8 @@ struct AskCard: View {
                 PermissionAnswer(
                     open: open, always: always, answering: answering,
                     instead: hidden
-                        ? openTerminal.map { .init(title: "Open Terminal", id: "ask-terminal", action: $0) }
-                        : cut ? .init(title: "Show all", id: "show-whole", action: { whole = true }) : nil,
+                        ? openTerminal.map { PermissionAnswer.Instead(title: "Open Terminal", id: "ask-terminal", action: $0) }
+                        : cut ? PermissionAnswer.Instead(title: "Show all", id: "show-whole", action: { whole = true }) : nil,
                     allows: !hidden)
                     .sheet(isPresented: $whole) {
                         WholeAsk(
