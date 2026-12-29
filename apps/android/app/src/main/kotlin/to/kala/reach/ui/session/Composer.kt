@@ -5,11 +5,13 @@
 package to.kala.reach.ui.session
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,12 +33,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -48,12 +50,17 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -62,6 +69,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -77,8 +86,6 @@ import to.kala.reach.design.kala
 import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.PendingFile
 import uniffi.kr_wire.When
-import java.io.File
-import java.util.UUID
 
 /** Copies what the person chose or pasted into the app's cache, and starts bringing it over. */
 suspend fun attach(context: Context, store: ConversationStore, uri: Uri) {
@@ -227,7 +234,7 @@ private fun Attachments(store: ConversationStore) {
                     .widthIn(max = 240.dp),
             ) {
                 Row(Modifier.padding(start = Space.s).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Description, null, Modifier.size(18.dp), tint = p.inkSecond)
+                    Thumbnail(file.local)
                     Column(Modifier.padding(horizontal = Space.xs).weight(1f, fill = false)) {
                         Text(file.name, style = Type.footnoteStrong, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                         (file.state as? PendingFile.State.Failed)?.let {
@@ -246,6 +253,30 @@ private fun Attachments(store: ConversationStore) {
             }
         }
     }
+}
+
+/** A picture shows itself, anything else a page. */
+@Composable
+private fun Thumbnail(file: File?) {
+    val picture by produceState<ImageBitmap?>(null, file) {
+        value = file?.let { withContext(Dispatchers.IO) { small(it) } }
+    }
+    val shown = picture
+    if (shown == null) {
+        Icon(Icons.Outlined.Description, null, Modifier.size(18.dp), tint = kala.inkSecond)
+    } else {
+        Image(shown, null, Modifier.size(36.dp).clip(RoundedCornerShape(Radius.small)), contentScale = ContentScale.Crop)
+    }
+}
+
+/** The picture at about the size of a thumbnail; null if it is none. */
+private fun small(file: File): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 128) sample *= 2
+    return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
 }
 
 /** Typing `[` offers the attached files. */
