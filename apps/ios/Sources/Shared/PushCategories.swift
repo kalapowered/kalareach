@@ -47,7 +47,7 @@ enum PushCategories {
             ], intentIdentifiers: []),
             // Removing needs the app's connections, which only an app in front has.
             UNNotificationCategory(identifier: paired, actions: [
-                UNNotificationAction(identifier: remove, title: "Remove",
+                UNNotificationAction(identifier: remove, title: "Remove phone",
                                      options: [.authenticationRequired, .destructive, .foreground]),
             ], intentIdentifiers: []),
         ]

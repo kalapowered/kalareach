@@ -134,7 +134,7 @@ struct JoinSheet: View {
         switch request.kind {
         case .computer(let device):
             title("\(device.name) signed in")
-            note("On \(device.name), type kr pair if it shows nothing. Then add it here.")
+            note("If \(device.name) shows no code, type kr pair there.")
             Button("Add \(device.name)", action: accept).buttonStyle(.primary)
                 .accessibilityIdentifier("offer-add")
             later(device.id)

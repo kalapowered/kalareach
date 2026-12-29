@@ -86,7 +86,7 @@ struct AskCard: View {
                 if !text.isEmpty, !menuChoices(rows: rows, keys: keys).isEmpty {
                     headline(text)
                 } else {
-                    headline("\(open.ask.appName) \(keys.isEmpty ? "is waiting for you" : "waits for a key")")
+                    headline("\(open.ask.appName) is waiting for you")
                     if !text.isEmpty { Text(text).font(Type.name).lineLimit(2) }
                 }
                 if keys.isEmpty {

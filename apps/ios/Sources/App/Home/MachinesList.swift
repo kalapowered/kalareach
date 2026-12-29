@@ -252,7 +252,7 @@ struct LinkLine: View {
         Group {
             switch card.link {
             case .connected:
-                Text(card.machine.updating ? "\(Words.os(card.machine.os)), updating" : Words.os(card.machine.os))
+                Text(card.machine.updating ? "Updating KalaReach" : Words.os(card.machine.os))
             case .connecting:
                 HStack(spacing: 5) {
                     ProgressView().controlSize(.mini)

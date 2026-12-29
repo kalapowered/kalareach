@@ -30,7 +30,7 @@ final class PushRound: XCTestCase {
         }
     }
 
-    /// A choice from several, a typed reply, and "Remove" for a phone that was just paired.
+    /// A choice from several, a typed reply, and "Remove phone" for a phone that was just paired.
     func testChooseTypeAndRemove() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let code = environment["KR_CODE"], let file = environment["KR_EVENTS"],
@@ -82,7 +82,7 @@ final class PushRound: XCTestCase {
         clear(said)
     }
 
-    /// A new phone is paired while this one is locked. "Remove" opens the app and removes it.
+    /// A new phone is paired while this one is locked. "Remove phone" opens the app and removes it.
     private func remove(_ round: Int) {
         app.terminate()
         lock()
@@ -90,7 +90,7 @@ final class PushRound: XCTestCase {
         let paired = notification(containing: "was just paired")
         guard paired.waitForExistence(timeout: 90) else { return note("missed-remove", round) }
         shot("remove\(round)-asks")
-        guard let button = expand(paired, for: "Remove") else {
+        guard let button = expand(paired, for: "Remove phone") else {
             shot("remove\(round)-no-buttons")
             return note("no-buttons-remove", round)
         }

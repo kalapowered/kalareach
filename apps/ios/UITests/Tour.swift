@@ -151,7 +151,7 @@ class Screens: XCTestCase {
         button("Remove")
         shot("48-account-remove")
         button("Remove")
-        let left = "Riley's iPad is still in on Riley's Mac mini, which didn't answer. It is cut off as soon as it can be reached."
+        let left = "Riley's iPad can still get into Riley's Mac mini. That stops when Riley's Mac mini is online."
         XCTAssertTrue(app.staticTexts[left].waitForExistence(timeout: 6))
         shot("49-account-not-cut-off")
         app.swipeUp()

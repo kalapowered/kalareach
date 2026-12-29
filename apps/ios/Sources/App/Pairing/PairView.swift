@@ -111,7 +111,7 @@ struct PairView: View {
                 .font(Type.askTitle)
                 .accessibilityAddTraits(.isHeader)
             Text(link != nil
-                ? "Only go on if you just ran the line on your own computer."
+                ? "Only go on if this code is from your own computer."
                 : typing || !Scanner.hasCamera
                     ? "The 8 characters on your computer's screen.\nIt connects by itself after the eighth."
                     : "To show a code, type kr pair on your computer.")

@@ -88,11 +88,11 @@ struct AccountView: View {
                     .accessibilityIdentifier("send-code")
             }
         } header: {
-            SectionTitle(mailed.map { "We mailed a code to \($0)" } ?? "Sign in")
+            SectionTitle(mailed.map { "We sent a code to \($0)" } ?? "Sign in")
         } footer: {
             VStack(alignment: .leading, spacing: Space.xs) {
                 if let problem { Text(problem).foregroundStyle(.danger) }
-                Text("Sign in with the same address on your computer and this phone, and your computers show up here by themselves. Nothing gets in until you compare numbers.")
+                Text("Sign in with the same address on your computer, and it shows up here. To add it, you match a number.")
                     .foregroundStyle(.inkSecond)
             }
             .font(Type.note)
@@ -141,7 +141,7 @@ struct AccountView: View {
         }
     }
 
-    /// Signed in or not: the computers that a removed phone isn't cut off from yet.
+    /// Signed in or not: the computers that a removed phone can still get into.
     @ViewBuilder
     private var stillToHear: some View {
         if !model.account.waiting.isEmpty {
@@ -149,14 +149,14 @@ struct AccountView: View {
                 ForEach(model.account.waiting, id: \.self) { left in
                     switch left.how {
                     case .coming:
-                        Text("\(left.phone) is still in on \(left.computer).")
+                        Text("\(left.phone) can still get into \(left.computer).")
                             .foregroundStyle(.inkSecond)
                     case .off:
-                        Text("\(left.phone) is still in on \(left.computer), which didn't answer. It is cut off as soon as it can be reached.")
+                        Text("\(left.phone) can still get into \(left.computer). That stops when \(left.computer) is online.")
                             .foregroundStyle(.inkSecond)
                     case .byHand:
                         Label(
-                            "To cut \(left.phone) off on \(left.computer), type kr remove there.",
+                            "To remove \(left.phone) from \(left.computer), type kr remove there.",
                             systemImage: "exclamationmark.triangle")
                     }
                 }

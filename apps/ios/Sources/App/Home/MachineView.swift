@@ -45,7 +45,7 @@ struct MachineView: View {
     private func standing(_ card: MachineCard) -> Text {
         switch card.link {
         case .connected:
-            Text(card.machine.updating ? "\(card.machine.system), updating" : card.machine.system)
+            Text(card.machine.updating ? "Updating KalaReach" : card.machine.system)
         case .connecting: Text("Connecting")
         case .away(let since): Text("\(Image(systemName: "moon")) Offline, last seen \(Words.ago(since))")
         case .removed: Text("This phone was removed on that computer")
