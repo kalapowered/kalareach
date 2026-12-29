@@ -83,6 +83,8 @@ A link to `localhost:5173` in a session opens inside the app, which listens on t
 
 The main process looks for an update as the first thing it does and every few hours. If it can't start, a new window looks. An update is taken only if its manifest is signed by one of two release keys (the second is a spare that stays offline) and it is newer. The public halves are built in, the private halves are never on a server.
 
+A first install has no key to check with: it trusts our website. The script it runs comes from there, and it checks the program only against a list from the same place. Every update after that needs a release key. Whether a machine also gets test versions is set when it is installed, and only `kr update` changes that.
+
 The new version goes into its own folder beside the old one. The old version checks its hash and lets it test itself: a holder, a window and a shell in a scratch terminal, then a main process. Only then does `bin/kr` point to it. If the new main process fails three times in a row, the old version comes back and the new one isn't tried again. During that time nothing on disk changes in a way that the old version can't read, and a removed phone stays removed. Holders and windows keep running the version they started with, and that version stays on disk as long as they do.
 
 ## On disk
