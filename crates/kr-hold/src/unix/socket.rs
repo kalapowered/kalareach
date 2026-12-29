@@ -51,6 +51,19 @@ fn private(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Keeps little on its way to a connection. The system wakes a writer only when most of that is
+/// taken, and how long a write is stuck is how a window that draws slowly is told from one that
+/// stands still.
+pub fn keep_little(stream: &UnixStream) {
+    let bytes: libc::c_int = 16 * 1024;
+    let size = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: a pointer to the number and its size.
+    unsafe {
+        let value = std::ptr::from_ref(&bytes).cast();
+        libc::setsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, value, size);
+    }
+}
+
 /// The caller runs as the same user as this process.
 pub fn same_user(stream: &UnixStream) -> bool {
     // SAFETY: takes no pointer.

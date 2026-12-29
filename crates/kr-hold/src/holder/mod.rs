@@ -11,7 +11,7 @@ mod state;
 use crate::proto::{self, Ended, Hello, Info, Reply, Request, Welcome};
 use kr_wire::TermSize;
 pub use state::State;
-use state::{Input, QUEUE, Resize};
+use state::{Conn, Input, QUEUE, Resize};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -20,6 +20,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A small stack is plenty for what these threads do, and memory is what a holder has to save.
 const STACK: usize = 128 * 1024;
+/// How much is written to a connection at a time.
+const PIECE: usize = 4 * 1024;
 /// How long a session waits for the last output to be taken, once the shell is gone.
 const LAST: Duration = Duration::from_secs(2);
 /// How long a window that starts a session may take to attach.
@@ -97,13 +99,19 @@ impl Holder {
 
     pub fn output(&self, bytes: &[u8]) {
         let mut state = self.state();
-        while let Some(wait) = state.held_back(bytes.len()) {
+        state.ring.push(bytes);
+        self.news.notify_all();
+        // The program is held back by not reading what it prints next.
+        while let Some(wait) = state.held_back() {
             let waited = self.room.wait_timeout(state, wait);
             state = waited.unwrap_or_else(|poisoned| poisoned.into_inner()).0;
         }
-        state.ring.push(bytes);
-        drop(state);
-        self.news.notify_all();
+    }
+
+    /// The shell has ended. Nothing is held back from here on.
+    pub fn shell_gone(&self) {
+        self.state().shell_gone = true;
+        self.room.notify_all();
     }
 
     /// The shell is gone.
@@ -132,7 +140,10 @@ impl Holder {
         self.typing.notify_all();
         self.room.notify_all();
         let hanging = self.pty.hang_up();
-        self.state().hanging = hanging;
+        let mut state = self.state();
+        (state.hanging, state.hung) = (hanging, true);
+        drop(state);
+        self.life.notify_all();
     }
 
     /// Takes one connection, with a thread for each direction.
@@ -301,9 +312,15 @@ impl Holder {
                     state = self.news.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
                 }
             };
-            if wire.write_all(&batch).is_err() {
-                self.leave(conn);
-                return wire.cut();
+            // In pieces, to see that a slow one takes something.
+            for piece in batch.chunks(PIECE) {
+                if wire.write_all(piece).is_err() {
+                    self.leave(conn);
+                    return wire.cut();
+                }
+                if let Some(conn) = self.state().conns.get_mut(&conn) {
+                    conn.writing = Some(Instant::now());
+                }
             }
             if let Some(conn) = self.state().conns.get_mut(&conn) {
                 conn.writing = None;
@@ -358,11 +375,16 @@ impl Holder {
             let nobody = state.conns.is_empty() && !state.closing;
             // Nobody can come any more, as after `kr uninstall`: when the last window has gone, that
             // is a terminal that was closed.
-            if nobody && self.unreachable() {
+            if nobody {
                 drop(state);
-                self.close_if(|state| state.conns.is_empty());
+                if self.unreachable() {
+                    self.close_if(|state| state.conns.is_empty());
+                }
                 state = self.state();
-                continue;
+                // Somebody may have come, or the shell ended, while we looked.
+                if state.ended.is_some() || !state.conns.is_empty() || state.closing {
+                    continue;
+                }
             }
             // Without the main process nobody else ends sessions that were left behind.
             if !(nobody && self.facts.from_window) {
@@ -391,23 +413,21 @@ impl Holder {
             state = waited.unwrap_or_else(|poisoned| poisoned.into_inner()).0;
         }
         // Whoever is attached gets the last output, and a window that is on its way gets its moment.
-        // Written is enough: the socket keeps it, whether or not they hang up.
+        // Written is enough: the socket keeps it, whether or not they hang up. A window at the desk
+        // gets it however long its terminal takes; closing that window ends the wait.
         let due = (self.facts.from_window || self.facts.own_window) && !state.window_seen;
         let until = Instant::now() + if due { WINDOW_DUE } else { LAST };
-        while state.conns.values().any(|conn| conn.at.is_some() && !conn.told)
-            || (due && !state.window_seen)
-        {
-            // A window that still takes the output gets all of it, however slow its terminal is.
-            let taking = state.conns.values().any(|conn| {
-                conn.window && conn.at.is_some() && !conn.told && conn.patience().is_some()
-            });
+        loop {
+            let waits = |conn: &Conn| conn.at.is_some() && !conn.told;
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() && !taking {
+            let window = state.conns.values().any(|conn| conn.window && waits(conn));
+            let others = state.conns.values().any(waits) || (due && !state.window_seen);
+            let hanging_up = state.closing && !state.hung;
+            if !window && !hanging_up && (!others || left.is_zero()) {
                 break;
             }
             let pause = Duration::from_millis(100);
-            let left = if taking { pause } else { left.min(pause) };
-            let waited = self.life.wait_timeout(state, left);
+            let waited = self.life.wait_timeout(state, left.clamp(Duration::from_millis(1), pause));
             state = waited.unwrap_or_else(|poisoned| poisoned.into_inner()).0;
         }
         // What didn't hear the hang-up is killed before we go.

@@ -173,6 +173,7 @@ fn accept(holder: &Arc<Holder>, listener: UnixListener) -> io::Result<()> {
         for stream in listener.incoming() {
             match stream {
                 Ok(stream) if socket::same_user(&stream) => {
+                    socket::keep_little(&stream);
                     let _ = holder.serve(stream);
                 }
                 Ok(_) => {}
@@ -194,6 +195,7 @@ fn watch(holder: &Arc<Holder>, mut shell: Child, mut tell: File) -> io::Result<(
             signal: status.and_then(|status| status.signal()),
             ..Ended::default()
         };
+        holder.shell_gone();
         // The reader takes what is left and then ends the session with this.
         let _ = tell.write_all(&serde_json::to_vec(&ended).unwrap_or_default());
         drop(tell);
@@ -226,12 +228,7 @@ fn read(holder: &Arc<Holder>, mut master: File, mut told: File) -> io::Result<()
             }
             if output {
                 match master.read(&mut buffer) {
-                    Ok(n) if n > 0 => {
-                        let began = Instant::now();
-                        holder.output(&buffer[..n]);
-                        // Time spent waiting for a window is not the program keeping on.
-                        tail = tail.map(|until| until + began.elapsed());
-                    }
+                    Ok(n) if n > 0 => holder.output(&buffer[..n]),
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     _ => open = false,
                 }

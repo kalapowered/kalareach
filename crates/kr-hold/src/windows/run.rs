@@ -35,9 +35,6 @@ use windows_sys::Win32::System::Threading::{
 /// that to be all of it.
 const TAIL: Duration = Duration::from_millis(500);
 const QUIET: Duration = Duration::from_millis(50);
-const PAUSE: Duration = Duration::from_millis(10);
-/// In place of the time of the last output while that output waits to go into the ring.
-const HELD: u64 = u64::MAX;
 /// What closing a session gives its programs before they are ended.
 const GRACE: Duration = Duration::from_secs(3);
 
@@ -97,7 +94,7 @@ fn hold(start: Start) -> io::Result<()> {
     accept(&holder, listener)?;
     let last = Arc::new(AtomicU64::new(holder::now()));
     let (code, ended) = mpsc::channel();
-    watch(console, shell, closed, last.clone(), code)?;
+    watch(&holder, console, shell, closed, last.clone(), code)?;
     let title = FirstTitle::of(&start.shell);
     read(&holder, printed, title, last, ended)?;
 
@@ -153,7 +150,7 @@ impl holder::Pty for System {
     fn hang_up(&self) -> Option<thread::JoinHandle<()>> {
         self.closed.store(true, Ordering::SeqCst);
         let (console, shell) = (self.console.clone(), self.shell);
-        holder::spawn(move || {
+        let end = move || {
             // Handles, so that a number that Windows gives to a new process is never hit.
             let mut users = console::users(shell).unwrap_or_default();
             users.push(shell);
@@ -177,8 +174,9 @@ impl holder::Pty for System {
                     }
                 }
             }
-        })
-        .ok()
+        };
+        // Without a thread it is done here, and the holder stands still for it.
+        holder::spawn(end.clone()).map_err(|_| end()).ok()
     }
 }
 
@@ -201,12 +199,14 @@ fn accept(holder: &Arc<Holder>, mut listener: Listener) -> io::Result<()> {
 /// Waits for the shell, lets the last output through, and closes the pseudoconsole, which ends the
 /// output.
 fn watch(
+    holder: &Arc<Holder>,
     console: Arc<Pseudoconsole>,
     shell: OwnedHandle,
     closed: Arc<AtomicBool>,
     last: Arc<AtomicU64>,
     code: mpsc::Sender<Option<i32>>,
 ) -> io::Result<()> {
+    let holder = holder.clone();
     holder::spawn(move || {
         let mut exit = 0;
         // SAFETY: a handle that lives, and a pointer to the code.
@@ -214,20 +214,13 @@ fn watch(
             WaitForSingleObject(shell.as_raw_handle(), INFINITE);
             GetExitCodeProcess(shell.as_raw_handle(), &mut exit) != 0
         };
+        holder.shell_gone();
         let gone = Instant::now();
-        let mut over = gone + TAIL;
-        loop {
-            let at = last.load(Ordering::Relaxed);
-            // Time spent waiting for a window is not the program keeping on.
-            if at == HELD {
-                over += PAUSE;
-            } else {
-                let quiet = holder::now().saturating_sub(at) >= QUIET.as_millis() as u64;
-                if gone.elapsed() >= QUIET && (Instant::now() >= over || quiet) {
-                    break;
-                }
-            }
-            thread::sleep(PAUSE);
+        let recent = || holder::now().saturating_sub(last.load(Ordering::Relaxed));
+        while gone.elapsed() < QUIET
+            || (gone.elapsed() < TAIL && recent() < QUIET.as_millis() as u64)
+        {
+            thread::sleep(Duration::from_millis(10));
         }
         // How a shell ends whose session was closed says nothing about the shell.
         let _ = code.send((known && !closed.load(Ordering::SeqCst)).then_some(exit as i32));
@@ -250,10 +243,8 @@ fn read(
         loop {
             match printed.read(&mut buffer) {
                 Ok(n) if n > 0 => {
-                    // It may wait for a window that is slow.
-                    last.store(HELD, Ordering::Relaxed);
-                    holder.output(&title.strip(&buffer[..n]));
                     last.store(holder::now(), Ordering::Relaxed);
+                    holder.output(&title.strip(&buffer[..n]));
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 _ => break,

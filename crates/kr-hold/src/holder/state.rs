@@ -40,6 +40,10 @@ pub struct State {
     /// Somebody typed something that counts.
     pub typed_any: bool,
     pub closing: bool,
+    /// The hang-up of a close has been started.
+    pub hung: bool,
+    /// The shell has ended. What it left is still being read.
+    pub shell_gone: bool,
     /// The thread that closes the session.
     pub hanging: Option<std::thread::JoinHandle<()>>,
     pub ended: Option<Ended>,
@@ -114,6 +118,8 @@ impl State {
             window_due,
             typed_any: false,
             closing: false,
+            hung: false,
+            shell_gone: false,
             hanging: None,
             ended: None,
         }
@@ -126,13 +132,15 @@ impl State {
     }
 
     /// A terminal holds a program back that prints faster than it draws, and so does a window at
-    /// the desk, so that it shows every line. How long to wait at most before `more` bytes of
-    /// output go into the ring. A phone is never waited for.
-    pub fn held_back(&self, more: usize) -> Option<Duration> {
-        if self.closing {
+    /// the desk, so that it shows every line. How long to wait at most before more output is taken
+    /// from it. A phone is never waited for.
+    pub fn held_back(&self) -> Option<Duration> {
+        // What a shell that is gone left behind fits in the ring, and a session that is closed is
+        // in a hurry.
+        if self.closing || self.shell_gone {
             return None;
         }
-        let end = self.ring.next() + more as u64;
+        let end = self.ring.next();
         let behind =
             |conn: &&Conn| conn.window && conn.at.is_some_and(|at| end.saturating_sub(at) > LAG);
         self.conns.values().filter(behind).filter_map(Conn::patience).max()
