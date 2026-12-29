@@ -13,8 +13,12 @@ pub fn real_program(name: &str) -> Option<PathBuf> {
     let ends: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
-        // An empty entry means this folder. A bare name would be looked for on PATH again.
-        .map(|folder| if folder.as_os_str().is_empty() { PathBuf::from(".") } else { folder })
+        // An empty entry means this folder, and a bare name would be looked for on PATH again. On
+        // Windows a PATH that ends in a semicolon is common and says nothing of the kind.
+        .filter_map(|folder| match folder.as_os_str().is_empty() {
+            false => Some(folder),
+            true => (!cfg!(windows)).then(|| PathBuf::from(".")),
+        })
         .chain(usual_folders())
         .filter(|folder| folder.canonicalize().map_or(true, |folder| folder != shims))
         .flat_map(|folder| ends.iter().map(move |end| folder.join(format!("{name}{end}"))))
@@ -23,7 +27,13 @@ pub fn real_program(name: &str) -> Option<PathBuf> {
 
 /// This program, or the `kr` of another installation: its shim would hand the call straight back.
 fn ours(path: &Path, us: Option<&Path>) -> bool {
-    path.canonicalize().is_ok_and(|real| {
+    // On Windows a shim is a second name of `kr.exe`, so no name gives another installation's away.
+    // Where it lies does.
+    let shim = cfg!(windows)
+        && path.parent().is_some_and(|shims| {
+            shims.ends_with("shims") && shims.with_file_name("bin").join("kr.exe").is_file()
+        });
+    shim || path.canonicalize().is_ok_and(|real| {
         us == Some(real.as_path()) || real.file_stem().is_some_and(|name| name == "kr")
     })
 }

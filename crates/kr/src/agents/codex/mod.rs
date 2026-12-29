@@ -50,13 +50,15 @@ const PATIENCE: Duration = Duration::from_secs(5);
 pub fn asked() -> Option<Vec<OsString>> {
     let mut args = std::env::args_os();
     let first = args.next()?;
-    if Path::new(&first).file_stem().is_some_and(|name| name == "codex") {
+    // Windows and macOS find the shim however the word is capitalised.
+    let named = |name: &str| {
+        Path::new(&first).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+    };
+    if named("codex") {
         return Some(args.collect());
     }
     // `kr codex`, but not `opencode codex`, where it is a folder.
-    let shim = Path::new(&first)
-        .file_stem()
-        .is_some_and(|name| crate::shell::SHIMS.iter().any(|shim| name == *shim));
+    let shim = crate::shell::SHIMS.iter().any(|shim| named(shim));
     (!shim && args.next()? == "codex").then(|| args.collect())
 }
 
