@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+contact_links:
+  - name: Help
+    url: https://reach.kala.to/support
+    about: The five most common problems and how to fix them.
+  - name: Security problem
+    url: https://reach.kala.to/support
+    about: Write to support@reach.kala.to before you tell anyone else.

@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+name: Bug report
+description: Something doesn't work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Leave out passwords, keys and pairing codes. For a security problem, don't open an issue:
+        write to support@reach.kala.to.
+  - type: textarea
+    id: did
+    attributes:
+      label: What did you do?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened instead?
+      description: A screenshot helps.
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone
+      placeholder: iPhone 16 with iOS 26.1
+  - type: input
+    id: computer
+    attributes:
+      label: Computer
+      placeholder: macOS 27, Ubuntu 26.04 or Windows 11
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: What `kr --version` prints
+    validations:
+      required: true
