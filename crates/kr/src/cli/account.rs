@@ -77,18 +77,16 @@ fn signed_in(email: Option<String>, setup: bool) -> anyhow::Result<bool> {
 
 pub fn sign_out() -> ExitCode {
     let done = || -> anyhow::Result<ExitCode> {
-        if status::fetch()?.account.is_none() {
-            println!("This computer isn't signed in.");
-            return Ok(ExitCode::SUCCESS);
-        }
         let mut main = Main::start()?;
         match asked(&mut main, &ToMain::SignOut)? {
-            Got::Done => println!("Signed out."),
-            Got::Text { text } => println!("Signed out here. {text}"),
+            Got::Done => {
+                println!("Signed out.");
+                println!("Phones that could get in still can. kr remove takes one off.");
+            }
+            Got::Text { text } => println!("{text}"),
             Got::No { failure } => anyhow::bail!("{}", failure.text),
             _ => anyhow::bail!("This version of kr can't read the answer."),
         }
-        println!("Phones that could get in still can. kr remove takes one off.");
         Ok(ExitCode::SUCCESS)
     };
     done().unwrap_or_else(|error| {

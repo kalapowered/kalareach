@@ -160,7 +160,7 @@ async fn answer(
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
             };
-            let mut news = link.pair();
+            let (mut news, answer) = link.pair();
             loop {
                 tokio::select! {
                     next = news.recv() => {
@@ -175,7 +175,8 @@ async fn answer(
                         let Some(ToMain::Confirm { yes }) = said else {
                             return Err(io::ErrorKind::UnexpectedEof.into());
                         };
-                        link.confirm(yes);
+                        // Full means that this terminal has answered already.
+                        let _ = answer.try_send(yes);
                     }
                 }
             }
@@ -195,17 +196,20 @@ async fn answer(
             say(write, &FromMain::Got { got }).await
         }
         ToMain::SignOut => {
+            // Asked here, not by `kr sign-out` first: the sign-in may still be loading.
             let signed_out = match link(hub, read).await? {
-                Ok(link) => link.sign_out().await.map_err(|error| error.to_string()),
+                Ok(link) if link.signed_in().is_none() => Ok(None),
+                Ok(link) => link.sign_out().await.map(Some).map_err(|error| error.to_string()),
                 Err(why) => Err(why),
             };
+            let text = |text: &str| Got::Text { text: text.to_owned() };
             let got = match signed_out {
-                Ok(true) => Got::Done,
-                Ok(false) => Got::Text {
-                    text: "KalaReach couldn't be reached, so your phone may still list this \
-                           computer. You can remove it there."
-                        .to_owned(),
-                },
+                Ok(Some(true)) => Got::Done,
+                Ok(Some(false)) => text(
+                    "Signed out here. KalaReach couldn't be reached, so your phone may still list \
+                     this computer.\nPhones that could get in still can. kr remove takes one off.",
+                ),
+                Ok(None) => text("This computer isn't signed in."),
                 Err(why) => no(Why::Other, &format!("Couldn't sign out: {why}.")),
             };
             say(write, &FromMain::Got { got }).await

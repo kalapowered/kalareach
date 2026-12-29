@@ -9,11 +9,12 @@ use crate::hub::now;
 use crate::system;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::{
-    Comparison, JoinError, Me, NewPhone, Stream, answer, grant_is_sound, new_pairing, plain_name,
+    Comparison, JoinError, Me, NewPhone, SignedIn, Stream, answer, grant_is_sound, new_pairing,
+    plain_name,
 };
 use kr_wire::{Grant, Join, JoinRefused};
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 /// A comparison ends after this long, whatever happens.
@@ -54,20 +55,22 @@ async fn vouched(
     let signed = link.inner.account.signed().ok_or(JoinRefused::NotWaiting)?;
     let phones = &link.inner.phones;
     let them = connection.remote_id();
-    let sound = || {
+    let sound = |signed: &SignedIn| {
         grant.account == signed.account
             && grant.computer == link.inner.key.public().to_string()
             && grant.phone == them.to_string()
             && phones.pairing_of(&grant.signer).as_deref() == Some(grant.pairing.as_str())
+            && !phones.is_removed(&them.to_string())
             && grant_is_sound(grant, now())
     };
     // Before our server is asked anything, so that a stranger can't make this computer call it.
-    if !sound() {
+    if !sound(&signed) {
         return Err(JoinRefused::Refused);
     }
-    // Then with the removals as they are now, so that a phone that was taken off can't come back.
+    // Then with the removals and the sign-in as they are now.
     link.refresh().await.map_err(|_| JoinRefused::NotWaiting)?;
-    if !sound() {
+    let signed = link.inner.account.signed().ok_or(JoinRefused::NotWaiting)?;
+    if !sound(&signed) {
         return Err(JoinRefused::Refused);
     }
     let phone = NewPhone {
@@ -108,7 +111,7 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
     let Ok(_only) = link.inner.pairing.comparing_now.try_lock() else {
         return stream.refuse(JoinRefused::NotWaiting).await;
     };
-    let Some(news) = link.inner.pairing.take_comparison() else {
+    let Some((news, mut answers)) = link.inner.pairing.take_comparison() else {
         return stream.refuse(JoinRefused::NotWaiting).await;
     };
     let machine = link.inner.hub.machine();
@@ -121,22 +124,21 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
     let mut shown = false;
     let compared = timeout(LONGEST, async {
         let mut comparison = answer(stream, first, link.inner.key.public(), &me, &pairing).await?;
-        let said = link.inner.pairing.ask();
         let asked = PairNews::Compare { digits: comparison.digits.clone() };
         news.send(asked).await.map_err(|_| JoinError::No)?;
         shown = true;
-        let mine = yes(said, &news);
+        let mine = yes(&mut answers, &news);
         comparison.agree(mine).await?;
         Ok::<Comparison, JoinError>(comparison)
     });
     let mut comparison = match compared.await.unwrap_or(Err(JoinError::Broken)) {
         Ok(comparison) => comparison,
         Err(error) => {
-            // No digits showed, so there is nothing to tell: the code stays up.
-            if !shown {
-                return;
-            }
             let text = match error {
+                // This `kr pair` has had its one comparison, so the person has to know.
+                _ if !shown => {
+                    "A phone started to add this computer and stopped before any digits."
+                }
                 JoinError::No => "You said no, so the phone wasn't added.",
                 JoinError::Declined => "The phone showed other digits, or was told no.",
                 _ => "The phone stopped answering, so it wasn't added.",
@@ -173,9 +175,9 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
 }
 
 /// What the person typed. No if `kr pair` closed first.
-async fn yes(said: oneshot::Receiver<bool>, news: &tokio::sync::mpsc::Sender<PairNews>) -> bool {
+async fn yes(answers: &mut mpsc::Receiver<bool>, news: &mpsc::Sender<PairNews>) -> bool {
     tokio::select! {
-        said = said => said.unwrap_or(false),
+        yes = answers.recv() => yes.unwrap_or(false),
         () = news.closed() => false,
     }
 }

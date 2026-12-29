@@ -156,15 +156,11 @@ impl Link {
     }
 
     /// Shows a code until a phone pairs with it or the receiver is dropped.
-    pub fn pair(&self) -> mpsc::Receiver<PairNews> {
+    pub fn pair(&self) -> (mpsc::Receiver<PairNews>, mpsc::Sender<bool>) {
         let (news, receiver) = mpsc::channel(8);
-        tokio::spawn(pairing::show(self.clone(), news));
-        receiver
-    }
-
-    /// What the person at this computer typed about the digits that show.
-    pub fn confirm(&self, yes: bool) {
-        self.inner.pairing.said(yes);
+        let (answer, answers) = mpsc::channel(1);
+        tokio::spawn(pairing::show(self.clone(), news, answers));
+        (receiver, answer)
     }
 
     /// The calls about phones.

@@ -4,9 +4,8 @@
 //! phones signed. Nobody gets in on what the server says; `docs/accounts.md` has the rules.
 
 use super::Link;
-use crate::hub::now;
 use crate::system;
-use kr_net::{AccountError, Accounts, CLOCKS, SignedIn, removal_is_signed};
+use kr_net::{AccountError, Accounts, SignedIn, removal_is_signed};
 use kr_wire::{Removal, closed};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -27,8 +26,6 @@ const CONNECTING: Duration = Duration::from_secs(10);
 struct Kept {
     #[serde(flatten)]
     signed: SignedIn,
-    /// When this computer signed in. A removal of it from before is about an earlier time.
-    since: u64,
 }
 
 pub struct Account {
@@ -123,7 +120,7 @@ impl Link {
         let mut signed = server.sign_in(&self.inner.key, email, code, "machine", &name).await?;
         // The address as the person typed it, which is what gets printed: not what the server says.
         signed.email = email.to_lowercase();
-        let kept = Kept { signed, since: now() };
+        let kept = Kept { signed };
         self.inner.account.set(Some(kept)).map_err(|error| {
             tracing::error!("couldn't keep the sign-in: {error}");
             AccountError::Refused
@@ -159,6 +156,10 @@ impl Link {
                 Ok(())
             }
             Err(AccountError::SignedOut) => {
+                // Not if the person signed in again while this was on its way.
+                if self.inner.account.signed().is_none_or(|now| now.token != signed.token) {
+                    return Err(AccountError::SignedOut);
+                }
                 tracing::info!("this computer was taken off the account");
                 if let Err(error) = self.inner.account.set(None) {
                     tracing::warn!("couldn't sign out: {error}");
@@ -172,19 +173,13 @@ impl Link {
     /// Acts on a removal if a phone that may get in signed it. Returns whether it is one of those.
     /// Such a phone may take any other off anyway, so it needs no account here.
     pub fn removed_by(&self, removal: &Removal) -> bool {
-        let me = self.inner.key.public().to_string();
         let may = self.inner.phones.pairing_of(&removal.signer).is_some();
         if !may || !removal_is_signed(removal) {
             return false;
         }
-        if removal.removed == me {
-            // Only the account that this computer is signed in to can sign it out.
-            let ours = self.inner.account.kept().as_ref().is_some_and(|kept| {
-                kept.signed.account == removal.account && removal.made + CLOCKS >= kept.since
-            });
-            if ours && let Err(error) = self.inner.account.set(None) {
-                tracing::warn!("couldn't sign out: {error}");
-            }
+        // One that names this computer is from before its sign-in: our server signs out a
+        // computer that is taken off.
+        if removal.removed == self.inner.key.public().to_string() {
             return true;
         }
         match self.inner.phones.apply(removal) {
@@ -207,11 +202,8 @@ pub async fn keep_fresh(link: Link) {
     loop {
         let changed = link.inner.account.changed.notified();
         if link.inner.account.signed().is_some() {
-            // There is one only while somebody can get in or is being let in, and until then there
-            // is nothing that a removal could take away.
-            if link.inner.net.endpoint().await.is_some()
-                && let Err(error) = link.refresh().await
-            {
+            // Also with no phone yet: this is how a computer hears that the account is gone.
+            if let Err(error) = link.refresh().await {
                 tracing::debug!("no removals: {error}");
             }
             tokio::select! {

@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
 /// Connections that may be open at once without having said which code they are for.
@@ -84,6 +84,8 @@ enum Heard {
     Wrong { left: u8 },
 }
 
+pub type Comparing = (mpsc::Sender<PairNews>, mpsc::Receiver<bool>);
+
 #[derive(Default)]
 pub struct Pairing {
     showing: Mutex<Option<Showing>>,
@@ -93,12 +95,11 @@ pub struct Pairing {
     number: AtomicU64,
     /// The connections that haven't said which code they are for, oldest first.
     unnamed: Mutex<VecDeque<Connection>>,
-    /// The `kr pair` that may still compare digits with a phone, once.
-    comparing: Mutex<Option<mpsc::Sender<PairNews>>>,
+    /// The `kr pair` that may still compare digits with a phone, once: where its news goes, and
+    /// where what its person types comes from.
+    comparing: Mutex<Option<Comparing>>,
     /// Held while digits are compared.
     pub comparing_now: tokio::sync::Mutex<()>,
-    /// Where the person's yes or no goes.
-    asking: Mutex<Option<oneshot::Sender<bool>>>,
 }
 
 impl Pairing {
@@ -115,22 +116,10 @@ impl Pairing {
         self.unnamed.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The one comparison of the `kr pair` that waits now, if it hasn't had it.
-    pub fn take_comparison(&self) -> Option<mpsc::Sender<PairNews>> {
-        lock(&self.comparing).take().filter(|news| !news.is_closed())
-    }
-
-    /// Waits for what the person types.
-    pub fn ask(&self) -> oneshot::Receiver<bool> {
-        let (say, said) = oneshot::channel();
-        *lock(&self.asking) = Some(say);
-        said
-    }
-
-    pub fn said(&self, yes: bool) {
-        if let Some(say) = lock(&self.asking).take() {
-            let _ = say.send(yes);
-        }
+    /// The one comparison of the `kr pair` that waits now, if it hasn't had it. Each has its own
+    /// answers, so that a yes is only ever about the digits of the terminal it was typed in.
+    pub fn take_comparison(&self) -> Option<Comparing> {
+        lock(&self.comparing).take().filter(|(news, _)| !news.is_closed())
     }
 
     /// Ends the code that shows now.
@@ -221,11 +210,18 @@ pub fn code_tried() -> Option<u64> {
 }
 
 /// Shows codes until a phone pairs or nobody listens any more.
-pub async fn show(link: Link, news: mpsc::Sender<PairNews>) {
+pub async fn show(link: Link, news: mpsc::Sender<PairNews>, answers: mpsc::Receiver<bool>) {
     link.inner.pairing.open.fetch_add(1, Ordering::Relaxed);
-    *lock(&link.inner.pairing.comparing) = Some(news.clone());
+    *lock(&link.inner.pairing.comparing) = Some((news.clone(), answers));
     link.inner.net.wake();
-    codes(&link, news).await;
+    codes(&link, news.clone()).await;
+    // Kept, its sender would leave `kr pair` waiting for news that can't come.
+    {
+        let mut comparing = lock(&link.inner.pairing.comparing);
+        if comparing.as_ref().is_some_and(|(one, _)| one.same_channel(&news)) {
+            *comparing = None;
+        }
+    }
     link.inner.pairing.open.fetch_sub(1, Ordering::Relaxed);
 }
 

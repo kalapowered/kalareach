@@ -181,9 +181,10 @@ impl Phones {
     /// with its key, does nothing. A grant doesn't outrank a removal: it may have come late.
     pub fn apply(&self, removal: &Removal) -> io::Result<Vec<Connection>> {
         let mut state = self.state();
+        // Each phone that passes a removal on signs it again, so the signer doesn't tell two apart.
         let done = state.saved.removals.iter().any(|done| {
-            done.removed == removal.removed
-                && done.signer == removal.signer
+            done.account == removal.account
+                && done.removed == removal.removed
                 && done.made == removal.made
         });
         let newer = state.saved.phones.iter().any(|entry| {
@@ -213,6 +214,11 @@ impl Phones {
             .filter(|open| gone.contains(&open.pairing))
             .map(|open| open.connection.clone())
             .collect())
+    }
+
+    /// Whether this key was removed and hasn't been let in here since.
+    pub fn is_removed(&self, key: &str) -> bool {
+        self.state().saved.removed.iter().any(|removed| removed == key)
     }
 
     /// The signed removals that were acted on.
