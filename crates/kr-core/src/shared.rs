@@ -670,13 +670,18 @@ impl Shared {
     }
 
     /// The machine has what was said. Its item usually takes its place; if none comes, it goes by
-    /// itself.
+    /// itself. What was typed into a program that is shown as its screen makes none, and is there
+    /// to be seen.
     fn taken(self: &Arc<Shared>, said: &str) {
         let mut model = self.model();
         let Some(out) = model.outbox.get(said) else { return };
         out.taken = true;
-        if out.shown {
+        let shown = out.shown;
+        let (machine, session) = (out.machine.clone(), out.session.clone());
+        let kind = model.machine(&machine).and_then(|r| r.session(&session)).map(|s| s.kind);
+        if shown || kind == Some(SessionKind::Screen) {
             model.outbox.remove(said);
+            model.tell_sending(&machine, &session);
         } else {
             let (shared, said) = (self.clone(), said.to_owned());
             self.handle.spawn(async move {

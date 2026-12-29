@@ -17,7 +17,6 @@ struct ConversationPane: View {
     @State private var commands: Commands?
     @State private var atEnd = true
     @State private var typing = false
-
     /// A finger holds one of the arrows under a full-screen program.
     @State private var arrowHeld = false
     /// Counts what the person did that moves a full-screen program's cursor.
@@ -116,6 +115,7 @@ struct ConversationPane: View {
                     .id(open.id)
                     .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
+            if store.screen != nil { Unsent(store: store) }
             // The commands make room while the person reads back.
             // Under the big buttons of an empty shell it stays only for what they don't offer.
             if let commands, starting == nil, !cramped, commands.shown.contains(where: { !offered.contains($0.command.id) }),
@@ -139,6 +139,37 @@ struct ConversationPane: View {
         // A question that arrives must be seen. With nothing written, the keyboard just goes.
         .onChange(of: cards.first?.id) { _, waits in
             if waits != nil, store.draft.isEmpty { typing = false }
+        }
+    }
+}
+
+/// Under a full-screen program, what was said to it and didn't get through: the computer said no, it
+/// waits for the computer, or it takes long. The conversation has these rows, and it isn't shown.
+private struct Unsent: View {
+    let store: ConversationStore
+    /// On its way for longer than a moment.
+    @State private var late: Set<String> = []
+
+    var body: some View {
+        let rows = store.sending.filter { $0.failed != nil || $0.waiting || late.contains($0.id) }
+        VStack(spacing: 0) {
+            if !rows.isEmpty {
+                // As high as its rows, and it scrolls above that.
+                ScrollView {
+                    VStack(spacing: Space.xs) {
+                        ForEach(rows) { SendingView(sending: $0, store: store).lineLimit(3) }
+                    }
+                    .padding(.horizontal, Space.page)
+                    .padding(.vertical, Space.xxs)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 180)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task(id: store.sending.map(\.id)) {
+            guard (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+            late = Set(store.sending.map(\.id))
         }
     }
 }

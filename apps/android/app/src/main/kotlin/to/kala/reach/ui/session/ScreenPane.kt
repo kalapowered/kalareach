@@ -131,6 +131,7 @@ fun ScreenPane(
             }
         }
         ProblemLine(model)
+        Unsent(store)
         // While something is being typed on a low screen, the program's text needs the room.
         if (!cramped()) {
             val editing = commands.entries.any { it.command.id.endsWith("/save") }
@@ -154,6 +155,26 @@ fun ScreenPane(
         if (model.card(store.ref.machine)?.link != MachineLink.Removed) {
             Composer(store, stringResource(R.string.type_into, name), mono = true, working = false, canQueue = false)
         }
+    }
+}
+
+/**
+ * What was said to the program and didn't get through: the computer said no, it waits for the
+ * computer, or it takes long. The conversation has these rows, and it isn't shown.
+ */
+@Composable
+private fun Unsent(store: ConversationStore) {
+    // On its way for longer than a moment.
+    var late by remember { mutableStateOf(setOf<String>()) }
+    val ids = store.sending.map { it.id }
+    LaunchedEffect(ids) {
+        delay(1_500)
+        late = ids.toSet()
+    }
+    val rows = store.sending.filter { it.failed != null || it.waiting || it.id in late }
+    if (rows.isEmpty()) return
+    Column(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
+        rows.forEach { SendingView(store, it) }
     }
 }
 
