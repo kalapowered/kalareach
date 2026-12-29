@@ -219,3 +219,40 @@ fn closing_ends_what_runs_in_it() {
         thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// What is typed for one program is read by that program or by nobody.
+#[test]
+fn what_a_program_leaves_unread_never_reaches_the_shell() {
+    let session = Session::new();
+    assert_eq!(session.start(), "ok");
+    let mut screen = Screen::attach(&session, "one");
+    let mut main = Conn::connect(&session.socket, "main", false).unwrap();
+    let front = |what: &str| session.wait_for(what, |info| info.front != info.shell).front;
+    let back = |what: &str| session.wait_for(what, |info| info.front == info.shell && info.alone);
+
+    // A program that reads lines gets all of it.
+    screen.type_in("findstr word\r");
+    main.type_to(front("findstr in front"), b"a word for it\r").unwrap();
+    screen.until("awordforitawordforit");
+    screen.type_in("\x1a\r");
+    back("findstr at its end");
+
+    // One that reads single keys leaves the release of the last one behind, which is nothing.
+    screen.type_in(
+        "powershell -NoProfile -Command \"'re'+'ady'; $k=''; \
+         1..3|%{$k+=[Console]::ReadKey($true).KeyChar}; 'g'+'ot '+$k; Start-Sleep 2\"\r",
+    );
+    screen.until("ready");
+    main.type_to(front("powershell in front"), b"abc").unwrap();
+    screen.until("gotabc");
+    back("powershell at its end");
+
+    // A program that ends without reading: the shell behind it gets none of it.
+    screen.type_in("ping -n 3 127.0.0.1 >nul\r");
+    let error = main.type_to(front("ping in front"), b"echo LEA^KED\r").unwrap_err();
+    assert_eq!(error.to_string(), "gone");
+    back("ping at its end");
+    screen.type_in("echo done\r");
+    screen.until("done");
+    assert!(!screen.text().contains("LEAKED"), "{}", screen.text());
+}

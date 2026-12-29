@@ -37,6 +37,8 @@ const TAIL: Duration = Duration::from_millis(500);
 const QUIET: Duration = Duration::from_millis(50);
 /// What closing a session gives its programs before they are ended.
 const GRACE: Duration = Duration::from_secs(3);
+/// How long the console host may take to make keys of what was written to it, before we count them.
+const ARRIVES: Duration = Duration::from_millis(20);
 
 pub fn run() -> ExitCode {
     console::keep_running();
@@ -143,20 +145,30 @@ impl holder::Pty for System {
         console::front(self.shell)
     }
 
-    // Windows has no group in front.
+    // Windows has no group in front, so this goes by who uses the console and who started whom.
     fn takes(&self, program: u32) -> bool {
         // SAFETY: no pointers.
         let process = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, program) });
-        process.is_ok_and(|process| {
+        // First and quickly, whether it still runs: what it left has to be gone before a shell
+        // behind it reads.
+        let runs = process.is_ok_and(|process| {
             // SAFETY: a handle that lives through the call.
             unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_TIMEOUT }
-        })
+        });
+        runs && console::reads(self.shell, program)
     }
 
     fn unread(&self) -> usize {
-        // What was just written reaches the console a moment later.
-        thread::sleep(Duration::from_millis(2));
         console::unread(self.shell)
+    }
+
+    // The console host takes what we write from a pipe and makes keys of it. Until it has, there is
+    // nothing to count. A quick program may have taken them again before we look.
+    fn arrived(&self) {
+        let until = Instant::now() + ARRIVES;
+        while console::unread(self.shell) == 0 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn drop_unread(&self) {

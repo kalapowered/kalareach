@@ -94,8 +94,9 @@ fn input<T>(member: u32, look: impl FnOnce(HANDLE) -> T) -> Option<T> {
     }
 }
 
-/// How many characters typed at the console that `member` uses nothing has read yet. Keys that
-/// are let go and other events don't count: a program may leave one of those for later.
+/// How many keys typed at the console that `member` uses nothing has read yet. Only presses count,
+/// and not Shift, Ctrl or Alt alone: a program may leave a release, a change of focus or of size
+/// for later.
 pub fn unread(member: u32) -> usize {
     input(member, |input| {
         let mut count = 0;
@@ -113,7 +114,8 @@ pub fn unread(member: u32) -> usize {
                 .iter()
                 .filter(|record| u32::from(record.EventType) == KEY_EVENT)
                 .map(|record| record.Event.KeyEvent)
-                .filter(|key| key.bKeyDown != 0 && key.uChar.UnicodeChar != 0)
+                // 0x10 to 0x12 are Shift, Ctrl and Alt. An arrow has no character and counts.
+                .filter(|key| key.bKeyDown != 0 && !(0x10..=0x12).contains(&key.wVirtualKeyCode))
                 .count()
         }
     })
@@ -168,14 +170,42 @@ pub fn started(process: u32) -> u64 {
 /// is still there, which makes them such ones too.
 pub fn front(shell: u32) -> u32 {
     let Some(users) = users(shell) else { return shell };
-    let all = processes();
-    let others: HashSet<u32> = users.into_iter().filter(|&process| process != shell).collect();
+    front_of(shell, &users, &processes())
+}
+
+fn front_of(shell: u32, users: &[u32], all: &HashMap<u32, (u32, String)>) -> u32 {
+    let others: HashSet<u32> = users.iter().copied().filter(|&process| process != shell).collect();
     others
         .iter()
         .filter(|process| all.get(process).is_none_or(|(parent, _)| !others.contains(parent)))
         .max_by_key(|&&process| started(process))
         .copied()
         .unwrap_or(shell)
+}
+
+/// Whether `program` uses the shell's console and is what is in front there, or was started by it,
+/// as a coding agent that a script runs is.
+pub fn reads(shell: u32, program: u32) -> bool {
+    let Some(users) = users(shell) else { return false };
+    if !users.contains(&program) {
+        return false;
+    }
+    let all = processes();
+    let front = front_of(shell, &users, &all);
+    let mut at = program;
+    // More steps than any program is deep, so that numbers that were used again can't loop.
+    for _ in 0..64 {
+        if at == front {
+            return true;
+        }
+        let Some(&(parent, _)) = all.get(&at) else { return false };
+        // An older number that was used again is not what started it.
+        if started(parent) > started(at) {
+            return false;
+        }
+        at = parent;
+    }
+    false
 }
 
 /// Nothing but the shell uses its console. No, when that can't be told.

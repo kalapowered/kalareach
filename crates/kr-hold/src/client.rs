@@ -124,6 +124,13 @@ impl Conn {
         reply.info.ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 
+    /// Types these bytes for one program. Fails with "gone" once it isn't the one that reads, and
+    /// then nothing of them is left for what comes after it.
+    pub fn type_to(&mut self, program: u32, bytes: &[u8]) -> io::Result<()> {
+        let request = Request { program: Some(program), ..Request::op(0, "type") };
+        self.request(request, bytes).map(drop)
+    }
+
     /// Ends the programs in the session.
     pub fn close(&mut self) -> io::Result<()> {
         self.request(Request::op(0, "close"), &[]).map(drop)

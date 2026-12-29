@@ -54,6 +54,8 @@ pub trait Pty: Send + Sync {
     fn takes(&self, program: u32) -> bool;
     /// How many typed bytes nothing has read yet. Zero where the system doesn't say.
     fn unread(&self) -> usize;
+    /// Returns once what was just written is there for `unread` to count, where that takes a moment.
+    fn arrived(&self) {}
     /// Throws those away.
     fn drop_unread(&self);
     /// No process but the shell has this terminal, and the shell is still a shell.
@@ -417,6 +419,7 @@ impl Holder {
                 if terminal.write_all(chunk).is_err() {
                     break false;
                 }
+                self.pty.arrived();
                 rest = after;
             }
         };
