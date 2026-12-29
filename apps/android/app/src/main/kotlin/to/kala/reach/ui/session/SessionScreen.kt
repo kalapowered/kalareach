@@ -145,12 +145,13 @@ private fun TopBar(
     var menu by remember { mutableStateOf(false) }
     var ending by remember { mutableStateOf<String?>(null) }
     val screen = model.conversation(ref).screen
+    val home = model.card(ref.machine)?.machine?.home.orEmpty()
     val name = session?.let { Words.name(res, it) } ?: stringResource(R.string.session)
     // A full-screen program is known by its file.
     val isScreen = session?.kind == SessionKind.SCREEN
     val title = if (isScreen && !screen?.title.isNullOrBlank()) screen!!.title else name
     val note = if (isScreen) stringResource(R.string.program_on, name, machine)
-    else listOfNotNull(session?.folder?.let(Words::lastPart), machine.ifEmpty { null }).joinToString(" · ")
+    else listOfNotNull(session?.folder?.let { Words.place(it, home) }, machine.ifEmpty { null }).joinToString(" · ")
     val others = model.allSessions
 
     fun step(by: Int) {
@@ -204,7 +205,9 @@ private fun TopBar(
                             Column {
                                 Text(Words.name(res, s), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    Words.lastPart(s.folder) + " · " + model.card(other.machine)?.machine?.name.orEmpty(),
+                                    model.card(other.machine)?.machine.let {
+                                        Words.place(s.folder, it?.home.orEmpty()) + " · " + it?.name.orEmpty()
+                                    },
                                     style = Type.caption, color = p.inkThird,
                                 )
                             }

@@ -52,6 +52,9 @@ object Words {
         if (home.isEmpty() || !(path == home || path.startsWith("$home/") || path.startsWith("$home\\"))) path
         else "~" + path.substring(home.length)
 
+    /** Where a session is, in one word. */
+    fun place(path: String, home: String): String = if (path == home) "~" else lastPart(path)
+
     fun lastPart(path: String): String =
         path.trimEnd('/', '\\').split('/', '\\').lastOrNull { it.isNotEmpty() } ?: path
 
