@@ -216,6 +216,16 @@ impl Accounts {
         self.done(Method::DELETE, key, "/account/device", Some(signed), json!({})).await
     }
 
+    /// Signs every device out of the account, this one too. Each signs in again with a new code
+    /// by mail.
+    pub async fn sign_out_all(
+        &self,
+        key: &SecretKey,
+        signed: &SignedIn,
+    ) -> Result<(), AccountError> {
+        self.done(Method::POST, key, "/account/signout", Some(signed), json!({})).await
+    }
+
     /// Deletes the account and everything that our server has of it.
     pub async fn delete(&self, key: &SecretKey, signed: &SignedIn) -> Result<(), AccountError> {
         self.done(Method::DELETE, key, "/account", Some(signed), json!({})).await

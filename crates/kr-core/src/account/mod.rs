@@ -20,7 +20,7 @@ use crate::shared::Shared;
 use crate::store::{Folder, Secrets};
 use crate::trouble::Trouble;
 use kr_net::{AccountError, Accounts, Listed, SignedIn, plain_name};
-use kr_wire::{Millis, Removal};
+use kr_wire::{Grant, Millis, Removal};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,6 +71,15 @@ struct OwnPhone {
     compared: Millis,
 }
 
+/// Another phone let this one in, and nobody has tapped Done here yet. Until then nothing that came
+/// from it is used and this phone signs it into nothing: it can't tell whose phone that was.
+#[derive(Clone, Serialize, Deserialize)]
+struct LetIn {
+    key: String,
+    name: String,
+    grants: Vec<Grant>,
+}
+
 /// A removal that this phone signed or obeyed, and the computers that still have to hear it.
 #[derive(Clone, Serialize, Deserialize)]
 struct Sent {
@@ -109,6 +118,9 @@ struct Written {
     devices: Vec<Listed>,
     /// What was signed for the other phones last: a digest, and when.
     given: Option<(String, Millis)>,
+    let_in: Option<LetIn>,
+    /// When a wrong number was last tapped to let a new phone in.
+    guessed: Millis,
 }
 
 impl Written {
@@ -123,6 +135,7 @@ impl Written {
             removed: std::mem::take(&mut self.removed),
             removals: std::mem::take(&mut self.removals),
             dropped: std::mem::take(&mut self.dropped),
+            guessed: self.guessed,
             ..Written::default()
         }
     }
@@ -309,6 +322,55 @@ fn met(shared: &Shared, key: &str, name: &str) {
     });
 }
 
+/// For so long after a wrong number no new phone is let in, so that nobody can try the numbers one
+/// after another.
+const HOLD: Millis = 10 * 60_000;
+
+fn held(written: &Written) -> bool {
+    written.guessed != 0 && now().abs_diff(written.guessed) < HOLD
+}
+
+pub(super) fn held_back(shared: &Shared) -> bool {
+    held(&lock(&shared.account.written))
+}
+
+fn hold_back(shared: &Shared) {
+    change(shared, |written| written.guessed = now());
+}
+
+fn keep_let_in(shared: &Shared, key: &str, name: &str, grants: Vec<Grant>) {
+    let let_in = LetIn { key: key.to_owned(), name: name.to_owned(), grants };
+    change(shared, |written| written.let_in = Some(let_in));
+}
+
+/// The person saw which phone let this one in and it was them, so what it gave is used.
+fn confirm_let_in(shared: &Arc<Shared>) {
+    let Some(let_in) = lock(&shared.account.written).let_in.clone() else { return };
+    met(shared, &let_in.key, &let_in.name);
+    change(shared, |written| written.let_in = None);
+    // The computers come by themselves: some may be off.
+    let shared = shared.clone();
+    shared.handle.clone().spawn(async move {
+        if let Ok(endpoint) = shared.net.endpoint().await {
+            sync::take(&shared, &endpoint, &let_in.grants).await;
+        }
+        let _ = sync::refresh(&shared).await;
+    });
+}
+
+/// Somebody else is in the account: everybody is signed out of it, this phone too, and what came
+/// is thrown away with the sign-in.
+async fn reject_let_in(shared: &Shared) -> Result<(), Trouble> {
+    let Some(signed) = shared.account.signed() else { return Ok(()) };
+    let (_endpoint, server) = server(shared).await?;
+    match server.sign_out_all(shared.net.key(), &signed.at).await {
+        Ok(()) | Err(AccountError::SignedOut) => {}
+        Err(error) => return Err(trouble(error)),
+    }
+    forget_sign_in(shared, true);
+    Ok(())
+}
+
 fn put_removed(written: &mut Written, key: &str) {
     if !written.removed.iter().any(|removed| removed == key) {
         written.removed.push(key.to_owned());
@@ -352,6 +414,17 @@ impl Core {
     pub async fn refresh_account(&self) -> Result<(), Trouble> {
         let shared = self.shared.clone();
         self.on_runtime(async move { sync::refresh(&shared).await }).await
+    }
+
+    /// "Done" on a phone that another one let in: see `AccountCard::let_in`.
+    pub fn confirm_let_in(&self) {
+        confirm_let_in(&self.shared);
+    }
+
+    /// "That wasn't me" there: signs every device out of the account.
+    pub async fn reject_let_in(&self) -> Result<(), Trouble> {
+        let shared = self.shared.clone();
+        self.on_runtime(async move { reject_let_in(&shared).await }).await
     }
 
     /// Takes a computer or phone off the account and off the other devices.

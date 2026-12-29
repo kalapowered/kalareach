@@ -18,7 +18,11 @@ Install KalaReach and sign in. You are notified on your phone. Do the same digit
 
 ### A new phone
 
-Sign in on it. Using an existing phone, indicate that it is yours. Both phones display three numbers. Select the number that is common to both, using both phones. The new phone gets the signed-in computers that the old phone can get into. If you have no other phone, use `kr pair` on each computer and do the comparison there, or use the code as above.
+Once you sign in, keep the app running. One of your existing phones will receive a notification telling you that "Sam's iPad wants into your account" and will open up with a card showing six numbers and a large Not me button. This card also explains that you can then use the new phone to open terminals on your computers. Tap the number that your new phone shows.
+
+Your new phone will then display "You let this phone in on", together with the name of the phone on which you tapped the number. If that was indeed the case, press Done, and your computers will be listed on your new phone. Otherwise, press That wasn't me. All your computers and phones will be signed out of your account. Change your email password and sign in again.
+
+Nothing from your existing phone is used on the new phone until you press Done, and if you quit the app before that it will prompt you again when you restart it. Tapping the wrong number cancels the prompt, and the phone you used will not allow any new phones to be added for ten minutes. If you don't have a second phone available, run `kr pair` on your computers and compare there, or use the code as described above.
 
 ### Removing
 
@@ -40,7 +44,7 @@ Someone with your sign-in code can see the same details, remove devices and dele
 
 A lying server can see your email address, your devices' names and keys, and the names and keys of the phones that your signed-in computers let in. It can decline to provide service or information, sign your devices out, or delete your account and show phones and computers that aren't yours, though these are only names until a digit comparison is done, and their digits match nothing of yours. It can block your phones from your computers, delay a removal (so that computers learn of it late or never), or replay a removal against a phone that you added again. None of this can get it in, and if you run `kr sign-out` on a computer, it will no longer accept these removals.
 
-It cannot gain access to a computer. Therefore the only precaution you need to take is to only accept digits that are displayed on one of your own devices. When three numbers are displayed on a phone, tapping without checking will be correct one time in three.
+It cannot gain access to a computer. All you have to do is to only ever accept digits which are shown on one of your own devices and to only press Done on a new phone if you selected a number on your own phone. If a phone is showing a choice of three numbers then selecting one at random will have a one in three chance of being correct, or one in six for a choice of six numbers.
 
 ## The exact steps
 
@@ -78,7 +82,7 @@ check  = the same of SHA-256("kalareach-join-1 check" 0x00 account Ka Kb Na Nb),
 3. The dialler sends `reveal` with `Na`.
 4. The receiver ends it unless `commit` is valid for `Na`.
 5. Both compute and display the digits.
-6. A party sends `yes` only after its own user confirmed these digits.
+6. Parties only answer `yes` after their user has confirmed the digits, with the exception of a new phone being added, whose user does not press anything, and which answers `yes` as soon as it receives it from the other party.
 7. Neither party stores or gives anything until it has both sent and received `yes`, except that a phone stores a computer, unconfirmed, before it sends `yes` and removes it if the answer is no.
 
 The `check` value confirms the computer's side of a comparison between a computer and a phone. On the phone side, `check` appears when the user has selected the correct number and just before the phone sends `yes`. On the computer side, the user is prompted to enter the value and `yes` is only sent if the value matches `check`. The user only gets one chance to enter the value. If the `start` message doesn't contain `"check":true` (indicating that the app is unable to display the number), the computer immediately aborts the comparison.
@@ -87,7 +91,7 @@ The commitment scheme ensures that six digits suffice: without a commitment, the
 
 #### Who answers, and when
 
-A computer only does a digit comparison when you run `kr sign-in` or `kr pair` on it. It also accepts a `look` or a grant at any time when it is signed in, though a `look` only causes it to contact our server, and a grant only counts as described below. A phone only answers when it is displaying that it is waiting to be let in. It only permits one digit comparison, beginning when it gets `start`, each time it waits, so a person is needed for each attempt. A phone starts a digit comparison only with a device that its user selected. A digit comparison only lasts until the connection is over or for five minutes, and a yes is never carried over to the next one.
+A computer only does a digit comparison when you run `kr sign-in` or `kr pair` on it. It also accepts a `look` or a grant at any time when it is signed in, though a `look` only causes it to contact our server, and a grant only counts as described below. A phone only answers when it is displaying that it is waiting to be let in. It only permits one digit comparison, beginning when it gets `start`, each time it waits, so a person is needed for each attempt. A phone starts a digit comparison only with a device that its user selected, or with a new phone on the account when it asks its user about it. A digit comparison only lasts until the connection is over or for five minutes, and a yes is never carried over to the next one.
 
 #### One comparison at a time
 
@@ -99,7 +103,7 @@ On a computer the digits are displayed, and the two digits of `check` are typed 
 
 #### Names stay away from the digits
 
-Since the other side chooses its own name, it could include a number in the name. Therefore no name is displayed along with the digits or numbers, and the phone shows no notification over them.
+Because the remote party can choose its own name, it can choose a name containing a number, so no name is shown together with the digits and no notification is shown by the phone above the digits or the six numbers. The only name shown alongside a number is in the card shown for a new phone, and this is the name the account had for that phone before it was called, at which point no number existed.
 
 #### When a phone adds a computer
 
@@ -107,7 +111,9 @@ The phone dials, and the computer sends the id of the new pairing in `pairing`. 
 
 #### When a phone lets a new phone in
 
-The existing phone dials the new phone. When both have sent `yes`, each sends `give` with grants for the other. Each subsequently treats the other as its own phone.
+The existing phone calls the new phone and displays the number together with five decoys, and the new phone displays it on its own. The existing phone answers `yes` if its user selects the correct one, and `no` with `wrong` or `declined` otherwise, after which the new phone answers `yes`. The existing phone then sends `give` containing grants for the new phone, and considers it to be its own when the new phone replies with an empty `give`. If the wrong number was selected it will not allow any new phones to be added for ten minutes, to prevent someone from guessing the numbers by trying each in turn.
+
+Nothing has been confirmed by the user of the new phone, so it has no way of knowing who added it. Someone with access to your email could sign in and call it while it is waiting to be confirmed and answer `yes`, so it retains whatever it was sent without using it, does not sign anything for the other phone, and prompts its user with "You let this phone in on <name>." Whether they just selected a number on that phone is something only they can know, as the name is no indication. If they press Done it will consider the other phone to be its own, fetch the computers and sign grants for it. Pressing That wasn't me will sign every device out of the account and discard the information received. Pressing Done for a phone which isn't yours would give that phone access to all computers which the new phone has access to.
 
 ### Grants
 
@@ -166,3 +172,5 @@ A phone asks each computer on the account to look, and forwards the removal to t
 Your email address. The name, public key, device type and addition time for each computer and phone. For each signed-in computer, who can get into it: each phone's key, name and pairing id. Grants and removals. A hash of each sign-in token, and a hash of a sign-in code. Codes are valid for 10 minutes and are removed within about an hour after they expire. A record of code requests and invalid codes is retained for approximately a day, including hashes of the address and network.
 
 Removals are stored if they apply to a device on the account or a phone listed by a computer on the account. The latest 20 removals of phones and all removals of computers are stored from each phone. They are not overwritten. Removing a device deletes its record, token and grants. Signing a device out does the same. Deleting the account deletes all records for it.
+
+Pressing That wasn't me on a new phone deletes all devices, tokens, grants and unused sign-in codes for the account. Removals are remembered for a month, so that if you remove a phone it will remain removed if you sign back in.

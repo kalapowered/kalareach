@@ -25,6 +25,8 @@ pub struct Me {
 pub enum JoinError {
     /// The person there said no.
     Declined,
+    /// The person there tapped a wrong number.
+    Wrong,
     /// My person said no.
     No,
     /// The other side isn't waiting for a comparison, or isn't on this account.
@@ -63,6 +65,7 @@ impl Stream {
         match self.from.next_within::<Join>(MAX_JOIN_FRAME).await {
             Ok(Some(Join::No { why })) => Err(match why {
                 JoinRefused::Declined => JoinError::Declined,
+                JoinRefused::Wrong => JoinError::Wrong,
                 JoinRefused::NotWaiting => JoinError::NotWaiting,
                 JoinRefused::Refused => JoinError::Refused,
                 JoinRefused::Other => JoinError::Broken,
@@ -113,8 +116,11 @@ impl Comparison {
     }
 
     /// Waits for my person's answer while the other side can still say no or hang up, says it, and
-    /// returns once both sides said yes.
-    pub async fn agree(&mut self, mine: impl Future<Output = bool>) -> Result<(), JoinError> {
+    /// returns once both sides said yes. A no comes with what the other side is told.
+    pub async fn agree(
+        &mut self,
+        mine: impl Future<Output = Result<(), JoinRefused>>,
+    ) -> Result<(), JoinError> {
         tokio::pin!(mine);
         let connection = self.stream.connection.clone();
         let said = loop {
@@ -127,8 +133,8 @@ impl Comparison {
                 _ = connection.closed() => return Err(JoinError::Broken),
             }
         };
-        if !said {
-            self.stream.refuse(JoinRefused::Declined).await;
+        if let Err(why) = said {
+            self.stream.refuse(why).await;
             return Err(JoinError::No);
         }
         self.stream.send(&Join::Yes).await?;

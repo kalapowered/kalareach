@@ -140,6 +140,14 @@ pub(super) fn handle(request: &Request, now: u64) -> (&'static str, String) {
         ("DELETE", "/account") => {
             book.accounts.remove(mine);
         }
+        // Everybody is signed out. The removals stay, for a computer that was off.
+        ("POST", "/account/signout") => {
+            account.grants.clear();
+            let devices: Vec<Listed> = account.devices.drain(..).collect();
+            for device in devices {
+                book.tokens.remove(&device.key);
+            }
+        }
         _ => return refuse("404 Not Found", "not_found"),
     }
     ("200 OK", "{}".into())

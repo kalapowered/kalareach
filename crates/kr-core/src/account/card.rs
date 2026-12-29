@@ -3,7 +3,7 @@
 //! What the app shows of the account. Who can get into a computer is what that computer last told
 //! the account.
 
-use super::{Written, lock, sync};
+use super::{Written, held, lock, sync};
 use crate::shared::Shared;
 use kr_net::{Listed, plain_name};
 
@@ -19,6 +19,10 @@ pub struct AccountCard {
     /// Signed in, and the account's list hasn't come yet: no device in it says nothing.
     #[uniffi(default = false)]
     pub looking: bool,
+    /// Another phone, by this name, let this one in, and nobody has tapped Done here yet. Say
+    /// that, with Done and "That wasn't me": see `confirm_let_in`.
+    #[uniffi(default = None)]
+    pub let_in: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -34,6 +38,9 @@ pub struct AccountDevice {
     pub newer: bool,
     /// The computers that a phone can get into, by name.
     pub gets_into: Vec<String>,
+    /// A new phone that can't be let in for a few minutes: a wrong number was tapped.
+    #[uniffi(default = false)]
+    pub held_back: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, uniffi::Record)]
@@ -78,7 +85,8 @@ pub(super) fn card(shared: &Shared) -> AccountCard {
             let newer = joined.is_some_and(|joined| device.added > joined);
             let gets_into = gets_into(&written, &device.key);
             let id = device.key.clone();
-            AccountDevice { id, name, computer, signed_in: true, here, newer, gets_into }
+            let held_back = !computer && newer && !here && held(&written);
+            AccountDevice { id, name, computer, signed_in: true, here, newer, gets_into, held_back }
         })
         .collect();
     // A list that has come names at least this phone.
@@ -101,9 +109,11 @@ pub(super) fn card(shared: &Shared) -> AccountCard {
             here: written.mine.iter().any(|phone| phone.key == *key),
             newer: false,
             gets_into,
+            held_back: false,
         });
     }
-    AccountCard { email: Some(signed.at.email), devices, waiting, looking }
+    let let_in = written.let_in.map(|let_in| let_in.name);
+    AccountCard { email: Some(signed.at.email), devices, waiting, looking, let_in }
 }
 
 /// The computers that say they let this phone in, less those that have yet to hear that it was

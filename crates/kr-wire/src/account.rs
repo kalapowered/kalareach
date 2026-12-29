@@ -49,7 +49,8 @@ pub enum Join {
     Reveal {
         nonce: String,
     },
-    /// My person said yes to the digits.
+    /// My person said yes to the digits. A new phone says it once the other phone did, since
+    /// nobody taps a number on it.
     Yes,
     /// From a computer: the phone is on its list now.
     Kept {
@@ -89,6 +90,9 @@ pub enum JoinRefused {
     NotWaiting,
     /// The grant wasn't accepted.
     Refused,
+    /// The person tapped a number that the other screen doesn't show, so it isn't asked again for
+    /// a while. An app that doesn't know it takes it for a broken connection.
+    Wrong,
     #[serde(other)]
     Other,
 }

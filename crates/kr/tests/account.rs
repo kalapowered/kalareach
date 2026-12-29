@@ -128,7 +128,19 @@ impl Phone {
         self.seen.step.lock().unwrap().clone()
     }
 
-    /// The three numbers on its screen, once it shows them.
+    /// The number that a new phone shows, once it shows one.
+    async fn shown(&self) -> String {
+        wait("the number", || matches!(self.step(), Some(JoinStep::Show { .. }))).await;
+        let Some(JoinStep::Show { number, .. }) = self.step() else { unreachable!() };
+        number
+    }
+
+    /// Before the next comparison, so that nothing of the last one is read as its.
+    fn forget(&self) {
+        *self.seen.step.lock().unwrap() = None;
+    }
+
+    /// The numbers to tap on its screen, once it shows them.
     async fn numbers(&self) -> Vec<String> {
         wait("the numbers", || matches!(self.step(), Some(JoinStep::Pick { .. }))).await;
         let Some(JoinStep::Pick { numbers, .. }) = self.step() else { unreachable!() };
@@ -544,13 +556,14 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     testing::book().account(EMAIL).removals.push(theirs);
     first.core.refresh_account().await.expect("refreshed");
     let letting = first.core.add_phone(second.id(), first.seen.clone());
-    let (theirs, ours) = (second.numbers().await, first.numbers().await);
-    let same: Vec<&String> = ours.iter().filter(|n| theirs.contains(n)).collect();
-    assert_eq!(same.len(), 1, "{ours:?} {theirs:?}");
-    letting.pick(same[0].clone());
-    waiting.pick(same[0].clone());
+    let (shown, numbers) = (second.shown().await, first.numbers().await);
+    assert_eq!(numbers.len(), 6, "{numbers:?}");
+    assert!(numbers.contains(&shown), "{numbers:?} {shown}");
+    letting.pick(shown);
     assert!(matches!(first.ended().await, JoinStep::Done { .. }), "{:?}", first.step());
     assert!(matches!(second.ended().await, JoinStep::Done { .. }), "{:?}", second.step());
+    drop(waiting);
+    second.core.confirm_let_in();
     wait("the computer on the new phone", || second.connected()).await;
     assert_eq!(phones(&machine), 2);
 
@@ -689,6 +702,106 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     assert!(testing::book().accounts.iter().all(|a| a.email != EMAIL));
     wait("signed out", || first.account().email.is_none()).await;
     assert!(first.connected());
+}
+
+/// The new phone waits and the old one taps, and returns what the old one then shows.
+async fn asks(new: &Phone, old: &Phone) -> (Arc<Joining>, Arc<Joining>, String, Vec<String>) {
+    new.forget();
+    old.forget();
+    let waiting = new.core.wait_to_be_added(new.seen.clone());
+    looked("the new phone on the old one", old, |card| {
+        card.devices.iter().any(|d| d.id == new.id() && d.newer && !d.here)
+    })
+    .await;
+    let letting = old.core.add_phone(new.id(), old.seen.clone());
+    let shown = new.shown().await;
+    let numbers = old.numbers().await;
+    (waiting, letting, shown, numbers)
+}
+
+/// Why a comparison failed, and whether the screen offers to try again.
+async fn refused(phone: &Phone) -> (String, bool) {
+    match phone.ended().await {
+        JoinStep::Failed { text, again } => (text, again),
+        step => panic!("it didn't fail: {step:?}"),
+    }
+}
+
+/// One right tap on the phone that is in lets a new one in, and nothing else does. The new phone
+/// takes nothing before its person says Done, since it can't tell whose phone let it in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_phone_takes_nothing_before_done_and_one_wrong_number_ends_it() {
+    const OWNER: &str = "nina@example.com";
+    let machine = Machine::start();
+    sign_in_machine(&machine, OWNER);
+    let old = Phone::new(&machine, "old", "Nina's iPhone", Arc::default());
+    old.sign_in_as(OWNER).await;
+    looked("the computer", &old, |card| card.devices.iter().any(|d| d.computer)).await;
+    let computer = old.account().devices.iter().find(|d| d.computer).expect("it").id.clone();
+    add(&old, &machine, &computer).await;
+    let new = Phone::new(&machine, "new", "Nina's iPad", Arc::default());
+    new.sign_in_as(OWNER).await;
+
+    // Not me: nothing happens, and the new phone hears it.
+    let (_waiting, letting, _, _) = asks(&new, &old).await;
+    letting.not_me();
+    let (why, again) = refused(&old).await;
+    assert!(why.starts_with("Nothing was let in.") && !again, "{why}");
+    let (why, again) = refused(&new).await;
+    assert!(why.contains("said no") && !again, "{why}");
+    assert_eq!(new.account().let_in, None);
+
+    // The right number. The app is closed before Done: nothing has been taken, and the screen that
+    // asks is there again when it opens.
+    let (waiting, letting, shown, _) = asks(&new, &old).await;
+    letting.pick(shown);
+    assert!(matches!(old.ended().await, JoinStep::Done { .. }), "{:?}", old.step());
+    assert!(matches!(new.ended().await, JoinStep::Done { .. }), "{:?}", new.step());
+    drop(waiting);
+    let keys = new.keys.clone();
+    drop(new);
+    let new = Phone::new(&machine, "new", "Nina's iPad", keys);
+    looked("the closing screen", &new, |card| card.let_in.as_deref() == Some("Nina's iPhone"))
+        .await;
+    // The old phone has left its grants on the server by now, and they wait there too.
+    wait("the grants", || {
+        testing::book().account(OWNER).grants.iter().any(|g| g.phone == new.id())
+    })
+    .await;
+    new.core.refresh_account().await.expect("refreshed");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!new.connected(), "a computer was taken before Done");
+    assert_eq!(phones(&machine), 1, "the new phone got in before Done");
+
+    // That wasn't me: every device is signed out, and what came is gone with it.
+    new.core.reject_let_in().await.expect("signed out");
+    wait("signed out here", || new.account().email.is_none()).await;
+    assert_eq!(new.account().let_in, None);
+    old.core.refresh_account().await.expect("looked");
+    wait("signed out there", || old.account().email.is_none()).await;
+    assert!(testing::book().account(OWNER).devices.is_empty());
+    assert_eq!(phones(&machine), 1, "what was paired stays paired");
+
+    // A wrong number ends the request, and no next one can be made for a while.
+    old.sign_in_as(OWNER).await;
+    new.sign_in_as(OWNER).await;
+    let (_waiting, letting, shown, numbers) = asks(&new, &old).await;
+    let wrong = numbers.into_iter().find(|number| *number != shown).expect("five of them");
+    letting.pick(wrong);
+    let (why, again) = refused(&old).await;
+    assert!(why.starts_with("That wasn't the number") && !again, "{why}");
+    let (why, again) = refused(&new).await;
+    assert!(why.starts_with("That wasn't the number") && !again, "{why}");
+    looked("it held back", &old, |card| {
+        card.devices.iter().any(|d| d.id == new.id() && d.held_back)
+    })
+    .await;
+    old.forget();
+    let _letting = old.core.add_phone(new.id(), old.seen.clone());
+    let (why, again) = refused(&old).await;
+    assert!(why.starts_with("A wrong number") && !again, "{why}");
+    assert_eq!(new.account().let_in, None);
+    assert_eq!(phones(&machine), 1);
 }
 
 /// A lost phone and a new one, both paired with the computer by a code and signed in on an

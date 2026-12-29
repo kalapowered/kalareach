@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! Comparing digits: adding a computer of the account, letting a new phone in, and being let in.
-//! The person taps the number that the other screen shows among three.
+//! Adding a computer, the person taps the number that the computer shows among three. Letting a new
+//! phone in, they tap the number that it shows among six, on the phone that is in already. Nobody
+//! taps a number on the new phone, so it takes nothing before its person says Done.
 
 use super::{Signed, sync};
 use crate::mailbox::{Mailbox, News};
@@ -11,7 +13,7 @@ use crate::shared::Shared;
 use crate::store::random;
 use kr_net::iroh::endpoint::{Connection, VarInt};
 use kr_net::iroh::{Endpoint, EndpointId};
-use kr_net::{Comparison, JoinError, Me, Paired, Stream, address, answer, dial, plain_name};
+use kr_net::{JoinError, Me, Paired, Stream, address, answer, dial, plain_name};
 use kr_wire::{JOIN_ALPN, Join, JoinRefused};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,12 +26,22 @@ use tokio::time::timeout;
 const LONGEST: Duration = Duration::from_secs(5 * 60);
 const CONNECT: Duration = Duration::from_secs(20);
 
+const HELD: &str = "A wrong number was tapped a moment ago. Try again in ten minutes.";
+const WRONG: &str = "That wasn't the number, so nothing was let in. Try again in ten minutes.";
+const NOT_ME: &str = "Nothing was let in. If you didn't just sign in on another phone, somebody can \
+                      read your mail: change its password.";
+
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum JoinStep {
     Connecting,
-    /// Show `numbers`; the person taps the one that the other screen shows.
+    /// Show `numbers`; the person taps the one that the other screen shows. Three for a computer,
+    /// six to let a new phone in.
     Pick {
         numbers: Vec<String>,
+    },
+    /// On a new phone: the number that its person taps on the other phone.
+    Show {
+        number: String,
     },
     /// This side said yes. The other side has to as well.
     Confirming,
@@ -38,6 +50,7 @@ pub enum JoinStep {
     Digits {
         digits: String,
     },
+    /// On a new phone the account then says what is left to do: see `AccountCard::let_in`.
     Done {
         name: String,
     },
@@ -61,10 +74,13 @@ impl News for JoinNews {
     }
 }
 
+/// The number that the person tapped, or nothing for "Not me".
+type Tap = Option<String>;
+
 /// One comparison. It goes on until it is done, stopped or dropped.
 #[derive(uniffi::Object)]
 pub struct Joining {
-    pick: Mutex<Option<oneshot::Sender<String>>>,
+    tap: Mutex<Option<oneshot::Sender<Tap>>>,
     task: AbortHandle,
 }
 
@@ -72,13 +88,24 @@ pub struct Joining {
 impl Joining {
     /// The number that the person tapped.
     pub fn pick(&self, number: String) {
-        if let Some(pick) = self.pick.lock().unwrap_or_else(|p| p.into_inner()).take() {
-            let _ = pick.send(number);
-        }
+        self.tapped(Some(number));
+    }
+
+    /// The person says that the phone that wants in isn't theirs.
+    pub fn not_me(&self) {
+        self.tapped(None);
     }
 
     pub fn stop(&self) {
         self.task.abort();
+    }
+}
+
+impl Joining {
+    fn tapped(&self, tap: Tap) {
+        if let Some(to) = self.tap.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            let _ = to.send(tap);
+        }
     }
 }
 
@@ -90,13 +117,17 @@ impl Drop for Joining {
 
 struct Steps {
     mailbox: Mailbox<JoinNews>,
-    /// The person tapped a number that the other screen doesn't show.
-    wrong: AtomicBool,
+    /// How it ended leaves no "Try again".
+    over: AtomicBool,
 }
 
 impl Steps {
     fn say(&self, step: JoinStep) {
         self.mailbox.post(JoinNews(step));
+    }
+
+    fn over(&self) {
+        self.over.store(true, Ordering::Relaxed);
     }
 }
 
@@ -114,13 +145,13 @@ pub(crate) fn start(
     listener: Arc<dyn JoinListener>,
 ) -> Arc<Joining> {
     let mailbox = Mailbox::new(move |JoinNews(step)| listener.step(step));
-    let steps = Steps { mailbox, wrong: AtomicBool::new(false) };
-    let (pick, picked) = oneshot::channel();
+    let steps = Steps { mailbox, over: AtomicBool::new(false) };
+    let (tap, tapped) = oneshot::channel();
     let handle = shared.handle.clone();
     let task = handle.spawn(async move {
         steps.say(JoinStep::Connecting);
-        let ended = timeout(LONGEST, run(&shared, with, picked, &steps)).await;
-        let again = !steps.wrong.load(Ordering::Relaxed);
+        let ended = timeout(LONGEST, run(&shared, with, tapped, &steps)).await;
+        let again = !steps.over.load(Ordering::Relaxed);
         steps.say(match ended {
             Ok(Ok(name)) => JoinStep::Done { name },
             Ok(Err(text)) => JoinStep::Failed { text, again },
@@ -129,13 +160,13 @@ pub(crate) fn start(
         // The mailbox delivers from its own thread, so it stays until the step is taken.
         tokio::time::sleep(Duration::from_secs(1)).await;
     });
-    Arc::new(Joining { pick: Mutex::new(Some(pick)), task: task.abort_handle() })
+    Arc::new(Joining { tap: Mutex::new(Some(tap)), task: task.abort_handle() })
 }
 
 async fn run(
     shared: &Arc<Shared>,
     with: With,
-    picked: oneshot::Receiver<String>,
+    tapped: oneshot::Receiver<Tap>,
     steps: &Steps,
 ) -> Result<String, String> {
     let signed = shared.account.signed().ok_or("Sign in first.")?;
@@ -143,12 +174,12 @@ async fn run(
     let _hold = shared.net.hold().await;
     let endpoint = shared.net.endpoint().await.map_err(|trouble| trouble.to_string())?;
     match with {
-        With::Computer(id) => computer(shared, &signed, &endpoint, &id, picked, steps).await,
-        With::NewPhone(id) => new_phone(shared, &signed, &endpoint, &id, picked, steps).await,
+        With::Computer(id) => computer(shared, &signed, &endpoint, &id, tapped, steps).await,
+        With::NewPhone(id) => new_phone(shared, &signed, &endpoint, &id, tapped, steps).await,
         With::Waiting => {
             endpoint.set_alpns(vec![JOIN_ALPN.to_vec()]);
             let _closed = Closed(&endpoint);
-            wait(shared, &signed, &endpoint, picked, steps).await
+            wait(shared, &signed, &endpoint, steps).await
         }
     }
 }
@@ -176,27 +207,33 @@ async fn connect(endpoint: &Endpoint, id: &str) -> Option<Connection> {
     connection.ok()?.ok()
 }
 
-/// The digits and two other numbers, in any order.
-fn three(digits: &str) -> Vec<String> {
-    let shown = |digits: &str| format!("{} {}", &digits[..3], &digits[3..]);
+fn shown(digits: &str) -> String {
+    format!("{} {}", &digits[..3], &digits[3..])
+}
+
+/// The digits among other numbers, `count` in all, in any order.
+fn numbers(digits: &str, count: usize) -> Vec<String> {
     let mut numbers = vec![shown(digits)];
-    while numbers.len() < 3 {
-        let other = format!("{:06}", u32::from_be_bytes(random()) % 1_000_000);
-        if !numbers.contains(&shown(&other)) {
-            numbers.push(shown(&other));
+    while numbers.len() < count {
+        let other = shown(&format!("{:06}", u32::from_be_bytes(random()) % 1_000_000));
+        if !numbers.contains(&other) {
+            numbers.push(other);
         }
     }
-    let at = usize::from(random::<1>()[0]) % 3;
+    let at = u32::from_be_bytes(random()) as usize % count;
     numbers.swap(0, at);
     numbers
 }
 
 /// Whether the number that the person tapped is the one of this comparison.
-async fn right(picked: oneshot::Receiver<String>, digits: String, steps: &Steps) -> bool {
-    let picked = picked.await.unwrap_or_default();
-    let right = picked.chars().filter(char::is_ascii_digit).collect::<String>() == digits;
+fn is(tapped: &str, digits: &str) -> bool {
+    tapped.chars().filter(char::is_ascii_digit).collect::<String>() == digits
+}
+
+async fn right(tapped: oneshot::Receiver<Tap>, digits: String, steps: &Steps) -> bool {
+    let right = tapped.await.ok().flatten().is_some_and(|number| is(&number, &digits));
     if !right {
-        steps.wrong.store(true, Ordering::Relaxed);
+        steps.over();
     }
     right
 }
@@ -205,6 +242,7 @@ fn failed(error: JoinError, name: &str) -> String {
     match error {
         JoinError::No => "That isn't the number on the other screen, so nothing was added.".into(),
         JoinError::Declined => format!("{name} said no."),
+        JoinError::Wrong => WRONG.into(),
         _ => "The connection broke. Try again.".into(),
     }
 }
@@ -214,7 +252,7 @@ async fn computer(
     signed: &Signed,
     endpoint: &Endpoint,
     id: &str,
-    picked: oneshot::Receiver<String>,
+    tapped: oneshot::Receiver<Tap>,
     steps: &Steps,
 ) -> Result<String, String> {
     let name = super::card::card(shared)
@@ -239,8 +277,8 @@ async fn computer(
         pairing: comparison.pairing.clone(),
         name: comparison.their_name.clone(),
     };
-    steps.say(JoinStep::Pick { numbers: three(&comparison.digits) });
-    let right = right(picked, comparison.digits.clone(), steps);
+    steps.say(JoinStep::Pick { numbers: numbers(&comparison.digits, 3) });
+    let right = right(tapped, comparison.digits.clone(), steps);
     let (asks, check) = (comparison.their_check, comparison.check.clone());
     // Written down before the computer hears yes, so that it is never in without this phone
     // knowing. What was there comes back if it says no. If this stops half way, also by Cancel,
@@ -250,13 +288,13 @@ async fn computer(
     let mut connect = Connect { shared, kept: None };
     let mine = async {
         if !right.await {
-            return false;
+            return Err(JoinRefused::Declined);
         }
         let (before, saved) = pairing::keep(shared, &paired);
         written = Some(before);
         full = !saved;
         if full {
-            return false;
+            return Err(JoinRefused::Declined);
         }
         connect.kept = Some((id.to_owned(), paired.name.clone()));
         // No name beside the digits: the other side writes its name, and could put digits in it.
@@ -264,7 +302,7 @@ async fn computer(
             true => JoinStep::Digits { digits: check },
             false => JoinStep::Confirming,
         });
-        true
+        Ok(())
     };
     let agreed = comparison.agree(mine).await;
     match agreed {
@@ -316,26 +354,92 @@ async fn computer(
     }
 }
 
+/// This phone is in, and lets a new one in with one tap. After both said yes, each signs for the
+/// other what it can get into, and counts the other as its own: the new one only once its person
+/// says so.
 async fn new_phone(
     shared: &Arc<Shared>,
     signed: &Signed,
     endpoint: &Endpoint,
     id: &str,
-    picked: oneshot::Receiver<String>,
+    mut tapped: oneshot::Receiver<Tap>,
     steps: &Steps,
 ) -> Result<String, String> {
-    let ask = "Open KalaReach on the new phone and keep it in front.";
-    let Some(connection) = connect(endpoint, id).await else {
-        return Err(format!("Can't reach the new phone. {ask}"));
+    if super::held_back(shared) {
+        steps.over();
+        return Err(HELD.into());
+    }
+    // The name as the person saw it before anything was dialled, so that the other side can't make
+    // one up that has the number in it.
+    let name = super::card::card(shared)
+        .devices
+        .into_iter()
+        .find(|device| device.id == id)
+        .map_or_else(|| "the new phone".to_owned(), |device| device.name);
+    let dialled = async {
+        let ask = format!("Open KalaReach on {name} and keep it in front.");
+        let Some(connection) = connect(endpoint, id).await else {
+            return Err(format!("Can't reach {name}. {ask}"));
+        };
+        match dial(&connection, endpoint.id(), &me(shared, signed)).await {
+            Ok(comparison) => Ok((connection, comparison)),
+            Err(JoinError::NotWaiting) => Err(ask),
+            Err(error) => Err(failed(error, &name)),
+        }
     };
-    let mut comparison = match dial(&connection, endpoint.id(), &me(shared, signed)).await {
-        Ok(comparison) => comparison,
-        Err(JoinError::NotWaiting) => return Err(ask.to_owned()),
-        Err(error) => return Err(failed(error, "The other phone")),
+    let (connection, mut comparison) = tokio::select! {
+        biased;
+        // Before the numbers show there is only Not me to tap.
+        _ = &mut tapped => {
+            steps.over();
+            return Err(NOT_ME.into());
+        }
+        dialled = dialled => dialled?,
     };
-    compare_phones(shared, endpoint, &mut comparison, picked, steps).await?;
+    let digits = comparison.digits.clone();
+    let key = comparison.their_key.to_string();
+    steps.say(JoinStep::Pick { numbers: numbers(&digits, 6) });
+    let mut refused = None;
+    let mine = async {
+        let why = match tapped.await.ok().flatten() {
+            Some(number) if is(&number, &digits) => {
+                steps.say(JoinStep::Confirming);
+                return Ok(());
+            }
+            Some(_) => {
+                // Before the other side hears of it, so that no next try can be quicker.
+                super::hold_back(shared);
+                JoinRefused::Wrong
+            }
+            None => JoinRefused::Declined,
+        };
+        refused = Some(why);
+        Err(why)
+    };
+    if let Err(error) = comparison.agree(mine).await {
+        if refused.is_some() || error == JoinError::Wrong {
+            steps.over();
+        }
+        return Err(match refused {
+            Some(JoinRefused::Wrong) => WRONG.into(),
+            Some(_) => NOT_ME.into(),
+            None => failed(error, &name),
+        });
+    }
+    let broke = |error| failed(error, &name);
+    let give = Join::Give { grants: sync::grants_for(shared, &key, &name) };
+    comparison.stream.send(&give).await.map_err(broke)?;
+    let Join::Give { grants } = comparison.stream.next().await.map_err(broke)? else {
+        return Err(broke(JoinError::Broken));
+    };
+    comparison.stream.finish().await;
     connection.close(0u32.into(), b"");
-    Ok(comparison.their_name)
+    super::met(shared, &key, &name);
+    // The computers come by themselves: some may be off, and the comparison is over.
+    let (taken, there) = (shared.clone(), endpoint.clone());
+    shared.handle.spawn(async move { sync::take(&taken, &there, &grants).await });
+    refresh_soon(shared);
+    Ok(name)
 }
 
 /// Waits for one comparison: a `start` for this account, counted as it arrives.
@@ -343,7 +447,6 @@ async fn wait(
     shared: &Arc<Shared>,
     signed: &Signed,
     endpoint: &Endpoint,
-    picked: oneshot::Receiver<String>,
     steps: &Steps,
 ) -> Result<String, String> {
     loop {
@@ -368,51 +471,33 @@ async fn wait(
             stream.refuse(JoinRefused::NotWaiting).await;
             continue;
         }
+        let broke = |error| failed(error, "Your other phone");
         let mine = me(shared, signed);
-        let mut comparison = answer(stream, first, endpoint.id(), &mine, "")
-            .await
-            .map_err(|error| failed(error, "The other phone"))?;
-        compare_phones(shared, endpoint, &mut comparison, picked, steps).await?;
+        let mut comparison =
+            answer(stream, first, endpoint.id(), &mine, "").await.map_err(broke)?;
+        let name = comparison.their_name.clone();
+        let key = comparison.their_key.to_string();
+        steps.say(JoinStep::Show { number: shown(&comparison.digits) });
+        // The other phone says yes once its person tapped that number there.
+        if let Err(error) = comparison.theirs().await {
+            if matches!(error, JoinError::Declined | JoinError::Wrong) {
+                steps.over();
+            }
+            return Err(broke(error));
+        }
+        comparison.agree(async { Ok(()) }).await.map_err(broke)?;
+        let Join::Give { grants } = comparison.stream.next().await.map_err(broke)? else {
+            return Err(broke(JoinError::Broken));
+        };
+        // Kept, and nothing of it used: the other side may be anybody who got into the account, so
+        // this phone takes nothing and gives nothing before its person says Done.
+        super::keep_let_in(shared, &key, &name, grants);
+        comparison.stream.send(&Join::Give { grants: Vec::new() }).await.map_err(broke)?;
+        comparison.stream.finish().await;
         // The other side closes: it has everything then.
         let _ = timeout(Duration::from_secs(3), connection.closed()).await;
-        return Ok(comparison.their_name);
+        return Ok(name);
     }
-}
-
-/// Two phones show three numbers each. After both said yes, each signs for the other what it can
-/// get into, and from then on each counts the other as its own.
-async fn compare_phones(
-    shared: &Arc<Shared>,
-    endpoint: &Endpoint,
-    comparison: &mut Comparison,
-    picked: oneshot::Receiver<String>,
-    steps: &Steps,
-) -> Result<(), String> {
-    let name = comparison.their_name.clone();
-    let key = comparison.their_key.to_string();
-    steps.say(JoinStep::Pick { numbers: three(&comparison.digits) });
-    let right = right(picked, comparison.digits.clone(), steps);
-    let mine = async {
-        let right = right.await;
-        if right {
-            steps.say(JoinStep::Confirming);
-        }
-        right
-    };
-    comparison.agree(mine).await.map_err(|error| failed(error, &name))?;
-    let give = Join::Give { grants: sync::grants_for(shared, &key, &name) };
-    let broke = |error| failed(error, &name);
-    comparison.stream.send(&give).await.map_err(broke)?;
-    let Join::Give { grants } = comparison.stream.next().await.map_err(broke)? else {
-        return Err(broke(JoinError::Broken));
-    };
-    comparison.stream.finish().await;
-    super::met(shared, &key, &name);
-    // The computers come by themselves: some may be off, and the comparison is over.
-    let (taken, there) = (shared.clone(), endpoint.clone());
-    shared.handle.spawn(async move { sync::take(&taken, &there, &grants).await });
-    refresh_soon(shared);
-    Ok(())
 }
 
 fn refresh_soon(shared: &Arc<Shared>) {

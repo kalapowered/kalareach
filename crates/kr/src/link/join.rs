@@ -162,7 +162,13 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
         }
         news.send(PairNews::Type).await.map_err(|_| JoinError::No)?;
         let check = comparison.check.clone();
-        let mine = async { typed(&mut answers, &news).await == check };
+        let mine = async {
+            if typed(&mut answers, &news).await == check {
+                Ok(())
+            } else {
+                Err(JoinRefused::Declined)
+            }
+        };
         comparison.agree(mine).await?;
         Ok::<Comparison, JoinError>(comparison)
     });
