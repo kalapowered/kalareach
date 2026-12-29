@@ -13,10 +13,11 @@ use tokio::time::{Instant, sleep, timeout};
 /// Tools that ask the person through some other service. Off, because KalaReach asks.
 const ASK_TOOLS: &[&str] = &["pushary"];
 
+// A question in a reply reaches the phone as text, with no buttons on a locked screen.
 const INSTRUCTION: &str = "KalaReach shows your questions and approval requests to the person, \
-also on their phone. When you need something from them, use your own question tool or ask in your \
-reply, and say whether you want one choice, several, or their own words. Don't use other tools to \
-ask them or to notify them.";
+also on their phone. When you need a decision or a fact from them, ask with your question tool, not \
+in your reply: offer choices when you can, and let them pick several when more than one applies. \
+They can always type their own answer. Don't use other tools to ask them or to notify them.";
 
 const ENTRY: &str = "/instructions/entries/kalareach";
 /// How long a prompt may wait for us.
