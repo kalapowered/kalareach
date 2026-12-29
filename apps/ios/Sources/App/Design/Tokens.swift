@@ -25,6 +25,9 @@ extension Color {
     static let line = Color(0xD8D5CF, 0x2A3D46)
     static let lineSoft = Color(0xE4E2DC, 0x1C2C34)
     static let segmentOn = Color(0xFFFFFF, 0x2C424C)
+    // The system keyboard's own, for the row of digits that sits on it.
+    static let keyTray = Color(0xE1E3E8, 0x1F2224)
+    static let keyCap = Color(0xFFFFFF, 0x434647)
 
     // Text
     static let ink = Color(0x071217, 0xF2F1EE)

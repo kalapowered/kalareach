@@ -23,6 +23,9 @@ struct PairView: View {
     /// Closed while it was still pairing: the computer is listed, and nothing else moves.
     @State private var closed = false
     @FocusState private var focused: Bool
+    /// Whether there is anything to paste, which can be asked without iOS asking the person.
+    @State private var canPaste = UIPasteboard.general.hasStrings
+    @Environment(\.scenePhase) private var phase
 
     private var busy: Bool { step != nil && failure == nil }
     private var typing: Bool { focused || byHand || link != nil }
@@ -57,10 +60,12 @@ struct PairView: View {
                         if !typing { viewfinder.transition(.opacity) }
                         CodeSlots(typed: letters, focused: focused)
                             .overlay { field }
-                        if typing {
+                        if typing, canPaste {
                             PasteButton(payloadType: String.self) { strings in
                                 if let first = strings.first { onMain { typed = first } }
                             }
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.large)
                             .tint(Color.sageFill)
                             .disabled(busy)
                         }
@@ -86,6 +91,13 @@ struct PairView: View {
         }
         .background(Color.ground.ignoresSafeArea())
         .animation(Motion.either(Motion.quick, reduce: reduce), value: typing)
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+            canPaste = UIPasteboard.general.hasStrings
+        }
+        // Something copied in another app is there when this one comes back.
+        .onChange(of: phase) { _, now in
+            if now == .active { canPaste = UIPasteboard.general.hasStrings }
+        }
         .onAppear(perform: begin)
         .sensoryFeedback(.success, trigger: step) { _, now in
             if case .done = now { true } else { false }
@@ -101,7 +113,7 @@ struct PairView: View {
             Text(link != nil
                 ? "Only go on if you just ran the line on your own computer."
                 : typing || !Scanner.hasCamera
-                    ? "The 8 characters on your computer's screen. It connects by itself after the eighth."
+                    ? "The 8 characters on your computer's screen.\nIt connects by itself after the eighth."
                     : "Your computer shows the code at the end of the install.")
                 .font(Type.second)
                 .foregroundStyle(.inkSecond)
@@ -174,7 +186,7 @@ struct PairView: View {
 
     /// The digits, so that a code is typed without switching keyboards. No code has a zero.
     private var digits: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             ForEach(1..<10, id: \.self) { digit in
                 Button {
                     if letters.count < 8 { typed.append("\(digit)") }
@@ -182,8 +194,8 @@ struct PairView: View {
                     Text("\(digit)")
                         .font(.title3)
                         .foregroundStyle(.ink)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(Color.fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(maxWidth: .infinity, minHeight: 42)
+                        .background(Color.keyCap, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
                 .buttonStyle(PressStyle(scale: 0.92))
                 .accessibilityIdentifier("digit-\(digit)")
@@ -191,9 +203,14 @@ struct PairView: View {
         }
         .disabled(busy)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .padding(.horizontal, 4)
-        .padding(.vertical, 6)
-        .background(Color.ground)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 8)
+        // One tray with the keyboard, and behind its rounded corners.
+        .background {
+            UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28)
+                .fill(Color.keyTray)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+        }
     }
 
     private func fromLink(_ link: String) -> some View {
