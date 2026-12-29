@@ -251,12 +251,14 @@ def screen():
     text = reply.get("bytes", b"").decode("utf-8", "replace")
     height = desk_session()["size"]["rows"]
     if "\x1b[?1049h" in text:
-        # A full screen: each of its rows says where it goes.
-        text = re.sub(r"\x1b\[[0-9;]*H", "\r\n", text.split("\x1b[?1049h", 1)[1])
+        # A full screen is drawn after its history.
+        text = text.split("\x1b[?1049h", 1)[1]
     else:
         # The history and then the screen, up to where the cursor is put.
         cursor = list(re.finditer(r"\x1b\[[0-9]+;[0-9]+H", text))
         text = text[:cursor[-1].start()] if cursor else text
+    # A row may say where it goes rather than follow the one before it.
+    text = re.sub(r"\x1b\[[0-9;]*H", "\r\n", text)
     text = re.sub(r"\x1b(\[[0-9;:?<>=]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|.)", "", text)
     rows = [row.rstrip() for row in text.split("\r\n")][-height:]
     return "\n".join(rows)
