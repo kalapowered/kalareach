@@ -1,0 +1,260 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+#
+# Builds, signs, notarises and publishes one version of kr. It runs on a Mac that has the keys.
+#
+#   release/release.sh [--channel test|stable] [--windows <folder>] [--dry-run] [<commit>]
+#   release/release.sh --promote <version>     make a published test version the stable one
+#
+# <commit> is origin/main by default. --dry-run builds, signs, notarises and checks, and publishes
+# nothing. A published version is never replaced. The version is the one in Cargo.toml with the
+# number of commits as its last part.
+#
+# Settings are in $KR_RELEASE_CONFIG (default ~/.config/kalareach-release.env), a bash file with:
+#   WORK                  folder for builds and what comes out
+#   BUILD_HOST            a Linux machine reached over ssh, for the Linux programs
+#   BUILD_DIR             a folder of our own on it
+#   BUILD_SETUP           a command that makes cargo available there, or empty
+#   ZIG                   the zig program there, for static programs
+#   SIGNING_KEY           the Ed25519 private key (PEM) whose public half is in brand/
+#   KEYCHAIN, KEYCHAIN_PASSWORD_FILE, IDENTITY     the Developer ID certificate
+#   NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER       the App Store Connect API key
+#   BUCKET                the R2 bucket behind the downloads address
+#   WRANGLER              how to call wrangler, with its account set in the environment
+#   BUILD_WRAPPER         a command to put before a heavy local build, or empty
+
+set -euo pipefail
+
+usage() { sed -n '/^#   release/,/^# number/p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+say() { printf '\n== %s\n' "$*"; }
+die() { printf 'release: %s\n' "$*" >&2; exit 1; }
+
+channel=test windows='' dry_run='' promote='' commit=origin/main
+while [ $# -gt 0 ]; do
+    case $1 in
+        --channel) channel=$2; shift ;;
+        --windows) windows=$2; shift ;;
+        --dry-run) dry_run=1 ;;
+        --promote) promote=$2; shift ;;
+        -h | --help) usage ;;
+        -*) usage ;;
+        *) commit=$1 ;;
+    esac
+    shift
+done
+case $channel in test | stable) ;; *) die "the channel is test or stable" ;; esac
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+config=${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}
+[ -r "$config" ] || die "no settings at $config"
+# shellcheck source=/dev/null
+. "$config"
+: "${WORK:?}" "${SIGNING_KEY:?}" "${BUCKET:?}" "${WRANGLER:?}"
+
+downloads=$(sed -n 's/^pub const DOWNLOADS: &str = "\(.*\)";$/\1/p' "$repo/brand/src/lib.rs")
+[ -n "$downloads" ] || die "no downloads address in brand/"
+
+# The public half of the signing key, as the program has it.
+public_key() { openssl pkey -in "$SIGNING_KEY" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'; }
+
+sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+
+# The signature is the first line, the signed bytes are the rest.
+sign() { # body out
+    { openssl pkeyutl -sign -inkey "$SIGNING_KEY" -rawin -in "$1" | base64 | tr -d '\n'; printf '\n'; cat "$1"; } >"$2"
+}
+
+# True if a file of a published version or channel is there.
+status_of() { curl -sS -o /dev/null -w '%{http_code}' "$downloads/$1"; }
+
+put() { # key file
+    local type=text/plain
+    case $1 in *.gz) type=application/gzip ;; esac
+    $WRANGLER r2 object put "$BUCKET/$1" --file "$2" --content-type "$type" --remote >"$WORK/put.log" 2>&1 ||
+        { tail -20 "$WORK/put.log" >&2; die "couldn't upload $1"; }
+    echo "  $1"
+}
+
+newest_of() { # channel
+    local list
+    list=$(curl -sS -f "$downloads/$1.txt" 2>/dev/null) || return 0
+    printf '%s\n' "$list" | head -1
+}
+
+newer() { # a b: a is a later version than b
+    [ -z "$2" ] || { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$1" ]; }
+}
+
+# Writes <channel>.manifest and <channel>.txt from a manifest body and its files.
+channel_files() { # channel body folder
+    local out=$3
+    jq -c --arg channel "$1" '.channel = $channel' "$2" >"$out/$1.body"
+    sign "$out/$1.body" "$out/$1.manifest"
+    jq -r '.version, (.files | to_entries[] | "kr-\(.key).gz \(.value.sha256) \(.value.path)")' "$2" >"$out/$1.txt"
+}
+
+if [ -n "$promote" ]; then
+    mkdir -p "$WORK/promote"
+    out=$WORK/promote
+    curl -sS -f "$downloads/$promote/manifest" -o "$out/published" || die "$promote isn't published"
+    head -1 "$out/published" | base64 -d >"$out/signature"
+    tail -n +2 "$out/published" >"$out/body"
+    openssl pkey -in "$SIGNING_KEY" -pubout -out "$out/public.pem"
+    openssl pkeyutl -verify -pubin -inkey "$out/public.pem" -rawin -in "$out/body" -sigfile "$out/signature" >/dev/null ||
+        die "the published manifest of $promote isn't signed by this key"
+    newer "$promote" "$(newest_of stable)" || die "the stable version is $(newest_of stable) already"
+    channel_files stable "$out/body" "$out"
+    say "Publishing $promote as the stable version"
+    put stable.txt "$out/stable.txt"
+    put stable.manifest "$out/stable.manifest"
+    exit 0
+fi
+
+: "${BUILD_HOST:?}" "${BUILD_DIR:?}" "${ZIG:?}" "${KEYCHAIN:?}" "${KEYCHAIN_PASSWORD_FILE:?}" "${IDENTITY:?}"
+: "${NOTARY_KEY:?}" "${NOTARY_KEY_ID:?}" "${NOTARY_ISSUER:?}"
+
+commit=$(git -C "$repo" rev-parse --verify "$commit^{commit}")
+if [ -z "$dry_run" ]; then
+    git -C "$repo" fetch -q origin main
+    git -C "$repo" merge-base --is-ancestor "$commit" origin/main || die "only commits on main are published"
+fi
+series=$(git -C "$repo" show "$commit:Cargo.toml" | sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"$/\1/p' | head -1)
+[ -n "$series" ] || die "no version in Cargo.toml"
+version=$series.$(git -C "$repo" rev-list --count "$commit")
+
+git -C "$repo" show "$commit:brand/src/lib.rs" | grep -q "\"$(public_key)\"" ||
+    die "the signing key isn't one of the keys built into this commit, so machines would refuse it"
+
+if [ -z "$dry_run" ]; then
+    [ "$(status_of "$version/manifest")" = 404 ] || die "$version is published already, or the server doesn't answer"
+    newer "$version" "$(newest_of "$channel")" || die "$channel is at $(newest_of "$channel") already"
+fi
+
+out=$WORK/$version
+rm -rf "${out:?}"
+mkdir -p "$out/dl/$version" "$out/bin" "$WORK/src"
+say "kr $version from ${commit:0:12}"
+
+# The source as it was committed, so nothing of this checkout gets in.
+rm -rf "${WORK:?}/src"
+mkdir -p "$WORK/src"
+git -C "$repo" archive "$commit" | tar -x -C "$WORK/src"
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+
+say "Building for macOS"
+(
+    cd "$WORK/src"
+    export KR_VERSION=$version MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_TARGET_DIR=$WORK/target
+    # Folders of this computer don't belong in the program.
+    export RUSTFLAGS="--remap-path-prefix=$WORK/src=/kr --remap-path-prefix=$cargo_home=/cargo"
+    export CFLAGS="-ffile-prefix-map=$WORK/src=/kr -ffile-prefix-map=$cargo_home=/cargo"
+    ${BUILD_WRAPPER:-} cargo build --release --locked -p kr \
+        --target aarch64-apple-darwin --target x86_64-apple-darwin
+)
+cp "$WORK/target/aarch64-apple-darwin/release/kr" "$out/bin/macos-aarch64"
+cp "$WORK/target/x86_64-apple-darwin/release/kr" "$out/bin/macos-x86_64"
+
+say "Building for Linux"
+# The settings are of this computer, so they are filled in here.
+# shellcheck disable=SC2029,SC2087
+git -C "$repo" archive "$commit" |
+    ssh "$BUILD_HOST" "rm -rf '${BUILD_DIR:?}/src' && mkdir -p '$BUILD_DIR/src' && tar -x -C '$BUILD_DIR/src'"
+# shellcheck disable=SC2087
+ssh "$BUILD_HOST" bash -s <<EOF
+set -euo pipefail
+${BUILD_SETUP:-}
+cd '$BUILD_DIR/src'
+export KR_VERSION=$version CARGO_TARGET_DIR='$BUILD_DIR/target' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
+export RUSTFLAGS="--remap-path-prefix=$BUILD_DIR/src=/kr --remap-path-prefix=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
+export CFLAGS="-ffile-prefix-map=$BUILD_DIR/src=/kr -ffile-prefix-map=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
+cargo zigbuild --release --locked -p kr --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
+EOF
+scp -q "$BUILD_HOST:$BUILD_DIR/target/x86_64-unknown-linux-musl/release/kr" "$out/bin/linux-x86_64"
+scp -q "$BUILD_HOST:$BUILD_DIR/target/aarch64-unknown-linux-musl/release/kr" "$out/bin/linux-aarch64"
+if [ -n "$windows" ]; then
+    cp "$windows/kr.exe" "$out/bin/windows-x86_64"
+fi
+
+say "Checking that no folder of a build machine is in them"
+for program in "$out"/bin/*; do
+    ! strings -a "$program" | grep -E "/Users/|/Volumes/|/home/|$BUILD_DIR" | head -3 | grep . ||
+        die "$(basename "$program") has a build folder in it"
+done
+
+say "Signing for macOS"
+# The password goes to `security -i` on stdin, never onto a command line.
+printf 'unlock-keychain -p "%s" "%s"\n' "$(cat "$KEYCHAIN_PASSWORD_FILE")" "$KEYCHAIN" | security -i >/dev/null
+for program in "$out"/bin/macos-*; do
+    codesign --force --timestamp --options runtime --keychain "$KEYCHAIN" --sign "$IDENTITY" \
+        --identifier to.kala.reach.kr "$program"
+    codesign --verify --strict "$program"
+done
+
+say "Notarising"
+rm -rf "${out:?}/notarise"
+mkdir -p "$out/notarise"
+cp "$out"/bin/macos-* "$out/notarise/"
+(cd "$out/notarise" && zip -q -r ../notarise.zip .)
+xcrun notarytool submit "$out/notarise.zip" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" \
+    --issuer "$NOTARY_ISSUER" --wait --timeout 30m --output-format json >"$out/notary.json"
+jq -e '.status == "Accepted"' "$out/notary.json" >/dev/null || die "Apple refused it: $(cat "$out/notary.json")"
+echo "  accepted, submission $(jq -r .id "$out/notary.json")"
+
+say "Packing"
+files='{}'
+for program in "$out"/bin/*; do
+    system=$(basename "$program")
+    packed=$out/dl/$version/kr-$system.gz
+    gzip -9 -n -c "$program" >"$packed"
+    size=$(wc -c <"$packed" | tr -d ' ')
+    [ "$size" -lt 10000000 ] || die "$system is $size bytes to download, over 10 MB"
+    files=$(jq -c --arg system "$system" --arg path "$version/kr-$system.gz" --arg sha256 "$(sha256 "$packed")" \
+        --argjson size "$size" --argjson unpacked "$(wc -c <"$program" | tr -d ' ')" \
+        '.[$system] = {path: $path, sha256: $sha256, size: $size, unpacked: $unpacked}' <<<"$files")
+    printf '  %-16s %s bytes, %s unpacked\n' "$system" "$size" "$(wc -c <"$program" | tr -d ' ')"
+done
+jq -cn --arg channel "$channel" --arg version "$version" --argjson files "$files" \
+    '{channel: $channel, version: $version, files: $files}' >"$out/body"
+sign "$out/body" "$out/dl/$version/manifest"
+channel_files "$channel" "$out/body" "$out/dl"
+# Test machines also get every stable version.
+if [ "$channel" = stable ] && newer "$version" "$(newest_of test)"; then
+    channel_files test "$out/body" "$out/dl"
+fi
+git -C "$repo" show "$commit:install/install.sh" >"$out/dl/install.sh"
+if git -C "$repo" cat-file -e "$commit:install/install.ps1" 2>/dev/null; then
+    git -C "$repo" show "$commit:install/install.ps1" >"$out/dl/install.ps1"
+fi
+
+# The version that is out must be able to take this one. Proven on Linux, in a container.
+previous=$(newest_of "$channel")
+[ -n "$previous" ] || previous=$(newest_of test)
+if [ -n "$previous" ]; then
+    say "Updating $previous to $version before anybody else does"
+    KR_DOWNLOADS=$downloads BUILD_HOST=$BUILD_HOST BUILD_DIR=$BUILD_DIR \
+        "$repo/release/test/update-from-published.sh" "$previous" "$version" "$out/dl" ||
+        die "$previous can't update to $version"
+fi
+
+if [ -n "$dry_run" ]; then
+    say "Dry run: nothing is published. Everything is in $out"
+    exit 0
+fi
+
+say "Publishing"
+for file in "$out/dl/$version"/*; do
+    put "$version/$(basename "$file")" "$file"
+done
+put install.sh "$out/dl/install.sh"
+[ ! -f "$out/dl/install.ps1" ] || put install.ps1 "$out/dl/install.ps1"
+# The lists last, so they only ever name files that are there.
+for list in "$out"/dl/*.txt; do
+    name=$(basename "$list" .txt)
+    put "$name.txt" "$list"
+    put "$name.manifest" "$out/dl/$name.manifest"
+done
+
+say "Checking what anybody gets"
+curl -sS -f "$downloads/$channel.manifest" | cmp - "$out/dl/$channel.manifest" || die "the list differs"
+curl -sS -f "$downloads/$version/kr-linux-x86_64.gz" | cmp - "$out/dl/$version/kr-linux-x86_64.gz" || die "a download differs"
+say "$version is out on $channel: ${downloads%/dl}/install"

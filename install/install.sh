@@ -1,0 +1,84 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+#
+# Installs KalaReach for the person who runs it:  curl -fsSL https://reach.kala.to/install | sh
+#
+# It downloads one program for this computer, checks it and runs `kr setup`. Nothing needs root, and
+# nothing stays behind if it fails. KR_CHANNEL=test asks for test versions.
+#
+# `kr uninstall` removes KalaReach again.
+
+set -eu
+
+# Everything is in one function, so a script that arrived only in part runs nothing.
+install_kalareach() {
+    downloads=${KR_DOWNLOADS:-https://reach.kala.to/dl}
+    [ -n "${HOME:-}" ] || stop "Set HOME to your home folder and run this again."
+
+    case $(uname -s) in
+        Linux) os=linux ;;
+        Darwin) os=macos ;;
+        *) stop "It doesn't run on $(uname -s) yet." ;;
+    esac
+    case $(uname -m) in
+        x86_64 | amd64) cpu=x86_64 ;;
+        aarch64 | arm64) cpu=aarch64 ;;
+        *) stop "It doesn't run on $(uname -m) processors yet." ;;
+    esac
+    # A terminal under Rosetta says x86_64 on an Apple processor.
+    if [ "$os" = macos ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || :)" = 1 ]; then
+        cpu=aarch64
+    fi
+    name=kr-$os-$cpu.gz
+
+    if command -v curl >/dev/null 2>&1; then
+        fetch() { curl -fsSL --retry 2 -o "$2" "$1"; }
+    elif command -v wget >/dev/null 2>&1; then
+        fetch() { wget -q -O "$2" "$1"; }
+    else
+        stop "Install curl or wget and run this again."
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        hash_of() { sha256sum "$1"; }
+    elif command -v shasum >/dev/null 2>&1; then
+        hash_of() { shasum -a 256 "$1"; }
+    elif command -v openssl >/dev/null 2>&1; then
+        hash_of() { openssl dgst -sha256 -r "$1"; }
+    else
+        stop "Install sha256sum or openssl and run this again."
+    fi
+    command -v gzip >/dev/null 2>&1 || stop "Install gzip and run this again."
+
+    # Beside where it ends up: /tmp may not let programs run.
+    work=$(mktemp -d "$HOME/.kalareach-install.XXXXXX") || stop "Couldn't write to $HOME."
+    trap 'rm -rf "$work"' EXIT
+    trap 'exit 130' HUP INT TERM
+
+    # Until there is a first tried version, everybody gets the test ones.
+    channel=${KR_CHANNEL:-stable}
+    if ! fetch "$downloads/$channel.txt" "$work/list" 2>/dev/null; then
+        fetch "$downloads/test.txt" "$work/list" ||
+            stop "Couldn't reach $downloads. Check the internet connection and run this again."
+    fi
+    # Each line of the list: file name, checksum, place.
+    line=$(grep "^$name " "$work/list") || stop "There is no version for this computer yet."
+    # shellcheck disable=SC2086
+    set -- $line
+
+    echo "Downloading KalaReach..."
+    fetch "$downloads/$3" "$work/kr.gz" || stop "The download broke off. Run this again."
+    sum=$(hash_of "$work/kr.gz")
+    [ "${sum%% *}" = "$2" ] || stop "The download arrived damaged. Run this again."
+    gzip -dc "$work/kr.gz" >"$work/kr" || stop "Couldn't unpack it. Is the disk full?"
+    chmod 755 "$work/kr"
+
+    if [ "$channel" = test ]; then set -- --test; else set --; fi
+    "$work/kr" setup "$@" </dev/null
+}
+
+stop() {
+    echo "KalaReach was not installed. $1" >&2
+    exit 1
+}
+
+install_kalareach

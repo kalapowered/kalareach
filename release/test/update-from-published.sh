@@ -1,0 +1,53 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+#
+# Installs a published version of kr in a container, then updates it to one that isn't out yet.
+#
+#   release/test/update-from-published.sh <published version> <new version> <folder>
+#
+# <folder> holds the new version as the download server would. The published version comes from
+# $KR_DOWNLOADS. It runs on $BUILD_HOST over ssh, in $BUILD_DIR/gate, or here if BUILD_HOST is
+# empty. It needs podman or docker, and python3.
+
+set -euo pipefail
+
+published=$1 new=$2 folder=$3
+downloads=${KR_DOWNLOADS:-https://reach.kala.to/dl}
+host=${BUILD_HOST:-}
+gate=${BUILD_DIR:-$(mktemp -d)}/gate
+
+# The names are of this computer, so they are filled in here.
+# shellcheck disable=SC2029,SC2087
+on_host() { if [ -n "$host" ]; then ssh "$host" "$1"; else bash -c "$1"; fi; }
+
+on_host "rm -rf '${gate:?}' && mkdir -p '$gate/dl'"
+tar -C "$folder" -cf - . | on_host "tar -C '$gate/dl' -xf -"
+
+# shellcheck disable=SC2087
+on_host "bash -s" <<EOF
+set -euo pipefail
+cd '$gate'
+curl -sS -f '$downloads/$published/kr-linux-x86_64.gz' -o old.gz
+python3 - <<'PY' >port 2>server.log &
+import functools, http.server
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="dl")
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+PY
+server=\$!
+trap 'kill \$server' EXIT
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s port ] && break; sleep 0.3; done
+engine=\$(command -v podman || command -v docker)
+"\$engine" run --rm --network host -v "\$PWD:/gate:ro" -e KR_DOWNLOADS="http://127.0.0.1:\$(cat port)" \
+    docker.io/library/alpine:3.22 sh -euc '
+        mkdir -p /root && cd /root
+        gzip -dc /gate/old.gz >kr && chmod 755 kr
+        ./kr setup --test >/dev/null
+        .kalareach/bin/kr --version | grep -qx "kr $published"
+        .kalareach/bin/kr update
+        .kalareach/bin/kr --version | grep -qx "kr $new"
+    '
+EOF
+echo "  $published updated itself to $new"
+on_host "rm -rf '${gate:?}'"
