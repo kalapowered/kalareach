@@ -19,6 +19,7 @@
 //! phone <folder> close <session>
 //! phone <folder> watch <seconds>
 //! phone <folder> stay <seconds> machines|terminal <session>|items <session>|away
+//! phone <folder> drill <counting session> <session to type in> <seconds>
 //! ```
 
 use kr_core::*;
@@ -105,6 +106,130 @@ impl TerminalScreen for Seen {
         eprintln!("{text}");
     }
     fn ended(&self) {}
+}
+
+/// The text without the escape sequences that a shell puts around it.
+fn plain(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => drop(chars.find(|c| ('@'..='~').contains(c))),
+            // Ends with a bell, or with an escape and a backslash, whose escape is met next.
+            Some(']') => drop(chars.find(|c| *c == '\u{7}' || *c == '\u{1b}')),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A terminal as lines, each with when its end arrived.
+#[derive(Default)]
+struct Lines {
+    part: Mutex<Vec<u8>>,
+    lines: Mutex<Vec<(u64, String)>>,
+}
+
+impl TerminalScreen for Lines {
+    fn clear(&self) {
+        say(&json!({ "at": now(), "screen": "drawn afresh" }));
+    }
+    fn draw(&self, bytes: Vec<u8>) {
+        let mut part = self.part.lock().unwrap();
+        for byte in bytes {
+            if byte != b'\n' {
+                part.push(byte);
+                continue;
+            }
+            let line = plain(&String::from_utf8_lossy(&part));
+            let line = line.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default();
+            self.lines.lock().unwrap().push((now(), line.to_owned()));
+            part.clear();
+        }
+    }
+    fn size(&self, _size: TermSize) {}
+    fn link(&self, _link: MachineLink) {}
+    fn problem(&self, text: String) {
+        say(&json!({ "at": now(), "problem": text }));
+    }
+    fn ended(&self) {}
+}
+
+impl Lines {
+    /// The numbers on the lines that are a letter and a number, with when each arrived. Only what
+    /// arrived after `from`: the screen as it first appears shows older lines too.
+    fn numbers(&self, letter: char, from: u64) -> Vec<(u64, u64)> {
+        let lines = self.lines.lock().unwrap();
+        lines
+            .iter()
+            .filter(|(at, _)| *at > from)
+            .filter_map(|(at, line)| Some((line.strip_prefix(letter)?.parse().ok()?, *at)))
+            .collect()
+    }
+}
+
+/// Watches a session that counts (`T0`, `T1` and so on) and types into another, to see what a break
+/// in the connection costs: what arrived, when, and whether anything was lost or came twice.
+async fn drill(
+    core: &Arc<Core>,
+    seen: &Arc<Seen>,
+    machine: String,
+    counting: String,
+    typing: String,
+    seconds: u64,
+) {
+    let size = TermSize { cols: 100, rows: 32 };
+    let (ticks, keys) = (Arc::new(Lines::default()), Arc::new(Lines::default()));
+    let watching = core.terminal(machine.clone(), counting, size, ticks.clone());
+    let typist = core.terminal(machine, typing, size, keys.clone());
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let started = now();
+    say(&json!({ "at": started, "drill": "started" }));
+    let (mut typed, mut last) = (0, None);
+    for step in 0..seconds * 10 {
+        let link = seen.cards.lock().unwrap().first().map(|card| card.link.clone());
+        let connected = link == Some(MachineLink::Connected);
+        if last != Some(connected) {
+            say(&json!({ "at": now(), "connected": connected }));
+            last = Some(connected);
+        }
+        if step % 20 == 0 {
+            typist.type_in(format!("echo K$(({typed}))\r").into_bytes());
+            typed += 1;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // For what is still on its way.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let ticks = ticks.numbers('T', started);
+    let gaps: Vec<_> = ticks
+        .windows(2)
+        .filter(|pair| pair[1].1 - pair[0].1 > 1500)
+        .map(|pair| json!({ "from": pair[0].1, "ms": pair[1].1 - pair[0].1 }))
+        .collect();
+    let missing: Vec<u64> = ticks
+        .windows(2)
+        .filter(|pair| pair[1].0 != pair[0].0 + 1)
+        .map(|pair| pair[0].0 + 1)
+        .collect();
+    say(&json!({ "lines": ticks.len(), "gaps": gaps, "out of order or missing after": missing }));
+    let came = keys.numbers('K', started);
+    let times = |n: u64| came.iter().filter(|(number, _)| *number == n).count();
+    say(&json!({
+        "typed": typed,
+        "arrived once": (0..typed).filter(|n| times(*n) == 1).count(),
+        "never": (0..typed).filter(|n| times(*n) == 0).collect::<Vec<_>>(),
+        "more than once": (0..typed)
+            .filter(|n| times(*n) > 1)
+            .map(|n| (n, came.iter().filter(|(number, _)| *number == n).map(|(_, at)| at - started).collect::<Vec<_>>()))
+            .collect::<Vec<_>>(),
+    }));
+    watching.stop();
+    typist.stop();
 }
 
 impl PairListener for Seen {
@@ -374,6 +499,10 @@ async fn act(
                 "drawn": seen.bytes.load(Ordering::Relaxed),
                 "items": seen.items.lock().unwrap().len(),
             }));
+        }
+        "drill" => {
+            let seconds: u64 = arg(2)?.parse().map_err(|_| "seconds")?;
+            drill(core, seen, machine, arg(0)?, arg(1)?, seconds).await;
         }
         "watch" => {
             // Every change of the connection, with its time.
