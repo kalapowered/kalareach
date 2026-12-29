@@ -10,7 +10,7 @@ Claude Code and Codex run for hours at a time and may interrupt you with questio
 
 ## Install
 
-Run the command below in a terminal on your computer. It will install itself and ask you almost nothing. Then download the app from https://reach.kala.to and scan the code in your terminal. You can start Claude Code by tapping Start Claude Code. You will also see any terminals you open on your computer, which you can interact with from your phone or computer.
+To use it, run the following in a terminal on your computer. This will set it up with minimal prompts. Then install the app from https://reach.kala.to and scan the code in your terminal. Press Start Claude Code to start Claude Code. New windows of your terminal app will also be visible on your phone, and can be interacted with from either your phone or your computer.
 
 On macOS and Linux:
 
@@ -26,7 +26,7 @@ wget -qO- https://reach.kala.to/install | sh
 
 ## What works where
 
-Your computer must run macOS 13 or newer or Linux on x86-64 or ARM, and your phone must be an iPhone running iOS 26 or newer or an Android phone running Android 12 or newer. Claude Code and Codex are displayed as chats and can request permissions on your phone. Other programs are displayed as terminals.
+You will need a computer with macOS 13 or above, or Linux on x86-64 or ARM, and an iPhone with iOS 26 or above, or an Android phone with Android 12 or above. Claude Code, Codex and OpenCode are shown as chats, and can ask for permissions on your phone. Other programs are shown as terminals.
 
 ## How safe it is
 
