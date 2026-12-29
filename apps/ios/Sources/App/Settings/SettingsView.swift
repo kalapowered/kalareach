@@ -28,14 +28,6 @@ struct SettingsView: View {
             }
 
             Section("Machines") {
-                ForEach(model.machines) { card in
-                    NavigationLink(value: Route.machine(card.machine.id)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(card.machine.name)
-                            LinkLine(card: card)
-                        }
-                    }
-                }
                 Button("Add a machine", systemImage: "plus.viewfinder") {
                     model.pairing = PairingRequest(start: .camera)
                 }
