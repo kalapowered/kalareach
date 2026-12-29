@@ -6,6 +6,9 @@
 /// A dialog that no hook reports, told by words that are on it.
 pub struct Dialog {
     words: &'static [&'static str],
+    /// What it ends with, on one of the last two rows that are drawn. A dialog that has been
+    /// answered may stay on the screen, with more below it.
+    end: &'static str,
     /// It can also come up once Claude Code is running.
     pub later: bool,
     /// The question whether to trust the folder, which a phone can answer.
@@ -16,36 +19,42 @@ pub struct Dialog {
 const DIALOGS: [Dialog; 6] = [
     Dialog {
         words: &["trustthisfolder"],
+        end: "entertoconfirm",
         later: false,
         trust: true,
         text: "Claude Code asks whether you trust this folder.",
     },
     Dialog {
         words: &["selectloginmethod", "claudeaccountwithsubscription"],
+        end: "3rd-partyplatform",
         later: true,
         trust: false,
         text: "Claude Code asks you to sign in.",
     },
     Dialog {
         words: &["choosethetextstyle"],
+        end: "entertocontinue",
         later: false,
         trust: false,
         text: "Claude Code wants to be set up first.",
     },
     Dialog {
         words: &["newmcpserverfoundin"],
+        end: "entertoconfirm",
         later: false,
         trust: false,
         text: "Claude Code asks about the tool servers of this folder.",
     },
     Dialog {
         words: &["bypasspermissionsmode", "youacceptallresponsibility"],
+        end: "entertoconfirm",
         later: false,
         trust: false,
         text: "Claude Code asks before it runs without permissions.",
     },
     Dialog {
         words: &["backgroundworkisrunning", "exitandstoptasks"],
+        end: "entertoconfirm",
         later: true,
         trust: false,
         text: "Claude Code asks what to do with the work that still runs.",
@@ -54,6 +63,10 @@ const DIALOGS: [Dialog; 6] = [
 
 /// Words only, in lower case, however the screen spaces them.
 fn packed(rows: &[String]) -> String {
+    packed_each(&rows.iter().collect::<Vec<_>>())
+}
+
+fn packed_each(rows: &[&String]) -> String {
     let chars = rows.iter().flat_map(|row| row.chars());
     chars.filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
@@ -65,7 +78,11 @@ pub fn dialog(rows: &[String]) -> Option<&'static Dialog> {
         return None;
     }
     let screen = packed(rows);
-    DIALOGS.iter().find(|dialog| dialog.words.iter().all(|words| screen.contains(words)))
+    let drawn: Vec<&String> = rows.iter().filter(|row| !row.trim().is_empty()).collect();
+    let last = packed_each(&drawn[drawn.len().saturating_sub(2)..]);
+    DIALOGS.iter().find(|dialog| {
+        last.contains(dialog.end) && dialog.words.iter().all(|words| screen.contains(words))
+    })
 }
 
 /// The row that a dialog's cursor is on, as words only.
@@ -84,9 +101,11 @@ pub const MODES: [(&str, &str, &str); 5] = [
     ("bypassPermissions", "bypasspermissionson", "No permissions"),
 ];
 
-/// The mode that the footer shows, if it shows one.
+/// The mode that the footer shows, if it shows one. The footer is at the end of what is drawn,
+/// which is in the middle of the terminal while the conversation is short.
 pub fn mode(rows: &[String]) -> Option<&'static str> {
-    let footer = packed(&rows[rows.len().saturating_sub(4)..]);
+    let end = rows.iter().rposition(|row| !row.trim().is_empty()).map_or(0, |at| at + 1);
+    let footer = packed(&rows[end.saturating_sub(4)..end]);
     let found = MODES.iter().find(|(_, words, _)| footer.contains(words));
     found.map(|(id, ..)| *id)
 }
@@ -147,6 +166,26 @@ mod tests {
     }
 
     #[test]
+    fn an_answered_dialog_with_more_below_it_is_not_asked_again() {
+        let dialog_rows = "Trust this folder?\n\u{276f} No, exit\n  Yes, I trust this folder\n\
+                           enter to confirm \u{00b7} esc to cancel";
+        assert!(dialog(&rows(dialog_rows)).is_some_and(|dialog| dialog.trust));
+        let later = format!("{dialog_rows}\nClaude Code didn't start.\n$ claude\n");
+        assert!(dialog(&rows(&later)).is_none());
+    }
+
+    #[test]
+    fn finds_the_footer_above_the_empty_rows_of_a_new_conversation() {
+        let mut rows: Vec<String> =
+            ["\u{276f} ", "----", "  \u{23f5}\u{23f5} accept edits on (shift+tab to cycle)"]
+                .map(str::to_owned)
+                .to_vec();
+        rows.resize(30, String::new());
+        assert_eq!(mode(&rows), Some("acceptEdits"));
+        assert!(dialog(&rows).is_none());
+    }
+
+    #[test]
     fn reads_the_pickers_of_claude_code() {
         let picker = rows(
             "   Select model\n     4.   Sonnet 5.6    Most efficient\n   ❯  5.   Haiku 5.5 ✔    Fastest\n     ▸    More models",
@@ -162,7 +201,8 @@ mod tests {
             mode(&rows("❯\n───\n  ⏵⏵ accept edits on  (shift+tab to cycle)")),
             Some("acceptEdits")
         );
-        assert!(dialog(&rows("  Trust this folder?\n  Yes, I trust  this folder")).is_some());
+        let trust = "  Trust this folder?\n  Yes, I trust  this folder\n  enter to  confirm";
+        assert!(dialog(&rows(trust)).is_some());
         assert!(dialog(&rows("❯ a prompt")).is_none());
     }
 }
