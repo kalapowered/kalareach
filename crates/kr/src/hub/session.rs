@@ -760,9 +760,7 @@ impl Task {
         let cx = self.cx.clone();
         // Whoever asked may be gone, and that is fine.
         match mail {
-            Mail::ToFront { front, act, done } => {
-                let _ = done.send(self.act(front, act).await);
-            }
+            Mail::ToFront { front, act, done } => self.act(front, act, done).await,
             Mail::Output { item, done } => {
                 let _ = done.send(self.front().full_output(&cx, &item).await);
             }
@@ -787,20 +785,26 @@ impl Task {
         }
     }
 
-    async fn act(&mut self, front: u64, act: Act) -> Got {
+    async fn act(&mut self, front: u64, act: Act, done: Done) {
         if front != self.number {
-            return agents::no(Why::NotNow, "Another program is in front now.");
+            let _ = done.send(agents::no(Why::NotNow, "Another program is in front now."));
+            return;
         }
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);
         let cx = self.cx.clone();
         let module = self.over.as_mut().unwrap_or(&mut self.shell);
-        match act {
-            Act::Say { text, files, when } => module.say(&cx, &text, &files, when).await,
+        let got = match act {
+            // It answers itself, because the program may not be ready to take it yet.
+            Act::Say { text, files, when } => {
+                return module.say(&cx, &text, &files, when, done).await;
+            }
             Act::Run { command, value } => module.run(&cx, &command, value.as_deref()).await,
             Act::MoveCursor { to } => module.move_cursor(&cx, &self.view, to).await,
             Act::Scroll { rows } => module.scroll(&cx, &self.view, rows).await,
             Act::Press { keys } => self.press(&keys).await,
-        }
+        };
+        // Whoever asked may be gone, and that is fine.
+        let _ = done.send(got);
     }
 
     async fn press(&mut self, keys: &[String]) -> Got {

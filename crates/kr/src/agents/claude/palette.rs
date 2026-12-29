@@ -14,7 +14,7 @@ const OWN: u32 = 20;
 
 impl Follow {
     pub(super) fn palette(&self) {
-        if !self.connected {
+        if self.connected.is_none() {
             return;
         }
         let stop = button("claude/stop", "Stop", "Esc", Does::Run, 0);
@@ -106,7 +106,11 @@ impl Follow {
                 _ => return no(Why::Unsupported, "That button isn't there any more."),
             },
         };
-        self.say(typed, Vec::new(), When::Queue)
+        if let Some(why) = self.held() {
+            return no(Why::NotNow, why);
+        }
+        self.type_message(typed, Vec::new(), When::Queue);
+        Got::Done
     }
 
     fn change_mode(&mut self, mode: &str) -> Got {

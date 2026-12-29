@@ -17,11 +17,16 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
 MODEL = "haiku"
-COMMAND = f"claude --model {MODEL} --permission-mode manual --setting-sources project,local --strict-mcp-config"
+BASE = f"claude --model {MODEL} --permission-mode manual --strict-mcp-config"
+# Nothing of the person's own settings is read, so none of their hooks run.
+COMMAND = f"{BASE} --setting-sources project,local"
+# In the home folder the "project" settings are the person's own.
+HOME_COMMAND = f"{BASE} --setting-sources local"
 
 
 class Round:
@@ -49,6 +54,8 @@ class Round:
             "TERM": "xterm-256color",
             "KR_HOME": self.home,
             "ZDOTDIR": zsh,
+            # A hook of Pushary's that runs anyway finds no key, and does nothing.
+            "PUSHARY_CONFIG_FILE": os.path.join(self.scratch, "no-pushary.json"),
         }
         self.main = None
         self.session = None
@@ -66,7 +73,8 @@ class Round:
 
     def send(self, message, extra=False):
         stream = socket.socket(socket.AF_UNIX)
-        stream.settimeout(20)
+        # A message can wait 20 seconds for Claude Code.
+        stream.settimeout(40)
         try:
             stream.connect(os.path.join(self.home, "run", "main"))
         except OSError:
@@ -132,13 +140,55 @@ class Round:
     def answer(self, ask, **answer):
         return self.call(do="answer", ask=ask["id"], answer=answer)
 
+    def try_say(self, text, when="queue", files=()):
+        return self.call(do="say", session=self.session, front=self.info().get("front", 0), text=text,
+                         files=list(files), when=when)
+
     def say(self, text, when="queue", files=()):
-        got = self.call(do="say", session=self.session, front=self.info()["front"], text=text,
-                        files=list(files), when=when)
+        got = self.try_say(text, when, files)
         check(got["got"] == "done", f"say: {got}")
 
+    def say_later(self, text):
+        """Sends a message while the caller goes on. Returns a function that waits for the reply."""
+        got = []
+        thread = threading.Thread(target=lambda: got.append(self.try_say(text)), daemon=True)
+        thread.start()
+
+        def reply():
+            thread.join(45)
+            check(got, "no reply to the message")
+            return got[0]
+
+        return reply
+
+    def shell(self):
+        self.wait("shell", lambda: self.info().get("app") == "shell", 20)
+        time.sleep(1)
+
+    def trust_ask(self):
+        """Waits for the card that asks whether to trust the folder."""
+        ask = self.wait("the trust ask", self.asks, 20)[0]
+        check(ask["what"]["is"] == "question", ask["what"])
+        question = ask["what"]["questions"][0]
+        check("trust the files in" in question["text"], question)
+        check([choice["id"] for choice in question["choices"]] == ["yes", "no"], question)
+        return ask
+
+    def trust(self, ask, choice):
+        question = ask["what"]["questions"][0]["id"]
+        got = self.answer(ask, **{"is": "replies",
+                                  "replies": [{"question": question, "choices": [choice]}]})
+        check(got["got"] == "done", f"trust {choice}: {got}")
+
+    def new_folder(self, name):
+        folder = os.path.join(self.scratch, name)
+        os.makedirs(folder)
+        self.desk(*f"cd '{folder}'", "enter")
+        time.sleep(1)
+        return folder
+
     def desk(self, *keys):
-        got = self.call(do="press", session=self.session, front=self.info()["front"],
+        got = self.call(do="press", session=self.session, front=self.info().get("front", 0),
                         keys=list(keys))
         check(got["got"] == "done", f"keys: {got}")
 
@@ -170,24 +220,28 @@ class Round:
         self.wait("Claude Code in front", lambda: self.info().get("app") == "claude", 30)
         end = time.time() + 20
         while time.time() < end:
-            if "trustthisfolder" in "".join(self.screen().split()):
-                asked = self.wait("the trust ask", self.asks, 10)[0]
-                check(asked["what"]["is"] == "in_terminal", asked)
+            if self.asks():
+                self.trust_ask()
+                # Answered at the desk, which takes the card off the phone.
                 self.desk("down")
                 self.desk("enter")
                 self.wait("the trust ask to go", lambda: not self.asks(), 10)
                 break
-            if self.commands():
+            if self.ready():
                 break
             time.sleep(0.3)
-        self.wait("Claude Code to be ready", self.commands, 30)
+        self.wait("Claude Code to be ready", self.ready, 30)
         time.sleep(1)
 
     def commands(self):
         return {one["id"]: one for one in self.info().get("commands", [])}
 
+    def ready(self):
+        """Claude Code is connected, and its buttons are up."""
+        return any(name.startswith("claude/") for name in self.commands())
+
     def run(self, command, value=None):
-        got = self.call(do="run", session=self.session, front=self.info()["front"],
+        got = self.call(do="run", session=self.session, front=self.info().get("front", 0),
                         command=command, value=value)
         check(got["got"] == "done", f"{command} {value}: {got}")
 
@@ -242,6 +296,66 @@ def start(r):
     time.sleep(2)
     r.claude()
     check(r.state() == "idle", f"idle after the start, not {r.state()}")
+
+
+def trust(r):
+    """The question about a new folder, answered on the phone while a message waits."""
+    r.quit_claude()
+    r.new_folder("fresh")
+    r.desk(*COMMAND, "enter")
+    ask = r.trust_ask()
+    check("fresh" in ask["what"]["questions"][0]["text"], ask["what"])
+    check(r.state() == "needs_you", f"needs you, not {r.state()}")
+    reply = r.say_later("Reply with exactly the word TRUSTED.")
+    time.sleep(3)
+    check("trustthisfolder" in "".join(r.screen().split()), "the message didn't touch the dialog")
+    mark = r.place()
+    r.trust(ask, "yes")
+    got = reply()
+    check(got["got"] == "done", f"the waiting message: {got}")
+    r.wait("reply", lambda: "TRUSTED" in r.said_by_claude(mark), 60)
+    r.finished()
+    cards = [i["what"] for i in r.items() if i["what"]["is"] == "asked" and "trust" in i["what"]["title"]]
+    check(cards and cards[-1]["reply"] == "Yes, I trust this folder", cards)
+    r.quit_claude()
+    r.desk(*f"cd '{r.folder}'", "enter")
+    r.claude()
+
+
+def not_trusted(r):
+    """A message that waits too long fails with words, and "No" ends Claude Code."""
+    r.quit_claude()
+    r.new_folder("other")
+    r.desk(*COMMAND, "enter")
+    ask = r.trust_ask()
+    began = time.time()
+    got = r.try_say("This is never typed.")
+    check(got["got"] == "no" and "asking something" in got["failure"]["text"], f"after waiting: {got}")
+    check(18 < time.time() - began < 30, f"it waited {time.time() - began:.0f}s")
+    check("trustthisfolder" in "".join(r.screen().split()), "the dialog is still there")
+    r.trust(ask, "no")
+    r.shell()
+    check(not r.asks(), "nothing waits")
+    r.desk(*f"cd '{r.folder}'", "enter")
+    r.claude()
+
+
+def home_folder(r):
+    """The home folder is never remembered, so this is what a session from the phone meets."""
+    r.quit_claude()
+    r.desk(*"cd", "enter")
+    time.sleep(1)
+    r.desk(*HOME_COMMAND, "enter")
+    ask = r.trust_ask()
+    check("your home folder" in ask["what"]["questions"][0]["text"], ask["what"])
+    reply = r.say_later("This is never typed.")
+    time.sleep(2)
+    r.trust(ask, "no")
+    got = reply()
+    check(got["got"] == "no", f"the waiting message: {got}")
+    r.shell()
+    r.desk(*f"cd '{r.folder}'", "enter")
+    r.claude()
 
 
 def talk(r):
@@ -530,7 +644,7 @@ def quit(r):
 
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
-STEPS = [start, talk, allow, deny, deny_say, desk_yes, desk_no, question, interrupt, queue,
+STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no, question, interrupt, queue,
          attach, restart, plan, resume, stream, pickers, own_command, new_and_back, web_app,
          suspend, print_mode, from_make, hooks_off, quit]
 

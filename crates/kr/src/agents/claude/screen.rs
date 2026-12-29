@@ -8,6 +8,8 @@ pub struct Dialog {
     words: &'static [&'static str],
     /// It can also come up once Claude Code is running.
     pub later: bool,
+    /// The question whether to trust the folder, which a phone can answer.
+    pub trust: bool,
     pub text: &'static str,
 }
 
@@ -15,27 +17,37 @@ const DIALOGS: [Dialog; 6] = [
     Dialog {
         words: &["trustthisfolder"],
         later: false,
+        trust: true,
         text: "Claude Code asks whether you trust this folder.",
     },
-    Dialog { words: &["selectloginmethod"], later: true, text: "Claude Code asks you to sign in." },
+    Dialog {
+        words: &["selectloginmethod", "claudeaccountwithsubscription"],
+        later: true,
+        trust: false,
+        text: "Claude Code asks you to sign in.",
+    },
     Dialog {
         words: &["choosethetextstyle"],
         later: false,
+        trust: false,
         text: "Claude Code wants to be set up first.",
     },
     Dialog {
         words: &["newmcpserverfoundin"],
         later: false,
+        trust: false,
         text: "Claude Code asks about the tool servers of this folder.",
     },
     Dialog {
         words: &["bypasspermissionsmode", "youacceptallresponsibility"],
         later: false,
+        trust: false,
         text: "Claude Code asks before it runs without permissions.",
     },
     Dialog {
         words: &["backgroundworkisrunning", "exitandstoptasks"],
         later: true,
+        trust: false,
         text: "Claude Code asks what to do with the work that still runs.",
     },
 ];
@@ -46,9 +58,21 @@ fn packed(rows: &[String]) -> String {
     chars.filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
 
+/// A dialog stands where the prompt and its footer stand, so a screen with the footer has none:
+/// the words on it are a part of the conversation.
 pub fn dialog(rows: &[String]) -> Option<&'static Dialog> {
+    if mode(rows).is_some() {
+        return None;
+    }
     let screen = packed(rows);
     DIALOGS.iter().find(|dialog| dialog.words.iter().all(|words| screen.contains(words)))
+}
+
+/// The row that a dialog's cursor is on, as words only.
+pub fn cursor(rows: &[String]) -> Option<String> {
+    // The last one: a dialog is at the bottom, and a shell's prompt above it may use the same sign.
+    let row = rows.iter().rev().find(|row| row.trim_start().starts_with('❯'))?;
+    Some(packed(std::slice::from_ref(row)))
 }
 
 /// The permission modes: what Claude Code calls them, how their footer reads, and their name.

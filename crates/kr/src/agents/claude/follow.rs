@@ -12,7 +12,7 @@ use super::transcript::{Entry, Reading};
 use super::watch::Shown;
 use super::{Screen, past, say, screen, tools};
 use crate::agents::no;
-use crate::hub::{Cx, Hook, now};
+use crate::hub::{Cx, Done, Hook, now};
 use crate::system::{self, Program};
 use kr_wire::{Got, PickChoice, SessionState, What, When, Why};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,10 @@ const TAIL: u64 = 4 * 1024 * 1024;
 const HISTORY: usize = 400;
 /// The most of one run's output that a phone gets.
 const OUTPUT: usize = 512 * 1024;
+/// How long a message waits for Claude Code to connect before it fails.
+const NOT_READY: Duration = Duration::from_secs(20);
+/// How long after connecting a prompt that shows no footer is taken to be there.
+const SETTLE: Duration = Duration::from_secs(2);
 
 pub enum Msg {
     Hook(Hook),
@@ -42,7 +46,7 @@ pub enum Msg {
         text: String,
         files: Vec<String>,
         when: When,
-        done: oneshot::Sender<Got>,
+        done: Done,
     },
     /// A picker was used, and it worked.
     Changed(Changed),
@@ -91,6 +95,15 @@ pub struct Kept {
     bypass: bool,
 }
 
+/// A message that waits until Claude Code can take it.
+struct Pending {
+    text: String,
+    files: Vec<String>,
+    when: When,
+    done: Done,
+    since: Instant,
+}
+
 pub struct Follow {
     pub(super) cx: Cx,
     pub(super) me: mpsc::WeakUnboundedSender<Msg>,
@@ -112,10 +125,11 @@ pub struct Follow {
     pub(super) dialog: Option<Shown>,
     /// Conversation has said that no hook came.
     pub(super) silent: bool,
-    /// A hook has arrived, so this Claude Code is connected.
-    pub(super) connected: bool,
+    /// Since when a hook has arrived, so that this Claude Code is connected.
+    pub(super) connected: Option<Instant>,
+    waiting: Vec<Pending>,
     pub(super) working: Option<u64>,
-    submitted: u64,
+    pub(super) submitted: u64,
     pub(super) model: String,
     pub(super) effort: String,
     pub(super) mode: String,
@@ -153,7 +167,8 @@ impl Follow {
             asks: BTreeMap::new(),
             dialog: None,
             silent: false,
-            connected: false,
+            connected: None,
+            waiting: Vec::new(),
             working: None,
             submitted: 0,
             model: String::new(),
@@ -180,6 +195,7 @@ impl Follow {
                 },
                 _ = look.tick() => {
                     self.follow();
+                    self.deliver();
                     looks = looks.wrapping_add(1);
                     if looks.is_multiple_of(WATCH) && !self.watch() {
                         break;
@@ -195,7 +211,8 @@ impl Follow {
         match message {
             Msg::Hook(hook) => self.hook(hook),
             Msg::Say { text, files, when, done } => {
-                let _ = done.send(self.say(text, files, when));
+                self.waiting.push(Pending { text, files, when, done, since: Instant::now() });
+                self.deliver();
             }
             Msg::Changed(changed) => self.changed(changed),
             Msg::Run { command, value, done } => {
@@ -231,8 +248,8 @@ impl Follow {
             }
         }
         let agent = event["agent_id"].as_str().map(str::to_owned);
-        if !self.connected {
-            self.connected = true;
+        if self.connected.is_none() {
+            self.connected = Some(Instant::now());
             if self.silent {
                 let text = "Claude Code is connected.".to_owned();
                 self.cx.put("claude:connected", What::Note { text, bad: false });
@@ -385,27 +402,66 @@ impl Follow {
         desk.window && desk.typed > self.submitted
     }
 
-    /// Why nothing should be typed now. Text and Enter would answer a dialog: at the question
-    /// about the folder's trust, that closes Claude Code and the message is gone.
-    fn not_ready(&self) -> Option<Got> {
+    /// Why a message can't be typed now, if something stands in its way. Text and Enter would
+    /// answer a dialog: at the question about the folder's trust, that closes Claude Code and the
+    /// message is gone.
+    pub(super) fn held(&self) -> Option<&'static str> {
         let rows = self.screen.rows();
-        let dialog = screen::dialog(&rows).is_some_and(|dialog| dialog.later || !self.connected);
-        let text = if dialog {
-            "Claude Code asks something in Terminal. Answer that first."
+        let connected = self.connected.is_some();
+        if screen::dialog(&rows).is_some_and(|dialog| dialog.later || !connected) {
+            Some("Claude Code is asking something in the terminal. Answer that first.")
         } else if !self.asks.is_empty() {
-            "Claude Code waits for your answer first."
-        } else if !self.connected && screen::mode(&rows).is_none() {
-            "Claude Code isn't ready yet."
+            Some("Claude Code waits for your answer first.")
         } else {
-            return None;
-        };
-        Some(no(Why::NotNow, text))
+            None
+        }
     }
 
-    pub(super) fn say(&mut self, text: String, files: Vec<String>, when: When) -> Got {
-        if let Some(not) = self.not_ready() {
-            return not;
+    /// Types the messages that wait, once Claude Code can take them. Before it has connected, they
+    /// wait: it may still be starting, or ask something that only a person can answer.
+    pub(super) fn deliver(&mut self) {
+        if self.waiting.is_empty() {
+            return;
         }
+        let held = self.held();
+        if let Some(since) = self.connected {
+            // The footer says that the prompt is there. One that we can't read gets a moment.
+            let ready = screen::mode(&self.screen.rows()).is_some() || since.elapsed() > SETTLE;
+            if let Some(why) = held {
+                for pending in std::mem::take(&mut self.waiting) {
+                    let _ = pending.done.send(no(Why::NotNow, why));
+                }
+            } else if ready {
+                for pending in std::mem::take(&mut self.waiting) {
+                    self.type_message(pending.text, pending.files, pending.when);
+                    let _ = pending.done.send(Got::Done);
+                }
+            }
+            return;
+        }
+        let text = if screen::mode(&self.screen.rows()).is_some() {
+            "Conversation can't reach this Claude Code. Type in the terminal."
+        } else {
+            "Claude Code is asking something in the terminal. Answer it, then send this again."
+        };
+        let (late, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|pending| pending.since.elapsed() >= NOT_READY);
+        self.waiting = waiting;
+        for pending in late {
+            let _ = pending.done.send(no(Why::NotNow, text));
+        }
+    }
+
+    /// Claude Code is gone, so what still waits for it was never typed.
+    pub(super) fn drop_waiting(&mut self) {
+        for pending in std::mem::take(&mut self.waiting) {
+            let text = "Claude Code was closed before it took this.";
+            let _ = pending.done.send(no(Why::NotNow, text));
+        }
+    }
+
+    pub(super) fn type_message(&mut self, text: String, files: Vec<String>, when: When) {
         let now_too = when == When::Now && self.working.is_some();
         let draft = self.draft();
         self.submitted = now();
@@ -415,7 +471,6 @@ impl Follow {
             // It fails only when the session has ended, and then nobody waits for it.
             let _ = say::message(&cx, &text, &files, draft, now_too).await;
         });
-        Got::Done
     }
 
     /// Follows the transcript that the hooks name now.
@@ -525,7 +580,7 @@ impl Follow {
 
     fn restore(&mut self, blob: &[u8]) {
         let Ok(kept) = serde_json::from_slice::<Kept>(blob) else { return };
-        self.connected = kept.transcript.is_some();
+        self.connected = kept.transcript.is_some().then(Instant::now);
         self.submitted = kept.submitted;
         self.owner = kept.owner;
         self.model = kept.model;

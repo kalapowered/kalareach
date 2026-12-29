@@ -22,7 +22,7 @@ pub use screen::Screen;
 pub use shell::Shell;
 pub use typing::{file_name, quote, type_in, typed, with_files};
 
-use crate::hub::{Cx, Hook};
+use crate::hub::{Cx, Done, Hook};
 use crate::system::Program;
 use crate::term::{Marked, View};
 use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
@@ -53,9 +53,16 @@ impl Front {
         each!(self, module => module.output(cx, view, offset, bytes, marks))
     }
 
-    /// The person wrote something in Conversation. `files` are paths on this machine.
-    pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], when: When) -> Got {
-        each!(self, module => module.say(cx, text, files, when).await)
+    /// The person wrote something in Conversation. `files` are paths on this machine. A module that
+    /// has to wait until the program can take it answers `done` later.
+    pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], when: When, done: Done) {
+        let got = match self {
+            Front::Claude(claude) => return claude.say(text, files, when, done),
+            Front::Shell(shell) => shell.say(cx, text, files, when).await,
+            Front::Screen(screen) => screen.say(cx, text, files, when).await,
+        };
+        // Whoever asked may be gone, and that is fine.
+        let _ = done.send(got);
     }
 
     /// A button of the palette.

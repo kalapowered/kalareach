@@ -28,7 +28,7 @@ mod talk;
 pub use asks::{AskTicket, Reply};
 pub use proto::{FromMain, Listed, Status, ToMain};
 pub use run::main;
-pub use session::{Act, Cx, Hook, HookReply, Mail, now};
+pub use session::{Act, Cx, Done, Hook, HookReply, Mail, now};
 
 use crate::hold::Desk;
 use crate::link::Link;

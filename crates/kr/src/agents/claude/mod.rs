@@ -23,13 +23,14 @@ mod screen;
 mod text;
 mod tools;
 mod transcript;
+mod trust;
 mod watch;
 
 pub use hook::{Step, before as before_hook};
 pub use plugin::prepare;
 
 use crate::agents::no;
-use crate::hub::{Cx, Hook};
+use crate::hub::{Cx, Done, Hook};
 use crate::system::Program;
 use crate::term::{Marked, View};
 use follow::{Follow, Kept, Msg};
@@ -99,9 +100,13 @@ impl Claude {
         self.follower.screen.set(view.text_rows());
     }
 
-    pub async fn say(&mut self, _cx: &Cx, text: &str, files: &[String], when: When) -> Got {
+    /// The follower answers once the message is typed, or says why it wasn't.
+    pub fn say(&mut self, text: &str, files: &[String], when: When, done: Done) {
         let (text, files) = (text.to_owned(), files.to_vec());
-        self.request(|done| Msg::Say { text, files, when, done }).await
+        let sent = self.follower.mail.send(Msg::Say { text, files, when, done });
+        if let Err(mpsc::error::SendError(Msg::Say { done, .. })) = sent {
+            let _ = done.send(gone());
+        }
     }
 
     pub async fn run(&mut self, _cx: &Cx, command: &str, value: Option<&str>) -> Got {
