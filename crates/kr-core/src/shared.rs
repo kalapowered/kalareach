@@ -4,6 +4,7 @@
 
 use crate::calls::{Done, Waiting};
 use crate::core::CoreSetup;
+use crate::goodbye;
 use crate::machines::{MachineLink, MachinesNews};
 use crate::model::{Model, Record, now};
 use crate::net::Net;
@@ -11,7 +12,7 @@ use crate::outbox::{AGAIN, Outbox, Outgoing};
 use crate::palette::Order;
 use crate::push::{self, Push};
 use crate::remote::{self, Remote, Tell};
-use crate::store::{Folder, Secrets};
+use crate::store::{Folder, KeptMachine, Secrets};
 use crate::talk::{Talk, TalkNews};
 use crate::trouble::Trouble;
 use kr_net::iroh::endpoint::Connection;
@@ -42,6 +43,14 @@ struct Saved {
     leaving: Vec<(String, String)>,
 }
 
+impl From<Vec<KeptMachine>> for Saved {
+    /// What is left of the machines when the file is damaged. Their welcomes fill in the rest.
+    fn from(kept: Vec<KeptMachine>) -> Saved {
+        let machines = kept.into_iter().map(|kept| Record::new(kept.id, kept.name, String::new()));
+        Saved { machines: machines.collect(), leaving: Vec::new() }
+    }
+}
+
 pub(crate) struct Shared {
     pub setup: CoreSetup,
     pub folder: Folder,
@@ -56,6 +65,8 @@ pub(crate) struct Shared {
     leaving: Mutex<Vec<(String, String)>>,
     changed_talks: Mutex<HashSet<(String, String)>>,
     save: Notify,
+    /// Held while the files are written, so that an older state never follows a newer one.
+    saving: Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -75,7 +86,12 @@ impl Shared {
         net: Net,
         handle: Handle,
     ) -> Arc<Shared> {
-        let saved: Saved = folder.read(MACHINES).unwrap_or_default();
+        let saved: Saved = match folder.read(MACHINES) {
+            Some(saved) => saved,
+            // The list is there and can't be read. The secret store still knows the machines.
+            None if folder.has(MACHINES) => Saved::from(secrets.machines().unwrap_or_default()),
+            None => Saved::default(),
+        };
         let order: Order = folder.read(PALETTE).unwrap_or_default();
         let outbox: Outbox = folder.read(OUTBOX).unwrap_or_default();
         let model = Model::new(saved.machines, order, outbox.restored());
@@ -92,14 +108,20 @@ impl Shared {
             leaving: Mutex::new(saved.leaving.clone()),
             changed_talks: Mutex::default(),
             save: Notify::new(),
+            saving: Mutex::default(),
         });
         let ids: Vec<String> =
             shared.model().machines.iter().map(|r| r.machine.id.clone()).collect();
-        for id in ids {
-            shared.start_remote(&id, None);
+        for id in &ids {
+            shared.start_remote(id);
         }
         for (id, pairing) in saved.leaving {
-            shared.start_remote(&id, Some(pairing));
+            if ids.contains(&id) {
+                // Paired again since.
+                shared.left(&id);
+            } else {
+                shared.handle.spawn(goodbye::say(shared.clone(), id, pairing));
+            }
         }
         shared.handle.spawn(saver(shared.clone()));
         shared
@@ -123,7 +145,9 @@ impl Shared {
         self.save.notify_one();
     }
 
-    pub(crate) fn save_now(&self) {
+    /// False if the list of machines couldn't be written.
+    pub(crate) fn save_now(&self) -> bool {
+        let _one = lock(&self.saving);
         let changed: Vec<(String, String)> = lock(&self.changed_talks).drain().collect();
         let (saved, order, outbox, talks) = {
             let model = self.model();
@@ -138,12 +162,13 @@ impl Shared {
             let outbox = Outbox(model.outbox.0.clone());
             (saved, model.order.clone(), outbox, talks)
         };
-        self.folder.write(MACHINES, &saved);
+        let kept = self.folder.write(MACHINES, &saved);
         self.folder.write(PALETTE, &order);
         self.folder.write(OUTBOX, &outbox);
         for (file, written) in talks {
             self.folder.write(&file, &written);
         }
+        kept
     }
 
     // Machines.
@@ -156,8 +181,8 @@ impl Shared {
     }
 
     /// Starts the task for a machine, in place of one that may be there.
-    pub(crate) fn start_remote(self: &Arc<Shared>, machine: &str, leave: Option<String>) {
-        let remote = remote::start(self.clone(), machine.to_owned(), leave);
+    pub(crate) fn start_remote(self: &Arc<Shared>, machine: &str) {
+        let remote = remote::start(self.clone(), machine.to_owned());
         let old = match remote {
             Some(remote) => lock(&self.remotes).insert(machine.to_owned(), remote),
             None => None,
@@ -234,24 +259,33 @@ impl Shared {
 
     /// Forgets a machine here at once and tells it when it can.
     pub(crate) fn remove_machine(self: &Arc<Shared>, machine: &str) -> Result<(), Trouble> {
-        let pairing = self.update(|model| {
-            let at = model.machines.iter().position(|r| r.machine.id == machine)?;
-            let record = model.machines.remove(at);
+        let record = self.model().machine(machine).map(|r| (r.pairing.clone(), r.removed));
+        let Some((pairing, removed)) = record else { return Ok(()) };
+        // The secret store first: if it can't be changed now, nothing is.
+        self.secrets.change_machines(|list| list.retain(|kept| kept.id != machine))?;
+        if let Some(old) = lock(&self.remotes).remove(machine) {
+            let _ = old.tell.send(Tell::Forget);
+        }
+        // A machine that doesn't know this phone needs no goodbye.
+        let leaving = !removed && !pairing.is_empty();
+        if leaving {
+            lock(&self.leaving).push((machine.to_owned(), pairing.clone()));
+        }
+        self.update(|model| {
+            model.machines.retain(|r| r.machine.id != machine);
             model.talks.retain(|key, _| key.0 != machine);
             model.outbox.0.retain(|out| out.machine != machine);
-            Some((record.pairing, record.removed))
         });
-        let Some((pairing, removed)) = pairing else { return Ok(()) };
         self.forget_files(machine, &[]);
-        self.secrets.change_machines(|list| list.retain(|kept| kept.id != machine))?;
-        if removed {
-            self.tell(machine, Tell::Forget);
-        } else {
-            lock(&self.leaving).push((machine.to_owned(), pairing.clone()));
-            self.start_remote(machine, Some(pairing));
+        self.save_now();
+        if leaving {
+            self.handle.spawn(goodbye::say(self.clone(), machine.to_owned(), pairing));
         }
-        self.save_soon();
         Ok(())
+    }
+
+    pub(crate) fn is_leaving(&self, machine: &str, pairing: &str) -> bool {
+        lock(&self.leaving).iter().any(|(id, p)| id == machine && p == pairing)
     }
 
     /// The machine has heard the goodbye, or didn't know this phone anyway.
@@ -353,11 +387,16 @@ impl Shared {
         }
     }
 
+    /// Keeps the machine's name where the notification extension finds it.
     pub(crate) fn name_machine(&self, machine: &str, name: &str) {
         let _ = self.secrets.change_machines(|list| {
+            // A machine that was removed a moment ago stays removed.
+            if self.model().machine(machine).is_none() {
+                return;
+            }
             match list.iter_mut().find(|kept| kept.id == machine) {
                 Some(kept) => kept.name = name.to_owned(),
-                None => list.push(crate::store::KeptMachine {
+                None => list.push(KeptMachine {
                     id: machine.to_owned(),
                     name: name.to_owned(),
                     seal: None,

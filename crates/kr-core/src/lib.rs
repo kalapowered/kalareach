@@ -10,7 +10,9 @@
 mod android;
 mod calls;
 mod core;
+mod direct;
 mod files;
+mod goodbye;
 mod machines;
 mod mailbox;
 mod model;

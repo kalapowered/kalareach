@@ -11,16 +11,26 @@ use kr_wire::{Answer, Item, ScreenText, Session, TermSize, What, When};
 use machine::{Fake, SESSION, page};
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Default)]
-struct Keychain(Mutex<HashMap<String, Vec<u8>>>);
+struct Keychain(Mutex<HashMap<String, Vec<u8>>>, AtomicBool);
+
+impl Keychain {
+    /// As before the first unlock of a phone that has just started.
+    fn lock_it(&self, locked: bool) {
+        self.1.store(locked, Ordering::SeqCst);
+    }
+}
 
 impl SecretStore for Keychain {
     fn load(&self, name: String) -> Result<Option<Vec<u8>>, Unreadable> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err(Unreadable::Locked);
+        }
         Ok(self.0.lock().unwrap().get(&name).cloned())
     }
     fn save(&self, name: String, value: Vec<u8>) -> bool {
@@ -538,4 +548,51 @@ async fn a_slow_screen_loses_no_output_over_a_reconnect() {
     fake.print(b"k");
     wait("the last", || phone.screen.drawn.lock().unwrap().last() == Some(&b'k')).await;
     assert_eq!(*phone.screen.drawn.lock().unwrap(), b"abcdefghijk");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_machine_hears_of_it_later_and_nothing_else() {
+    let fake = Fake::start().await;
+    let phone = paired("removal", &fake).await;
+    phone.away().await;
+    // Nothing changes while the secret store can't be read.
+    phone.keep.lock_it(true);
+    assert!(phone.core.remove_machine(fake.id.clone()).await.is_err());
+    assert_eq!(phone.core.machines().len(), 1);
+    phone.keep.lock_it(false);
+    phone.core.remove_machine(fake.id.clone()).await.expect("removed");
+    assert!(phone.core.machines().is_empty());
+    phone.say(&fake, "after removal");
+    let phone = restart(phone).await;
+    phone.core.active(true);
+    wait("the goodbye", || fake.done(|d| d.left.len() == 1)).await;
+    assert!(fake.done(|d| d.said.is_empty()));
+    let kept = phone.keep.load("machines".to_owned()).unwrap().unwrap();
+    assert_eq!(kept, b"[]");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_list_of_machines_comes_back() {
+    let fake = Fake::start().await;
+    let phone = paired("damaged", &fake).await;
+    phone.core.active(false);
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::write(format!("{}/machines.json", phone.folder), b"{\"mach").unwrap();
+    let phone = restart(phone).await;
+    assert_eq!(phone.core.machines()[0].machine.name, "Studio Mac");
+    phone.core.active(true);
+    wait("connected", || phone.core.machines()[0].link == MachineLink::Connected).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_cannot_write_is_not_paired() {
+    let fake = Fake::start().await;
+    let folder = folder("full");
+    // Something is in the way of the new file.
+    std::fs::create_dir_all(format!("{folder}/machines.new")).unwrap();
+    let core = Core::new(setup(&folder), Arc::new(Keychain::default())).expect("a core");
+    core.active(true);
+    let result = core.pair(fake.code().await, Arc::new(Screen::default())).await;
+    assert!(result.is_err());
+    assert!(core.machines().is_empty());
 }

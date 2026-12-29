@@ -8,6 +8,7 @@ use crate::trouble::Trouble;
 use kr_net::iroh::SecretKey;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -27,22 +28,30 @@ impl Folder {
         self.0.join(name)
     }
 
-    /// Nothing when there is no file or it can't be read. All of it can be fetched again.
+    /// Nothing when there is no file or it can't be read.
     pub(crate) fn read<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
         serde_json::from_slice(&std::fs::read(self.path(name)).ok()?).ok()
     }
 
-    /// The whole file or the old one, never half of one.
-    pub(crate) fn write(&self, name: &str, value: &impl Serialize) {
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.path(name).exists()
+    }
+
+    /// The whole file or the old one, never half of one. Whoever writes a file writes it from one
+    /// thread at a time.
+    pub(crate) fn write(&self, name: &str, value: &impl Serialize) -> bool {
         let path = self.path(name);
         let new = path.with_extension("new");
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let Ok(bytes) = serde_json::to_vec(value) else { return };
-        if std::fs::write(&new, bytes).is_ok() {
-            let _ = std::fs::rename(&new, &path);
-        }
+        let Ok(bytes) = serde_json::to_vec(value) else { return false };
+        let written = std::fs::File::create(&new).and_then(|mut file| {
+            file.write_all(&bytes)?;
+            // On the disk before it takes the old file's place.
+            file.sync_all()
+        });
+        written.and_then(|()| std::fs::rename(&new, &path)).is_ok()
     }
 
     pub(crate) fn remove(&self, name: &str) {

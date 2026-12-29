@@ -47,8 +47,7 @@ pub(crate) struct Remote {
     pub link: watch::Receiver<MachineLink>,
 }
 
-/// Starts the task. With `leave` it only connects to say goodbye with that pairing id.
-pub(crate) fn start(shared: Arc<Shared>, id: String, leave: Option<String>) -> Option<Remote> {
+pub(crate) fn start(shared: Arc<Shared>, id: String) -> Option<Remote> {
     let machine: EndpointId = id.parse().ok()?;
     let (tell, inbox) = mpsc::unbounded_channel();
     let (connection, connections) = watch::channel(None);
@@ -59,7 +58,6 @@ pub(crate) fn start(shared: Arc<Shared>, id: String, leave: Option<String>) -> O
         shared: shared.clone(),
         id,
         machine,
-        leave,
         inbox,
         connection,
         link,
@@ -73,7 +71,6 @@ struct Actor {
     shared: Arc<Shared>,
     id: String,
     machine: EndpointId,
-    leave: Option<String>,
     inbox: mpsc::UnboundedReceiver<Tell>,
     connection: watch::Sender<Option<Connection>>,
     link: watch::Sender<MachineLink>,
@@ -221,10 +218,6 @@ impl Actor {
         self.shared.welcomed(&self.id, welcome);
         self.set_link(MachineLink::Connected);
         self.connection.send_replace(Some(connection.clone()));
-        if let Some(pairing) = &self.leave {
-            let call = Call::Leave { pairing: pairing.clone() };
-            self.calls.add(Waiting::new(call, None, Done::Nothing));
-        }
         for follow in self.shared.follows(&self.id) {
             self.calls.add(Waiting::new(follow, None, Done::Nothing));
         }
@@ -258,9 +251,7 @@ impl Actor {
                     Ok(Some(event)) => {
                         heard = Instant::now();
                         asked = None;
-                        if self.hear(event) {
-                            end = Some(End::Forget);
-                        }
+                        self.hear(event);
                     }
                     _ => end = Some(End::Lost),
                 },
@@ -327,9 +318,6 @@ impl Actor {
 
     /// Takes a second welcome, and asks again for the conversations that are on screen.
     async fn welcomed_again(&mut self, to: &mut SendStream, welcome: Event) -> bool {
-        if self.leave.is_some() {
-            return true;
-        }
         self.shared.welcomed(&self.id, welcome);
         for call in self.shared.follows(&self.id) {
             let id = self.calls.add(Waiting::new(call, None, Done::Nothing));
@@ -354,22 +342,15 @@ impl Actor {
         }
     }
 
-    /// True when there is nothing left to do for this machine.
-    fn hear(&mut self, event: Event) -> bool {
+    fn hear(&mut self, event: Event) {
         match event {
             Event::Reply { id, got } => {
                 if let Some(waiting) = self.calls.answered(id) {
-                    if self.leave.is_some() && matches!(waiting.call, Call::Leave { .. }) {
-                        self.shared.left(&self.id);
-                        return true;
-                    }
                     self.shared.replied(&self.id, waiting, got);
                 }
             }
-            event if self.leave.is_none() => self.shared.heard(&self.id, event),
-            _ => {}
+            event => self.shared.heard(&self.id, event),
         }
-        false
     }
 
     fn expire(&mut self) {
@@ -402,9 +383,6 @@ impl Actor {
 
     /// The machine doesn't know this phone any more. Nothing gets done there from now on.
     async fn removed(mut self) {
-        if self.leave.is_some() {
-            return self.shared.left(&self.id);
-        }
         self.set_link(MachineLink::Removed);
         self.shared.removed_there(&self.id);
         let name = self.shared.model().name_of(&self.id);
@@ -444,9 +422,7 @@ impl Actor {
 
     fn set_link(&self, link: MachineLink) {
         self.link.send_replace(link.clone());
-        if self.leave.is_none() {
-            self.shared.set_link(&self.id, link);
-        }
+        self.shared.set_link(&self.id, link);
     }
 }
 

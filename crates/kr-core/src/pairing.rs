@@ -25,8 +25,9 @@ pub trait PairListener: Send + Sync {
     fn step(&self, step: PairStep);
 }
 
-/// Writes down a machine that this phone is about to be paired with, and gives what was there.
-fn keep(shared: &Shared, paired: &Paired) -> Option<Record> {
+/// Writes down a machine that this phone is about to be paired with, and gives what was there and
+/// whether it is safely written.
+fn keep(shared: &Shared, paired: &Paired) -> (Option<Record>, bool) {
     let id = paired.machine.to_string();
     // A machine that is paired again drops what it had for the old pairing.
     shared.push.lost(&shared.folder, &id);
@@ -39,8 +40,8 @@ fn keep(shared: &Shared, paired: &Paired) -> Option<Record> {
             None
         }
     });
-    shared.save_now();
-    before
+    let saved = shared.save_now();
+    (before, saved)
 }
 
 pub(crate) async fn pair(
@@ -62,32 +63,41 @@ pub(crate) async fn pair(
             Step::Checking => PairStep::Checking,
         });
     };
+    let mut connect = Connect { shared: &shared, kept: None };
     let mut before = None;
     let written = |paired: &Paired| {
-        before = Some((paired.machine.to_string(), keep(&shared, paired)));
-        true
+        let (old, saved) = keep(&shared, paired);
+        before = Some((paired.machine.to_string(), old));
+        if saved {
+            connect.kept = Some((paired.machine.to_string(), paired.name.clone()));
+        }
+        saved
     };
     let paired = kr_net::pair(&endpoint, &code, &about, step, written).await;
     match paired {
         Ok(paired) => {
             let id = paired.machine.to_string();
             shared.update(|model| {
+                // A task for an earlier pairing may have been told meanwhile that the machine
+                // doesn't know this phone.
+                if model.machine(&id).is_none() {
+                    let record = Record::new(id.clone(), paired.name.clone(), paired.pairing);
+                    model.machines.push(record);
+                }
                 if let Some(record) = model.machine(&id) {
                     record.unsure = false;
+                    record.removed = false;
                 }
             });
-            connect(&shared, &id, &paired.name);
+            drop(connect);
             listener.step(PairStep::Done { machine: id.clone(), name: paired.name });
             push::retry(&shared);
             Ok(id)
         }
         // The task for it finds out which it was, from the machine's first words.
-        Err(error @ PairError::Unsure(_)) => {
-            let PairError::Unsure(paired) = &error else { unreachable!("just matched") };
-            connect(&shared, &paired.machine.to_string(), &paired.name);
-            Err(Trouble::NoAnswer { text: error.to_string() })
-        }
+        Err(error @ PairError::Unsure(_)) => Err(Trouble::NoAnswer { text: error.to_string() }),
         Err(error) => {
+            connect.kept = None;
             if let Some((id, before)) = before {
                 shared.update(|model| {
                     model.machines.retain(|record| record.machine.id != id);
@@ -106,8 +116,24 @@ pub(crate) async fn pair(
     }
 }
 
+/// Starts the task for a machine that was written down, also when the app stops waiting for the
+/// pairing halfway: the machine may have kept this phone by then.
+struct Connect<'a> {
+    shared: &'a Arc<Shared>,
+    /// The machine's id and name.
+    kept: Option<(String, String)>,
+}
+
+impl Drop for Connect<'_> {
+    fn drop(&mut self) {
+        if let Some((machine, name)) = self.kept.take() {
+            connect(self.shared, &machine, &name);
+        }
+    }
+}
+
 fn connect(shared: &Arc<Shared>, machine: &str, name: &str) {
     shared.not_leaving(machine);
     shared.name_machine(machine, name);
-    shared.start_remote(machine, None);
+    shared.start_remote(machine);
 }

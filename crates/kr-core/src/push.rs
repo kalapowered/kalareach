@@ -8,22 +8,22 @@
 
 use crate::calls::{Done, Waiting};
 use crate::core::{SecretStore, running};
+use crate::direct::deliver;
 use crate::remote::Tell;
 use crate::shared::Shared;
 use crate::store::{Folder, Secrets, random};
 use crate::trouble::{Trouble, done};
 use data_encoding::{BASE64, BASE64URL_NOPAD, HEXLOWER};
-use kr_net::iroh::{Endpoint, EndpointId};
-use kr_net::{Frames, send};
+use kr_net::iroh::EndpointId;
 use kr_wire::push::{Note, NoteWhat, PushPass, SEAL_AAD, SEAL_VERSION};
-use kr_wire::{Answer, Call, Event, Got, Hello, Open, Request};
+use kr_wire::{Answer, Call, Hello, Request};
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::time::{Instant, sleep, timeout, timeout_at};
+use tokio::time::{Instant, timeout, timeout_at};
 
 /// Where Apple or Google deliver this phone's notifications.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -338,49 +338,4 @@ pub async fn answer_from_push(
     // Outside the limit: an answer that was confirmed at the last moment has arrived.
     let _ = timeout(Duration::from_secs(1), endpoint.close()).await;
     result
-}
-
-/// Tries until the machine has replied or there is no time for another try.
-async fn deliver(
-    endpoint: &Endpoint,
-    machine: EndpointId,
-    name: &str,
-    hello: &Hello,
-    request: &Request,
-    deadline: Instant,
-) -> Result<(), Trouble> {
-    loop {
-        let attempt = async {
-            let connection =
-                endpoint.connect(kr_net::address(machine), kr_wire::ALPN).await.ok()?;
-            let talk = async {
-                let (mut to, from) = connection.open_bi().await.ok()?;
-                send(&mut to, &Open::Control { hello: hello.clone() }).await.ok()?;
-                send(&mut to, request).await.ok()?;
-                let mut events = Frames::new(from);
-                loop {
-                    if let Event::Reply { id, got } = events.next::<Event>().await.ok()??
-                        && id == request.id
-                    {
-                        return Some(got);
-                    }
-                }
-            };
-            let got: Option<Got> = talk.await;
-            let code = connection.close_reason().as_ref().and_then(kr_net::closed_with);
-            connection.close(0u32.into(), b"");
-            match (got, code) {
-                (Some(got), _) => Some(done(got)),
-                (None, Some(kr_wire::closed::NOT_PAIRED)) => Some(Err(Trouble::not_paired(name))),
-                _ => None,
-            }
-        };
-        if let Ok(Some(result)) = timeout(Duration::from_secs(8), attempt).await {
-            return result;
-        }
-        if Instant::now() + Duration::from_secs(1) >= deadline {
-            return Err(Trouble::unreachable(name));
-        }
-        sleep(Duration::from_millis(500)).await;
-    }
 }
