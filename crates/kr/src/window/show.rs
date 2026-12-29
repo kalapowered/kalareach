@@ -8,16 +8,24 @@ use super::modes::Modes;
 use super::replies::only_the_terminal;
 use super::seq::Cutter;
 use super::tty::{self, Raw, Signals};
+use super::unix::Back;
 use crate::paths;
 use kr_hold::proto::Msg;
 use kr_hold::{Conn, Ended, From, Sender};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::Duration;
 
 /// Saves the window's title and brings it back. Terminals that can't, ignore it.
 const KEEP_TITLE: &[u8] = b"\x1b[22;0t";
 const TITLE_BACK: &[u8] = b"\x1b[23;0t";
+/// Out of the other screen and every mode that would garble a prompt, for when there is no time to
+/// work out which ones were set.
+const PLAIN: &[u8] = b"\x1b[?1047l\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h\x1b[=0u\x1b[m\r\n";
+
+/// How long the main process has for the picture of a session, before the raw output has to do.
+const PICTURE: Duration = Duration::from_millis(200);
 
 /// How showing a session came to an end.
 pub enum Over {
@@ -46,7 +54,8 @@ impl Terminal {
     }
 }
 
-pub fn show(session: &str) -> io::Result<Over> {
+/// `fresh` is a session that was started for this window: all of its output is still to be seen.
+pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over> {
     let screen = format!("desk-{:016x}", kr_hold::random());
     let mut conn = Conn::connect(&paths::session_socket(session), &screen, true)?;
     let mut sender = conn.sender()?;
@@ -54,15 +63,37 @@ pub fn show(session: &str) -> io::Result<Over> {
     if let Some((size, pixels)) = tty::size() {
         sender.fits(size, pixels)?;
     }
+    // The main process follows every session and can draw its screen as it is now. Without it,
+    // the output that the holder has is replayed.
+    let picture = (!fresh)
+        .then(|| crate::hub::client::snapshot(session, PICTURE))
+        .flatten()
+        .filter(|(_, _, drawing)| !drawing.is_empty());
     let terminal = Terminal { raw: Raw::enter()?, modes: Arc::default() };
+    if let Some(back) = back.cloned() {
+        // Releases abort on a panic, which would leave a raw terminal with nothing in it.
+        let raw = terminal.raw;
+        std::panic::set_hook(Box::new(move |_| {
+            let _ = tty::write(PLAIN);
+            raw.leave();
+            back.take_over("KalaReach stopped unexpectedly.");
+        }));
+    }
     let over = (|| -> io::Result<Over> {
-        let attached = conn.attach(From::Start)?;
+        let from = picture.as_ref().map_or(From::Start, |(offset, ..)| From::Offset(*offset));
+        let attached = conn.attach(from)?;
+        announce(session);
         tty::write(KEEP_TITLE)?;
         let typing = terminal.clone();
-        thread::Builder::new().spawn(move || type_in(&typing, sender, signals))?;
+        let back = back.cloned();
+        thread::Builder::new().spawn(move || type_in(&typing, sender, signals, back.as_ref()))?;
         // In a session that no window has shown yet, what the programs ask is still unanswered.
         let old = if attached.fresh { 0 } else { attached.next };
-        let mut drawing = Drawing { old, cut: Cutter::default(), skip: attached.first > 0 };
+        let skip = picture.is_none() && attached.first > 0;
+        let mut drawing = Drawing { old, cut: Cutter::default(), skip };
+        if let Some((_, _, picture)) = &picture {
+            drawing.write(&terminal, picture)?;
+        }
         loop {
             match conn.receive()? {
                 Some(Msg::Output { offset, bytes }) => drawing.output(&terminal, offset, &bytes)?,
@@ -84,6 +115,12 @@ pub fn show(session: &str) -> io::Result<Over> {
         Err(e) if e.kind() == io::ErrorKind::ConnectionReset => Ok(Over::Lost),
         over => over,
     }
+}
+
+/// Tells the main process about this session, in case it is new. Nobody waits for it.
+fn announce(session: &str) {
+    let session = session.to_owned();
+    let _ = thread::Builder::new().spawn(move || crate::hub::client::announce(&session));
 }
 
 /// What is left to do with the output before it reaches the terminal.
@@ -130,7 +167,7 @@ impl Drawing {
 }
 
 /// Passes on what is typed and what happens to the window.
-fn type_in(terminal: &Terminal, mut sender: Sender, mut signals: Signals) {
+fn type_in(terminal: &Terminal, mut sender: Sender, mut signals: Signals, back: Option<&Back>) {
     let mut number = 0;
     let mut buffer = vec![0; 64 * 1024];
     loop {
@@ -144,6 +181,12 @@ fn type_in(terminal: &Terminal, mut sender: Sender, mut signals: Signals) {
                 }
                 Some(signal) => {
                     terminal.leave();
+                    // Told to stop, with the person still there: their shell takes over.
+                    if let Some(back) = back
+                        && signal != libc::SIGHUP
+                    {
+                        back.take_over("KalaReach was stopped.");
+                    }
                     tty::leave_now(128 + signal);
                 }
                 None => {}

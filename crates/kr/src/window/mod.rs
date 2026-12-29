@@ -15,6 +15,8 @@ mod replies;
 #[cfg_attr(windows, allow(dead_code))]
 mod seq;
 
+#[cfg(target_os = "macos")]
+mod close;
 #[cfg(unix)]
 mod record;
 #[cfg(unix)]
@@ -30,7 +32,3 @@ pub use unix::{here, inside, new, open, run};
 mod windows;
 #[cfg(windows)]
 pub use windows::{here, inside, new, open, run};
-
-/// What `kr window` exits with when its session has ended or was closed. The lines in the shells'
-/// start files close the window then. Anything else leaves the person a normal prompt.
-pub const ENDED: u8 = 93;
