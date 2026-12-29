@@ -118,7 +118,7 @@ impl Intro {
         if !reply.status().is_success() {
             return Err(IntroError::Refused(reply.status().as_u16()));
         }
-        let body = reply.bytes().await.map_err(|_| IntroError::Unreachable)?;
+        let body = read(reply).await.ok_or(IntroError::Unreachable)?;
         let found: Entries = serde_json::from_slice(&body).map_err(|_| IntroError::Unreachable)?;
         Ok(found.entries.iter().filter_map(|e| e.key.parse().ok()).take(MOST).collect())
     }
@@ -151,7 +151,7 @@ impl Intro {
             if status.is_success() {
                 return Ok(());
             }
-            let said = reply.bytes().await.ok();
+            let said = read(reply).await;
             let said = said.and_then(|body| serde_json::from_slice::<Refusal>(&body).ok());
             match said {
                 Some(Refusal { error, now: Some(theirs) }) if error == "stale" => {
@@ -175,6 +175,18 @@ impl Intro {
     fn now(&self) -> u64 {
         local_now().saturating_add_signed(self.ahead.load(Ordering::Relaxed))
     }
+}
+
+/// Our server's answers are small. More than this isn't one, and isn't kept.
+async fn read(mut reply: reqwest::Response) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = reply.chunk().await.ok()? {
+        if body.len() + chunk.len() > 64 * 1024 {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
 }
 
 /// What a signature covers: the request, when it was made, and every byte of its body.

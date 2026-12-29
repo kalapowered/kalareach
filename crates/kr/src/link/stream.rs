@@ -42,8 +42,8 @@ async fn open(
     match open {
         Open::Control { hello } => control::run(link, caller, connection, hello, to, from).await,
         Open::Terminal { session, from: at, size, screen } => {
-            terminal::run(link, caller, terminal::Request { session, at, size, screen }, to, from)
-                .await;
+            let request = terminal::Request { session, at, size, screen };
+            terminal::run(link, caller, connection, request, to, from).await;
         }
         Open::Upload { session, name, size } => {
             files::upload(&link, &session, &name, size, to, from.into_stream()).await;

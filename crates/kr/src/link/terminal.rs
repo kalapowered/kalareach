@@ -12,7 +12,7 @@ use super::phones::Caller;
 use super::stream::failure;
 use crate::hold::{Client, From, News, Screen};
 use crate::hub::Hub;
-use kr_net::iroh::endpoint::SendStream;
+use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::{Frames, send, send_term};
 use kr_wire::term::{self, Term};
 use kr_wire::{Opened, TermSize, Why};
@@ -41,7 +41,14 @@ pub struct Request {
     pub screen: String,
 }
 
-pub async fn run(link: Link, caller: Caller, request: Request, mut to: SendStream, from: Frames) {
+pub async fn run(
+    link: Link,
+    caller: Caller,
+    connection: Connection,
+    request: Request,
+    mut to: SendStream,
+    from: Frames,
+) {
     let hub = link.inner.hub.clone();
     let Request { session, at, size, screen } = request;
     let attached = attach(&hub, &session, &caller, at, size, screen).await;
@@ -60,7 +67,11 @@ pub async fn run(link: Link, caller: Caller, request: Request, mut to: SendStrea
     tokio::spawn(write(to, writing));
     let (seen, drawn) = watch::channel(None);
     let typing = tokio::spawn(type_in(from, client, seen));
-    show(&hub, &session, pump, news, frames, drawn).await;
+    // A phone that goes away is noticed even while its input waits for a program to read it.
+    tokio::select! {
+        () = show(&hub, &session, pump, news, frames, drawn) => {}
+        _ = connection.closed() => {}
+    }
     typing.abort();
 }
 
@@ -90,8 +101,10 @@ async fn attach(
     let from = From::Offset(offset);
     let (client, news) = Client::attach(session, screen, from).await.ok()?;
     let info = client.info().await.ok()?;
-    let mut pump = Pump::new(offset, info.size);
+    let mut pump = Pump::new(offset, drawn_at);
     pump.draw(offset, drawn_at, bytes);
+    // The holder may be ahead of the screen: a change of size that it doesn't show yet.
+    pump.resize(info.size);
     Some((client, news, pump))
 }
 
@@ -157,7 +170,16 @@ async fn show(
             }
         }
     }
-    // What is left, whatever the phone has drawn, and then the end.
+    // What is left, whatever the phone has drawn, and then the end. After a gap only a fresh
+    // screen can go on, and without one the rest is better left out than drawn wrong.
+    if pump.behind
+        && let Some((offset, size, bytes)) = hub.snapshot(session).await
+    {
+        pump.draw(offset, size, bytes);
+    }
+    if pump.behind {
+        pump.clear();
+    }
     while let Some(frame) = pump.frame(true) {
         if frames.send(frame).await.is_err() {
             return;
@@ -167,8 +189,12 @@ async fn show(
 }
 
 enum Piece {
-    Bytes { offset: u64, bytes: Vec<u8> },
-    Size(TermSize),
+    Bytes {
+        offset: u64,
+        bytes: Vec<u8>,
+    },
+    /// The size from the byte at this offset on.
+    Size(u64, TermSize),
 }
 
 /// What is on its way from the holder to the phone.
@@ -243,7 +269,7 @@ impl Pump {
     fn resize(&mut self, size: TermSize) {
         if size != self.size {
             self.size = size;
-            self.pieces.push_back(Piece::Size(size));
+            self.pieces.push_back(Piece::Size(self.next, size));
         }
     }
 
@@ -265,13 +291,18 @@ impl Pump {
                     break;
                 }
                 Piece::Bytes { bytes, .. } => self.held -= bytes.len(),
-                Piece::Size(_) => {}
+                // A change that the screen doesn't show yet.
+                Piece::Size(at, _) if *at >= offset => break,
+                Piece::Size(..) => {}
             }
             self.pieces.pop_front();
         }
         // What was kept may start after the screen ends. Then another screen is needed.
-        self.behind =
-            matches!(self.pieces.front(), Some(Piece::Bytes { offset: at, .. }) if *at > offset);
+        let kept = self.pieces.iter().find_map(|piece| match piece {
+            Piece::Bytes { offset, .. } => Some(*offset),
+            Piece::Size(..) => None,
+        });
+        self.behind = kept.is_some_and(|at| at > offset);
         self.next = self.next.max(offset);
         self.sent = offset;
         // A screen that is too big for a frame would end the stream. An empty one doesn't.
@@ -311,7 +342,7 @@ impl Pump {
                 self.sent = offset + bytes.len() as u64;
                 Term::Output { offset, bytes }
             }
-            Piece::Size(size) => Term::Size(size),
+            Piece::Size(_, size) => Term::Size(size),
         })
     }
 }

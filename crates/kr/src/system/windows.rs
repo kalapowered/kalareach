@@ -21,6 +21,10 @@ pub fn make_private(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+pub fn replace(new: &Path, path: &Path) -> std::io::Result<()> {
+    std::fs::rename(new, path)
+}
+
 pub fn random<const N: usize>() -> [u8; N] {
     use std::hash::{BuildHasher, RandomState};
     let mut bytes = [0; N];

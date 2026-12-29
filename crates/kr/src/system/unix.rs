@@ -61,6 +61,18 @@ pub fn make_private(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
+/// Moves `new` over `path` and notes the move on disk, so that a power cut can't undo it.
+pub fn replace(new: &Path, path: &Path) -> std::io::Result<()> {
+    std::fs::rename(new, path)?;
+    // The move is done either way, so a folder that can't be synced is no reason to say it failed.
+    if let Some(folder) = path.parent()
+        && let Err(error) = std::fs::File::open(folder).and_then(|folder| folder.sync_all())
+    {
+        tracing::warn!("couldn't sync {}: {error}", folder.display());
+    }
+    Ok(())
+}
+
 /// Bytes that nobody can guess.
 pub fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];

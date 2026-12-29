@@ -5,7 +5,8 @@
 use crate::system;
 use anyhow::{Context, anyhow};
 use kr_net::iroh::SecretKey;
-use std::io::ErrorKind;
+use std::fs::File;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 pub fn load(file: &Path) -> anyhow::Result<SecretKey> {
@@ -18,9 +19,11 @@ pub fn load(file: &Path) -> anyhow::Result<SecretKey> {
         Err(error) if error.kind() == ErrorKind::NotFound => {
             let key = SecretKey::generate();
             let new = file.with_extension("new");
-            std::fs::write(&new, key.to_bytes())?;
+            let mut out = File::create(&new)?;
             system::make_private(&new)?;
-            std::fs::rename(new, file)?;
+            out.write_all(&key.to_bytes())?;
+            out.sync_all()?;
+            system::replace(&new, file)?;
             Ok(key)
         }
         Err(error) => Err(error).with_context(|| format!("can't read {}", file.display())),

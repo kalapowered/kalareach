@@ -27,6 +27,7 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
     }
     // Lines that the current code takes, to draw the next one over it.
     let mut lines = 0;
+    let mut shown = false;
     let mut until: Option<Instant> = None;
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -34,14 +35,14 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
         tokio::select! {
             item = news.recv() => match item {
                 Some(PairNews::Code { code, link, seconds }) => {
-                    let replaced = until.is_some();
-                    let block = block(&code, &link, replaced);
-                    if replaced {
+                    let block = block(&code, &link, shown);
+                    if shown {
                         // Over the old one: up to its first line, and clear from there.
                         print!("\r\x1b[{lines}A\x1b[J");
                     }
                     print!("{block}");
                     lines = block.matches('\n').count();
+                    shown = true;
                     until = Some(Instant::now() + Duration::from_secs(seconds));
                     left(until);
                 }
@@ -64,9 +65,10 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                     return ExitCode::SUCCESS;
                 }
                 Some(PairNews::Trouble { text }) => {
+                    // No code works now, so there is nothing to count down.
+                    until = None;
                     println!("\r\x1b[2K  {text}");
                     lines += 1;
-                    left(until);
                 }
                 None => {
                     println!("\r\x1b[2K  KalaReach stopped before a phone was paired.");

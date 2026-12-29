@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The endpoint that phones connect to. A new one is made after the computer slept, and when the
-//! relay can be reached again after an outage: iroh waits up to 16 seconds by then, and a phone
-//! should be back within two.
+//! The endpoint that phones connect to. There is none until a phone is paired or `kr pair` runs:
+//! until then nothing is listened for, and macOS has nothing to ask about the local network.
+//!
+//! A new one is made after the computer slept, and when the relay can be reached again after an
+//! outage: iroh waits up to 16 seconds by then, and a phone should be back within two.
 
 use super::{Link, stream};
 use kr_net::iroh::{Endpoint, Watcher};
 use kr_wire::{ALPN, PAIR_ALPN, closed};
-use std::sync::Arc;
+use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::net::TcpStream;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Notify, watch};
+use tokio::task::AbortHandle;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 
 /// How long a computer must have slept before its connections are surely dead.
@@ -21,15 +24,23 @@ const DOWN: Duration = Duration::from_secs(2);
 const AGAIN: Duration = Duration::from_secs(30);
 /// Connections that are still being set up.
 const HANDSHAKES: usize = 64;
+/// How long after the last phone is removed the endpoint stays, so that the phone hears of it.
+const IDLE: Duration = Duration::from_secs(10);
 
 pub struct Net {
     endpoint: watch::Sender<Option<Endpoint>>,
     stopped: watch::Sender<bool>,
+    /// There may be somebody to listen for now.
+    wanted: Notify,
 }
 
 impl Default for Net {
     fn default() -> Net {
-        Net { endpoint: watch::channel(None).0, stopped: watch::channel(false).0 }
+        Net {
+            endpoint: watch::channel(None).0,
+            stopped: watch::channel(false).0,
+            wanted: Notify::new(),
+        }
     }
 }
 
@@ -39,6 +50,10 @@ impl Net {
         let mut current = self.endpoint.subscribe();
         let found = current.wait_for(Option::is_some).await.ok()?;
         found.clone()
+    }
+
+    pub fn wake(&self) {
+        self.wanted.notify_one();
     }
 
     pub async fn stop(&self) {
@@ -56,6 +71,13 @@ pub async fn keep(link: Link) {
     // When a fresh start was last tried without the relay coming back.
     let mut tried: Option<Instant> = None;
     while !*stopped.borrow() {
+        if !wanted(&link) {
+            tried = None;
+            tokio::select! {
+                () = net.wanted.notified() => continue,
+                _ = stopped.wait_for(|stopped| *stopped) => return,
+            }
+        }
         let endpoint = match kr_net::endpoint(link.inner.key.clone(), &[ALPN, PAIR_ALPN]).await {
             Ok(endpoint) => endpoint,
             Err(error) => {
@@ -78,22 +100,36 @@ pub async fn keep(link: Link) {
     }
 }
 
+/// Whether anybody can be there: a paired phone, or one that is being paired.
+fn wanted(link: &Link) -> bool {
+    !link.inner.phones.is_empty() || link.inner.pairing.is_open()
+}
+
 async fn accept(link: &Link, endpoint: &Endpoint) {
-    let handshakes = Arc::new(Semaphore::new(HANDSHAKES));
+    let mut handshakes = VecDeque::new();
     while let Some(incoming) = endpoint.accept().await {
-        // With too many on the way, dropping the next one refuses it.
-        let Ok(permit) = handshakes.clone().try_acquire_owned() else { continue };
+        handshakes.retain(|handshake: &AbortHandle| !handshake.is_finished());
+        // With too many on the way the oldest makes way, so that handshakes that somebody starts
+        // and never finishes can't keep a phone out.
+        if handshakes.len() >= HANDSHAKES
+            && let Some(oldest) = handshakes.pop_front()
+        {
+            oldest.abort();
+        }
         let link = link.clone();
-        tokio::spawn(async move {
+        let handshake = tokio::spawn(async move {
             let connection = timeout(Duration::from_secs(10), async { incoming.await }).await;
-            drop(permit);
             let Ok(Ok(connection)) = connection else { return };
-            if connection.alpn() == ALPN {
-                stream::serve(link, connection).await;
-            } else if connection.alpn() == PAIR_ALPN {
-                link.inner.pairing.serve(&link, connection).await;
-            }
+            // A task of its own, which making way for a handshake doesn't touch.
+            tokio::spawn(async move {
+                if connection.alpn() == ALPN {
+                    stream::serve(link, connection).await;
+                } else if connection.alpn() == PAIR_ALPN {
+                    link.inner.pairing.serve(&link, connection).await;
+                }
+            });
         });
+        handshakes.push_back(handshake.abort_handle());
     }
 }
 
@@ -103,15 +139,16 @@ async fn stale(link: &Link, endpoint: &Endpoint, tried: &mut Option<Instant>) {
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let (mut mono, mut wall) = (Instant::now(), SystemTime::now());
     let mut down: Option<Instant> = None;
+    let mut used = Instant::now();
     loop {
         tick.tick().await;
         // The monotonic clock stands still while the computer sleeps, the wall clock doesn't.
         let slept = wall.elapsed().unwrap_or_default().saturating_sub(mono.elapsed());
         (mono, wall) = (Instant::now(), SystemTime::now());
-        // Nobody to be there for.
-        if link.inner.phones.is_empty() && !link.inner.pairing.is_showing() {
-            down = None;
-            continue;
+        if wanted(link) {
+            used = Instant::now();
+        } else if used.elapsed() >= IDLE {
+            return;
         }
         if slept > ASLEEP {
             tracing::info!("the computer slept, connecting afresh");
@@ -122,9 +159,10 @@ async fn stale(link: &Link, endpoint: &Endpoint, tried: &mut Option<Instant>) {
             continue;
         }
         let since = *down.get_or_insert_with(Instant::now);
-        // A connection that goes directly must not be cut to get the relay back.
+        // A connection that goes directly must not be cut to get the relay back. One through the
+        // relay is as good as gone.
         if since.elapsed() >= DOWN
-            && !link.inner.phones.is_open()
+            && !link.inner.phones.any_direct()
             && tried.is_none_or(|at| at.elapsed() >= AGAIN)
             && reachable().await
         {

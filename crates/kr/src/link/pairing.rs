@@ -9,13 +9,14 @@ use kr_net::iroh::endpoint::Connection;
 use kr_net::{Intro, IntroError, LIVES, NewPhone, Offer, Tried};
 use kr_wire::closed;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
-/// Tries that are under way at once. Each one waits for the one before it.
+/// Connections that are trying to pair at once. Each try waits for the one before it.
 const AT_ONCE: usize = 8;
 
 /// What happens while a code is shown.
@@ -55,21 +56,15 @@ enum Heard {
     Wrong { left: u8 },
 }
 
+#[derive(Default)]
 pub struct Pairing {
     showing: Mutex<Option<Showing>>,
+    /// How many `kr pair` are open.
+    open: AtomicUsize,
     /// Which `kr pair` is which.
     number: AtomicU64,
-    tries: Semaphore,
-}
-
-impl Default for Pairing {
-    fn default() -> Pairing {
-        Pairing {
-            showing: Mutex::default(),
-            number: AtomicU64::new(0),
-            tries: Semaphore::new(AT_ONCE),
-        }
-    }
+    /// The connections that are trying, oldest first.
+    trying: Mutex<VecDeque<Connection>>,
 }
 
 impl Pairing {
@@ -77,8 +72,13 @@ impl Pairing {
         self.showing.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub fn is_showing(&self) -> bool {
-        self.showing().is_some()
+    /// Whether somebody is pairing a phone now.
+    pub fn is_open(&self) -> bool {
+        self.open.load(Ordering::Relaxed) > 0
+    }
+
+    fn trying(&self) -> MutexGuard<'_, VecDeque<Connection>> {
+        self.trying.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Ends the code that shows now.
@@ -90,11 +90,20 @@ impl Pairing {
 
     /// A connection that wants to pair. Without a code on screen there is nothing to say to it.
     pub async fn serve(&self, link: &Link, connection: Connection) {
-        let showing = self.showing().clone();
-        let (Ok(_slot), Some(showing)) = (self.tries.try_acquire(), showing) else {
+        let Some(showing) = self.showing().clone() else {
             connection.close(closed::NOT_PAIRED.into(), b"");
             return;
         };
+        {
+            // The oldest makes way, so that connections that say nothing can't keep a phone out.
+            let mut trying = self.trying();
+            if trying.len() >= AT_ONCE
+                && let Some(oldest) = trying.pop_front()
+            {
+                oldest.close(closed::NOT_PAIRED.into(), b"");
+            }
+            trying.push_back(connection.clone());
+        }
         let name = link.inner.hub.machine().name;
         let heard = showing.heard.clone();
         let tried = showing
@@ -116,6 +125,7 @@ impl Pairing {
                 }
             })
             .await;
+        self.trying().retain(|other| other.stable_id() != connection.stable_id());
         if let Tried::Wrong { left } = tried {
             let _ = showing.heard.send(Heard::Wrong { left }).await;
         }
@@ -134,6 +144,13 @@ enum Ending {
 
 /// Shows codes until a phone pairs or nobody listens any more.
 pub async fn show(link: Link, news: mpsc::Sender<PairNews>) {
+    link.inner.pairing.open.fetch_add(1, Ordering::Relaxed);
+    link.inner.net.wake();
+    codes(&link, news).await;
+    link.inner.pairing.open.fetch_sub(1, Ordering::Relaxed);
+}
+
+async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
     let pairing = &link.inner.pairing;
     let number = pairing.number.fetch_add(1, Ordering::Relaxed) + 1;
     let mut troubled = false;
@@ -143,13 +160,17 @@ pub async fn show(link: Link, news: mpsc::Sender<PairNews>) {
             () = news.closed() => return,
         };
         let Some(endpoint) = endpoint else { return };
+        // A phone finds this computer through the relay, so no code before it is there. The
+        // endpoint may be a moment old.
+        tokio::select! {
+            _ = timeout(Duration::from_secs(5), endpoint.online()) => {}
+            () = news.closed() => return,
+        }
         let offer = Arc::new(Offer::new(link.inner.key.public()));
         let label = offer.code().label().to_owned();
         let intro = Intro::new(&endpoint);
         match intro.announce(&link.inner.key, &label, LIVES).await {
             Ok(()) => troubled = false,
-            // Too many codes under this label: the next one has another.
-            Err(IntroError::Full) => continue,
             Err(error) => {
                 if !troubled {
                     troubled = true;
@@ -186,28 +207,41 @@ pub async fn show(link: Link, news: mpsc::Sender<PairNews>) {
             }
             showing.is_some()
         };
+        // Before our server is told, which can take a moment.
+        let rest = offer.time_left();
+        offer.end();
+        if let Ending::Paired(phone) = &ending {
+            // The person is at this computer now, so it can ask them something.
+            let asks = system::ask_for_folders().await;
+            let _ = news.send(PairNews::Paired { name: phone.name.clone(), asks }).await;
+        }
         // Its label stays on the server for five minutes otherwise.
         let _ = timeout(Duration::from_secs(5), intro.withdraw(&link.inner.key, &label)).await;
         match ending {
-            Ending::Paired(phone) => {
-                // The person is at this computer now, so it can ask them something.
-                let asks = system::ask_for_folders().await;
-                let _ = news.send(PairNews::Paired { name: phone.name, asks }).await;
-                return;
-            }
             Ending::Dead if !replaced => {}
-            Ending::Dead | Ending::Replaced => {
-                offer.end();
-                let text = "Another kr pair shows a code now.".to_owned();
-                let _ = news.send(PairNews::Trouble { text }).await;
-                return;
+            Ending::Dead | Ending::Replaced => return another(&news).await,
+            Ending::Paired(_) | Ending::Closed => return,
+        }
+        // Three wrong tries use a code up early. The next one waits out the five minutes, so that
+        // nobody gets more guesses by using codes up.
+        if rest > Duration::from_secs(1) {
+            let text = "Three wrong codes used this one up. A new one shows in a few minutes. To get \
+                        one now, press Ctrl+C and run kr pair again.";
+            let _ = news.send(PairNews::Trouble { text: text.to_owned() }).await;
+            tokio::select! {
+                () = sleep(rest) => {}
+                () = news.closed() => return,
             }
-            Ending::Closed => {
-                offer.end();
-                return;
+            if pairing.number.load(Ordering::Relaxed) != number {
+                return another(&news).await;
             }
         }
     }
+}
+
+async fn another(news: &mpsc::Sender<PairNews>) {
+    let text = "Another kr pair shows a code now.".to_owned();
+    let _ = news.send(PairNews::Trouble { text }).await;
 }
 
 async fn watch(

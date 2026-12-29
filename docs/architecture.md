@@ -60,11 +60,11 @@ A phone registers its push token with our server and gives each machine a pass t
 
 ## Pairing and trust
 
-Every machine and every phone has an Ed25519 key, which is its iroh identity. A machine speaks the main protocol only with the keys in its list of phones. Being paired means full control of that user's terminals, and nothing else gives it: not our server, not the relay, not an account.
+Every machine and every phone has an Ed25519 key, which is its iroh identity. A machine speaks the main protocol only with the keys in its list of phones. Until a phone is paired or `kr pair` runs, it opens no connection for phones at all. Being paired means full control of that user's terminals, and nothing else gives it: not our server, not the relay, not an account.
 
 `kr pair` shows a code of eight base58 characters, as text and as a QR code that only our app understands, so the code never reaches a web page. The first three characters are a public label: the machine leaves its public key on our server under it. The other five go to nobody. The phone looks the label up, connects to that key with a separate protocol that can do nothing but pair, and both sides run SPAKE2 with the whole code as the password. The protocol's name, the label, both keys and both roles are in the transcript, and both sides confirm, the phone first.
 
-A code lives five minutes, allows three tries, one at a time and counted when they start, and works once. So our server, or anybody who guesses, has three chances in 656 million. When a code dies, `kr pair` shows the next one by itself. A new pairing has a random id, both sides store it in the same step that uses the code up, and removing names the id, so an old removal can't undo a new pairing. The phones that were already paired get a notification about the new one.
+A code lives five minutes, allows three tries, one at a time and counted when they start, and works once. So our server, or anybody who guesses, has three chances in 656 million. When a code dies, `kr pair` shows the next one by itself, but never sooner than the five minutes: using a code up with three wrong tries brings no new one early. A new pairing has a random id, both sides store it in the same step that uses the code up, and removing names the id, so an old removal can't undo a new pairing. The phones that were already paired get a notification about the new one.
 
 Removing a phone closes its connections at once. Removing a machine on the phone tells the machine to forget the phone and takes back its push pass.
 

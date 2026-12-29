@@ -11,7 +11,7 @@ use super::proof::Exchange;
 use crate::{Code, Frames, LIVES, plain_name, send};
 use data_encoding::HEXLOWER;
 use iroh::EndpointId;
-use iroh::endpoint::{Connection, SendStream};
+use iroh::endpoint::{Connection, SendStream, VarInt};
 use kr_wire::{PairFromMachine, PairFromPhone, PairRefused};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::sync::{Mutex, MutexGuard};
@@ -19,8 +19,11 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::time::timeout;
 
 const TRIES: u8 = 3;
-/// How long a try waits for the one before it, which may be a try that just broke off.
-const TURN: Duration = Duration::from_secs(12);
+/// How long a try waits for the one before it. Less than a phone waits for an answer, so that it
+/// hears why.
+const TURN: Duration = Duration::from_secs(8);
+/// What somebody who only wants to pair may have under way. A real try is a few short messages.
+const WINDOW: u32 = 64 * 1024;
 
 /// A phone that knew the code.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,9 +91,11 @@ impl Offer {
 
     /// How long the code still lives.
     pub fn left(&self) -> Duration {
-        if self.tries().over {
-            return Duration::ZERO;
-        }
+        if self.tries().over { Duration::ZERO } else { self.time_left() }
+    }
+
+    /// What is left of its five minutes, also when it has been used up.
+    pub fn time_left(&self) -> Duration {
         let asleep_too = self.made_at.elapsed().unwrap_or_default();
         self.life.saturating_sub(self.made.elapsed().max(asleep_too))
     }
@@ -116,6 +121,9 @@ impl Offer {
         name: &str,
         keep: impl FnOnce(&NewPhone) -> bool + Send,
     ) -> Tried {
+        // Whoever this is isn't trusted yet: one stream, and little room for what isn't read.
+        connection.set_max_concurrent_bi_streams(VarInt::from_u32(1));
+        connection.set_receive_window(VarInt::from_u32(WINDOW));
         let Ok(Ok((mut to, from))) = timeout(ANSWER, connection.accept_bi()).await else {
             return Tried::Nothing;
         };
@@ -132,6 +140,10 @@ impl Offer {
             refuse(connection, &mut to, PairRefused::Busy).await;
             return Tried::Nothing;
         };
+        // A phone that left while it waited has seen nothing, so it hasn't had a try.
+        if connection.close_reason().is_some() {
+            return Tried::Nothing;
+        }
         let started = {
             let expired = self.is_over();
             let mut tries = self.tries();
@@ -153,7 +165,7 @@ impl Offer {
         }
         match tried {
             Ok(phone) => {
-                if send(&mut to, &PairFromMachine::Kept).await.is_ok() {
+                if say(&mut to, &PairFromMachine::Kept).await {
                     goodbye(connection, &mut to).await;
                 }
                 Tried::Paired(phone)
@@ -184,7 +196,9 @@ impl Offer {
         let exchange = Exchange { label, phone, machine: self.machine };
         let half = exchange.machine_half(self.code.secret());
         let start = PairFromMachine::Start { spake: half.message.clone() };
-        send(to, &start).await.map_err(|_| Failed::Broken)?;
+        if !say(to, &start).await {
+            return Err(Failed::Broken);
+        }
         let proofs = half.finish(spake).ok_or(Failed::Wrong)?;
         let Some(PairFromPhone::Confirm { mac }) = hear(from).await else {
             return Err(Failed::Broken);
@@ -198,7 +212,9 @@ impl Offer {
             pairing: pairing.clone(),
             name: name.to_owned(),
         };
-        send(to, &confirm).await.map_err(|_| Failed::Broken)?;
+        if !say(to, &confirm).await {
+            return Err(Failed::Broken);
+        }
         let Some(PairFromPhone::Keep { name, system }) = hear(from).await else {
             return Err(Failed::Broken);
         };
@@ -234,8 +250,13 @@ async fn hear(from: &mut Frames) -> Option<PairFromPhone> {
     timeout(ANSWER, from.next_within(kr_wire::MAX_PAIR_FRAME)).await.ok()?.ok()?
 }
 
+/// Sends, unless the other side takes nothing: it can't hold a try for ever.
+async fn say(to: &mut SendStream, what: &PairFromMachine) -> bool {
+    matches!(timeout(ANSWER, send(to, what)).await, Ok(Ok(())))
+}
+
 async fn refuse(connection: &Connection, to: &mut SendStream, why: PairRefused) {
-    if send(to, &PairFromMachine::No { why }).await.is_ok() {
+    if say(to, &PairFromMachine::No { why }).await {
         goodbye(connection, to).await;
     }
 }

@@ -103,7 +103,7 @@ impl Phones {
         system::make_private(&new)?;
         file.write_all(&serde_json::to_vec_pretty(&saved)?)?;
         file.sync_all()?;
-        std::fs::rename(new, &self.file)
+        system::replace(&new, &self.file)
     }
 
     /// Puts a new pairing on the list in place of an older one of the same phone, and returns the
@@ -290,8 +290,11 @@ impl Phones {
         self.state().list.is_empty()
     }
 
-    pub fn is_open(&self) -> bool {
-        !self.state().open.is_empty()
+    /// Whether a phone's connection goes straight to this computer now, not through the relay.
+    pub fn any_direct(&self) -> bool {
+        self.state().open.values().any(|open| {
+            open.connection.paths().iter().any(|path| path.is_selected() && path.is_ip())
+        })
     }
 
     pub fn connections(&self) -> Vec<Connection> {
