@@ -10,7 +10,7 @@ Claude Code and Codex run for hours at a time and may interrupt you with questio
 
 ## Install
 
-Run the command below in a terminal on your computer. It will install itself and ask you almost nothing. Then download the app from https://reach.kala.to and scan the code it displays. You can start Claude Code by tapping Start Claude Code. You will also see any terminals you open on your computer, which you can interact with from your phone or computer.
+Run the command below in a terminal on your computer. It will install itself and ask you almost nothing. Then download the app from https://reach.kala.to and scan the code in your terminal. You can start Claude Code by tapping Start Claude Code. You will also see any terminals you open on your computer, which you can interact with from your phone or computer.
 
 On macOS and Linux:
 
