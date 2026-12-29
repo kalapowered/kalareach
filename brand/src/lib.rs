@@ -6,8 +6,9 @@ pub const NAME: &str = "KalaReach";
 
 pub const SITE: &str = "https://reach.kala.to";
 
-/// Paired phones and machines keep this name for good, so it can never change.
-pub const RELAY: &str = "https://relay.reach.kala.to";
+/// What connects a phone to a computer that it can't reach directly. A computer is on the first one
+/// that answers. Installed apps and computers keep these names, so a name is never taken back.
+pub const RELAYS: [&str; 2] = ["https://relay.reach.kala.to", "https://relay2.reach.kala.to"];
 
 /// Introduces phones to machines and passes pushes on.
 pub const API: &str = "https://reach.kala.to/api/v1";

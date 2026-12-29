@@ -11,6 +11,7 @@ mod net;
 mod once;
 mod pairing;
 mod phones;
+mod relays;
 mod show;
 mod stream;
 mod terminal;

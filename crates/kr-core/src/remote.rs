@@ -8,8 +8,8 @@ use crate::machines::MachineLink;
 use crate::model::now;
 use crate::shared::Shared;
 use crate::trouble::Trouble;
-use kr_net::iroh::EndpointId;
 use kr_net::iroh::endpoint::{Connection, SendStream};
+use kr_net::iroh::{Endpoint, EndpointId};
 use kr_net::{FrameError, Frames, send};
 use kr_wire::{Call, Event, Failure, Hello, Open, Why, closed};
 use std::sync::Arc;
@@ -108,6 +108,8 @@ enum Told {
 }
 
 struct Line {
+    /// The one that the connection is on.
+    endpoint: Endpoint,
     connection: Connection,
     to: SendStream,
     events: Frames,
@@ -243,7 +245,7 @@ impl Actor {
     }
 
     async fn serve(&mut self, open: Line) -> End {
-        let Line { connection, mut to, mut events, welcome } = open;
+        let Line { endpoint, connection, mut to, mut events, welcome } = open;
         self.calls.lost();
         self.shared.welcomed(&self.id, welcome);
         self.set_link(MachineLink::Connected);
@@ -258,6 +260,10 @@ impl Actor {
         let mut asked: Option<Instant> = None;
         let mut arrived = 0;
         let mut end = None;
+        // The machine moves to another relay then, and a new connection finds it there.
+        let relay = connection.clone();
+        let gone = kr_net::lost_relay(&endpoint, &relay);
+        tokio::pin!(gone);
         for id in self.calls.unsent() {
             if !self.write(&mut to, id).await {
                 end = Some(End::Lost);
@@ -325,6 +331,7 @@ impl Actor {
                 _ = self.active.changed() => if !*self.active.borrow() { end = Some(End::Back) },
                 _ = self.generation.changed() => end = Some(End::Restart),
                 () = until(deadline) => self.expire(),
+                _ = &mut gone => end = Some(End::Lost),
                 () = until(quiet) => {
                     // A long reply that is still on its way is a sign of life too.
                     if events.arrived() != arrived {
@@ -499,7 +506,7 @@ async fn connect(shared: Arc<Shared>, machine: EndpointId) -> Result<Line, End> 
         matches!(welcome, Event::Welcome { .. }).then_some((to, events, welcome))
     };
     match timeout(STEP, control).await {
-        Ok(Some((to, events, welcome))) => Ok(Line { connection, to, events, welcome }),
+        Ok(Some((to, events, welcome))) => Ok(Line { endpoint, connection, to, events, welcome }),
         _ => {
             // A machine that won't have this phone closes with a reason.
             let reason = timeout(Duration::from_secs(1), connection.closed()).await.ok();

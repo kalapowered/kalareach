@@ -6,9 +6,11 @@
 //! A new one is made after the computer slept, and when the relay can be reached again after an
 //! outage: iroh waits up to 16 seconds by then, and a phone should be back within two.
 
+use super::relays::Relays;
 use super::{Link, stream};
 use crate::hub::now;
-use kr_net::iroh::{Endpoint, Watcher};
+use kr_net::iroh::endpoint::Connection;
+use kr_net::iroh::{Endpoint, RelayUrl, Watcher};
 use kr_wire::{ALPN, PAIR_ALPN, closed};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -54,6 +56,8 @@ pub struct Net {
     stopped: watch::Sender<bool>,
     /// There may be somebody to listen for now.
     wanted: Notify,
+    /// A relay that a phone's connection found to be gone, and where to go from it.
+    gone: watch::Sender<Option<(RelayUrl, RelayUrl)>>,
     /// Since when the relay has been missing.
     lost: Mutex<Option<u64>>,
 }
@@ -64,6 +68,7 @@ impl Default for Net {
             endpoint: watch::channel(None).0,
             stopped: watch::channel(false).0,
             wanted: Notify::new(),
+            gone: watch::channel(None).0,
             lost: Mutex::new(None),
         }
     }
@@ -112,6 +117,7 @@ pub async fn keep(link: Link) {
     let mut stopped = net.stopped.subscribe();
     // When a fresh start was last tried without the relay coming back.
     let mut tried: Option<Instant> = None;
+    let mut relays = Relays::new();
     while !*stopped.borrow() {
         if !wanted(&link) {
             tried = None;
@@ -130,10 +136,11 @@ pub async fn keep(link: Link) {
                 continue;
             }
         };
+        relays.keep_to(&endpoint).await;
         net.endpoint.send_replace(Some(endpoint.clone()));
         tokio::select! {
             () = accept(&link, &endpoint) => {}
-            () = stale(&link, &endpoint, &mut tried) => {}
+            () = stale(&link, &endpoint, &mut relays, &mut tried) => {}
             _ = stopped.wait_for(|stopped| *stopped) => return,
         }
         net.endpoint.send_replace(None);
@@ -162,13 +169,14 @@ async fn accept(link: &Link, endpoint: &Endpoint) {
         {
             oldest.abort();
         }
-        let link = link.clone();
+        let (link, endpoint) = (link.clone(), endpoint.clone());
         let handshake = tokio::spawn(async move {
             let connection = timeout(Duration::from_secs(10), async { incoming.await }).await;
             let Ok(Ok(connection)) = connection else { return };
             // A task of its own, which making way for a handshake doesn't touch.
             tokio::spawn(async move {
                 if connection.alpn() == ALPN {
+                    tokio::spawn(listen_for_loss(link.clone(), endpoint, connection.clone()));
                     stream::serve(link, connection).await;
                 } else if connection.alpn() == PAIR_ALPN {
                     link.inner.pairing.serve(&link, connection).await;
@@ -179,16 +187,38 @@ async fn accept(link: &Link, endpoint: &Endpoint) {
     }
 }
 
+/// Says when the relay that carries a phone's connection is gone.
+async fn listen_for_loss(link: Link, endpoint: Endpoint, connection: Connection) {
+    tokio::select! {
+        _ = connection.closed() => {}
+        lost = kr_net::lost_relay(&endpoint, &connection) => {
+            link.inner.net.gone.send_replace(Some(lost));
+        }
+    }
+}
+
 /// Returns when this endpoint should give way to a new one.
-async fn stale(link: &Link, endpoint: &Endpoint, tried: &mut Option<Instant>) {
+async fn stale(link: &Link, endpoint: &Endpoint, relays: &mut Relays, tried: &mut Option<Instant>) {
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let (mut mono, mut wall) = (Instant::now(), SystemTime::now());
     let mut down: Option<Instant> = None;
     let mut used = Instant::now();
     let mut patience = FIRST;
+    let mut gone = link.inner.net.gone.subscribe();
     loop {
-        tick.tick().await;
+        tokio::select! {
+            _ = tick.tick() => {}
+            Ok(()) = gone.changed() => {
+                let lost = gone.borrow_and_update().clone();
+                if let Some((lost, next)) = lost
+                    && relays.leave(endpoint, &lost, &next).await
+                {
+                    (down, patience) = (None, FIRST);
+                }
+                continue;
+            }
+        }
         // The monotonic clock stands still while the computer sleeps, the wall clock doesn't.
         let slept = wall.elapsed().unwrap_or_default().saturating_sub(mono.elapsed());
         (mono, wall) = (Instant::now(), SystemTime::now());
@@ -201,7 +231,12 @@ async fn stale(link: &Link, endpoint: &Endpoint, tried: &mut Option<Instant>) {
             tracing::info!("the computer slept, connecting afresh");
             return;
         }
-        if endpoint.home_relay_status().get().iter().any(|status| status.is_connected()) {
+        if relays.back(endpoint).await {
+            (down, patience) = (None, FIRST);
+        }
+        let here = relays.current();
+        let status = endpoint.home_relay_status().get();
+        if status.iter().any(|status| status.url() == here && status.is_connected()) {
             (down, *tried) = (None, None);
             *link.inner.net.lost() = None;
             patience = DOWN;
@@ -209,12 +244,19 @@ async fn stale(link: &Link, endpoint: &Endpoint, tried: &mut Option<Instant>) {
         }
         link.inner.net.lost().get_or_insert_with(now);
         let since = *down.get_or_insert_with(Instant::now);
+        // Moving cuts nothing that still works, so it needn't wait as long as a fresh start.
+        if since.elapsed() >= DOWN && relays.move_on(endpoint).await {
+            (down, patience) = (None, FIRST);
+            continue;
+        }
+        if since.elapsed() < patience {
+            continue;
+        }
         // A connection that goes directly must not be cut to get the relay back. One through the
         // relay is as good as gone.
-        if since.elapsed() >= patience
-            && !link.inner.phones.any_direct()
+        if !link.inner.phones.any_direct()
             && tried.is_none_or(|at| at.elapsed() >= AGAIN)
-            && reachable().await
+            && reachable(relays.current()).await
         {
             tracing::info!("the relay is back in reach, connecting afresh");
             *tried = Some(Instant::now());
@@ -231,8 +273,7 @@ fn networked() -> bool {
     routed("0.0.0.0:0", "192.0.2.1:9") || routed("[::]:0", "[2001:db8::1]:9")
 }
 
-async fn reachable() -> bool {
-    let relay = kr_net::relay();
+async fn reachable(relay: &RelayUrl) -> bool {
     let (Some(host), Some(port)) = (relay.host_str(), relay.port_or_known_default()) else {
         return false;
     };

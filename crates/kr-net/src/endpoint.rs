@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The one way to make an endpoint. Our relay and nothing else that is public: no address lookup,
+//! The one way to make an endpoint. Our relays and nothing else that is public: no address lookup,
 //! no published addresses, no other DNS servers. Direct paths and hole punching stay on.
 
 use crate::dns::SystemResolver;
+use crate::relays::{map, relays};
 use iroh::dns::DnsResolver;
 use iroh::endpoint::{
     BindError, Connection, ConnectionError, QuicTransportConfig, VarInt, presets,
 };
-use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayConfig, RelayMap, RelayMode, RelayProtocolVersion,
-    RelayUrl, SecretKey,
-};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayProtocolVersion, SecretKey};
 
 /// What one stream takes before the reader has read it. iroh's own 1.25 MB would hold terminal
 /// output and files to about 5 MB/s across an ocean.
@@ -30,10 +28,13 @@ pub async fn endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, Bind
         .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
         // Every stream goes both ways.
         .max_concurrent_uni_streams(VarInt::from_u32(0));
+    // A machine is on one relay at a time, the first to begin with: see `move_relay`.
+    let mut relays = relays();
     // A phone only dials its own machines. A machine is dialled by anybody: see `widen`.
     let transport = if accept.is_empty() {
         transport.receive_window(VarInt::from_u32(WINDOW))
     } else {
+        relays.truncate(1);
         transport
             .receive_window(VarInt::from_u32(UNKNOWN))
             .max_concurrent_bidi_streams(VarInt::from_u32(1))
@@ -41,7 +42,7 @@ pub async fn endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, Bind
     Endpoint::builder(presets::Minimal)
         .secret_key(key)
         .alpns(accept.iter().map(|alpn| alpn.to_vec()).collect())
-        .relay_mode(RelayMode::Custom(relays()))
+        .relay_mode(RelayMode::Custom(map(&relays)))
         // The older handshake can be replayed by a hostile relay to push a device off another one.
         .min_relay_protocol_version(RelayProtocolVersion::V3)
         .dns_resolver(DnsResolver::custom(SystemResolver))
@@ -56,32 +57,15 @@ pub fn widen(connection: &Connection) {
     connection.set_max_concurrent_bi_streams(VarInt::from_u32(STREAMS));
 }
 
-/// Our relay, as an endpoint is told about it. The one that tests run can't say how this computer
-/// looks from outside, and asking it all the same holds up every start by three seconds.
-fn relays() -> RelayMap {
-    let mut config = RelayConfig::from(relay());
-    if test_value("KR_TEST_RELAY").is_some() {
-        config.quic = None;
-    }
-    config.into()
-}
-
-/// Our relay.
-pub fn relay() -> RelayUrl {
-    test_value("KR_TEST_RELAY")
-        .unwrap_or_else(|| kr_brand::RELAY.to_owned())
-        .parse()
-        .expect("the relay's address is built in")
-}
-
 /// Where our server's API is.
 pub fn api() -> String {
     test_value("KR_TEST_API").unwrap_or_else(|| kr_brand::API.to_owned())
 }
 
-/// How to reach a machine: its key and our relay. iroh finds a direct path from there.
+/// How to reach a machine: its key and our relays, of which it is on one. iroh finds a direct path
+/// from there.
 pub fn address(machine: EndpointId) -> EndpointAddr {
-    EndpointAddr::new(machine).with_relay_url(relay())
+    relays().into_iter().fold(EndpointAddr::new(machine), EndpointAddr::with_relay_url)
 }
 
 /// The code from `kr_wire::closed` with which the other side closed the connection, if it did.

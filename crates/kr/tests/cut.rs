@@ -42,13 +42,13 @@ fn nft(rules: &str) {
 
 /// Everything between the phone and the machine goes: the direct path and the relay. The pairing
 /// server, the port on the phone and the server on the machine stay.
-fn cut(relay: u16) {
+fn cut(relays: &str) {
     nft(&format!(
         "add table inet cut; \
          add chain inet cut out {{ type filter hook output priority 0; }}; \
          add rule inet cut out meta l4proto udp drop; \
-         add rule inet cut out tcp dport {relay} drop; \
-         add rule inet cut out tcp sport {relay} drop"
+         add rule inet cut out tcp dport {{ {relays} }} drop; \
+         add rule inet cut out tcp sport {{ {relays} }} drop"
     ));
 }
 
@@ -60,7 +60,7 @@ fn mend() {
 /// as a phone's system would. Gives what was seen and when the network came back.
 async fn outage<T>(
     core: &Core,
-    relay: u16,
+    relay: &str,
     after: Duration,
     held: Duration,
     look: impl FnOnce() -> T,
@@ -175,14 +175,14 @@ impl Screen {
 
 /// Cuts the network in the middle of a transfer, from its own progress.
 struct Cutter {
-    relay: u16,
+    relay: String,
     cut: AtomicBool,
 }
 
 impl TransferProgress for Cutter {
     fn progress(&self, done: u64, total: u64) -> bool {
         if done > total / 3 && done < total && !self.cut.swap(true, Ordering::SeqCst) {
-            cut(self.relay);
+            cut(&self.relay);
         }
         true
     }
@@ -282,7 +282,13 @@ async fn nothing_is_lost_or_done_twice_when_the_network_goes() {
     assert!(Command::new("tc").args(delay).status().expect("tc").success());
     let mut machine = Machine::start();
     shell_marks(&machine);
-    let relay: u16 = kr_net::testing::local().relay.rsplit(':').next().unwrap().parse().unwrap();
+    // Both relays' ports: the network goes, not one relay.
+    let ports: Vec<&str> = kr_net::testing::local()
+        .relay
+        .split(',')
+        .filter_map(|url| url.rsplit(':').next())
+        .collect();
+    let relay = &ports.join(", ");
 
     // Pairing: whenever the network goes, both sides have the other or neither.
     for (round, after) in [0, 90, 180, 260, 340, 420, 500, 700].into_iter().enumerate() {
@@ -491,7 +497,7 @@ async fn nothing_is_lost_or_done_twice_when_the_network_goes() {
     let photo = format!("{folder}/photo.bin");
     std::fs::write(&photo, &bytes).expect("written");
     wait("the machine", || screen.connected()).await;
-    let cutter = Arc::new(Cutter { relay, cut: false.into() });
+    let cutter = Arc::new(Cutter { relay: relay.to_string(), cut: false.into() });
     let upload = {
         let (core, id, session) = (core.clone(), id.clone(), session.clone());
         let cutter = cutter.clone();
@@ -516,7 +522,7 @@ async fn nothing_is_lost_or_done_twice_when_the_network_goes() {
     assert_eq!(copies, 1, "one upload, one file");
 
     wait("the machine", || screen.connected()).await;
-    let cutter = Arc::new(Cutter { relay, cut: false.into() });
+    let cutter = Arc::new(Cutter { relay: relay.to_string(), cut: false.into() });
     let download = {
         let (core, id, file, cutter) = (core.clone(), id.clone(), file.clone(), cutter.clone());
         tokio::spawn(async move { core.download(id, file, cutter).await })

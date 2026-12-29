@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! A relay and a pairing server on this computer, for tests. The relay is the released
+//! Two relays and a pairing server on this computer, for tests. A relay is the released
 //! `iroh-relay` without TLS. The server does what ours does for pairing and for a phone's passes,
 //! signatures included.
 
@@ -9,16 +9,19 @@ use data_encoding::BASE64URL_NOPAD;
 use iroh::{PublicKey, Signature};
 use iroh_relay::server::{RelayConfig, RelayUrls, Server, ServerConfig};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 
 /// Where they listen. Give these to a `kr` that a test starts, as `KR_TEST_RELAY` and
 /// `KR_TEST_API`.
 pub struct Local {
+    /// Both relays, as `KR_TEST_RELAY` names them.
     pub relay: String,
     pub api: String,
+    stop: Mutex<Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
 static LOCAL: OnceLock<Local> = OnceLock::new();
@@ -27,18 +30,35 @@ static LOCAL: OnceLock<Local> = OnceLock::new();
 /// thread of their own, so that they outlive each test's runtime.
 pub fn local() -> &'static Local {
     LOCAL.get_or_init(|| {
-        let (ready, wait) = std::sync::mpsc::channel();
+        let (ready, wait) = mpsc::channel();
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Runtime::new().expect("a runtime for the test servers");
             runtime.block_on(async move {
-                let (relay, _server) = relay().await;
+                let ((first, server), (second, _second)) = (relay().await, relay().await);
                 let api = api().await;
-                ready.send(Local { relay, api }).expect("the test waits");
+                let (stop, stopped) = oneshot::channel();
+                let (done, gone) = mpsc::channel();
+                let relay = format!("{first},{second}");
+                let local = Local { relay, api, stop: Mutex::new(Some((stop, gone))) };
+                ready.send(local).expect("the test waits");
+                if stopped.await.is_ok() {
+                    server.shutdown().await.expect("the relay stops");
+                    let _ = done.send(());
+                }
                 std::future::pending::<()>().await;
             });
         });
         wait.recv().expect("the test servers started")
     })
+}
+
+/// Takes the first relay away, for good.
+pub fn stop_first_relay() {
+    let stop = local().stop.lock().expect("not poisoned").take();
+    if let Some((stop, gone)) = stop {
+        let _ = stop.send(());
+        gone.recv().expect("the relay stopped");
+    }
 }
 
 pub(crate) fn value(name: &str) -> Option<String> {
