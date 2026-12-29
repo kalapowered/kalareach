@@ -79,19 +79,13 @@ final class Real: XCTestCase {
         tap("start")
         XCTAssertTrue(element("message-field").waitForExistence(timeout: 30), "no session came up")
 
-        // A new folder: Claude Code asks in its terminal whether the folder can be trusted.
-        let open = element("starting-terminal")
-        if open.waitForExistence(timeout: 20) {
-            shot("91-claude-starting")
-            open.tap()
-            XCTAssertTrue(element("terminal").waitForExistence(timeout: 10))
-            Thread.sleep(forTimeInterval: 2)
-            shot("92-claude-trust")
-            tap("terminal")
-            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
-            app.buttons["Down"].firstMatch.tap()
-            app.keyboards.buttons.matching(NSPredicate(format: "identifier ==[c] 'return'")).firstMatch.tap()
-            tap("pane-conversation")
+        // A new folder: Claude Code asks whether it can be trusted, and the phone shows that as a card.
+        let trust = element("ask-card")
+        if trust.waitForExistence(timeout: 30) {
+            shot("91-claude-trust")
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Yes'")).firstMatch.tap()
+            tap("send-answer")
+            XCTAssertTrue(trust.waitForNonExistence(timeout: 30), "the question stayed")
         }
         let starting = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS 'Starting Claude Code'")).firstMatch

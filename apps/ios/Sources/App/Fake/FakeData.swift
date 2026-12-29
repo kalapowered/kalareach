@@ -66,7 +66,7 @@ enum FakeData {
     static let apps = [
         InstalledApp(id: "claude", name: "Claude Code", new: false, agent: true),
         InstalledApp(id: "codex", name: "Codex", new: false, agent: true),
-        InstalledApp(id: "opencode", name: "OpenCode", new: true, agent: true),
+        InstalledApp(id: "opencode", name: "OpenCode", new: false, agent: true),
         InstalledApp(id: "nano", name: "nano", new: false, agent: false),
         InstalledApp(id: "docker", name: "Docker", new: false, agent: false),
     ]
@@ -133,6 +133,8 @@ enum FakeData {
         switch name {
         case "empty":
             return []
+        case "newapp":
+            cards[0].apps[2].new = true
         case "nothing":
             cards[0].sessions = []
             cards[0].asks = []

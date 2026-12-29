@@ -208,6 +208,10 @@ class Screens: XCTestCase {
         tap("allow")
         XCTAssertTrue(exists("answer-failed"))
         shot("68-answer-failed")
+        open("newapp")
+        notNow()
+        XCTAssertTrue(exists("start-new"))
+        shot("69-new-app")
     }
 
     func testLargeText() {

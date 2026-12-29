@@ -86,11 +86,14 @@ def main():
     with open(os.path.join(SCRATCH, "folder"), "w") as out:
         out.write(os.path.realpath(project))
     while not os.path.exists(os.path.join(SCRATCH, "stop")):
-        if select.select([terminal], [], [], 0.5)[0]:
+        if terminal is None:
+            time.sleep(0.5)
+        elif select.select([terminal], [], [], 0.5)[0]:
             try:
                 shown += os.read(terminal, 4096).decode("utf-8", "replace")
             except OSError:
-                terminal = os.open(os.devnull, os.O_RDONLY)
+                # `kr pair` is done and closed its side.
+                terminal = None
         code = re.search(r"Code: ([A-Za-z0-9]{4}-[A-Za-z0-9]{4})", re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", shown))
         if code and not os.path.exists(os.path.join(SCRATCH, "code")):
             with open(os.path.join(SCRATCH, "code"), "w") as out:
@@ -100,8 +103,11 @@ def main():
             if ask["id"] in answered or "desk.txt" not in ask["what"].get("detail", ""):
                 continue
             answered.add(ask["id"])
-            # Time for the phone to show it first.
+            # Time for the phone to show it first. It may be gone by then, and Enter would go elsewhere.
             time.sleep(4)
+            status = (send(home, {"to": "status"}) or {}).get("status", {})
+            if not any(still["id"] == ask["id"] for still in status.get("asks", [])):
+                continue
             front = next(s["session"]["front"] for s in status["sessions"]
                          if s["session"]["id"] == ask["session"])
             got = send(home, {"to": "call", "call": {
