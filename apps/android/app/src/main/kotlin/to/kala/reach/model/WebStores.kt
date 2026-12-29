@@ -6,6 +6,7 @@
 
 package to.kala.reach.model
 
+import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -24,12 +25,37 @@ object WebStores {
             ProfileStore.getInstance().getOrCreateProfile(name)
             WebViewCompat.setProfile(view, name)
             prefs.webMachines += machine
-        } else if (prefs.webMachines != setOf(machine)) {
-            // An old web view has one store for all, which is emptied before another machine's turn.
-            CookieManager.getInstance().removeAllCookies(null)
-            WebStorage.getInstance().deleteAllData()
+        } else {
+            // An old web view has one store for all machines: it is empty before a page opens, and
+            // again when it closes.
+            empty(view)
             prefs.webMachines = setOf(machine)
         }
+    }
+
+    /** The page in [view] is being closed. */
+    fun leave(view: WebView, prefs: Prefs) {
+        if (separate()) return
+        empty(view)
+        prefs.webMachines = emptySet()
+    }
+
+    /** At the start of the app: what a page left behind in a process that ended with it open. */
+    fun clearLeft(context: Context, prefs: Prefs) {
+        // A web view is only started where something may be left in the one store.
+        if (prefs.webMachines.isEmpty() || separate()) return
+        WebView(context).apply {
+            empty(this)
+            destroy()
+        }
+        prefs.webMachines = emptySet()
+    }
+
+    private fun empty(view: WebView) {
+        // A view whose page crashed may refuse; the cookies and storage go all the same.
+        runCatching { view.clearCache(true) }
+        CookieManager.getInstance().removeAllCookies(null)
+        WebStorage.getInstance().deleteAllData()
     }
 
     /** Removes what was stored by machines that this phone no longer knows. */

@@ -180,7 +180,10 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                             loadUrl(open.url(path))
                         }
                     },
-                    onRelease = { it.destroy() },
+                    onRelease = {
+                        WebStores.leave(it, model.prefs)
+                        it.destroy()
+                    },
                     modifier = Modifier.fillMaxSize().testTag("web"),
                 )
             }
