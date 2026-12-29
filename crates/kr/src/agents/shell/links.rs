@@ -160,7 +160,7 @@ fn find(text: &str) -> Vec<(String, u16)> {
 }
 
 /// The text without its colours and weight.
-fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('\x1b') {

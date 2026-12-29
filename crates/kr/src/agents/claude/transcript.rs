@@ -4,6 +4,7 @@
 
 use super::text::{end_of, millis, short};
 use super::tools;
+use crate::agents::shell::links::plain;
 use crate::link::file_ref;
 use kr_wire::{FileRef, RunState, TodoEntry, TodoState, What};
 use serde_json::Value;
@@ -44,6 +45,8 @@ pub struct Reading {
     last: Option<(String, String, Vec<FileRef>)>,
     /// Tool calls that have begun to run, because somebody or a rule said yes.
     pub started: Vec<String>,
+    /// The command of Claude Code's own that was typed last.
+    command: String,
 }
 
 impl Reading {
@@ -65,6 +68,21 @@ impl Reading {
             Some("system") if record["subtype"] == "compact_boundary" => {
                 let text = "Older messages were summarised to make room.".to_owned();
                 out.push(entry(id, at, What::Note { text, bad: false }));
+            }
+            Some("system") if record["subtype"] == "local_command" => {
+                let content = record["content"].as_str().unwrap_or_default();
+                match between(content, "<command-name>", "</command-name>") {
+                    Some(name) => name.clone_into(&mut self.command),
+                    None => self.printed(content, id, at, &mut out),
+                }
+            }
+            // Such as "Unknown command", which only the terminal would show.
+            Some("system")
+                if record["subtype"] == "informational" && record["level"] == "warning" =>
+            {
+                if let Some(text) = record["content"].as_str() {
+                    out.push(entry(id, at, What::Note { text: plain(text), bad: false }));
+                }
             }
             Some("queue-operation") => self.queue(&record, at, &mut out),
             Some("attachment") if record["attachment"]["type"] == "queued_command" => {
@@ -132,10 +150,14 @@ impl Reading {
             "<system-reminder>",
         ];
         let text = text.trim();
+        if text.starts_with("<local-command-stdout>") {
+            return self.printed(text, id, at, out);
+        }
         if text.is_empty() || ITS_OWN.iter().any(|own| text.starts_with(own)) {
             return;
         }
         if let Some(name) = between(text, "<command-name>", "</command-name>") {
+            name.clone_into(&mut self.command);
             let args = between(text, "<command-args>", "</command-args>").unwrap_or_default();
             return out.push(said(id, at, format!("{name} {args}").trim_end().to_owned(), false));
         }
@@ -156,6 +178,44 @@ impl Reading {
         self.asked_at = at;
         self.last = Some((id.clone(), text.clone(), Vec::new()));
         out.push(said(&id, at, text, false));
+    }
+
+    /// What a command of Claude Code's own printed under the prompt, such as /context: a phone
+    /// reads it here, as the person at the desk reads it there.
+    fn printed(&self, content: &str, id: &str, at: u64, out: &mut Vec<Entry>) {
+        /// What says that nothing happened, or what a note or a button says already.
+        const QUIET: [&str; 8] = [
+            "dismissed",
+            "ancelled",
+            "(no content)",
+            "No changes",
+            "Kept model as",
+            "Set model to",
+            "Set effort level to",
+            "Compacted",
+        ];
+        let Some(text) = between(content, "<local-command-stdout>", "</local-command-stdout>")
+        else {
+            return;
+        };
+        let text = plain(text).replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+        let text = &text[..text.floor_char_boundary(PRINTED)];
+        let text = text.trim();
+        let one = !text.contains('\n');
+        if text.is_empty() || one && QUIET.iter().any(|quiet| text.contains(quiet)) {
+            return;
+        }
+        let what = if one {
+            What::Note { text: text.to_owned(), bad: false }
+        } else {
+            let name = self.command.clone();
+            let mut what = tools::ran(name, String::new(), RunState::Good);
+            if let What::Ran { output, .. } = &mut what {
+                text.clone_into(output);
+            }
+            what
+        };
+        out.push(entry(id, at, what));
     }
 
     /// Claude Code names the file of an attached picture in a record of its own.
@@ -410,10 +470,40 @@ fn as_written(text: &str) -> String {
     text.trim().to_owned()
 }
 
+/// The most of what a command printed that a phone gets.
+const PRINTED: usize = 8000;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The records of Claude Code 2.1.358 for commands of its own.
+    #[test]
+    fn what_a_command_printed_is_in_the_conversation() {
+        let at = "2026-12-29T18:45:00.000Z";
+        let printed = |uuid: &str, content: &str| {
+            json!({ "type": "system", "subtype": "local_command", "content": content,
+                    "uuid": uuid, "timestamp": at })
+            .to_string()
+        };
+        let out = "<local-command-stdout>";
+        let end = "</local-command-stdout>";
+        let records = [
+            printed("a", "<command-name>/context</command-name>"),
+            printed("b", &format!("{out} \u{1b}[1mContext usage\u{1b}[22m\n21.8k tokens{end}")),
+            printed("c", &format!("{out}Settings dialog dismissed{end}")),
+            printed("d", &format!("{out}Usage: /btw &lt;your question&gt;{end}")),
+        ];
+        let mut reading = Reading::default();
+        let entries: Vec<Entry> =
+            records.iter().flat_map(|record| reading.line(0, record)).collect();
+        assert_eq!(entries.len(), 2);
+        assert!(matches!(&entries[0].what, What::Ran { title, output, .. }
+            if title == "/context" && output == "Context usage\n21.8k tokens"));
+        assert!(matches!(&entries[1].what, What::Note { text, .. }
+            if text == "Usage: /btw <your question>"));
+    }
 
     /// The records of Claude Code 2.1.358 for a message that waited for the end of the answer.
     #[test]
