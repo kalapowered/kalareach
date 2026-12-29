@@ -175,6 +175,12 @@ fn check(shell: &str) {
     assert_eq!(sessions.len(), 1, "{shell}");
     window.line("echo in=$KR_SESSION.");
     window.expect(&format!("in={}.", sessions[0]));
+    // A terminal opens a new tab where its program is. That is in the shell's folder by the time
+    // the terminal has the output that came after the cd.
+    window.line("cd /usr/share && echo mo''ved");
+    window.expect("moved");
+    let program = format!("/proc/{}/cwd", window.shell.id());
+    assert_eq!(fs::read_link(&program).unwrap(), Path::new("/usr/share"), "{shell}");
     // The window ends as the shell in the session does, and nothing stays.
     window.line("exit 3");
     assert_eq!(window.closed().code(), Some(3), "{shell}");

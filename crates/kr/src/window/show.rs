@@ -10,10 +10,14 @@ use super::modes::Modes;
 use super::replies::only_the_terminal;
 use super::tty::{self, Event, Events, Raw};
 use crate::paths;
+#[cfg(unix)]
+use crate::system;
 use kr_hold::proto::Msg;
 use kr_hold::{Conn, Ended, From, Sender};
 use kr_vt::Cutter;
 use std::io;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -91,6 +95,9 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
             back.take_over("KalaReach stopped unexpectedly.");
         }));
     }
+    // Without an answer the window stays where it started.
+    #[cfg(unix)]
+    let mut front = conn.info().ok().map(|info| Front::new(info.shell));
     let over = (|| -> io::Result<Over> {
         let from = picture.as_ref().map_or(From::Start, |(offset, ..)| From::Offset(*offset));
         let attached = conn.attach(from)?;
@@ -133,6 +140,10 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
                 Some(_) if stale => {}
                 Some(Msg::Output { offset, bytes }) => {
                     at = offset + bytes.len() as u64;
+                    #[cfg(unix)]
+                    if let Some(front) = &mut front {
+                        front.follow();
+                    }
                     drawing.output(&terminal, offset, &bytes)?;
                 }
                 Some(Msg::Size(new)) => size = Some(new),
@@ -153,6 +164,34 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
     match over {
         Err(e) if e.kind() == io::ErrorKind::ConnectionReset => Ok(Over::Lost),
         over => over,
+    }
+}
+
+/// Keeps this process, the program that the terminal started, in the folder that the session's
+/// shell is in: that is where the terminal opens a new tab or split.
+#[cfg(unix)]
+struct Front {
+    shell: u32,
+    folder: Option<PathBuf>,
+}
+
+#[cfg(unix)]
+impl Front {
+    fn new(shell: u32) -> Front {
+        let mut front = Front { shell, folder: None };
+        front.follow();
+        front
+    }
+
+    /// Called before output goes on to the terminal, so that the folder is already right when the
+    /// terminal sees the next prompt.
+    fn follow(&mut self) {
+        if let Some(folder) = system::folder_of(self.shell)
+            && self.folder.as_ref() != Some(&folder)
+            && std::env::set_current_dir(&folder).is_ok()
+        {
+            self.folder = Some(folder);
+        }
     }
 }
 
