@@ -130,8 +130,9 @@ async fn carries(relay: &RelayUrl) -> bool {
     met
 }
 
-/// Whether a relay is there: it answers over the same kind of connection that it carries.
-async fn answers(endpoint: &Endpoint, relay: &RelayUrl) -> bool {
+/// Whether a relay is there: it answers over the same kind of connection that it carries, and is
+/// itself, which the page of a hotel or a company network is not.
+pub async fn answers(endpoint: &Endpoint, relay: &RelayUrl) -> bool {
     let mut url = (**relay).clone();
     url.set_path("/healthz");
     // Iroh goes to a relay directly, so this does too.

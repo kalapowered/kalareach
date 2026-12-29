@@ -18,7 +18,6 @@ use std::collections::VecDeque;
 use std::net::UdpSocket;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
-use tokio::net::TcpStream;
 use tokio::sync::{Notify, watch};
 use tokio::task::AbortHandle;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
@@ -315,7 +314,7 @@ async fn stale(
         // relay is as good as gone.
         if !link.inner.phones.any_direct()
             && tried.is_none_or(|at| at.elapsed() >= AGAIN)
-            && reachable(relays.current()).await
+            && kr_net::answers(endpoint, relays.current()).await
         {
             tracing::info!("the relay is back in reach, connecting afresh");
             *tried = Some(Instant::now());
@@ -330,14 +329,4 @@ fn networked() -> bool {
     let routed =
         |from: &str, to: &str| UdpSocket::bind(from).and_then(|socket| socket.connect(to)).is_ok();
     routed("0.0.0.0:0", "192.0.2.1:9") || routed("[::]:0", "[2001:db8::1]:9")
-}
-
-async fn reachable(relay: &RelayUrl) -> bool {
-    let (Some(host), Some(port)) = (relay.host_str(), relay.port_or_known_default()) else {
-        return false;
-    };
-    // A name with a dot at the end is how a URL may spell it, not how it is looked up.
-    let host = host.trim_end_matches('.').to_owned();
-    // Short, so that a try that the outage still held doesn't keep the next one waiting.
-    matches!(timeout(Duration::from_secs(1), TcpStream::connect((host, port))).await, Ok(Ok(_)))
 }
