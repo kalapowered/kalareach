@@ -216,8 +216,8 @@ async fn a_phone_does_everything() {
     assert_eq!(*screen.progress.lock().unwrap(), 3_000_000);
     let here =
         core.download(fake.id.clone(), file.file.path, screen.clone()).await.expect("downloaded");
-    assert!(here.ends_with("/photo.bin"));
-    assert!(std::fs::read(here).expect("there") == bytes);
+    assert!(std::path::Path::new(&here).ends_with("photo.bin"));
+    assert!(std::fs::read(&here).expect("there") == bytes);
 
     // A web app on the machine. Its port is taken here, because both are this computer.
     let port = page().await;
