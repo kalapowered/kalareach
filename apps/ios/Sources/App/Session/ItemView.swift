@@ -31,12 +31,12 @@ struct ItemView: View {
                     FolderDivider(folder: String(title.dropFirst(3)))
                 } else {
                     CommandBlockItem(
-                        turns: working, title: title, state: state, output: output, more: more, exit: exit, took: took,
+                        title: title, state: state, output: output, more: more, exit: exit, took: took,
                         folder: folder.map { Words.folder($0, home: home) }, at: item.at, item: item.id, store: store)
                 }
             } else {
                 ToolLine(
-                    turns: working, title: title, detail: detail, state: state, asked: asked, output: output, more: more,
+                    title: title, detail: detail, state: state, asked: asked, output: output, more: more,
                     took: took, item: item.id, store: store)
             }
         case .edited(let file, let created, let added, let removed, let diff):
@@ -60,13 +60,6 @@ struct ItemView: View {
         case .unknown:
             EmptyView()
         }
-    }
-
-    /// Only real work turns: a program that is open and waits for the person has a still mark.
-    private var working: Bool {
-        guard let session else { return true }
-        if case .working = session.state { return true }
-        return false
     }
 
     private var home: String { model.card(store.ref.machine)?.machine.home ?? "" }
@@ -219,7 +212,6 @@ private struct ThoughtLine: View {
 
 /// A line from KalaReach's list of things the agent did, with its output one tap away.
 private struct ToolLine: View {
-    let turns: Bool
     let title: String
     let detail: String
     let state: RunState
@@ -334,8 +326,8 @@ private struct ToolLine: View {
     @ViewBuilder
     private var running: some View {
         switch state {
-        case .running: RunningMark(turns: turns, size: 12)
-        case .open: RunningMark(turns: false, size: 12)
+        case .running: Ring().frame(width: 12, height: 12)
+        case .open: OpenMark(size: 12)
         case .failed: Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(.danger)
         case .stopped: Image(systemName: "stop.circle").font(.footnote).foregroundStyle(.inkThird)
         default: Image(systemName: symbol).font(.footnote).foregroundStyle(.inkThird)
@@ -356,25 +348,19 @@ private struct ToolLine: View {
     }
 }
 
-/// Turns only while something is being done; still while a program waits for the person.
-private struct RunningMark: View {
-    let turns: Bool
+/// A program that is open and waits for the person: nothing turns, as nothing is being done.
+private struct OpenMark: View {
     let size: CGFloat
 
     var body: some View {
-        if turns {
-            Ring().frame(width: size, height: size)
-        } else {
-            Circle().strokeBorder(Color.inkThird, lineWidth: 1.5)
-                .frame(width: size - 3, height: size - 3)
-                .frame(width: size, height: size)
-        }
+        Circle().strokeBorder(Color.inkThird, lineWidth: 1.5)
+            .frame(width: size - 3, height: size - 3)
+            .frame(width: size, height: size)
     }
 }
 
 /// A command of a shell with what it printed.
 private struct CommandBlockItem: View {
-    let turns: Bool
     let title: String
     let state: RunState
     let output: String
@@ -443,12 +429,12 @@ private struct CommandBlockItem: View {
         switch state {
         case .running:
             HStack(spacing: 5) {
-                RunningMark(turns: turns, size: 11)
-                Text(turns ? "Running" : "Open").font(Type.note).foregroundStyle(.inkSecond)
+                Ring().frame(width: 11, height: 11)
+                Text("Running").font(Type.note).foregroundStyle(.inkSecond)
             }
         case .open:
             HStack(spacing: 5) {
-                RunningMark(turns: false, size: 11)
+                OpenMark(size: 11)
                 Text("Open").font(Type.note).foregroundStyle(.inkSecond)
             }
         case .good:

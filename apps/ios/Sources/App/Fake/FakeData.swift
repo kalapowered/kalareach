@@ -211,7 +211,7 @@ enum FakeData {
     static func items(_ session: String, scenario: String = "") -> [Item] {
         // As a session looks just after "claude" was typed: hardly anything.
         if scenario == "stream" {
-            return [item(1, .ran(title: "claude", detail: "", state: .running, output: "", more: false,
+            return [item(1, .ran(title: "claude", detail: "", state: .open, output: "", more: false,
                                  exit: nil, took: nil, folder: nil), at: 5)]
         }
         return switch session {
