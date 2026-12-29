@@ -148,16 +148,24 @@ private fun Asked(model: AppModel, open: OpenAsk, compact: Boolean) {
         is AskWhat.Permission -> Permission(model, open, what, compact)
         is AskWhat.Question -> Questions(model, open, what.questions, compact)
         is AskWhat.InTerminal -> if (what.isOnScreen) ScreenPiece(model, open, what, compact) else {
-            Text(what.text, style = Type.secondary, modifier = Modifier.padding(vertical = Space.xs))
-            KalaButton(
-                stringResource(R.string.open_terminal), { model.openTerminal(open) },
-                Modifier.fillMaxWidth(), height = 48.dp,
-            )
+            if (what.text.isNotBlank()) {
+                Text(what.text, style = Type.secondary, modifier = Modifier.padding(top = Space.xs))
+            }
+            Text(
+                stringResource(R.string.only_in_terminal, open.ask.appName), style = Type.secondary,
+                color = kala.inkSecond, modifier = Modifier.padding(vertical = Space.xs))
+            InTerminalButton(model, open)
         }
-        AskWhat.Unknown -> Text(
-            stringResource(R.string.answer_on_computer), style = Type.secondary,
-            modifier = Modifier.padding(vertical = Space.xs))
+        AskWhat.Unknown -> InTerminalButton(model, open)
     }
+}
+
+@Composable
+private fun InTerminalButton(model: AppModel, open: OpenAsk) {
+    KalaButton(
+        stringResource(R.string.open_terminal), { model.openTerminal(open) },
+        Modifier.fillMaxWidth(), height = 48.dp,
+    )
 }
 
 @Composable

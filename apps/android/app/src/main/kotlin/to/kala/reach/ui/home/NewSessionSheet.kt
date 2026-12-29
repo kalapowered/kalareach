@@ -130,7 +130,7 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
                 if (card.machine.canShowWindows) {
                     SwitchRow(
                         stringResource(R.string.open_window),
-                        stringResource(R.string.open_window_note, card.machine.name),
+                        stringResource(if (window) R.string.window_opens else R.string.window_stays_out, card.machine.name),
                         window,
                     ) {
                         window = it

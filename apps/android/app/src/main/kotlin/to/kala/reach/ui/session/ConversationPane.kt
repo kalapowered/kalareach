@@ -254,11 +254,18 @@ private fun Empty(session: Session, commands: Commands) {
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(Space.page),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                stringResource(if (session.isAgent) R.string.say_what_to_do else R.string.type_or_start),
-                style = Type.secondary, color = kala.inkThird, textAlign = TextAlign.Center,
-                modifier = Modifier.padding(bottom = Space.m),
-            )
+            // With buttons that start something, the field's own words are enough for a shell.
+            val words = when {
+                session.isAgent -> stringResource(R.string.say_what_to_do, Words.name(LocalContext.current.resources, session))
+                session.kind != SessionKind.SHELL || starts.isEmpty() -> stringResource(R.string.type_command_below)
+                else -> null
+            }
+            words?.let {
+                Text(
+                    it, style = Type.secondary, color = kala.inkThird, textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(bottom = Space.m),
+                )
+            }
             if (session.kind == SessionKind.SHELL) {
                 Column(Modifier.widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                     for (pair in starts.chunked(2)) {

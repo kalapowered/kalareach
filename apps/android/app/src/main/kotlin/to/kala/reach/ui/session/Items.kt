@@ -299,7 +299,7 @@ fun SendingView(store: ConversationStore, sending: Sending) {
             Text(failed.text, style = Type.footnote, color = p.danger, textAlign = TextAlign.End)
             Row {
                 TextAction(stringResource(R.string.delete), { store.cancel(sending.id) }, color = p.inkSecond)
-                TextAction(stringResource(R.string.try_again), { store.retry(sending.id) })
+                TextAction(stringResource(R.string.send_again), { store.retry(sending.id) })
             }
         }
     }

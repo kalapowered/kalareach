@@ -70,6 +70,7 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
+import to.kala.reach.ui.rememberNow
 import to.kala.reach.ui.cramped
 import to.kala.reach.ui.Confirm
 import to.kala.reach.ui.terminal.TerminalPane
@@ -111,7 +112,7 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
     Column(Modifier.fillMaxSize().background(p.ground).statusBarsPadding().navigationBarsPadding().imePadding()) {
         if (!cramped()) {
             TopBar(model, ref, session, card?.machine?.name.orEmpty(), terminal) { terminal = it }
-            LinkLine(card?.link ?: store.link, card?.machine?.name.orEmpty())
+            LinkLine(card?.link ?: store.link)
         }
         // A session that was opened from a push may not be in the list yet.
         val missing = session == null && card?.link == MachineLink.Connected && store.loaded
@@ -270,11 +271,13 @@ private fun TopBar(
 
 /** A quiet line when the machine isn't there. */
 @Composable
-private fun LinkLine(link: MachineLink, machine: String) {
+private fun LinkLine(link: MachineLink) {
+    val res = LocalContext.current.resources
+    val now = rememberNow()
     val words = when (link) {
         MachineLink.Connected -> return
         is MachineLink.Connecting -> stringResource(R.string.reconnecting)
-        is MachineLink.Away -> stringResource(R.string.asleep_showing_last, machine)
+        is MachineLink.Away -> stringResource(R.string.offline_reconnects, Words.ago(res, link.since, now))
         MachineLink.Removed -> stringResource(R.string.removed_there)
         MachineLink.UpdateApp -> stringResource(R.string.update_app)
     }
