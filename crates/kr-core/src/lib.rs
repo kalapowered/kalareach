@@ -16,6 +16,7 @@ mod files;
 mod goodbye;
 mod machines;
 mod mailbox;
+mod menu;
 mod model;
 mod net;
 mod outbox;
@@ -37,6 +38,7 @@ pub use account::{
     AccountCard, AccountDevice, AccountListener, AccountWatch, JoinListener, JoinStep, Joining,
 };
 pub use machines::{MachineCard, MachineLink, MachinesListener, Watch};
+pub use menu::{MenuChoice, menu_choices};
 pub use pairing::{PairListener, PairStep};
 pub use push::{OpenedNote, PushToken, answer_from_push, open_note};
 pub use session::{
