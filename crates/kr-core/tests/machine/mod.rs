@@ -200,6 +200,7 @@ impl Fake {
             active: 1,
             commands: Vec::new(),
             can_queue: false,
+            detail: String::new(),
         }
     }
 
