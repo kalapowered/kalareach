@@ -6,6 +6,7 @@ use super::text::short;
 use super::tools;
 use kr_wire::{Answer, AskWhat, Choice, Question};
 use serde_json::{Value, json};
+use std::borrow::Borrow;
 
 /// The most of a command or a plan that stays in the conversation. The ask itself has more.
 const LINE: usize = 16 * 1024;
@@ -97,6 +98,13 @@ fn questions(input: &Value) -> Vec<Question> {
 
 /// The ways of "and don't ask again" that Claude Code offers. A choice's id is its place in the
 /// list.
+/// The words of a choice, if they fit on its button. A yes takes all of a list, so a choice that
+/// shows a part of it isn't offered.
+fn whole(each: &[impl Borrow<str>]) -> Option<String> {
+    let words = each.join(", ");
+    (!words.is_empty() && words.chars().count() <= 80).then_some(words)
+}
+
 fn always(suggestions: &Value) -> Vec<Choice> {
     let suggestions = suggestions.as_array().into_iter().flatten().enumerate();
     suggestions
@@ -111,13 +119,13 @@ fn always(suggestions: &Value) -> Vec<Choice> {
                         let what = rule["ruleContent"].as_str().or(rule["toolName"].as_str());
                         what.unwrap_or_default().to_owned()
                     });
-                    format!("Always allow {}", short(&rules.collect::<Vec<_>>().join(", "), 80))
+                    format!("Always allow {}", whole(&rules.collect::<Vec<_>>())?)
                 }
                 "setMode" if suggestion["mode"] == "acceptEdits" => "Allow all edits".to_owned(),
                 "addDirectories" => {
                     let folders = each("directories");
                     let folders: Vec<_> = folders.iter().filter_map(Value::as_str).collect();
-                    format!("Allow the folder {}", short(&folders.join(", "), 80))
+                    format!("Allow the folder {}", whole(&folders)?)
                 }
                 _ => return None,
             };
