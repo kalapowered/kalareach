@@ -161,6 +161,11 @@ impl Cx {
         !self.hub.lookers(&self.session).is_empty()
     }
 
+    /// Rings for all who wait on it when a phone comes to look.
+    pub fn arrived(&self) -> Arc<Notify> {
+        self.hub.arrived(&self.session)
+    }
+
     pub fn info(&self) -> Option<Session> {
         self.hub.session(&self.session)
     }

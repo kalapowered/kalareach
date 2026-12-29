@@ -731,6 +731,45 @@ async fn a_phone_follows_a_real_shell() {
     let done = shell.run("cat notes.txt").await;
     assert_eq!(done.output.trim_end(), "first line\nsecond,\nthird and line");
 
+    // A tap lands where it was also behind a tab, which the screen shows as eight spaces. pico, which
+    // macOS calls nano, has no way to be told a column.
+    if cfg!(target_os = "linux") {
+        std::fs::write(work.join("tabs.txt"), "\tone two\n").unwrap();
+        shell.say("nano tabs.txt", Vec::new());
+        shell.shows("one two").await;
+        let front = shell.now().front;
+        shell.core.move_cursor(shell.machine.clone(), shell.session.clone(), front, 0, 12);
+        wait("the cursor", || {
+            let screen = shell.phone.screen.lock().unwrap().clone()?;
+            screen.cursor.filter(|c| (c.row, c.col) == (0, 12))
+        })
+        .await;
+        shell.say("and ", Vec::new());
+        shell.shows("one and two").await;
+        shell.button("nano/save", None).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        shell.button("nano/exit", None).await;
+        shell.done("nano tabs.txt").await;
+        shell.prompt().await;
+        let done = shell.run("cat tabs.txt").await;
+        assert!(done.output.trim_end().ends_with("one and two"), "{done:?}");
+    }
+
+    // vim saves by a button too, also while it takes text.
+    shell.say("vim -u NONE -i NONE draft.txt", Vec::new());
+    shell.kind(SessionKind::Screen).await;
+    shell.offers("vim/save").await;
+    shell.say("i", Vec::new());
+    shell.say("from the phone", Vec::new());
+    shell.shows("from the phone").await;
+    shell.button("vim/save", None).await;
+    shell.shows("written").await;
+    shell.button("vim/save-quit", None).await;
+    shell.done("vim -u NONE -i NONE draft.txt").await;
+    shell.prompt().await;
+    let done = shell.run("cat draft.txt").await;
+    assert_eq!(done.output.trim_end(), "from the phone");
+
     // An attached file stands in brackets and arrives as its path.
     let photo = machine.home.join("photo.txt");
     std::fs::write(&photo, "from the phone\n").unwrap();

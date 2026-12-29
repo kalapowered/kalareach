@@ -91,6 +91,7 @@ async fn watch(cx: Cx, watched: Arc<Mutex<Watched>>, port: u16, watcher: u64, kn
         up = listens(port).await;
     }
     let mut said = None;
+    let arrived = cx.arrived();
     loop {
         let url = {
             let mut watched = lock(&watched);
@@ -112,7 +113,17 @@ async fn watch(cx: Cx, watched: Arc<Mutex<Watched>>, port: u16, watcher: u64, kn
             let link = What::Link { url, port, title: String::new(), up };
             cx.put(format!("link-{port}"), link);
         }
-        sleep(if cx.looked_at() { SEEN } else { UNSEEN }).await;
+        // Made before the look, so that a phone that comes in between is not missed.
+        let comes = arrived.notified();
+        if cx.looked_at() {
+            sleep(SEEN).await;
+        } else {
+            // A phone that comes is told what is so now, not what was so a minute ago.
+            tokio::select! {
+                () = sleep(UNSEEN) => {}
+                () = comes => {}
+            }
+        }
         if cx.info().is_none() {
             return;
         }

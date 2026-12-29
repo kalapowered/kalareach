@@ -201,6 +201,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         screen: None,
         mail,
         wake: wake.clone(),
+        arrived: Arc::default(),
         dirty: false,
         lookers: Vec::new(),
         desk: info.desk,

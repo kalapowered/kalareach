@@ -133,6 +133,8 @@ struct Live {
     mail: mpsc::Sender<session::Mail>,
     /// Wakes its task when something changed that it has to know about.
     wake: Arc<Notify>,
+    /// Rung for all who wait when a phone comes to look.
+    arrived: Arc<Notify>,
     /// The conversation or the state changed since it was last saved.
     dirty: bool,
     /// The phones that look at it now.
@@ -356,6 +358,12 @@ impl Hub {
         Some(state.sessions.get(session)?.talk.after(session, epoch, after))
     }
 
+    /// Rings when a phone comes to look at the session.
+    pub fn arrived(&self, session: &str) -> Arc<Notify> {
+        let state = self.state();
+        state.sessions.get(session).map(|live| live.arrived.clone()).unwrap_or_default()
+    }
+
     pub fn session(&self, session: &str) -> Option<Session> {
         Some(self.state().sessions.get(session)?.info.clone())
     }
@@ -389,6 +397,7 @@ impl Hub {
                 live.state = SessionState::Idle;
             }
             live.wake.notify_one();
+            live.arrived.notify_waiters();
         });
         Looking { hub: self.clone(), session: session.to_owned(), phone: phone.to_owned() }
     }
@@ -862,6 +871,7 @@ impl Hub {
             screen: None,
             mail: mpsc::channel(1).0,
             wake: Arc::default(),
+            arrived: Arc::default(),
             dirty: false,
             lookers: Vec::new(),
             desk: Desk { window: true, typed },

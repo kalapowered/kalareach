@@ -182,10 +182,18 @@ impl Screen {
             let row = to.row.min(rows - 1);
             bytes.extend(arrow("up", cursor.row.saturating_sub(row) as usize));
             bytes.extend(arrow("down", row.saturating_sub(cursor.row) as usize));
-            // Home, then right. Not past the end of the line, where nano goes on to the next one.
             let row = read.top + row as u16;
-            bytes.push(0x01);
-            bytes.extend(arrow("right", view.chars(row, 0, column.min(view.row_end(row)))));
+            let column = column.min(view.row_end(row));
+            if !read.state.pico && may_hold_tab(view, row, column) {
+                // A tab is one step over several columns, and on a screen it looks like spaces.
+                // GNU nano can be told the column itself: Ctrl+_ and ",9".
+                bytes.extend(format!("\x1f,{}\r", column + 1).into_bytes());
+            } else {
+                // Home, then right. Not past the end of the line, where nano goes on to the next
+                // one. pico has no other way, so a tab puts its cursor further along.
+                bytes.push(0x01);
+                bytes.extend(arrow("right", view.chars(row, 0, column)));
+            }
         } else {
             let (row, from) = view.cursor();
             if to.row != u32::from(row) {
@@ -252,6 +260,13 @@ fn own(plugin: &Arc<Plugin>) -> impl Iterator<Item = PaletteCommand> {
             (None, None) => button(&id, &own.name, &own.hint, &own.icon),
         }
     })
+}
+
+/// A tab ends at every fourth column or every eighth, as it is set up, and shows as spaces.
+fn may_hold_tab(view: &View, row: u16, column: u16) -> bool {
+    let rows = view.text_rows();
+    let row = rows.get(usize::from(row)).map(String::as_str).unwrap_or_default();
+    row.chars().take(usize::from(column)).skip(3).step_by(4).any(|c| c == ' ')
 }
 
 /// The buttons for any program that is shown as its screen.

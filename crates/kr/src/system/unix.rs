@@ -172,7 +172,7 @@ pub fn member(front: u32) -> Option<u32> {
 /// `sudo` or `doas` is among what runs in front.
 pub fn runs_sudo(front: u32) -> bool {
     os::members(front).into_iter().any(|pid| {
-        let file = os::exe(pid).or_else(|| os::args(pid).into_iter().next().map(PathBuf::from));
-        file.is_some_and(|file| changes_person(&file) && !file.ends_with("su"))
+        let name = names::name(&os::exe(pid).unwrap_or_default(), &os::args(pid));
+        matches!(name.as_str(), "sudo" | "doas")
     })
 }
