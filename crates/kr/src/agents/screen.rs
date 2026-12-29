@@ -96,6 +96,12 @@ impl Screen {
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
         let mut bytes = Vec::new();
         match self.nano {
+            // pico, which macOS calls nano, can only pour a file into the one that is open.
+            Some(state)
+                if state.pico && state.prompt == nano::Prompt::Text && !files.is_empty() =>
+            {
+                return agents::no(Why::Unsupported, "This nano can't open a second file.");
+            }
             Some(state) if state.prompt == nano::Prompt::Text => {
                 let mut rest = text.to_owned();
                 for file in files {
@@ -103,8 +109,8 @@ impl Screen {
                         rest = rest.replacen(&name, "", 1);
                     }
                     bytes.push(0x12);
-                    // Opened beside the file that is being edited. pico can only read it into it.
-                    if !state.pico && !self.new_buffer {
+                    // Opened beside the file that is being edited.
+                    if !self.new_buffer {
                         bytes.extend(b"\x1bf");
                         self.new_buffer = true;
                     }

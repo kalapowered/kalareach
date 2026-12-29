@@ -26,6 +26,8 @@ pub enum Prompt {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct State {
     pub pico: bool,
+    /// ^T opens a menu to run a command, and spelling is in there: GNU nano 5 and later.
+    pub menu: bool,
     pub prompt: Prompt,
     /// The file has a name, so saving doesn't ask for one.
     pub named: bool,
@@ -89,7 +91,8 @@ pub fn read(view: &View) -> Option<Read> {
     let used = used.map_or(0, |row| row + 1 - top);
     rows.truncate(used.max(cursor.map_or(0, |cursor| cursor.row as usize + 1)));
     let screen = ScreenText { title: name.to_owned(), rows, cursor, status };
-    let state = State { pico, prompt, named: !name.is_empty() };
+    let menu = !old;
+    let state = State { pico, menu, prompt, named: !name.is_empty() };
     Some(Read { screen, state, top: top as u16 })
 }
 
@@ -110,7 +113,7 @@ fn help_of(view: &View, plain: &[String]) -> Option<Read> {
     rows.truncate(last + 1);
     rows.drain(..first);
     let screen = ScreenText { title: "Help".into(), rows, cursor: None, status: String::new() };
-    let state = State { pico, prompt: Prompt::Help, named: false };
+    let state = State { pico, menu: false, prompt: Prompt::Help, named: false };
     Some(Read { screen, state, top: first as u16 })
 }
 
@@ -127,6 +130,9 @@ pub fn palette(state: State) -> Vec<PaletteCommand> {
                 button("nano/page-up", "Page up", "^Y", ""),
                 button("nano/page-down", "Page down", "^V", ""),
                 button("nano/justify", "Justify", "^J", ""),
+                fill("nano/insert", "Read file", "^R", "", "File name"),
+                button("nano/position", "Cursor position", "^C", ""),
+                button("nano/spell", "Check spelling", "^T", ""),
                 button("nano/help", "Help", "^G", "help"),
                 button("nano/up", "Up", "↑", ""),
                 button("nano/down", "Down", "↓", ""),
@@ -167,6 +173,11 @@ pub fn keys(command: &str, value: &str, state: State, app_cursor: bool) -> Optio
         "page-down" => typed("\x16"),
         "line" => typed(&format!("\x1f{value}\r")),
         "justify" => typed("\x0a"),
+        // pico reads it into the open file. nano does too, unless it was asked for a new one.
+        "insert" => typed(&format!("\x12{value}\r")),
+        "position" => typed("\x03"),
+        "spell" if state.menu => typed("\x14\x14"),
+        "spell" => typed("\x14"),
         "help" => typed("\x07"),
         "word-left" => typed("\x1b[1;5D"),
         "word-right" => typed("\x1b[1;5C"),

@@ -510,6 +510,13 @@ async fn a_phone_follows_a_real_shell() {
     let rows: Vec<String> = screen.rows.iter().map(|row| plain(row)).collect();
     assert_eq!(rows, ["first line", "second line"], "no title and key rows");
     shell.offers("nano/save").await;
+    // Where the cursor is: nano says it in its own row, which the phone gets as the status.
+    shell.button("nano/position", None).await;
+    wait("the position", || {
+        let screen = shell.phone.screen.lock().unwrap().clone()?;
+        screen.status.starts_with("line ").then_some(())
+    })
+    .await;
     // Tap after "second" and type there, with a line break.
     let front = shell.now().front;
     shell.core.move_cursor(shell.machine.clone(), shell.session.clone(), front, 1, 6);
