@@ -9,10 +9,12 @@ use std::io::{IsTerminal, Write, stdin, stdout};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::time::{MissedTickBehavior, interval, sleep};
 
 /// White modules around the code, so a phone finds its edges on a dark background too.
 const QUIET: i32 = 3;
+/// How long there may be nothing to see before the person hears why.
+const SLOW: Duration = Duration::from_secs(10);
 
 /// A code is only for somebody who looks at it: a program that runs `kr pair` could read it.
 pub fn can_show() -> bool {
@@ -31,8 +33,16 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
     let mut until: Option<Instant> = None;
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let slow = sleep(SLOW);
+    tokio::pin!(slow);
+    let mut told = false;
     loop {
         tokio::select! {
+            () = &mut slow, if !shown && !told => {
+                told = true;
+                println!("\n  No connection yet. Check that this computer is online.");
+                println!("  Still trying. Press Ctrl+C to stop.");
+            }
             item = news.recv() => match item {
                 Some(PairNews::Code { code, link, seconds }) => {
                     let block = block(&code, &link, shown);
@@ -67,6 +77,7 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                 Some(PairNews::Trouble { text }) => {
                     // No code works now, so there is nothing to count down.
                     until = None;
+                    told = true;
                     println!("\r\x1b[2K  {text}");
                     lines += 1;
                 }

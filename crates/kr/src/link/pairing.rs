@@ -5,6 +5,7 @@
 
 use super::Link;
 use crate::system;
+use kr_net::iroh::Endpoint;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::{Intro, IntroError, LIVES, NewPhone, Offer, Tried};
 use kr_wire::closed;
@@ -158,17 +159,12 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
     let number = pairing.number.fetch_add(1, Ordering::Relaxed) + 1;
     let mut troubled = false;
     loop {
+        // A phone finds this computer through the relay, so no code before it is there.
         let endpoint = tokio::select! {
-            endpoint = link.inner.net.endpoint() => endpoint,
+            endpoint = online(link) => endpoint,
             () = news.closed() => return,
         };
         let Some(endpoint) = endpoint else { return };
-        // A phone finds this computer through the relay, so no code before it is there. The
-        // endpoint may be a moment old.
-        tokio::select! {
-            _ = timeout(Duration::from_secs(5), endpoint.online()) => {}
-            () = news.closed() => return,
-        }
         let offer = Arc::new(Offer::new(link.inner.key.public()));
         let label = offer.code().label().to_owned();
         let intro = Intro::new(&endpoint);
@@ -241,6 +237,17 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
         }
         if newer() {
             return another(&news).await;
+        }
+    }
+}
+
+/// The endpoint, once it has the relay. One that gave way to a new one while this waited never
+/// gets it, so the current one is looked up again every second.
+async fn online(link: &Link) -> Option<Endpoint> {
+    loop {
+        let endpoint = link.inner.net.endpoint().await?;
+        if timeout(Duration::from_secs(1), endpoint.online()).await.is_ok() {
+            return Some(endpoint);
         }
     }
 }
