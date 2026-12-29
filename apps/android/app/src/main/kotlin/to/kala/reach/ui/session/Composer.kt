@@ -135,6 +135,8 @@ fun Composer(
     mono: Boolean,
     working: Boolean,
     canQueue: Boolean,
+    /** False while the program is still starting: what is sent then would answer its first question. */
+    ready: Boolean = true,
 ) {
     val p = kala
     val context = LocalContext.current
@@ -187,19 +189,20 @@ fun Composer(
                 )
             }
             val content = store.draft.isNotBlank() || store.files.any { it.state is PendingFile.State.Ready }
-            val two = working && canQueue && content
+            val two = working && canQueue && content && ready
+            val canSend = ready && store.canSend
             if (!two) {
                 Spacer(Modifier.width(6.dp))
                 IconAction(
                     Icons.Rounded.ArrowUpward, stringResource(if (working) R.string.interrupt_and_send else R.string.send),
                     { store.send(When.NOW) }, Modifier.testTag("send"),
-                    ground = if (store.canSend) p.sage else p.fill,
-                    tint = if (store.canSend) p.onSage else p.inkThird,
-                    enabled = store.canSend,
+                    ground = if (canSend) p.sage else p.fill,
+                    tint = if (canSend) p.onSage else p.inkThird,
+                    enabled = canSend,
                 )
             }
         }
-        if (working && canQueue && (store.draft.isNotBlank() || store.files.any { it.state is PendingFile.State.Ready })) {
+        if (working && canQueue && ready && (store.draft.isNotBlank() || store.files.any { it.state is PendingFile.State.Ready })) {
             // One under the other where large text leaves no room beside.
             FlowRow(
                 Modifier.fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xxs),

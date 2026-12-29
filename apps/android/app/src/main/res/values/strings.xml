@@ -138,7 +138,7 @@
     <string name="one_of">1 of %1$d</string>
     <string name="program_waits_for_key">%1$s waits for a key</string>
     <string name="open_settings">Open settings</string>
-    <string name="open_terminal">Open the terminal</string>
+    <string name="open_terminal">Open Terminal</string>
     <string name="open_window">Open a window on the computer</string>
     <string name="open_window_note">So it is also on the screen of %1$s</string>
     <string name="open_with">Open with</string>
@@ -212,6 +212,9 @@
     <string name="span_tenths">%1$s s</string>
     <string name="start">Start</string>
     <string name="start_named">Start %1$s</string>
+    <string name="starting_named">Starting %1$s</string>
+    <string name="answer_in_terminal_first">If it asks something first, answer in the terminal.</string>
+    <string name="program_working">%1$s is working · %2$s</string>
     <string name="stop">Stop</string>
     <string name="stopped">Stopped</string>
     <string name="support">Support</string>

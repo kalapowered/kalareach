@@ -121,7 +121,12 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
         }
         if (session == null) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.connecting_session), style = Type.secondary, color = p.inkThird)
+                val starting = model.startingName(ref)
+                Text(
+                    if (starting != null) stringResource(R.string.starting_named, starting)
+                    else stringResource(R.string.connecting_session),
+                    style = Type.secondary, color = p.inkThird,
+                )
             }
             return@Column
         }

@@ -42,8 +42,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -57,6 +59,7 @@ import to.kala.reach.design.fadeBottom
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.ConversationStore
+import to.kala.reach.model.Words
 import to.kala.reach.model.isAgent
 import to.kala.reach.model.working
 import to.kala.reach.ui.cramped
@@ -65,6 +68,7 @@ import to.kala.reach.ui.asks.AskCard
 import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
+import uniffi.kr_wire.SessionState
 import uniffi.kr_wire.What
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -78,6 +82,7 @@ fun ConversationPane(
     home: String,
     modifier: Modifier = Modifier,
 ) {
+    val res = LocalContext.current.resources
     val list = rememberLazyListState()
     val shell = session.kind == SessionKind.SHELL
     var following by remember { mutableStateOf(true) }
@@ -85,6 +90,19 @@ fun ConversationPane(
     val inCard = cards.firstOrNull()?.id
     val carded = cards.mapTo(HashSet()) { it.ask.id }
     val (rows, asks) = remember(store.items, carded, session.isAgent) { oneRowEach(store.items, carded, session.isAgent) }
+    // A program on its way. Not beside a card, which says already what it waits for.
+    val starting = model.startingName(store.ref)
+    var late by remember { mutableStateOf(false) }
+    LaunchedEffect(starting != null) {
+        late = false
+        if (starting != null) {
+            delay(5_000)
+            late = true
+        }
+    }
+    val announced = starting?.takeIf { cards.isEmpty() }
+    // An agent says it works, unless something waits or a card still says "Allowed": never both.
+    val since = (session.state as? SessionState.Working)?.since?.takeIf { session.isAgent && cards.isEmpty() }
     // Newest first, so that the end stays put when the keyboard or a card takes room.
     val items = rows.asReversed()
     val folders = remember(store.items) {
@@ -101,7 +119,7 @@ fun ConversationPane(
             .collect { (scrolling, atEnd) -> if (scrolling) following = atEnd else if (atEnd) following = true }
     }
     // Asked for before the list is measured, so that a new line is never shown a frame late.
-    DisposableEffect(store.changes, store.sending.size) {
+    DisposableEffect(store.changes, store.sending.size, announced != null, since != null) {
         if (following && !list.isScrollInProgress) list.requestScrollToItem(0)
         onDispose {}
     }
@@ -115,12 +133,13 @@ fun ConversationPane(
     LaunchedEffect(store.changes) { store.seen() }
 
     // Nothing yet: the Start buttons take the conversation's place.
-    val empty = store.loaded && rows.isEmpty() && cards.isEmpty() && store.sending.isEmpty()
+    val empty = store.loaded && rows.isEmpty() && cards.isEmpty() && store.sending.isEmpty() &&
+        starting == null && since == null
 
     Column(modifier) {
         Column(Modifier.weight(1f).fillMaxWidth()) {
             // What runs on under a card fades out above it.
-            Box(Modifier.weight(1f).fillMaxWidth().fadeBottom(cards.isNotEmpty())) {
+            Box(Modifier.fillMaxSize().fadeBottom(cards.isNotEmpty())) {
                 if (empty) {
                     Empty(session, commands)
                 } else {
@@ -133,6 +152,10 @@ fun ConversationPane(
                         // Room for the fade, so that the newest line is never in it.
                         contentPadding = PaddingValues(top = Space.s, bottom = if (cards.isEmpty()) Space.s else Space.l),
                     ) {
+                        announced?.let { name ->
+                            item("line-starting") { StartingLine(name, late) { model.wantTerminal = store.ref } }
+                        }
+                        since?.let { item("line-working") { WorkingLine(Words.name(res, session), it) } }
                         items(store.sending.asReversed(), key = { "sending-${it.id}" }) { SendingView(store, it) }
                         items(items, key = { it.id }, contentType = { it.what::class }) { item ->
                             ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
@@ -156,7 +179,8 @@ fun ConversationPane(
         ProblemLine(model)
         // The row folds away while reading back, and comes back at the end.
         AnimatedVisibility(
-            (following || WindowInsets.isImeVisible) && !cramped(),
+            // Nor before what is starting is there to take a command.
+            starting == null && (following || WindowInsets.isImeVisible) && !cramped(),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -174,6 +198,7 @@ fun ConversationPane(
                 mono = shell,
                 working = session.working && session.isAgent,
                 canQueue = session.canQueue,
+                ready = starting == null,
             )
         }
     }

@@ -137,6 +137,9 @@ class AppModel(
 
     private val stores = HashMap<SessionRef, ConversationStore>()
 
+    /** What this phone just started, by session, until that program is in front there. */
+    private val onTheWay = mutableStateMapOf<SessionRef, String>()
+
     /** The account as the core last told it. */
     var account by mutableStateOf(AccountCard(null, emptyList(), emptyList()))
         private set
@@ -164,6 +167,7 @@ class AppModel(
         MachinesRelay(
             list = {
                 machines = it
+                arrived()
                 WebStores.keepOnly(it.map { card -> card.machine.id }.toSet(), prefs)
             },
             over = ::askOver,
@@ -189,6 +193,29 @@ class AppModel(
     }
 
     // Looking things up.
+
+    /**
+     * The name of a program that is on its way in a session: started from this phone and not yet in
+     * front, or an agent in front that hasn't said what it can do. Claude Code is so until its
+     * question about a new folder is answered.
+     */
+    fun startingName(ref: SessionRef): String? {
+        val session = session(ref)
+        if (session != null && session.isAgent && session.commands.isEmpty()) return Words.name(context.resources, session)
+        val app = onTheWay[ref]?.takeUnless { session != null && inFront(it, session) } ?: return null
+        return card(ref.machine)?.apps?.firstOrNull { it.id == app }?.name
+    }
+
+    /** An alias reports the program that it runs, not its own name. */
+    private fun inFront(app: String, session: Session) =
+        if (app.startsWith("alias/")) session.app != "shell" else session.app == app
+
+    /** What has been seen in front is not starting any more, also once it has gone again. */
+    private fun arrived() {
+        for ((ref, app) in onTheWay.toMap()) {
+            if (session(ref)?.let { inFront(app, it) } == true) onTheWay.remove(ref)
+        }
+    }
 
     val hasMachines get() = machines.isNotEmpty()
 
@@ -358,6 +385,7 @@ class AppModel(
                 folder?.let { prefs.setLastFolder(machine, it) }
                 prefs.setLastApp(machine, app.orEmpty())
                 if (machine == newest) welcome = false
+                expect(SessionRef(machine, session), app)
                 // Whoever put the sheet away meanwhile finds the session in the list.
                 if (newSession === asked) {
                     newSession = null
@@ -369,6 +397,20 @@ class AppModel(
             } finally {
                 starting = null
             }
+        }
+    }
+
+    private fun expect(ref: SessionRef, app: String?) {
+        // An alias for something that is no agent may be done before it is ever seen in front.
+        val plain = app == null || app == "shell" ||
+            app.startsWith("alias/") && card(ref.machine)?.apps?.firstOrNull { it.id == app }?.agent != true
+        if (plain) return
+        onTheWay[ref] = app!!
+        arrived()
+        // A program that ended at once never shows in front. What it printed does.
+        scope.launch {
+            delay(10_000)
+            onTheWay.remove(ref)
         }
     }
 
