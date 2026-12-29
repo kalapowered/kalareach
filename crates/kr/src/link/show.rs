@@ -55,8 +55,12 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                     lines += 1;
                     left(until);
                 }
-                Some(PairNews::Paired { name }) => {
+                Some(PairNews::Paired { name, asks }) => {
                     println!("\r\x1b[2K  {name} is paired.");
+                    if asks {
+                        println!("\n  macOS asks now if kr may open your folders. Click Allow, so that");
+                        println!("  sessions from your phone can open your files.");
+                    }
                     return ExitCode::SUCCESS;
                 }
                 Some(PairNews::Trouble { text }) => {

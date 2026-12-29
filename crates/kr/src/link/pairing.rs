@@ -4,6 +4,7 @@
 //! by the next when it dies.
 
 use super::Link;
+use crate::system;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::{Intro, IntroError, LIVES, NewPhone, Offer, Tried};
 use kr_wire::closed;
@@ -33,6 +34,9 @@ pub enum PairNews {
     },
     Paired {
         name: String,
+        /// macOS has a question on the screen about the person's folders.
+        #[serde(default)]
+        asks: bool,
     },
     Trouble {
         text: String,
@@ -186,7 +190,9 @@ pub async fn show(link: Link, news: mpsc::Sender<PairNews>) {
         let _ = timeout(Duration::from_secs(5), intro.withdraw(&link.inner.key, &label)).await;
         match ending {
             Ending::Paired(phone) => {
-                let _ = news.send(PairNews::Paired { name: phone.name }).await;
+                // The person is at this computer now, so it can ask them something.
+                let asks = system::ask_for_folders().await;
+                let _ = news.send(PairNews::Paired { name: phone.name, asks }).await;
                 return;
             }
             Ending::Dead if !replaced => {}

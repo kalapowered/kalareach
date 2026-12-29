@@ -217,6 +217,8 @@ pub(super) struct Start {
     /// Output before this offset was printed before this task came.
     pub old: u64,
     pub from_window: bool,
+    /// The main process started it, so macOS takes what runs in it for `kr`.
+    pub by_kr: bool,
     pub resumed: Option<stash::Resumed>,
     pub startup: Option<String>,
 }
@@ -244,6 +246,7 @@ pub(super) struct Task {
     marked: bool,
     old: u64,
     from_window: bool,
+    by_kr: bool,
     /// What the module for this program said that it needs to go on.
     resume: Option<(String, Vec<u8>)>,
     startup: Option<String>,
@@ -315,6 +318,7 @@ impl Task {
             marked,
             old: start.old,
             from_window: start.from_window,
+            by_kr: start.by_kr,
             resume,
             startup: start.startup,
             startup_at,
@@ -436,14 +440,20 @@ impl Task {
                         live.info.active = since;
                         live.restored = false;
                     });
+                    let command_line = line.clone();
                     self.command =
                         Some(Running { line, since: Instant::now(), interactive: false });
                     self.tries = 3;
+                    self.explain_folders(command_line, false);
                     self.describe();
                 }
                 Mark::Ended { exit } => {
                     if let Some(command) = self.command.take() {
-                        self.command_ended(&command, exit.is_some_and(|exit| exit != 0));
+                        let failed = exit.is_some_and(|exit| exit != 0);
+                        self.command_ended(&command, failed);
+                        if failed {
+                            self.explain_folders(command.line, true);
+                        }
                     }
                 }
                 Mark::Prompt => {
@@ -474,6 +484,18 @@ impl Task {
                 Mark::Title(_) | Mark::Bell | Mark::FullScreen(_) | Mark::Gave(_) => {}
             }
         }
+    }
+
+    /// A command in a session that `kr` started can wait for, or be refused by, a question that
+    /// macOS puts to `kr`. Then the conversation says so.
+    fn explain_folders(&self, line: String, failed: bool) {
+        let Some(info) = self.by_kr.then(|| self.cx.info()).flatten() else { return };
+        let cx = self.cx.clone();
+        tokio::spawn(async move {
+            if let Some(text) = system::why_no_folder(info.folder.as_ref(), &line, failed).await {
+                cx.put(format!("folder-{}", now()), What::Note { text, bad: false });
+            }
+        });
     }
 
     fn command_ended(&mut self, command: &Running, failed: bool) {

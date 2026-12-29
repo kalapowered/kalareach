@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The places that macOS asks about before a program may open them. What runs in a session that the
+//! main process started counts as `kr`, so the question names `kr`, and the program waits until
+//! somebody at the Mac answers it. Elsewhere nothing here does anything.
+
+use crate::paths;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
+
+/// The folders that nearly everybody has files in.
+const USUAL: [&str; 3] = ["Documents", "Desktop", "Downloads"];
+
+/// A listing that no question holds is done well before this.
+const AT_ONCE: Duration = Duration::from_secs(1);
+
+#[derive(PartialEq, Eq)]
+enum Access {
+    Open,
+    /// The person said no.
+    Refused,
+    /// macOS has a question on the screen.
+    Asking,
+}
+
+/// Has macOS ask about the usual folders, one after the other. Call it while the person is at the
+/// computer. Says whether a question is on the screen now.
+pub async fn ask_for_folders() -> bool {
+    cfg!(target_os = "macos")
+        && access(USUAL.map(|name| paths::home().join(name)).to_vec()).await == Access::Asking
+}
+
+/// Why a command waits or failed: it runs in, or names, a place that `kr` may not open. `failed`
+/// says which of the two it is.
+pub async fn why_no_folder(folder: &Path, line: &str, failed: bool) -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    for (place, name) in places(&paths::home(), folder, line) {
+        match access(vec![place]).await {
+            Access::Asking if !failed => {
+                return Some(format!(
+                    "Your Mac is asking whether kr may open {name}. This waits until somebody \
+                     answers there."
+                ));
+            }
+            Access::Refused if failed => {
+                return Some(format!(
+                    "macOS doesn't let kr open {name}. To change that, on the Mac open System \
+                     Settings, Privacy & Security, Files & Folders, and turn it on for kr."
+                ));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Lists the folders on a thread of its own: a question can hold it for hours, and the end of the
+/// main process must not wait for that.
+async fn access(folders: Vec<PathBuf>) -> Access {
+    let (done, listed) = oneshot::channel();
+    std::thread::spawn(move || {
+        // EPERM is macOS saying no. A folder that its own permissions close says something else.
+        let refused = folders
+            .iter()
+            .filter(|folder| std::fs::read_dir(folder).is_err_and(|e| e.raw_os_error() == Some(1)))
+            .count();
+        let _ = done.send(refused);
+    });
+    match timeout(AT_ONCE, listed).await {
+        Ok(Ok(0)) => Access::Open,
+        Ok(_) => Access::Refused,
+        Err(_) => Access::Asking,
+    }
+}
+
+/// The places that macOS asks about which a command reaches for, each with what to call it.
+fn places(home: &Path, folder: &Path, line: &str) -> Vec<(PathBuf, String)> {
+    let words = line.split([' ', '\t', ';', '|', '&', '<', '>', '(', ')', '=']);
+    let named = words.filter_map(|word| {
+        let word = word.trim_matches(['"', '\'']);
+        let under_home = ["~", "$HOME", "${HOME}"].iter().find_map(|start| {
+            let rest = word.strip_prefix(start)?;
+            (rest.is_empty() || rest.starts_with('/'))
+                .then(|| home.join(rest.trim_start_matches('/')))
+        });
+        (!word.is_empty() && !word.starts_with('-'))
+            .then(|| under_home.unwrap_or_else(|| folder.join(word)))
+    });
+    let mut places: Vec<(PathBuf, String)> = Vec::new();
+    for path in named.chain([folder.to_path_buf()]) {
+        if let Some(place) = place(home, &resolved(&path))
+            && !places.contains(&place)
+        {
+            places.push(place);
+        }
+    }
+    places
+}
+
+/// The place that a path is in, if macOS asks about that one.
+fn place(home: &Path, path: &Path) -> Option<(PathBuf, String)> {
+    let part = |path: &Path, at: usize| {
+        path.components().nth(at).map(|part| part.as_os_str().to_string_lossy().into_owned())
+    };
+    if let Ok(rest) = path.strip_prefix(home) {
+        let first = part(rest, 0)?;
+        if USUAL.contains(&first.as_str()) {
+            return Some((home.join(&first), format!("your {first} folder")));
+        }
+        return match (first.as_str(), part(rest, 1)?.as_str()) {
+            ("Library", "Mobile Documents") => {
+                Some((home.join("Library/Mobile Documents"), "iCloud Drive".to_owned()))
+            }
+            ("Library", "CloudStorage") => {
+                let name = part(rest, 2)?;
+                let place = home.join("Library/CloudStorage").join(&name);
+                Some((place, format!("the folder {name}")))
+            }
+            _ => None,
+        };
+    }
+    let name = part(path.strip_prefix("/Volumes").ok()?, 0)?;
+    let place = Path::new("/Volumes").join(&name);
+    // The computer's own disk is there too, as a link.
+    let disk = std::fs::symlink_metadata(&place).is_ok_and(|found| !found.is_symlink());
+    disk.then(|| (place, format!("the disk {name}")))
+}
+
+/// Without `.` and `..`, and without looking at the disk, which could bring up the question.
+fn resolved(path: &Path) -> PathBuf {
+    let mut resolved = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            part => resolved.push(part),
+        }
+    }
+    resolved
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_places_that_a_command_reaches_for() {
+        let home = Path::new("/Users/riley");
+        let named = |folder: &str, line: &str| {
+            places(home, Path::new(folder), line).into_iter().map(|p| p.1).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            named("/Users/riley", "ls ~/Desktop 'Documents/a'"),
+            ["your Desktop folder", "your Documents folder"]
+        );
+        assert_eq!(named("/Users/riley/Downloads/x", "make"), ["your Downloads folder"]);
+        assert_eq!(named("/Users/riley/Documents", "cd .."), ["your Documents folder"]);
+        assert!(named("/Users/riley", "git status -s").is_empty());
+        assert!(named("/tmp", "cat ../Users/nobody/Desktop").is_empty());
+    }
+}

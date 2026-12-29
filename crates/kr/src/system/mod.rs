@@ -4,6 +4,7 @@
 
 mod awake;
 mod env;
+mod folders;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -18,6 +19,7 @@ mod windows;
 
 pub use awake::{Awake, keep_awake};
 pub use env::environment;
+pub use folders::{ask_for_folders, why_no_folder};
 pub use service::{ensure_main, install_service, remove_service};
 pub use terminal::{can_open_windows, forget_window, open_window, remember_terminal};
 #[cfg(unix)]
