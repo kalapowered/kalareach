@@ -5,6 +5,7 @@
 
 package to.kala.reach.ui.session
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -183,6 +184,17 @@ private fun TopBar(
     val next = stringResource(R.string.next_session)
     val previous = stringResource(R.string.previous_session)
 
+    // With large text the two names of the switch leave the title no room: they get a line of their
+    // own.
+    val stacked = LocalDensity.current.fontScale >= 1.3f
+    val switch = @Composable { place: Modifier ->
+        Segmented(
+            listOf(stringResource(R.string.conversation), stringResource(R.string.terminal)),
+            if (terminal) 1 else 0,
+            { show(it == 1) },
+            place,
+        )
+    }
     Row(Modifier.fillMaxWidth().padding(horizontal = Space.xxs), verticalAlignment = Alignment.CenterVertically) {
         IconAction(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back), { model.go(Go.Back) })
         Box(Modifier.weight(1f)) {
@@ -250,14 +262,12 @@ private fun TopBar(
                 )
             }
         }
-        Spacer(Modifier.width(Space.xs))
-        Segmented(
-            listOf(stringResource(R.string.conversation), stringResource(R.string.terminal)),
-            if (terminal) 1 else 0,
-            { show(it == 1) },
-            Modifier.padding(end = Space.xs),
-        )
+        if (!stacked) {
+            Spacer(Modifier.width(Space.xs))
+            switch(Modifier.padding(end = Space.xs))
+        }
     }
+    if (stacked) switch(Modifier.padding(start = Space.page, bottom = Space.xs))
     HorizontalDivider(color = p.lineSoft)
     ending?.let { stops ->
         Confirm(

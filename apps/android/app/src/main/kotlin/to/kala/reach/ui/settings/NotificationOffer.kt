@@ -4,6 +4,8 @@
 
 package to.kala.reach.ui.settings
 
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.rememberModalBottomSheetState
 import to.kala.reach.design.KalaSheet
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextAlign
@@ -39,6 +41,7 @@ import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.push.PushSetup
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationOffer(model: AppModel) {
     val p = kala
@@ -58,7 +61,8 @@ fun NotificationOffer(model: AppModel) {
         done()
         PushSetup.refresh(context, model)
     }
-    KalaSheet(onDismiss = ::notNow) {
+    // Open in full: with large text half a screen would hide the way to say no.
+    KalaSheet(onDismiss = ::notNow, state = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = Space.page).testTag("notification-offer"),
             horizontalAlignment = Alignment.CenterHorizontally,

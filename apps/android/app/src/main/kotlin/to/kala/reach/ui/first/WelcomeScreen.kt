@@ -4,6 +4,7 @@
 
 package to.kala.reach.ui.first
 
+import androidx.compose.ui.platform.LocalDensity
 import to.kala.reach.design.TouchTarget
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.FlowRow
@@ -178,6 +179,8 @@ private fun InstallStep() {
         CodeBlock(Modifier.fillMaxWidth(), scroll = false) {
             // Never broken before "| sh": the address starts its own line.
             val cut = command.indexOf("https://")
+            // All of the line has to be there, so with large text it shrinks further than the text does.
+            val least = with(LocalDensity.current) { 9.dp.toSp() }
             Column {
                 listOf(command.substring(0, cut).trim(), command.substring(cut)).forEach { line ->
                     BasicText(
@@ -185,16 +188,15 @@ private fun InstallStep() {
                         style = Type.mono.copy(color = p.blockText),
                         maxLines = 1,
                         softWrap = false,
-                        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 14.sp),
+                        autoSize = TextAutoSize.StepBased(minFontSize = least, maxFontSize = 14.sp),
                     )
                 }
             }
         }
         Spacer(Modifier.height(Space.s))
         // Moved left by the button's padding, so that the share sign lines up with the block.
-        Row(Modifier.offset(x = -Space.xs)) {
+        FlowRow(Modifier.offset(x = -Space.xs), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
             TextAction(stringResource(R.string.send_to_computer), { share(context, command) }, icon = Icons.Rounded.Share)
-            Spacer(Modifier.width(Space.s))
             TextAction(
                 stringResource(if (copied) R.string.copied else R.string.copy),
                 {
