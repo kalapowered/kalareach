@@ -81,6 +81,8 @@ def prepare():
 model_reasoning_effort = "low"
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
+# The questions are for the person here: own_reviewer covers Codex's own reviewer.
+approvals_reviewer = "user"
 check_for_update_on_startup = false
 
 # Off unless it is asked for.
@@ -453,10 +455,8 @@ def pickers(r):
     def now(command, value):
         wait(f"{command} to be {value}", lambda: r.button(command)["does"].get("now") == value, 30)
 
-    # What Codex began with: it asks the person, or has its own reviewer do so.
     began = wait("its permissions", lambda: r.button("codex/permissions"), 30)["does"].get("now")
-    print(f"      began with {began}", flush=True)
-    assert began in ("default", "auto-review")
+    assert began == "default", began
     model = r.button("codex/model")["does"]
     other = next(c["id"] for c in model["choices"] if c["id"] != model["now"])
     r.press("codex/model", other)
@@ -731,6 +731,33 @@ def made_files(r):
     leave_codex(r)
 
 
+def own_reviewer(r):
+    """What Codex does when nothing is set shows on the phone, and it asks once told to there."""
+    own = os.path.join(base, "nothing-set")
+    shutil.copytree(os.path.join(codex_home, "rules"), os.path.join(own, "rules"))
+    try:
+        shutil.copy2(os.path.join(codex_home, "auth.json"), own)
+        with open(os.path.join(codex_home, "config.toml")) as file:
+            config = file.read().replace('approvals_reviewer = "user"\n', "")
+        with open(os.path.join(own, "config.toml"), "w") as file:
+            file.write(config)
+        keys(f"cd '{work}' && clear && CODEX_HOME='{own}' codex", "Enter")
+        wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+        began = wait("its permissions", lambda: r.button("codex/permissions"), 30)["does"].get("now")
+        print(f"      began with {began}", flush=True)
+        # Codex's own choice: from 0.180.0 its reviewer answers, and no question reaches anybody.
+        assert began in ("default", "auto-review")
+        r.press("codex/permissions", "default")
+        wait("Ask for approval", lambda: r.button("codex/permissions")["does"]["now"] == "default", 30)
+        ask = r.touch("f.txt")
+        r.answer(ask, {"is": "allow"})
+        wait("f.txt", lambda: r.there("f.txt"))
+        r.settle()
+        leave_codex(r)
+    finally:
+        shutil.rmtree(own)
+
+
 def no_pushary_hook(r):
     """A hook that Pushary installed gets no key from Codex, so it can't ask beside us."""
     seen = os.path.join(base, "hook-key")
@@ -993,7 +1020,7 @@ STEPS = [
     send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     mid_menus,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
-    made_files, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, script,
+    made_files, own_reviewer, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, script,
     started_from_phone, server_dies,
     killed,
 ]
