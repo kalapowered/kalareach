@@ -1,21 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 # GitHub often has no Apple silicon Mac to give, and drops the job of `iphone` after a quarter of an
-# hour without having run it. This starts it again, at most every twenty minutes.
+# hour without having run it. This starts it again, at most every twenty minutes. GitHub runs a
+# schedule late or not at all when it is busy, so the end of such a run starts this too.
 name: retry
 
 on:
   schedule:
     - cron: "9,29,49 * * * *"
   workflow_dispatch:
+  workflow_run:
+    workflows: [iphone]
+    branches: [main]
+    types: [completed]
 
 permissions:
   contents: read
 
 jobs:
   iphone:
-    if: github.repository == 'kalapowered/kalareach'
+    if: github.repository == 'kalapowered/kalareach' && github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: write # to start the job again
@@ -25,6 +30,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      # A quarter of an hour has passed by the time GitHub gives up, so this makes twenty minutes.
+      - if: github.event_name == 'workflow_run'
+        run: sleep 300
       - run: scripts/retry-dropped.sh
         env:
           GH_TOKEN: ${{ github.token }}
