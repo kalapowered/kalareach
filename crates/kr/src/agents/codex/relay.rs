@@ -7,7 +7,6 @@
 //! The screen speaks WebSocket, the server one JSON object per line. One task owns all of the state
 //! and never waits for anybody.
 
-use super::asks;
 use super::link::{Down, Thread, Up};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value, json};
@@ -393,7 +392,7 @@ impl Relay {
             }
             match message.get("id") {
                 // Only what waits for a person: the server says when such a request is done.
-                Some(id) if asks::persons(&method) => {
+                Some(id) if persons(&method) => {
                     self.pending.insert(id.to_string(), message.clone());
                 }
                 Some(_) => {}
@@ -589,6 +588,19 @@ impl Relay {
             self.main = None;
         }
     }
+}
+
+/// Whether a request of the server's waits for a person. The server says when one of these is
+/// done, and not so for its others.
+fn persons(method: &str) -> bool {
+    matches!(
+        method,
+        "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "item/permissions/requestApproval"
+            | "item/tool/requestUserInput"
+            | "mcpServer/elicitation/request"
+    )
 }
 
 fn same_folder(one: &str, other: &str) -> bool {

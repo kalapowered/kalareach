@@ -48,7 +48,7 @@ struct Follow {
     /// The conversation that is shown.
     thread: Option<String>,
     /// Another conversation was shown before, so the next one starts with a note.
-    switched: u32,
+    switched: bool,
     note: bool,
     folder: String,
     since: Option<u64>,
@@ -82,7 +82,7 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         shared,
         instance: String::new(),
         thread: None,
-        switched: 0,
+        switched: false,
         note: false,
         folder: String::new(),
         since: None,
@@ -207,7 +207,7 @@ impl Follow {
         let Some(thread) = thread else {
             self.let_go_of_the_history();
             if self.thread.take().is_some() {
-                self.switched += 1;
+                self.switched = true;
             }
             self.shared.state().thread = None;
             self.since = None;
@@ -219,9 +219,9 @@ impl Follow {
         if new {
             self.let_go_of_the_history();
             if self.thread.is_some() {
-                self.switched += 1;
+                self.switched = true;
             }
-            self.note = self.switched > 0;
+            self.note = self.switched;
             self.going.clear();
             self.dirty.clear();
             self.words.clear();
@@ -314,8 +314,8 @@ impl Follow {
                         (false, Some(name)) => format!("Resumed: {name}"),
                         (false, None) => "Resumed an earlier conversation".to_owned(),
                     };
-                    let id = format!("switch-{}", self.switched);
-                    self.cx.put(id, What::Note { text, bad: false });
+                    // Not a count: a later Codex in this session would write over the note.
+                    self.cx.put(self.shared.message_id(), What::Note { text, bad: false });
                 }
                 for item in &items {
                     let done = item["status"] != "inProgress";

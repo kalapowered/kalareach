@@ -29,19 +29,6 @@ pub enum Kind {
     Terminal,
 }
 
-/// Whether a request of the server's waits for a person. The server says when one of these is
-/// done, and not so for its others.
-pub fn persons(method: &str) -> bool {
-    matches!(
-        method,
-        "item/commandExecution/requestApproval"
-            | "item/fileChange/requestApproval"
-            | "item/permissions/requestApproval"
-            | "item/tool/requestUserInput"
-            | "mcpServer/elicitation/request"
-    )
-}
-
 /// What to show for a request of the server's. `item` is the item that it is about, and `folder`
 /// the conversation's. Nothing for a request that isn't a person's to answer.
 pub fn ask(
