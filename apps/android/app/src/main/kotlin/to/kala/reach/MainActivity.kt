@@ -21,6 +21,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Nothing of another app's is drawn over Allow.
+        window.setHideOverlayWindows(true)
         val app = application as ReachApp
         val made = runCatching { app.model(intent.getStringExtra("fake")) }
         model = made.getOrNull()
