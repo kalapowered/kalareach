@@ -43,10 +43,10 @@ jobs:
       contents: write
       pull-requests: write
       actions: write
-    # One of these waits for the checks of a pull request at a time.
+    # One of these waits for the checks of a pull request at a time. A later one queues behind it.
     concurrency:
       group: cla-sign-${{ github.event.issue.number }}-${{ github.event.comment.user.id }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -61,12 +61,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PULL: ${{ github.event.issue.number }}
         run: |
-          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL" --jq .head.sha)
-          run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow check.yml --commit "$head" \
-            --event pull_request --limit 1 --json databaseId --jq '.[0].databaseId')
-          [ -n "$run" ] || exit 0
-          # A job runs again only when its run is over. Asked once a minute, to spare the limit.
+          # A job runs again only when its run is over. Asked once a minute, to spare the limit,
+          # and always about the newest commit: an older run would take the newer one's place.
           for _ in $(seq 40); do
+            head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL" --jq .head.sha)
+            run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow check.yml --commit "$head" \
+              --event pull_request --limit 1 --json databaseId --jq '.[0].databaseId')
+            [ -n "$run" ] || exit 0
             state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)
             [ "$state" != completed ] || break
             sleep 60
