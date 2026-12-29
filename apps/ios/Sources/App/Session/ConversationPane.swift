@@ -312,6 +312,9 @@ private struct ItemList: View {
             }
             .animation(Motion.fade, value: !atEnd || unread)
         }
+        // A list that was made empty and filled a moment later now and then stayed on its first
+        // message. Made anew with what has arrived, it opens at the end.
+        .id(store.loaded)
     }
 
     private var toEndButton: some View {
