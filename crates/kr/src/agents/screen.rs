@@ -183,7 +183,8 @@ impl Screen {
         let page = count >= usize::from(view.dimensions().rows) / 2;
         let key = |key| key_bytes(key, view.app_cursor()).unwrap_or_default();
         let bytes: Vec<u8> = match self.nano {
-            Some(state) if page || state.prompt == nano::Prompt::Help => {
+            // pico has no key that moves the text by a line, so a pull turns its page.
+            Some(state) if page || state.pico || state.prompt == nano::Prompt::Help => {
                 (if back { "\x19" } else { "\x16" }).into()
             }
             Some(state) if !state.pico => {
