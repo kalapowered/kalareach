@@ -849,6 +849,44 @@ def queue_after(r):
     check(len(mine) == 1 and not mine[0].get("queued"), f"my message once, not queued: {mine}")
 
 
+def held(r):
+    """Stop with messages waiting: nothing sends them until a phone says so."""
+    mark = r.place()
+    r.say("Without any tool, write out the numbers from 1 to 1500 as words, one per line.")
+    r.wait("working", lambda: r.state() == "working", 15)
+    time.sleep(3)
+    r.say("Reply with the word PINEAPPLE.")
+    r.say("Reply with the word COCONUT.")
+
+    def mine(word):
+        return [i for i in r.items() if i["place"] > mark and word in json.dumps(i["what"])]
+
+    r.wait("both queued", lambda: mine("PINEAPPLE") and mine("COCONUT"), 10)
+    check(r.call(do="run", session=r.session, front=r.info().get("front", 0),
+                 command="claude/stop")["got"] == "done", "stop")
+
+    def waiting():
+        items = mine("PINEAPPLE") + mine("COCONUT")
+        return items if all(i["what"].get("held") for i in items) else None
+
+    first, second = r.wait("both held", waiting, 15)
+    time.sleep(8)
+    check(waiting() and "PINEAPPLE" not in r.said_by_claude(mark), "nothing sent them by itself")
+
+    def press(command, item):
+        return r.call(do="run", session=r.session, front=r.info().get("front", 0),
+                      command=command, value=item["id"])
+
+    check(press("held/delete", second)["got"] == "done", "delete")
+    check(press("held/send", second)["got"] == "no", "a deleted one can't be sent")
+    check(press("held/send", first)["got"] == "done", "send")
+    r.wait("the reply", lambda: "PINEAPPLE" in r.said_by_claude(mark), 60)
+    r.finished()
+    sent = mine("PINEAPPLE")[0]
+    check(sent["id"] == first["id"] and not sent["what"].get("held"), f"the same item: {sent}")
+    check("COCONUT" not in r.said_by_claude(mark), "the deleted one never ran")
+
+
 def no_pushary(r):
     """Claude Code in a session can't ask through Pushary, and its hooks get no key for it. Claude's
     own shell may have the key, because it reads the person's start files again."""
@@ -1541,7 +1579,7 @@ def quit(r):
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
-         question, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
+         question, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_after, held, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
          own_command, printed, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
          autocompact_notice, killed_midway, quit]
 

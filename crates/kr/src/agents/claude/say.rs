@@ -15,7 +15,7 @@ use tokio::time::{Instant, sleep};
 /// the person.
 const PIECE: usize = 64;
 /// How long Claude Code may take to draw what was typed.
-const DRAW: Duration = Duration::from_secs(2);
+pub(super) const DRAW: Duration = Duration::from_secs(2);
 /// How long it may take to clear its prompt, or to end, once it has Enter.
 const TAKE: Duration = Duration::from_secs(5);
 
@@ -199,7 +199,7 @@ pub async fn code(cx: &Cx, screen: &Screen, code: &str) -> Got {
 }
 
 /// Looks at the screen until it says so, for no longer than `most`.
-async fn until(screen: &Screen, most: Duration, so: impl Fn(&[String]) -> bool) -> bool {
+pub(super) async fn until(screen: &Screen, most: Duration, so: impl Fn(&[String]) -> bool) -> bool {
     let end = Instant::now() + most;
     while !so(&screen.rows()) {
         if Instant::now() > end {

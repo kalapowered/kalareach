@@ -92,6 +92,11 @@ pub enum Msg {
     /// Goes on where the follower of an earlier main process was.
     Restore(Vec<u8>),
     Shown,
+    /// A held message that was sent from a phone and not taken: it is held again.
+    Unsent {
+        id: String,
+        text: String,
+    },
     /// An ask is over, with what it came to if that is known.
     AskOver {
         ask: String,
@@ -210,6 +215,8 @@ pub struct Follow {
     mode_since: Instant,
     /// The screen alone says that Claude Code works: it summarises the conversation at rest.
     pub(super) summarising: bool,
+    /// The files of a phone's last messages, by their words: a held one is sent with its own.
+    pub(super) sent_files: Vec<(String, Vec<String>)>,
     pub(super) bypass: bool,
     pub(super) catalog: Catalog,
     asked_catalog: bool,
@@ -266,6 +273,7 @@ impl Follow {
             chosen_mode: String::new(),
             mode_since: Instant::now(),
             summarising: false,
+            sent_files: Vec::new(),
             bypass: false,
             catalog: Catalog::default(),
             asked_catalog: false,
@@ -343,6 +351,12 @@ impl Follow {
                 self.send_code(&text, &files, done);
             }
             Msg::Say { text, files, when, done } => {
+                if !files.is_empty() {
+                    self.sent_files.push((text.trim().to_owned(), files.clone()));
+                    if self.sent_files.len() > 32 {
+                        self.sent_files.remove(0);
+                    }
+                }
                 self.waiting.push(Pending { text, files, when, done, since: Instant::now() });
                 self.deliver();
             }
@@ -357,6 +371,10 @@ impl Follow {
             Msg::Restore(blob) => self.restore(&blob),
             Msg::Shown => self.palette(),
             Msg::AskOver { ask, reply } => self.ask_over(ask, reply),
+            Msg::Unsent { id, text } => {
+                let held = self.reading.hold(id, text, now());
+                self.put(held);
+            }
             Msg::Catalog(catalog) => {
                 self.catalog = catalog;
                 self.palette();

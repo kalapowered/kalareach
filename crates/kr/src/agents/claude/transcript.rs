@@ -61,6 +61,8 @@ pub struct Reading {
     queued: Vec<(String, String)>,
     /// Those that have left the queue. Their own records follow, and are the same items.
     dequeued: Vec<(String, String)>,
+    /// Those that went back to the box, as after a stop: nothing sends them by itself.
+    held: Vec<(String, String)>,
     /// When the person's last message was written.
     pub asked_at: u64,
     /// The last message of the person, which an attached picture's record comes after.
@@ -200,9 +202,13 @@ impl Reading {
         if self.queued.iter().any(|(_, waiting)| *waiting == text) {
             return self.delivered(&text, at, out);
         }
-        let waited = self.dequeued.iter().position(|(_, waiting)| *waiting == text);
-        let waited = waited.map(|at| self.dequeued.remove(at).0);
-        let id = waited.unwrap_or_else(|| id.to_owned());
+        // All that was held, sent from the box in one go.
+        let held: Vec<&str> = self.held.iter().map(|(_, text)| text.as_str()).collect();
+        if held.len() > 1 && held.join("\n") == text {
+            out.extend(self.held.drain(..).map(|(id, text)| said(&id, at, text, false)));
+            return;
+        }
+        let id = self.known(&text).unwrap_or_else(|| id.to_owned());
         self.asked_at = at;
         self.last = Some((id.clone(), text.clone(), Vec::new()));
         out.push(said(&id, at, text, false));
@@ -418,9 +424,10 @@ impl Reading {
         }
     }
 
-    /// What goes on in the background outlasts the conversation that started it.
+    /// What goes on in the background, and what is held, outlast their conversation.
     pub fn carry(&mut self, before: Reading) {
         self.background = before.background;
+        self.held = before.held;
     }
 
     /// Claude Code is gone, and its background work with it.
@@ -484,8 +491,9 @@ impl Reading {
         let text = record["content"].as_str().unwrap_or_default().trim();
         match record["operation"].as_str() {
             Some("enqueue") if !text.is_empty() && !text.starts_with('<') => {
-                let id = format!("queued:{}", record["timestamp"].as_str().unwrap_or_default());
                 let text = as_written(text);
+                let time = record["timestamp"].as_str().unwrap_or_default();
+                let id = self.known(&text).unwrap_or_else(|| format!("queued:{time}"));
                 out.push(said(&id, at, text.clone(), true));
                 self.queued.push((id, text));
             }
@@ -497,13 +505,55 @@ impl Reading {
                 }
                 out.push(said(&id, at, text, false));
             }
-            Some("popAll") => {
-                for (id, text) in self.queued.drain(..) {
-                    out.push(said(&id, at, text, false));
-                }
+            // The words went back to the box, one record each: after a stop, or by Up at the desk.
+            Some("popAll") if !self.queued.is_empty() => {
+                let text = as_written(text);
+                let which = self.queued.iter().position(|(_, waiting)| *waiting == text);
+                let (id, text) = self.queued.remove(which.unwrap_or(0));
+                out.push(self.hold(id, text, at));
             }
             _ => {}
         }
+    }
+
+    /// The item of a message that was taken out of the queue or held, if this is one of them.
+    fn known(&mut self, text: &str) -> Option<String> {
+        for list in [&mut self.dequeued, &mut self.held] {
+            if let Some(at) = list.iter().position(|(_, known)| known == text) {
+                return Some(list.remove(at).0);
+            }
+        }
+        None
+    }
+
+    /// Whether messages wait in Claude Code's queue.
+    pub fn waits(&self) -> bool {
+        !self.queued.is_empty()
+    }
+
+    /// The item of a message that nothing sends until the person says so.
+    pub fn hold(&mut self, id: String, text: String, at: u64) -> Entry {
+        self.dequeued.retain(|(known, _)| *known != id);
+        self.held.retain(|(known, _)| *known != id);
+        self.held.push((id.clone(), text.clone()));
+        let what = What::Said { text, files: Vec::new(), queued: true, held: true };
+        entry(&id, at, what)
+    }
+
+    /// Lets a held message be sent, and gives its words. What Claude Code then writes of it is
+    /// the same item.
+    pub fn release(&mut self, id: &str) -> Option<String> {
+        let at = self.held.iter().position(|(held, _)| held == id)?;
+        let (id, text) = self.held.remove(at);
+        self.dequeued.push((id, text.clone()));
+        Some(text)
+    }
+
+    /// Drops a held message. False if there is none by that name.
+    pub fn delete(&mut self, id: &str) -> bool {
+        let before = self.held.len();
+        self.held.retain(|(held, _)| held != id);
+        self.held.len() < before
     }
 
     fn delivered(&mut self, text: &str, at: u64, out: &mut Vec<Entry>) {
@@ -693,5 +743,29 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), 2, "{ids:?}");
+    }
+
+    /// What goes back to the box is held, and sent from there it is the same item again.
+    #[test]
+    fn what_goes_back_to_the_box_is_held() {
+        let at = "2026-12-29T23:42:42.000Z";
+        let text = "what is 8+8?";
+        let operation = |operation: &str| {
+            json!({"type": "queue-operation", "operation": operation, "content": text,
+                   "timestamp": at})
+            .to_string()
+        };
+        let mut reading = Reading::default();
+        let queued = reading.line(0, &operation("enqueue")).remove(0);
+        let held = reading.line(0, &operation("popAll")).remove(0);
+        assert_eq!(held.id, queued.id);
+        assert!(matches!(held.what, What::Said { queued: true, held: true, .. }));
+        assert!(!reading.waits());
+        assert_eq!(reading.release(&held.id).as_deref(), Some(text));
+        assert!(!reading.delete(&held.id));
+        let user = json!({"type": "user", "uuid": "u", "message": {"content": text}});
+        let sent = reading.line(0, &user.to_string()).remove(0);
+        assert_eq!(sent.id, held.id);
+        assert!(matches!(sent.what, What::Said { queued: false, held: false, .. }));
     }
 }

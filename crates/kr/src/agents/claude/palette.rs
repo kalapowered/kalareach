@@ -89,6 +89,12 @@ impl Follow {
 
     pub(super) fn command(&mut self, command: &str, value: Option<&str>, done: Done) {
         let value = value.unwrap_or_default();
+        // The buttons of a message that a stop held back.
+        match command {
+            "held/send" => return self.send_held(value, done),
+            "held/delete" => return self.delete_held(value, done),
+            _ => {}
+        }
         let picker = match command {
             "claude/mode" => Some(Self::change_mode as fn(&mut Self, &str, Done)),
             "claude/model" => Some(Self::change_model as fn(&mut Self, &str, Done)),
@@ -127,16 +133,7 @@ impl Follow {
     /// the keys are in, or why they are not.
     fn press_button(&mut self, command: &str, value: &str, done: Done) {
         if command == "claude/stop" {
-            let (cx, screen) = (self.cx.clone(), self.screen.clone());
-            tokio::spawn(async move {
-                let got = match screen.type_in(&cx, b"\x1b").await {
-                    Ok(true) => Got::Done,
-                    Ok(false) => no(Why::Gone, "Claude Code isn't in front now."),
-                    Err(_) => no(Why::Gone, "This session has ended."),
-                };
-                let _ = done.send(got);
-            });
-            return;
+            return self.stop(done);
         }
         let own = ["claude/cmd/", "claude/skill/"].iter().find_map(|id| command.strip_prefix(id));
         let typed = match command {
