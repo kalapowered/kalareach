@@ -9,29 +9,38 @@ use crate::{paths, system};
 use kr_wire::{Call, Got, MachineSettings, SessionState, Why};
 use std::sync::Arc;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 /// How many folders a phone gets to choose from. A phone lists a folder's own to browse it, and a
 /// home folder has dozens: with too few, the last by name would be missing.
 const FOLDERS: usize = 200;
 
-pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call, key: Option<&str>) -> Got {
+pub(super) async fn call(
+    hub: &Arc<Hub>,
+    who: &Who,
+    call: Call,
+    key: Option<&str>,
+    by: Option<Instant>,
+) -> Got {
     match call {
         Call::Say { session, front, text, files, when } => {
-            hub.act(&session, front, Act::Say { text, files, when }).await
+            hub.act(&session, front, by, Act::Say { text, files, when }).await
         }
         Call::Run { session, front, command, value } => {
-            hub.act(&session, front, Act::Run { command, value }).await
+            hub.act(&session, front, by, Act::Run { command, value }).await
         }
-        Call::Press { session, front, keys } => hub.act(&session, front, Act::Press { keys }).await,
+        Call::Press { session, front, keys } => {
+            hub.act(&session, front, by, Act::Press { keys }).await
+        }
         // The question has a number of its own, so it doesn't matter who was in front.
         Call::Password { session, prompt, text } => {
-            hub.act(&session, 0, Act::Password { prompt, text }).await
+            hub.act(&session, 0, by, Act::Password { prompt, text }).await
         }
         Call::MoveCursor { session, front, to } => {
-            hub.act(&session, front, Act::MoveCursor { to }).await
+            hub.act(&session, front, by, Act::MoveCursor { to }).await
         }
         Call::Scroll { session, front, rows } => {
-            hub.act(&session, front, Act::Scroll { rows }).await
+            hub.act(&session, front, by, Act::Scroll { rows }).await
         }
         Call::Output { session, item } => {
             hub.mail(&session, |done| Mail::Output { item, done }).await
@@ -143,8 +152,8 @@ fn set(hub: &Hub, to: MachineSettings) -> Got {
 }
 
 impl Hub {
-    async fn act(&self, session: &str, front: u64, act: Act) -> Got {
-        self.mail(session, |done| Mail::ToFront { front, act, done }).await
+    async fn act(&self, session: &str, front: u64, by: Option<Instant>, act: Act) -> Got {
+        self.mail(session, |done| Mail::ToFront { front, by, act, done }).await
     }
 
     async fn mail(&self, session: &str, letter: impl FnOnce(Done) -> Mail) -> Got {

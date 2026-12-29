@@ -89,9 +89,18 @@ struct Control {
 
 impl Control {
     async fn call(&mut self, key: Option<&str>, call: Call) -> Got {
+        self.ask(key, None, call).await;
+        self.reply().await
+    }
+
+    async fn ask(&mut self, key: Option<&str>, within: Option<u32>, call: Call) {
         self.id += 1;
-        let request = Request { id: self.id, key: key.map(str::to_owned), within: None, call };
+        let request = Request { id: self.id, key: key.map(str::to_owned), within, call };
         send(&mut self.to, &request).await.unwrap();
+    }
+
+    /// The reply to what was asked last.
+    async fn reply(&mut self) -> Got {
         loop {
             let event = timeout(SOON, self.from.next()).await.unwrap().unwrap().unwrap();
             if let Event::Reply { id, got } = event
@@ -438,4 +447,45 @@ async fn read_all(mut from: RecvStream, into: &mut Vec<u8>) {
     while let Some(n) = timeout(SOON, from.read(&mut buf)).await.unwrap().unwrap() {
         into.extend(&buf[..n]);
     }
+}
+
+/// What waits in a session behind something slow is not typed once the phone has given up on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_in_a_session_too_long_is_not_typed() {
+    let mut machine = Machine::start();
+    let phone = Phone::pair(Phone::endpoint().await, &machine).await;
+    let mut control = phone.control().await;
+    let session = control.start_session(&mut machine).await;
+    let front = async |title: &str| {
+        let start = std::time::Instant::now();
+        loop {
+            let now = machine.status()["sessions"][0]["session"].clone();
+            if now["title"] == title {
+                return now["front"].as_u64().unwrap();
+            }
+            assert!(start.elapsed() < SOON, "{title} isn't in front: {now}");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    };
+    let say = |front, text: &str| Call::Say {
+        session: session.clone(),
+        front,
+        text: text.to_owned(),
+        files: Vec::new(),
+        when: Default::default(),
+    };
+    let at_the_shell = front("bash").await;
+    assert_eq!(control.call(None, say(at_the_shell, "sleep 30")).await, Got::Done);
+    let at_sleep = front("sleep").await;
+
+    // A program that reads nothing keeps the session busy for some seconds.
+    control.ask(None, None, say(at_sleep, "one")).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let mut other = phone.control().await;
+    let enter =
+        Call::Press { session: session.clone(), front: at_sleep, keys: vec!["enter".into()] };
+    other.ask(None, Some(1000), enter).await;
+    let Got::No { failure } = other.reply().await else { panic!("it was typed") };
+    assert_eq!(failure.text, "That got here too late, so nothing was done.");
+    control.reply().await;
 }

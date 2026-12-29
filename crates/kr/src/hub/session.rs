@@ -57,6 +57,8 @@ pub enum Mail {
     /// For the program that was in front when the person did this. Another one never gets it.
     ToFront {
         front: u64,
+        /// When whoever asked gives up.
+        by: Option<Instant>,
         act: Act,
         done: Done,
     },
@@ -1233,7 +1235,7 @@ impl Task {
         let cx = self.cx.clone();
         // Whoever asked may be gone, and that is fine.
         match mail {
-            Mail::ToFront { front, act, done } => self.act(front, act, done).await,
+            Mail::ToFront { front, by, act, done } => self.act(front, by, act, done).await,
             Mail::Unconnected { program } => {
                 if self.program.as_ref().is_some_and(|front| front.pid == program) {
                     self.unconnected = program;
@@ -1296,7 +1298,12 @@ impl Task {
         }
     }
 
-    async fn act(&mut self, front: u64, act: Act, done: Done) {
+    async fn act(&mut self, front: u64, by: Option<Instant>, act: Act, done: Done) {
+        // It waited here behind something slow, and the person was told that it didn't happen.
+        if by.is_some_and(|by| by <= Instant::now()) {
+            let _ = done.send(crate::link::too_late());
+            return;
+        }
         // The question's own number says whom it is for, more exactly than the program's does.
         if let Act::Password { prompt, text } = &act {
             let _ = done.send(self.password(*prompt, &text.0).await);

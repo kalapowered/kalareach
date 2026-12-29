@@ -52,7 +52,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::Duration;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 /// Who does something: a phone, or somebody at this machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -498,8 +498,15 @@ impl Hub {
 
     /// Does what a phone or `kr` asks for. Streams (terminal, files, ports) don't come through
     /// here. `key` is the request's own, the same when it is sent again.
-    pub async fn call(self: &Arc<Self>, who: &Who, call: Call, key: Option<&str>) -> Got {
-        call::call(self, who, call, key).await
+    /// `by` is when whoever asked gives up: what is typed isn't begun after it.
+    pub async fn call(
+        self: &Arc<Self>,
+        who: &Who,
+        call: Call,
+        key: Option<&str>,
+        by: Option<Instant>,
+    ) -> Got {
+        call::call(self, who, call, key, by).await
     }
 
     /// Saves every session with its holder, before the main process ends on purpose.
