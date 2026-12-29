@@ -45,6 +45,11 @@ fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
         let all: Vec<usize> = (0..status.phones.len()).collect();
         text.push_str(&phone_rows(&status.phones, &all, now, colours));
     }
+    if let Some(at) = status.tried {
+        let line =
+            format!("Somebody tried a pairing code that was used already, {}.", ago(at, now));
+        let _ = writeln!(text, "{}", paint(&line, Tone::Look, colours));
+    }
 
     if status.sessions.is_empty() {
         let _ = writeln!(text, "\nNothing runs here. Type kr to start a session.");
@@ -280,12 +285,14 @@ mod tests {
                 here: true,
                 this: false,
             }],
+            tried: Some(NOW - 300_000),
         };
         let expected = "\
 KalaReach is on.
 
 Phones that can get in
   1  Riley's iPhone   connected now
+Somebody tried a pairing code that was used already, 5 min ago.
 
 Sessions
   1  Claude Code  ~/code/shop  needs you for 40 s: npm install

@@ -102,6 +102,9 @@ pub struct Status {
     pub sessions: Vec<Listed>,
     pub asks: Vec<Ask>,
     pub phones: Vec<Phone>,
+    /// When somebody last brought a used pairing code, if that was in the last day.
+    #[serde(default)]
+    pub tried: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -107,7 +107,7 @@ object Notifications {
                 return
             }
             is NoteWhat.Finished -> if (!prefs.notifyFinished) return
-            is NoteWhat.Paired -> {}
+            is NoteWhat.Paired, NoteWhat.CodeUsed -> {}
             else -> if (!prefs.notifyNeeds) return
         }
         val ask = askOf(note)
@@ -351,7 +351,7 @@ object Notifications {
                 NotificationCompat.Action.Builder(0, context.getString(R.string.remove), tap(Tap.REMOVE, what.phone).service(context))
                     .setAuthenticationRequired(true)
                     .build())
-            is NoteWhat.Finished, is NoteWhat.Over, NoteWhat.Unknown -> {}
+            is NoteWhat.Finished, NoteWhat.CodeUsed, is NoteWhat.Over, NoteWhat.Unknown -> {}
         }
         return b
     }

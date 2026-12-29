@@ -31,7 +31,6 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
     let mut lines = 0;
     let mut shown = false;
     let mut until: Option<Instant> = None;
-    let mut paired = false;
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let slow = sleep(SLOW);
@@ -74,11 +73,7 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                         println!("\n  macOS asks now if kr may open your folders. Click Allow, so that");
                         println!("  sessions from your phone can open your files.");
                     }
-                    // Stays a moment: another phone that brings the code is something to hear of.
-                    println!("\n  Watching the code a little longer. Press Ctrl+C to stop.");
-                    paired = true;
-                    until = None;
-                    told = true;
+                    return ExitCode::SUCCESS;
                 }
                 Some(PairNews::Trouble { text }) => {
                     // No code works now, so there is nothing to count down.
@@ -87,7 +82,6 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                     println!("\r\x1b[2K  {text}");
                     lines += 1;
                 }
-                None if paired => return ExitCode::SUCCESS,
                 None => {
                     println!("\r\x1b[2K  KalaReach stopped before a phone was paired.");
                     return ExitCode::FAILURE;

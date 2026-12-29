@@ -196,7 +196,7 @@ fn stop_asked() -> std::io::Result<impl Future<Output = ()>> {
 /// as a phone is paired, busy or not, and on battery only if the person asked for that.
 async fn stay_awake(hub: Arc<Hub>) {
     let Some(link) = hub.link() else { return };
-    let mut paired_now = link.new_phones();
+    let mut paired_now = link.tells();
     let mut awake: Option<(bool, system::Awake)> = None;
     let (mut now, mut changes) = hub.watch();
     loop {

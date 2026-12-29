@@ -10,6 +10,7 @@ mod send;
 mod tests;
 
 use crate::hub::{Hub, Now, now};
+use crate::link::Tell;
 use crate::paths;
 use kr_net::IntroError;
 use kr_wire::push::{Note, NoteWhat};
@@ -60,15 +61,12 @@ const PAIRED: Kind = Kind { loud: true, ttl: 7 * DAY, tries: Duration::from_secs
 /// Watches the hub and pushes to the phones that don't look.
 pub async fn run(hub: Arc<Hub>) {
     let Some(link) = hub.link().cloned() else { return };
-    let new_phones = link.new_phones();
+    let tells = link.tells();
     let record = Some(paths::root().join("pushed.json"));
-    watch(Arc::new(Pusher::new(hub, send::Server::new(link), record)), new_phones).await;
+    watch(Arc::new(Pusher::new(hub, send::Server::new(link), record)), tells).await;
 }
 
-async fn watch<O: Out>(
-    pusher: Arc<Pusher<O>>,
-    mut new_phones: broadcast::Receiver<(String, String)>,
-) {
+async fn watch<O: Out>(pusher: Arc<Pusher<O>>, mut tells: broadcast::Receiver<Tell>) {
     let mut seen = Seen::default();
     let (now, mut changes) = pusher.hub.watch();
     pusher.catch_up(&mut seen, now);
@@ -84,10 +82,11 @@ async fn watch<O: Out>(
                 }
                 Err(RecvError::Closed) => return,
             },
-            phone = new_phones.recv(), if pairing => match phone {
-                Ok((phone, name)) => {
+            told = tells.recv(), if pairing => match told {
+                Ok(Tell::Paired { phone, name }) => {
                     tokio::spawn(pusher.clone().paired(phone, name));
                 }
+                Ok(Tell::CodeUsed) => pusher.code_used(),
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => pairing = false,
             },
@@ -281,6 +280,16 @@ impl<O: Out> Pusher<O> {
         }
     }
 
+    /// Tells every paired phone, the one that used the code included.
+    fn code_used(self: &Arc<Self>) {
+        let at = now();
+        let shown = Arc::new(note::code_used(&self.hub.machine(), at));
+        for phone in self.phones() {
+            let name = format!("code-{at}");
+            tokio::spawn(self.clone().deliver(phone, shown.clone(), name, PAIRED));
+        }
+    }
+
     /// Somebody looked at the finished session, or the agent went on.
     fn superseded(&self, note: &Note) -> bool {
         note.what == NoteWhat::Finished
@@ -318,7 +327,9 @@ impl<O: Out> Pusher<O> {
             };
             // Ask ids are random. Other names would tell our server which session or phone it is.
             let id = match note.what {
-                NoteWhat::Finished | NoteWhat::Paired { .. } => note::hidden(&to.pass.key, &name),
+                NoteWhat::Finished | NoteWhat::Paired { .. } | NoteWhat::CodeUsed => {
+                    note::hidden(&to.pass.key, &name)
+                }
                 _ => note::id(&name),
             };
             let push = Sealed { note: &sealed, id: &id, loud: kind.loud, ttl: kind.ttl };

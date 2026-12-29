@@ -383,6 +383,7 @@ impl Hub {
     /// Everything that `kr status` shows.
     fn status(&self) -> Status {
         let phones = self.link().map(Link::phones).unwrap_or_default();
+        let tried = self.link().and_then(Link::code_tried);
         let state = self.state();
         let mut sessions: Vec<Listed> = state
             .sessions
@@ -392,7 +393,8 @@ impl Hub {
         sessions.sort_by_key(|listed| listed.number);
         // The last phone may have been removed a moment ago.
         let awake = if phones.is_empty() { Staying::NoPhone } else { state.awake };
-        Status { awake, machine: state.machine.clone(), sessions, asks: state.asks.open(), phones }
+        let (machine, asks) = (state.machine.clone(), state.asks.open());
+        Status { awake, machine, sessions, asks, phones, tried }
     }
 
     fn set_awake(&self, awake: Staying) {

@@ -81,7 +81,7 @@ impl std::fmt::Display for PairError {
             PairError::Wrong => "That code doesn't match. Check it and try again.",
             PairError::Over => "That code has expired. Run kr pair again.",
             PairError::Used => {
-                "Another phone has used this code. If that wasn't you, look at your computer."
+                "Another phone has used this code. If that wasn't you, type kr remove on your computer."
             }
             PairError::Busy => "Another phone is using that code. Try again in a moment.",
             PairError::Server => "Can't reach KalaReach. Check your internet connection.",

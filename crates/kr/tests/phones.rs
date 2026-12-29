@@ -156,22 +156,21 @@ async fn only_paired_phones_get_in_until_removed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_used_code_is_told_to_the_next_phone_and_to_the_person() {
     let machine = Machine::start();
-    let (mut socket, code) = machine.show_code();
+    let (_socket, code) = machine.show_code();
     let about = About { name: "Riley's iPhone".into(), system: "iOS 27.2".into() };
     let first = Phone::endpoint().await;
     let paired = kr_net::pair(&first, &code, &about, |_| {}, |_| true);
     timeout(SOON, paired).await.unwrap().unwrap();
+    assert!(machine.status()["tried"].is_null());
 
     let second = Phone::endpoint().await;
     let got = kr_net::pair(&second, &code, &about, |_| {}, |_| true);
     assert_eq!(timeout(SOON, got).await.unwrap().err(), Some(PairError::Used));
-    loop {
-        let news = read(&mut socket).expect("news of the other phone")["news"].clone();
-        if news["news"] == "trouble" {
-            let said = "Another phone tried this code after Riley's iPhone used it.";
-            assert_eq!(news["text"], said);
-            break;
-        }
+    // The phone hears first: the machine writes it down when the phone has gone.
+    let start = std::time::Instant::now();
+    while machine.status()["tried"].is_null() {
+        assert!(start.elapsed() < SOON, "kr status doesn't say that the code was tried");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
 

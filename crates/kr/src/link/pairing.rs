@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! The code that `kr pair` shows: one at a time, left on our server under its label, and followed
-//! by the next when it dies.
+//! by the next when it dies. A code that paired a phone stays there until its time is up, so that
+//! one that brings it again is told, and so are the person and the paired phones.
 
-use super::Link;
-use crate::system;
+use super::{Link, Tell};
+use crate::hub::now;
+use crate::{paths, system};
 use kr_net::iroh::Endpoint;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::{Intro, LIVES, NewPhone, Offer, Tried};
 use kr_wire::closed;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -23,8 +25,8 @@ const UNNAMED: usize = 8;
 const PAUSE: Duration = Duration::from_secs(10);
 /// How many codes one `kr pair` lets be used up that way. Each is three guesses.
 const USED_UP: u32 = 3;
-/// How long `kr pair` stays after a phone paired, for another one that brings the same code.
-const LINGER: Duration = Duration::from_secs(20);
+/// How long `kr status` says that somebody tried a used code.
+const SAID_FOR: u64 = 24 * 60 * 60 * 1000;
 
 /// What happens while a code is shown.
 #[derive(Clone, Serialize, Deserialize)]
@@ -62,15 +64,13 @@ struct Showing {
     number: u64,
     offer: Arc<Offer>,
     heard: mpsc::Sender<Heard>,
+    /// Somebody has brought this code after it was used, and that has been passed on.
+    warned: Arc<AtomicBool>,
 }
 
 enum Heard {
     Paired(NewPhone),
-    Wrong {
-        left: u8,
-    },
-    /// Another phone brought the code after it was used.
-    Used,
+    Wrong { left: u8 },
 }
 
 #[derive(Default)]
@@ -135,7 +135,8 @@ impl Pairing {
                     }
                     // Said here, so that `kr pair` can't take the code for dead before it hears.
                     let _ = heard.try_send(Heard::Paired(phone.clone()));
-                    let _ = link.inner.new_phones.send((phone.pairing.clone(), phone.name.clone()));
+                    let (id, name) = (phone.pairing.clone(), phone.name.clone());
+                    let _ = link.inner.tell.send(Tell::Paired { phone: id, name });
                     true
                 }
                 Err(error) => {
@@ -150,10 +151,15 @@ impl Pairing {
             Tried::Wrong { left } => {
                 let _ = showing.heard.send(Heard::Wrong { left }).await;
             }
-            Tried::Used => {
+            // Once for a code, however often it is brought.
+            Tried::Used if !showing.warned.swap(true, Ordering::Relaxed) => {
                 tracing::warn!("another phone brought a code that was already used");
-                let _ = showing.heard.try_send(Heard::Used);
+                if let Err(error) = std::fs::write(paths::used_code(), now().to_string()) {
+                    tracing::warn!("couldn't note that: {error}");
+                }
+                let _ = link.inner.tell.send(Tell::CodeUsed);
             }
+            Tried::Used => {}
             Tried::Paired(_) | Tried::Nothing => {}
         }
     }
@@ -167,6 +173,12 @@ enum Ending {
     Replaced,
     /// Time ran out, or too many tries.
     Dead,
+}
+
+/// When somebody last brought a used code, if that was in the last day.
+pub fn code_tried() -> Option<u64> {
+    let at: u64 = std::fs::read_to_string(paths::used_code()).ok()?.parse().ok()?;
+    (now().saturating_sub(at) < SAID_FOR).then_some(at)
 }
 
 /// Shows codes until a phone pairs or nobody listens any more.
@@ -207,7 +219,7 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
             }
         }
         let (heard, mut hear) = mpsc::channel(8);
-        let showing = Showing { number, offer: offer.clone(), heard };
+        let showing = Showing { number, offer: offer.clone(), heard, warned: Arc::default() };
         let before = pairing.showing().replace(showing);
         if let Some(before) = before {
             before.offer.end();
@@ -224,9 +236,12 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
             watch(&offer, &mut hear, &news).await
         };
         if let Ending::Paired(phone) = &ending {
-            // Its code stays where phones can find it: one that brings it now is told that it
-            // was used.
-            return paired(phone, &mut hear, &news).await;
+            // The person is at this computer now, so it can ask them something.
+            let asks = system::ask_for_folders().await;
+            let (name, id) = (phone.name.clone(), phone.pairing.clone());
+            let _ = news.send(PairNews::Paired { name, id, asks }).await;
+            // Its code stays where phones can find it, so that the next one to bring it hears.
+            return;
         }
         {
             let mut showing = pairing.showing();
@@ -267,30 +282,6 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
     }
 }
 
-/// Says who was paired, and stays a while for another phone that brings the same code.
-async fn paired(phone: &NewPhone, hear: &mut mpsc::Receiver<Heard>, news: &mpsc::Sender<PairNews>) {
-    // The person is at this computer now, so it can ask them something.
-    let asks = system::ask_for_folders().await;
-    let name = phone.name.clone();
-    let id = phone.pairing.clone();
-    if news.send(PairNews::Paired { name, id, asks }).await.is_err() {
-        return;
-    }
-    let other = async {
-        while let Some(heard) = hear.recv().await {
-            if matches!(heard, Heard::Used) {
-                let text = format!("Another phone tried this code after {} used it.", phone.name);
-                let _ = news.send(PairNews::Trouble { text }).await;
-                return;
-            }
-        }
-    };
-    tokio::select! {
-        _ = timeout(LINGER, other) => {}
-        () = news.closed() => {}
-    }
-}
-
 /// The endpoint, once it has the relay. One that gave way to a new one while this waited never
 /// gets it, so the current one is looked up again every second.
 async fn online(link: &Link) -> Option<Endpoint> {
@@ -317,8 +308,6 @@ async fn watch(
             () = news.closed() => return Ending::Closed,
             heard = hear.recv() => match heard {
                 Some(Heard::Paired(phone)) => return Ending::Paired(phone),
-                // Only after a phone paired.
-                Some(Heard::Used) => {}
                 Some(Heard::Wrong { left }) => {
                     let _ = news.send(PairNews::Wrong { left }).await;
                     if left == 0 {

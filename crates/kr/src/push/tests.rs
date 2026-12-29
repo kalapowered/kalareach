@@ -71,7 +71,7 @@ struct Test {
     pusher: Arc<Pusher<Arc<Fake>>>,
     fake: Arc<Fake>,
     sent: mpsc::UnboundedReceiver<Sent>,
-    new_phones: broadcast::Sender<(String, String)>,
+    tell: broadcast::Sender<Tell>,
 }
 
 impl Test {
@@ -101,10 +101,10 @@ impl Test {
             sent: sender,
         });
         let pusher = Arc::new(Pusher::new(Hub::new(machine), fake.clone(), record));
-        let (new_phones, receiver) = broadcast::channel(4);
+        let (tell, receiver) = broadcast::channel(4);
         tokio::spawn(watch(pusher.clone(), receiver));
         tokio::task::yield_now().await;
-        Test { pusher, fake, sent, new_phones }
+        Test { pusher, fake, sent, tell }
     }
 
     async fn next(&mut self) -> Sent {
@@ -294,10 +294,23 @@ async fn an_ask_whose_push_never_got_out_rings_after_a_restart() {
 #[tokio::test(start_paused = true)]
 async fn the_phones_that_were_there_hear_of_a_new_one() {
     let mut test = Test::new(&["p1", "p2"]).await;
-    test.new_phones.send(("p2".into(), "Riley's iPad".into())).unwrap();
+    let new = Tell::Paired { phone: "p2".into(), name: "Riley's iPad".into() };
+    test.tell.send(new).unwrap();
     let push = test.next().await;
     assert_eq!(push.pass, "pass of p1");
     let what = NoteWhat::Paired { phone: "p2".into(), name: "Riley's iPad".into() };
     assert_eq!(push.note.what, what);
+    test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_phone_hears_that_a_used_code_was_brought() {
+    let mut test = Test::new(&["p1", "p2"]).await;
+    test.tell.send(Tell::CodeUsed).unwrap();
+    let mut to = [test.next().await, test.next().await];
+    to.sort_by(|a, b| a.pass.cmp(&b.pass));
+    assert_eq!([&to[0].pass, &to[1].pass], ["pass of p1", "pass of p2"]);
+    assert_eq!(to[0].note.what, NoteWhat::CodeUsed);
+    assert_eq!(to[0].note.body, "Somebody tried a pairing code that was used already");
     test.quiet().await;
 }

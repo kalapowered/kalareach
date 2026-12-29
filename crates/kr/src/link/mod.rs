@@ -51,7 +51,16 @@ struct Inner {
     uploads: files::Uploads,
     pairing: pairing::Pairing,
     net: net::Net,
-    new_phones: broadcast::Sender<(String, String)>,
+    tell: broadcast::Sender<Tell>,
+}
+
+/// What the paired phones are told about pairing.
+#[derive(Clone, Debug)]
+pub enum Tell {
+    /// Another phone was paired: its pairing id and name.
+    Paired { phone: String, name: String },
+    /// Somebody brought a pairing code that was used.
+    CodeUsed,
 }
 
 /// Listens for phones. It doesn't fail just because the network is down.
@@ -67,7 +76,7 @@ pub async fn start(hub: Arc<Hub>) -> anyhow::Result<Link> {
             uploads: files::Uploads::default(),
             pairing: pairing::Pairing::default(),
             net: net::Net::default(),
-            new_phones: broadcast::channel(16).0,
+            tell: broadcast::channel(16).0,
         }),
     };
     tokio::spawn(net::keep(link.clone()));
@@ -124,9 +133,14 @@ impl Link {
         self.inner.net.endpoint().await
     }
 
-    /// The pairing id and name of every phone that is paired from now on.
-    pub fn new_phones(&self) -> broadcast::Receiver<(String, String)> {
-        self.inner.new_phones.subscribe()
+    /// What the paired phones are to hear of from now on.
+    pub fn tells(&self) -> broadcast::Receiver<Tell> {
+        self.inner.tell.subscribe()
+    }
+
+    /// When somebody last brought a used pairing code, if that was in the last day.
+    pub fn code_tried(&self) -> Option<u64> {
+        pairing::code_tried()
     }
 
     /// Shows a code until a phone pairs with it or the receiver is dropped.

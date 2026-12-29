@@ -133,6 +133,18 @@ pub fn paired(machine: &Machine, phone: &str, name: &str, at: u64) -> Note {
     }
 }
 
+/// Somebody brought a pairing code that another phone had used.
+pub fn code_used(machine: &Machine, at: u64) -> Note {
+    Note {
+        machine: machine.id.clone(),
+        session: String::new(),
+        at,
+        title: machine.name.clone(),
+        body: "Somebody tried a pairing code that was used already".to_owned(),
+        what: NoteWhat::CodeUsed,
+    }
+}
+
 /// The ask of `shown` is over, so its notification goes.
 pub fn over(shown: &Note, ask: &str) -> Note {
     Note { body: String::new(), what: NoteWhat::Over { ask: ask.to_owned() }, ..shown.clone() }

@@ -65,6 +65,8 @@ pub enum NoteWhat {
         phone: String,
         name: String,
     },
+    /// Somebody brought a pairing code that another phone had used. No buttons.
+    CodeUsed,
     /// The ask was answered somewhere else, so take its notification away.
     Over {
         ask: String,

@@ -70,6 +70,11 @@ pub fn settings() -> PathBuf {
     root().join("settings.json")
 }
 
+/// When somebody last brought a pairing code that was used.
+pub fn used_code() -> PathBuf {
+    root().join("used-code")
+}
+
 /// Open sessions and their folders, for after a reboot.
 pub fn sessions() -> PathBuf {
     root().join("sessions.json")

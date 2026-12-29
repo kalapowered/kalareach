@@ -118,6 +118,14 @@ impl Machine {
         }
     }
 
+    /// What `kr status` hears.
+    #[allow(dead_code, reason = "only the phone tests use it")]
+    pub fn status(&self) -> Value {
+        let mut socket = self.socket();
+        write(&mut socket, &json!({"to": "status"}));
+        read(&mut socket).unwrap()["status"].take()
+    }
+
     pub fn remove(&self, pairing: &str) {
         let mut socket = self.socket();
         write(&mut socket, &json!({"to": "remove", "phone": pairing}));

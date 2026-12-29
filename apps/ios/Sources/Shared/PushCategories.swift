@@ -31,7 +31,7 @@ enum PushCategories {
             (1...mostButtons).contains(choices.count + (free ? 1 : 0)) ? questionPrefix + ask : needsYou
         case .needsYou: needsYou
         case .paired: paired
-        case .finished, .over, .unknown: ""
+        case .finished, .codeUsed, .over, .unknown: ""
         }
     }
 
