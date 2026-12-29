@@ -15,10 +15,13 @@ pub struct Catalog {
 }
 
 /// The permission presets of Codex's own `/permissions`: id, name, approval policy, profile.
-const PERMISSIONS: [(&str, &str, &str, &str); 3] = [
-    ("read-only", "Read Only", "on-request", ":read-only"),
-    ("default", "Default", "on-request", ":workspace"),
-    ("full", "Full Access", "never", ":danger-full-access"),
+/// The choices of Codex's own menu, by its names: id, name, approval policy, profile, and who
+/// says yes and no.
+const PERMISSIONS: [(&str, &str, &str, &str, &str); 4] = [
+    ("read-only", "Read Only", "on-request", ":read-only", "user"),
+    ("default", "Ask for approval", "on-request", ":workspace", "user"),
+    ("auto-review", "Approve for me", "on-request", ":workspace", "auto_review"),
+    ("full", "Full Access", "never", ":danger-full-access", "user"),
 ];
 
 pub fn commands(
@@ -128,10 +131,6 @@ fn conversation(listed: &Value, now: u64) -> Option<PickChoice> {
 
 /// Which preset the settings are, if one of them.
 fn permission(settings: &Value) -> Option<&'static str> {
-    // With a model that says yes and no, it is none of them.
-    if settings["approvalsReviewer"].as_str().is_some_and(|reviewer| reviewer != "user") {
-        return None;
-    }
     let policy = settings["approvalPolicy"].as_str()?;
     let sandbox = settings["sandboxPolicy"]["type"]
         .as_str()
@@ -142,7 +141,14 @@ fn permission(settings: &Value) -> Option<&'static str> {
         "dangerFullAccess" => ":danger-full-access",
         _ => return None,
     };
-    let found = PERMISSIONS.iter().find(|(.., asks, can)| *asks == policy && *can == profile);
+    // As Codex's menu has it, who reviews tells two choices apart only in the workspace.
+    let reviewer = match settings["approvalsReviewer"].as_str() {
+        Some(by) if by != "user" && profile == ":workspace" => "auto_review",
+        _ => "user",
+    };
+    let found = PERMISSIONS
+        .iter()
+        .find(|(.., asks, can, by)| *asks == policy && *can == profile && *by == reviewer);
     found.map(|(id, ..)| *id)
 }
 
@@ -152,9 +158,8 @@ pub fn change(command: &str, value: &str, settings: &Value) -> Option<Value> {
         "model" => json!({ "model": value }),
         "effort" => json!({ "effort": value }),
         "permissions" => {
-            let (.., policy, profile) = PERMISSIONS.iter().find(|(id, ..)| *id == value)?;
-            // As in Codex's own menu, the person decides and not a model.
-            json!({ "approvalPolicy": policy, "permissions": profile, "approvalsReviewer": "user" })
+            let (.., policy, profile, by) = PERMISSIONS.iter().find(|(id, ..)| *id == value)?;
+            json!({ "approvalPolicy": policy, "permissions": profile, "approvalsReviewer": by })
         }
         "plan" => {
             let effort =
@@ -203,5 +208,14 @@ mod tests {
         let working = ["stop", "model", "effort", "permissions", "plan"];
         assert_eq!(ids(true), working.map(|name| format!("codex/{name}")));
         assert_eq!(permission(&settings), Some("full"));
+        let held = |sandbox: &str, by: &str| {
+            let sandbox = json!({ "type": sandbox });
+            permission(
+                &json!({ "approvalPolicy": "on-request", "sandbox": sandbox, "approvalsReviewer": by }),
+            )
+        };
+        assert_eq!(held("workspaceWrite", "user"), Some("default"));
+        assert_eq!(held("workspaceWrite", "auto_review"), Some("auto-review"));
+        assert_eq!(held("readOnly", "auto_review"), Some("read-only"));
     }
 }
