@@ -101,13 +101,16 @@ sealed interface RunAsk {
 
 /**
  * The rows of a conversation, and what was asked about the runs among them. Allowing a run and the
- * run itself are one action, so they are one row; and a question that stands in the card below
- * ([inCard]) isn't said a second time.
+ * run itself are one action, so they are one row; a question that stands in the card below
+ * ([inCard]) isn't said a second time; and while an [agent] is in front, the command that started it
+ * isn't shown, since its name is at the top.
  */
-fun oneRowEach(items: List<Item>, inCard: String?): Pair<List<Item>, Map<String, RunAsk>> {
+fun oneRowEach(items: List<Item>, inCard: String?, agent: Boolean): Pair<List<Item>, Map<String, RunAsk>> {
     val runs = items.filter { it.what is What.Ran || it.what is What.Edited }.mapTo(HashSet()) { it.id }
     val asks = HashMap<String, RunAsk>()
     val rows = items.filter { item ->
+        // Only the computer's shell leaves a run open: an agent's own steps run or end.
+        if (agent && (item.what as? What.Ran)?.state == RunState.OPEN) return@filter false
         val asked = item.what as? What.Asked ?: return@filter true
         val run = item.id.removeSuffix("/ask")
         if (run != item.id && run in runs) {
