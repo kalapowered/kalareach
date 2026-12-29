@@ -87,7 +87,7 @@ impl Main {
             std::thread::sleep(Duration::from_millis(100));
             tried = Main::connect();
         }
-        Ok(tried?)
+        tried.map_err(|_| silent())
     }
 
     pub fn ask(&mut self, to: &ToMain) -> io::Result<FromMain> {
@@ -101,6 +101,12 @@ impl Main {
             _ => Err(io::Error::other("an answer that makes no sense")),
         }
     }
+}
+
+/// What a person reads when the main process is there and says nothing.
+pub fn silent() -> anyhow::Error {
+    let log = crate::paths::log();
+    anyhow::anyhow!("It started, but doesn't answer. Details are in {}", log.display())
 }
 
 /// Tells the main process about a holder that was just started. If it isn't running it finds the

@@ -3,7 +3,7 @@
 //! `kr status`: is it on, which phones can get in, what runs here, and what waits for an answer.
 
 use super::out::{self, Tone, clean, paint};
-use crate::hub::client::Main;
+use crate::hub::client::{self, Main};
 use crate::hub::{FromMain, Listed, Status, ToMain, now};
 use crate::paths;
 use kr_wire::{Phone, Session, SessionKind, SessionState};
@@ -26,7 +26,7 @@ pub fn run(args: &[String]) -> ExitCode {
 
 pub fn fetch() -> anyhow::Result<Status> {
     let mut main = Main::start()?;
-    match main.ask(&ToMain::Status)? {
+    match main.ask(&ToMain::Status).map_err(|_| client::silent())? {
         FromMain::Status { status } => Ok(status),
         _ => anyhow::bail!("It answered with something that this version can't read."),
     }
