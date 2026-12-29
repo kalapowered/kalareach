@@ -33,6 +33,7 @@ extension AppModel {
         Task {
             do {
                 try await core.answer(machine: open.machine.id, ask: open.ask.id, answer: answer)
+                PushHooks.answered(machine: open.machine.id, ask: open.ask.id)
                 answering[open.id]?.state = .done
                 try? await Task.sleep(for: .milliseconds(600))
                 withdrawn.insert(open.id)

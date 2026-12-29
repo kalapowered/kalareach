@@ -171,6 +171,22 @@ enum PushHooks {
         return .newData
     }
 
+    /// A session that is in front of the person needs no notification about it any more.
+    static func seen(_ ref: SessionRef) {
+        Task {
+            await Delivered.remove {
+                let info = $0.request.content.userInfo
+                return info["outcome"] == nil && info["machine"] as? String == ref.machine
+                    && info["session"] as? String == ref.session
+            }
+        }
+    }
+
+    /// Takes away the notification of an ask that was answered here.
+    static func answered(machine: String, ask: String) {
+        Task { await Delivered.remove(machine: machine) { waiting, _ in waiting == ask } }
+    }
+
     /// Takes away what a machine that is connected doesn't ask any more, and everything that a machine
     /// that was removed from this phone asked.
     static func tidy(_ cards: [MachineCard]) async {

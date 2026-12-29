@@ -41,13 +41,18 @@ struct RootView: View {
                 // The system turns the scheme over and back while it pictures the app for its switcher.
                 model.core.appearance(dark: scheme == .dark)
                 showAsks()
+                // What arrived while the app was away is about a session that is now in front again.
+                if let shown = model.onScreen { PushHooks.seen(shown) }
             }
         }
         .onChange(of: model.pairing) { _, _ in showAsks() }
         .onChange(of: model.justPaired) { _, _ in showAsks() }
         .onChange(of: model.offerNotifications) { _, _ in showAsks() }
         .onChange(of: model.typing) { _, _ in showAsks() }
-        .onChange(of: model.onScreen) { _, _ in showAsks() }
+        .onChange(of: model.onScreen) { _, shown in
+            if let shown { PushHooks.seen(shown) }
+            showAsks()
+        }
         .onChange(of: model.inTerminal) { _, _ in showAsks() }
     }
 
