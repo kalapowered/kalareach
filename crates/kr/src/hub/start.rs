@@ -10,14 +10,11 @@ use crate::{paths, system};
 use kr_wire::{Got, TermSize, Why};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::time::timeout;
 
 /// How long a terminal app has to show its window before the session starts without one.
 const WINDOW: Duration = Duration::from_secs(10);
-
-/// How long sessions that come back after a reboot wait for the person's desktop.
-const SCREEN: Duration = Duration::from_secs(20);
 
 pub async fn start(
     hub: &Arc<Hub>,
@@ -111,16 +108,17 @@ async fn appears(hub: &Arc<Hub>, id: &str) -> bool {
 
 /// A session that no window shows: the person's login shell, as a new terminal would start it.
 async fn headless(hub: &Arc<Hub>, id: &str, folder: &Path) -> anyhow::Result<()> {
-    let mut start = hold::Start::new(
-        id,
-        paths::session_socket(id),
-        system::login_shell(),
-        folder.to_path_buf(),
-        system::environment(),
-    );
-    start.size = TermSize { cols: 100, rows: 32 };
     hub.made_here(id);
-    tokio::task::spawn_blocking(move || hold::start(&start)).await??;
+    let (name, folder) = (id.to_owned(), folder.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        // Asking for the environment runs a program, which is nothing for the shared threads.
+        let socket = paths::session_socket(&name);
+        let shell = system::login_shell();
+        let mut start = hold::Start::new(&name, socket, shell, folder, system::environment());
+        start.size = TermSize { cols: 100, rows: 32 };
+        hold::start(&start)
+    })
+    .await??;
     anyhow::ensure!(attach::attach(hub, id).await, "the new session doesn't answer");
     Ok(())
 }
@@ -142,23 +140,12 @@ pub fn expand(folder: &str) -> PathBuf {
     }
 }
 
-/// A desktop logs in a little after the computer has started, and the sessions that come back
-/// should be able to open things on it. Nobody may log in, so this waits only so long.
-async fn screen() {
-    if !system::expects_screen() {
-        return;
-    }
-    let until = Instant::now() + SCREEN;
-    while !system::can_open_windows() && Instant::now() < until {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-}
-
-/// After a new start of the computer: the sessions that were open start again in their folders.
+/// After a new start of the computer: the sessions that were open get new ids and wait in the list
+/// until `restore` starts them.
 ///
 /// The list with their new ids is written before the first one starts, so that a main process that
 /// ends half way goes on with the rest, and none is started twice.
-pub async fn restore(hub: &Arc<Hub>, mut saved: list::Saved) {
+pub fn due(hub: &Hub, mut saved: list::Saved) -> Vec<list::Entry> {
     if saved.boot != system::boot_id() {
         saved.boot = system::boot_id();
         // What came back last time and was never looked at doesn't come back again.
@@ -174,17 +161,39 @@ pub async fn restore(hub: &Arc<Hub>, mut saved: list::Saved) {
             tracing::warn!("couldn't write the list of sessions: {error}");
         }
     }
-    let name = hub.machine().name;
-    if saved.sessions.iter().any(|entry| entry.start) {
-        screen().await;
+    let mut due = saved.sessions;
+    due.retain(|entry| entry.start && hub.session(&entry.id).is_none());
+    due.iter().cloned().for_each(|entry| hub.keep_for_later(entry));
+    due
+}
+
+/// A desktop's sessions start when the person has logged in, at the screen or from elsewhere, so
+/// that they can open things on the screen. A computer without a login screen starts them at once.
+async fn somebody_there(hub: &Hub) {
+    while system::expects_screen() && !hub.has_window() {
+        let at_screen = tokio::task::spawn_blocking(system::can_open_windows).await;
+        if at_screen.unwrap_or(true) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    for entry in saved.sessions.into_iter().filter(|entry| entry.start) {
+}
+
+/// The sessions that were open start again in their folders.
+pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
+    if due.is_empty() {
+        return;
+    }
+    somebody_there(&hub).await;
+    let name = hub.machine().name;
+    for entry in due {
         if hub.session(&entry.id).is_some() {
             continue;
         }
         // A window that the system opened again after the restart stands for one of them.
         if let Some(window) = hub.window_session_in(&entry.folder).await {
             hub.stand_for(&window);
+            hub.forget_later(&entry.id);
             continue;
         }
         let note = format!("Started again after {name} restarted.");
@@ -194,9 +203,9 @@ pub async fn restore(hub: &Arc<Hub>, mut saved: list::Saved) {
         let there = PathBuf::from(&entry.folder);
         let folder = system::aside(move || there.is_dir().then_some(there)).await.flatten();
         let folder = folder.unwrap_or_else(paths::home);
-        if let Err(error) = headless(hub, &entry.id, &folder).await {
+        if let Err(error) = headless(&hub, &entry.id, &folder).await {
+            // It stays in the list, for the next restart of the computer.
             tracing::warn!("couldn't start a session in {} again: {error:#}", entry.folder);
-            hub.keep_for_later(entry);
             continue;
         }
         // Or one opened while this one started.

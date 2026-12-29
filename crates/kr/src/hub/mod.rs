@@ -544,10 +544,20 @@ impl Hub {
         Some(live.mail.clone())
     }
 
-    /// A session that didn't start again stays in the list, for the next restart of the computer.
+    /// A session that is still to start, or didn't, stays in the list.
     fn keep_for_later(&self, entry: list::Entry) {
         self.state().lost.push(entry);
         self.list.notify_one();
+    }
+
+    fn forget_later(&self, session: &str) {
+        self.state().lost.retain(|entry| entry.id != session);
+        self.list.notify_one();
+    }
+
+    /// Somebody has a terminal open here, at the screen or from elsewhere.
+    fn has_window(&self) -> bool {
+        self.state().sessions.values().any(|live| live.from_window)
     }
 
     /// The holder of a session went without saying that the shell ended. It may only have lost the
@@ -687,6 +697,7 @@ impl Hub {
         }
         live.refresh(&state.asks);
         let session = live.info.clone();
+        state.lost.retain(|entry| entry.id != session.id);
         state.sessions.insert(session.id.clone(), live);
         self.send(Event::Session { session });
         drop(state);

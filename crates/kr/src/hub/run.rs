@@ -115,7 +115,9 @@ async fn serve() -> anyhow::Result<bool> {
     if !missing.is_empty() {
         tokio::spawn(attach::keep_trying(hub.clone(), missing));
     }
-    start::restore(&hub, saved).await;
+    // What was open before the computer restarted starts again, without holding up the phones.
+    let due = start::due(&hub, saved);
+    tokio::spawn(start::restore(hub.clone(), due));
     tokio::spawn(list::keep(hub.clone()));
     hub.list.notify_one();
     let phones = match link::start(hub.clone()).await {
@@ -132,6 +134,9 @@ async fn serve() -> anyhow::Result<bool> {
     tokio::spawn(agents::apps::follow(hub.clone()));
     tokio::spawn(push::run(hub.clone()));
     tokio::spawn(stay_awake(hub.clone()));
+    if system::expects_screen() {
+        tokio::spawn(follow_screen(hub.clone()));
+    }
     // A new version is on trial. It passes once phones can get in: otherwise the one before comes
     // back.
     match phones {
@@ -193,6 +198,17 @@ fn stop_asked() -> std::io::Result<impl Future<Output = ()>> {
             _ = shutdown.recv() => {}
         }
     })
+}
+
+/// People log in and out at a desktop without a word to this process, and a phone offers a window
+/// only where one can open.
+async fn follow_screen(hub: Arc<Hub>) {
+    loop {
+        sleep(Duration::from_secs(10)).await;
+        if let Ok(shows) = tokio::task::spawn_blocking(system::can_open_windows).await {
+            hub.update_machine(|machine| machine.can_show_windows = shows);
+        }
+    }
 }
 
 /// Keeps the computer awake so that a phone can reach it at any time: on mains power for as long
