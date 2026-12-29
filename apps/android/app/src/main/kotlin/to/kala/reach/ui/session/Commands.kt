@@ -168,6 +168,9 @@ private val PaletteCommand.starting get() = start || id.startsWith("start/")
 
 private val PaletteCommand.alias get() = id.startsWith("alias/")
 
+/** A skill of an app, "codex/skill/notes". */
+private val PaletteCommand.skill get() = id.split('/').getOrNull(1) == "skill"
+
 /**
  * Stop while something works, then the commands by use, and at the end the whole palette.
  * [bigStarts] says that the Start buttons are on screen, and [elsewhere] which commands have keys
@@ -243,7 +246,8 @@ fun PaletteSheet(commands: Commands, onDismiss: () -> Unit) {
     val found = commands.entries.filter {
         word.isEmpty() || it.command.name.contains(word, true) || it.command.hint.contains(word, true)
     }
-    val (aliases, rest) = found.filter { !it.pinned && !it.hidden }.partition { it.command.alias }
+    val (aliases, others) = found.filter { !it.pinned && !it.hidden }.partition { it.command.alias }
+    val (skills, rest) = others.partition { it.command.skill }
     KalaSheet(
         onDismiss = onDismiss, modifier = Modifier.statusBarsPadding(),
         state = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -268,6 +272,7 @@ fun PaletteSheet(commands: Commands, onDismiss: () -> Unit) {
             }
             group(R.string.pinned, found.filter { it.pinned && !it.hidden })
             group(R.string.most_used, rest)
+            group(R.string.skills, skills)
             group(R.string.your_aliases, aliases)
             group(R.string.hidden, found.filter { it.hidden })
             item("hold") {

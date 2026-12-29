@@ -47,11 +47,13 @@ impl Order {
             .iter()
             .map(|command| {
                 let pinned = self.pins.contains(&command.id);
-                let alias = command.id.starts_with("alias/");
+                // Aliases and skills are many: in the row once they are pinned or used.
+                let skill = command.id.split('/').nth(1) == Some("skill");
+                let many = command.id.starts_with("alias/") || skill;
                 PaletteEntry {
                     pinned,
                     hidden: self.hidden.contains(&command.id),
-                    row: !alias || command.start || pinned || counts.contains_key(&command.id),
+                    row: !many || command.start || pinned || counts.contains_key(&command.id),
                     command: command.clone(),
                 }
             })
@@ -177,5 +179,18 @@ mod tests {
         assert_eq!(row(&order), [("alias/ll".into(), false), ("alias/gs".into(), false)]);
         order.used("alias/gs", 0, 1);
         assert_eq!(row(&order), [("alias/ll".into(), false), ("alias/gs".into(), true)]);
+    }
+
+    #[test]
+    fn a_skill_is_in_the_row_once_it_is_used() {
+        let commands = [command("codex/new", 0, 0), command("codex/skill/notes", 1, 0)];
+        let mut order = Order::default();
+        let row = |order: &Order| {
+            let entries = order.entries(&session(), &commands);
+            entries.into_iter().map(|e| e.row).collect::<Vec<_>>()
+        };
+        assert_eq!(row(&order), [true, false]);
+        order.used("codex/skill/notes", 0, 1);
+        assert_eq!(row(&order), [true, true]);
     }
 }

@@ -33,10 +33,16 @@ struct PaletteSheet: View {
                     }
                 }
                 let rest = commands.shown.filter { !$0.pinned && matches($0) }
-                let own = rest.filter { !$0.command.isAlias }
+                let own = rest.filter { !$0.command.isAlias && !$0.command.isSkill }
                 if !own.isEmpty {
                     Section {
                         ForEach(own, id: \.command.id) { row($0) }
+                    }
+                }
+                let skills = rest.filter(\.command.isSkill)
+                if !skills.isEmpty {
+                    Section("Skills") {
+                        ForEach(skills, id: \.command.id) { row($0) }
                     }
                 }
                 let aliases = rest.filter(\.command.isAlias)

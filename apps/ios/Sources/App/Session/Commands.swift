@@ -116,6 +116,9 @@ extension PaletteCommand {
     /// One of the person's own shell aliases.
     var isAlias: Bool { id.hasPrefix("alias/") }
 
+    /// A skill of an app, "codex/skill/notes".
+    var isSkill: Bool { id.split(separator: "/").dropFirst().first == "skill" }
+
     /// The picture for one of the names the machine uses. No picture for a name we don't know.
     var symbol: String? {
         switch icon {
