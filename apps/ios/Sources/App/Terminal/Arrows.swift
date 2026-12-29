@@ -27,6 +27,8 @@ struct Arrows: View {
             arrow(.right, "arrow.right", "Right")
         }
         .sensoryFeedback(.impact(weight: .light), trigger: holds)
+        // A hold that the row's own end interrupts never ends by itself.
+        .onDisappear { repeating?.cancel() }
     }
 
     private func arrow(_ direction: TerminalController.Arrow, _ symbol: String, _ name: String) -> some View {
@@ -56,6 +58,8 @@ struct Arrows: View {
         holds += 1
         sent = false
         dragged = nil
+        // A second finger takes over, so the first one's repeats stop.
+        repeating?.cancel()
         repeating = Task {
             try? await Task.sleep(for: .milliseconds(150))
             while !Task.isCancelled {
