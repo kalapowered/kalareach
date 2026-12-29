@@ -18,7 +18,10 @@ permissions:
 
 jobs:
   iphone:
-    if: github.repository == 'kalapowered/kalareach' && github.event.workflow_run.conclusion != 'success'
+    # A dropped run ends as a failure; one that only made way for a newer push ends as cancelled.
+    if: >-
+      github.repository == 'kalapowered/kalareach'
+      && !contains(fromJSON('["success", "cancelled"]'), github.event.workflow_run.conclusion)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
