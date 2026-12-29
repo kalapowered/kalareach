@@ -107,13 +107,15 @@ extension Session {
 
     var isAgent: Bool { kind == .agent }
 
-    /// What it is called in a list: the program's name, or "Shell".
+    /// What it is called in a list: the program's name, or "Terminal".
     var displayName: String {
-        if app == "shell" && kind == .shell && (title.isEmpty || title == "zsh" || title == "bash" || title == "fish") {
-            return "Shell"
-        }
+        if kind == .shell && (title.isEmpty || Self.shells.contains(title)) { return "Terminal" }
         return title.isEmpty ? "Session" : title
     }
+
+    private static let shells: Set = [
+        "zsh", "bash", "fish", "sh", "pwsh", "powershell", "nu", "dash", "ksh", "tcsh", "csh",
+    ]
 }
 
 extension MachineLink {

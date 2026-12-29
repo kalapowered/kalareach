@@ -149,7 +149,7 @@ pub fn phone_rows(phones: &[Phone], which: &[usize], now: u64, colours: bool) ->
 
 fn row(listed: &Listed, home: &str, now: u64) -> [String; 4] {
     let session = &listed.session;
-    let name = if at_the_prompt(session) { "Shell".to_owned() } else { clean(&session.title) };
+    let name = if at_the_prompt(session) { "Terminal".to_owned() } else { clean(&session.title) };
     [
         listed.number.to_string(),
         out::fit(&name, 24),
@@ -331,7 +331,7 @@ Somebody tried a pairing code that was used already, 5 min ago.
 Sessions
   1  Claude Code  ~/code/shop  needs you for 40 s: npm install
   2  cargo build  ~/code/kr    running for 3 min
-  3  Shell        ~            nothing running, last git status
+  3  Terminal     ~            nothing running, last git status
 
 Answer on your phone, or type kr open 1.
 ";

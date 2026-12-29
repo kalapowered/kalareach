@@ -78,12 +78,12 @@ object Words {
         is SessionState.Unknown -> ""
     }
 
-    /** What a session is called in a list: the program's name, or "Shell". */
+    /** What a session is called in a list: the program's name, or "Terminal". */
     fun name(res: Resources, session: Session): String {
         val title = session.title.trim()
         return when {
-            session.kind == SessionKind.SHELL && (title.isEmpty() || title in SHELLS) -> res.getString(R.string.shell)
-            title.isEmpty() -> session.app ?: res.getString(R.string.shell)
+            session.kind == SessionKind.SHELL && (title.isEmpty() || title in SHELLS) -> res.getString(R.string.terminal)
+            title.isEmpty() -> session.app ?: res.getString(R.string.terminal)
             else -> title
         }
     }
