@@ -287,6 +287,18 @@ class Screens: XCTestCase {
         shot("59-dialog-long-words-read")
     }
 
+    func testDialogWithManyChoices() {
+        open("dialog-many")
+        notNow()
+        tap("session-claude")
+        XCTAssertTrue(exists("ask-card"))
+        XCTAssertTrue(app.buttons["back"].isHittable, "the card covers the way back")
+        shot("60-dialog-many")
+        app.buttons["key-3"].swipeUp()
+        XCTAssertTrue(app.buttons["key-9"].wait(for: \.isHittable, toEqual: true, timeout: 6))
+        shot("61-dialog-many-end")
+    }
+
     func testDialogWithoutNumbers() {
         open("dialog-list")
         XCTAssertTrue(exists("ask-rows"))

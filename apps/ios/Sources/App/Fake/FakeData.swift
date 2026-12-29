@@ -181,6 +181,16 @@ enum FakeData {
         return ask
     }
 
+    /// More choices than a card can show at once.
+    static var many: Ask {
+        var ask = trust
+        ask.what = .inTerminal(
+            text: "Claude Code asks which one",
+            rows: ["Which one?", ""] + (1...9).map { ($0 == 1 ? "❯ " : "  ") + "\($0). Choice number \($0)" },
+            keys: (1...9).map(String.init) + ["up", "down", "enter", "esc"], seen: 1)
+        return ask
+    }
+
     /// A screen that only the computer may say yes to.
     static var sale: Ask {
         var ask = trust
@@ -269,6 +279,8 @@ enum FakeData {
             cards[0].asks = [picker]
         case "dialog-tall":
             cards[0].asks = [tall]
+        case "dialog-many":
+            cards[0].asks = [many]
         case "dialog-esc":
             cards[0].asks = [sale]
         case "newapp":

@@ -22,6 +22,8 @@ struct ConversationPane: View {
     /// Counts what the person did that moves a full-screen program's cursor.
     @State private var acted = 0
     @Environment(\.verticalSizeClass) private var tall
+    /// How high the pane is, which is what limits the card above the bar.
+    @State private var height: CGFloat = 0
 
     var body: some View {
         Group {
@@ -39,6 +41,7 @@ struct ConversationPane: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         // Here, where nothing folds away: the row of commands does, when the keyboard goes.
         .background {
             if let commands {
@@ -119,7 +122,10 @@ struct ConversationPane: View {
                 .buttonStyle(PressStyle(scale: 0.98))
                 .accessibilityIdentifier("show-ask")
             } else if let open = cards.first {
-                SessionCard(open: open, others: cards.count - 1, openTerminal: openTerminal)
+                // A long card scrolls, and leaves room for the commands, the bar and a line above.
+                SessionCard(
+                    open: open, others: cards.count - 1, openTerminal: openTerminal,
+                    limit: height == 0 ? .infinity : max(height - 200, height * 0.55))
                     .padding(.horizontal, Space.xs)
                     .padding(.bottom, Space.xxs)
                     .id(open.id)
@@ -192,17 +198,23 @@ private struct SessionCard: View {
     let open: OpenAsk
     let others: Int
     let openTerminal: () -> Void
+    let limit: CGFloat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            AskCard(open: open, openTerminal: openTerminal)
-            if others > 0 {
-                Text(others == 1 ? "1 more after this" : "\(others) more after this")
-                    .font(Type.note)
-                    .foregroundStyle(.inkThird)
+        Capped(limit: limit) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    AskCard(open: open, openTerminal: openTerminal)
+                    if others > 0 {
+                        Text(others == 1 ? "1 more after this" : "\(others) more after this")
+                            .font(Type.note)
+                            .foregroundStyle(.inkThird)
+                    }
+                }
+                .padding(Space.s)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(Space.s)
         .background {
             ZStack {
                 Color.surface
@@ -214,6 +226,20 @@ private struct SessionCard: View {
             RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
                 .strokeBorder(Color.line, lineWidth: 0.66)
         }
+    }
+}
+
+/// As high as its content and no higher than the limit; past that the content scrolls.
+private struct Capped: Layout {
+    let limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideal = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, limit))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
