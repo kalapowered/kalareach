@@ -805,6 +805,9 @@ impl Task {
     }
 
     async fn act(&mut self, front: u64, act: Act, done: Done) {
+        // The program that the phone means may have ended without our having looked yet, and what
+        // was meant for it must not reach the shell behind it.
+        self.look_in_front().await;
         if front != self.number {
             let _ = done.send(agents::no(Why::NotNow, "Another program is in front now."));
             return;
