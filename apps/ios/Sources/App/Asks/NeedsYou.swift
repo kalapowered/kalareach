@@ -80,7 +80,9 @@ private struct NeedsYouView: View {
                             .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
                             .accessibilityIdentifier("already-answered")
                     } else {
-                        AskCard(open: shown, roomy: true, openTerminal: { openSession(shown, terminal: true) })
+                        // As it stands now: a dialog's screen changes under its card.
+                        let now = model.openAsks.first { $0.id == shown.id } ?? shown
+                        AskCard(open: now, roomy: true, openTerminal: { openSession(now, terminal: true) })
                             .id(shown.id)
                         Button("Not now") {
                             model.putAside(shown.id)
@@ -147,6 +149,11 @@ private struct NeedsYouView: View {
         switch model.answering[shown.id]?.state {
         case .sending, .done: return
         default: break
+        }
+        // A dialog of the screen ends when the screen goes back to normal, whoever pressed the key.
+        if case .inTerminal = shown.ask.what {
+            advance()
+            return
         }
         if case .answered(let by, let reply) = model.ended[shown.id], !model.withdrawn.contains(shown.id) {
             faster = "\(by ?? "Somebody at \(shown.machine.name)") already answered: \(reply)"
