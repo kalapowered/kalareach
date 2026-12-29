@@ -7,13 +7,25 @@ import WebKit
 
 @MainActor
 enum WebStores {
-    static func store(of machine: String) -> WKWebsiteDataStore { WKWebsiteDataStore(forIdentifier: id(machine)) }
+    private static let key = "web.stores"
+    /// The computers for which a store was made, so that one that is gone can be tidied away.
+    private static var made: [String] { UserDefaults.standard.stringArray(forKey: key) ?? [] }
+
+    static func store(of machine: String) -> WKWebsiteDataStore {
+        if !made.contains(machine) { UserDefaults.standard.set(made + [machine], forKey: key) }
+        return WKWebsiteDataStore(forIdentifier: id(machine))
+    }
 
     /// Removes what was kept for computers that this phone no longer knows.
     static func keep(only machines: [String]) async {
-        let kept = Set(machines.map(id))
-        for old in await WKWebsiteDataStore.allDataStoreIdentifiers where !kept.contains(old) {
-            try? await WKWebsiteDataStore.remove(forIdentifier: old)
+        let gone = made.filter { !machines.contains($0) }
+        // Most starts have nothing to remove, and leave WebKit alone.
+        guard !gone.isEmpty else { return }
+        // At the app's start nothing has set WebKit up yet, and its calls about stores crash before.
+        _ = WKWebsiteDataStore.default()
+        for machine in gone {
+            do { try await WKWebsiteDataStore.remove(forIdentifier: id(machine)) } catch { continue }
+            UserDefaults.standard.set(made.filter { $0 != machine }, forKey: key)
         }
     }
 
