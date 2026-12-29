@@ -421,6 +421,20 @@ async fn act(
                 say(&serde_json::to_value(&ask).map_err(|e| e.to_string())?);
             }
         }
+        // What the Stop button and the terminal's own keys send: a key, to what is in front now.
+        "press" => {
+            let session = arg(0)?;
+            let front = connected(seen)
+                .await?
+                .sessions
+                .iter()
+                .find(|s| s.id == session)
+                .map(|s| s.front)
+                .ok_or("There is no such session.")?;
+            core.press(machine, session, front, vec![arg(1)?]);
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            say(&json!({ "pressed": true }));
+        }
         "close" => {
             core.close(machine, arg(0)?).await.map_err(trouble)?;
             say(&json!({ "closed": true }));
