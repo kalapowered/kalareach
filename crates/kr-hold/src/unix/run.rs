@@ -157,6 +157,10 @@ impl holder::Pty for System {
         pty::unread(&self.tty)
     }
 
+    fn wait(&self, program: u32) {
+        pty::wait(program);
+    }
+
     fn drop_unread(&self) {
         pty::drop_unread(&self.tty);
     }

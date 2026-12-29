@@ -829,6 +829,35 @@ fn words_for_a_program_that_has_ended_never_reach_the_shell() {
         }
     }
 
+    // An end of input that nobody read would end the shell, and the session with it.
+    let front = run("sleep 3", "sleep");
+    let got = call(&home, press(front, vec!["ctrl+d".into()]), None);
+    assert_eq!(got["got"], "no", "{got}");
+    home.type_into(&id, "touch still-here\r");
+    until("the shell is still there", || work.join("still-here").exists());
+
+    // One that can't be asked what it is, as `sudo` can't on Linux, is in front all the same.
+    #[cfg(target_os = "linux")]
+    {
+        let code =
+            "import ctypes,time; ctypes.CDLL(None).prctl(4,0); open('up','w'); time.sleep(3)";
+        home.type_into(&id, &format!("python3 -c \"{code}\"\r"));
+        until("it runs", || work.join("up").exists());
+        let front = status(&home)[0]["session"]["front"].as_u64().unwrap();
+        let got = call(&home, say(front, "touch unnamed"), None);
+        assert_eq!(got["got"], "no", "{got}");
+        home.type_into(&id, "touch after-unnamed\r");
+        until("the shell runs again", || work.join("after-unnamed").exists());
+        assert!(!work.join("unnamed").exists(), "the shell ran what was meant for it");
+    }
+
+    // Stop gets through also when a line that was typed at the desk waits to be read.
+    let front = run("sleep 60", "sleep");
+    home.type_into(&id, "true\r");
+    let got = call(&home, press(front, vec!["ctrl+c".into()]), None);
+    assert_eq!(got["got"], "done", "{got}");
+    until("it is stopped", || status(&home)[0]["session"]["title"] != "sleep");
+
     // A key that the program reads and then ends on was not lost.
     let front = run("./aider -c 'read -rsn1 key; :'", "Aider");
     let got = call(&home, press(front, vec!["q".into()]), None);

@@ -6,11 +6,12 @@ use crate::Start;
 use kr_wire::TermSize;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 pub struct Pty {
     pub master: File,
@@ -111,21 +112,30 @@ pub fn shows(tty: &Path) -> bool {
 }
 
 /// Linux passes on what was written to a terminal a moment later, so until then it would count as
-/// read and could not be thrown away. A poll that finds nothing waits for it.
-fn arrived(line: &File) {
+/// read and could not be thrown away. A poll that finds nothing waits for it. True if a read would
+/// return now.
+fn arrived(line: &File) -> bool {
     let mut ready = libc::pollfd { fd: line.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     // SAFETY: one structure that lives through the call.
     unsafe { libc::poll(&mut ready, 1, 0) };
+    ready.revents & libc::POLLIN != 0
 }
 
 /// How many typed bytes wait in the terminal for somebody to read them.
 pub fn unread(tty: &Path) -> usize {
+    // A look that fails is no proof that all was read.
     let Ok(line) = line(tty) else { return 1 };
-    arrived(&line);
+    let readable = arrived(&line);
     let mut count: libc::c_int = 0;
     // SAFETY: a pointer to an int, which is what this request takes.
     let asked = unsafe { libc::ioctl(line.as_raw_fd(), libc::FIONREAD as _, &mut count) };
-    if asked == 0 { usize::try_from(count).unwrap_or(0) } else { 1 }
+    if asked != 0 {
+        return 1;
+    }
+    let count = usize::try_from(count).unwrap_or(0);
+    // An end of input on an empty line counts as no bytes, and a read returns for it all the same:
+    // left there, it would end a shell.
+    if count == 0 && readable { 1 } else { count }
 }
 
 /// Whether the terminal keeps typing until a line ends. A look that fails counts as yes.
@@ -136,6 +146,65 @@ pub fn line_mode(tty: &Path) -> bool {
     // SAFETY: a pointer to the struct that this call fills in.
     let asked = unsafe { libc::tcgetattr(line.as_raw_fd(), &mut modes) };
     asked != 0 || modes.c_lflag & libc::ICANON != 0
+}
+
+/// Lets a moment pass, and less once `program` ends: what it left has to be thrown away before the
+/// shell behind it reads, which a quick shell does within a fraction of a millisecond.
+pub fn wait(program: u32) {
+    let moment = libc::timespec { tv_sec: 0, tv_nsec: 200_000 };
+    if ends_within(program, &moment).is_err() {
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+/// Returns once the program has ended or the moment has passed. An error if it can't be watched.
+#[cfg(target_os = "linux")]
+fn ends_within(program: u32, moment: &libc::timespec) -> io::Result<()> {
+    // SAFETY: takes no pointer.
+    let process = unsafe { libc::syscall(libc::SYS_pidfd_open, program as libc::pid_t, 0) };
+    if process < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a descriptor that was just opened and that nothing else has.
+    let process = unsafe { OwnedFd::from_raw_fd(process as RawFd) };
+    let mut ready = libc::pollfd { fd: process.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one structure each that lives through the call.
+    check(unsafe { libc::ppoll(&mut ready, 1, moment, std::ptr::null()) })
+}
+
+#[cfg(target_os = "macos")]
+fn ends_within(program: u32, moment: &libc::timespec) -> io::Result<()> {
+    // SAFETY: takes no pointer.
+    let queue = unsafe { libc::kqueue() };
+    if queue < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a descriptor that was just opened and that nothing else has.
+    let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+    let end = libc::kevent {
+        ident: program as libc::uintptr_t,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD,
+        fflags: libc::NOTE_EXIT,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    // With room for an answer, a program that is gone already is told at once.
+    let mut told = end;
+    // SAFETY: one change and room for one event, which live through the call.
+    let events = unsafe { libc::kevent(queue.as_raw_fd(), &end, 1, &mut told, 1, moment) };
+    check(events)?;
+    let (flags, error) = (told.flags, told.data);
+    // Anything else that stands in the way would come back at once, over and over.
+    if events > 0 && flags & libc::EV_ERROR != 0 && error != libc::ESRCH as isize {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn ends_within(_program: u32, _moment: &libc::timespec) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Throws away what waits there.
