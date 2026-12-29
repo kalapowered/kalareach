@@ -251,6 +251,8 @@ fun ConversationPane(
                 Composer(
                     store,
                     placeholder = when {
+                        // While a command runs, what is typed goes to it.
+                        shell && session.working -> stringResource(R.string.type_into, Words.name(res, session))
                         shell -> stringResource(R.string.type_command)
                         session.isAgent -> stringResource(R.string.message_to, session.title)
                         else -> stringResource(R.string.type_here)
