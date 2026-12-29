@@ -555,6 +555,8 @@ fn windows_opened_after_a_restart_take_the_places_of_sessions_that_had_one() {
         std::thread::sleep(Duration::from_secs(2));
         let now = status(&home);
         assert_eq!(now.len(), 4, "{now:?}");
+        let windows = |one: &Value| one["session"]["id"].as_str().unwrap().starts_with("again");
+        assert_eq!(now.iter().filter(|one| !windows(one)).count(), 1, "{now:?}");
     }
 }
 
@@ -564,7 +566,7 @@ fn windows_opened_after_a_restart_take_the_places_of_sessions_that_had_one() {
 fn a_new_main_process_changes_nothing_that_a_person_sees() {
     let home = Home::new("same");
     let main = Main::start(&home);
-    for id in ["said01", "ran001", "runs01"] {
+    for id in ["said01", "ran001", "runs01", "bare01"] {
         home.window_session(id);
         Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
     }
@@ -576,6 +578,9 @@ fn a_new_main_process_changes_nothing_that_a_person_sees() {
     home.type_into("ran001", &format!("printf '{ran}'\r"));
     let runs = mark("runs01", "C;cmdline_url=watch");
     home.type_into("runs01", &format!("printf '{runs}'; sleep 90\r"));
+    // A shell without our lines says nothing of where it is, once it has shown its first prompt.
+    std::thread::sleep(Duration::from_secs(2));
+    home.type_into("bare01", "cd /usr/share\r");
     let seen = || {
         let listed = status(&home).into_iter().map(|listed| {
             let session = &listed["session"];
@@ -589,15 +594,24 @@ fn a_new_main_process_changes_nothing_that_a_person_sees() {
     let settled = || {
         let now = seen();
         let has = |column: usize, value: &str| now.iter().any(|row| row[column] == value);
-        has(4, "/usr") && has(5, "make") && has(2, "watch") && !has(2, "make")
+        has(4, "/usr")
+            && has(4, "/usr/share")
+            && has(5, "make")
+            && has(2, "watch")
+            && !has(2, "make")
     };
     until("all have said it", settled);
     std::thread::sleep(Duration::from_secs(2));
     let before = seen();
 
     main.stop();
+    // The list can be behind: what the holder keeps is what the phones saw last.
+    let mut list = home.list();
+    let entries = list["sessions"].as_array_mut().unwrap();
+    entries.iter_mut().for_each(|entry| entry["folder"] = json!("/"));
+    std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
     let _main = Main::start(&home);
-    until("all are found", || status(&home).len() == 3);
+    until("all are found", || status(&home).len() == 4);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(seen(), before);
 }

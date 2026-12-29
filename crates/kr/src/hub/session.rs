@@ -184,7 +184,16 @@ impl Cx {
     }
 
     pub fn state(&self, state: SessionState) {
-        self.hub.update(&self.session, |live| live.state = state);
+        self.hub.update(&self.session, |live| {
+            // A program's module that has just started has nothing to report, which is no news
+            // about what finished before the main process was replaced, and nobody has seen.
+            let unseen = matches!(live.state, SessionState::Finished { .. });
+            if live.taken_over && unseen && state == SessionState::Idle {
+                return;
+            }
+            live.taken_over = false;
+            live.state = state;
+        });
     }
 
     /// One line about what it is doing now.
@@ -797,7 +806,17 @@ impl Task {
             .flatten()
             .filter(|program| program.pid != info.shell);
         if program.is_none() && self.command.is_none() {
-            self.prompt_in = system::folder_of(info.shell);
+            let at = system::folder_of(info.shell);
+            // A shell without our lines never says where it is: that its process moved is all.
+            if !self.marked
+                && self.prompt_in.is_some()
+                && at != self.prompt_in
+                && let Some(folder) = &at
+            {
+                let folder = folder.to_string_lossy().into_owned();
+                self.cx.hub.update(&self.cx.session, |live| live.info.folder = folder);
+            }
+            self.prompt_in = at;
         }
         let full_screen = self.view.full_screen();
         let known = program.as_ref().and_then(agents::apps::known).is_some();

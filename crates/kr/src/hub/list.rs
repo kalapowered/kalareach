@@ -6,7 +6,7 @@ use super::Hub;
 use crate::{paths, system};
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How long a change waits. A computer that shuts down ends sessions too, and the main process
@@ -21,6 +21,8 @@ pub struct Saved {
     pub sessions: Vec<Entry>,
     /// Folders that sessions were in, the newest first.
     pub recent: Vec<String>,
+    /// Sessions of windows that have taken the place of one from before a reboot.
+    pub stood_for: Vec<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -58,6 +60,15 @@ pub fn write(saved: &Saved) -> std::io::Result<()> {
     system::replace(&new, &file)
 }
 
+/// Writes the list as it is now. One at a time, so that an older one never lands on a newer one.
+pub fn save(hub: &Hub) {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Err(error) = write(&hub.listed()) {
+        tracing::warn!("couldn't write the list of sessions: {error}");
+    }
+}
+
 /// Writes the list whenever it changed.
 pub async fn keep(hub: Arc<Hub>) {
     loop {
@@ -67,10 +78,7 @@ pub async fn keep(hub: Arc<Hub>) {
             return;
         }
         // Waiting for the disk is nothing for the threads that everything shares.
-        let listed = hub.listed();
-        let written = tokio::task::spawn_blocking(move || write(&listed)).await;
-        if let Ok(Err(error)) = written {
-            tracing::warn!("couldn't write the list of sessions: {error}");
-        }
+        let hub = hub.clone();
+        let _ = tokio::task::spawn_blocking(move || save(&hub)).await;
     }
 }

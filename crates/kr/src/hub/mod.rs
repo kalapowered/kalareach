@@ -139,6 +139,8 @@ struct Live {
     had_window: bool,
     /// Started again after a reboot, and not used since.
     restored: bool,
+    /// Another main process had it, and its program has reported nothing to this one.
+    taken_over: bool,
 }
 
 impl Live {
@@ -494,6 +496,7 @@ impl Hub {
         let mut state = self.state();
         state.recent.clone_from(&saved.recent);
         state.before.clone_from(&saved.sessions);
+        state.stood_for = saved.stood_for.iter().cloned().collect();
     }
 
     fn entry(&self, session: &str) -> Option<list::Entry> {
@@ -507,7 +510,7 @@ impl Hub {
     /// The list of sessions as it is to be written.
     fn listed(&self) -> list::Saved {
         let mut state = self.state();
-        let State { sessions, recent, lost, .. } = &mut *state;
+        let State { sessions, recent, lost, stood_for, .. } = &mut *state;
         let mut open: Vec<list::Entry> = sessions
             .values()
             .map(|live| list::Entry {
@@ -526,7 +529,8 @@ impl Hub {
         }
         recent.truncate(30);
         open.extend(lost.iter().cloned());
-        list::Saved { boot: system::boot_id(), sessions: open, recent: recent.clone() }
+        let stood_for = stood_for.iter().cloned().collect();
+        list::Saved { boot: system::boot_id(), sessions: open, recent: recent.clone(), stood_for }
     }
 
     fn pending(&self, session: &str, pending: attach::Pending) {
@@ -567,7 +571,7 @@ impl Hub {
     /// taken a place already.
     fn stand_for(&self, window: &str, number: u32) -> bool {
         let mut state = self.state();
-        if !state.stood_for.insert(window.to_owned()) {
+        if !state.sessions.contains_key(window) || !state.stood_for.insert(window.to_owned()) {
             return false;
         }
         renumber(&mut state, window, number);
@@ -599,7 +603,8 @@ impl Hub {
             if let Some(mail) = self.stand_in(new, &id) {
                 return Some(mail);
             }
-            if self.state().stood_for.contains(new) {
+            let state = self.state();
+            if state.stood_for.contains(new) || !state.sessions.contains_key(new) {
                 return None;
             }
         }
@@ -610,7 +615,8 @@ impl Hub {
     fn stand_in(&self, window: &str, restored: &str) -> Option<mpsc::Sender<session::Mail>> {
         let mut state = self.state();
         let unused = state.sessions.get(restored).is_some_and(|live| live.restored);
-        if !unused || !state.stood_for.insert(window.to_owned()) {
+        let there = state.sessions.contains_key(window);
+        if !unused || !there || !state.stood_for.insert(window.to_owned()) {
             return None;
         }
         let live = state.sessions.get_mut(restored)?;
@@ -770,7 +776,11 @@ impl Hub {
     /// Takes a new session in. The number of one that was there before is kept if it is free.
     fn add(&self, mut live: Live) {
         let mut state = self.state();
-        let taken = |number| state.sessions.values().any(|other| other.number == number);
+        // The number of one that is still to start waits for it.
+        let taken = |number| {
+            state.sessions.values().any(|other| other.number == number)
+                || state.lost.iter().any(|one| one.number == number && one.id != live.info.id)
+        };
         if live.number == 0 || taken(live.number) {
             live.number = (1..).find(|number| !taken(*number)).unwrap_or(1);
         }
@@ -806,6 +816,7 @@ impl Hub {
             from_window: true,
             had_window: true,
             restored: false,
+            taken_over: false,
             info,
         });
     }

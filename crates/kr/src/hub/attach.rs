@@ -155,7 +155,9 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         .into_iter()
         .find(|number| *number != 0)
         .unwrap_or(0);
-    let restored = pending.restored || entry.as_ref().is_some_and(|entry| entry.restored);
+    // One that a window shows now is in use, whatever was written down before.
+    let restored = !info.desk.window
+        && (pending.restored || entry.as_ref().is_some_and(|entry| entry.restored));
     let had_window = info.from_window
         || info.own_window
         || info.desk.window
@@ -196,6 +198,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         from_window: info.from_window,
         had_window,
         restored,
+        taken_over: !newcomer,
     });
     let cx = Cx::new(hub.clone(), id.to_owned(), client);
     if let Some(note) = pending.note {

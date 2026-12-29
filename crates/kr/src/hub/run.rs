@@ -165,6 +165,10 @@ async fn serve() -> anyhow::Result<bool> {
         update::stopped();
     }
     hub.save_all().await;
+    if new_version {
+        // The new version reads it: what changed a moment ago is not to be lost.
+        list::save(&hub);
+    }
     if let Some(link) = hub.link() {
         link.stopping().await;
     }
