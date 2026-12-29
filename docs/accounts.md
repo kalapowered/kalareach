@@ -73,7 +73,7 @@ A computer only responds if `kr sign-in` or `kr pair` is running. A phone only r
 
 #### One comparison at a time
 
-A computer only performs a comparison with one device at a time, to ensure that a `y` typed on the computer refers to the digits displayed there. If a `start` is received for a different account, it is refused, and doesn't consume anything.
+Comparison is done on the computer one device at a time, so that `y` on the computer refers to the digits displayed there. Each `kr pair` gets one comparison, which is answered only by input entered on that terminal. A `start` for another account is rejected without consuming anything.
 
 #### What counts as a yes
 
@@ -117,7 +117,7 @@ Phones that could already access the computer are notified.
 
 A phone accepts a computer on a `grant` only if `phone` is its own key, `signer` is a phone it has done a numeric comparison with, `computer` is not on its own list of removed keys, and conditions 4 and 5 are true.
 
-A phone only issues `grant`s to phones it has done a numeric comparison with, for computers it can currently access that are on the account. While those conditions are true, it re-issues those `grant`s on a weekly basis, causing them to expire a month after the signing phone no longer intends them to work. Grants are stored on our server until they are requested by the phone they're for. Our server is unable to create them.
+Phones issue `grant`s only to phones they have performed a numeric comparison with, for computers they can currently access that are on the account. They are re-issued weekly while this remains the case, so that they become invalid a month after the signing phone no longer wants them to be valid. Our server stores grants and distributes them to all devices on the account. It cannot generate them.
 
 ### Removing a device
 
@@ -126,11 +126,11 @@ text    = "kalareach-remove-1\n" account "\n" removed "\n" made
 removal = {"account","removed","made","signer","sig"}
 ```
 
-A computer honours a removal, whether it is received from our server or from a phone, if `sig` is valid and `signer` is a phone that can currently access it. If it names the computer's own key, it will sign the computer out, but only if `account` is the one it is signed in to. The computer disregards a removal it has already honoured, or one that is superseded by a manual pairing made on that computer with that key (allowing for up to 10 minutes of clock skew). A `grant` is not considered a pairing for this purpose, and a removal supersedes one, even if the removal is received afterwards.
+Computers accept removals from our server or from phones if `sig` is valid and `signer` is a phone that can currently access the computer. Removals of the computer's own key have no effect, since our server signs out a device that is removed. Removals that have already been accepted are ignored regardless of `signer`, as are those that predate a manual pairing using the key on that computer (subject to 10 minutes tolerance for clock skew). Note that a `grant` is not treated as a pairing and a removal supersedes it, even if the removal arrives later.
 
 It then forgets the key, disconnects its active connections and adds the key to its list of removed keys. This list is appended to for every removal, including those from `kr remove` and from a phone removing a computer. Keys on it can no longer get in with a `grant`. They can only be taken off it by using a code or completing a numeric comparison on that computer.
 
-A phone retries sending the removals it is aware of to each computer until that computer acknowledges them, and displays any that are outstanding. It re-signs each with its own key, in case a computer is unaware of the original signing phone. A computer shares the removals it has honoured with all phones that connect to it. A phone honours removals signed by any of its own phones by forgetting the key and ceasing to sign anything for it. It will also honour its own removal if the response to it was lost.
+Phones repeatedly send any removals they are aware of to each computer until that computer acknowledges them, and indicate any that are pending. They are re-signed with the phone's key each time, in case the original signer is not known to the computer. Computers distribute the removals they have accepted to all phones that connect to them. Phones accept removals that they signed themselves or that were signed by a phone they have performed a numeric comparison with, by deleting the key and no longer signing for it. This is not done if they have performed a numeric comparison with that key since the removal was made (subject to 10 minutes tolerance for clock difference), so that a removal can never be undone by signing in again. Phones do not accept removals of their own key, since our server signs out a phone that is removed. The list of phones compared with survives signing out and in again on the same account, but is deleted if the device is removed by another device.
 
 ## What our server keeps
 
