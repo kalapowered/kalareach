@@ -4,6 +4,8 @@
 
 package to.kala.reach.ui.home
 
+import to.kala.reach.design.fadeBottom
+import androidx.compose.foundation.lazy.rememberLazyListState
 import android.content.res.Resources
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
@@ -99,7 +101,8 @@ fun MachineScreen(model: AppModel, id: String) {
         Row(Modifier.padding(horizontal = Space.xs), verticalAlignment = Alignment.CenterVertically) {
             IconAction(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back), { model.go(Go.Back) })
         }
-        LazyColumn(Modifier.weight(1f)) {
+        val list = rememberLazyListState()
+        LazyColumn(Modifier.weight(1f).fadeBottom(list.canScrollForward), state = list) {
             item {
                 Column(Modifier.padding(horizontal = Space.page)) {
                     Text(card.machine.name, Modifier.semantics { heading() }, style = Type.pageTitle)
