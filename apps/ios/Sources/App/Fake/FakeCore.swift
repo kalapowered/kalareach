@@ -161,6 +161,14 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
     func waitToBeAdded(listener: any JoinListener) -> Joining {
         main { $0.compare(nil, listener) }
     }
+
+    func confirmLetIn() {
+        main { $0.letInAnswered() }
+    }
+
+    func rejectLetIn() async throws {
+        await world.signOut()
+    }
 }
 
 private final class FakeAccountWatch: AccountWatch, @unchecked Sendable {
@@ -182,6 +190,9 @@ final class FakeJoining: Joining, @unchecked Sendable {
             try? await Task.sleep(for: .seconds(computer ? 3 : 1))
             done?()
         }
+    }
+    override func notMe() {
+        listener?.step(step: .failed(text: "Nothing was let in.", again: false))
     }
     override func stop() { listener = nil }
 }

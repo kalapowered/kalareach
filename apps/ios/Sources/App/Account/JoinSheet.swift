@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// Adding a computer or a phone of the account: the other screen shows a number, the person taps the
-// same one here. Also the other way round, when this is the new phone.
+// Adding a computer of the account and letting a new phone into it: the other screen shows a number,
+// the person taps the same one here. Also the other way round, when this is the new phone, which
+// takes nothing before Done.
 
 import SwiftUI
 
@@ -16,6 +17,12 @@ struct JoinSheet: View {
     /// Which try this is, so that a late word of an earlier one is not shown.
     @State private var attempt = 0
     @State private var tapped = false
+    /// How the closing screen of a new phone was answered.
+    @State private var answer: Answer?
+    @State private var answering = false
+    @State private var problem: String?
+
+    private enum Answer { case done, notMe }
 
     var body: some View {
         VStack(spacing: Space.l) {
@@ -30,83 +37,157 @@ struct JoinSheet: View {
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(Radius.sheet)
         .background(Color.sheet.ignoresSafeArea())
+        // It stays until it is answered, also the next time the app is opened.
+        .interactiveDismissDisabled(letIn != nil)
         .animation(Motion.either(Motion.quick, reduce: reduce), value: step)
         .onAppear {
             model.joinUp = true
-            if !request.offered { start() }
+            // A new phone is asked about with its numbers up: the card is the question.
+            if request.asksFirst || request.kind == .letIn { return }
+            start()
         }
         .onDisappear {
             joining?.stop()
             model.comparing = false
             model.joinUp = false
         }
+        // While numbers show, nothing comes up over them: a name in it could have a number in it.
+        .onChange(of: step) { _, now in
+            switch now {
+            case .pick, .show, .confirming, .digits: model.comparing = true
+            default: model.comparing = false
+            }
+        }
         .sensoryFeedback(.success, trigger: step) { _, now in
-            if case .done = now { true } else { false }
+            if case .done = now, !isNewPhone { true } else { false }
         }
         .task(id: step) {
-            guard case .done = step else { return }
+            guard case .done = step, !isNewPhone else { return }
+            try? await Task.sleep(for: .seconds(2.2))
+            dismiss()
+        }
+        .task(id: answer) {
+            guard answer == .done else { return }
             try? await Task.sleep(for: .seconds(1.6))
             dismiss()
         }
     }
 
+    /// This phone is the new one of the two.
+    private var isNewPhone: Bool { request.kind == .waiting || request.kind == .letIn }
+
+    /// The other phone's name, while the closing screen waits for its answer.
+    private var letIn: String? { isNewPhone ? model.account.letIn : nil }
+
     /// Numbers take the whole screen, so that no name behind them can be read beside them: one
     /// could have a number written into it.
     private var detents: Set<PresentationDetent> {
+        if case .phone = request.kind { return [.large] }
         switch step {
-        case .pick, .confirming, .digits: [.large]
-        default: [.medium, .large]
+        case .pick, .show, .confirming, .digits: return [.large]
+        default: return [.medium, .large]
         }
     }
 
     @ViewBuilder
     private var content: some View {
+        if let answer {
+            answered(answer)
+        } else if let letIn {
+            closing(letIn)
+        } else if case .phone(let device) = request.kind {
+            newPhone(device)
+        } else {
+            other
+        }
+    }
+
+    /// A new phone wants in, seen from a phone that is in.
+    @ViewBuilder
+    private func newPhone(_ device: AccountDevice) -> some View {
+        switch step {
+        case nil, .connecting, .pick:
+            // The name as it was when this came up, before anything was dialled.
+            title("\(device.name) wants into your account")
+            note("It can then open terminals on your computers.")
+            if case .pick(let numbers) = step {
+                note("Tap the number it shows.")
+                choices(numbers, columns: 2)
+            } else {
+                ProgressView().controlSize(.large)
+            }
+            Button("Not me") {
+                tapped = true
+                model.decline(device.id)
+                joining?.notMe()
+            }
+            .buttonStyle(.primary)
+            .disabled(tapped)
+            .settled()
+            .accessibilityIdentifier("not-me")
+        case .confirming:
+            title("Letting \(device.name) in")
+            ProgressView().controlSize(.large)
+            Button("Cancel") { dismiss() }.buttonStyle(.plainLink)
+        case .done:
+            check
+            title("\(device.name) is let in")
+            note("Now tap Done on it.")
+        case .failed(let text, let again):
+            title("Not let in")
+            note(text)
+            if again {
+                Button("Try again", action: start).buttonStyle(.primary)
+                Button("Not me") {
+                    model.decline(device.id)
+                    dismiss()
+                }
+                .buttonStyle(.plainLink)
+            }
+            Button("Close") { dismiss() }.buttonStyle(.plainLink)
+        case .show, .digits:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var other: some View {
         switch step {
         case nil:
             offer
         case .connecting:
-            title(request.kind == .waiting ? "Open KalaReach on your other phone" : "Reaching \(other)")
-            if request.kind == .waiting {
-                note("It asks whether this phone is yours. Say yes there.")
+            if isNewPhone {
+                title("Open KalaReach on your other phone")
+                note(Self.gone)
+            } else {
+                title("Reaching \(name)")
             }
             ProgressView().controlSize(.large)
+            Button("Cancel") { dismiss() }.buttonStyle(.plainLink)
+        case .show(let number):
+            title("Tap this number on your other phone")
+            Text(number)
+                .font(.system(size: 52, weight: .semibold, design: .monospaced))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .accessibilityIdentifier("shown-number")
+            note(Self.gone)
             Button("Cancel") { dismiss() }.buttonStyle(.plainLink)
         case .pick(let numbers):
-            // A computer shows one number. Two phones show three each, with one in common. No name
-            // beside the numbers: whoever picked it could have written a number into it.
-            if case .computer = request.kind {
-                title("Which number does the computer show?")
-                note("Tap the same one here. If you see none of these, tap Cancel.")
-            } else {
-                title("Tap the number that both phones show")
-                note("If no number is on both, tap Cancel.")
-            }
-            VStack(spacing: Space.s) {
-                ForEach(numbers, id: \.self) { number in
-                    Button {
-                        tapped = true
-                        joining?.pick(number: number)
-                    } label: {
-                        Text(number)
-                            .font(.system(.title, design: .monospaced).weight(.semibold))
-                    }
-                    .buttonStyle(CapsuleStyle(kind: .quiet, height: 64))
-                    .disabled(tapped)
-                    .accessibilityIdentifier("number")
-                }
-            }
-            // A stray tap as they come up would be the right one once in three.
-            .settled()
+            // A computer shows one number. No name beside the numbers: whoever picked it could have
+            // written a number into it.
+            title("Which number does the computer show?")
+            note("Tap the same one here. If you see none of these, tap Cancel.")
+            choices(numbers, columns: 1)
             Button("Cancel") { dismiss() }.buttonStyle(.plainLink)
         case .confirming:
-            if case .computer = request.kind {
-                title("Now say yes on \(other)")
-                note("Type y there.")
+            if isNewPhone {
+                ProgressView().controlSize(.large)
             } else {
-                title("Now tap it on \(other)")
-                note("The same number.")
+                title("Now say yes on \(name)")
+                note("Type y there.")
+                ProgressView().controlSize(.large)
             }
-            ProgressView().controlSize(.large)
             Button("Cancel") { dismiss() }.buttonStyle(.plainLink)
         case .digits(let digits):
             title("Type this on your computer")
@@ -115,15 +196,52 @@ struct JoinSheet: View {
                 .accessibilityIdentifier("digits")
             note("It asks for these two digits now.")
             Button("Cancel") { dismiss() }.buttonStyle(.plainLink)
-        case .done(let name):
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 56))
-                .foregroundStyle(Color.ok)
-            title(request.kind == .waiting ? "This phone can get in now" : "\(name) is added")
+        case .done(let added):
+            // On a new phone the closing screen follows as soon as the account says so.
+            if isNewPhone {
+                ProgressView().controlSize(.large)
+            } else {
+                check
+                title("\(added) is added")
+            }
         case .failed(let text, let again):
-            title("Not added")
+            title(isNewPhone ? "Not let in" : "Not added")
             note(text)
             if again { Button("Try again", action: start).buttonStyle(.primary) }
+            Button("Close") { dismiss() }.buttonStyle(.plainLink)
+        }
+    }
+
+    /// Says what the person has just done on the other phone, since its name could be a lie.
+    @ViewBuilder
+    private func closing(_ other: String) -> some View {
+        title("You let this phone in on \(other).")
+        if let problem { Text(problem).font(Type.second).foregroundStyle(.danger) }
+        VStack(spacing: Space.s) {
+            Button("Done") {
+                // The computers that came with it arrive by themselves: none of them asks to be added now.
+                model.offeredNow.formUnion(model.account.devices.filter(\.computer).map(\.id))
+                model.core.confirmLetIn()
+                answer = .done
+            }
+            .buttonStyle(.primary)
+            .accessibilityIdentifier("done")
+            Button("That wasn't me", action: reject).buttonStyle(.plainLink)
+                .accessibilityIdentifier("not-me")
+        }
+        .disabled(answering)
+        .settled()
+    }
+
+    @ViewBuilder
+    private func answered(_ answer: Answer) -> some View {
+        switch answer {
+        case .done:
+            check
+            title("This phone can get in now")
+        case .notMe:
+            title("Everybody is signed out")
+            note("Change your email password, then sign in again.")
             Button("Close") { dismiss() }.buttonStyle(.plainLink)
         }
     }
@@ -131,22 +249,49 @@ struct JoinSheet: View {
     /// Before anything happens: what is new, and one button that says what it does.
     @ViewBuilder
     private var offer: some View {
-        switch request.kind {
-        case .computer(let device):
+        if case .computer(let device) = request.kind {
             title("\(device.name) signed in")
             note("If \(device.name) shows no code, type kr pair there.")
             Button("Add \(device.name)", action: accept).buttonStyle(.primary)
                 .accessibilityIdentifier("offer-add")
-            later(device.id)
-        case .phone(let device):
-            title("Is \(device.name) your new phone?")
-            note("It gets into your computers if you say so. Have both phones in front of you.")
-            Button("Yes, let it in", action: accept).buttonStyle(.primary)
-                .accessibilityIdentifier("offer-add")
-            later(device.id)
-        case .waiting:
+            Button("Not now") {
+                model.decline(device.id)
+                dismiss()
+            }
+            .buttonStyle(.plainLink)
+            .accessibilityIdentifier("not-now")
+        } else {
             ProgressView()
         }
+    }
+
+    private func choices(_ numbers: [String], columns: Int) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(spacing: Space.s), count: columns), spacing: Space.s) {
+            ForEach(numbers, id: \.self) { number in
+                Button {
+                    tapped = true
+                    joining?.pick(number: number)
+                } label: {
+                    Text(number)
+                        .font(.system(columns == 1 ? .title : .title2, design: .monospaced).weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
+                .buttonStyle(CapsuleStyle(kind: .quiet, height: 64))
+                .disabled(tapped)
+                .accessibilityIdentifier("number")
+            }
+        }
+        // A stray tap as they come up would be a guess.
+        .settled()
+    }
+
+    private static let gone = "Lost it? Type kr pair on your computer and scan the code here."
+
+    private var check: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .font(.system(size: 56))
+            .foregroundStyle(Color.ok)
     }
 
     /// Once the person said yes, the sheet is theirs: an ask doesn't come up over the numbers.
@@ -155,19 +300,24 @@ struct JoinSheet: View {
         start()
     }
 
-    private func later(_ device: String) -> some View {
-        Button("Not now") {
-            model.decline(device)
-            dismiss()
+    private func reject() {
+        answering = true
+        problem = nil
+        Task {
+            do {
+                try await model.core.rejectLetIn()
+                answer = .notMe
+            } catch {
+                problem = Trouble.words(error)
+            }
+            answering = false
         }
-        .buttonStyle(.plainLink)
-        .accessibilityIdentifier("not-now")
     }
 
-    private var other: String {
+    private var name: String {
         switch request.kind {
         case .computer(let device), .phone(let device): device.name
-        case .waiting: "your other phone"
+        case .waiting, .letIn: "your other phone"
         }
     }
 
@@ -184,7 +334,6 @@ struct JoinSheet: View {
         attempt += 1
         tapped = false
         step = .connecting
-        model.comparing = true
         let mine = attempt
         let relay = JoinRelay { now in
             guard mine == attempt else { return }
@@ -197,7 +346,7 @@ struct JoinSheet: View {
         case .phone(let device):
             model.offeredNow.insert(device.id)
             joining = model.core.addPhone(device: device.id, listener: relay)
-        case .waiting: joining = model.core.waitToBeAdded(listener: relay)
+        case .waiting, .letIn: joining = model.core.waitToBeAdded(listener: relay)
         }
     }
 }

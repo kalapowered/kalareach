@@ -33,6 +33,10 @@ struct AccountView: View {
         .sheet(item: $join) { request in
             JoinSheet(request: request).environment(model).tint(Color.sageText)
         }
+        // While this page is up, it is here that the closing screen has to come.
+        .onChange(of: model.account.letIn, initial: true) { _, letIn in
+            if letIn != nil, join == nil { join = JoinRequest(kind: .letIn) }
+        }
         .confirmationDialog(
             removing.map(removal) ?? "",
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -175,7 +179,9 @@ struct AccountView: View {
                 }
             }
             Spacer()
-            if !device.here, device.computer || device.newer {
+            if device.heldBack {
+                Text("Wait a few minutes").font(Type.note).foregroundStyle(.inkThird)
+            } else if !device.here, device.computer || device.newer {
                 Button("Add") { join = JoinRequest(kind: device.computer ? .computer(device) : .phone(device)) }
                     .buttonStyle(CapsuleStyle(kind: .quiet, height: 44, wide: false))
                     .accessibilityLabel("Add \(device.name)")

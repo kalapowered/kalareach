@@ -95,10 +95,11 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let info = notification.request.content.userInfo
-        // Something joined the account. The app shows that itself.
-        if info["kr_joined"] != nil, case .ready(let model) = launch {
+        // Something joined the account: the app shows that itself. That everybody was signed out
+        // of it, the notice says.
+        if let joined = info["kr_joined"] as? String, case .ready(let model) = launch {
             try? await model.core.refreshAccount()
-            return []
+            if joined != "nobody" { return [] }
         }
         // A push's words come from outside and could name a number, so none shows over numbers.
         if case .ready(let model) = launch, model.comparing { return [] }
@@ -120,6 +121,13 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
         }
         let info = response.notification.request.content.userInfo
         if info["kr_joined"] != nil, case .ready(let model) = launch {
+            if info["kr_joined"] as? String == "phone", !model.accountShown {
+                // Its card rises with the numbers on it, once the account says that it is there.
+                model.askAgain()
+                try? await model.core.refreshAccount()
+                model.offerIfNew()
+                if model.join != nil { return }
+            }
             // The account page has the new one, with its button.
             model.accountShown = true
             if model.hasMachines { model.path = [.account] } else { model.accountSheet = true }

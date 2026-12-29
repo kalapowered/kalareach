@@ -12,11 +12,16 @@ struct JoinRequest: Identifiable, Equatable {
         case computer(AccountDevice), phone(AccountDevice)
         /// This phone waits for another one to let it in.
         case waiting
+        /// Another one let this phone in, and Done is still to be tapped.
+        case letIn
     }
     let id = UUID()
     let kind: Kind
-    /// It rose by itself, so it asks before it does anything.
+    /// It rose by itself.
     var offered = false
+
+    /// A computer that rose by itself asks before it does anything.
+    var asksFirst: Bool { if case .computer = kind { offered } else { false } }
 }
 
 extension AccountCard {
@@ -37,14 +42,27 @@ extension AppModel {
 
     /// A computer or a newer phone that joined rises by itself, once. What needs an answer comes first.
     func offerIfNew() {
+        guard join == nil, !accountShown, pairing == nil, newSession == nil, !offerNotifications, !askUp else { return }
+        // Before anything else: nothing that came with it is used until this is answered.
+        if account.letIn != nil {
+            join = JoinRequest(kind: .letIn)
+            return
+        }
         // Not right after pairing either: the offer of notifications comes first then.
-        guard join == nil, !accountShown, pairing == nil, newSession == nil, !offerNotifications,
-              !justPaired, !typing, !askUp, !asksToShow.contains(where: { !hasCard($0) }),
-              let device = account.devices.first(where: {
-            !$0.here && ($0.computer || $0.newer) && !declined.contains($0.id) && !offeredNow.contains($0.id)
-        }) else { return }
+        guard !justPaired, !typing, !asksToShow.contains(where: { !hasCard($0) }) else { return }
+        let new = account.devices.filter {
+            !$0.here && ($0.computer || $0.newer) && !$0.heldBack
+                && !declined.contains($0.id) && !offeredNow.contains($0.id)
+        }
+        // A phone that waits comes before a computer, which can wait.
+        guard let device = new.first(where: { !$0.computer }) ?? new.first else { return }
         offeredNow.insert(device.id)
         join = JoinRequest(kind: device.computer ? .computer(device) : .phone(device), offered: true)
+    }
+
+    /// A tap on the notice of a new phone asks for its card again, if it was put away.
+    func askAgain() {
+        offeredNow.subtract(account.devices.filter { !$0.computer }.map(\.id))
     }
 
     /// What was put aside stays on the account page.

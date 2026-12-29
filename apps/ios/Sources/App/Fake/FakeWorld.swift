@@ -48,6 +48,10 @@ final class FakeWorld {
 
     func signOut() { account = AccountCard(email: nil, devices: [], waiting: []) }
 
+    func letInAnswered() {
+        account.letIn = nil
+    }
+
     func removeDevice(_ id: String) {
         // The demo's computer is off.
         if let phone = account.devices.first(where: { $0.id == id && !$0.computer }) {
@@ -62,8 +66,20 @@ final class FakeWorld {
         joining.computer = account.devices.contains { $0.id == device && $0.computer }
         let name = account.devices.first { $0.id == device }?.name ?? "Riley's iPad"
         listener.step(step: .connecting)
+        // This phone waits: it shows the number, and a moment later the other phone has tapped it.
+        guard device != nil else {
+            after(700) { joining.listener?.step(step: .show(number: "408 113")) }
+            after(2500) { [weak self] in
+                guard let listener = joining.listener else { return }
+                self?.account.letIn = "Riley's iPad"
+                listener.step(step: .done(name: "Riley's iPad"))
+            }
+            return joining
+        }
+        let three = ["408 113", "271 828", "930 562"]
+        let numbers = joining.computer ? three : three + ["117 394", "605 248", "852 076"]
         after(700) {
-            joining.listener?.step(step: .pick(numbers: ["408 113", "271 828", "930 562"]))
+            joining.listener?.step(step: .pick(numbers: numbers))
         }
         joining.done = { [weak self] in
             if let index = self?.account.devices.firstIndex(where: { $0.id == device }) {
