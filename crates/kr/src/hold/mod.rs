@@ -14,4 +14,28 @@ mod transport;
 pub use client::{Client, Closed, Desk, From, Info, News, Screen};
 #[cfg(unix)]
 pub use kr_hold::user;
-pub use kr_hold::{Start, Started, new_id, run, start};
+pub use kr_hold::{Start, Started, new_id, run};
+
+use std::ffi::OsString;
+use std::io;
+
+/// Starts a holder and returns once it listens. It blocks, so give it a thread.
+pub fn start(start: &Start) -> io::Result<Started> {
+    let mut start = start.clone();
+    load_plugin(&mut start.env);
+    kr_hold::start(&start)
+}
+
+/// Every `claude` that is started in a session loads our plugin, beside the person's own.
+fn load_plugin(env: &mut Vec<(OsString, OsString)>) {
+    const NAME: &str = "CLAUDE_CODE_PLUGIN_DIRS";
+    let ours = crate::paths::root().join("claude-plugin");
+    let at = env.iter().position(|(name, _)| name == NAME);
+    let old = at.map(|at| env.remove(at).1).unwrap_or_default();
+    let theirs =
+        std::env::split_paths(&old).filter(|dir| *dir != ours && !dir.as_os_str().is_empty());
+    let all: Vec<_> = theirs.chain([ours.clone()]).collect();
+    if let Ok(all) = std::env::join_paths(all) {
+        env.push((NAME.into(), all));
+    }
+}
