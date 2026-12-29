@@ -11,6 +11,10 @@ pub const INPUT: u8 = 1;
 /// From the app: `u16` columns, `u16` rows that would fit this screen. The terminal takes this size
 /// with the next input from here.
 pub const FITS: u8 = 2;
+/// From the app: `u64` offset. It has drawn everything before it, from `OUTPUT` or `SNAPSHOT`. The
+/// machine then knows how far behind the app is, and draws it a fresh screen instead of sending
+/// all that happened. Send it after every few frames that were drawn.
+pub const SEEN: u8 = 3;
 
 /// From the machine: `u64` offset of the first byte, then output.
 pub const OUTPUT: u8 = 11;
@@ -34,6 +38,9 @@ pub enum Term {
         bytes: Vec<u8>,
     },
     Fits(TermSize),
+    Seen {
+        offset: u64,
+    },
     Output {
         offset: u64,
         bytes: Vec<u8>,
@@ -56,6 +63,7 @@ impl Term {
     pub fn encode(&self) -> Vec<u8> {
         let (kind, number, bytes): (u8, Option<u64>, &[u8]) = match self {
             Term::Input { number, bytes } => (INPUT, Some(*number), bytes),
+            Term::Seen { offset } => (SEEN, Some(*offset), &[]),
             Term::Output { offset, bytes } => (OUTPUT, Some(*offset), bytes),
             Term::Snapshot { offset, bytes } => (SNAPSHOT, Some(*offset), bytes),
             Term::Typed { number } => (TYPED, Some(*number), &[]),
@@ -89,6 +97,7 @@ impl Term {
             OUTPUT => Term::Output { offset: number()?, bytes: body[8..].to_vec() },
             SNAPSHOT => Term::Snapshot { offset: number()?, bytes: body[8..].to_vec() },
             TYPED => Term::Typed { number: number()? },
+            SEEN => Term::Seen { offset: number()? },
             FITS => Term::Fits(size()?),
             SIZE => Term::Size(size()?),
             ENDED => Term::Ended,
