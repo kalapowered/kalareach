@@ -48,6 +48,8 @@ pub struct Reading {
     pub plans: PathBuf,
     /// Tool calls that have no result yet.
     open: BTreeMap<String, Call>,
+    /// Calls whose work goes on after their result: a subagent, or a command in the background.
+    background: BTreeMap<String, Call>,
     /// The ask that stands for a question or a plan, by tool call.
     asks: BTreeMap<String, String>,
     todo: Vec<(String, TodoEntry)>,
@@ -162,13 +164,12 @@ impl Reading {
 
     fn said(&mut self, text: &str, id: &str, at: u64, out: &mut Vec<Entry>) {
         /// What Claude Code writes under the person's name for itself.
-        const ITS_OWN: [&str; 4] = [
-            "<local-command-stdout>",
-            "<local-command-caveat>",
-            "<task-notification>",
-            "<system-reminder>",
-        ];
+        const ITS_OWN: [&str; 3] =
+            ["<local-command-stdout>", "<local-command-caveat>", "<system-reminder>"];
         let text = text.trim();
+        if text.starts_with("<task-notification>") {
+            return self.background_ended(text, at, out);
+        }
         if text.starts_with("<local-command-stdout>") {
             return self.printed(text, id, at, out);
         }
@@ -371,18 +372,25 @@ impl Reading {
                 if !failed && let Some(edited) = tools::edited(name, tool) {
                     return out.push(entry(id, at, edited));
                 }
+                // What such a result says is meant for Claude Code. The end comes later.
+                if !failed
+                    && (tool["status"] == "async_launched" || tool["backgroundTaskId"].is_string())
+                {
+                    let (title, detail) = tools::title(name, &call.input);
+                    let detail = match detail.as_str() {
+                        "" => "Runs in the background".to_owned(),
+                        command => format!("Runs in the background: {command}"),
+                    };
+                    out.push(entry(id, at, tools::ran(title, detail, RunState::Running)));
+                    self.background.insert(id.to_owned(), call);
+                    return;
+                }
                 let state = match (stopped, failed) {
                     (true, _) => RunState::Stopped,
                     (false, true) => RunState::Failed,
                     (false, false) => RunState::Good,
                 };
-                let (title, mut detail) = tools::title(name, &call.input);
-                if tool["backgroundTaskId"].is_string() {
-                    detail = match detail.as_str() {
-                        "" => "Runs in the background".to_owned(),
-                        command => format!("Runs in the background: {command}"),
-                    };
-                }
+                let (title, detail) = tools::title(name, &call.input);
                 let (output, more) = match (stopped, boilerplate) {
                     (true, true) => (String::new(), false),
                     _ => end_of(text.strip_prefix("Error: ").unwrap_or(&text), OUTPUT),
@@ -403,6 +411,28 @@ impl Reading {
                 out.push(Entry { output_at: more.then_some(place), ..entry(id, at, what) });
             }
         }
+    }
+
+    /// Claude Code's word that work in the background ended: its row says so.
+    fn background_ended(&mut self, text: &str, at: u64, out: &mut Vec<Entry>) {
+        let state = match between(text, "<status>", "</status>") {
+            Some("completed") => RunState::Good,
+            Some("failed") => RunState::Failed,
+            Some("killed" | "stopped") => RunState::Stopped,
+            _ => return,
+        };
+        let Some(id) = between(text, "<tool-use-id>", "</tool-use-id>") else { return };
+        let Some(call) = self.background.remove(id) else { return };
+        let (title, detail) = tools::title(&call.name, &call.input);
+        let mut what = tools::ran(title, detail, state);
+        if let What::Ran { exit, took, .. } = &mut what {
+            let summary = between(text, "<summary>", "</summary>").unwrap_or_default();
+            let code =
+                summary.rsplit_once("(exit code ").and_then(|(_, rest)| rest.split_once(')'));
+            *exit = code.and_then(|(code, _)| code.parse().ok());
+            *took = Some(at.saturating_sub(call.at));
+        }
+        out.push(entry(id, at, what));
     }
 
     fn writes_a_plan(&self, input: &Value) -> bool {
@@ -456,6 +486,9 @@ impl Reading {
     }
 
     fn delivered(&mut self, text: &str, at: u64, out: &mut Vec<Entry>) {
+        if text.starts_with("<task-notification>") {
+            return self.background_ended(text, at, out);
+        }
         let which = self.queued.iter().position(|(_, waiting)| waiting == text);
         if let Some(which) = which {
             let (id, text) = self.queued.remove(which);
@@ -570,6 +603,33 @@ mod tests {
         assert_eq!(entries[0].id, entries[1].id, "one row");
         assert!(matches!(&entries[1].what, What::Ran { title, output, .. }
             if title == "! echo <a>; false" && output == "red <a>\nno"));
+    }
+
+    /// The records of Claude Code 2.1.358 for a subagent that runs in the background.
+    #[test]
+    fn background_work_runs_until_its_end_is_told() {
+        let records = [
+            json!({ "type": "assistant", "uuid": "a", "message": { "content": [{ "type": "tool_use",
+                "id": "t1", "name": "Agent", "input": { "description": "Count lines" } }] } }),
+            json!({ "type": "user", "uuid": "b",
+                "toolUseResult": { "status": "async_launched", "isAsync": true },
+                "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1",
+                    "content": "Async agent launched successfully. (internal)" }] } }),
+            json!({ "type": "user", "uuid": "c", "message": { "content":
+                "<task-notification>\n<tool-use-id>t1</tool-use-id>\n<status>completed</status>" } }),
+        ];
+        let mut reading = Reading::default();
+        let entries: Vec<Entry> =
+            records.iter().flat_map(|record| reading.line(0, &record.to_string())).collect();
+        let states: Vec<_> = entries
+            .iter()
+            .map(|entry| match &entry.what {
+                What::Ran { state, output, .. } => (entry.id.as_str(), *state, output.as_str()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        use RunState::{Good, Running};
+        assert_eq!(states, [("t1", Running, ""), ("t1", Running, ""), ("t1", Good, "")]);
     }
 
     #[test]
