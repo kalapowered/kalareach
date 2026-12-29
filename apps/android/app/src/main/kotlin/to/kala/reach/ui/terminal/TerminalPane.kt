@@ -9,6 +9,7 @@ import android.content.ClipboardManager
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Looper
+import android.view.WindowInsets
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -51,6 +52,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -177,11 +179,15 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
         val rows = floor((constraints.maxHeight - keys) / cellHeight).toInt().coerceIn(5, 300)
         val fits = TermSize(cols.toUShort(), rows.toUShort())
 
+        val view = LocalView.current
         // Only while the screen is in front: a shown session gets no push, and an answer from a
         // notification brings the connection up while the app is away.
         LifecycleStartEffect(remote) {
             remote.link = model.core.terminal(ref.machine, ref.session, fits, remote)
             onStopOrDispose {
+                // The keyboard was for this terminal; it must not stay over the next screen. Asked
+                // of the window: Compose's own controller does nothing while the terminal has focus.
+                view.windowInsetsController?.hide(WindowInsets.Type.ime())
                 remote.link?.stop()
                 remote.link = null
             }
