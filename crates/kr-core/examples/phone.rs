@@ -469,7 +469,11 @@ async fn act(
     let machine = card.machine.id.clone();
     match command {
         "list" => {
-            say(&json!({ "machine": card.machine.name, "version": card.machine.version }));
+            say(&json!({
+                "machine": card.machine.name,
+                "version": card.machine.version,
+                "windows": card.machine.can_show_windows,
+            }));
             sessions(&card);
         }
         "start" => {

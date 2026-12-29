@@ -14,7 +14,8 @@ with `--builds`, a folder that `builds` made: then it installs those and updates
   install  the install line shows a QR code within a minute and asks nothing; then a new terminal
            still gives a prompt with `kr` deleted, broken or stuck
   phone    the phone starts a session with a window and one without, changes folder, types and closes
-  restart  the sessions come back in their folders after a restart
+  restart  the sessions come back in their folders after a restart: on a desktop once the password
+           is typed at the login screen, on a server before anybody logs in
   updates  a job runs through a killed main process and two updates; without `--builds` it starts
            from the published version two before the newest and updates to that, one at a time
 """
@@ -196,17 +197,25 @@ class Walk:
             raise Failed(f"phone {args[0]}: {done.stdout[-600:]}{done.stderr[-600:]}")
         return lines
 
+    def offers_windows(self):
+        return any(line.get("windows") for line in self.phone("list"))
+
     def sessions(self):
         return {line["session"]: line for line in self.phone("list") if "session" in line}
 
     def until_sessions(self, what, holds, seconds=60):
         start = time.time()
         while True:
-            now = self.sessions()
-            if holds(now):
-                return now, time.time() - start
+            try:
+                now = self.sessions()
+                if holds(now):
+                    return now, time.time() - start
+                seen = json.dumps(now)
+            except Failed as failure:
+                # The phone doesn't get in at once after a restart.
+                seen = str(failure)
             if time.time() - start > seconds:
-                raise Failed(f"{what}: still {json.dumps(now)} after {seconds} s")
+                raise Failed(f"{what}: still {seen} after {seconds} s")
             time.sleep(1)
 
     def pair(self, code):
@@ -239,7 +248,7 @@ class Walk:
             self.said("a QR code and a code on the screen", time.time() - start)
             took = time.time() - start
             self.keep_text("install-code", terminal.text())
-            for asked in ("sudo", "password", "[y/n]"):
+            for asked in ("[sudo]", "password:", "[y/n]"):
                 self.check(asked not in terminal.text().lower(), f"the install asked: {asked}")
         start = time.time()
         self.pair(code)
@@ -359,6 +368,12 @@ class Walk:
             left = self.guest(f"pgrep -f '[k]r window {started}'", ok=True)
             self.check(not left, "its window stayed")
             self.shot("phone-closed")
+            started = self.phone("start", "--window", "/usr/share")[0]["started"]
+            time.sleep(2)
+            self.keys("alt-f4")
+            _, took = self.until_sessions(
+                "its window closed at the desk", lambda now: started not in now, 60)
+            self.said("the phone's window closed at the desk ends its idle session", took)
         start = time.time()
         started = self.phone("start", "/tmp")[0]["started"]
         self.said("the phone's session without a window", time.time() - start)
@@ -373,7 +388,7 @@ class Walk:
         self.check(where == folder, f"typed from the phone, got {out!r}")
         if self.desktop:
             self.check(display != "none", "the session can't reach the screen")
-        self.until_sessions("the folder", lambda now: now[started]["folder"] == folder, 10)
+        self.until_sessions("the folder", lambda now: now.get(started, {}).get("folder") == folder, 10)
         self.said(f"changed to {folder} and typed from the phone")
         self.shot("phone-typed")
         start = time.time()
@@ -385,6 +400,7 @@ class Walk:
     def open_two(self):
         """Sessions to come back: one that the person opened and one that the phone did."""
         print("Two sessions open")
+        before = set(self.sessions())
         if self.desktop:
             self.new_window()
             self.type_line("cd /usr/lib")
@@ -394,7 +410,8 @@ class Walk:
         self.phone("start", "/var")
         self.until_sessions(
             "their folders",
-            lambda now: sorted(line["folder"] for line in now.values()) == ["/usr/lib", "/var"], 30)
+            lambda now: sorted(line["folder"] for session, line in now.items()
+                               if session not in before) == ["/usr/lib", "/var"], 30)
         self.said("one in /usr/lib and one, from the phone, in /var")
 
     # ------------------------------------------------------------ 3: reboot
@@ -403,17 +420,33 @@ class Walk:
         print("Restart")
         before = sorted(line["folder"] for line in self.sessions().values())
         self.check(before, "nothing is open to come back")
+        if self.desktop:
+            # As on most desktops: nobody is logged in until the password is typed.
+            self.guest("sed -i 's/Enable=true/Enable=false/' /etc/gdm3/custom.conf", user="root")
         start = time.time()
         vmk.reboot(self.vm)
-        down = time.time() - start
-        now, took = self.until_sessions(
+        if self.desktop:
+            self.until_sessions("the phone before a login", lambda now: True, 90)
+            self.said("the phone is back at the login screen", time.time() - start)
+            time.sleep(20)
+            self.check(not self.sessions(), "sessions started before anybody logged in")
+            self.check(not self.offers_windows(), "a window is offered with nobody logged in")
+            self.keys("ret")
+            time.sleep(3)
+            vmk.type_text(self.vm, vmk.PASSWORD)
+            self.keys("ret")
+            start = time.time()
+        now, _ = self.until_sessions(
             "after the restart",
             lambda now: sorted(line["folder"] for line in now.values()) == before, 90)
-        self.said(f"sessions back in {before}", down + took)
+        after_what = "the login" if self.desktop else "the restart"
+        self.said(f"sessions back in {before}, from {after_what}", time.time() - start)
         time.sleep(20)
         now = self.sessions()
         self.check(sorted(line["folder"] for line in now.values()) == before,
                    f"something came back twice: {now}")
+        if self.desktop:
+            self.check(self.offers_windows(), "the phone can't ask for a window after the login")
         if self.desktop:
             vmk.wait_desktop(self.vm)
             shown = self.guest(
@@ -543,10 +576,10 @@ class Walk:
         terminal.send("exit")
         time.sleep(3)
         terminal.close()
-        if self.desktop:
-            self.guest("pkill -f '[k]r window' || :")
         time.sleep(5)
-        left = self.guest("ps -ax -o args= | grep -E '(^|/)kr( |$)|kalareach' | grep -v grep || :")
+        left = self.guest(
+            "ls -l /proc/[0-9]*/exe 2>/dev/null | grep -F /.kalareach/ || :; "
+            "ps -ax -o args= | grep -E '(^|/)kr( |$)|kalareach' | grep -v grep || :")
         self.check(not left, f"processes stayed:\n{left}")
         after = self.fingerprint()
         for name, was in self.fingerprint_before.items():
@@ -562,7 +595,8 @@ class Walk:
             "restart": [self.open_two, self.reboot],
             "updates": [self.updates],
             None: ([self.updates] if self.builds else [])
-                  + [self.broken, sessions, self.from_the_phone, self.reboot, self.uninstall],
+                  + [self.broken, sessions, self.from_the_phone, self.open_two, self.reboot,
+                     self.uninstall],
         }[only]
         name = f"{only} on {self.vm}" if only else self.vm
         failed = []

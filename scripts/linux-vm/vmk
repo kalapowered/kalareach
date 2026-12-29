@@ -90,10 +90,11 @@ def password_hash():
 def pid(vm):
     try:
         number = int((home(vm) / "pid").read_text())
-        os.kill(number, 0)
-        return number
+        # The number may be another program's by now, and that one must not be ended.
+        line = Path(f"/proc/{number}/cmdline").read_bytes()
     except (OSError, ValueError):
         return None
+    return number if os.fsencode(home(vm) / "pid") in line else None
 
 
 def qemu(vm, disk, extra=()):
@@ -379,6 +380,8 @@ def boot_id(vm):
 
 def reboot(vm):
     before = boot_id(vm)
+    if not before:
+        raise SystemExit(f"{vm} doesn't say which boot it is in")
     subprocess.run([*ssh_args(vm, "root"), "systemctl reboot"], capture_output=True, timeout=60)
     end = time.time() + 300
     while time.time() < end:
