@@ -6,6 +6,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -172,14 +173,42 @@ fn plain(window: &mut Window) {
     window.closed();
 }
 
+/// The names of the shell's variables, as `list` prints them.
+fn variables(home: &Home, window: &mut Window, list: &str) -> BTreeSet<String> {
+    window.line(&format!("{list} >names; echo li''sted"));
+    window.expect("listed");
+    fs::read_to_string(home.0.join("names")).unwrap().lines().map(str::to_owned).collect()
+}
+
 /// An agent that is started by its full path, past our own `claude`, gets no key of Pushary's. The
-/// shell has it again at the next prompt.
-fn no_pushary_by_path(home: &Home, window: &mut Window) {
+/// shell has it again at the next prompt, and nothing of ours stays behind.
+fn no_pushary_by_path(home: &Home, window: &mut Window, shell: &str) {
     script(&home.0.join("claude"), "echo key=$PUSHARY_API_KEY.");
+    // What a match leaves behind in zsh and bash, with something of the person's own in it, and in
+    // zsh the option that counts an array from another number.
+    let (list, mine, kept) = match Path::new(shell).file_name().and_then(|name| name.to_str()) {
+        Some("zsh") => (
+            "print -l ${(k)parameters}",
+            "MATCH=mine match=(mine); setopt ksharrays",
+            Some(("echo m=$MATCH/$match.", "m=mine/mine.")),
+        ),
+        Some("bash") => {
+            ("compgen -v", "[[ abc =~ b ]]", Some(("echo m=${BASH_REMATCH[0]}.", "m=b.")))
+        }
+        _ => ("set -n", "true", None),
+    };
+    window.line(mine);
+    let before = variables(home, window, list);
     window.line(&format!("{}/claude", home.0.display()));
     window.expect("key=.");
     window.line("echo then=$PUSHARY_API_KEY.");
     window.expect("then=not-a-key.");
+    if let Some((line, shows)) = kept {
+        window.line(line);
+        window.expect(shows);
+    }
+    let after = variables(home, window, list);
+    assert_eq!(after.symmetric_difference(&before).collect::<Vec<_>>(), [""; 0], "{shell}");
 }
 
 fn check(shell: &str) {
@@ -197,7 +226,8 @@ fn check(shell: &str) {
     window.expect("moved");
     let program = format!("/proc/{}/cwd", window.shell.id());
     assert_eq!(fs::read_link(&program).unwrap(), Path::new("/usr/share"), "{shell}");
-    no_pushary_by_path(&home, &mut window);
+    window.line("cd");
+    no_pushary_by_path(&home, &mut window, shell);
     // The window ends as the shell in the session does, and nothing stays.
     window.line("exit 3");
     assert_eq!(window.closed().code(), Some(3), "{shell}");
@@ -269,7 +299,7 @@ fn fish_gives_an_agent_no_pushary_either() {
     window.expect("PS> ");
     window.line("echo in=$KR_SESSION.");
     window.expect(&format!("in={}.", home.sessions()[0]));
-    no_pushary_by_path(&home, &mut window);
+    no_pushary_by_path(&home, &mut window, shell);
     window.line("exit");
     window.closed();
 }

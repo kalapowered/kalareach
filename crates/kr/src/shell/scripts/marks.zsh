@@ -25,7 +25,10 @@ __kr_eol() {
 # own `claude`, `codex` and `opencode` see to that themselves; this is for one that is started by its
 # full path. Only for this command: at the next prompt the shell has what it had.
 __kr_quiet() {
+  # Under our own options, and what the match leaves behind stays in here.
+  emulate -L zsh
   local agent='(^|[[:space:];&|(/])(claude|codex|opencode)($|[[:space:];&|)"'\''])'
+  local MATCH MBEGIN MEND match mbegin mend
   [[ $1 =~ $agent ]] || return 0
   __kr_kept=("${PUSHARY_API_KEY-}" "${PUSHARY_CONFIG_FILE-}")
   unset PUSHARY_API_KEY
@@ -33,6 +36,7 @@ __kr_quiet() {
 }
 
 __kr_restore() {
+  emulate -L zsh
   (( $#__kr_kept )) || return 0
   [[ -z $__kr_kept[1] ]] || export PUSHARY_API_KEY=$__kr_kept[1]
   unset PUSHARY_CONFIG_FILE
@@ -94,7 +98,7 @@ __kr_first_prompt() {
   done
   # Where installed programs are found from: this shell's PATH, without our own folder.
   local file=@ROOT@/path found= old=
-  found=${(j.:.)path:#@ROOT@/shims}
+  found=${(j.:.)path[@]:#@ROOT@/shims}
   [[ -r $file ]] && old=$(<$file)
   [[ $old == $found ]] || print -r -- $found >|$file 2>/dev/null
   # The aliases, and how often the history uses each, for buttons on the phone.

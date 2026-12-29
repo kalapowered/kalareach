@@ -61,8 +61,12 @@ __kr_output() {
 # own `claude`, `codex` and `opencode` see to that themselves; this is for one that is started by its
 # full path. Only for this command: at the next prompt the shell has what it had.
 __kr_quiet() {
-  local agent='(^|[[:space:];&|(/])(claude|codex|opencode)($|[[:space:];&|)"'\''])'
-  [[ $1 =~ $agent ]] || return 0
+  # Patterns, not =~: what that matched it leaves in BASH_REMATCH, which is the person's.
+  local name found= before='[[:space:];&|(/]' after='[[:space:];&|)"'\'']'
+  for name in claude codex opencode; do
+    [[ " $1 " == *$before$name$after* ]] && found=1
+  done
+  [[ -n $found ]] || return 0
   __kr_kept=("${PUSHARY_API_KEY-}" "${PUSHARY_CONFIG_FILE-}")
   unset PUSHARY_API_KEY
   export PUSHARY_CONFIG_FILE=@ROOT@/no-pushary
