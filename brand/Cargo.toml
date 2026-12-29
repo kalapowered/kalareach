@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+[package]
+name = "kr-brand"
+description = "The name, the logo and the addresses of KalaReach. Swap this folder to ship your own"
+license-file = "../LICENSE"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true

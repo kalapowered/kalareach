@@ -10,6 +10,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+kr-brand.workspace = true
 kr-wire.workspace = true
 
 [lints]

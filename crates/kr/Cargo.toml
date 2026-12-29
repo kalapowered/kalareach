@@ -11,6 +11,8 @@ homepage.workspace = true
 
 [dependencies]
 anyhow = "1"
+kr-brand.workspace = true
+kr-net.workspace = true
 kr-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
