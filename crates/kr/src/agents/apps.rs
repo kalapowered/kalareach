@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The programs that KalaReach has a button for. A button needs nothing but the program being
+//! installed.
+
+/// A program that we know.
+pub struct Known {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// The commands it can be installed as.
+    pub commands: &'static [&'static str],
+    /// A coding agent, so it comes first.
+    pub agent: bool,
+}
+
+pub const KNOWN: &[Known] = &[
+    Known { id: "claude", name: "Claude Code", commands: &["claude"], agent: true },
+    Known { id: "codex", name: "Codex", commands: &["codex"], agent: true },
+    Known { id: "opencode", name: "OpenCode", commands: &["opencode"], agent: true },
+    Known { id: "nano", name: "nano", commands: &["nano"], agent: false },
+];
