@@ -157,6 +157,8 @@ async fn answer(
             say(write, &FromMain::Done).await
         }
         ToMain::Pair => {
+            // From here, as the connection for phones may still be coming up.
+            let _counted = hub.with_a_code();
             let link = match link(hub, read).await? {
                 Ok(link) => link,
                 Err(why) => {
@@ -189,6 +191,7 @@ async fn answer(
             }
         }
         ToMain::SignIn { email } => {
+            let _counted = hub.with_a_code();
             let got = match link(hub, read).await? {
                 Ok(link) => signed(link.send_code(&email).await),
                 Err(why) => no(Why::Other, &format!("This computer can't sign in: {why}.")),

@@ -125,7 +125,7 @@ async fn serve() -> anyhow::Result<bool> {
         move |on| {
             updating.update_machine(|machine| machine.updating = on);
         },
-        move || busy.link().is_some_and(link::Link::in_a_code),
+        move || busy.in_a_code(),
     ));
 
     let missing = attach::all(&hub).await;

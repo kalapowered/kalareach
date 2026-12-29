@@ -48,7 +48,7 @@ use kr_wire::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::Location;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::Duration;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
@@ -72,6 +72,8 @@ pub struct Hub {
     list: Notify,
     /// The computer or the service stops. What is open now is what comes back.
     frozen: AtomicBool,
+    /// How many commands are showing a phone's code or asking for a mailed one.
+    with_a_code: AtomicUsize,
     /// The phone that last said how it draws its terminal draws it dark.
     dark: AtomicBool,
     /// One holder at a time is taken in.
@@ -305,6 +307,7 @@ impl Hub {
             no_link: OnceLock::new(),
             list: Notify::new(),
             frozen: AtomicBool::new(false),
+            with_a_code: AtomicUsize::new(0),
             // Until a phone says how it draws, as most terminals are.
             dark: AtomicBool::new(true),
             attaching: Mutex::default(),
@@ -931,6 +934,24 @@ impl Hub {
 
     fn freeze(&self) {
         self.frozen.store(true, Ordering::SeqCst);
+    }
+
+    /// Counts a command that has to do with a code, for as long as what this returns is held.
+    pub fn with_a_code(&self) -> impl Drop + '_ {
+        struct Counted<'a>(&'a AtomicUsize);
+        impl Drop for Counted<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.with_a_code.fetch_add(1, Ordering::SeqCst);
+        Counted(&self.with_a_code)
+    }
+
+    /// Somebody at this computer is in the middle of pairing a phone or of signing in: a restart
+    /// now would break it off.
+    pub fn in_a_code(&self) -> bool {
+        self.with_a_code.load(Ordering::SeqCst) > 0 || self.link().is_some_and(Link::awaits_code)
     }
 
     fn frozen(&self) -> bool {

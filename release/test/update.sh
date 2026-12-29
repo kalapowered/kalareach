@@ -119,10 +119,11 @@ echo "  the main process is killed"
 
 # A code for a phone is showing: the new version is installed and waits for it to be done with.
 offer $v2
-in_box "nohup \$kr pair >/tmp/pair 2>&1 & echo \\\$! >/tmp/pair.pid; sleep 2"
+in_box "sleep 60 | script -qfec '\$kr pair' /tmp/pair >/dev/null 2>&1 & echo \\\$! >/tmp/pair.pid; sleep 1"
 out=\$(in_box "\$kr update") || fail "kr update: \$out"
 sleep 5
 [ "\$(main_runs)" = "$v1" ] || fail "while a code showed the main process runs \$(main_runs), not $v1"
+in_box 'kill -0 \$(cat /tmp/pair.pid)' || fail "kr pair ended by itself: \$(in_box 'cat /tmp/pair')"
 in_box 'kill \$(cat /tmp/pair.pid)'
 wait_main $v2
 echo "  $v2 waited for kr pair to be closed"
