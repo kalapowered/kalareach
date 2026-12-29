@@ -119,6 +119,9 @@ class Screens: XCTestCase {
         shot("22-conversation-top")
         tap("to-end")
         tap("allow")
+        // Once "Allowed" stands, it stands beside Deny.
+        Thread.sleep(forTimeInterval: 0.75)
+        XCTAssertEqual(app.buttons["allow"].frame.midY, app.buttons["deny"].frame.midY, accuracy: 1)
         shot("23-allowed")
         XCTAssertTrue(exists("stop"))
         shot("24-working")
