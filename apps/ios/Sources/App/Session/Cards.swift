@@ -4,6 +4,7 @@
 
 import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct FileCard: View {
     let machine: String
@@ -15,6 +16,8 @@ struct FileCard: View {
     @State private var progress: Double?
     @State private var local: URL?
     @State private var preview: URL?
+    /// The same for a web page, which has a view of its own.
+    @State private var showsPage = false
     @State private var failure: String?
     @State private var relay: TransferRelay?
     /// Tapped while it was coming by itself, so it opens when it is here.
@@ -28,7 +31,7 @@ struct FileCard: View {
     var body: some View {
         Button {
             if let local {
-                preview = local
+                show(local)
             } else if progress == nil {
                 fetch(thenShow: true)
             } else {
@@ -71,6 +74,9 @@ struct FileCard: View {
         }
         .buttonStyle(PressStyle(scale: 0.99))
         .quickLookPreview($preview)
+        .fullScreenCover(isPresented: $showsPage) {
+            if let local { FilePreview(url: local, name: file.name) }
+        }
         .onAppear {
             if picture, local == nil, progress == nil, file.size > 0, file.size <= Self.shownBySelf {
                 fetch(thenShow: false)
@@ -79,6 +85,14 @@ struct FileCard: View {
         .accessibilityLabel("\(picture ? "Picture" : "File") \(file.name)")
         .accessibilityHint("Opens it")
         .accessibilityIdentifier("file-\(file.name)")
+    }
+
+    private func show(_ url: URL) {
+        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .html) == true {
+            showsPage = true
+        } else {
+            preview = url
+        }
     }
 
     private var symbol: String {
@@ -98,8 +112,9 @@ struct FileCard: View {
         Task {
             do {
                 let path = try await model.core.download(machine: machine, path: file.path, progress: relay)
-                local = URL(fileURLWithPath: path)
-                if thenShow || wanted { preview = local }
+                let url = URL(fileURLWithPath: path)
+                local = url
+                if thenShow || wanted { show(url) }
             } catch {
                 // What nobody asked for fails without a word.
                 if thenShow || wanted { failure = Trouble.words(error) }

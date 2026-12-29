@@ -382,6 +382,9 @@ final class FakeWorld {
                 }
             }
             try? image.pngData()?.write(to: url)
+        } else if name.hasSuffix(".html") {
+            try? Data("<meta name=viewport content='width=device-width'><h1>Tides</h1><p>From \(path)</p>".utf8)
+                .write(to: url)
         } else {
             try? Data("A file from \(path)\n".utf8).write(to: url)
         }

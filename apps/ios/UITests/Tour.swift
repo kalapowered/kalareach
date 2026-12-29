@@ -257,6 +257,18 @@ class Screens: XCTestCase {
             .waitForNonExistence(timeout: 6), "the card stayed")
     }
 
+    func testPage() {
+        open("page")
+        notNow()
+        tap("session-claude")
+        tap("file-tides.html")
+        XCTAssertTrue(app.navigationBars["tides.html"].waitForExistence(timeout: 6), "no name over the page")
+        XCTAssertTrue(app.webViews.staticTexts["Tides"].waitForExistence(timeout: 20), "the page did not come")
+        shot("52-page")
+        button("Close")
+        XCTAssertTrue(exists("file-tides.html"))
+    }
+
     func testCards() {
         open("demo")
         notNow()
