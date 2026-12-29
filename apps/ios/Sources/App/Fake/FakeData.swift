@@ -114,6 +114,18 @@ enum FakeData {
                 keys: ["1", "2", "up", "down", "enter", "esc"], seen: 1))
     }
 
+    /// A list without numbers: nothing on it can be a button of its own, so it gets keys.
+    static var list: Ask {
+        var ask = trust
+        ask.what = .inTerminal(
+            text: "",
+            rows: ["  Verbose output                 false", "❯ Terminal progress bar          true",
+                   "  Show turn duration             true", "  Time format                    24h",
+                   "  ↓ 22 more", "", "↑/↓ to navigate · space to toggle · esc to close"],
+            keys: ["up", "down", "left", "right", "space", "esc", "enter"], seen: 1)
+        return ask
+    }
+
     static func demo() -> [MachineCard] {
         [
             MachineCard(
@@ -182,6 +194,8 @@ enum FakeData {
             cards[0].sessions[0].canQueue = true
         case "dialog":
             cards[0].asks = [trust]
+        case "dialog-list":
+            cards[0].asks = [list]
         case "question":
             cards[0].sessions.insert(
                 session("release", "Claude Code", app: "claude", folder: home + "/work/app",

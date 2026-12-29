@@ -19,27 +19,48 @@ extension View {
             }
     }
 
-    /// For a row that scrolls sideways: its far end fades while there is more of it.
-    func fadingEnd() -> some View { modifier(FadingEnd()) }
+    /// For what scrolls: an edge fades while there is more past it.
+    func fadingEdges() -> some View { modifier(FadingEdges()) }
 }
 
-private struct FadingEnd: ViewModifier {
-    @State private var more = false
+private struct FadingEdges: ViewModifier {
+    @State private var more: Edge.Set = []
 
     func body(content: Content) -> some View {
         content
-            .onScrollGeometryChange(for: Bool.self) { row in
-                row.visibleRect.maxX < row.contentSize.width + row.contentInsets.trailing - 1
-            } action: { _, goesOn in
-                more = goesOn
+            .onScrollGeometryChange(for: Edge.Set.self) { scroll in
+                var more: Edge.Set = []
+                let tall = scroll.contentSize.height > scroll.containerSize.height + 1
+                if tall, scroll.visibleRect.minY > 1 { more.insert(.top) }
+                if tall, scroll.visibleRect.maxY < scroll.contentSize.height - 1 { more.insert(.bottom) }
+                if scroll.visibleRect.maxX < scroll.contentSize.width + scroll.contentInsets.trailing - 1 {
+                    more.insert(.trailing)
+                }
+                return more
+            } action: { _, now in
+                more = now
+            }
+            .mask {
+                VStack(spacing: 0) {
+                    fade(.top, from: .bottom, to: .top)
+                    Color.black
+                    fade(.bottom, from: .top, to: .bottom)
+                }
+                .ignoresSafeArea()
             }
             .mask {
                 HStack(spacing: 0) {
                     Color.black
-                    LinearGradient(colors: [.black, more ? .clear : .black], startPoint: .leading, endPoint: .trailing)
+                    fade(.trailing, from: .leading, to: .trailing)
                         .frame(width: 24)
                 }
                 .ignoresSafeArea()
             }
+    }
+
+    /// Nothing to fade where nothing is past the edge.
+    private func fade(_ edge: Edge.Set, from: UnitPoint, to: UnitPoint) -> some View {
+        LinearGradient(colors: [.black, more.contains(edge) ? .clear : .black], startPoint: from, endPoint: to)
+            .frame(height: edge == .trailing ? nil : more.contains(edge) ? 24 : 0)
     }
 }

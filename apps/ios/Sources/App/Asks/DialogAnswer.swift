@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 // A dialog that only the program's screen shows: its rows as they stand, and a button for each key it
-// takes. The card stays until the screen is back to normal.
+// takes, or for each choice of its numbered menu. The card stays until the screen is back to normal.
 
 import SwiftUI
 
@@ -21,11 +21,13 @@ struct DialogAnswer: View {
     @State private var still = true
 
     var body: some View {
+        let choices = menuChoices(rows: rows, keys: keys)
         VStack(alignment: .leading, spacing: Space.s) {
-            if !rows.isEmpty { screen }
-            // In the same order whatever the computer names first, so that a key is where it was.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 48), spacing: Space.xs)], spacing: Space.xs) {
-                ForEach(keys.sorted { Self.place($0) < Self.place($1) }, id: \.self) { key($0) }
+            // With its choices on buttons, what matters on the screen is the question above them.
+            if !rows.isEmpty { screen(anchor: choices.isEmpty ? .bottomLeading : .topLeading) }
+            VStack(spacing: Space.xs) {
+                ForEach(choices, id: \.key) { button($0) }
+                keypad(keys.filter { key in !choices.contains { $0.key == key } }, menu: !choices.isEmpty)
             }
             .allowsHitTesting(still)
             if let failure {
@@ -50,7 +52,7 @@ struct DialogAnswer: View {
     }
 
     /// The rows line up as they do on the screen, so a long one scrolls sideways and doesn't wrap.
-    private var screen: some View {
+    private func screen(anchor: UnitPoint) -> some View {
         ScrollView([.horizontal, .vertical]) {
             Text(Ansi.attributed(rows.joined(separator: "\n")))
                 .font(Type.monoNote)
@@ -60,41 +62,90 @@ struct DialogAnswer: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
         // What is asked stands at the end.
-        .defaultScrollAnchor(.bottomLeading)
+        .defaultScrollAnchor(anchor)
         .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
+        .fadingEdges()
         .frame(height: min(height == 0 ? 80 : height, 200))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.block, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
         .accessibilityIdentifier("ask-rows")
     }
 
-    private func key(_ name: String) -> some View {
-        let (label, spoken) = Self.words(name)
-        let enter = name == "enter"
-        return Button {
-            send(name)
-        } label: {
-            Group {
-                if sending == name {
-                    ProgressView().tint(enter ? Color.onSage : Color.ink)
-                } else {
-                    Text(label).lineLimit(1).minimumScaleFactor(0.6)
+    /// A choice of the menu, by its words; it presses the digit that stands before it on the screen.
+    private func button(_ choice: MenuChoice) -> some View {
+        pressable(choice.key, shape: RoundedRectangle(cornerRadius: Radius.small, style: .continuous)) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(choice.label).font(Type.secondStrong)
+                if !choice.detail.isEmpty {
+                    Text(choice.detail).font(Type.note).foregroundStyle(.inkThird)
                 }
             }
-            .font(Type.button)
-            .foregroundStyle(enter ? Color.onSage : Color.ink)
-            .padding(.horizontal, Space.xxs)
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background(enter ? Color.sageFill : Color.fillStrong, in: Capsule())
-            .contentShape(Capsule())
+            .multilineTextAlignment(.leading)
+            .foregroundStyle(.ink)
+            .padding(.horizontal, Space.s)
+            .padding(.vertical, Space.xs)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .opacity(sending == choice.key ? 0 : 1)
+            .overlay { if sending == choice.key { ProgressView().tint(Color.ink) } }
+            .background(Color.fillStrong, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
         }
-        .buttonStyle(PressStyle(scale: 0.94))
+        .accessibilityIdentifier("key-\(choice.key)")
+    }
+
+    /// In one row when they fit, else in rows by what they do, the keys that answer last. In the same
+    /// order whatever the computer names first, so that a key is where it was. Under a menu's choices
+    /// they are smaller and none stands out.
+    private func keypad(_ keys: [String], menu: Bool) -> some View {
+        let sorted = keys.sorted { Self.place($0) < Self.place($1) }
+        let groups = [0..<102, 102..<108, 108..<200]
+            .map { places in sorted.filter { places.contains(Self.place($0)) } }
+            .filter { !$0.isEmpty }
+        return ViewThatFits(in: .horizontal) {
+            row(sorted, menu: menu)
+            VStack(spacing: Space.xs) {
+                ForEach(groups, id: \.self) { row($0, menu: menu) }
+            }
+        }
+    }
+
+    private func row(_ keys: [String], menu: Bool) -> some View {
+        HStack(spacing: Space.xs) {
+            ForEach(keys, id: \.self) { name in
+                let (label, spoken) = Self.words(name)
+                let enter = name == "enter" && !menu
+                pressable(name, shape: Capsule()) {
+                    Group {
+                        if sending == name {
+                            ProgressView().tint(enter ? Color.onSage : Color.ink)
+                        } else {
+                            Text(label).lineLimit(1)
+                        }
+                    }
+                    .font(Type.button)
+                    .foregroundStyle(enter ? Color.onSage : Color.ink)
+                    .padding(.horizontal, Space.xxs)
+                    .frame(minWidth: 48, maxWidth: .infinity, minHeight: menu ? 44 : 48)
+                    .background(enter ? Color.sageFill : Color.fillStrong, in: Capsule())
+                }
+                .accessibilityLabel(spoken)
+                .accessibilityIdentifier("key-\(name)")
+            }
+        }
+    }
+
+    private func pressable<Label: View>(
+        _ name: String, shape: some Shape, @ViewBuilder label: () -> Label
+    ) -> some View {
+        Button {
+            send(name)
+        } label: {
+            label().contentShape(shape)
+        }
+        .buttonStyle(PressStyle(scale: 0.97))
         // One key at a time: the next is for the screen that this one leaves behind.
         .disabled(sending != nil && sending != name)
         .opacity(sending != nil && sending != name ? 0.4 : 1)
         .allowsHitTesting(sending == nil)
-        .accessibilityLabel(spoken)
-        .accessibilityIdentifier("key-\(name)")
     }
 
     /// Digits, then y and n, the arrows, and the keys that answer last.

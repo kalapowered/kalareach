@@ -237,11 +237,22 @@ class Screens: XCTestCase {
     func testDialog() {
         open("dialog")
         XCTAssertTrue(exists("ask-rows"))
+        // The choices of its numbered menu are buttons with their own words.
+        XCTAssertEqual(app.buttons["key-1"].label, "Yes, proceed")
         shot("48-dialog")
         tap("key-down")
         Thread.sleep(forTimeInterval: 2)
         shot("48b-dialog-moved")
         tap("key-enter")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "ask-rows").firstMatch
+            .waitForNonExistence(timeout: 6), "the card stayed")
+    }
+
+    func testDialogWithoutNumbers() {
+        open("dialog-list")
+        XCTAssertTrue(exists("ask-rows"))
+        shot("49-dialog-list")
+        tap("key-esc")
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "ask-rows").firstMatch
             .waitForNonExistence(timeout: 6), "the card stayed")
     }
