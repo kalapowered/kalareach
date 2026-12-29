@@ -655,15 +655,17 @@ fn others(user: &Value, added: &Map<String, Value>) -> BTreeSet<String> {
     others
 }
 
-/// Whether the person has turned a feature on themselves.
-fn has_features(user: &Value, added: &Map<String, Value>) -> bool {
-    let on = |value: &Value| *value == true || value["enabled"] == true;
-    let any = |table: Option<&Value>| {
-        table.and_then(Value::as_object).is_some_and(|all| all.values().any(on))
+/// Whether the person has a feature of their own. `read` has the defaults among the features too,
+/// and names in "origins" what somebody set. What the screen `added` counts where it turns one on,
+/// since it turns some off by itself.
+fn has_features(read: &Value, added: &Map<String, Value>) -> bool {
+    let feature = |key: &String| key == "features" || key.starts_with("features.");
+    let on = |value: &Value| {
+        *value == true || value.as_object().is_some_and(|all| all.values().any(|one| *one == true))
     };
-    any(user.get("features"))
-        || any(added.get("features"))
-        || added.iter().any(|(key, value)| key.starts_with("features.") && on(value))
+    let set = read["origins"].as_object();
+    set.is_some_and(|set| set.keys().any(feature))
+        || added.iter().any(|(key, value)| feature(key) && on(value))
 }
 
 /// Adds what the server can't get from its command line when a conversation opens: our
@@ -679,8 +681,8 @@ fn adjust(params: &mut Value, read: &Value) {
     if user["features"][QUESTIONS].is_null() {
         // Codex warns at the desk that the question tool isn't finished. Where only ours is on,
         // there is nothing of the person's to warn about.
-        let quiet = user.is_object() && user["suppress_unstable_features_warning"].is_null();
-        if quiet && !has_features(user, &config) {
+        let unset = read["origins"]["suppress_unstable_features_warning"].is_null();
+        if user.is_object() && unset && !has_features(read, &config) {
             set(&mut config, &["suppress_unstable_features_warning"], true.into());
         }
         set(&mut config, &["features", QUESTIONS], true.into());
@@ -756,11 +758,12 @@ mod tests {
         assert!(said.starts_with("Be brief.\n\nKalaReach") && said.contains("pushary tools"));
 
         // With nothing of theirs turned on, Codex says nothing of ours that isn't finished.
-        let mut params = json!({});
+        let mut params = json!({ "config": { "features.goals": false } });
         adjust(&mut params, &json!({ "config": {} }));
         assert_eq!(params["config"]["suppress_unstable_features_warning"], true);
         let mut params = json!({});
-        adjust(&mut params, &json!({ "config": { "features": { "x": true } } }));
+        let read = json!({ "config": {}, "origins": { "features.x": {} } });
+        adjust(&mut params, &read);
         assert_eq!(params["config"].get("suppress_unstable_features_warning"), None);
 
         // Their own choice about the question tool stays.
