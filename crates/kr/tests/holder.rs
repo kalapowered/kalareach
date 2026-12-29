@@ -243,6 +243,54 @@ fn a_screen_that_reads_nothing_holds_up_nobody() {
     assert!(stalled.gaps > 0, "20 MB fit nowhere");
 }
 
+/// Prints eight megabytes, more than the holder keeps.
+const FLOOD: &str = "head -c 8000000 /dev/zero | tr '\\0' a; echo; echo end''mark";
+
+/// Reads until the flood's end is there, keeping little of it.
+fn drain(screen: &mut Screen, pause: Duration) {
+    let began = Instant::now();
+    while !screen.seen.windows(7).any(|part| part == b"endmark") {
+        assert!(began.elapsed() < SOON, "the output stopped");
+        screen.seen.drain(..screen.seen.len().saturating_sub(16));
+        screen.hear();
+        std::thread::sleep(pause);
+    }
+}
+
+#[test]
+fn a_window_that_draws_slowly_misses_nothing() {
+    let session = Session::start("slow");
+    let mut desk = session.attach_as("desk", true);
+    desk.type_in(1, &format!("{FLOOD}\n"));
+    drain(&mut desk, Duration::from_millis(5));
+    assert_eq!(desk.gaps, 0);
+}
+
+#[test]
+fn a_window_that_stands_still_holds_the_program_only_for_a_while() {
+    let session = Session::start("still");
+    let mut desk = session.attach_as("desk", true);
+    let mut phone = session.attach("phone");
+    let [interrupted, done] = ["interrupted", "done"].map(|name| session.folder.join(name));
+    // The window takes nothing, as when a dialog holds its terminal app. What is typed still
+    // arrives while the program is held back.
+    let file = interrupted.display();
+    phone.type_in(1, &format!("sh -c 'trap \"touch {file}\" INT; yes; :'\n"));
+    std::thread::sleep(Duration::from_millis(500));
+    let pressed = Instant::now();
+    phone.type_in(2, "\x03");
+    until("the program is interrupted", || interrupted.exists());
+    assert!(pressed.elapsed() < Duration::from_secs(1));
+    // After a while nobody waits for the window any more.
+    phone.type_in(3, &format!("{FLOOD}; touch {}\n", done.display()));
+    until("the program is over", || done.exists());
+    // It goes on with what is left.
+    drain(&mut desk, Duration::ZERO);
+    assert!(desk.gaps > 0);
+    desk.type_in(1, "echo ba''ck\n");
+    desk.until("back\r\n");
+}
+
 #[test]
 fn closing_ends_what_runs_but_not_what_was_made_to_stay() {
     let session = Session::start("closing");

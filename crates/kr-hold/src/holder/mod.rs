@@ -68,6 +68,8 @@ pub struct Holder {
     news: Condvar,
     /// There is input to type, or room for more.
     typing: Condvar,
+    /// A window has taken output, or nobody waits for one.
+    room: Condvar,
     /// Somebody came or went, or the shell ended.
     life: Condvar,
     pty: Box<dyn Pty>,
@@ -81,6 +83,7 @@ impl Holder {
             state: Mutex::new(state),
             news: Condvar::new(),
             typing: Condvar::new(),
+            room: Condvar::new(),
             life: Condvar::new(),
             pty,
             instance,
@@ -93,7 +96,13 @@ impl Holder {
     }
 
     pub fn output(&self, bytes: &[u8]) {
-        self.state().ring.push(bytes);
+        let mut state = self.state();
+        while let Some(wait) = state.held_back(bytes.len()) {
+            let waited = self.room.wait_timeout(state, wait);
+            state = waited.unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+        }
+        state.ring.push(bytes);
+        drop(state);
         self.news.notify_all();
     }
 
@@ -121,6 +130,7 @@ impl Holder {
         }
         drop(state);
         self.typing.notify_all();
+        self.room.notify_all();
         let hanging = self.pty.hang_up();
         self.state().hanging = hanging;
     }
@@ -141,6 +151,7 @@ impl Holder {
         self.state().conns.remove(&conn);
         self.news.notify_all();
         self.typing.notify_all();
+        self.room.notify_all();
         self.life.notify_all();
     }
 
@@ -282,6 +293,9 @@ impl Holder {
                 loop {
                     let Some(last) = state.collect(conn, &mut batch) else { return };
                     if !batch.is_empty() || last {
+                        if let Some(conn) = state.conns.get_mut(&conn) {
+                            conn.writing = Some(Instant::now());
+                        }
                         break last;
                     }
                     state = self.news.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -291,6 +305,10 @@ impl Holder {
                 self.leave(conn);
                 return wire.cut();
             }
+            if let Some(conn) = self.state().conns.get_mut(&conn) {
+                conn.writing = None;
+            }
+            self.room.notify_all();
             if last {
                 wire.finish();
                 if let Some(conn) = self.state().conns.get_mut(&conn) {
@@ -379,11 +397,17 @@ impl Holder {
         while state.conns.values().any(|conn| conn.at.is_some() && !conn.told)
             || (due && !state.window_seen)
         {
+            // A window that still takes the output gets all of it, however slow its terminal is.
+            let taking = state.conns.values().any(|conn| {
+                conn.window && conn.at.is_some() && !conn.told && conn.patience().is_some()
+            });
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if left.is_zero() && !taking {
                 break;
             }
-            let waited = self.life.wait_timeout(state, left.min(Duration::from_millis(100)));
+            let pause = Duration::from_millis(100);
+            let left = if taking { pause } else { left.min(pause) };
+            let waited = self.life.wait_timeout(state, left);
             state = waited.unwrap_or_else(|poisoned| poisoned.into_inner()).0;
         }
         // What didn't hear the hang-up is killed before we go.

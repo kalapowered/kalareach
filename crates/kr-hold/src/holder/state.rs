@@ -7,7 +7,7 @@ use crate::proto::{self, Desk, Ended};
 use crate::ring::{self, Ring};
 use kr_wire::TermSize;
 use std::collections::{BTreeMap, VecDeque};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How many screens' last input numbers are kept.
 const SCREENS: usize = 64;
@@ -15,6 +15,10 @@ const SCREENS: usize = 64;
 const STASH: usize = 16 * 1024 * 1024;
 /// How much input waits for a program that doesn't read before a connection isn't read any more.
 pub const QUEUE: usize = 1024 * 1024;
+/// How far a window at the desk may be behind before the program waits for it.
+const LAG: u64 = 1024 * 1024;
+/// A window that has taken nothing for this long is not waited for.
+const STALL: Duration = Duration::from_secs(2);
 
 pub struct State {
     pub ring: Ring,
@@ -57,6 +61,16 @@ pub struct Conn {
     pub ended_sent: bool,
     /// All of it is written, up to how the shell ended.
     pub told: bool,
+    /// Since when what was last given to it has been on its way.
+    pub writing: Option<Instant>,
+}
+
+impl Conn {
+    /// How long it may still take before it has taken nothing for too long.
+    pub fn patience(&self) -> Option<Duration> {
+        let taken = self.writing.map_or(Duration::ZERO, |since| since.elapsed());
+        STALL.checked_sub(taken).filter(|left| !left.is_zero())
+    }
 }
 
 struct Screen {
@@ -104,6 +118,19 @@ impl State {
         self.next_conn += 1;
         self.conns.insert(self.next_conn, Conn::default());
         self.next_conn
+    }
+
+    /// A terminal holds a program back that prints faster than it draws, and so does a window at
+    /// the desk, so that it shows every line. How long to wait at most before `more` bytes of
+    /// output go into the ring. A phone is never waited for.
+    pub fn held_back(&self, more: usize) -> Option<Duration> {
+        if self.closing {
+            return None;
+        }
+        let end = self.ring.next() + more as u64;
+        let behind =
+            |conn: &&Conn| conn.window && conn.at.is_some_and(|at| end.saturating_sub(at) > LAG);
+        self.conns.values().filter(behind).filter_map(Conn::patience).max()
     }
 
     pub fn desk(&self) -> Desk {

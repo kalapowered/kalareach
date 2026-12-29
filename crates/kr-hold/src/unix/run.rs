@@ -226,7 +226,12 @@ fn read(holder: &Arc<Holder>, mut master: File, mut told: File) -> io::Result<()
             }
             if output {
                 match master.read(&mut buffer) {
-                    Ok(n) if n > 0 => holder.output(&buffer[..n]),
+                    Ok(n) if n > 0 => {
+                        let began = Instant::now();
+                        holder.output(&buffer[..n]);
+                        // Time spent waiting for a window is not the program keeping on.
+                        tail = tail.map(|until| until + began.elapsed());
+                    }
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     _ => open = false,
                 }

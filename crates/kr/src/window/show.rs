@@ -133,6 +133,8 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
         let mut at = picture.as_ref().map_or(attached.first, |(offset, ..)| *offset);
         let mut size = None;
         let mut stale = false;
+        // Nothing has come since a fresh screen: if that was too old already, another won't help.
+        let mut redrawn = false;
         loop {
             // What history says about sizes is over: only the latest one counts.
             if at >= attached.next
@@ -140,14 +142,9 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
                 && let Some((window, _)) = tty::size()
                 && terminal.fit().changed(session_size, window)
             {
-                let undo = terminal.modes().restore();
-                if let Some((offset, screen)) = fit::screen(session, window, &undo, PICTURE) {
-                    drawing.write(&terminal, &screen)?;
-                    let _ = holder.send(Say::Attach(AGAIN, From::Offset(offset)));
-                    (drawing.old, drawing.cut, drawing.skip) = (0, Cutter::default(), false);
-                    (at, stale) = (offset, true);
-                } else {
-                    drawing.write(&terminal, fit::wrapping(session_size, window))?;
+                match afresh(session, window, &terminal, &mut drawing, &holder)? {
+                    Some(offset) => (at, stale) = (offset, true),
+                    None => drawing.write(&terminal, fit::wrapping(session_size, window))?,
                 }
             }
             match conn.receive()? {
@@ -155,6 +152,7 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
                 Some(_) if stale => {}
                 Some(Msg::Output { offset, bytes }) => {
                     at = offset + bytes.len() as u64;
+                    redrawn = false;
                     #[cfg(unix)]
                     if let Some(front) = &mut front {
                         front.follow();
@@ -162,11 +160,27 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
                     drawing.output(&terminal, offset, &bytes)?;
                 }
                 Some(Msg::Size(new)) => size = Some(new),
+                // This window's terminal stood still for so long that output is gone. It goes on
+                // with the lines that are left, or with a fresh screen under a program that draws
+                // all of it.
                 Some(Msg::Gap(_)) => {
-                    drawing.skip = true;
-                    drawing.cut = Cutter::default();
                     // Whatever was half drawn is over.
-                    tty::write(b"\x18\x1b[m\r\n")?;
+                    tty::write(b"\x18\x1b[m")?;
+                    let full = !redrawn && terminal.modes().alternate();
+                    let window = tty::size().filter(|_| full);
+                    let screen = window
+                        .map(|(window, _)| {
+                            afresh(session, window, &terminal, &mut drawing, &holder)
+                        })
+                        .transpose()?
+                        .flatten();
+                    match screen {
+                        Some(offset) => (at, stale, redrawn) = (offset, true, true),
+                        None => {
+                            (drawing.cut, drawing.skip) = (Cutter::default(), true);
+                            tty::write(b"\r\n")?;
+                        }
+                    }
                 }
                 Some(Msg::Ended(ended)) => return Ok(Over::Ended(ended)),
                 Some(_) => {}
@@ -249,6 +263,25 @@ fn name_tab(shell: u32) -> Option<SyncSender<()>> {
         }
     });
     Some(output)
+}
+
+/// Draws the session's screen as it is now and goes on with the output from there. Nothing if the
+/// main process doesn't answer.
+fn afresh(
+    session: &str,
+    window: TermSize,
+    terminal: &Terminal,
+    drawing: &mut Drawing,
+    holder: &mpsc::Sender<Say>,
+) -> io::Result<Option<u64>> {
+    let undo = terminal.modes().restore();
+    let Some((offset, screen)) = fit::screen(session, window, &undo, PICTURE) else {
+        return Ok(None);
+    };
+    drawing.write(terminal, &screen)?;
+    let _ = holder.send(Say::Attach(AGAIN, From::Offset(offset)));
+    (drawing.old, drawing.cut, drawing.skip) = (0, Cutter::default(), false);
+    Ok(Some(offset))
 }
 
 /// Tells the main process about this session, in case it is new. Nobody waits for it.
