@@ -124,7 +124,8 @@ def libraries():
 def carried(group, name, version):
     """The licence texts inside a library's jar or aar, Google's lists of what it uses among them."""
     folder = GRADLE_CACHE / group / name / version
-    archives = list(folder.glob(f"*/{name}-{version}.[ja]ar"))
+    # Gradle keeps an archive under the name its publisher gives it, which need not be the library's.
+    archives = [a for a in folder.glob("*/*.[ja]ar") if not a.name.endswith(("-sources.jar", "-javadoc.jar"))]
     # A list of dependencies fetches no archives; without them the texts would be left out unseen.
     if not archives and not only_names_others(folder, name, version):
         sys.exit(f"{group}:{name} {version} has not been fetched: resolve the release classpath first")
@@ -142,10 +143,12 @@ def carried(group, name, version):
 
 
 def only_names_others(folder, name, version):
-    """Whether a library has no archive of its own: it sends on to one for the platform."""
+    """Whether a library has no archive of its own: it only sends on to others."""
     modules = list(folder.glob(f"*/{name}-{version}.module"))
     if modules:
-        return '"available-at"' in modules[0].read_text()
+        said = modules[0].read_text()
+        files = any(each.get("files") for each in json.loads(said).get("variants", []))
+        return '"available-at"' in said or not files
     poms = list(folder.glob(f"*/{name}-{version}.pom"))
     return bool(poms) and "<packaging>pom</packaging>" in poms[0].read_text()
 
