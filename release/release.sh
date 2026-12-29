@@ -269,11 +269,15 @@ for program in "$out"/bin/*; do
     found=$(strings -a "$program" | grep -E "/Users/|/Volumes/|/home/|\\\\Users\\\\|$BUILD_DIR" || true)
     [ -z "$found" ] || die "$(basename "$program") has a build folder in it: $(head -3 <<<"$found")"
 done
+
 if [ -z "$reuse" ]; then
     mkdir -p "$built"
     cp "$out"/bin/*-* "$built/"
     { echo "$from" && (cd "$built" && shasum -a 256 ./*-*); } >"$built/sums"
 fi
+
+say "Checking that the Linux program doesn't grow while a program prints"
+"$repo/release/test/memory.sh" "$out/bin/linux-x86_64"
 
 if [ -e "$out/bin/windows-x86_64" ]; then
     if [ -n "${WINDOWS_SIGN_REPO:-}" ]; then
