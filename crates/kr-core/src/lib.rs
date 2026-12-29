@@ -18,6 +18,7 @@ mod net;
 mod pairing;
 mod palette;
 mod push;
+mod quiet;
 mod remote;
 mod session;
 mod shared;

@@ -204,10 +204,10 @@ async fn a_phone_does_everything() {
     // Terminal.
     let size = TermSize { cols: 60, rows: 30 };
     let terminal = core.terminal(fake.id.clone(), SESSION.into(), size, screen.clone());
-    fake.print(b"$ ");
+    fake.print(b"$ \x1b[c\x1b[6n");
     terminal.type_in(b"ls\r".to_vec());
     wait("the echo", || *screen.drawn.lock().unwrap() == b"$ ls\r").await;
-    wait("the machine to hear how far it is drawn", || fake.done(|d| d.seen == 5)).await;
+    wait("the machine to hear how far it is drawn", || fake.done(|d| d.seen == 12)).await;
 
     // Files.
     let (path, bytes) = phone.file(3_000_000);

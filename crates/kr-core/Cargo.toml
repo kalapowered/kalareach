@@ -16,6 +16,7 @@ crate-type = ["lib", "staticlib", "cdylib"]
 data-encoding = "2"
 kr-brand.workspace = true
 kr-net.workspace = true
+kr-vt.workspace = true
 kr-wire = { workspace = true, features = ["uniffi"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 ring = "0.17"

@@ -4,6 +4,7 @@
 //! typed twice, and after a reconnect the output goes on where it stopped.
 
 use crate::machines::MachineLink;
+use crate::quiet::Quiet;
 use crate::remote::Remote;
 use crate::shared::Shared;
 use crate::store::random_name;
@@ -134,6 +135,7 @@ fn draw(
     stopped: Arc<AtomicBool>,
 ) {
     let mut next = None;
+    let mut quiet = Quiet::default();
     loop {
         let Some(show) = next.take().or_else(|| shown.blocking_recv()) else { return };
         if stopped.load(Ordering::Relaxed) {
@@ -155,13 +157,19 @@ fn draw(
                     }
                 }
                 let started = Instant::now();
-                screen.draw(bytes);
+                let bytes = quiet.pass(&bytes);
+                if !bytes.is_empty() {
+                    screen.draw(bytes);
+                }
                 drawn.send_replace(end);
                 if !shown.is_empty() {
                     std::thread::sleep(DRAW.saturating_sub(started.elapsed()));
                 }
             }
-            Show::Clear => screen.clear(),
+            Show::Clear => {
+                quiet = Quiet::default();
+                screen.clear();
+            }
             Show::Size(size) => screen.size(size),
             Show::Link(link) => screen.link(link),
             Show::Ended => screen.ended(),

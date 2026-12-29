@@ -2013,6 +2013,7 @@ dependencies = [
  "jni 0.21.1",
  "kr-brand",
  "kr-net",
+ "kr-vt",
  "kr-wire",
  "reqwest",
  "ring",
