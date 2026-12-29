@@ -185,7 +185,9 @@ impl Screen {
         let bytes: Vec<u8> = match self.nano {
             // pico has no key that moves the text by a line, so a pull turns its page. A drag in
             // the Terminal view asks line by line, and those stay arrows.
-            Some(state) if page || state.pico && count > 1 || state.prompt == nano::Prompt::Help => {
+            Some(state)
+                if page || state.pico && count > 1 || state.prompt == nano::Prompt::Help =>
+            {
                 (if back { "\x19" } else { "\x16" }).into()
             }
             Some(state) if !state.pico => {
