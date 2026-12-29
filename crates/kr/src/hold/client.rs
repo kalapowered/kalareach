@@ -198,11 +198,18 @@ async fn listen(mut from: ReadHalf<Stream>, news: mpsc::Sender<News>) {
 async fn write_all(
     mut to: WriteHalf<Stream>,
     mut frames: mpsc::Receiver<Vec<u8>>,
-    listened: oneshot::Receiver<()>,
+    mut listened: oneshot::Receiver<()>,
 ) {
-    while let Some(frame) = frames.recv().await {
-        if to.write_all(&frame).await.is_err() {
-            return;
+    loop {
+        tokio::select! {
+            frame = frames.recv() => {
+                let Some(frame) = frame else { break };
+                if to.write_all(&frame).await.is_err() {
+                    return;
+                }
+            }
+            // The holder is gone, or nobody listens: the client is of no use to anybody then.
+            _ = &mut listened => return,
         }
     }
     // Keep the connection open for whoever still listens: half a close would end the news.

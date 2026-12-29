@@ -118,6 +118,14 @@ pub struct Run {
     changed: Arc<Notify>,
 }
 
+/// The task wakes once more when a command is given up half way, and ends. It holds the connection
+/// to the session's holder.
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.changed.notify_one();
+    }
+}
+
 fn lock(command: &Mutex<Command>) -> MutexGuard<'_, Command> {
     command.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
