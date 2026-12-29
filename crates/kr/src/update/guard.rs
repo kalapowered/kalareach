@@ -22,7 +22,18 @@ static HEALTHY: AtomicBool = AtomicBool::new(false);
 /// The first thing that `kr main` does. If this version has had its chances, it doesn't return: the
 /// version before takes over.
 pub fn on_start() {
+    let installed = versions::installed();
     let worn_out = state::change(|state| {
+        // A trial of another version than the installed one, which runs: the power went before the
+        // switch. What was to be gone back to still is.
+        if installed.as_deref() == Some(VERSION)
+            && let Some(mut trial) = state.trial.take_if(|trial| trial.version != VERSION)
+            && trial.previous != VERSION
+        {
+            trial.version = VERSION.to_owned();
+            trial.starts = 0;
+            state.trial = Some(trial);
+        }
         let trial = state.trial.as_mut().filter(|trial| trial.version == VERSION)?;
         trial.starts += 1;
         (trial.starts > TRIES).then(|| trial.previous.clone())
@@ -70,8 +81,8 @@ fn on_trial() -> Option<String> {
 }
 
 fn go_back(previous: &str) {
-    // Nothing else moves versions meanwhile. Somebody who holds on too long doesn't stop this.
-    let _lock = versions::wait_for_updates(Duration::from_secs(10));
+    // Nothing else moves versions meanwhile. If somebody holds on, the next start tries again.
+    let Ok(Some(_lock)) = versions::wait_for_updates(Duration::from_secs(5 * 60)) else { return };
     // Things may have changed while waiting.
     if HEALTHY.load(Ordering::SeqCst)
         || on_trial().is_none()

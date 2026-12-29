@@ -34,6 +34,10 @@ pub fn command(args: &[String]) -> ExitCode {
             println!("{line}");
         }
     };
+    if !super::RELEASED {
+        say("This copy of KalaReach was built from source, so updates are off.");
+        return ExitCode::FAILURE;
+    }
     if !versions::running_installed() {
         say("This copy of KalaReach wasn't installed, so it doesn't update itself.");
         say(&format!("Install it with: {}", kr_brand::INSTALL));

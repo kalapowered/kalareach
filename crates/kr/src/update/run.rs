@@ -9,7 +9,7 @@
 
 use super::{VERSION, state, versions};
 use crate::paths;
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::time::Duration;
 
 const EVERY: u64 = 6 * 60 * 60;
@@ -23,8 +23,7 @@ const TICK: Duration = Duration::from_secs(10 * 60);
 /// Runs in the main process for as long as it lives. It returns when another version is installed:
 /// save what the sessions need, then call [`restart`].
 pub async fn follow(updating: impl Fn(bool) + Sync) {
-    // A build of your own changes when you build it.
-    if !versions::running_installed() {
+    if !super::updates() {
         return std::future::pending().await;
     }
     // Before anybody can know the number: an early SIGHUP must not end the process.
@@ -61,7 +60,7 @@ pub async fn follow(updating: impl Fn(bool) + Sync) {
 /// Looks for a newer version in a process of its own, unless one looked a moment ago. It doesn't
 /// wait for it.
 pub fn look() {
-    if !versions::running_installed() || state::since(state::load().tried) < 60 {
+    if !super::updates() || state::since(state::load().tried) < 60 {
         return;
     }
     look_by_itself();
@@ -122,7 +121,7 @@ pub fn restart() -> std::io::Error {
 
 /// A person ran `kr`, or opened a window: looks if nobody has for a while. It never waits.
 pub fn nudge() {
-    if !versions::running_installed() {
+    if !super::updates() {
         return;
     }
     // Sooner while the main process runs. Without one, at most once an hour.
@@ -159,12 +158,16 @@ fn signal(process: u32, signal: libc::c_int) {
 const LOCK: &str = if cfg!(windows) { "update.running" } else { "update.pid" };
 
 fn lock_file() -> std::io::Result<File> {
-    std::fs::create_dir_all(paths::run())?;
+    // Never the folder above it: where KalaReach was taken off, nothing comes back.
+    let _ = std::fs::create_dir(paths::run());
     File::options().create(true).truncate(false).write(true).open(paths::run().join(LOCK))
 }
 
 fn announce() -> Option<File> {
     let lock = lock_file().ok()?;
+    // Emptied first, so that nobody reads the number of a process that is long gone and signals
+    // whatever has that number now.
+    std::fs::write(paths::run().join("update.pid"), "").ok()?;
     // Somebody who is looking at it lets go in a moment. There is only one main process.
     lock.lock().ok()?;
     std::fs::write(paths::run().join("update.pid"), std::process::id().to_string()).ok()?;
@@ -174,7 +177,7 @@ fn announce() -> Option<File> {
 /// The number of the main process, if one runs.
 pub fn main_process() -> Option<u32> {
     // Shared, so that two who look at once don't take each other for the main process.
-    if lock_file().ok()?.try_lock_shared().is_ok() {
+    if !matches!(lock_file().ok()?.try_lock_shared(), Err(TryLockError::WouldBlock)) {
         return None;
     }
     let number = std::fs::read_to_string(paths::run().join("update.pid")).ok()?;

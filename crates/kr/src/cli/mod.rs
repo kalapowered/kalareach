@@ -67,7 +67,7 @@ pub fn run() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("version" | "--version" | "-V") => {
-            println!("kr {}", update::VERSION);
+            println!("kr {}{}", update::VERSION, update::FROM_SOURCE);
             ExitCode::SUCCESS
         }
         Some(other) => {

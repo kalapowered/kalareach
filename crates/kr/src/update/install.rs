@@ -13,7 +13,7 @@ use std::time::Duration;
 /// How long the new version has to test itself.
 const SELFTEST: Duration = Duration::from_secs(60);
 /// A version that failed its own check isn't downloaded again for this long.
-const LATER: u64 = 6 * 60 * 60;
+const LATER: u64 = 24 * 60 * 60;
 
 pub enum Outcome {
     /// Nothing to do. The version that is installed.
@@ -105,11 +105,15 @@ async fn take(
         return Err(error);
     }
 
-    // Somebody may have changed their mind during the download.
-    ensure!(state::load().test == test_channel, "The setting changed. Run kr update again.");
     let folder = versions::folder(version);
     remove(&folder)?;
     versions::sync_folder(&beside);
+    // Somebody may have changed their mind, or installed another version, during the download.
+    ensure!(state::load().test == test_channel, "The setting changed. Run kr update again.");
+    ensure!(
+        versions::installed().is_none_or(|installed| installed == current),
+        "Another version was installed meanwhile. Run kr update again."
+    );
     std::fs::rename(&beside, &folder).map_err(fetch::disk)?;
     versions::sync_folder(&crate::paths::versions());
     // On trial before it takes over, so a power cut can't leave it in charge without one.
@@ -127,6 +131,12 @@ pub fn put_on_trial(version: &str, current: &str) -> std::io::Result<()> {
         };
         state.trial = Some(state::Trial { version: version.to_owned(), previous, starts: 0 });
     })
+}
+
+/// The same test for a version that somebody installs over another.
+pub fn check(program: &Path, version: &str) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    runtime.block_on(selftest(program, version))
 }
 
 /// Runs the new program's own test, in an empty home of its own.
@@ -148,21 +158,37 @@ async fn selftest(program: &Path, version: &str) -> anyhow::Result<()> {
     // Everything that it starts ends with this, because a group can't be ended on Windows.
     #[cfg(windows)]
     let _job = child.raw_handle().map(crate::system::end_with_us).transpose()?;
+    let group = child.id();
     let Ok(status) = tokio::time::timeout(SELFTEST, child.wait()).await else {
-        // What it started goes with it.
-        #[cfg(unix)]
-        if let Some(group) = child.id() {
-            // SAFETY: a plain system call. The child isn't reaped yet, so the group is its own.
-            unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
-        }
+        clean_up(&home.0, group);
         bail!("The new version didn't finish its own check in time.");
     };
     let said = std::fs::read_to_string(&output).unwrap_or_default();
-    ensure!(
-        status?.success() && said.lines().last() == Some(&format!("ok {version}")),
-        "The new version failed its own check."
-    );
+    let passed = status?.success() && said.lines().last() == Some(&format!("ok {version}"));
+    if !passed {
+        clean_up(&home.0, group);
+    }
+    ensure!(passed, "The new version failed its own check.");
     Ok(())
+}
+
+/// A check that hangs or crashes leaves what it started behind: a main process in its group, and a
+/// holder that is nobody's child.
+fn clean_up(home: &Path, group: Option<u32>) {
+    // Windows ends what it started with the job that it is in.
+    #[cfg(windows)]
+    let _ = group;
+    #[cfg(unix)]
+    if let Some(group) = group {
+        // SAFETY: a plain system call. The number stays taken while anything of the group runs.
+        unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
+    }
+    let sockets = std::fs::read_dir(home.join("run/s")).into_iter().flatten().flatten();
+    for entry in sockets {
+        if let Ok(mut holder) = kr_hold::Conn::connect(&entry.path(), "update", false) {
+            let _ = holder.close();
+        }
+    }
 }
 
 /// A folder of our own with a short name, because sockets go in it.

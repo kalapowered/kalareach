@@ -25,7 +25,7 @@ pub mod versions;
 
 pub use command::command;
 pub use guard::{healthy, on_start};
-pub use install::{Outcome, put_on_trial};
+pub use install::{Outcome, check, put_on_trial};
 pub use run::{ask, end, follow, main_process, nudge, restart};
 pub use selftest::run as selftest;
 pub use versions::mark_in_use;
@@ -35,3 +35,15 @@ pub const VERSION: &str = match option_env!("KR_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
 };
+
+/// A build of your own changes when you build it, so it never looks for updates: whoever built it
+/// keeps it.
+pub const RELEASED: bool = option_env!("KR_VERSION").is_some();
+
+/// Said after the version of a build that doesn't update itself.
+pub const FROM_SOURCE: &str = if RELEASED { "" } else { " (built from source, updates are off)" };
+
+/// Whether this program is one that updates itself.
+fn updates() -> bool {
+    RELEASED && versions::running_installed()
+}

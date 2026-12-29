@@ -158,7 +158,9 @@ fn update_lock() -> io::Result<File> {
 pub fn remove_unused(_updates: &File) {
     let Ok(entries) = std::fs::read_dir(paths::versions()) else { return };
     let installed = installed();
-    let previous = state::load().trial.map(|trial| trial.previous);
+    // Without knowing which one to go back to, everything stays.
+    let Ok(state) = state::read() else { return };
+    let previous = state.trial.map(|trial| trial.previous);
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };

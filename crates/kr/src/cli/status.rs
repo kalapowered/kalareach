@@ -5,7 +5,7 @@
 use super::out::{self, Tone, clean, paint};
 use crate::hub::client::{self, Main};
 use crate::hub::{FromMain, Listed, Status, ToMain, now};
-use crate::paths;
+use crate::{paths, update};
 use kr_wire::{Phone, Session, SessionKind, SessionState};
 use std::fmt::Write;
 use std::process::ExitCode;
@@ -88,7 +88,9 @@ fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
     }
     if details {
         let _ = writeln!(text, "\nYour phone calls this computer {}.", clean(&machine.name));
-        let _ = writeln!(text, "kr {} on {}", machine.version, clean(&machine.system));
+        let source = update::FROM_SOURCE;
+        let system = clean(&machine.system);
+        let _ = writeln!(text, "kr {}{source} on {system}", machine.version);
         if !machine.id.is_empty() {
             let _ = writeln!(text, "This computer's key: {}", machine.id);
         }

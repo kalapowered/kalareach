@@ -54,10 +54,11 @@ pub fn load() -> State {
     read().unwrap_or_default()
 }
 
-/// A file that can't be read right now is not an empty one: writing over it would forget a trial.
-fn read() -> io::Result<State> {
+/// A file that can't be read, or is damaged, is not an empty one: going by that would forget a
+/// trial and the version to go back to.
+pub fn read() -> io::Result<State> {
     match std::fs::read(paths::root().join("update.json")) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(State::default()),
         Err(error) => Err(error),
     }
@@ -65,12 +66,16 @@ fn read() -> io::Result<State> {
 
 /// Changes the file. One process at a time, and a power cut leaves the old or the new one.
 pub fn change<T>(change: impl FnOnce(&mut State) -> T) -> io::Result<T> {
+    // It doesn't make the folder: where KalaReach was taken off, nothing comes back.
     let root = paths::root();
-    std::fs::create_dir_all(&root)?;
     let lock =
         File::options().create(true).truncate(false).write(true).open(root.join("state.lock"))?;
     lock.lock()?;
-    let mut state = read()?;
+    let mut state = match read() {
+        // Nothing can be made of it, so it starts over.
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => State::default(),
+        state => state?,
+    };
     let result = change(&mut state);
     let new = root.join("update.json.new");
     let mut file = File::create(&new)?;
