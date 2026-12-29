@@ -6,5 +6,5 @@
 mod cut;
 mod query;
 
-pub use cut::{Control, Cutter, Piece};
-pub use query::{asks, command_number};
+pub use cut::{Control, Cutter, LONGEST, Piece};
+pub use query::{asks, command_number, whole};

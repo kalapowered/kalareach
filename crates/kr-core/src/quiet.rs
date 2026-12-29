@@ -4,7 +4,7 @@
 //! the person had typed it, on top of the answer from the computer, so the questions are left out.
 //! So are notifications, which belong to the desk. What the program copies still reaches the phone.
 
-use kr_vt::{Cutter, Piece, asks, command_number};
+use kr_vt::{Cutter, LONGEST, Piece, asks, command_number, whole};
 
 #[derive(Default)]
 pub(crate) struct Quiet {
@@ -25,8 +25,14 @@ impl Quiet {
                 *open = false;
             }
             Piece::Sequence(sequence) => {
-                if !asks(sequence) && !matches!(command_number(sequence), Some(9 | 99 | 777)) {
-                    drawn.extend_from_slice(sequence);
+                // One that was cut off for its length is left out too. Without its start, the
+                // rest of it is plain text.
+                let hidden = sequence.len() > LONGEST
+                    || asks(sequence)
+                    || matches!(command_number(sequence), Some(9 | 99 | 777));
+                if !hidden {
+                    // ENQ asks, also from inside a sequence.
+                    drawn.extend(sequence.iter().filter(|&&byte| byte != 5));
                     *open = !whole(sequence);
                 } else if std::mem::take(open) {
                     // What broke it off isn't drawn, so CAN ends it in its place.
@@ -35,19 +41,6 @@ impl Quiet {
             }
         });
         drawn
-    }
-}
-
-/// Whether a terminal is through with this sequence, or still waits for its end.
-fn whole(sequence: &[u8]) -> bool {
-    match sequence.get(1) {
-        None => false,
-        Some(b'[') => sequence.len() > 2 && matches!(sequence.last(), Some(0x40..=0x7e)),
-        Some(b']' | b'P' | b'_' | b'^' | b'X') => {
-            sequence.ends_with(b"\x07") || sequence.ends_with(b"\x1b\\")
-        }
-        Some(0x20..=0x2f) => matches!(sequence.last(), Some(0x30..=0x7e)),
-        _ => true,
     }
 }
 
@@ -67,5 +60,14 @@ mod tests {
             let drawn = quiet.pass(hidden);
             assert!(drawn.ends_with(b"\x18"), "{drawn:?}");
         }
+    }
+
+    #[test]
+    fn a_question_cut_off_for_its_length_is_never_asked() {
+        let mut quiet = Quiet::default();
+        let mut long = b"\x1b[6".to_vec();
+        long.resize(LONGEST + 1, 0);
+        long.push(b'n');
+        assert_eq!(quiet.pass(&long), b"n");
     }
 }

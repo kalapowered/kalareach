@@ -7,45 +7,81 @@ use super::cut::Control;
 
 /// Whether drawing this sequence makes a terminal answer.
 pub fn asks(sequence: &[u8]) -> bool {
+    let sequence = as_read(sequence);
     match sequence.get(1) {
-        Some(b'[') => {
-            // A terminal obeys a control byte inside a sequence and goes on with the sequence.
-            let bytes = sequence.iter().enumerate();
-            let whole: Vec<u8> = bytes
-                .filter(|&(at, &byte)| at == 0 || (byte >= 0x20 && byte != 0x7f))
-                .map(|(_, &byte)| byte)
-                .collect();
-            Control::of(&whole).is_some_and(|control| control_asks(&control))
-        }
+        Some(b'[') => Control::of(&sequence).is_some_and(|control| control_asks(&control)),
         // Colour and clipboard queries.
-        Some(b']') => parts(sequence).skip(1).any(|part| part == b"?"),
+        Some(b']') => parts(&sequence).skip(1).any(|part| part == b"?"),
         // Capability and setting queries, and graphics queries.
-        Some(b'P') => sequence[2..].starts_with(b"+q") || sequence[2..].starts_with(b"$q"),
+        Some(b'P') => {
+            let after = &sequence[2..];
+            let at = after.iter().position(|byte| !matches!(byte, b'0'..=b'9' | b';'));
+            let query = &after[at.unwrap_or(after.len())..];
+            query.starts_with(b"+q") || query.starts_with(b"$q")
+        }
         Some(b'_') => sequence.windows(4).any(|part| part == b"a=q," || part == b"a=q;"),
         Some(b'Z') => true,
         _ => false,
     }
 }
 
+/// Whether a terminal is through with this sequence, or still waits for its end.
+pub fn whole(sequence: &[u8]) -> bool {
+    let read = as_read(sequence);
+    let ends = |last: std::ops::RangeInclusive<u8>| {
+        read.len() > 2 && read.last().is_some_and(|byte| last.contains(byte))
+    };
+    match read.get(1) {
+        None => false,
+        Some(b'[') => ends(0x40..=0x7e),
+        Some(b']') => sequence.ends_with(b"\x07") || sequence.ends_with(b"\x1b\\"),
+        Some(b'P' | b'_' | b'^' | b'X') => sequence.ends_with(b"\x1b\\"),
+        Some(0x20..=0x2f) => ends(0x30..=0x7e),
+        _ => true,
+    }
+}
+
 /// The number of an `ESC ]` command: 52 for the clipboard, 9 for a notification.
 pub fn command_number(sequence: &[u8]) -> Option<u32> {
+    let sequence = as_read(sequence);
     if sequence.get(1) != Some(&b']') {
         return None;
     }
-    std::str::from_utf8(parts(sequence).next()?).ok()?.parse().ok()
+    std::str::from_utf8(parts(&sequence).next()?).ok()?.parse().ok()
+}
+
+/// The sequence as a terminal reads it: without the bytes that it passes over, or obeys and
+/// forgets, and without what ended a string.
+fn as_read(sequence: &[u8]) -> Vec<u8> {
+    let printable = |byte: &u8| (0x20..0x7f).contains(byte);
+    let mut read = vec![0x1b];
+    let mut rest = sequence.iter().copied().skip(1);
+    let Some(kind) = rest.find(printable) else { return read };
+    read.push(kind);
+    if matches!(kind, b']' | b'P' | b'_' | b'^' | b'X') {
+        // CAN, SUB, ESC and, for `ESC ]`, BEL end a string, and the terminal then acts on it.
+        let body = rest.take_while(|byte| {
+            !(matches!(byte, 0x18 | 0x1a | 0x1b) || kind == b']' && *byte == 0x07)
+        });
+        read.extend(body.filter(|&byte| byte >= 0x20 && byte != 0x7f));
+    } else {
+        read.extend(rest.filter(printable));
+    }
+    read
 }
 
 /// What `;` separates in an `ESC ]` command.
 fn parts(sequence: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let body = &sequence[2..];
-    let body = body.strip_suffix(b"\x07").or_else(|| body.strip_suffix(b"\x1b\\")).unwrap_or(body);
-    body.split(|&byte| byte == b';')
+    sequence[2..].split(|&byte| byte == b';')
 }
 
 fn control_asks(control: &Control) -> bool {
     match (control.private, control.inter, control.last) {
         // Device attributes, status reports, mode queries, version, keyboard flags.
-        (None | Some(b'>' | b'='), b"", b'c') => true,
+        // Parameters of the terminal, and the checksum of a part of the screen.
+        (None, b"", b'x') | (_, b"*", b'y') => true,
+        // A terminal looks only at the first mark before the `c`.
+        (None | Some(b'>' | b'='), _, b'c') => true,
         (None | Some(b'?'), b"", b'n') => true,
         (_, b"$", b'p') => true,
         (Some(b'>'), b"", b'q') => true,
@@ -77,11 +113,38 @@ mod tests {
             "\x1bZ",
             "\x1b[\r18t",
             "\x1b[6\x00n",
+            "\x1b\x00[6n",
+            "\x1b\x7f\r[c",
+            "\x1b[>'c",
+            "\x1b[8$\u{fffd}\u{fffd}p",
+            "\x1b]11;?\x1a",
+            "\x1b]11;?\x18",
+            "\x1b]11;?\x17\x1b\\",
+            "\x1b]1\x001;\x00?\x07",
+            "\x1bP\x00$qm\x1b\\",
+            "\x1bP\x07$qm\x1b\\",
+            "\x1b[x",
+            "\x1b[1;1;1;1;24;80*y",
         ] {
             assert!(asks(question.as_bytes()), "{question:?}");
         }
         for other in ["\x1b[1m", "\x1b[2 q", "\x1b]0;title\x07", "\x1b]52;c;aGk=\x07", "\x1b(B"] {
             assert!(!asks(other.as_bytes()), "{other:?}");
+        }
+        for (sequence, through) in [
+            ("\x1b[1m", true),
+            ("\x1b\x00[1m", true),
+            ("\x1b\x00[", false),
+            ("\x1b[1", false),
+            ("\x1b]0;t\x07", true),
+            ("\x1b]0;t", false),
+            ("\x1bPx\x07", false),
+            ("\x1b(B", true),
+            ("\x1b(", false),
+            ("\x1b7", true),
+            ("\x1b", false),
+        ] {
+            assert_eq!(whole(sequence.as_bytes()), through, "{sequence:?}");
         }
         assert_eq!(command_number(b"\x1b]52;c;aGk=\x07"), Some(52));
         assert_eq!(command_number(b"\x1b]9;done\x1b\\"), Some(9));

@@ -3,8 +3,9 @@
 //! Cuts a terminal stream into runs of plain bytes and whole escape sequences. It only finds where
 //! a sequence starts and ends. What it means is for whoever reads the pieces.
 
-/// Longer than this and it is not a sequence that anybody here cares about.
-const LONGEST: usize = 64 * 1024;
+/// Longer than this and it is cut off: the piece has no end, and the rest goes by as plain bytes.
+/// A program copies no more than this at once.
+pub const LONGEST: usize = 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Piece<'a> {
@@ -18,9 +19,14 @@ enum In {
     #[default]
     Plain,
     Escape,
+    /// `ESC (` and their like, up to a final byte.
+    Intermediate,
     /// `ESC [`, up to a final byte.
     Control,
-    /// `ESC ]`, `ESC P` and their like, up to `BEL` or `ESC \`.
+    /// `ESC ]`, up to `BEL` or `ESC \`.
+    Command,
+    /// `ESC P` and their like, up to `ESC \`. Some terminals take `BEL` there too and others
+    /// don't, so it is all held until the `ESC`, which starts anew in both.
     String,
     /// `ESC` inside a string: its end, or the start of another sequence.
     StringEscape,
@@ -66,7 +72,7 @@ impl Cutter {
                 self.state = In::Escape;
             }
             // In a terminal ESC also ends a sequence that isn't whole, and starts the next.
-            if byte == 0x1b && matches!(self.state, In::Escape | In::Control) {
+            if byte == 0x1b && matches!(self.state, In::Escape | In::Intermediate | In::Control) {
                 self.done(&mut take);
                 self.held.push(byte);
                 self.state = In::Escape;
@@ -77,16 +83,27 @@ impl Cutter {
             self.state = match self.state {
                 In::Escape => match byte {
                     b'[' => In::Control,
-                    b']' | b'P' | b'_' | b'^' | b'X' => In::String,
-                    0x20..=0x2f => In::Escape,
+                    b']' => In::Command,
+                    b'P' | b'_' | b'^' | b'X' => In::String,
+                    0x20..=0x2f => In::Intermediate,
+                    // A terminal passes over what isn't printable, or obeys it, and goes on.
+                    ..0x20 | 0x7f.. => In::Escape,
                     _ => In::Plain,
+                },
+                In::Intermediate => match byte {
+                    0x30..=0x7e => In::Plain,
+                    _ => In::Intermediate,
                 },
                 In::Control => match byte {
                     0x40..=0x7e => In::Plain,
                     _ => In::Control,
                 },
-                In::String => match byte {
+                In::Command => match byte {
                     0x07 => In::Plain,
+                    0x1b => In::StringEscape,
+                    _ => In::Command,
+                },
+                In::String => match byte {
                     0x1b => In::StringEscape,
                     _ => In::String,
                 },
