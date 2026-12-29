@@ -21,6 +21,20 @@ pub struct Entry {
     pub output_at: Option<u64>,
 }
 
+/// Printed words as the terminal shows them, cut to what a phone takes.
+fn readable(text: &str) -> String {
+    let text = plain(text).replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    text[..text.floor_char_boundary(PRINTED)].trim().to_owned()
+}
+
+fn with_output(title: String, text: String) -> What {
+    let mut what = tools::ran(title, String::new(), RunState::Good);
+    if let What::Ran { output, .. } = &mut what {
+        *output = text;
+    }
+    what
+}
+
 struct Call {
     name: String,
     input: Value,
@@ -47,6 +61,8 @@ pub struct Reading {
     pub started: Vec<String>,
     /// The command of Claude Code's own that was typed last.
     command: String,
+    /// The shell line of the person's whose output hasn't come: its item, time and words.
+    bang: Option<(String, u64, String)>,
 }
 
 impl Reading {
@@ -143,16 +159,18 @@ impl Reading {
 
     fn said(&mut self, text: &str, id: &str, at: u64, out: &mut Vec<Entry>) {
         /// What Claude Code writes under the person's name for itself.
-        const ITS_OWN: [&str; 5] = [
+        const ITS_OWN: [&str; 4] = [
             "<local-command-stdout>",
             "<local-command-caveat>",
-            "<bash-stdout>",
             "<task-notification>",
             "<system-reminder>",
         ];
         let text = text.trim();
         if text.starts_with("<local-command-stdout>") {
             return self.printed(text, id, at, out);
+        }
+        if text.starts_with("<bash-stdout>") {
+            return self.shell_printed(text, out);
         }
         if text.is_empty() || ITS_OWN.iter().any(|own| text.starts_with(own)) {
             return;
@@ -163,8 +181,9 @@ impl Reading {
             return out.push(said(id, at, format!("{name} {args}").trim_end().to_owned(), false));
         }
         if let Some(line) = between(text, "<bash-input>", "</bash-input>") {
-            let what = tools::ran(format!("! {line}"), String::new(), RunState::Good);
-            return out.push(entry(id, at, what));
+            let title = format!("! {line}");
+            self.bang = Some((id.to_owned(), at, title.clone()));
+            return out.push(entry(id, at, tools::ran(title, String::new(), RunState::Good)));
         }
         if text.starts_with("[Request interrupted") {
             let what = What::Note { text: "Stopped.".to_owned(), bad: false };
@@ -199,24 +218,28 @@ impl Reading {
         else {
             return;
         };
-        let text = plain(text).replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
-        let text = &text[..text.floor_char_boundary(PRINTED)];
-        let text = text.trim();
+        let text = readable(text);
         let one = !text.contains('\n');
         if text.is_empty() || one && QUIET.iter().any(|quiet| text.contains(quiet)) {
             return;
         }
         let what = if one {
-            What::Note { text: text.to_owned(), bad: false }
+            What::Note { text, bad: false }
         } else {
-            let name = self.command.clone();
-            let mut what = tools::ran(name, String::new(), RunState::Good);
-            if let What::Ran { output, .. } = &mut what {
-                text.clone_into(output);
-            }
-            what
+            with_output(self.command.clone(), text)
         };
         out.push(entry(id, at, what));
+    }
+
+    /// What a shell line of the person's printed, which goes under that line.
+    fn shell_printed(&mut self, content: &str, out: &mut Vec<Entry>) {
+        let Some((id, at, title)) = self.bang.take() else { return };
+        let stdout = between(content, "<bash-stdout>", "</bash-stdout>").unwrap_or_default();
+        let stderr = between(content, "<bash-stderr>", "</bash-stderr>").unwrap_or_default();
+        let text = readable(&[stdout, stderr].join("\n"));
+        if !text.is_empty() {
+            out.push(entry(&id, at, with_output(title, text)));
+        }
     }
 
     /// Claude Code names the file of an attached picture in a record of its own.
@@ -513,6 +536,28 @@ mod tests {
     }
 
     /// The records of Claude Code 2.1.358 for a message that waited for the end of the answer.
+    #[test]
+    fn a_shell_line_of_the_person_has_what_it_printed_under_it() {
+        let at = "2026-12-29T19:52:00.000Z";
+        let record = |uuid: &str, content: &str| {
+            json!({ "type": "user", "uuid": uuid, "timestamp": at,
+                    "message": { "role": "user", "content": content } })
+            .to_string()
+        };
+        let mut reading = Reading::default();
+        let entries: Vec<Entry> = [
+            record("a", "<bash-input>echo <a>; false</bash-input>"),
+            record("b", "<bash-stdout>\u{1b}[31mred\u{1b}[0m &lt;a&gt;</bash-stdout><bash-stderr>no</bash-stderr>"),
+        ]
+        .iter()
+        .flat_map(|line| reading.line(0, line))
+        .collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, entries[1].id, "one row");
+        assert!(matches!(&entries[1].what, What::Ran { title, output, .. }
+            if title == "! echo <a>; false" && output == "red <a>\nno"));
+    }
+
     #[test]
     fn a_queued_message_is_one_item() {
         let at = "2026-12-29T13:53:54.417Z";
