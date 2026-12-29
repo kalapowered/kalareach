@@ -396,7 +396,9 @@ class Check:
             self.mac.line(f"cd {folder}")
             time.sleep(1)
         time.sleep(3)
-        # The way the Apple menu restarts, so that macOS opens the windows again.
+        # The way the Apple menu restarts, so that macOS opens the windows again, with the box
+        # "Reopen windows when logging back in" ticked, as it is on a Mac out of the box.
+        self.must("defaults write com.apple.loginwindow TALLogoutSavesState -bool true")
         script = "osascript -e 'tell application \"loginwindow\" to «event aevtrrst»'\n"
         self.over_ssh("cat > /tmp/restart.sh", stdin=script.encode())
         self.new_window()
