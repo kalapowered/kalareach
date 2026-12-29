@@ -10,6 +10,7 @@ part that could replace it, and deletes the folder at the end.
 """
 
 import argparse
+import http.server
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -699,6 +701,49 @@ def chosen_permissions(r):
     leave_codex(r)
 
 
+class UsedUp(http.server.BaseHTTPRequestHandler):
+    """A model service that says the limit is reached, for an hour."""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        back = int(time.time()) + 3600
+        error = {"type": "usage_limit_reached", "plan_type": "pro", "resets_at": back}
+        body = json.dumps({"error": error}).encode()
+        self.send_response(429)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        for window, value in (("used-percent", 100), ("window-minutes", 300), ("reset-at", back)):
+            self.send_header(f"x-codex-primary-{window}", str(value))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+def used_up_limit(r):
+    """The phone hears that the limit is reached and when it is over."""
+    service = http.server.ThreadingHTTPServer(("127.0.0.1", 0), UsedUp)
+    threading.Thread(target=service.serve_forever, daemon=True).start()
+    provider = (
+        f'{{name="used up", base_url="http://127.0.0.1:{service.server_port}/v1", '
+        'wire_api="responses", request_max_retries=0, stream_max_retries=0}'
+    )
+    keys(
+        f"cd '{work}' && clear && codex -c model_provider=usedup "
+        f"-c 'model_providers.usedup={provider}'", "Enter",
+    )
+    wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+    before = len(r.items())
+    r.say("Hello")
+    note = wait("the note", lambda: r.find("note", lambda i: i["bad"], before), 60)
+    assert "usage limit" in note["text"] and "back in" in note["text"], note
+    state = r.session()["state"]
+    assert state["is"] == "finished" and state["failed"], state
+    leave_codex(r)
+    service.shutdown()
+
+
 def other_asking_tools(r):
     assert not os.path.exists(asking_tool_ran), "another way of asking was started"
 
@@ -731,7 +776,7 @@ STEPS = [
     talk, phone_allows, phone_denies, desk_allows, desk_denies, question, plan, queue, stop,
     send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
-    trust, other_asking_tools, chosen_permissions, plain, script, started_from_phone, server_dies,
+    trust, other_asking_tools, chosen_permissions, used_up_limit, plain, script, started_from_phone, server_dies,
     killed,
 ]
 
