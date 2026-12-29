@@ -233,7 +233,10 @@ struct NewSessionSheet: View {
         matches = []
         other = ""
         choosingOther = false
-        let recent = (try? await model.core.folders(machine: machine, like: "")) ?? []
+        let asked = machine
+        let recent = (try? await model.core.folders(machine: asked, like: "")) ?? []
+        // Another computer may have been picked while this one answered.
+        guard asked == machine else { return }
         folders = recent
         if let folder, !recent.contains(folder) { folders.insert(folder, at: 0) }
         if folder == nil { folder = recent.first }
@@ -244,8 +247,10 @@ struct NewSessionSheet: View {
         try? await Task.sleep(for: .milliseconds(150))
         guard !Task.isCancelled else { return }
         let like = other.hasPrefix("~") ? (card?.machine.home ?? "~") + other.dropFirst() : other
-        matches = ((try? await model.core.folders(machine: machine, like: like)) ?? [])
-            .filter { !folders.prefix(4).contains($0) }
+        let asked = machine
+        let found = (try? await model.core.folders(machine: asked, like: like)) ?? []
+        guard !Task.isCancelled, asked == machine else { return }
+        matches = found.filter { !folders.prefix(4).contains($0) }
     }
 
     private func use(_ path: String) {
