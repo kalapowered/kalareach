@@ -96,11 +96,19 @@ pub fn change<T>(change: impl FnOnce(&mut State) -> T) -> io::Result<T> {
         state => state?,
     };
     let result = change(&mut state);
+    let bytes = serde_json::to_vec_pretty(&state)?;
     let new = root.join("update.json.new");
-    let mut file = File::create(&new)?;
-    file.write_all(&serde_json::to_vec_pretty(&state)?)?;
-    file.sync_all()?;
-    std::fs::rename(&new, root.join("update.json"))?;
+    let written = File::create(&new)
+        .and_then(|mut file| {
+            file.write_all(&bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&new, root.join("update.json")));
+    if written.is_err() {
+        // A full disk, as a rule. Nothing half written stays.
+        let _ = std::fs::remove_file(&new);
+    }
+    written?;
     super::versions::sync_folder(&root);
     Ok(result)
 }
