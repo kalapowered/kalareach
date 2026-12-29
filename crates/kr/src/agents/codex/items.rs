@@ -213,8 +213,9 @@ pub fn unwrapped(line: &str) -> String {
     // Codex writes the words of the command as a POSIX shell would read them.
     let words = shlex::split(line).unwrap_or_default();
     if let [shell, between @ .., flag, script] = words.as_slice() {
+        let posix_name = shell.rsplit('/').next().unwrap_or_default();
         let name = shell.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
-        let posix = matches!(name.as_str(), "sh" | "bash" | "zsh" | "fish")
+        let posix = matches!(posix_name, "sh" | "bash" | "zsh" | "fish")
             && between.is_empty()
             && matches!(flag.as_str(), "-c" | "-lc");
         // Only flags that change nothing about the script: any other stays in view.
