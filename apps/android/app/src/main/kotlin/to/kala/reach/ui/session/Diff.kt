@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import to.kala.reach.design.Radius
@@ -29,9 +30,9 @@ import to.kala.reach.design.Space
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 
-private data class Line(val number: Int?, val mark: Char, val text: String)
+internal data class Line(val number: Int?, val mark: Char, val text: String)
 
-private fun parse(diff: String): List<Line> {
+internal fun parse(diff: String): List<Line> {
     // Where the lines are in the file is known only from a hunk's header; without one, no numbers.
     var old: Int? = null
     var new: Int? = null
@@ -44,10 +45,16 @@ private fun parse(diff: String): List<Line> {
     // The lines that the hunk still has on each side, by its header.
     var left = 0
     var right = 0
+    // The file that the next hunk is of, and the one last named above a hunk.
+    var file: String? = null
+    var named: String? = null
     for ((i, raw) in all.withIndex()) {
         when {
             raw.startsWith("diff ") -> header = true
-            header && !raw.startsWith("@@") -> {}
+            header && !raw.startsWith("@@") -> if (raw.startsWith("--- ") || raw.startsWith("+++ ")) {
+                val name = raw.substring(4)
+                if (name != "/dev/null") file = name
+            }
             raw.startsWith("@@") -> {
                 header = false
                 val m = Regex("""@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))?""").find(raw)
@@ -55,11 +62,16 @@ private fun parse(diff: String): List<Line> {
                 new = m?.groupValues?.get(3)?.toIntOrNull()
                 left = m?.let { it.groupValues[2].toIntOrNull() ?: 1 } ?: Int.MAX_VALUE
                 right = m?.let { it.groupValues[4].toIntOrNull() ?: 1 } ?: Int.MAX_VALUE
-                if (lines.isNotEmpty()) lines.add(Line(null, '@', "⋯"))
+                if (file != named) lines.add(Line(null, 'f', file.orEmpty()))
+                else if (lines.isNotEmpty()) lines.add(Line(null, '@', "⋯"))
+                named = file
             }
             // The next file of a change that has no "diff" line: its two names, after the hunk.
             hunks && left <= 0 && right <= 0 && raw.startsWith("--- ") &&
-                all.getOrNull(i + 1)?.startsWith("+++ ") == true -> header = true
+                all.getOrNull(i + 1)?.startsWith("+++ ") == true -> {
+                    header = true
+                    file = raw.substring(4).takeIf { it != "/dev/null" }
+                }
             raw.startsWith("+") -> {
                 lines.add(Line(new, '+', raw.substring(1)))
                 new = new?.inc()
@@ -79,6 +91,8 @@ private fun parse(diff: String): List<Line> {
             }
         }
     }
+    // One file is named by what the change stands under.
+    if (lines.count { it.mark == 'f' } < 2) lines.removeAll { it.mark == 'f' }
     return lines
 }
 
@@ -98,6 +112,13 @@ fun DiffView(diff: String, modifier: Modifier = Modifier, down: ScrollState = re
             .padding(vertical = Space.xs),
     ) {
         for (line in lines) {
+            if (line.mark == 'f') {
+                Text(
+                    line.text, Modifier.fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xxs),
+                    style = Type.monoSmall, color = p.ink, fontWeight = FontWeight.Bold,
+                )
+                continue
+            }
             Row(
                 Modifier.fillMaxWidth().background(
                     when (line.mark) {

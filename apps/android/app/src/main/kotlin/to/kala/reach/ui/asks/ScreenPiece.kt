@@ -67,7 +67,7 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
     // A new picture has to rest like a new card: the tap may have been meant for the one before.
     val still = remember(open.id, what.seen) { Still() }
     val down = rememberScrollState()
-    val choices = remember(what.seen) { menuChoices(what.rows, what.keys) }
+    val choices = remember(what.seen, what.rows, what.keys) { menuChoices(what.rows, what.keys) }
     // What waits is at the bottom; with its choices on buttons, what matters is the question above them.
     LaunchedEffect(what.seen, down.maxValue) { down.scrollTo(if (choices.isEmpty()) down.maxValue else 0) }
     Column(Modifier.fillMaxWidth()) {

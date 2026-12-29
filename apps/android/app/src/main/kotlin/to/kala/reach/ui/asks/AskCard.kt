@@ -44,6 +44,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -182,14 +183,19 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
 
     // Nobody allows what they can't read: not what was cut, and not before the end of what
     // scrolls has been on screen.
-    val cut = open.ask.partlyShown
-    val detail = rememberScrollState()
-    val changes = rememberScrollState()
-    var read by remember { mutableStateOf(false) }
-    var readInFull by remember { mutableStateOf(false) }
-    var inFull by remember { mutableStateOf(false) }
     val diff = what.diff?.takeIf { it.isNotBlank() }
-    LaunchedEffect(detail, changes, open.ask.seeFirst) {
+    // A change that has to be seen and comes with nothing to show can't be allowed from here.
+    val blind = open.ask.seeFirst && diff == null
+    val cut = open.ask.partlyShown || blind
+    // Read at one width and text size is not read at another: when the phone is turned, the lines
+    // wrap anew, and the same place may be past what was never on screen.
+    val shape = LocalConfiguration.current.let { it.screenWidthDp to it.fontScale }
+    val detail = remember(shape, what.detail) { ScrollState(0) }
+    val changes = remember(shape, diff) { ScrollState(0) }
+    var read by remember(shape, what.detail, diff) { mutableStateOf(false) }
+    var readInFull by remember(shape, diff) { mutableStateOf(false) }
+    var inFull by remember { mutableStateOf(false) }
+    LaunchedEffect(detail, changes, open.ask.seeFirst, open.ask.changed) {
         snapshotFlow {
             seenEnough(
                 what.detail.isBlank() || detail.reachedEnd,
@@ -218,7 +224,9 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         DiffView(
             diff,
             Modifier.fillMaxWidth().heightIn(max = if (compact) 160.dp else 260.dp)
-                .clickable(onClickLabel = stringResource(R.string.show_all), role = Role.Button) { inFull = true },
+                .clickable(onClickLabel = stringResource(if (cut) R.string.open else R.string.show_all), role = Role.Button) {
+                    inFull = true
+                },
             changes,
         )
         // More than fits here, or the computer sent only its start: say so, and open what there is.
@@ -232,7 +240,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
                 if (more && !cut) TextAction(stringResource(R.string.show_all), { inFull = true })
             }
         }
-        if (inFull) FullChange(what.detail, diff, seen = { readInFull = true }, close = { inFull = false })
+        if (inFull) FullChange(what.detail, diff, cut, seen = { readInFull = true }, close = { inFull = false })
     }
     if (!compact) {
         what.why?.takeIf { it.isNotBlank() }?.let {
@@ -240,6 +248,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         }
     }
     val hint = when {
+        blind -> R.string.not_all_shown
         cut -> if (diff == null) R.string.too_long else null
         !read -> R.string.scroll_to_allow
         else -> null
