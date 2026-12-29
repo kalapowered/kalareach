@@ -46,7 +46,7 @@ async fn client(hub: Arc<Hub>, stream: UnixStream) {
     }
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
-    let hello = FromMain::Hello { version: env!("CARGO_PKG_VERSION").to_owned() };
+    let hello = FromMain::Hello { version: crate::update::VERSION.to_owned() };
     if say(&mut write, &hello).await.is_err() {
         return;
     }

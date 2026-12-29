@@ -84,6 +84,7 @@ pub fn run() -> ExitCode {
 fn bare() -> ExitCode {
     let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     if window::inside() || !terminal {
+        update::nudge();
         return status::run(&[]);
     }
     prepare();
