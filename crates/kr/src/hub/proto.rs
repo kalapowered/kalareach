@@ -4,6 +4,7 @@
 //! first. The command, a window and an agent's hook can be a newer or an older `kr` than it is, so
 //! fields are only added.
 
+use crate::agents::aliases::Alias;
 use crate::link::Reach;
 use kr_wire::{Ask, Call, Got, Machine, Phone, Session, TermSize};
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,11 @@ pub enum ToMain {
     },
     /// The hook has printed the answer.
     Printed,
+    /// From `kr aliases`: the aliases that the shell of a session knows, when it starts.
+    Aliases {
+        session: String,
+        aliases: Vec<Alias>,
+    },
     /// A code for a new phone, and what happens with it.
     Pair,
     Remove {

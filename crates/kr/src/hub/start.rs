@@ -47,7 +47,11 @@ pub async fn start(
             // On Windows the shell that will read it isn't known yet, so it gets the line as it is.
             Some(program) if cfg!(unix) && program.contains(['/', ' ']) => Some(quote(&program)),
             Some(program) => Some(program),
-            None => return no(Why::Unsupported, "This computer can't start that."),
+            // The shell knows its alias once it asks for the first line.
+            None => match app.strip_prefix("alias/").filter(|name| hub.has_alias(name)) {
+                Some(name) => Some(name.to_owned()),
+                None => return no(Why::Unsupported, "This computer can't start that."),
+            },
         },
     };
     hub.pending(&id, Pending { startup, ..Pending::default() });

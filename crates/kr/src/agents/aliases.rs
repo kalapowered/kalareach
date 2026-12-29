@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The person's own shortcuts: the aliases that their shell knows, how often their history says
+//! they use each, and the buttons for them.
+
+use crate::agents::{apps, button};
+use kr_wire::{InstalledApp, PaletteCommand};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// More than anybody picks from. People with a big shell set-up have some two hundred.
+const MOST: usize = 300;
+/// What stands under a button.
+const SHOWN: usize = 80;
+/// This many of those used most go next to the Start buttons, once used this often.
+const OFTEN: usize = 4;
+const USED: u32 = 3;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Alias {
+    pub name: String,
+    /// What it stands for, cut short. It can hold a secret, so it goes to paired phones and
+    /// nowhere else.
+    pub means: String,
+    /// How often it begins a command in the shell's history.
+    pub uses: u32,
+    /// It starts a coding agent.
+    pub agent: bool,
+}
+
+/// What the shell's start script printed, and the end of its history.
+pub fn read(shell: &str, printed: &str, history: &str) -> Vec<Alias> {
+    let defined: HashMap<String, String> = defined(shell, printed)
+        .into_iter()
+        .filter(|(name, means)| usable(name) && !means.trim().is_empty())
+        .collect();
+    let uses = uses(shell, history, &defined);
+    let mut all: Vec<Alias> = defined
+        .iter()
+        .map(|(name, means)| Alias {
+            name: name.clone(),
+            means: short(means),
+            uses: uses.get(name.as_str()).copied().unwrap_or(0),
+            agent: starts_agent(means, &defined, 0),
+        })
+        .collect();
+    all.sort_by(|a, b| b.uses.cmp(&a.uses).then_with(|| a.name.cmp(&b.name)));
+    all.truncate(MOST);
+    all
+}
+
+/// The buttons at a shell prompt, the most used first. Those that start an agent or are used most
+/// go next to the Start buttons.
+pub fn buttons(aliases: &[Alias]) -> Vec<PaletteCommand> {
+    let mut often = 0;
+    aliases
+        .iter()
+        .map(|alias| {
+            let used = alias.uses >= USED && often < OFTEN && !alias.agent;
+            often += usize::from(used);
+            let id = format!("alias/{}", alias.name);
+            let mut command = button(&id, &alias.name, &alias.means, "");
+            command.used = alias.uses;
+            command.start = alias.agent || used;
+            command
+        })
+        .collect()
+}
+
+/// Those that a new session can start with.
+pub fn installed(aliases: &[Alias]) -> Vec<InstalledApp> {
+    let buttons = buttons(aliases);
+    aliases
+        .iter()
+        .zip(buttons)
+        .filter(|(_, button)| button.start)
+        .map(|(alias, button)| InstalledApp {
+            id: button.id,
+            name: button.name,
+            new: false,
+            agent: alias.agent,
+            hint: button.hint,
+        })
+        .collect()
+}
+
+/// A name that can be typed as it is.
+fn usable(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+        // zsh defines these two itself.
+        && !matches!(name, "run-help" | "which-command")
+}
+
+fn short(means: &str) -> String {
+    let line = means.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line: String = line.chars().filter(|c| !c.is_control()).collect();
+    match line.char_indices().nth(SHOWN) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line,
+    }
+}
+
+/// Names and what they stand for.
+fn defined(shell: &str, printed: &str) -> Vec<(String, String)> {
+    match shell {
+        // `alias gs='git status'`, and `'it'\''s'` for a quote.
+        "bash" => words(printed, false)
+            .into_iter()
+            .filter_map(|word| {
+                let (name, means) = word.split_once('=')?;
+                Some((name.to_owned(), means.to_owned()))
+            })
+            .collect(),
+        // `abbr -a -- gco 'git checkout'`, and each alias as the function that it is. The bodies
+        // of functions are indented.
+        "fish" => printed
+            .lines()
+            .filter(|line| !line.starts_with(char::is_whitespace))
+            .filter_map(|line| fish(&words(line, true)))
+            .collect(),
+        // Each ended by a zero byte.
+        _ => {
+            let parts: Vec<&str> = printed.split('\0').collect();
+            let pairs = parts.chunks_exact(2);
+            pairs.map(|pair| (pair[0].to_owned(), pair[1].to_owned())).collect()
+        }
+    }
+}
+
+fn fish(line: &[String]) -> Option<(String, String)> {
+    let (name, means) = match line.first()?.as_str() {
+        // Ones that work anywhere in a line or compute what they stand for are no commands.
+        "abbr" if line.iter().any(|word| word == "anywhere" || word == "--function") => {
+            return None;
+        }
+        "abbr" => line.get(line.iter().position(|word| word == "--")? + 1..)?.split_first()?,
+        // What older versions of fish print.
+        "alias" => line.get(1..)?.split_first()?,
+        "function" => {
+            let name = line.get(1)?;
+            let at = line.iter().position(|word| word == "--description")?;
+            // `alias gs git\ status`, or with `=` when it was defined so.
+            let means = line.get(at + 1)?.strip_prefix("alias ")?.strip_prefix(name.as_str())?;
+            return Some((name.clone(), means.strip_prefix([' ', '='])?.to_owned()));
+        }
+        _ => return None,
+    };
+    Some((name.clone(), means.join(" ")))
+}
+
+/// The words of what a shell printed, without their quotes.
+fn words(text: &str, fish: bool) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(end) if c == end => quote = None,
+            // In double quotes, and in the single quotes of fish, `\` keeps the quote and itself.
+            Some(end) if c == '\\' && (end == '"' || fish) => {
+                let next = chars.next_if(|&next| next == end || next == '\\' || next == '$');
+                word.get_or_insert_default().push(next.unwrap_or(c));
+            }
+            Some(_) => word.get_or_insert_default().push(c),
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c == '\\' => {
+                if let Some(next) = chars.next().filter(|&next| next != '\n') {
+                    word.get_or_insert_default().push(next);
+                }
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            None => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// How often each name begins a command in the history.
+fn uses<'a>(
+    shell: &str,
+    history: &str,
+    names: &'a HashMap<String, String>,
+) -> HashMap<&'a str, u32> {
+    let mut uses = HashMap::new();
+    for line in history.lines() {
+        let line = match shell {
+            // `: 1700000000:0;git status` when it keeps the times.
+            "zsh" if line.starts_with(": ") => line.split_once(';').map_or(line, |(_, at)| at),
+            "bash" if line.starts_with('#') => continue,
+            "fish" => match line.strip_prefix("- cmd: ") {
+                Some(line) => line,
+                None => continue,
+            },
+            _ => line,
+        };
+        for command in line.split([';', '|', '&']) {
+            let mut words = command.split_whitespace();
+            let first = words.find(|word| !word.contains('=') && *word != "sudo");
+            if let Some((name, _)) = first.and_then(|first| names.get_key_value(first)) {
+                *uses.entry(name.as_str()).or_insert(0) += 1;
+            }
+        }
+    }
+    uses
+}
+
+/// Whether this line starts an agent: the agent itself, a program named after it that runs it,
+/// like `claude-wrapper`, or another alias that does.
+fn starts_agent(means: &str, all: &HashMap<String, String>, depth: u32) -> bool {
+    let mut words = words(means, false).into_iter();
+    let mut skip = false;
+    let program = words.find(|word| {
+        // `env -u NAME` and the like, and settings in front of the command.
+        if std::mem::take(&mut skip) {
+            return false;
+        }
+        skip = word == "-u" || word == "--unset";
+        let before = ["noglob", "nocorrect", "command", "builtin", "exec", "nice", "time", "nohup"];
+        !(before.contains(&word.as_str())
+            || matches!(word.as_str(), "env" | "npx" | "bunx")
+            || word.starts_with('-')
+            || word.contains('='))
+    });
+    let Some(program) = program else { return false };
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.trim_end_matches(".exe").trim_end_matches(".cmd");
+    let known = apps::KNOWN.iter().filter(|app| app.agent);
+    if known.flat_map(|app| app.commands).any(|command| name == *command)
+        || ["claude", "codex", "opencode", "gemini", "aider"].iter().any(|at| name.contains(at))
+    {
+        return true;
+    }
+    depth < 3 && all.get(name).is_some_and(|means| starts_agent(means, all, depth + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(aliases: &[Alias]) -> Vec<(&str, &str, u32, bool)> {
+        aliases.iter().map(|a| (a.name.as_str(), a.means.as_str(), a.uses, a.agent)).collect()
+    }
+
+    #[test]
+    fn each_shells_aliases_and_their_use() {
+        let zsh = "cw\0noglob env -u ANTHROPIC_API_KEY LOG=1 claude-wrapper run\0\
+                   gs\0git status\0run-help\0man\0";
+        let history = ": 1:0;gs\n: 2:0;cd x && gs\ncw\ngs --short | head\n";
+        assert_eq!(
+            summary(&read("zsh", zsh, history)),
+            [
+                ("gs", "git status", 3, false),
+                ("cw", "noglob env -u ANTHROPIC_API_KEY LOG=1 claude-wrapper run", 1, true),
+            ]
+        );
+        let bash = "alias gs='git status'\nalias say='echo it'\\''s done'\nalias c='claude'\n";
+        assert_eq!(
+            summary(&read("bash", bash, "#1700000000\nsay\n")),
+            [
+                ("say", "echo it's done", 1, false),
+                ("c", "claude", 0, true),
+                ("gs", "git status", 0, false)
+            ]
+        );
+        let fish = "abbr -a -- gco 'git checkout'\nabbr -a --position anywhere -- L '| less'\n\
+                    function cx --wraps='codex --search' --description 'alias cx codex --search'\n    \
+                    alias no 'in a body'\nend\nfunction say --description 'alias say=echo it\\'s'\n";
+        assert_eq!(
+            summary(&read("fish", fish, "- cmd: gco main\n  when: 1\n")),
+            [
+                ("gco", "git checkout", 1, false),
+                ("cx", "codex --search", 0, true),
+                ("say", "echo it's", 0, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_goes_next_to_the_start_buttons() {
+        let zsh = "a\0ls\0b\0pwd\0cc\0claude\0x\0echo\0y\0cc\0";
+        let aliases = read("zsh", zsh, &"a\nb\n".repeat(3));
+        let start: Vec<String> =
+            buttons(&aliases).into_iter().filter(|b| b.start).map(|b| b.id).collect();
+        assert_eq!(start, ["alias/a", "alias/b", "alias/cc", "alias/y"]);
+    }
+}

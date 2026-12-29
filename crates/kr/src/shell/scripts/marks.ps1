@@ -9,6 +9,32 @@ if (-not $function:PSConsoleHostReadLine) { return }
 $global:__kr = @{
     Read = $function:PSConsoleHostReadLine; Prompt = $null; Ran = $false; Folder = ''
     Aside = $null; Cursor = 0; Back = $false
+    # What is there before the person's profile runs, which is not theirs.
+    Aliases = [Collections.Generic.HashSet[string]]::new([string[]]@((Get-Alias).Name))
+    Functions = [Collections.Generic.HashSet[string]]::new([string[]]@((Get-ChildItem Function:).Name))
+}
+
+# The aliases and functions of the person's profile, for buttons on the phone. It doesn't wait.
+function global:__kr_aliases {
+    $said = @(
+        Get-Alias | Where-Object { -not $_.Source -and -not $global:__kr.Aliases.Contains($_.Name) } |
+            ForEach-Object { $_.Name; $_.Definition }
+        Get-ChildItem Function: | Where-Object {
+            -not $_.Source -and $_.Name -notlike '__kr*' -and -not $global:__kr.Functions.Contains($_.Name)
+        } | ForEach-Object { $_.Name; $_.Definition }
+    )
+    try {
+        $history = (Get-PSReadLineOption).HistorySavePath
+        $start = New-Object Diagnostics.ProcessStartInfo '@ROOT@\bin\kr.exe', "aliases powershell `"$history`""
+        $start.UseShellExecute = $false
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $hand = [Diagnostics.Process]::Start($start)
+        $bytes = [Text.Encoding]::UTF8.GetBytes((($said | ForEach-Object { "$_`0" }) -join ''))
+        $hand.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $hand.StandardInput.Close()
+    } catch {}
 }
 
 function global:__kr_mark([string]$mark) { "$([char]27)]$mark$([char]7)" }
@@ -72,6 +98,8 @@ function global:__kr_hook {
             [IO.File]::WriteAllText($file, $env:Path)
         }
     } catch {}
+
+    __kr_aliases
 
     # This prompt is drawn already.
     [Console]::Write("$(__kr_folder)$(__kr_mark "133;B;aid=$env:KR_SESSION")")

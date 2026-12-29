@@ -20,6 +20,23 @@ if not set -q __kr_marks
         and set -gx PATH $shims (string match -v -- $shims $PATH)
     end
 
+    # The abbreviations and aliases. Aliases are functions that fish doesn't come with, and
+    # printing those all at once is quick, while `alias` alone takes long.
+    function __kr_aliases
+        abbr --show
+        if not builtin -q path
+            alias
+            return
+        end
+        set -l files $__fish_data_dir/functions/*.fish $__fish_vendor_functionsdirs/*.fish
+        set -l names (functions -n | string split ', ')
+        if test -n "$files"
+            set -l shipped (string escape --style=regex -- (path basename -E $files))
+            set names (string match -v -r -- '^(?:'(string join '|' -- $shipped)')$' $names)
+        end
+        test -n "$names"; and functions -- $names
+    end
+
     # At the first prompt, when everything in the person's start files has run.
     function __kr_prompt --on-event fish_prompt
         __kr_path
@@ -39,6 +56,13 @@ if not set -q __kr_marks
             set -l old
             test -r $file; and read old <$file
             test "$old" = "$found"; or printf '%s\n' $found >$file 2>/dev/null
+            # For buttons on the phone, with how often the history uses each.
+            set -l data $XDG_DATA_HOME
+            test -n "$data"; or set data ~/.local/share
+            set -l name fish
+            set -q fish_history; and set name $fish_history
+            __kr_aliases 2>/dev/null | @ROOT@/bin/kr aliases fish $data/fish/$name"_history" >/dev/null 2>&1 &
+            disown 2>/dev/null
         end
         # Between commands only, so that what runs can't move the folder that the phone sees.
         if test "$PWD" != "$__kr_pwd"

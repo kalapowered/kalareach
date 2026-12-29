@@ -4,6 +4,7 @@
 //! the modules that turn that program into a conversation and a palette.
 
 use super::{AskTicket, Hub, stash};
+use crate::agents::aliases::Alias;
 use crate::agents::{self, Front, Shell};
 use crate::hold::{self, Client, Desk, News};
 use crate::paths;
@@ -60,6 +61,8 @@ pub enum Mail {
     Hook(Hook),
     /// The list of installed programs changed.
     Apps,
+    /// What the session's shell calls its aliases, when it has just started.
+    Aliases(Vec<Alias>),
     Close {
         done: Done,
     },
@@ -206,6 +209,11 @@ impl Cx {
     /// The programs that are installed here.
     pub fn apps(&self) -> Vec<InstalledApp> {
         self.hub.apps()
+    }
+
+    /// The person's aliases, for the list of what a new session can start with.
+    pub fn offer_aliases(&self, aliases: Vec<Alias>) {
+        self.hub.set_aliases(aliases);
     }
 
     /// Asks the person. `id` must never have been used before.
@@ -878,6 +886,13 @@ impl Task {
                 // A hook can be faster than our look at the program in front.
                 self.look_in_front().await;
                 self.front().hook(&cx, hook).await;
+            }
+            Mail::Aliases(aliases) => {
+                self.shell.aliases(aliases);
+                if self.over.is_none() {
+                    self.shell.shown(&cx, &self.view);
+                }
+                self.changed();
             }
             Mail::Close { done } => {
                 let got = match self.cx.hold.close().await {

@@ -166,6 +166,12 @@ __kr_install() {
   local file=@ROOT@/path found=${PATH#@ROOT@/shims:} old=
   [[ -r $file ]] && IFS= read -r old <"$file"
   [[ $old == "$found" ]] || { printf '%s\n' "$found" >|"$file"; } 2>/dev/null
+  # The aliases, and how often the history uses each, for buttons on the phone. A job of its own,
+  # which is never in front of the terminal, and disowned, so that bash says nothing about it.
+  {
+    builtin alias -p | @ROOT@/bin/kr aliases bash "${HISTFILE-}" >/dev/null 2>&1 &
+    disown
+  } 2>/dev/null
 }
 
 # Sets up at the first prompt and draws its marks. Later prompts have the others for that.

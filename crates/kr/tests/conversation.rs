@@ -266,10 +266,23 @@ fn start_files(home: &Path) {
     }
     let at = home.display();
     let write = |file: &str, lines: String| std::fs::write(home.join(file), lines).unwrap();
-    write(".zshrc", format!("PROMPT='$ '\nsource '{at}/marks.zsh'\n"));
-    write(".bashrc", format!("PS1='$ '\nsource '{at}/marks.bash'\n"));
+    let alias = "alias greet='echo hello from an alias'";
+    write(
+        ".zshrc",
+        format!("PROMPT='$ '\nHISTFILE=~/.zsh_history\n{alias}\nsource '{at}/marks.zsh'\n"),
+    );
+    write(".bashrc", format!("PS1='$ '\n{alias}\nsource '{at}/marks.bash'\n"));
     write(".bash_profile", "source ~/.bashrc\n".to_owned());
-    write(".config/fish/config.fish", format!("set fish_greeting\nsource '{at}/marks.fish'\n"));
+    let fish = format!("set fish_greeting\n{alias}\nsource '{at}/marks.fish'\n");
+    write(".config/fish/config.fish", fish);
+    // The history says how much it is used.
+    write(".zsh_history", ": 1:0;greet\n".repeat(3));
+    write(".bash_history", "greet\n".repeat(3));
+    std::fs::create_dir_all(home.join(".local/share/fish")).unwrap();
+    write(".local/share/fish/fish_history", "- cmd: greet\n".repeat(3));
+    // What the lines call to hand the aliases over.
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_kr"), root.join("bin/kr")).unwrap();
 }
 
 /// A machine with a phone that follows a new session in it, in the folder `work`.
@@ -352,6 +365,35 @@ async fn a_phone_follows_a_real_shell() {
     let done = shell.run("./claude").await;
     assert_eq!((done.state, done.exit), (RunState::Failed, Some(1)));
     assert!(done.output.contains("Not logged in"), "{done:?}");
+
+    // The person's aliases have buttons, and one that they use goes next to the Start buttons.
+    shell.offers("alias/greet").await;
+    let greet = shell.now().commands.into_iter().find(|c| c.id == "alias/greet").unwrap();
+    assert_eq!((greet.name.as_str(), greet.hint.as_str()), ("greet", "echo hello from an alias"));
+    assert!(greet.used >= 3 && greet.start, "{greet:?}");
+    shell.button("alias/greet", None).await;
+    let done = shell.done("greet").await;
+    assert_eq!(done.output.trim(), "hello from an alias");
+    shell.back().await;
+    // The list for a new session has it too, and starts it at the first prompt.
+    let offered =
+        || shell.phone.cards.lock().unwrap()[0].apps.iter().any(|a| a.id == "alias/greet");
+    wait("the alias in the list", || offered().then_some(())).await;
+    let folder = Some(work.to_string_lossy().into_owned());
+    let app = Some("alias/greet".to_owned());
+    let second =
+        shell.core.start(shell.machine.clone(), app, folder, false).await.expect("started");
+    machine.sessions.push(second.clone());
+    let other = Arc::new(Phone::default());
+    let _second = shell.core.watch_conversation(shell.machine.clone(), second, other.clone());
+    wait("the greeting", || {
+        let items: Vec<Item> = other.items.lock().unwrap().values().cloned().collect();
+        items.into_iter().find_map(|item| match item.what {
+            What::Ran { title, state: RunState::Good, .. } => (title == "greet").then_some(()),
+            _ => None,
+        })
+    })
+    .await;
 
     // Long output keeps the end, and all of it can be asked for.
     let done = shell.run("seq 1 3000").await;

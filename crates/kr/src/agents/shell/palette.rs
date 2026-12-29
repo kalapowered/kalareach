@@ -2,6 +2,7 @@
 
 //! The buttons at a shell prompt, and while a command runs.
 
+use crate::agents::aliases::{self, Alias};
 use crate::agents::{self, apps, button, pick};
 use kr_wire::{InstalledApp, PaletteCommand, PickChoice};
 use std::collections::VecDeque;
@@ -16,12 +17,14 @@ fn choice(value: &str) -> PickChoice {
 
 pub fn prompt(
     apps: &[InstalledApp],
+    aliases: &[Alias],
     history: &VecDeque<String>,
-    folders: &VecDeque<String>,
-    folder: &str,
+    (folders, folder): (&VecDeque<String>, &str),
 ) -> Vec<PaletteCommand> {
     let mut all: Vec<PaletteCommand> = apps
         .iter()
+        // Those for aliases are for a new session. Here the shell's own list says it.
+        .filter(|app| !app.id.starts_with("alias/"))
         .map(|app| {
             let id = format!("start/{}", app.id);
             let hint = apps::command(&app.id).unwrap_or_else(|| app.id.clone());
@@ -34,6 +37,7 @@ pub fn prompt(
             }
         })
         .collect();
+    all.extend(aliases::buttons(aliases));
     if !history.is_empty() {
         let choices = history.iter().rev().take(15).map(|line| choice(line)).collect();
         all.push(pick("shell/history", "Past commands", "↑", "resume", choices));

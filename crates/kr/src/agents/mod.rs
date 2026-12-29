@@ -7,10 +7,12 @@
 //! - `screen`: any full-screen program, and nano with its own palette.
 //! - `claude`, `codex`: agents, through their own hooks or API.
 //! - `apps`: the programs that can be started, and which of them are installed.
+//! - `aliases`: the shortcuts that the person's own shell knows.
 //!
 //! Agents are built in, with no plugin format: all modules have the functions of [`Front`], and
 //! that is the whole framework.
 
+pub mod aliases;
 pub mod apps;
 pub mod claude;
 pub mod codex;
@@ -62,6 +64,13 @@ impl Front {
     pub fn under(&mut self, agent: bool) {
         if let Front::Shell(shell) = self {
             shell.under(agent);
+        }
+    }
+
+    /// The aliases that the shell knows.
+    pub fn aliases(&mut self, aliases: Vec<aliases::Alias>) {
+        if let Front::Shell(shell) = self {
+            shell.aliases(aliases);
         }
     }
 

@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! `kr aliases <shell> <history file>`: what the shell's start script hands over, in the
+//! background. The history is read here and only the counts go on. Nothing is printed or logged,
+//! because an alias can hold a secret.
+
+use crate::agents::aliases;
+use crate::hub::ToMain;
+use crate::hub::client::Main;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::process::ExitCode;
+
+/// More than any shell's aliases take.
+const PRINTED: u64 = 1 << 20;
+/// The end of the history says enough about what a person uses.
+const HISTORY: u64 = 4 << 20;
+
+pub fn run(args: &[String]) -> ExitCode {
+    let _ = hand_over(args);
+    ExitCode::SUCCESS
+}
+
+fn hand_over(args: &[String]) -> Option<()> {
+    let session = std::env::var("KR_SESSION").ok()?;
+    let shell = args.first()?.clone();
+    let mut printed = Vec::new();
+    std::io::stdin().take(PRINTED).read_to_end(&mut printed).ok()?;
+    let history = args.get(1).and_then(|file| end_of(file)).unwrap_or_default();
+    let aliases = aliases::read(&shell, &String::from_utf8_lossy(&printed), &history);
+    let mut main = Main::connect().ok()?;
+    main.send(&ToMain::Aliases { session, aliases }).ok()?;
+    main.recv().ok()?;
+    Some(())
+}
+
+fn end_of(file: &str) -> Option<String> {
+    let mut file = File::open(file).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(HISTORY))).ok()?;
+    let mut end = Vec::new();
+    file.take(HISTORY).read_to_end(&mut end).ok()?;
+    Some(String::from_utf8_lossy(&end).into_owned())
+}

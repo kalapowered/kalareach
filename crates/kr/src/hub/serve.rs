@@ -118,6 +118,14 @@ async fn answer(
                 () = gone(read) => Err(io::ErrorKind::UnexpectedEof.into()),
             }
         }
+        ToMain::Aliases { session, aliases } => {
+            attach::attach(hub, &session).await;
+            hub.set_aliases(aliases.clone());
+            if let Some(mail) = hub.mail_of(&session) {
+                let _ = mail.send(Mail::Aliases(aliases)).await;
+            }
+            say(write, &FromMain::Done).await
+        }
         ToMain::Pair => {
             // Right after a start this socket answers before there is anything for phones.
             let link = loop {

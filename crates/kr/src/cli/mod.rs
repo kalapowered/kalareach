@@ -3,6 +3,7 @@
 //! What a person types, and what they read. Every line is for somebody who has never seen
 //! KalaReach. More detail goes behind `--details`.
 
+mod aliases;
 mod hook;
 mod out;
 mod phones;
@@ -60,6 +61,7 @@ pub fn run() -> ExitCode {
             window::new(&rest)
         }
         Some("hook") => hook::run(&rest),
+        Some("aliases") => aliases::run(&rest),
         Some("status") => status::run(&rest),
         Some("pair") => phones::pair(),
         Some("remove") => phones::remove(&rest),

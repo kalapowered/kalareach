@@ -9,6 +9,7 @@ pub(super) mod links;
 mod palette;
 mod run;
 
+use crate::agents::aliases::Alias;
 use crate::agents::{self, apps, quote, quote_cmd, screen};
 use crate::hub::Cx;
 use crate::shell::SET_ASIDE;
@@ -54,6 +55,7 @@ pub struct Shell {
     agent: bool,
     links: links::Links,
     files: files::Files,
+    aliases: Vec<Alias>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -66,6 +68,8 @@ struct Stash {
     history: VecDeque<String>,
     folders: VecDeque<String>,
     links: Vec<String>,
+    #[serde(default)]
+    aliases: Vec<Alias>,
     run: Option<Saved>,
 }
 
@@ -195,6 +199,10 @@ impl Shell {
         }
     }
 
+    pub fn aliases(&mut self, aliases: Vec<Alias>) {
+        self.aliases = aliases;
+    }
+
     /// The program that runs took the keyboard, so its command waits for the person.
     pub fn open(&mut self, cx: &Cx) {
         if let Some(run) = &self.run {
@@ -290,7 +298,8 @@ impl Shell {
         } else if self.run.is_some() {
             palette::running()
         } else {
-            palette::prompt(&cx.apps(), &self.history, &self.folders, &self.folder)
+            let folders = (&self.folders, self.folder.as_str());
+            palette::prompt(&cx.apps(), &self.aliases, &self.history, folders)
         }
     }
 
@@ -340,6 +349,12 @@ impl Shell {
                     let line = value.map(|value| format!("{program} {value}")).unwrap_or(program);
                     return self.submit(cx, &line).await;
                 }
+                // Its name and Enter, as if the person had typed it.
+                if let Some(name) = command.strip_prefix("alias/")
+                    && self.aliases.iter().any(|alias| alias.name == name)
+                {
+                    return self.submit(cx, name).await;
+                }
                 match screen::screen_keys(command, "", self.app_cursor) {
                     Some(keys) if self.live.is_some() => agents::type_in(cx, &keys).await,
                     _ => agents::not_now(),
@@ -384,6 +399,7 @@ impl Shell {
             links: self.links.addresses(),
             history: self.history.clone(),
             folders: self.folders.clone(),
+            aliases: self.aliases.clone(),
             run,
         })
         .ok()
@@ -398,6 +414,9 @@ impl Shell {
         self.links.restore(cx, &stash.links);
         self.history = stash.history;
         self.folders = stash.folders;
+        // A main process that just started doesn't know them.
+        cx.offer_aliases(stash.aliases.clone());
+        self.aliases = stash.aliases;
         let Some(saved) = stash.run else { return };
         let mut output = run::Output::new(saved.cols);
         output.raw = BASE64.decode(saved.raw.as_bytes()).unwrap_or_default();

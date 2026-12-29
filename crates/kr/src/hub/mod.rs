@@ -33,6 +33,7 @@ pub use proto::{FromMain, Listed, Status, Staying, ToMain};
 pub use run::main;
 pub use session::{Cx, Done, Hook, HookReply, Mail, now};
 
+use crate::agents::aliases::{self, Alias};
 use crate::hold::Desk;
 use crate::link::Link;
 use crate::system;
@@ -76,6 +77,7 @@ pub struct Hub {
 struct State {
     machine: Machine,
     apps: Vec<InstalledApp>,
+    aliases: Vec<Alias>,
     sessions: BTreeMap<String, Live>,
     asks: asks::Asks,
     /// Folders that sessions were in, the newest first.
@@ -228,6 +230,7 @@ impl Hub {
         let state = State {
             machine,
             apps: Vec::new(),
+            aliases: Vec::new(),
             sessions: BTreeMap::new(),
             asks: asks::Asks::default(),
             recent: Vec::new(),
@@ -317,8 +320,12 @@ impl Hub {
         self.state().apps.clone()
     }
 
-    pub fn set_apps(&self, apps: Vec<InstalledApp>) {
+    /// What phones can start a session with: the installed programs, and the person's aliases
+    /// that start an agent or are used most.
+    pub fn set_apps(&self, mut apps: Vec<InstalledApp>) {
         let mut state = self.state();
+        apps.retain(|app| !app.id.starts_with("alias/"));
+        apps.extend(aliases::installed(&state.aliases));
         if state.apps != apps {
             state.apps.clone_from(&apps);
             // A shell that already stands at its prompt offers what is installed now.
@@ -327,6 +334,16 @@ impl Hub {
             }
             self.send(Event::Apps { apps });
         }
+    }
+
+    /// As the last shell that started knows them.
+    pub fn set_aliases(&self, aliases: Vec<Alias>) {
+        self.state().aliases = aliases;
+        self.set_apps(self.apps());
+    }
+
+    pub fn has_alias(&self, name: &str) -> bool {
+        self.state().aliases.iter().any(|alias| alias.name == name)
     }
 
     pub fn machine(&self) -> Machine {
