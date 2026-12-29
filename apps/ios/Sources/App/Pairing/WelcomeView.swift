@@ -29,7 +29,7 @@ struct WelcomeView: View {
                     .font(.custom(Brand.wordmarkFont, size: 36, relativeTo: .largeTitle))
                     .accessibilityLabel(Brand.name)
                     .accessibilityAddTraits(.isHeader)
-                Text("Your computer's terminals, on your phone.")
+                Text("Remote control for your terminals")
                     .font(Type.body)
                     .foregroundStyle(.inkSecond)
                     .multilineTextAlignment(.center)
