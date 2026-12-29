@@ -6,6 +6,7 @@
 use super::{interrupt, uninstall};
 use crate::agents::apps::KNOWN;
 use crate::paths;
+use crate::shell;
 use crate::update::{VERSION, manifest, state, versions};
 use anyhow::Context;
 use std::io::IsTerminal;
@@ -28,11 +29,12 @@ pub fn run(args: &[String]) -> ExitCode {
     interrupt::hold();
     let fresh = versions::installed().is_none();
     let result = place(test).and_then(|installed| {
+        let shells = add_lines()?;
         anyhow::ensure!(!interrupt::asked(), "Stopped.");
-        Ok(installed)
+        Ok((installed, shells))
     });
-    let installed = match result {
-        Ok(installed) => installed,
+    let (installed, shells) = match result {
+        Ok(done) => done,
         Err(error) => {
             // Nothing half done stays behind. An installation that was there keeps running.
             if fresh {
@@ -45,6 +47,11 @@ pub fn run(args: &[String]) -> ExitCode {
     interrupt::release();
 
     println!("KalaReach {installed} is installed in {}.", shown(&paths::root()));
+    if shells.is_empty() {
+        println!("Start it in a terminal with: {} ", shown(&paths::bin()));
+    } else {
+        println!("New terminals ({}) show up on your phone.", shells.join(", "));
+    }
     start();
     let found = programs();
     if !found.is_empty() {
@@ -79,6 +86,16 @@ fn place(test: bool) -> anyhow::Result<String> {
         state.bad.retain(|version| version != VERSION);
     })?;
     Ok(VERSION.to_owned())
+}
+
+/// Has every new terminal join, in each shell that the person has.
+fn add_lines() -> anyhow::Result<Vec<String>> {
+    let mut added = Vec::new();
+    for shell in shell::shells() {
+        shell::add(shell).with_context(|| format!("Couldn't set up {shell}."))?;
+        added.push(shell.to_string());
+    }
+    Ok(added)
 }
 
 fn paths_are_private() -> anyhow::Result<()> {

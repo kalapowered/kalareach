@@ -114,9 +114,9 @@ fi
 : "${BUILD_HOST:?}" "${BUILD_DIR:?}" "${ZIG:?}" "${KEYCHAIN:?}" "${KEYCHAIN_PASSWORD_FILE:?}" "${IDENTITY:?}"
 : "${NOTARY_KEY:?}" "${NOTARY_KEY_ID:?}" "${NOTARY_ISSUER:?}"
 
+git -C "$repo" fetch -q origin main
 commit=$(git -C "$repo" rev-parse --verify "$commit^{commit}")
 if [ -z "$dry_run" ]; then
-    git -C "$repo" fetch -q origin main
     git -C "$repo" merge-base --is-ancestor "$commit" origin/main || die "only commits on main are published"
 fi
 series=$(git -C "$repo" show "$commit:Cargo.toml" | sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"$/\1/p' | head -1)

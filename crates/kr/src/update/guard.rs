@@ -48,6 +48,10 @@ pub fn healthy() {
             state.trial = None;
         }
     });
+    // What the shells load matches the version that runs, also after going back.
+    if let Err(error) = crate::shell::write_files() {
+        tracing::warn!("shell files: {error}");
+    }
     if let Ok(Some(lock)) = versions::lock_updates() {
         versions::remove_unused(&lock, &[VERSION]);
     }

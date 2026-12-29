@@ -4,6 +4,7 @@
 //! that are open keep running until they are closed.
 
 use crate::paths;
+use crate::shell::{self, Shell};
 use crate::update::{self, versions};
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
@@ -55,6 +56,13 @@ pub fn remove_all() -> bool {
     }
     if let Some(main) = update::main_process() {
         update::end(main);
+    }
+    // All of them, not only the ones that are there now.
+    for each in [Shell::Zsh, Shell::Bash, Shell::Fish] {
+        if let Err(error) = shell::remove(each) {
+            println!("Couldn't take the lines out of the {each} start files: {error}");
+            clean = false;
+        }
     }
     let root = paths::root();
     if !is_ours(&root) {
