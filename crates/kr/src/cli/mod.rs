@@ -3,6 +3,7 @@
 //! What a person types, and what they read. Every line is for somebody who has never seen
 //! KalaReach. More detail goes behind `--details`.
 
+mod account;
 mod aliases;
 mod hook;
 mod out;
@@ -21,6 +22,8 @@ KalaReach: remote control for your terminals.
   kr status              what runs here, and which phones can get in
   kr status --details    the same, with ids, sizes and where the log is
   kr pair                add a phone
+  kr sign-in             sign in, so that your phone finds this computer
+  kr sign-out            sign this computer out
   kr remove <phone>      take a phone's access away
   kr open <session>      show a running session in this terminal
   kr close <session>     end a session and what runs in it
@@ -64,6 +67,8 @@ pub fn run() -> ExitCode {
         Some("aliases") => aliases::run(&rest),
         Some("status") => status::run(&rest),
         Some("pair") => phones::pair(),
+        Some("sign-in") => account::sign_in(&rest),
+        Some("sign-out") => account::sign_out(),
         Some("remove") => phones::remove(&rest),
         Some("open") => sessions::open(&rest),
         Some("close") => sessions::close(&rest),

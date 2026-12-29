@@ -11,7 +11,7 @@ use super::{Link, stream};
 use crate::hub::now;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::iroh::{Endpoint, RelayUrl, Watcher};
-use kr_wire::{ALPN, PAIR_ALPN, closed};
+use kr_wire::{ALPN, JOIN_ALPN, PAIR_ALPN, closed};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::net::UdpSocket;
@@ -127,7 +127,8 @@ pub async fn keep(link: Link) {
                 _ = stopped.wait_for(|stopped| *stopped) => return,
             }
         }
-        let endpoint = match kr_net::endpoint(link.inner.key.clone(), &[ALPN, PAIR_ALPN]).await {
+        let protocols = [ALPN, PAIR_ALPN, JOIN_ALPN];
+        let endpoint = match kr_net::endpoint(link.inner.key.clone(), &protocols).await {
             Ok(endpoint) => endpoint,
             Err(error) => {
                 tracing::warn!("can't listen for phones: {error}");
@@ -153,9 +154,10 @@ pub async fn keep(link: Link) {
     }
 }
 
-/// Whether anybody can be there: a paired phone, or one that is being paired.
+/// Whether anybody can be there: a paired phone, or one that is being paired. A sign-in under way
+/// needs the connection too.
 fn wanted(link: &Link) -> bool {
-    !link.inner.phones.is_empty() || link.inner.pairing.is_open()
+    !link.inner.phones.is_empty() || link.inner.pairing.is_open() || link.inner.account.is_busy()
 }
 
 async fn accept(link: &Link, endpoint: &Endpoint) {
@@ -180,6 +182,8 @@ async fn accept(link: &Link, endpoint: &Endpoint) {
                     stream::serve(link, connection).await;
                 } else if connection.alpn() == PAIR_ALPN {
                     link.inner.pairing.serve(&link, connection).await;
+                } else if connection.alpn() == JOIN_ALPN {
+                    super::join::serve(link, connection).await;
                 }
             });
         });

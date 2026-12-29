@@ -6,11 +6,14 @@ use super::listen::{Listener, Stream};
 use super::proto::{FromMain, ToMain};
 use super::session::{Hook, HookReply, Mail};
 use super::{Hub, Who, attach};
-use crate::link::PairNews;
+use crate::agents::no;
+use crate::link::{Link, PairNews};
+use kr_net::AccountError;
+use kr_wire::{Got, Why};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::time::{sleep, timeout};
 
 pub async fn accept(hub: Arc<Hub>, mut listener: Listener) {
@@ -60,6 +63,26 @@ async fn hear(read: &mut BufReader<ReadHalf<Stream>>) -> Option<ToMain> {
 async fn gone(read: &mut BufReader<ReadHalf<Stream>>) {
     let mut byte = [0; 1];
     let _ = read.read(&mut byte).await;
+}
+
+/// The link once it is up, or why there won't be one. Right after a start this socket answers
+/// before there is anything for phones.
+async fn link<'a>(
+    hub: &'a Hub,
+    read: &mut BufReader<ReadHalf<Stream>>,
+) -> io::Result<Result<&'a Link, String>> {
+    loop {
+        if let Some(link) = hub.link() {
+            return Ok(Ok(link));
+        }
+        if let Some(why) = hub.no_link() {
+            return Ok(Err(why.to_owned()));
+        }
+        tokio::select! {
+            () = sleep(Duration::from_millis(50)) => {}
+            () = gone(read) => return Err(io::ErrorKind::UnexpectedEof.into()),
+        }
+    }
 }
 
 async fn answer(
@@ -127,21 +150,14 @@ async fn answer(
             say(write, &FromMain::Done).await
         }
         ToMain::Pair => {
-            // Right after a start this socket answers before there is anything for phones.
-            let link = loop {
-                if let Some(link) = hub.link() {
-                    break link;
-                }
-                if let Some(why) = hub.no_link() {
+            let link = match link(hub, read).await? {
+                Ok(link) => link,
+                Err(why) => {
                     let text = format!("Phones can't reach this computer: {why}. Press Ctrl+C.");
                     let news = serde_json::to_value(PairNews::Trouble { text }).unwrap_or_default();
                     say(write, &FromMain::Pair { news }).await?;
                     gone(read).await;
                     return Err(io::ErrorKind::UnexpectedEof.into());
-                }
-                tokio::select! {
-                    () = sleep(Duration::from_millis(50)) => {}
-                    () = gone(read) => return Err(io::ErrorKind::UnexpectedEof.into()),
                 }
             };
             let mut news = link.pair();
@@ -152,10 +168,47 @@ async fn answer(
                         let news = serde_json::to_value(&next).unwrap_or_default();
                         say(write, &FromMain::Pair { news }).await?;
                     }
-                    // Dropping the receiver ends the code.
-                    () = gone(read) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                    // Waiting for the first bytes can be broken off; reading the frame can't.
+                    there = async { read.fill_buf().await.is_ok_and(|bytes| !bytes.is_empty()) } => {
+                        let said = if there { hear(read).await } else { None };
+                        // Dropping the receiver ends the code.
+                        let Some(ToMain::Confirm { yes }) = said else {
+                            return Err(io::ErrorKind::UnexpectedEof.into());
+                        };
+                        link.confirm(yes);
+                    }
                 }
             }
+        }
+        ToMain::SignIn { email } => {
+            let got = match link(hub, read).await? {
+                Ok(link) => signed(link.send_code(&email).await),
+                Err(why) => no(Why::Other, &format!("This computer can't sign in: {why}.")),
+            };
+            say(write, &FromMain::Got { got }).await
+        }
+        ToMain::SignInCode { email, code } => {
+            let got = match link(hub, read).await? {
+                Ok(link) => signed(link.sign_in(&email, &code).await),
+                Err(why) => no(Why::Other, &format!("This computer can't sign in: {why}.")),
+            };
+            say(write, &FromMain::Got { got }).await
+        }
+        ToMain::SignOut => {
+            let signed_out = match link(hub, read).await? {
+                Ok(link) => link.sign_out().await.map_err(|error| error.to_string()),
+                Err(why) => Err(why),
+            };
+            let got = match signed_out {
+                Ok(true) => Got::Done,
+                Ok(false) => Got::Text {
+                    text: "KalaReach couldn't be reached, so your phone may still list this \
+                           computer. You can remove it there."
+                        .to_owned(),
+                },
+                Err(why) => no(Why::Other, &format!("Couldn't sign out: {why}.")),
+            };
+            say(write, &FromMain::Got { got }).await
         }
         ToMain::Remove { phone } => {
             let removed = match hub.link() {
@@ -164,6 +217,17 @@ async fn answer(
             };
             say(write, &FromMain::Removed { phone: removed }).await
         }
-        ToMain::Printed | ToMain::Unknown => say(write, &FromMain::Nothing).await,
+        ToMain::Confirm { .. } | ToMain::Printed | ToMain::Unknown => {
+            say(write, &FromMain::Nothing).await
+        }
+    }
+}
+
+/// A step of signing in. A wrong code can be tried again; an expired one needs a new mail.
+fn signed(step: Result<(), AccountError>) -> Got {
+    match step {
+        Ok(()) => Got::Done,
+        Err(error @ AccountError::WrongCode) => no(Why::NotNow, &error.to_string()),
+        Err(error) => no(Why::Other, &error.to_string()),
     }
 }

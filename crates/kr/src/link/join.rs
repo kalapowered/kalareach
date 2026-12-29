@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! A phone of the same account that wants in: it compares six digits with the person at this
+//! computer, or shows a grant that a phone which may get in signed for it.
+
+use super::pairing::PairNews;
+use super::{Link, Tell};
+use crate::hub::now;
+use crate::system;
+use kr_net::iroh::endpoint::Connection;
+use kr_net::{
+    Comparison, JoinError, Me, NewPhone, Stream, answer, grant_is_sound, new_pairing, plain_name,
+};
+use kr_wire::{Grant, Join, JoinRefused};
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
+
+/// A comparison ends after this long, whatever happens.
+const LONGEST: Duration = Duration::from_secs(5 * 60);
+
+/// The connection stays as narrow as for anybody unknown: a few short frames.
+pub async fn serve(link: Link, connection: Connection) {
+    let _ = timeout(LONGEST, join(&link, &connection)).await;
+}
+
+async fn join(link: &Link, connection: &Connection) {
+    let first = async {
+        let mut stream = Stream::accept(connection).await?;
+        let first = stream.next().await?;
+        Ok::<_, JoinError>((stream, first))
+    };
+    let Ok(Ok((mut stream, first))) = timeout(Duration::from_secs(10), first).await else { return };
+    match first {
+        first @ Join::Start { .. } => compare(link, connection, stream, first).await,
+        Join::Vouched { grant } => match vouched(link, connection, &grant).await {
+            Ok((pairing, name)) => {
+                let _ = stream.send(&Join::Kept { pairing, name }).await;
+                stream.finish().await;
+            }
+            Err(why) => stream.refuse(why).await,
+        },
+        _ => {}
+    }
+}
+
+/// Lets a phone in on a grant. Returns the pairing id and this computer's name.
+async fn vouched(
+    link: &Link,
+    connection: &Connection,
+    grant: &Grant,
+) -> Result<(String, String), JoinRefused> {
+    let signed = link.inner.account.signed().ok_or(JoinRefused::NotWaiting)?;
+    // With the removals as they are now, so that a phone that was taken off can't come back.
+    link.refresh().await.map_err(|_| JoinRefused::NotWaiting)?;
+    let phones = &link.inner.phones;
+    let them = connection.remote_id();
+    let sound = grant.account == signed.account
+        && grant.computer == link.inner.key.public().to_string()
+        && grant.phone == them.to_string()
+        && phones.pairing_of(&grant.signer).as_deref() == Some(grant.pairing.as_str())
+        && grant_is_sound(grant, now());
+    if !sound {
+        return Err(JoinRefused::Refused);
+    }
+    let phone = NewPhone {
+        key: them,
+        pairing: new_pairing(),
+        name: plain_name(&grant.phone_name, "Phone"),
+        system: String::new(),
+    };
+    match phones.add_granted(&phone) {
+        Ok(Some((pairing, new))) => {
+            if new {
+                let _ =
+                    link.inner.tell.send(Tell::Paired { phone: pairing.clone(), name: phone.name });
+                link.inner.net.wake();
+            }
+            Ok((pairing, link.inner.hub.machine().name))
+        }
+        Ok(None) => Err(JoinRefused::Refused),
+        Err(error) => {
+            tracing::warn!("couldn't keep a new phone: {error}");
+            Err(JoinRefused::Other)
+        }
+    }
+}
+
+/// Compares digits with the person at this computer. Only while `kr pair` or `kr sign-in` waits,
+/// and once for each.
+async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first: Join) {
+    let Some(signed) = link.inner.account.signed() else {
+        return stream.refuse(JoinRefused::NotWaiting).await;
+    };
+    let Some(news) = link.inner.pairing.take_comparison() else {
+        return stream.refuse(JoinRefused::NotWaiting).await;
+    };
+    let machine = link.inner.hub.machine();
+    let me = Me {
+        account: signed.account,
+        name: plain_name(&machine.name, "Computer"),
+        system: machine.system.clone(),
+    };
+    let pairing = new_pairing();
+    let compared = async {
+        let mut comparison = answer(stream, first, link.inner.key.public(), &me, &pairing).await?;
+        let said = link.inner.pairing.ask();
+        let asked = PairNews::Compare {
+            digits: comparison.digits.clone(),
+            name: comparison.their_name.clone(),
+        };
+        news.send(asked).await.map_err(|_| JoinError::No)?;
+        let mine = yes(said, &news);
+        comparison.agree(mine).await?;
+        Ok::<Comparison, JoinError>(comparison)
+    };
+    let mut comparison = match compared.await {
+        Ok(comparison) => comparison,
+        Err(error) => {
+            let text = match error {
+                JoinError::No => "You said no, so the phone wasn't added.",
+                JoinError::Declined => "The phone showed other digits, or was told no.",
+                _ => "The phone stopped answering, so it wasn't added.",
+            };
+            let _ = news.send(PairNews::Failed { text: text.to_owned() }).await;
+            return;
+        }
+    };
+    let phone = NewPhone {
+        key: connection.remote_id(),
+        pairing: pairing.clone(),
+        name: comparison.their_name.clone(),
+        system: comparison.their_system.clone(),
+    };
+    match link.inner.phones.add(&phone) {
+        Ok(before) => {
+            for old in before {
+                old.close(kr_wire::closed::RESTARTING.into(), b"");
+            }
+        }
+        Err(error) => {
+            tracing::warn!("couldn't keep a new phone: {error}");
+            let text = "The phone couldn't be saved. Try again.".to_owned();
+            let _ = news.send(PairNews::Failed { text }).await;
+            return;
+        }
+    }
+    let _ = link.inner.tell.send(Tell::Paired { phone: pairing.clone(), name: phone.name.clone() });
+    let _ = comparison.stream.send(&Join::Kept { pairing: pairing.clone(), name: me.name }).await;
+    // The person is at this computer now, so it can ask them something.
+    let asks = system::ask_for_folders().await;
+    let _ = news.send(PairNews::Paired { name: phone.name, id: pairing, asks }).await;
+    comparison.stream.finish().await;
+}
+
+/// What the person typed. No if `kr pair` closed first.
+async fn yes(said: oneshot::Receiver<bool>, news: &tokio::sync::mpsc::Sender<PairNews>) -> bool {
+    tokio::select! {
+        said = said => said.unwrap_or(false),
+        () = news.closed() => false,
+    }
+}

@@ -319,6 +319,15 @@ impl Drop for Descriptor {
     }
 }
 
+/// Forgets what was typed and not read yet, so that it can't answer a question that comes now.
+pub fn forget_typed() {
+    // SAFETY: both take no pointers; on anything but a console they fail and change nothing.
+    unsafe {
+        use windows_sys::Win32::System::Console;
+        Console::FlushConsoleInputBuffer(Console::GetStdHandle(Console::STD_INPUT_HANDLE));
+    }
+}
+
 /// Only this person, the system and administrators can read or change it, and what is made in it.
 pub fn make_private(path: &Path) -> io::Result<()> {
     let sid = sys::user_sid()?;

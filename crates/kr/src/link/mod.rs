@@ -3,9 +3,11 @@
 //! The machine's side of the connection: pairing, the list of phones, and the streams that phones
 //! open (control, terminals, files, forwarded ports).
 
+mod account;
 mod control;
 mod files;
 mod forward;
+mod join;
 mod key;
 mod net;
 mod once;
@@ -24,6 +26,7 @@ pub use show::{can_show, get_the_app, show_pairing};
 use crate::agents::no;
 use crate::hub::{Hub, Who};
 use crate::paths;
+use kr_net::AccountError;
 use kr_net::iroh::{Endpoint, SecretKey};
 use kr_wire::push::PushPass;
 use kr_wire::{Call, Got, Phone, Why, closed};
@@ -49,6 +52,7 @@ struct Inner {
     hub: Arc<Hub>,
     key: SecretKey,
     phones: phones::Phones,
+    account: account::Account,
     once: once::Once,
     uploads: files::Uploads,
     pairing: pairing::Pairing,
@@ -74,6 +78,7 @@ pub async fn start(hub: Arc<Hub>) -> anyhow::Result<Link> {
             hub,
             key,
             phones: phones::Phones::load(paths::phones())?,
+            account: account::Account::load(paths::account()),
             once: once::Once::load(paths::root().join("replies.jsonl")),
             uploads: files::Uploads::default(),
             pairing: pairing::Pairing::default(),
@@ -82,6 +87,7 @@ pub async fn start(hub: Arc<Hub>) -> anyhow::Result<Link> {
         }),
     };
     tokio::spawn(net::keep(link.clone()));
+    tokio::spawn(account::keep_fresh(link.clone()));
     Ok(link)
 }
 
@@ -157,6 +163,11 @@ impl Link {
         receiver
     }
 
+    /// What the person at this computer typed about the digits that show.
+    pub fn confirm(&self, yes: bool) {
+        self.inner.pairing.said(yes);
+    }
+
     /// The calls about phones.
     pub async fn call(&self, who: &Who, call: Call) -> Got {
         let me = match who {
@@ -175,6 +186,13 @@ impl Link {
                     self.remove(me).await;
                 }
                 Got::Done
+            }
+            Call::Forget { removal } => {
+                if self.removed_by(&removal) {
+                    Got::Done
+                } else {
+                    no(Why::Other, "This computer didn't accept that removal.")
+                }
             }
             Call::SetPush { pass } if !me.is_empty() => {
                 if self.inner.phones.set_push(me, pass) {

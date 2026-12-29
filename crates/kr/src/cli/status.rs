@@ -57,6 +57,9 @@ fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
             writeln!(text, "{}", paint(&line, Tone::Look, colours))
         }
     };
+    if let Some(email) = &status.account {
+        let _ = writeln!(text, "Signed in as {}.", clean(email));
+    }
 
     if status.phones.is_empty() {
         let _ = writeln!(text, "\nNo phone can get in yet. Type kr pair to add one.");
@@ -315,9 +318,11 @@ mod tests {
             }],
             reach: Reach::default(),
             tried: Some(NOW - 300_000),
+            account: Some("riley@example.org".to_owned()),
         };
         let expected = "\
 KalaReach is on.
+Signed in as riley@example.org.
 
 Phones that can get in
   1  Riley's iPhone   connected now

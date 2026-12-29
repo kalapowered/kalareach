@@ -66,6 +66,12 @@ pub fn login_shell() -> PathBuf {
     shell.unwrap_or_else(|| PathBuf::from("/bin/sh"))
 }
 
+/// Forgets what was typed and not read yet, so that it can't answer a question that comes now.
+pub fn forget_typed() {
+    // SAFETY: tcflush takes a descriptor and a constant; on anything but a terminal it fails.
+    unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
+}
+
 /// Only this person can read or change it.
 pub fn make_private(path: &Path) -> std::io::Result<()> {
     let mode = if path.is_dir() { 0o700 } else { 0o600 };

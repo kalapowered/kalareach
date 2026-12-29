@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, timeout};
 
 /// Connections that may be open at once without having said which code they are for.
@@ -40,6 +40,18 @@ pub enum PairNews {
         /// No phone is paired with this computer yet, so the person may have no app.
         #[serde(default)]
         first: bool,
+        /// The address that this computer is signed in with.
+        #[serde(default)]
+        account: Option<String>,
+    },
+    /// A phone of the account wants in: the person compares digits and says yes or no.
+    Compare {
+        digits: String,
+        name: String,
+    },
+    /// The comparison ended without the phone.
+    Failed {
+        text: String,
     },
     /// Somebody typed a wrong code.
     Wrong {
@@ -82,6 +94,10 @@ pub struct Pairing {
     number: AtomicU64,
     /// The connections that haven't said which code they are for, oldest first.
     unnamed: Mutex<VecDeque<Connection>>,
+    /// The `kr pair` that may still compare digits with a phone, once.
+    comparing: Mutex<Option<mpsc::Sender<PairNews>>>,
+    /// Where the person's yes or no goes.
+    asking: Mutex<Option<oneshot::Sender<bool>>>,
 }
 
 impl Pairing {
@@ -96,6 +112,24 @@ impl Pairing {
 
     fn unnamed(&self) -> MutexGuard<'_, VecDeque<Connection>> {
         self.unnamed.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The one comparison of the `kr pair` that waits now, if it hasn't had it.
+    pub fn take_comparison(&self) -> Option<mpsc::Sender<PairNews>> {
+        lock(&self.comparing).take().filter(|news| !news.is_closed())
+    }
+
+    /// Waits for what the person types.
+    pub fn ask(&self) -> oneshot::Receiver<bool> {
+        let (say, said) = oneshot::channel();
+        *lock(&self.asking) = Some(say);
+        said
+    }
+
+    pub fn said(&self, yes: bool) {
+        if let Some(say) = lock(&self.asking).take() {
+            let _ = say.send(yes);
+        }
     }
 
     /// Ends the code that shows now.
@@ -165,6 +199,10 @@ impl Pairing {
     }
 }
 
+fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 enum Ending {
     Paired(NewPhone),
     /// `kr pair` was closed.
@@ -184,6 +222,7 @@ pub fn code_tried() -> Option<u64> {
 /// Shows codes until a phone pairs or nobody listens any more.
 pub async fn show(link: Link, news: mpsc::Sender<PairNews>) {
     link.inner.pairing.open.fetch_add(1, Ordering::Relaxed);
+    *lock(&link.inner.pairing.comparing) = Some(news.clone());
     link.inner.net.wake();
     codes(&link, news).await;
     link.inner.pairing.open.fetch_sub(1, Ordering::Relaxed);
@@ -229,6 +268,7 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
             link: offer.code().link(),
             seconds: offer.left().as_secs(),
             first: link.inner.phones.is_empty(),
+            account: link.signed_in(),
         };
         let ending = if news.send(code).await.is_err() {
             Ending::Closed

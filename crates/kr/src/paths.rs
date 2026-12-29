@@ -61,6 +61,11 @@ pub fn machine_key() -> PathBuf {
     root().join("machine.key")
 }
 
+/// The account that this computer is signed in to, with its sign-in token.
+pub fn account() -> PathBuf {
+    root().join("account.json")
+}
+
 /// The phones that may connect.
 pub fn phones() -> PathBuf {
     root().join("phones.json")

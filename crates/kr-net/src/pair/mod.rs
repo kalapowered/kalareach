@@ -11,7 +11,7 @@ mod machine;
 mod phone;
 mod proof;
 
-pub use machine::{NewPhone, Offer, Tried};
+pub use machine::{NewPhone, Offer, Tried, new_pairing};
 pub use phone::{About, PairError, Paired, Step, pair};
 
 use std::time::Duration;

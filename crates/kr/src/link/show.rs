@@ -21,8 +21,9 @@ pub fn can_show() -> bool {
     stdin().is_terminal() && stdout().is_terminal()
 }
 
-/// Draws the code and waits.
-pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
+/// Draws the code and waits. `say` takes the person's yes or no when a phone of their account
+/// compares digits.
+pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>, say: mpsc::Sender<bool>) -> ExitCode {
     if !can_show() {
         eprintln!("Type kr pair in a terminal window.");
         return ExitCode::FAILURE;
@@ -31,6 +32,8 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
     let mut lines = 0;
     let mut shown = false;
     let mut until: Option<Instant> = None;
+    // Digits were shown, so the code on screen is not drawn over any more.
+    let mut compared = false;
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let slow = sleep(SLOW);
@@ -49,8 +52,9 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                 lines += if shown { 3 } else { 0 };
             }
             item = news.recv() => match item {
-                Some(PairNews::Code { code, link, seconds, first }) => {
-                    let block = block(&code, &link, shown, first);
+                Some(PairNews::Code { .. }) if compared => {}
+                Some(PairNews::Code { code, link, seconds, first, account }) => {
+                    let block = block(&code, &link, account.as_deref(), shown, first);
                     if shown {
                         // Over the old one: up to its first line, and clear from there.
                         print!("\r\x1b[{lines}A\x1b[J");
@@ -74,6 +78,19 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                     lines += 1;
                     left(until);
                     due = tries == 0;
+                }
+                Some(PairNews::Compare { digits, name }) => {
+                    (compared, until) = (true, None);
+                    let (first, last) = digits.split_at(digits.len() / 2);
+                    println!("\r\x1b[2K\n  {name} wants to connect to this computer.\n");
+                    println!("      {first} {last}\n");
+                    let yes = typed_yes("  If your phone shows the same digits, type y: ").await;
+                    let _ = say.send(yes).await;
+                }
+                Some(PairNews::Failed { text }) => {
+                    println!("\r\x1b[2K  {text}");
+                    println!("  Type kr pair to try again.");
+                    return ExitCode::FAILURE;
                 }
                 Some(PairNews::Paired { name, id, asks }) => {
                     println!("\r\x1b[2K  {name} is paired.");
@@ -115,6 +132,18 @@ fn how_to_remove(name: &str, id: &str) -> String {
     format!("kr remove \"{}\"", if plain { name } else { id })
 }
 
+/// Asks and reads one line. Only what is typed after the question counts.
+async fn typed_yes(question: &str) -> bool {
+    crate::system::forget_typed();
+    print!("{question}");
+    let _ = stdout().flush();
+    let line = tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        stdin().read_line(&mut line).map(|_| line)
+    });
+    matches!(line.await, Ok(Ok(line)) if line.trim().eq_ignore_ascii_case("y"))
+}
+
 /// The countdown, on the line that the cursor stays on.
 fn left(until: Option<Instant>) {
     let Some(until) = until else { return };
@@ -131,7 +160,7 @@ pub fn get_the_app() -> String {
     format!("No app yet? Get it at {}/app", kr_brand::SITE.trim_start_matches("https://"))
 }
 
-fn block(code: &str, link: &str, again: bool, first: bool) -> String {
+fn block(code: &str, link: &str, account: Option<&str>, again: bool, first: bool) -> String {
     let mut block = String::new();
     let intro = if again {
         "That code has expired. Here is a new one."
@@ -145,6 +174,9 @@ fn block(code: &str, link: &str, again: bool, first: bool) -> String {
     block.push('\n');
     block.push_str(&qr(link).unwrap_or_default());
     let _ = write!(block, "\n  Code: {code}\n");
+    if let Some(email) = account {
+        let _ = writeln!(block, "  Or sign in on your phone with {email} and tap Add.");
+    }
     block
 }
 

@@ -40,12 +40,13 @@ pub use terminal::{
 };
 #[cfg(unix)]
 pub use unix::{
-    alive, folder_of, login_shell, make_private, program, random, replace, room_for_files,
+    alive, folder_of, forget_typed, login_shell, make_private, program, random, replace,
+    room_for_files,
 };
 #[cfg(windows)]
 pub use windows::{
-    alive, ask, asked, end_with_us, environment, folder_of, login_shell, make_private,
-    parent_shell, program, random, replace, same_file,
+    alive, ask, asked, end_with_us, environment, folder_of, forget_typed, login_shell,
+    make_private, parent_shell, program, random, replace, same_file,
 };
 
 use kr_wire::Os;

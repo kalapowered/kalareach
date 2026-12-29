@@ -42,6 +42,19 @@ pub enum ToMain {
     },
     /// A code for a new phone, and what happens with it.
     Pair,
+    /// During `Pair`: what the person typed about the digits.
+    Confirm {
+        yes: bool,
+    },
+    /// Mails a code to this address.
+    SignIn {
+        email: String,
+    },
+    SignInCode {
+        email: String,
+        code: String,
+    },
+    SignOut,
     Remove {
         phone: String,
     },
@@ -115,6 +128,9 @@ pub struct Status {
     /// When somebody last brought a used pairing code, if that was in the last day.
     #[serde(default)]
     pub tried: Option<u64>,
+    /// The address that this computer is signed in with.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

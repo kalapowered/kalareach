@@ -12,7 +12,7 @@ use super::stream::failure;
 use crate::hub::{Looking, Now, Who};
 use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::{Frames, send};
-use kr_wire::{Call, Event, Got, Hello, Request, Why, closed};
+use kr_wire::{Call, Event, Got, Hello, Removal, Request, Why, closed};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,7 +57,8 @@ pub async fn run(
     let (out, queue) = mpsc::channel(64);
     let (now, changes) = link.inner.hub.watch();
     // The welcome is queued before anything else can be, so it is first.
-    if out.send(Out::Event(welcome(&caller, now))).await.is_err() {
+    let removals = link.inner.phones.removals();
+    if out.send(Out::Event(welcome(&caller, now, removals))).await.is_err() {
         return;
     }
     tokio::spawn(write(connection.clone(), to, queue));
@@ -116,10 +117,9 @@ fn reply(id: u64, got: Got) -> Out {
     Out::Event(Event::Reply { id, got })
 }
 
-fn welcome(caller: &Caller, now: Now) -> Event {
+fn welcome(caller: &Caller, now: Now, removals: Vec<Removal>) -> Event {
     let Now { machine, sessions, asks, apps } = now;
     let pairing = caller.pairing.clone();
-    let removals = Vec::new();
     Event::Welcome { wire: kr_wire::WIRE, pairing, machine, sessions, asks, apps, removals }
 }
 
@@ -270,7 +270,8 @@ async fn feed(
                 Err(RecvError::Lagged(_)) => {
                     let (now, again) = hub.watch();
                     changes = again;
-                    let mut events = vec![welcome(&caller, now)];
+                    let removals = link.inner.phones.removals();
+                    let mut events = vec![welcome(&caller, now, removals)];
                     for (session, held) in &followed {
                         events.extend(hub.items(session, &held.epoch, held.rev));
                         let screen = hub.screen(session);

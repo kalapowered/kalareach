@@ -31,17 +31,26 @@ fn paired() -> anyhow::Result<ExitCode> {
     main.send(&ToMain::Pair)?;
     main.wait_for(None)?;
     let (send, news) = mpsc::channel(16);
+    let (say, mut said) = mpsc::channel(1);
     // Ends with the process, or when the main process has nothing more to say.
     std::thread::spawn(move || {
         while let Ok(FromMain::Pair { news }) = main.recv() {
-            let Ok(news) = serde_json::from_value(news) else { continue };
+            let Ok(news) = serde_json::from_value::<link::PairNews>(news) else { continue };
+            let asks = matches!(news, link::PairNews::Compare { .. });
             if send.blocking_send(news).is_err() {
                 break;
+            }
+            // The person answers first: the connection takes one side at a time.
+            if asks {
+                let Some(yes) = said.blocking_recv() else { break };
+                if main.send(&ToMain::Confirm { yes }).is_err() {
+                    break;
+                }
             }
         }
     });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    Ok(runtime.block_on(link::show_pairing(news)))
+    Ok(runtime.block_on(link::show_pairing(news, say)))
 }
 
 pub fn remove(args: &[String]) -> ExitCode {

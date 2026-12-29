@@ -317,7 +317,8 @@ async fn goodbye(connection: &Connection, to: &mut SendStream) {
     let _ = timeout(Duration::from_secs(3), connection.closed()).await;
 }
 
-fn new_pairing() -> String {
+/// A new random id for a pairing.
+pub fn new_pairing() -> String {
     let mut id = [0; 16];
     SystemRandom::new().fill(&mut id).expect("the system has random numbers");
     HEXLOWER.encode(&id)

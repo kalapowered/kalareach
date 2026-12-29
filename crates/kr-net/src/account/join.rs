@@ -271,7 +271,8 @@ mod tests {
             bytes.extend_from_slice(part);
         }
         let digest = digest::digest(&digest::SHA256, &bytes);
-        let number = u64::from_be_bytes(digest.as_ref()[..8].try_into().expect("eight")) % 1_000_000;
+        let number =
+            u64::from_be_bytes(digest.as_ref()[..8].try_into().expect("eight")) % 1_000_000;
         assert_eq!(shown, format!("{number:06}"));
         assert_ne!(shown, digits(account, key(2), key(1), &[3; 32], &[4; 32]));
     }

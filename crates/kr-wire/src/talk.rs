@@ -205,7 +205,7 @@ pub enum Call {
     },
     /// Take off your list what this signed removal names.
     Forget {
-        removal: Removal,
+        removal: Box<Removal>,
     },
     Ping,
     /// How the phone draws its terminal, so that a program that asks for the colours is told what

@@ -431,6 +431,7 @@ impl Hub {
         let phones = self.link().map(Link::phones).unwrap_or_default();
         let reach = self.link().map(Link::reach).unwrap_or_default();
         let tried = self.link().and_then(Link::code_tried);
+        let account = self.link().and_then(Link::signed_in);
         let state = self.state();
         let mut sessions: Vec<Listed> = state
             .sessions
@@ -441,7 +442,7 @@ impl Hub {
         // The last phone may have been removed a moment ago.
         let awake = if phones.is_empty() { Staying::NoPhone } else { state.awake };
         let (machine, asks) = (state.machine.clone(), state.asks.open());
-        Status { awake, machine, sessions, asks, phones, reach, tried }
+        Status { awake, machine, sessions, asks, phones, reach, tried, account }
     }
 
     fn set_awake(&self, awake: Staying) {

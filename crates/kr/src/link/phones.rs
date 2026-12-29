@@ -11,9 +11,9 @@ use crate::system;
 use anyhow::Context;
 use kr_net::iroh::EndpointId;
 use kr_net::iroh::endpoint::Connection;
-use kr_net::{NewPhone, plain_name};
+use kr_net::{CLOCKS, NewPhone, plain_name};
 use kr_wire::push::PushPass;
-use kr_wire::{Hello, Phone, closed};
+use kr_wire::{Hello, Phone, Removal, closed};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
@@ -21,6 +21,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
+/// Signed removals that are kept, to tell phones.
+const MOST_REMOVALS: usize = 100;
 /// How often a connection may rewrite the file only to note when a phone was last seen.
 const SEEN_AGAIN: u64 = 60_000;
 
@@ -38,9 +40,16 @@ struct Entry {
     push: Option<PushPass>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Saved {
     phones: Vec<Entry>,
+    /// Keys that were removed. None gets in on a grant; a code or digits compared here takes one
+    /// off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<String>,
+    /// The signed removals that were acted on, newest last, to tell phones and to act on each once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removals: Vec<Removal>,
 }
 
 struct Open {
@@ -52,7 +61,7 @@ struct Open {
 
 #[derive(Default)]
 struct State {
-    list: Vec<Entry>,
+    saved: Saved,
     open: HashMap<u64, Open>,
     last: u64,
 }
@@ -75,35 +84,34 @@ impl Phones {
     /// Fails if a list is there but can't be read: an empty one in its place would be written over
     /// it at the next pairing.
     pub fn load(file: PathBuf) -> anyhow::Result<Phones> {
-        let list = match std::fs::read(&file) {
+        let saved = match std::fs::read(&file) {
             Ok(json) => match serde_json::from_slice::<Saved>(&json) {
-                Ok(saved) => saved.phones,
+                Ok(saved) => saved,
                 Err(error) => {
                     // Kept for whoever wants to look, and not written over.
                     tracing::error!("{} is damaged: {error}", file.display());
                     let _ = std::fs::rename(&file, file.with_extension("damaged"));
-                    Vec::new()
+                    Saved::default()
                 }
             },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Saved::default(),
             Err(error) => {
                 return Err(error).with_context(|| format!("can't read {}", file.display()));
             }
         };
-        Ok(Phones { state: Mutex::new(State { list, ..State::default() }), file })
+        Ok(Phones { state: Mutex::new(State { saved, ..State::default() }), file })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn write(&self, list: &[Entry]) -> io::Result<()> {
-        let saved = Saved { phones: list.to_vec() };
+    fn write(&self, saved: &Saved) -> io::Result<()> {
         let new = self.file.with_extension("new");
         let written = (|| {
             let mut file = File::create(&new)?;
             system::make_private(&new)?;
-            file.write_all(&serde_json::to_vec_pretty(&saved)?)?;
+            file.write_all(&serde_json::to_vec_pretty(saved)?)?;
             file.sync_all()?;
             system::replace(&new, &self.file)
         })();
@@ -115,29 +123,24 @@ impl Phones {
     }
 
     /// Puts a new pairing on the list in place of an older one of the same phone, and returns the
-    /// older one's connections. Nothing changes if it can't be written.
+    /// older one's connections. Nothing changes if it can't be written. A phone that was removed
+    /// is let in again this way only, on purpose at this computer.
     pub fn add(&self, phone: &NewPhone) -> io::Result<Vec<Connection>> {
         let mut state = self.state();
         let key = phone.key.to_string();
-        let mut list = state.list.clone();
-        list.retain(|entry| entry.key != key);
-        list.push(Entry {
-            pairing: phone.pairing.clone(),
-            key: key.clone(),
-            name: phone.name.clone(),
-            system: phone.system.clone(),
-            paired: now(),
-            seen: None,
-            push: None,
-        });
-        self.write(&list)?;
+        let mut saved = state.saved.clone();
+        saved.removed.retain(|removed| *removed != key);
+        saved.phones.retain(|entry| entry.key != key);
+        saved.phones.push(entry(phone));
+        self.write(&saved)?;
         let old: Vec<String> = state
-            .list
+            .saved
+            .phones
             .iter()
             .filter(|entry| entry.key == key)
             .map(|entry| entry.pairing.clone())
             .collect();
-        state.list = list;
+        state.saved = saved;
         Ok(state
             .open
             .values()
@@ -146,12 +149,82 @@ impl Phones {
             .collect())
     }
 
+    /// Puts a phone with a grant on the list, unless it was removed. Returns its pairing id and
+    /// whether it is new: a phone that is on the list already keeps the id it has.
+    pub fn add_granted(&self, phone: &NewPhone) -> io::Result<Option<(String, bool)>> {
+        let mut state = self.state();
+        let key = phone.key.to_string();
+        if state.saved.removed.contains(&key) {
+            return Ok(None);
+        }
+        if let Some(known) = state.saved.phones.iter().find(|entry| entry.key == key) {
+            return Ok(Some((known.pairing.clone(), false)));
+        }
+        let mut saved = state.saved.clone();
+        saved.phones.push(entry(phone));
+        self.write(&saved)?;
+        state.saved = saved;
+        Ok(Some((phone.pairing.clone(), true)))
+    }
+
+    /// The pairing id of the phone with this key, if it may get in.
+    pub fn pairing_of(&self, key: &str) -> Option<String> {
+        let state = self.state();
+        state.saved.phones.iter().find(|entry| entry.key == key).map(|entry| entry.pairing.clone())
+    }
+
+    /// Acts on a signed removal, which the caller has checked, and returns the connections to
+    /// close. One that was acted on before, or that is older than the pairing with its key, does
+    /// nothing.
+    pub fn apply(&self, removal: &Removal) -> io::Result<Vec<Connection>> {
+        let mut state = self.state();
+        let done = state.saved.removals.iter().any(|done| {
+            done.removed == removal.removed
+                && done.signer == removal.signer
+                && done.made == removal.made
+        });
+        let newer = state
+            .saved
+            .phones
+            .iter()
+            .any(|entry| entry.key == removal.removed && removal.made + CLOCKS < entry.paired);
+        if done || newer {
+            return Ok(Vec::new());
+        }
+        let mut saved = state.saved.clone();
+        let gone: Vec<String> = saved
+            .phones
+            .iter()
+            .filter(|entry| entry.key == removal.removed)
+            .map(|entry| entry.pairing.clone())
+            .collect();
+        saved.phones.retain(|entry| entry.key != removal.removed);
+        put_removed(&mut saved.removed, &removal.removed);
+        saved.removals.push(removal.clone());
+        if saved.removals.len() > MOST_REMOVALS {
+            saved.removals.remove(0);
+        }
+        self.write(&saved)?;
+        state.saved = saved;
+        Ok(state
+            .open
+            .values()
+            .filter(|open| gone.contains(&open.pairing))
+            .map(|open| open.connection.clone())
+            .collect())
+    }
+
+    /// The signed removals that were acted on.
+    pub fn removals(&self) -> Vec<Removal> {
+        self.state().saved.removals.clone()
+    }
+
     /// Takes a connection in, if its key is on the list.
     pub fn join(&self, connection: &Connection) -> Option<Caller> {
         let key: EndpointId = connection.remote_id();
         let key = key.to_string();
         let mut state = self.state();
-        let pairing = state.list.iter().find(|entry| entry.key == key)?.pairing.clone();
+        let pairing = state.saved.phones.iter().find(|entry| entry.key == key)?.pairing.clone();
         state.last += 1;
         let conn = state.last;
         let open =
@@ -163,7 +236,7 @@ impl Phones {
 
     /// Whether this connection's pairing is still on the list.
     pub fn allows(&self, caller: &Caller) -> bool {
-        self.state().list.iter().any(|entry| entry.pairing == caller.pairing)
+        self.state().saved.phones.iter().any(|entry| entry.pairing == caller.pairing)
     }
 
     /// The phone's app is there, and this is what it calls itself now.
@@ -172,8 +245,8 @@ impl Phones {
         if let Some(open) = state.open.get_mut(&caller.conn) {
             open.control = true;
         }
-        let Some(entry) = state.list.iter_mut().find(|entry| entry.pairing == caller.pairing)
-        else {
+        let entries = &mut state.saved.phones;
+        let Some(entry) = entries.iter_mut().find(|entry| entry.pairing == caller.pairing) else {
             return;
         };
         let name = plain_name(&hello.name, &entry.name);
@@ -181,7 +254,7 @@ impl Phones {
         if name != entry.name || system != entry.system {
             entry.name = name;
             entry.system = system;
-            self.write_or_log(&state.list);
+            self.write_or_log(&state.saved);
         }
     }
 
@@ -194,22 +267,24 @@ impl Phones {
 
     fn saw(&self, state: &mut State, pairing: &str) {
         let now = now();
-        let Some(entry) = state.list.iter_mut().find(|entry| entry.pairing == pairing) else {
+        let Some(entry) = state.saved.phones.iter_mut().find(|entry| entry.pairing == pairing)
+        else {
             return;
         };
         let write = entry.seen.is_none_or(|seen| now.saturating_sub(seen) >= SEEN_AGAIN);
         entry.seen = Some(now);
         if write {
-            self.write_or_log(&state.list);
+            self.write_or_log(&state.saved);
         }
     }
 
     /// Takes a phone off the list and returns its connections, which the caller closes.
     pub fn remove(&self, pairing: &str) -> Option<(Phone, Vec<Connection>)> {
         let mut state = self.state();
-        let at = state.list.iter().position(|entry| entry.pairing == pairing)?;
-        let entry = state.list.remove(at);
-        let written = self.write(&state.list).or_else(|error| {
+        let at = state.saved.phones.iter().position(|entry| entry.pairing == pairing)?;
+        let entry = state.saved.phones.remove(at);
+        put_removed(&mut state.saved.removed, &entry.key);
+        let written = self.write(&state.saved).or_else(|error| {
             tracing::error!("couldn't write {}: {error}", self.file.display());
             // A phone that is back after a restart is worse than a list to make again. The old
             // file goes, which also makes room for the new one.
@@ -217,7 +292,7 @@ impl Phones {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
             }
-            if let Err(error) = self.write(&state.list) {
+            if let Err(error) = self.write(&state.saved) {
                 tracing::error!("the list of phones isn't saved: {error}");
             }
             Ok::<(), io::Error>(())
@@ -246,27 +321,29 @@ impl Phones {
             return false;
         }
         let mut state = self.state();
-        let Some(entry) = state.list.iter_mut().find(|entry| entry.pairing == pairing) else {
+        let Some(entry) = state.saved.phones.iter_mut().find(|entry| entry.pairing == pairing)
+        else {
             return false;
         };
         entry.push = pass;
-        self.write(&state.list).is_ok()
+        self.write(&state.saved).is_ok()
     }
 
     /// Forgets this pass of a phone, unless it has given a newer one since.
     pub fn pass_gone(&self, pairing: &str, pass: &PushPass) {
         let mut state = self.state();
-        let Some(entry) = state.list.iter_mut().find(|entry| entry.pairing == pairing) else {
+        let Some(entry) = state.saved.phones.iter_mut().find(|entry| entry.pairing == pairing)
+        else {
             return;
         };
         if entry.push.as_ref() == Some(pass) {
             entry.push = None;
-            self.write_or_log(&state.list);
+            self.write_or_log(&state.saved);
         }
     }
 
-    fn write_or_log(&self, list: &[Entry]) {
-        if let Err(error) = self.write(list) {
+    fn write_or_log(&self, saved: &Saved) {
+        if let Err(error) = self.write(saved) {
             tracing::warn!("couldn't write {}: {error}", self.file.display());
         }
     }
@@ -275,7 +352,8 @@ impl Phones {
     pub fn list(&self, me: &str) -> Vec<Phone> {
         let state = self.state();
         state
-            .list
+            .saved
+            .phones
             .iter()
             .map(|entry| {
                 let here =
@@ -288,7 +366,8 @@ impl Phones {
     pub fn pushable(&self) -> Vec<Pushable> {
         let state = self.state();
         state
-            .list
+            .saved
+            .phones
             .iter()
             .filter_map(|entry| {
                 Some(Pushable {
@@ -302,12 +381,12 @@ impl Phones {
 
     pub fn name(&self, pairing: &str) -> String {
         let state = self.state();
-        let entry = state.list.iter().find(|entry| entry.pairing == pairing);
+        let entry = state.saved.phones.iter().find(|entry| entry.pairing == pairing);
         entry.map(|entry| entry.name.clone()).unwrap_or_default()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.state().list.is_empty()
+        self.state().saved.phones.is_empty()
     }
 
     /// Whether a phone's connection goes straight to this computer now, not through the relay.
@@ -319,6 +398,24 @@ impl Phones {
 
     pub fn connections(&self) -> Vec<Connection> {
         self.state().open.values().map(|open| open.connection.clone()).collect()
+    }
+}
+
+fn entry(phone: &NewPhone) -> Entry {
+    Entry {
+        pairing: phone.pairing.clone(),
+        key: phone.key.to_string(),
+        name: phone.name.clone(),
+        system: phone.system.clone(),
+        paired: now(),
+        seen: None,
+        push: None,
+    }
+}
+
+fn put_removed(removed: &mut Vec<String>, key: &str) {
+    if !removed.iter().any(|one| one == key) {
+        removed.push(key.to_owned());
     }
 }
 
