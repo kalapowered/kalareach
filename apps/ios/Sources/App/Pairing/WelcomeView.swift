@@ -41,7 +41,8 @@ struct WelcomeView: View {
                     .padding(.horizontal, Space.page)
 
                 VStack(alignment: .leading, spacing: Space.l) {
-                    step(1, "Run this in a terminal on your computer") { install }
+                    // The Windows line only works in PowerShell.
+                    step(1, "Run this in \(windows ? "PowerShell" : "a terminal") on your computer") { install }
                     step(2, "Scan the code it shows") {
                         Text("Or type its 8 characters.").font(Type.second).foregroundStyle(.inkSecond)
                     }
