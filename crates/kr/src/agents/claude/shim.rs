@@ -33,7 +33,7 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
     ExitCode::from(126)
 }
 
-/// Windows has no shims yet.
+/// Windows has no shims.
 #[cfg(windows)]
 pub fn launch(_args: Vec<OsString>) -> ExitCode {
     eprintln!("claude: command not found");

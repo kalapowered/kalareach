@@ -8,8 +8,8 @@
 //! - `claude`, `codex`: agents, through their own hooks or API.
 //! - `apps`: the programs that can be started, and which of them are installed.
 //!
-//! There is no plugin format yet. All modules have the functions of [`Front`], and that is the
-//! whole framework.
+//! Agents are built in, with no plugin format: all modules have the functions of [`Front`], and
+//! that is the whole framework.
 
 pub mod apps;
 pub mod claude;
