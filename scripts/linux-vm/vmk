@@ -1,0 +1,493 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+"""The clean Linux machines that KalaReach is tried on, in QEMU with KVM.
+
+    vmk build <ubuntu|debian|fedora>    make the clean machine, once
+    vmk up <vm>                         start it
+    vmk down <vm>                       power it off
+    vmk revert <vm>                     throw away all that happened since `build`, and start
+    vmk reboot <vm>                     restart it from inside and wait until it is back
+    vmk ssh <vm> [command]              as the ordinary person, riley
+    vmk tty <vm> <command>              the same, with a terminal as a person at it would have
+    vmk root <vm> <command>             as root
+    vmk put <vm> <file> <path>          copy a file in
+    vmk shot <vm> <out.png>             a picture of the screen
+    vmk key <vm> <chord>...             ctrl-alt-t, meta_l, ret
+    vmk type <vm> <text>                type into whatever has the keyboard
+    vmk click <vm> <x> <y>
+
+The machines live in KR_VMS (~/kr-vms): ubuntu is a desktop with GNOME on Wayland, debian a server
+without a desktop, fedora a desktop with KDE. All three have one ordinary person, riley, who may use
+sudo with the password "kalareach". `up` needs no password and no root on the host.
+"""
+
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VMS = Path(os.environ.get("KR_VMS", str(Path.home() / "kr-vms")))
+IMAGES = VMS / "images"
+PASSWORD = "kalareach"
+
+MACHINES = {
+    "ubuntu": {"port": 2231, "desktop": True, "size": "40G"},
+    "debian": {"port": 2232, "desktop": False, "size": "20G"},
+    "fedora": {"port": 2233, "desktop": True, "size": "40G"},
+}
+
+SOURCES = {
+    "ubuntu": ("ubuntu-desktop.iso",
+               "https://releases.ubuntu.com/26.04/ubuntu-26.04.1-desktop-amd64.iso"),
+    "debian": ("debian13.qcow2",
+               "https://cloud.debian.org/images/cloud/trixie/latest/"
+               "debian-13-genericcloud-amd64.qcow2"),
+    "fedora": ("fedora43.qcow2",
+               "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Cloud/x86_64/images/"
+               "Fedora-Cloud-Base-Generic-43-1.6.x86_64.qcow2"),
+}
+
+
+def run(*args, **kwargs):
+    return subprocess.run([str(a) for a in args], check=True, **kwargs)
+
+
+def home(vm):
+    return VMS / vm
+
+
+def source(vm):
+    name, url = SOURCES[vm]
+    path = IMAGES / name
+    if not path.exists():
+        IMAGES.mkdir(parents=True, exist_ok=True)
+        print(f"fetching {url}")
+        run("curl", "-fsSL", "--retry", "3", "-o", f"{path}.part", url)
+        os.rename(f"{path}.part", path)
+    return path
+
+
+def key_file():
+    key = VMS / "key"
+    if not key.exists():
+        VMS.mkdir(parents=True, exist_ok=True)
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
+    return key
+
+
+def password_hash():
+    return subprocess.run(["openssl", "passwd", "-6", PASSWORD], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+# ---------------------------------------------------------------- qemu
+
+def pid(vm):
+    try:
+        number = int((home(vm) / "pid").read_text())
+        os.kill(number, 0)
+        return number
+    except (OSError, ValueError):
+        return None
+
+
+def qemu(vm, disk, extra=()):
+    folder = home(vm)
+    machine = MACHINES[vm]
+    for stale in ("qmp.sock", "pid"):
+        (folder / stale).unlink(missing_ok=True)
+    args = [
+        "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-machine", "q35",
+        "-smp", "4", "-m", "8192",
+        "-drive", f"file={disk},if=virtio,format=qcow2,discard=unmap",
+        "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{machine['port']}-:22",
+        "-device", "virtio-net-pci,netdev=n0,id=nic0",
+        "-device", "virtio-vga,xres=1280,yres=800",
+        "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci",
+        "-device", "virtio-rng-pci",
+        "-display", "none",
+        "-serial", f"file:{folder / 'serial.log'}",
+        "-qmp", f"unix:{folder / 'qmp.sock'},server=on,wait=off",
+        "-pidfile", str(folder / "pid"), "-daemonize",
+        *extra,
+    ]
+    run(*args)
+
+
+class Qmp:
+    def __init__(self, vm):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(60)
+        self.sock.connect(str(home(vm) / "qmp.sock"))
+        self.lines = self.sock.makefile("r")
+        self.lines.readline()
+        self.ask("qmp_capabilities")
+
+    def ask(self, command, **arguments):
+        message = {"execute": command}
+        if arguments:
+            message["arguments"] = arguments
+        self.sock.sendall((json.dumps(message) + "\n").encode())
+        while True:
+            reply = json.loads(self.lines.readline())
+            if "return" in reply:
+                return reply["return"]
+            if "error" in reply:
+                raise RuntimeError(reply["error"]["desc"])
+
+
+def off(vm, patience=60):
+    """Asks the system to power off, and pulls the plug if it won't."""
+    number = pid(vm)
+    if not number:
+        return
+    try:
+        Qmp(vm).ask("system_powerdown")
+    except (OSError, RuntimeError):
+        pass
+    end = time.time() + patience
+    while time.time() < end and pid(vm):
+        time.sleep(1)
+    if pid(vm):
+        os.kill(number, 9)
+        time.sleep(1)
+
+
+def wait_off(vm, seconds):
+    end = time.time() + seconds
+    while pid(vm):
+        if time.time() > end:
+            raise SystemExit(f"{vm} didn't power off; see {home(vm) / 'serial.log'}")
+        time.sleep(5)
+
+
+# ---------------------------------------------------------------- ssh
+
+def ssh_args(vm, user):
+    return ["ssh", "-i", str(key_file()), "-p", str(MACHINES[vm]["port"]),
+            "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5", f"{user}@127.0.0.1"]
+
+
+def reachable(vm):
+    return subprocess.run([*ssh_args(vm, "root"), "true"], capture_output=True,
+                          timeout=30).returncode == 0
+
+
+def wait_ssh(vm, seconds=180):
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            if reachable(vm):
+                return
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(1)
+    raise SystemExit(f"{vm} didn't answer on ssh; see {home(vm) / 'serial.log'}")
+
+
+def wait_desktop(vm, seconds=180):
+    """Until riley's compositor runs, so that a window can open."""
+    if not MACHINES[vm]["desktop"]:
+        return
+    end = time.time() + seconds
+    while time.time() < end:
+        done = subprocess.run([*ssh_args(vm, "riley"),
+                               "systemctl --user show-environment | grep -q ^WAYLAND_DISPLAY="],
+                              capture_output=True, timeout=30)
+        if done.returncode == 0:
+            return
+        time.sleep(1)
+    raise SystemExit(f"{vm} shows no desktop")
+
+
+# ---------------------------------------------------------------- build
+
+def seed(vm, user_data):
+    folder = home(vm)
+    (folder / "user-data").write_text(user_data)
+    (folder / "meta-data").write_text(f"instance-id: {vm}\nlocal-hostname: {vm}\n")
+    run("cloud-localds", folder / "seed.iso", folder / "user-data", folder / "meta-data")
+    return folder / "seed.iso"
+
+
+def build_ubuntu():
+    """The desktop installer, answering its own questions."""
+    vm, folder = "ubuntu", home("ubuntu")
+    iso = source(vm)
+    public = Path(f"{key_file()}.pub").read_text().strip()
+    run("xorriso", "-osirrox", "on", "-indev", iso,
+        "-extract", "/casper/vmlinuz", folder / "vmlinuz",
+        "-extract", "/casper/initrd", folder / "initrd",
+        capture_output=True)
+    late = f"""
+    - mkdir -p /target/etc/gdm3 /target/root/.ssh /target/home/riley/.config
+    - printf '[daemon]\\nAutomaticLoginEnable=true\\nAutomaticLogin=riley\\n' > /target/etc/gdm3/custom.conf
+    - echo '{public}' > /target/root/.ssh/authorized_keys
+    - chmod 700 /target/root/.ssh
+    - echo yes > /target/home/riley/.config/gnome-initial-setup-done
+    - mkdir -p /target/home/riley/.config/gnome-initial-setup
+    - touch /target/home/riley/.config/gnome-initial-setup/upgrade-26.04-done
+    - curtin in-target -- chown -R riley:riley /home/riley/.config
+    - mkdir -p /target/etc/dconf/db/local.d /target/etc/dconf/profile
+    - printf 'user-db:user\\nsystem-db:local\\n' > /target/etc/dconf/profile/user
+    - printf "[org/gnome/desktop/session]\\nidle-delay=uint32 0\\n[org/gnome/desktop/screensaver]\\nlock-enabled=false\\n[org/gnome/shell]\\nwelcome-dialog-last-shown-version='999'\\n" > /target/etc/dconf/db/local.d/00-test
+    - curtin in-target -- dconf update
+    - printf 'APT::Periodic::Update-Package-Lists "0";\\nAPT::Periodic::Unattended-Upgrade "0";\\n' > /target/etc/apt/apt.conf.d/99-test-no-periodic
+    - curtin in-target -- systemctl mask apt-daily.timer apt-daily-upgrade.timer
+"""
+    user_data = f"""#cloud-config
+autoinstall:
+  version: 1
+  locale: en_US.UTF-8
+  keyboard: {{layout: us}}
+  identity:
+    hostname: desk
+    realname: Riley
+    username: riley
+    password: "{password_hash()}"
+  ssh:
+    install-server: true
+    authorized-keys: ["{public}"]
+  storage:
+    layout: {{name: direct}}
+  updates: security
+  shutdown: poweroff
+  late-commands:{late}"""
+    disk = folder / "base.qcow2"
+    run("qemu-img", "create", "-q", "-f", "qcow2", disk, MACHINES[vm]["size"])
+    qemu(vm, disk, extra=[
+        "-drive", f"file={iso},media=cdrom,readonly=on",
+        "-drive", f"file={seed(vm, user_data)},media=cdrom,readonly=on",
+        "-kernel", str(folder / "vmlinuz"), "-initrd", str(folder / "initrd"),
+        "-append", "autoinstall ---", "-no-reboot",
+    ])
+    print("installing; `vmk shot ubuntu x.png` shows where it is")
+    wait_off(vm, 3600)
+
+
+def build_cloud(vm, extra_commands=()):
+    """A distribution's own cloud image, set up once by cloud-init."""
+    folder = home(vm)
+    disk = folder / "base.qcow2"
+    shutil.copy(source(vm), disk)
+    run("qemu-img", "resize", "-q", disk, MACHINES[vm]["size"])
+    public = Path(f"{key_file()}.pub").read_text().strip()
+    admin = "wheel" if vm == "fedora" else "sudo"
+    commands = [*extra_commands, "touch /etc/cloud/cloud-init.disabled", "sync", "poweroff"]
+    listed = "".join(f"  - {json.dumps(command)}\n" for command in commands)
+    user_data = f"""#cloud-config
+hostname: {'desk' if MACHINES[vm]['desktop'] else 'rented'}
+disable_root: false
+ssh_pwauth: false
+users:
+  - name: riley
+    gecos: Riley
+    shell: /bin/bash
+    groups: [{admin}]
+    lock_passwd: false
+    passwd: "{password_hash()}"
+    ssh_authorized_keys: ["{public}"]
+  - name: root
+    ssh_authorized_keys: ["{public}"]
+runcmd:
+{listed}"""
+    qemu(vm, disk, extra=["-drive", f"file={seed(vm, user_data)},media=cdrom,readonly=on"])
+    print(f"setting up; the log is {folder / 'serial.log'}")
+    wait_off(vm, 3600)
+
+
+def build(vm):
+    off(vm, 1)
+    folder = home(vm)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "disk.qcow2").unlink(missing_ok=True)
+    started = time.time()
+    if vm == "ubuntu":
+        build_ubuntu()
+    elif vm == "debian":
+        build_cloud(vm)
+    else:
+        build_cloud(vm, [
+            "dnf -y install @kde-desktop-environment",
+            "systemctl set-default graphical.target",
+            "mkdir -p /etc/sddm.conf.d",
+            "printf '[Autologin]\\nUser=riley\\nSession=plasma\\n' > /etc/sddm.conf.d/autologin.conf",
+            "mkdir -p /etc/xdg",
+            "printf '[Daemon]\\nAutolock=false\\nLockOnResume=false\\n' > /etc/xdg/kscreenlockerrc",
+        ])
+    settle(vm)
+    print(f"{vm} is built, {time.time() - started:.0f} s")
+
+
+# A person clicks these away once. They aren't what is being looked at, and they cover windows.
+UBUNTU_GREETINGS = (
+    "cd /home/riley/.config && mkdir -p gnome-initial-setup autostart && "
+    "touch gnome-initial-setup/upgrade-26.04-done && "
+    "printf '[Desktop Entry]\\nType=Application\\nName=Update Notifier\\nExec=true\\nHidden=true\\n' "
+    "> autostart/update-notifier.desktop && chown -R riley:riley ."
+)
+
+
+def settle(vm):
+    """One ordinary start, so that what a system does only once is done before the snapshot."""
+    off(vm, 1)
+    qemu(vm, home(vm) / "base.qcow2")
+    wait_ssh(vm, 600)
+    wait_desktop(vm, 300)
+    if vm == "ubuntu":
+        run(*ssh_args(vm, "root"), UBUNTU_GREETINGS)
+    time.sleep(90 if MACHINES[vm]["desktop"] else 15)
+    off(vm, 120)
+
+
+# ---------------------------------------------------------------- use
+
+def up(vm):
+    folder = home(vm)
+    if not (folder / "base.qcow2").exists():
+        raise SystemExit(f"first: vmk build {vm}")
+    if not pid(vm):
+        disk = folder / "disk.qcow2"
+        if not disk.exists():
+            run("qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2",
+                "-b", folder / "base.qcow2", disk)
+        qemu(vm, disk)
+    wait_ssh(vm)
+    wait_desktop(vm)
+
+
+def revert(vm):
+    number = pid(vm)
+    if number:
+        os.kill(number, 9)
+        time.sleep(1)
+    (home(vm) / "disk.qcow2").unlink(missing_ok=True)
+    up(vm)
+
+
+def boot_id(vm):
+    done = subprocess.run([*ssh_args(vm, "root"), "cat /proc/sys/kernel/random/boot_id"],
+                          capture_output=True, text=True, timeout=30)
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def reboot(vm):
+    before = boot_id(vm)
+    subprocess.run([*ssh_args(vm, "root"), "systemctl reboot"], capture_output=True, timeout=60)
+    end = time.time() + 300
+    while time.time() < end:
+        time.sleep(2)
+        try:
+            after = boot_id(vm)
+        except subprocess.TimeoutExpired:
+            continue
+        if after and after != before:
+            return
+    raise SystemExit(f"{vm} didn't come back")
+
+
+# ---------------------------------------------------------------- the screen and the keyboard
+
+PLAIN = {
+    " ": "spc", "-": "minus", "=": "equal", "[": "bracket_left", "]": "bracket_right",
+    "\\": "backslash", ";": "semicolon", "'": "apostrophe", "`": "grave_accent",
+    ",": "comma", ".": "dot", "/": "slash", "\n": "ret", "\t": "tab",
+}
+SHIFTED = dict(zip('!@#$%^&*()_+{}|:"<>?~', "1234567890-=[]\\;',./`"))
+
+
+def press(qmp, codes, down):
+    events = [{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": code}}}
+              for code in codes]
+    qmp.ask("input-send-event", events=events)
+    time.sleep(0.012)
+
+
+def chord(qmp, codes):
+    for code in codes:
+        press(qmp, [code], True)
+    time.sleep(0.04)
+    for code in reversed(codes):
+        press(qmp, [code], False)
+
+
+def type_text(vm, text):
+    qmp = Qmp(vm)
+    for char in text:
+        shift = char.isupper() or char in SHIFTED
+        plain = SHIFTED.get(char, char.lower())
+        code = PLAIN.get(plain, plain)
+        chord(qmp, (["shift"] if shift else []) + [code])
+
+
+def shot(vm, out):
+    path = Path(out).resolve()
+    Qmp(vm).ask("screendump", filename=str(path), format="png")
+    end = time.time() + 20
+    while time.time() < end and not (path.exists() and path.stat().st_size > 0):
+        time.sleep(0.1)
+
+
+def click(vm, x, y):
+    probe = home(vm) / "probe.png"
+    probe.unlink(missing_ok=True)
+    shot(vm, probe)
+    width, height = struct.unpack(">II", probe.read_bytes()[16:24])
+    qmp = Qmp(vm)
+
+    def axis(name, value, size):
+        return {"type": "abs", "data": {"axis": name, "value": int(value * 32767 / size)}}
+
+    qmp.ask("input-send-event", events=[axis("x", x, width), axis("y", y, height)])
+    time.sleep(0.1)
+    for down in (True, False):
+        qmp.ask("input-send-event",
+                events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+        time.sleep(0.08)
+
+
+def main():
+    if len(sys.argv) < 3 or sys.argv[2] not in MACHINES:
+        raise SystemExit(__doc__)
+    verb, vm, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
+    if verb == "build":
+        build(vm)
+    elif verb == "up":
+        up(vm)
+    elif verb == "down":
+        off(vm)
+    elif verb == "revert":
+        revert(vm)
+    elif verb == "reboot":
+        reboot(vm)
+    elif verb in ("ssh", "tty", "root"):
+        args = ssh_args(vm, "root" if verb == "root" else "riley")
+        if verb == "tty" or (verb == "ssh" and not rest):
+            args.insert(1, "-tt")
+        os.execvp("ssh", [*args, *([" ".join(rest)] if rest else [])])
+    elif verb == "put":
+        with open(rest[0], "rb") as data:
+            run(*ssh_args(vm, "riley"), f"cat > {rest[1]}", stdin=data)
+    elif verb == "shot":
+        shot(vm, rest[0])
+    elif verb == "key":
+        qmp = Qmp(vm)
+        for keys in rest:
+            chord(qmp, keys.split("-"))
+            time.sleep(0.3)
+    elif verb == "type":
+        type_text(vm, " ".join(rest))
+    elif verb == "click":
+        click(vm, int(rest[0]), int(rest[1]))
+    else:
+        raise SystemExit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,47 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+#
+# builds <source folder> <out>: three versions of kr, signed with a key made for this run, for
+# `walk --builds <out>`. They trust only that key, so nothing here means anything to an installed kr.
+# Needs cargo-zigbuild; ZIG names the zig to use when it isn't on the path.
+
+set -euo pipefail
+
+source=$(cd "$1" && pwd)
+mkdir -p "$2"
+out=$(cd "$2" && pwd)
+rm -rf "${out:?}/src" "${out:?}/dl" "${out:?}/signed"
+mkdir -p "$out/src" "$out/dl" "$out/signed"
+(cd "$source" && tar -cf - --exclude=./target --exclude=./.git --exclude=node_modules .) |
+    tar -xf - -C "$out/src"
+
+openssl genpkey -algorithm ed25519 -out "$out/key.pem"
+key=$(openssl pkey -in "$out/key.pem" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
+python3 -I - "$out/src/brand/src/lib.rs" "$key" <<'PY'
+import re, sys
+path, key = sys.argv[1:]
+keys = 'pub const RELEASE_KEYS: [&str; 2] = ["%s"; 2];' % key
+text, found = re.subn(r"pub const RELEASE_KEYS: \[&str; 2\] = \[.*?\];", keys, open(path).read(),
+                      flags=re.S)
+assert found == 1
+open(path, "w").write(text)
+PY
+
+export CARGO_TARGET_DIR=$out/target
+if [ -n "${ZIG:-}" ]; then export CARGO_ZIGBUILD_ZIG_PATH=$ZIG; fi
+for version in 0.1.90001 0.1.90002 0.1.90003; do
+    (cd "$out/src" &&
+        KR_VERSION=$version cargo zigbuild --quiet --release --locked -p kr \
+            --target x86_64-unknown-linux-musl)
+    program=$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/kr
+    mkdir -p "$out/dl/$version"
+    gzip -n -c "$program" >"$out/dl/$version/kr-linux-x86_64.gz"
+    printf '{"channel":"test","version":"%s","files":{"linux-x86_64":{"path":"%s/kr-linux-x86_64.gz","sha256":"%s","size":%s,"unpacked":%s}}}\n' \
+        "$version" "$version" "$(sha256sum "$out/dl/$version/kr-linux-x86_64.gz" | cut -d' ' -f1)" \
+        "$(stat -c %s "$out/dl/$version/kr-linux-x86_64.gz")" "$(stat -c %s "$program")" >"$out/body"
+    { openssl pkeyutl -sign -inkey "$out/key.pem" -rawin -in "$out/body" | base64 | tr -d '\n'
+        printf '\n'
+        cat "$out/body"; } >"$out/signed/$version"
+done
+rm -f "$out/key.pem" "$out/body"
+echo "three versions in $out"
