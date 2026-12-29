@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 # Builds crates/kr-core for the Android app, into apps/android/core/src/main: the libraries for
 # arm64 and x86_64 in jniLibs/, the Kotlin files that UniFFI makes, and Android.kt, in kotlin/.
-# The app's module needs net.java.dev.jna:jna (as aar) and kotlinx-coroutines-android.
-# Needs ANDROID_NDK_HOME, version 28 or later for 16 KB pages.
+# The app's module needs net.java.dev.jna:jna (as aar, 5.17 or later) and
+# kotlinx-coroutines-android. Needs ANDROID_NDK_HOME, version 28 or later for 16 KB pages.
 # With CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true the library obeys KR_TEST_RELAY and KR_TEST_API,
 # which the app sets (setenv) before it makes the Core. Never ship a library built that way.
 set -eu
@@ -12,6 +12,8 @@ cd "$(dirname "$0")/.."
 out=apps/android/core/src/main
 target=${CARGO_TARGET_DIR:-$PWD/target}
 : "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to an Android NDK}"
+ndk=$(sed -n 's/^Pkg.Revision *= *\([0-9]*\).*/\1/p' "$ANDROID_NDK_HOME/source.properties")
+[ "${ndk:-0}" -ge 28 ] || { echo "An NDK of version 28 or later is needed, for 16 KB pages." >&2; exit 1; }
 tools=$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin)
 api=31
 
