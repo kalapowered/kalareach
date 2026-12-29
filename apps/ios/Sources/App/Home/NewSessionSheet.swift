@@ -177,10 +177,16 @@ struct NewSessionSheet: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xs), GridItem(.flexible())], spacing: Space.xs) {
                 ForEach(card.apps.sorted { $0.agent && !$1.agent }) { installed in
                     Pick(on: app == installed.id) {
-                        HStack(spacing: 6) {
-                            Text(installed.name).font(Type.secondStrong).lineLimit(1)
-                            if installed.new {
-                                Text("New").font(.caption2.weight(.bold)).foregroundStyle(.sageText)
+                        VStack(spacing: 1) {
+                            HStack(spacing: 6) {
+                                Text(installed.name).font(Type.secondStrong).lineLimit(1)
+                                if installed.new {
+                                    Text("New").font(.caption2.weight(.bold)).foregroundStyle(.sageText)
+                                }
+                            }
+                            // What an alias stands for.
+                            if !installed.hint.isEmpty {
+                                Text(installed.hint).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1)
                             }
                         }
                     } action: {

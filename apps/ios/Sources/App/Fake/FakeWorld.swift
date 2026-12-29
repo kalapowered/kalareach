@@ -272,7 +272,9 @@ final class FakeWorld {
     func palette(_ machine: String, _ session: String) -> [PaletteEntry] {
         let commands = self.session(machine, session)?.commands ?? []
         let entries = commands.map {
-            PaletteEntry(command: $0, pinned: pinned.contains($0.id), hidden: hidden.contains($0.id))
+            PaletteEntry(
+                command: $0, pinned: pinned.contains($0.id), hidden: hidden.contains($0.id),
+                row: !$0.isAlias || $0.start || pinned.contains($0.id))
         }
         let first = pinned.compactMap { id in entries.first { $0.command.id == id && !$0.hidden } }
         let rest = entries.filter { !$0.pinned && !$0.hidden }

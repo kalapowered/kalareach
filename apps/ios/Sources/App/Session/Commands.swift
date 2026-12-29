@@ -34,8 +34,12 @@ final class Commands {
 
     var shown: [PaletteEntry] { entries.filter { !$0.hidden } }
 
-    /// Commands that start a program, shown as big buttons in an empty shell.
-    var starts: [PaletteCommand] { shown.map(\.command).filter { $0.id.hasPrefix("start/") } }
+    /// Commands that start a program, shown as big buttons in an empty shell: what the computer can
+    /// start, and the person's aliases that it puts with them.
+    var starts: [PaletteCommand] { shown.map(\.command).filter { $0.id.hasPrefix("start/") || $0.start } }
+
+    /// What has a place in the row of buttons. Most aliases are only in the whole list.
+    var row: [PaletteEntry] { shown.filter(\.row) }
 
     func run(_ command: PaletteCommand, value: String? = nil) {
         guard onItsWay == nil else { return }
@@ -109,6 +113,9 @@ final class Commands {
 }
 
 extension PaletteCommand {
+    /// One of the person's own shell aliases.
+    var isAlias: Bool { id.hasPrefix("alias/") }
+
     /// The picture for one of the names the machine uses. No picture for a name we don't know.
     var symbol: String? {
         switch icon {

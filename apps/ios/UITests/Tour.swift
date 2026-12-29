@@ -166,6 +166,22 @@ class Screens: XCTestCase {
         shot("44-nano")
     }
 
+    func testAliases() {
+        open("aliases")
+        notNow()
+        tap("session-shell")
+        XCTAssertTrue(exists("start-alias/work"))
+        shot("45-shell-aliases")
+        tap("all-commands")
+        XCTAssertTrue(exists("palette-alias/gs"))
+        shot("46-palette-aliases")
+        open("aliases")
+        notNow()
+        tap("new-session")
+        XCTAssertTrue(exists("app-alias/work"))
+        shot("47-new-session-aliases")
+    }
+
     func testCards() {
         open("demo")
         notNow()

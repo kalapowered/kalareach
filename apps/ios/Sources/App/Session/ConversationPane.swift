@@ -45,7 +45,7 @@ struct ConversationPane: View {
         if case .working = session?.state { true } else { false }
     }
 
-    /// An empty shell shows its programs as big buttons, so the row of commands stays away.
+    /// An empty shell shows its programs as big buttons.
     private var showsStarts: Bool {
         guard let commands, store.screen == nil, store.loaded, store.items.isEmpty, store.sending.isEmpty else {
             return false
@@ -54,6 +54,7 @@ struct ConversationPane: View {
     }
 
     private var bottom: some View {
+        let offered = showsStarts ? Set(commands?.starts.map(\.id) ?? []) : []
         let cards = model.cards(for: store.ref)
         let starting = model.startingName(store.ref)
         return VStack(spacing: Space.xxs) {
@@ -85,8 +86,10 @@ struct ConversationPane: View {
                     .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
             // The commands make room while the person reads back.
-            if let commands, starting == nil, !showsStarts, typing || atEnd || store.screen != nil {
-                CommandRow(commands: commands, working: working && cards.isEmpty)
+            // Under the big buttons of an empty shell it stays only for what they don't offer.
+            if let commands, starting == nil, commands.shown.contains(where: { !offered.contains($0.command.id) }),
+               typing || atEnd || store.screen != nil {
+                CommandRow(commands: commands, working: working && cards.isEmpty, offered: offered)
                     .transition(.opacity)
                     .fillAlert(commands)
             }
@@ -343,7 +346,7 @@ private struct EmptyConversation: View {
                         Button { commands.run(command) } label: {
                             HStack(spacing: Space.xs) {
                                 if commands.onItsWay == command.id { ProgressView() }
-                                Text(command.name)
+                                Text(command.isAlias ? "Start \(command.name)" : command.name)
                                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                                     .minimumScaleFactor(0.8)
                             }

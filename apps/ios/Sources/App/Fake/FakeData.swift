@@ -133,6 +133,19 @@ enum FakeData {
         switch name {
         case "empty":
             return []
+        case "aliases":
+            // Shell aliases of the person's: one that starts an agent, and a plain one.
+            cards[0].apps.append(InstalledApp(
+                id: "alias/work", name: "work", new: false, agent: true, hint: "codex --profile work"))
+            if let i = cards[0].sessions.firstIndex(where: { $0.id == "shell" }) {
+                var work = command("alias/work", "work", "codex --profile work", "start")
+                work.start = true
+                // Enough of them that the whole list gets a search field.
+                let plain = [("gs", "git status"), ("gd", "git diff"), ("gl", "git log --oneline"), ("ll", "ls -lah"),
+                             ("k", "kubectl"), ("dc", "docker compose"), ("t", "tmux attach")]
+                    .map { command("alias/\($0.0)", $0.0, $0.1, "") }
+                cards[0].sessions[i].commands += [work] + plain
+            }
         case "stream", "stream-long":
             cards[0].asks = []
             if let i = cards[0].sessions.firstIndex(where: { $0.id == "claude" }) { cards[0].sessions[i].state = .idle }

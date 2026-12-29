@@ -10,23 +10,41 @@ struct PaletteSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var picking: PaletteCommand?
+    @State private var find = ""
+
+    private func matches(_ entry: PaletteEntry) -> Bool {
+        find.isEmpty || entry.command.name.localizedCaseInsensitiveContains(find)
+            || entry.command.hint.localizedCaseInsensitiveContains(find)
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                if !commands.pinned.isEmpty {
+                let pinned = commands.pinned.filter(matches)
+                if !pinned.isEmpty {
                     Section("Pinned") {
-                        ForEach(commands.pinned, id: \.command.id) { row($0) }
+                        ForEach(pinned, id: \.command.id) { row($0) }
                             .onMove { from, to in
                                 guard let first = from.first else { return }
-                                commands.movePin(commands.pinned[first].command, to: to > first ? to - 1 : to)
+                                commands.movePin(pinned[first].command, to: to > first ? to - 1 : to)
                             }
+                            .moveDisabled(!find.isEmpty)
                     }
                 }
-                Section {
-                    ForEach(commands.shown.filter { !$0.pinned }, id: \.command.id) { row($0) }
+                let rest = commands.shown.filter { !$0.pinned && matches($0) }
+                let own = rest.filter { !$0.command.isAlias }
+                if !own.isEmpty {
+                    Section {
+                        ForEach(own, id: \.command.id) { row($0) }
+                    }
                 }
-                let hidden = commands.entries.filter(\.hidden)
+                let aliases = rest.filter(\.command.isAlias)
+                if !aliases.isEmpty {
+                    Section("Your aliases") {
+                        ForEach(aliases, id: \.command.id) { row($0) }
+                    }
+                }
+                let hidden = commands.entries.filter { $0.hidden && matches($0) }
                 if !hidden.isEmpty {
                     Section("Hidden") {
                         ForEach(hidden, id: \.command.id) { entry in
@@ -43,6 +61,8 @@ struct PaletteSheet: View {
             }
             .scrollContentBackground(.hidden)
             .background(Color.sheet)
+            // A short list is found by eye.
+            .modifier(Finder(on: commands.entries.count > 12, text: $find))
             .navigationTitle("Commands")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -131,6 +151,22 @@ struct PaletteSheet: View {
             .scrollContentBackground(.hidden)
             .background(Color.sheet)
             .navigationTitle(command.name)
+        }
+    }
+}
+
+private struct Finder: ViewModifier {
+    let on: Bool
+    @Binding var text: String
+
+    func body(content: Content) -> some View {
+        if on {
+            content
+                .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a command")
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+        } else {
+            content
         }
     }
 }

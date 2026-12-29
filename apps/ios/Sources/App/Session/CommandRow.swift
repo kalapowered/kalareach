@@ -8,12 +8,16 @@ import SwiftUI
 struct CommandRow: View {
     let commands: Commands
     let working: Bool
+    /// What big buttons already offer, so that the row leaves it out.
+    var offered: Set<String> = []
 
     @State private var all = false
 
     /// The agent's own "Stop" would stand beside ours while it works.
     private var chips: [PaletteEntry] {
-        commands.shown.filter { !working || !$0.command.id.hasSuffix("/stop") }
+        commands.row.filter {
+            !offered.contains($0.command.id) && (!working || !$0.command.id.hasSuffix("/stop"))
+        }
     }
 
     var body: some View {

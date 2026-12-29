@@ -142,12 +142,17 @@ final class AppModel {
     func startingName(_ ref: SessionRef) -> String? {
         let session = session(ref)
         if let session, session.isAgent, session.commands.isEmpty { return session.displayName }
-        guard let app = starting[ref], session?.app != app else { return nil }
+        guard let app = starting[ref], !(session.map { inFront(app, $0) } ?? false) else { return nil }
         return card(ref.machine)?.apps.first { $0.id == app }?.name
     }
 
+    /// An alias reports the program that it runs, not its own name.
+    private func inFront(_ app: String, _ session: Session) -> Bool {
+        app.hasPrefix("alias/") ? session.app != "shell" : session.app == app
+    }
+
     private func arrived() {
-        for (ref, app) in starting where session(ref)?.app == app { starting[ref] = nil }
+        for (ref, app) in starting where session(ref).map({ inFront(app, $0) }) == true { starting[ref] = nil }
     }
 
     /// When what waits on a machine changes, the notifications that are over go. After a moment:
@@ -203,7 +208,10 @@ final class AppModel {
         let id = try await core.start(machine: machine, app: app, folder: folder, window: window)
         newSession = nil
         let ref = SessionRef(machine: machine, session: id)
-        if let app, app != "shell" {
+        // An alias for something that is no agent may be done before it is ever seen in front.
+        let plain = app == "shell"
+            || app?.hasPrefix("alias/") == true && card(machine)?.apps.first { $0.id == app }?.agent != true
+        if let app, !plain {
             starting[ref] = app
             arrived()
             // A program that ended at once never shows in front. What it printed does.
