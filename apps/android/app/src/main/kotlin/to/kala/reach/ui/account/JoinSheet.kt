@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// Adding a computer or a phone of the account: the other screen shows a number, the person taps the
-// same one here. Also the other way round, when this is the new phone.
+// Adding a computer of the account and letting a new phone into it: the other screen shows a number,
+// the person taps the same one here. Also the other way round, when this is the new phone, which
+// takes nothing before Done.
 
 package to.kala.reach.ui.account
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -16,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -35,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import to.kala.reach.R
 import to.kala.reach.design.ButtonKind
 import to.kala.reach.design.KalaButton
@@ -53,6 +57,10 @@ import to.kala.reach.ui.asks.Still
 import to.kala.reach.ui.asks.watched
 import uniffi.kr_core.JoinStep
 import uniffi.kr_core.Joining
+import uniffi.kr_core.Trouble
+
+/** How the closing screen of a new phone was answered. */
+private enum class Answer { Done, NotMe }
 
 @Composable
 fun JoinSheet(model: AppModel, request: JoinRequest) {
@@ -61,6 +69,12 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
     // Which try this is, so that a late word of an earlier one is not shown.
     var attempt by remember(request) { mutableStateOf(0) }
     var tapped by remember(request) { mutableStateOf(false) }
+    var answer by remember(request) { mutableStateOf<Answer?>(null) }
+    var answering by remember(request) { mutableStateOf(false) }
+    var problem by remember(request) { mutableStateOf<String?>(null) }
+    val newPhone = request.kind == JoinKind.Waiting || request.kind == JoinKind.LetIn
+    // The other phone's name, while the closing screen waits for its answer.
+    val letIn = if (newPhone) model.account.letIn else null
 
     fun close() {
         joining?.stop()
@@ -78,7 +92,21 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
         joining = when (val kind = request.kind) {
             is JoinKind.Computer -> model.core.addComputer(kind.device.id.also { model.offeredNow += it }, relay)
             is JoinKind.NewPhone -> model.core.addPhone(kind.device.id.also { model.offeredNow += it }, relay)
-            JoinKind.Waiting -> model.core.waitToBeAdded(relay)
+            JoinKind.Waiting, JoinKind.LetIn -> model.core.waitToBeAdded(relay)
+        }
+    }
+
+    fun reject() {
+        answering = true
+        problem = null
+        model.scope.launch {
+            try {
+                model.core.rejectLetIn()
+                answer = Answer.NotMe
+            } catch (e: Trouble) {
+                problem = model.words(e)
+            }
+            answering = false
         }
     }
 
@@ -88,7 +116,8 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
     }
 
     LaunchedEffect(request) {
-        if (request.offered) return@LaunchedEffect
+        // A computer that rose by itself asks first; a new phone is asked about with its numbers up.
+        if (request.asksFirst || request.kind == JoinKind.LetIn) return@LaunchedEffect
         // Made again by the system, the screen has lost its comparison, and the computer gives one
         // for each `kr pair`. Starting another by itself would only fail.
         if (model.started === request) return@LaunchedEffect close()
@@ -98,115 +127,227 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
     DisposableEffect(request) { onDispose { joining?.stop() } }
     // While numbers show, nothing comes up over them and nothing behind them can be read: a name
     // there, or in a notification, could have a number written into it.
-    val comparing = step is JoinStep.Pick || step is JoinStep.Confirming || step is JoinStep.Digits
+    val comparing = step is JoinStep.Pick || step is JoinStep.Show || step is JoinStep.Confirming ||
+        step is JoinStep.Digits
+    val whole = comparing || request.kind is JoinKind.NewPhone
     DisposableEffect(comparing) {
         Notifications.quiet = comparing
         onDispose { Notifications.quiet = false }
     }
     LaunchedEffect(step) {
-        if (step is JoinStep.Done) {
+        if (step is JoinStep.Done && !newPhone) {
+            delay(2_200)
+            close()
+        }
+    }
+    LaunchedEffect(answer) {
+        if (answer == Answer.Done) {
             delay(1_600)
             close()
         }
     }
 
-    val other = when (val kind = request.kind) {
-        is JoinKind.Computer -> kind.device.name
-        is JoinKind.NewPhone -> kind.device.name
-        JoinKind.Waiting -> stringResource(R.string.your_other_phone)
+    // It stays until it is answered, also the next time the app is opened.
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true) {
+        it != SheetValue.Hidden || !newPhone || model.account.letIn == null
     }
-
-    KalaSheet(onDismiss = ::close, state = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    KalaSheet(onDismiss = ::close, state = state) {
         Column(
             Modifier.navigationBarsPadding().fillMaxWidth()
-                .then(if (comparing) Modifier.fillMaxHeight() else Modifier)
+                .then(if (whole) Modifier.fillMaxHeight() else Modifier)
                 .padding(horizontal = Space.page).padding(bottom = Space.l).testTag("join"),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(Space.m),
         ) {
-            when (val now = step) {
-                null -> when (val kind = request.kind) {
-                    is JoinKind.Computer -> {
+            val kind = request.kind
+            val answered = answer
+            if (answered == Answer.Done) {
+                Checked()
+                Title(stringResource(R.string.this_phone_is_in))
+            } else if (answered == Answer.NotMe) {
+                Title(stringResource(R.string.everybody_out))
+                Note(stringResource(R.string.everybody_out_note))
+                Plain(stringResource(R.string.close), ::close)
+            } else if (letIn != null) {
+                // Says what the person has just done on the other phone: its name could be a lie.
+                Title(stringResource(R.string.you_let_in, letIn))
+                problem?.let { Text(it, style = Type.secondary, color = kala.danger, textAlign = TextAlign.Center) }
+                val done = remember { Still() }
+                KalaButton(
+                    stringResource(R.string.done),
+                    {
+                        if (done.counts()) {
+                            // The computers that came with it arrive by themselves: none asks now.
+                            model.offeredNow += model.account.devices.filter { it.computer }.map { it.id }
+                            model.core.confirmLetIn()
+                            answer = Answer.Done
+                        }
+                    },
+                    Modifier.fillMaxWidth().testTag("done").watched(done),
+                    enabled = !answering,
+                )
+                val notMe = remember { Still() }
+                KalaButton(
+                    stringResource(R.string.that_wasnt_me),
+                    { if (notMe.counts()) reject() },
+                    Modifier.fillMaxWidth().testTag("not-me").watched(notMe),
+                    kind = ButtonKind.Plain, enabled = !answering,
+                )
+            } else if (kind is JoinKind.NewPhone) {
+                NewPhone(
+                    kind.device.name, step, tapped,
+                    pick = { tapped = true; joining?.pick(it) },
+                    notMe = {
+                        tapped = true
+                        model.decline(kind.device.id)
+                        joining?.notMe()
+                    },
+                    tryAgain = ::start,
+                    turnAway = {
+                        model.decline(kind.device.id)
+                        close()
+                    },
+                    close = ::close,
+                )
+            } else {
+                val name = if (kind is JoinKind.Computer) kind.device.name else stringResource(R.string.your_other_phone)
+                when (val now = step) {
+                    null -> if (kind is JoinKind.Computer) {
                         Title(stringResource(R.string.computer_signed_in, kind.device.name))
                         Note(stringResource(R.string.type_pair_there, kind.device.name))
                         Primary(stringResource(R.string.add_named, kind.device.name), ::accept)
                         NotNow { model.decline(kind.device.id); close() }
-                    }
-                    is JoinKind.NewPhone -> {
-                        Title(stringResource(R.string.is_it_yours, kind.device.name))
-                        Note(stringResource(R.string.is_it_yours_note))
-                        Primary(stringResource(R.string.let_it_in), ::accept)
-                        NotNow { model.decline(kind.device.id); close() }
-                    }
-                    JoinKind.Waiting -> CircularProgressIndicator(color = kala.sageText)
-                }
-                JoinStep.Connecting -> {
-                    if (request.kind == JoinKind.Waiting) {
-                        Title(stringResource(R.string.open_on_other_phone))
-                        Note(stringResource(R.string.open_on_other_phone_note))
                     } else {
-                        Title(stringResource(R.string.reaching, other))
+                        Spinner()
                     }
-                    CircularProgressIndicator(color = kala.sageText)
-                    Cancel(::close)
-                }
-                is JoinStep.Pick -> {
-                    // A computer shows one number. Two phones show three each, with one in common. No
-                    // name beside the numbers: whoever picked it could have written a number into it.
-                    if (request.kind is JoinKind.Computer) {
+                    JoinStep.Connecting -> {
+                        if (newPhone) {
+                            Title(stringResource(R.string.open_on_other_phone))
+                            Note(stringResource(R.string.lost_other_phone))
+                        } else {
+                            Title(stringResource(R.string.reaching, name))
+                        }
+                        Spinner()
+                        Cancel(::close)
+                    }
+                    is JoinStep.Show -> {
+                        Title(stringResource(R.string.tap_on_other_phone))
+                        Text(now.number, Modifier.testTag("shown-number"), style = Type.mono.copy(fontSize = 52.sp), maxLines = 1)
+                        Note(stringResource(R.string.lost_other_phone))
+                        Cancel(::close)
+                    }
+                    is JoinStep.Pick -> {
+                        // A computer shows one number. No name beside the numbers: whoever picked it
+                        // could have written a number into it.
                         Title(stringResource(R.string.which_number))
                         Note(stringResource(R.string.which_number_note))
+                        for (number in now.numbers) {
+                            Number(number, !tapped, Modifier.fillMaxWidth()) { tapped = true; joining?.pick(number) }
+                        }
+                        Cancel(::close)
+                    }
+                    JoinStep.Confirming -> {
+                        if (!newPhone) {
+                            Title(stringResource(R.string.now_say_yes, name))
+                            Note(stringResource(R.string.type_y_there))
+                        }
+                        Spinner()
+                        Cancel(::close)
+                    }
+                    is JoinStep.Digits -> {
+                        Title(stringResource(R.string.type_this_on))
+                        Text(now.digits, Modifier.testTag("digits"), style = Type.mono.copy(fontSize = 64.sp))
+                        Note(stringResource(R.string.asks_for_digits))
+                        Cancel(::close)
+                    }
+                    // On a new phone the closing screen follows as soon as the account says so.
+                    is JoinStep.Done -> if (newPhone) {
+                        Spinner()
                     } else {
-                        Title(stringResource(R.string.number_on_both))
-                        Note(stringResource(R.string.number_on_both_note))
+                        Checked()
+                        Title(stringResource(R.string.is_added, now.name))
                     }
-                    for (number in now.numbers) {
-                        // One in three is right: a tap on its way as they came up must not pick one.
-                        val still = remember(number) { Still() }
-                        KalaButton(
-                            number,
-                            {
-                                if (still.counts()) {
-                                    tapped = true
-                                    joining?.pick(number)
-                                }
-                            },
-                            Modifier.fillMaxWidth().testTag("number").watched(still),
-                            kind = ButtonKind.Quiet, enabled = !tapped, height = 64.dp,
-                            style = Type.mono.copy(fontSize = Type.pageTitle.fontSize),
-                        )
+                    is JoinStep.Failed -> {
+                        Title(stringResource(if (newPhone) R.string.not_let_in else R.string.not_added))
+                        Note(now.text)
+                        if (now.again) Primary(stringResource(R.string.try_again), ::start)
+                        Plain(stringResource(R.string.close), ::close)
                     }
-                    Cancel(::close)
-                }
-                JoinStep.Confirming -> {
-                    val computer = request.kind is JoinKind.Computer
-                    Title(stringResource(if (computer) R.string.now_say_yes else R.string.now_tap_it, other))
-                    Note(stringResource(if (computer) R.string.type_y_there else R.string.same_number))
-                    CircularProgressIndicator(color = kala.sageText)
-                    Cancel(::close)
-                }
-                is JoinStep.Digits -> {
-                    Title(stringResource(R.string.type_this_on))
-                    Text(now.digits, Modifier.testTag("digits"), style = Type.mono.copy(fontSize = 64.sp))
-                    Note(stringResource(R.string.asks_for_digits))
-                    Cancel(::close)
-                }
-                is JoinStep.Done -> {
-                    Icon(Icons.Rounded.CheckCircle, null, Modifier.size(56.dp), tint = kala.sageText)
-                    Title(
-                        if (request.kind == JoinKind.Waiting) stringResource(R.string.this_phone_is_in)
-                        else stringResource(R.string.is_added, now.name),
-                    )
-                }
-                is JoinStep.Failed -> {
-                    Title(stringResource(R.string.not_added))
-                    Note(now.text)
-                    if (now.again) Primary(stringResource(R.string.try_again), ::start)
-                    KalaButton(stringResource(R.string.close), ::close, Modifier.fillMaxWidth(), kind = ButtonKind.Plain)
                 }
             }
         }
     }
+}
+
+/** A new phone wants in, seen from a phone that is in. */
+@Composable
+private fun NewPhone(
+    // The name as it was when this came up, before anything was dialled.
+    name: String,
+    step: JoinStep?,
+    tapped: Boolean,
+    pick: (String) -> Unit,
+    notMe: () -> Unit,
+    tryAgain: () -> Unit,
+    turnAway: () -> Unit,
+    close: () -> Unit,
+) {
+    when (step) {
+        null, JoinStep.Connecting, is JoinStep.Pick -> {
+            Title(stringResource(R.string.wants_in, name))
+            Note(stringResource(R.string.can_open_terminals))
+            if (step is JoinStep.Pick) {
+                Note(stringResource(R.string.tap_number_it_shows))
+                for (row in step.numbers.chunked(2)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        for (number in row) Number(number, !tapped, Modifier.weight(1f)) { pick(number) }
+                    }
+                }
+            } else {
+                Spinner()
+            }
+            val still = remember { Still() }
+            KalaButton(
+                stringResource(R.string.not_me),
+                { if (still.counts()) notMe() },
+                Modifier.fillMaxWidth().testTag("not-me").watched(still),
+                enabled = !tapped,
+            )
+        }
+        JoinStep.Confirming -> {
+            Title(stringResource(R.string.letting_in, name))
+            Spinner()
+            Cancel(close)
+        }
+        is JoinStep.Done -> {
+            Checked()
+            Title(stringResource(R.string.is_let_in, name))
+            Note(stringResource(R.string.now_tap_done))
+        }
+        is JoinStep.Failed -> {
+            Title(stringResource(R.string.not_let_in))
+            Note(step.text)
+            if (step.again) {
+                Primary(stringResource(R.string.try_again), tryAgain)
+                Plain(stringResource(R.string.not_me), turnAway)
+            }
+            Plain(stringResource(R.string.close), close)
+        }
+        is JoinStep.Show, is JoinStep.Digits -> {}
+    }
+}
+
+/** One of the numbers. A tap on its way as they came up must not pick one. */
+@Composable
+private fun Number(number: String, enabled: Boolean, modifier: Modifier, pick: () -> Unit) {
+    val still = remember(number) { Still() }
+    KalaButton(
+        number,
+        { if (still.counts()) pick() },
+        modifier.testTag("number").watched(still),
+        kind = ButtonKind.Quiet, enabled = enabled, height = 64.dp,
+        style = Type.mono.copy(fontSize = Type.sheetTitle.fontSize),
+    )
 }
 
 @Composable
@@ -218,6 +359,12 @@ private fun Note(text: String) =
     Text(text, style = Type.body, color = kala.inkSecond, textAlign = TextAlign.Center)
 
 @Composable
+private fun Spinner() = CircularProgressIndicator(color = kala.sageText)
+
+@Composable
+private fun Checked() = Icon(Icons.Rounded.CheckCircle, null, Modifier.size(56.dp), tint = kala.sageText)
+
+@Composable
 private fun Primary(text: String, onClick: () -> Unit) =
     KalaButton(text, onClick, Modifier.fillMaxWidth().testTag("offer-add"))
 
@@ -226,5 +373,8 @@ private fun NotNow(onClick: () -> Unit) =
     KalaButton(stringResource(R.string.not_now), onClick, Modifier.fillMaxWidth().testTag("not-now"), kind = ButtonKind.Plain)
 
 @Composable
-private fun Cancel(onClick: () -> Unit) =
-    KalaButton(stringResource(R.string.cancel), onClick, Modifier.fillMaxWidth(), kind = ButtonKind.Plain)
+private fun Plain(text: String, onClick: () -> Unit) =
+    KalaButton(text, onClick, Modifier.fillMaxWidth(), kind = ButtonKind.Plain)
+
+@Composable
+private fun Cancel(onClick: () -> Unit) = Plain(stringResource(R.string.cancel), onClick)

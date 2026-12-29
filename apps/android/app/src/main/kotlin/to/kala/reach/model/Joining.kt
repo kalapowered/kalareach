@@ -14,10 +14,16 @@ sealed interface JoinKind {
 
     /** This phone waits for another one to let it in. */
     data object Waiting : JoinKind
+
+    /** Another one let this phone in, and Done is still to be tapped. */
+    data object LetIn : JoinKind
 }
 
-/** [offered]: it rose by itself, so it asks before it does anything. */
-data class JoinRequest(val kind: JoinKind, val offered: Boolean = false)
+/** [offered]: it rose by itself. */
+data class JoinRequest(val kind: JoinKind, val offered: Boolean = false) {
+    /** A computer that rose by itself asks before it does anything. */
+    val asksFirst get() = offered && kind is JoinKind.Computer
+}
 
 val AppModel.signedIn get() = account.email != null
 
@@ -31,12 +37,25 @@ val AppModel.hasOlderPhone get() = account.hasOlderPhone
 
 /** A computer or a newer phone that joined rises by itself, once. */
 fun AppModel.offerIfNew() {
-    if (join != null || accountShown) return
-    val device = account.devices.firstOrNull {
-        !it.here && (it.computer || it.newer) && it.id !in prefs.declined && it.id !in offeredNow
-    } ?: return
+    if (join != null) return
+    // Before anything else: nothing that came with it is used until this is answered.
+    if (account.letIn != null) {
+        join = JoinRequest(JoinKind.LetIn)
+        return
+    }
+    if (accountShown) return
+    val new = account.devices.filter {
+        !it.here && (it.computer || it.newer) && !it.heldBack && it.id !in prefs.declined && it.id !in offeredNow
+    }
+    // A phone that waits comes before a computer, which can wait.
+    val device = new.firstOrNull { !it.computer } ?: new.firstOrNull() ?: return
     offeredNow += device.id
     join = JoinRequest(if (device.computer) JoinKind.Computer(device) else JoinKind.NewPhone(device), offered = true)
+}
+
+/** A tap on the notice of a new phone asks for its card again, if it was put away. */
+fun AppModel.askAgain() {
+    offeredNow -= account.devices.filter { !it.computer }.map { it.id }.toSet()
 }
 
 /** What was put aside stays on the account page. */

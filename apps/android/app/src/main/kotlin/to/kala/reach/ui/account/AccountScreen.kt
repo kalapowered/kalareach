@@ -278,7 +278,9 @@ private fun Device(model: AppModel, device: AccountDevice, remove: () -> Unit) {
     val take = stringResource(R.string.remove_named, device.name)
     val actions: @Composable () -> Unit = {
         Row {
-            if (!device.here && (device.computer || device.newer)) {
+            if (device.heldBack) {
+                Text(stringResource(R.string.wait_minutes), style = Type.secondary, color = p.inkThird)
+            } else if (!device.here && (device.computer || device.newer)) {
                 TextAction(stringResource(R.string.add), {
                     val kind = if (device.computer) JoinKind.Computer(device) else JoinKind.NewPhone(device)
                     model.join = JoinRequest(kind)

@@ -11,6 +11,8 @@ import to.kala.reach.brand.Brand
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
+import to.kala.reach.model.askAgain
+import to.kala.reach.model.offerIfNew
 import to.kala.reach.ui.Root
 import to.kala.reach.ui.Failed
 import to.kala.reach.model.troubleWords
@@ -74,7 +76,18 @@ class MainActivity : ComponentActivity() {
         val machine = intent.getStringExtra(OPEN_MACHINE)
         val session = intent.getStringExtra(OPEN_SESSION)
         val ask = intent.getStringExtra(OPEN_ASK)
-        // Something joined the account: its page has the new one, with its button.
+        // A new phone's card rises with the numbers on it. For anything else that happened on the
+        // account, its page has it.
+        if (intent.getBooleanExtra(OPEN_NEW_PHONE, false) || intent.getStringExtra("kr_joined") == "phone") {
+            model.askAgain()
+            model.attempt {
+                model.core.refreshAccount()
+                model.offerIfNew()
+                // Nothing rose, so the account page has to say where it stands.
+                if (model.join == null) model.go(Go.Account)
+            }
+            return
+        }
         if (intent.getBooleanExtra(OPEN_ACCOUNT, false) || intent.hasExtra("kr_joined")) {
             model.go(Go.Account)
             model.attempt { model.core.refreshAccount() }
@@ -96,5 +109,6 @@ class MainActivity : ComponentActivity() {
         const val OPEN_SESSION = "open.session"
         const val OPEN_ASK = "open.ask"
         const val OPEN_ACCOUNT = "open.account"
+        const val OPEN_NEW_PHONE = "open.new-phone"
     }
 }

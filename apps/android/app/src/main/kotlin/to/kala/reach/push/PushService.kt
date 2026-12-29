@@ -23,7 +23,7 @@ class PushService : FirebaseMessagingService() {
                     model.attempt { model.core.refreshAccount() }
                 }
             }
-            Notifications.joined(this, computer = kind == "machine", push = message.data["id"] ?: kind)
+            Notifications.joined(this, kind, message.data["kr_name"], push = message.data["id"] ?: kind)
             return
         }
         val sealed = message.data["kr"] ?: return
