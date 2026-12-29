@@ -465,24 +465,24 @@ impl Core {
 
     // The palette's order. Kept on this phone, by app.
 
-    /// For a screen that now shows the palette of a session: what was used since it was last
-    /// shown takes its new place.
+    /// For a session that was just opened: what was used since it was last open takes its new
+    /// place. Call it once for as long as the session stays open, and `palette` after that.
     pub fn open_palette(&self, machine: String, session: String) -> Vec<PaletteEntry> {
-        self.shared.model().order.open((machine.clone(), session.clone()), now());
+        self.shared.model().order.open(&(machine.clone(), session.clone()), now());
         self.shared.save_soon();
         self.palette(machine, session)
     }
 
-    /// The palette while it is on screen. Use doesn't move anything until the next
-    /// `open_palette`.
+    /// The palette of a session that is open. Use doesn't move anything until the session is
+    /// opened again or another program comes to the front.
     pub fn palette(&self, machine: String, session: String) -> Vec<PaletteEntry> {
         let mut model = self.shared.model();
-        let commands = model
+        let (app, commands) = model
             .machine(&machine)
             .and_then(|r| r.session(&session))
-            .map(|s| s.commands.clone())
+            .map(|s| (s.app.clone(), s.commands.clone()))
             .unwrap_or_default();
-        model.order.entries(&(machine, session), &commands)
+        model.order.entries((machine, session), app.as_deref(), &commands)
     }
 
     pub fn pin(&self, command: String, pinned: bool) {

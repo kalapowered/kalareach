@@ -2,11 +2,15 @@
 
 //! The order of the palette: the pins in the person's order, then what is used most, then the
 //! machine's own order, and the hidden ones at the end. Old use counts for less as time goes on.
-//! What is on screen keeps its order: a new one shows the next time the palette is opened.
+//!
+//! While a session is open its buttons keep their places, so that a finger finds each one where it
+//! was. The order is worked out again when the session is opened, and when another program that we
+//! know comes to the front.
 
 use crate::session::PaletteEntry;
 use kr_wire::PaletteCommand;
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 /// What one use adds to a count. More than one, so that halving doesn't forget it at once.
@@ -15,6 +19,17 @@ const USE: u32 = 16;
 const HALVE: u64 = 21 * 24 * 60 * 60 * 1000;
 
 type Counts = HashMap<String, u32>;
+
+/// The buttons of one open session, as they were placed.
+#[derive(Clone, Debug)]
+struct Held {
+    /// The program whose buttons these are.
+    app: Option<String>,
+    /// What had been used on this phone by then.
+    counts: Counts,
+    /// Where each command came. One that shows later goes to the end.
+    places: HashMap<String, usize>,
+}
 
 /// What this phone remembers about the commands. Kept by the command's id, which names its app.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -25,24 +40,52 @@ pub(crate) struct Order {
     counts: Counts,
     /// When the counts were last halved.
     halved: u64,
-    /// The counts as they were when the palette of a session was last opened.
+    /// By machine and session.
     #[serde(skip)]
-    opened: HashMap<(String, String), Counts>,
+    held: HashMap<(String, String), Held>,
 }
 
 impl Order {
-    /// From now on the palette of this session, by machine and id, has the order of this moment.
-    pub(crate) fn open(&mut self, session: (String, String), at: u64) {
+    /// The session was opened: its buttons are placed anew.
+    pub(crate) fn open(&mut self, session: &(String, String), at: u64) {
         self.halve(at);
-        self.opened.insert(session, self.counts.clone());
+        self.held.remove(session);
     }
 
+    /// The palette of a session that has `app` in front, `None` for a program that we don't know.
     pub(crate) fn entries(
-        &self,
-        session: &(String, String),
+        &mut self,
+        session: (String, String),
+        app: Option<&str>,
         commands: &[PaletteCommand],
     ) -> Vec<PaletteEntry> {
-        let counts = self.opened.get(session).unwrap_or(&self.counts);
+        let fresh = || Held {
+            app: app.map(str::to_owned),
+            counts: self.counts.clone(),
+            places: HashMap::new(),
+        };
+        let held = match self.held.entry(session) {
+            Entry::Vacant(free) => free.insert(fresh()),
+            Entry::Occupied(held) => {
+                let held = held.into_mut();
+                // A command in a shell is in front for a moment, and the shell's buttons stay.
+                if app.is_some() && app != held.app.as_deref() {
+                    *held = fresh();
+                }
+                held
+            }
+        };
+        let mut new: Vec<&PaletteCommand> =
+            commands.iter().filter(|command| !held.places.contains_key(&command.id)).collect();
+        new.sort_by_key(|command| {
+            // Until it was used here, what the machine knows.
+            let count = held.counts.get(&command.id).copied();
+            let count = count.unwrap_or_else(|| command.used.saturating_mul(USE));
+            (std::cmp::Reverse(count), command.order)
+        });
+        for command in new {
+            held.places.insert(command.id.clone(), held.places.len());
+        }
         let mut entries: Vec<PaletteEntry> = commands
             .iter()
             .map(|command| {
@@ -53,18 +96,15 @@ impl Order {
                 PaletteEntry {
                     pinned,
                     hidden: self.hidden.contains(&command.id),
-                    row: !many || command.start || pinned || counts.contains_key(&command.id),
+                    row: !many || command.start || pinned || held.counts.contains_key(&command.id),
                     command: command.clone(),
                 }
             })
             .collect();
         entries.sort_by_key(|entry| {
-            let command = &entry.command;
-            let pin = self.pins.iter().position(|pin| *pin == command.id).unwrap_or(usize::MAX);
-            // Until it was used here, what the machine knows.
-            let count = counts.get(&command.id).copied();
-            let count = count.unwrap_or_else(|| command.used.saturating_mul(USE));
-            (entry.hidden, pin, std::cmp::Reverse(count), command.order)
+            let id = &entry.command.id;
+            let pin = self.pins.iter().position(|pin| pin == id).unwrap_or(usize::MAX);
+            (entry.hidden, pin, held.places.get(id).copied())
         });
         entries
     }
@@ -132,8 +172,8 @@ mod tests {
         PaletteCommand { id, name, hint, icon, does: Does::Run, order, used, start }
     }
 
-    fn ids(order: &Order, commands: &[PaletteCommand]) -> Vec<String> {
-        let entries = order.entries(&session(), commands);
+    fn ids(order: &mut Order, app: Option<&str>, commands: &[PaletteCommand]) -> Vec<String> {
+        let entries = order.entries(session(), app, commands);
         entries.into_iter().map(|e| e.command.id).collect()
     }
 
@@ -152,7 +192,7 @@ mod tests {
         order.pin("b".into(), true);
         order.move_pin("b", 0);
         order.hide("a".into(), true);
-        assert_eq!(ids(&order, &commands), ["b", "d", "c", "e", "a"]);
+        assert_eq!(ids(&mut order, None, &commands), ["b", "d", "c", "e", "a"]);
     }
 
     #[test]
@@ -160,37 +200,56 @@ mod tests {
         let commands = [command("often-once", 0, 0), command("lately", 1, 0)];
         let mut order = Order::default();
         (0..3).for_each(|_| order.used("often-once", 0, 1));
-        order.open(session(), 2);
+        order.open(&session(), 2);
+        assert_eq!(ids(&mut order, Some("shell"), &commands), ["often-once", "lately"]);
         (0..2).for_each(|_| order.used("lately", 0, 1 + 2 * HALVE));
         // What is on screen stays where it was.
-        assert_eq!(ids(&order, &commands), ["often-once", "lately"]);
-        order.open(session(), 2 + 2 * HALVE);
-        assert_eq!(ids(&order, &commands), ["lately", "often-once"]);
+        assert_eq!(ids(&mut order, Some("shell"), &commands), ["often-once", "lately"]);
+        order.open(&session(), 2 + 2 * HALVE);
+        assert_eq!(ids(&mut order, Some("shell"), &commands), ["lately", "often-once"]);
+    }
+
+    #[test]
+    fn buttons_keep_their_places_until_another_program_is_in_front() {
+        let mut order = Order::default();
+        let shell = [command("ls", 0, 0), command("git", 1, 0)];
+        assert_eq!(ids(&mut order, Some("shell"), &shell), ["ls", "git"]);
+        order.used("git", 0, 1);
+        // What `git` runs is in front for a moment, and then the shell again.
+        assert_eq!(ids(&mut order, None, &shell), ["ls", "git"]);
+        assert_eq!(ids(&mut order, Some("shell"), &shell), ["ls", "git"]);
+        // What shows later goes to the end, wherever the machine counts it.
+        let more = [command("ls", 0, 0), command("cd", 0, 9), command("git", 1, 0)];
+        assert_eq!(ids(&mut order, Some("shell"), &more), ["ls", "git", "cd"]);
+        assert_eq!(ids(&mut order, Some("claude"), &[command("mode", 0, 0)]), ["mode"]);
+        assert_eq!(ids(&mut order, Some("shell"), &more), ["cd", "git", "ls"]);
     }
 
     #[test]
     fn an_alias_is_in_the_row_once_it_is_used_and_starts_from_its_history() {
         let commands = [command("alias/gs", 0, 0), command("alias/ll", 1, 5)];
         let mut order = Order::default();
-        let row = |order: &Order| {
-            let entries = order.entries(&session(), &commands);
+        let row = |order: &mut Order| {
+            let entries = order.entries(session(), Some("shell"), &commands);
             entries.into_iter().map(|e| (e.command.id, e.row)).collect::<Vec<_>>()
         };
-        assert_eq!(row(&order), [("alias/ll".into(), false), ("alias/gs".into(), false)]);
+        assert_eq!(row(&mut order), [("alias/ll".into(), false), ("alias/gs".into(), false)]);
         order.used("alias/gs", 0, 1);
-        assert_eq!(row(&order), [("alias/ll".into(), false), ("alias/gs".into(), true)]);
+        order.open(&session(), 2);
+        assert_eq!(row(&mut order), [("alias/ll".into(), false), ("alias/gs".into(), true)]);
     }
 
     #[test]
     fn a_skill_is_in_the_row_once_it_is_used() {
         let commands = [command("codex/new", 0, 0), command("codex/skill/notes", 1, 0)];
         let mut order = Order::default();
-        let row = |order: &Order| {
-            let entries = order.entries(&session(), &commands);
+        let row = |order: &mut Order| {
+            let entries = order.entries(session(), Some("codex"), &commands);
             entries.into_iter().map(|e| e.row).collect::<Vec<_>>()
         };
-        assert_eq!(row(&order), [true, false]);
+        assert_eq!(row(&mut order), [true, false]);
         order.used("codex/skill/notes", 0, 1);
-        assert_eq!(row(&order), [true, true]);
+        order.open(&session(), 2);
+        assert_eq!(row(&mut order), [true, true]);
     }
 }

@@ -55,7 +55,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.viewmodel.compose.viewModel
 import to.kala.reach.R
 import to.kala.reach.design.IconAction
 import to.kala.reach.design.KalaButton
@@ -74,6 +76,8 @@ import to.kala.reach.ui.terminal.TerminalPane
 import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
+
+private class OpenSession(val commands: Commands) : ViewModel()
 
 @Composable
 fun SessionScreen(model: AppModel, ref: SessionRef) {
@@ -121,7 +125,9 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
             }
             return@Column
         }
-        val commands = remember(ref) { Commands(model, ref) }
+        // Kept while the session is on the back stack: a file or a page that was opened from it and
+        // closed again doesn't open the session anew, so the buttons keep their places.
+        val commands = viewModel { OpenSession(Commands(model, ref)) }.commands
         LaunchedEffect(session.commands, session.front) { commands.reload() }
         var palette by rememberSaveable { mutableStateOf(false) }
         Crossfade(terminal, Modifier.weight(1f), animationSpec = tween(Motion.SWAP_MS), label = "view") { shown ->
