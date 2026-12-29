@@ -393,7 +393,7 @@ fn a_session_takes_the_size_of_who_types() {
     let session = Session::start_as("sizes", |start| {
         start.size = kr_wire::TermSize { cols: 90, rows: 30 };
     });
-    let mut desk = session.attach("desk");
+    let mut desk = session.attach_as("desk", true);
     let mut phone = session.attach("phone");
     desk.sender.fits(kr_wire::TermSize { cols: 120, rows: 40 }, (0, 0)).unwrap();
     phone.sender.fits(kr_wire::TermSize { cols: 40, rows: 20 }, (0, 0)).unwrap();
@@ -404,4 +404,50 @@ fn a_session_takes_the_size_of_who_types() {
     assert!(phone.until("two\r\n").contains("20 40"));
     desk.type_in(1, "stty size; echo thr''ee\n");
     assert!(desk.until("three\r\n").contains("40 120"));
+}
+
+/// The size of the session. Asked on the screen's own connection, so the answer comes after what
+/// the screen said before. Output that is on the way is read past and lost.
+fn size(screen: &mut Screen) -> (u16, u16) {
+    let size = screen.conn.info().unwrap().size;
+    (size.cols, size.rows)
+}
+
+/// Says what fits, and returns the size that the session has then.
+fn fits(screen: &mut Screen, cols: u16, rows: u16) -> (u16, u16) {
+    screen.sender.fits(kr_wire::TermSize { cols, rows }, (0, 0)).unwrap();
+    size(screen)
+}
+
+#[test]
+fn a_session_that_only_one_phone_shows_takes_its_size_at_once() {
+    let session = Session::start_as("lone", |start| {
+        start.size = kr_wire::TermSize { cols: 90, rows: 30 };
+    });
+    let mut one = session.attach("one/screen");
+    // Opening is enough, and so are turning and the keyboard. The same phone's other screen is
+    // not somebody else.
+    assert_eq!(fits(&mut one, 40, 20), (40, 20));
+    assert_eq!(fits(&mut one, 80, 25), (80, 25));
+    let mut again = session.attach("one/other");
+    assert_eq!(fits(&mut again, 41, 21), (41, 21));
+    drop(again);
+
+    // With a second phone the size stays until somebody types.
+    let mut two = session.attach("two/screen");
+    assert_eq!(fits(&mut two, 50, 22), (41, 21));
+    assert_eq!(fits(&mut one, 60, 23), (41, 21));
+    two.type_in(1, "\n");
+    assert_eq!(size(&mut two), (50, 22));
+    drop(two);
+    until("the second phone is gone", || fits(&mut one, 61, 24) == (61, 24));
+
+    // And so it does with a window at the desk.
+    let mut desk = session.attach_as("desk", true);
+    assert_eq!(fits(&mut desk, 120, 40), (61, 24));
+    assert_eq!(fits(&mut one, 62, 25), (61, 24));
+    desk.type_in(1, "\n");
+    assert_eq!(size(&mut desk), (120, 40));
+    drop(desk);
+    until("the window is gone", || fits(&mut one, 63, 26) == (63, 26));
 }

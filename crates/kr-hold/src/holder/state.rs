@@ -73,6 +73,11 @@ impl Conn {
     }
 }
 
+/// The phone behind a screen, which is named "<phone>/<screen>".
+fn phone_of(screen: &str) -> &str {
+    screen.split_once('/').map_or(screen, |(phone, _)| phone)
+}
+
 struct Screen {
     id: String,
     accepted: u64,
@@ -225,8 +230,27 @@ impl State {
         if starts && self.owner.is_empty() {
             self.owner.clone_from(&who.client);
         }
-        // Only the screen that the terminal already follows changes it without typing.
-        if who.client == self.owner { self.resize((size, pixels)) } else { None }
+        // Without typing only the screen that the terminal already follows changes it, or a phone
+        // that is the only one to look: nobody else would see the session change.
+        if who.client == self.owner || self.only_phone(conn) {
+            self.resize((size, pixels))
+        } else {
+            None
+        }
+    }
+
+    /// Whether this is a phone, and neither a window at the desk nor another phone shows the
+    /// session.
+    fn only_phone(&self, conn: u64) -> bool {
+        let Some(who) = self.conns.get(&conn) else { return false };
+        // Somebody who says what fits and is no window is a phone, and attaches right after.
+        let elsewhere = |other: &Conn| {
+            !other.window
+                && other.at.is_some()
+                && other.fits.is_some()
+                && phone_of(&other.client) != phone_of(&who.client)
+        };
+        !who.window && !self.desk().window && !self.conns.values().any(elsewhere)
     }
 
     fn resize(&mut self, (size, pixels): (TermSize, (u16, u16))) -> Option<Resize> {
