@@ -129,20 +129,29 @@ struct WelcomeView: View {
                 .accessibilityLabel(line)
                 .accessibilityIdentifier("install-line")
 
-            Text("Type it as one line.").font(Type.note).foregroundStyle(.inkThird)
-            if !windows {
-                Button(wget ? "Use curl instead" : "No curl? Use wget") { wget.toggle() }
-                    .font(Type.note)
-                    .foregroundStyle(.sageText)
-                    .buttonStyle(PressStyle())
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("no-curl")
-            }
-
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Space.l) { carry }
                 VStack(alignment: .leading, spacing: 0) { carry }
             }
+
+            // Side by side, or one above the other when they don't fit.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.s) { small }
+                VStack(alignment: .leading, spacing: 0) { small }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var small: some View {
+        Text("Type it as one line.").font(Type.note).foregroundStyle(.inkThird)
+        if !windows {
+            Button(wget ? "Use curl instead" : "No curl? Use wget") { wget.toggle() }
+                .font(Type.note)
+                .foregroundStyle(.sageText)
+                .buttonStyle(PressStyle())
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("no-curl")
         }
     }
 
