@@ -90,22 +90,32 @@ async fn attach(
     let screen = Screen { id: format!("{}/{screen}", caller.key), size: Some(size) };
     if let Some(at) = at {
         let from = From::Offset(at);
-        let (client, news) = Client::attach(session, screen.clone(), from).await.ok()?;
+        let (client, mut news) = Client::attach(session, screen.clone(), from).await.ok()?;
         let info = client.info().await.ok()?;
         // Unless the holder doesn't have it any more.
         if (info.first..=info.next).contains(&at) {
-            return Some((client, news, Pump::new(at, info.size)));
+            let size = size_there(&mut news).await?;
+            return Some((client, news, Pump::new(at, size)));
         }
     }
     let (offset, drawn_at, bytes) = hub.snapshot(session).await?;
     let from = From::Offset(offset);
-    let (client, news) = Client::attach(session, screen, from).await.ok()?;
-    let info = client.info().await.ok()?;
+    let (client, mut news) = Client::attach(session, screen, from).await.ok()?;
     let mut pump = Pump::new(offset, drawn_at);
     pump.draw(offset, drawn_at, bytes);
-    // The holder may be ahead of the screen: a change of size that it doesn't show yet.
-    pump.resize(info.size);
+    // A change of size right at the offset, which the screen doesn't show yet.
+    pump.resize(size_there(&mut news).await?);
     Some((client, news, pump))
+}
+
+/// The size at the offset that was attached from. The holder says it before any output from there,
+/// and every later change in its place.
+async fn size_there(news: &mut mpsc::Receiver<News>) -> Option<TermSize> {
+    loop {
+        if let News::Size(size) = news.recv().await? {
+            return Some(size);
+        }
+    }
 }
 
 async fn type_in(mut from: Frames, client: Client, seen: watch::Sender<Option<u64>>) {
@@ -170,16 +180,14 @@ async fn show(
             }
         }
     }
-    // What is left, whatever the phone has drawn, and then the end. After a gap only a fresh
-    // screen can go on, and without one the rest is better left out than drawn wrong.
+    // What is left, whatever the phone has drawn, and then the end.
     if pump.behind
         && let Some((offset, size, bytes)) = hub.snapshot(session).await
     {
         pump.draw(offset, size, bytes);
     }
-    if pump.behind {
-        pump.clear();
-    }
+    // No fresh screen to be had: the session is gone.
+    pump.skip();
     while let Some(frame) = pump.frame(true) {
         if frames.send(frame).await.is_err() {
             return;
@@ -276,6 +284,18 @@ impl Pump {
     fn clear(&mut self) {
         self.pieces.clear();
         self.held = 0;
+    }
+
+    /// Goes on after a gap without a screen to draw: from an empty one that says what happened, so
+    /// that the newest output is seen and none of it is taken to follow what came before.
+    fn skip(&mut self) {
+        let kept = self.pieces.iter().find_map(|piece| match piece {
+            Piece::Bytes { offset, .. } => Some(*offset),
+            Piece::Size(..) => None,
+        });
+        if let Some(offset) = kept.filter(|_| self.behind) {
+            self.draw(offset, self.size, b"\x1bc[Some output was skipped here.]\r\n".to_vec());
+        }
     }
 
     /// Takes a fresh screen that shows the output up to `offset`, and goes on from there.
@@ -428,5 +448,12 @@ mod tests {
         }
         pump.draw(offset - 2 * BEHIND as u64, SIZE, Vec::new());
         assert!(pump.behind);
+
+        // Without a screen, the newest output still arrives, after a note.
+        pump.skip();
+        let (mut at, mut screen) = (0, Vec::new());
+        drawn(&mut pump, &mut at, &mut screen);
+        assert_eq!(at, offset);
+        assert!(!screen.is_empty() && !pump.behind);
     }
 }

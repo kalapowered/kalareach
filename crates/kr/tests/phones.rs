@@ -180,16 +180,19 @@ fn mark(tag: &str) -> String {
 const ENTER: &str = if cfg!(unix) { "\n" } else { "\r" };
 
 /// What a terminal stream says, until the output holds `wanted`.
+/// Reads until `wanted` shows, and returns the offset of the next byte.
 async fn until(from: &mut Frames, wanted: &str, seen: &mut Vec<u8>) -> u64 {
     loop {
         let frame = timeout(SOON, from.term()).await.unwrap().unwrap().unwrap();
-        let (offset, bytes) = match frame {
-            Term::Output { offset, bytes } | Term::Snapshot { offset, bytes } => (offset, bytes),
+        let (next, bytes) = match frame {
+            Term::Output { offset, bytes } => (offset + bytes.len() as u64, bytes),
+            // A screen is not output: it says where the output goes on.
+            Term::Snapshot { offset, bytes } => (offset, bytes),
             _ => continue,
         };
         seen.extend(&bytes);
         if String::from_utf8_lossy(seen).contains(wanted) {
-            return offset + bytes.len() as u64;
+            return next;
         }
     }
 }
