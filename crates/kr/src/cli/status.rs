@@ -6,7 +6,7 @@ use super::out::{self, Tone, clean, paint};
 use crate::hub::client::Main;
 use crate::hub::{FromMain, Listed, Status, ToMain, now};
 use crate::paths;
-use kr_wire::{Phone, SessionState};
+use kr_wire::{Phone, Session, SessionKind, SessionState};
 use std::fmt::Write;
 use std::process::ExitCode;
 
@@ -36,7 +36,7 @@ fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
     let mut text = String::new();
     let machine = &status.machine;
     let on = paint("on", Tone::Good, colours);
-    let _ = writeln!(text, "KalaReach is {on} on {}.", clean(&machine.name));
+    let _ = writeln!(text, "KalaReach is {on}.");
 
     if status.phones.is_empty() {
         let _ = writeln!(text, "\nNo phone can get in yet. Type kr pair to add one.");
@@ -51,7 +51,7 @@ fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
     }
 
     if status.sessions.is_empty() {
-        let _ = writeln!(text, "\nNothing runs here. Type kr for a new session.");
+        let _ = writeln!(text, "\nNothing runs here. Type kr to start a session.");
     } else {
         let _ = writeln!(text, "\nSessions");
         let rows: Vec<[String; 4]> =
@@ -67,8 +67,8 @@ fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
                 let session = &listed.session;
                 let window = if session.window { "in a window" } else { "no window" };
                 let more = format!(
-                    "started {} ago, {window}, {}x{}, id {}",
-                    out::length(now.saturating_sub(session.started)),
+                    "started {}, {window}, {}x{}, id {}",
+                    ago(session.started, now),
                     session.size.cols,
                     session.size.rows,
                     session.id,
@@ -84,10 +84,11 @@ fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
         .find(|listed| matches!(listed.session.state, SessionState::NeedsYou { .. }));
     if let Some(waits) = waits {
         let n = waits.number;
-        let _ = writeln!(text, "\nAnswer on your phone, or here with kr open {n}.");
+        let _ = writeln!(text, "\nAnswer on your phone, or type kr open {n}.");
     }
     if details {
-        let _ = writeln!(text, "\nkr {} on {}", machine.version, clean(&machine.system));
+        let _ = writeln!(text, "\nYour phone calls this computer {}.", clean(&machine.name));
+        let _ = writeln!(text, "kr {} on {}", machine.version, clean(&machine.system));
         if !machine.id.is_empty() {
             let _ = writeln!(text, "This computer's key: {}", machine.id);
         }
@@ -98,28 +99,63 @@ fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
 
 fn row(listed: &Listed, home: &str, now: u64) -> [String; 4] {
     let session = &listed.session;
+    let name = if at_the_prompt(session) { "Shell".to_owned() } else { clean(&session.title) };
+    [
+        listed.number.to_string(),
+        out::fit(&name, 24),
+        out::fit(&out::folder(&clean(&session.folder), home), 32),
+        out::fit(&doing(session, now), 60),
+    ]
+}
+
+/// A shell that waits for a command.
+fn at_the_prompt(session: &Session) -> bool {
+    session.app.as_deref() == Some("shell")
+        && !matches!(session.state, SessionState::Working { .. })
+}
+
+/// What a session does, in words.
+fn doing(session: &Session, now: u64) -> String {
     let line = clean(&session.line);
-    let ago = |since: u64| out::length(now.saturating_sub(since));
-    let state = match session.state {
-        SessionState::Idle if line.is_empty() => format!("quiet for {}", ago(session.active)),
-        SessionState::Idle => format!("{line}, {} ago", ago(session.active)),
-        SessionState::Working { since } => format!("working for {}", ago(since)),
+    let agent = session.kind == SessionKind::Agent;
+    // How long, once it says something: "for 0 s" says nothing.
+    let for_long = |since: u64, from: u64| match now.saturating_sub(since) {
+        length if length < from => String::new(),
+        length => format!(" for {}", out::length(length)),
+    };
+    match session.state {
+        SessionState::Idle if !line.is_empty() => {
+            format!("{line} {}", ago(session.active, now))
+        }
+        SessionState::Idle if agent => "ready".to_owned(),
+        SessionState::Idle if at_the_prompt(session) => {
+            format!("nothing running{}", for_long(session.active, 60_000))
+        }
+        SessionState::Idle => "open".to_owned(),
+        SessionState::Working { since } if agent => format!("working{}", for_long(since, 10_000)),
+        SessionState::Working { since } => format!("running{}", for_long(since, 10_000)),
         SessionState::NeedsYou { since } => {
             let what = line.strip_prefix("Waits for you: ").unwrap_or(&line);
-            format!("needs you for {}: {what}", ago(since))
+            let colon = if what.is_empty() { "" } else { ": " };
+            format!("needs you{}{colon}{what}", for_long(since, 10_000))
+        }
+        // A command's line says which one it was.
+        SessionState::Finished { at, .. } if !agent && !line.is_empty() => {
+            format!("{line} {}", ago(at, now))
         }
         SessionState::Finished { at, failed } => {
             let how = if failed { "failed" } else { "finished" };
-            format!("{how} {} ago", ago(at))
+            format!("{how} {}", ago(at, now))
         }
-        SessionState::Unknown => format!("started {} ago", ago(session.started)),
-    };
-    [
-        listed.number.to_string(),
-        out::fit(&clean(&session.title), 24),
-        out::fit(&out::folder(&clean(&session.folder), home), 32),
-        out::fit(&state, 60),
-    ]
+        SessionState::Unknown => format!("started {}", ago(session.started, now)),
+    }
+}
+
+fn ago(then: u64, now: u64) -> String {
+    match now.saturating_sub(then) {
+        ..60_000 => "just now".to_owned(),
+        length => format!("{} ago", out::length(length)),
+    }
 }
 
 fn tone(state: SessionState) -> Tone {
@@ -135,32 +171,32 @@ fn tone(state: SessionState) -> Tone {
 fn seen(phone: &Phone, now: u64) -> String {
     match phone.seen {
         _ if phone.here => "connected now".to_owned(),
-        Some(seen) => format!("last here {} ago", out::length(now.saturating_sub(seen))),
-        None => format!("added {} ago", out::length(now.saturating_sub(phone.paired))),
+        Some(seen) => format!("last here {}", ago(seen, now)),
+        None => format!("added {}", ago(phone.paired, now)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kr_wire::{Machine, MachineSettings, Os, Session, SessionKind, TermSize};
+    use kr_wire::{Machine, MachineSettings, Os, TermSize};
 
     const NOW: u64 = 100_000_000_000;
 
-    fn session(title: &str, folder: &str, state: SessionState, line: &str) -> Session {
+    fn session(app: &str, title: &str, folder: &str, state: SessionState, line: &str) -> Session {
         Session {
             id: "a1b2c3d4e5f6".to_owned(),
             title: title.to_owned(),
-            app: None,
+            app: (!app.is_empty()).then(|| app.to_owned()),
             front: 1,
             folder: folder.to_owned(),
             state,
             line: line.to_owned(),
-            kind: SessionKind::Shell,
+            kind: if app == "claude" { SessionKind::Agent } else { SessionKind::Shell },
             window: true,
             size: TermSize { cols: 120, rows: 40 },
             started: NOW - 7_200_000,
-            active: NOW - 90_000,
+            active: NOW - 5_000,
             commands: Vec::new(),
             can_queue: false,
         }
@@ -186,6 +222,7 @@ mod tests {
                 Listed {
                     number: 1,
                     session: session(
+                        "claude",
                         "Claude Code",
                         "/Users/riley/code/shop",
                         needs,
@@ -194,11 +231,17 @@ mod tests {
                 },
                 Listed {
                     number: 2,
-                    session: session("cargo build", "/Users/riley/code/kr", working, "cargo build"),
+                    session: session(
+                        "",
+                        "cargo build",
+                        "/Users/riley/code/kr",
+                        working,
+                        "cargo build",
+                    ),
                 },
                 Listed {
                     number: 3,
-                    session: session("zsh", "/Users/riley", SessionState::Idle, ""),
+                    session: session("shell", "zsh", "/Users/riley", SessionState::Idle, ""),
                 },
             ],
             asks: Vec::new(),
@@ -212,17 +255,17 @@ mod tests {
             }],
         };
         let expected = "\
-KalaReach is on on Studio Mac.
+KalaReach is on.
 
 Phones that can get in
   Riley's iPhone   connected now
 
 Sessions
   1  Claude Code  ~/code/shop  needs you for 40 s: npm install
-  2  cargo build  ~/code/kr    working for 3 min
-  3  zsh          ~            quiet for 1 min
+  2  cargo build  ~/code/kr    running for 3 min
+  3  Shell        ~            nothing running
 
-Answer on your phone, or here with kr open 1.
+Answer on your phone, or type kr open 1.
 ";
         assert_eq!(draw(&status, false, NOW, false), expected);
     }

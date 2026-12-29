@@ -16,7 +16,7 @@ use std::process::ExitCode;
 const HELP: &str = "\
 KalaReach: your terminals, on your phone.
 
-  kr                     a new session in this terminal
+  kr                     start a session here
   kr status              what runs here, and which phones can get in
   kr pair                add a phone
   kr remove <phone>      take a phone's access away
