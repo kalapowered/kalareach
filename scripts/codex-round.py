@@ -538,7 +538,7 @@ def plan(r):
         "is there. Don't ask me anything: give me your final proposed plan now, in two short steps."
     )
     ask = r.asked("permission")
-    assert ask["what"]["title"] == "Implement this plan?", ask
+    assert ask["what"]["title"] == "Implement this plan", ask
     wait("the question at the desk", lambda: "Implement this plan?" in screen(), 30)
     r.answer(ask, {"is": "allow"})
 

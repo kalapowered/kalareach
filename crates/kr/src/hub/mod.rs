@@ -224,8 +224,8 @@ fn wanted(title: &str, detail: &str) -> String {
         };
         return format!("{verb} {}{more}", name.to_string_lossy());
     }
-    // A title that asks says enough.
-    if first.is_empty() || title.ends_with('?') {
+    // A plan's first line is a heading, which says less than the title does.
+    if first.is_empty() || title.ends_with("this plan") {
         title.to_owned()
     } else {
         format!("{title}: {first}")
@@ -983,7 +983,7 @@ mod tests {
         assert_eq!(wanted("Run a command", "npm install\nnpm test"), "npm install");
         assert_eq!(wanted("Write a file", "/home/riley/notes.txt"), "Write notes.txt");
         assert_eq!(wanted("Edit files", "/w/a.rs\n/w/b.rs"), "Edit a.rs and 1 more");
-        assert_eq!(wanted("Start on this plan?", "1. Look\n2. Do"), "Start on this plan?");
+        assert_eq!(wanted("Start on this plan", "1. Look\n2. Do"), "Start on this plan");
         assert_eq!(wanted("Search the web", "rust"), "Search the web: rust");
     }
 }

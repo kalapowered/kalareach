@@ -769,7 +769,7 @@ impl Follow {
             .is_some_and(|thread| thread.settings["collaborationMode"]["mode"] == "plan");
         let Some(plan) = self.plan.take().filter(|_| planning) else { return };
         let what = AskWhat::Permission {
-            title: "Implement this plan?".into(),
+            title: "Implement this plan".into(),
             // Whole: the hub cuts what is too long to show, and then takes "Allow" away.
             detail: plan,
             why: None,

@@ -48,7 +48,7 @@ pub fn what(tool: &str, input: &Value, suggestions: &Value) -> AskWhat {
         }
         "WebFetch" => ("Open a web page".to_owned(), field("url")),
         "WebSearch" => ("Search the web".to_owned(), field("query")),
-        "ExitPlanMode" => ("Start on this plan?".to_owned(), field("plan")),
+        "ExitPlanMode" => ("Start on this plan".to_owned(), field("plan")),
         _ => match tool.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
             Some((server, name)) => (format!("Use {server}"), format!("{name} {input}")),
             None => (format!("Use {tool}"), input.to_string()),

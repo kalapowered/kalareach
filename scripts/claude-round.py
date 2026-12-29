@@ -620,7 +620,7 @@ def plan(r):
     time.sleep(3)
     ask = r.ask_for("Plan to create plan.txt holding the word hi. Keep the plan to one line and "
                     "present it at once, without exploring.")
-    check(ask["what"]["title"] == "Start on this plan?", ask["what"])
+    check(ask["what"]["title"] == "Start on this plan", ask["what"])
     got = r.answer(ask, **{"is": "allow", "always": "edits"})
     check(got["got"] == "done", f"approve: {got}")
     r.wait("file", lambda: r.exists("plan.txt"), 60)
