@@ -24,6 +24,15 @@ struct PairView: View {
 
     private var busy: Bool { step != nil && failure == nil }
     private var typing: Bool { focused || byHand || link != nil }
+    /// The code in what the field holds, without the dash or the link that it was copied with. The
+    /// field itself is left alone: putting text into it while someone types loses keys.
+    private var letters: String {
+        var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().hasPrefix(Brand.pairScheme + ":") {
+            text = String(text.drop { $0 != ":" }.dropFirst())
+        }
+        return String(text.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(8))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -41,7 +50,7 @@ struct PairView: View {
                         fromLink(link)
                     } else {
                         if !typing { viewfinder.transition(.opacity) }
-                        CodeSlots(typed: typed, focused: focused)
+                        CodeSlots(typed: letters, focused: focused)
                             .overlay { field }
                         if typing {
                             PasteButton(payloadType: String.self) { strings in
@@ -151,8 +160,8 @@ struct PairView: View {
             .disabled(busy)
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
-            .onChange(of: typed) { _, new in clean(new) }
-            .onSubmit { if typed.count == 8 { pairTyped() } }
+            .onChange(of: letters) { _, new in if new.count == 8, step == nil { pairTyped() } }
+            .onSubmit { if letters.count == 8 { pairTyped() } }
     }
 
     /// The digits, so that a code is typed without switching keyboards. No code has a zero.
@@ -160,7 +169,7 @@ struct PairView: View {
         HStack(spacing: 4) {
             ForEach(1..<10, id: \.self) { digit in
                 Button {
-                    if typed.count < 8 { typed.append("\(digit)") }
+                    if letters.count < 8 { typed.append("\(digit)") }
                 } label: {
                     Text("\(digit)")
                         .font(.title3)
@@ -247,19 +256,9 @@ struct PairView: View {
         }
     }
 
-    private func clean(_ new: String) {
-        var text = new.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.lowercased().hasPrefix(Brand.pairScheme + ":") {
-            text = String(text.drop { $0 != ":" }.dropFirst())
-        }
-        let letters = String(text.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(8))
-        if letters != new { typed = letters; return }
-        if letters.count == 8, step == nil { pairTyped() }
-    }
-
     private func pairTyped() {
         byHand = true
-        pair(typed)
+        pair(letters)
     }
 
     private func found(_ text: String) {
