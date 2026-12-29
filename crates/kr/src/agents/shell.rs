@@ -272,10 +272,13 @@ impl Shell {
     }
 
     /// A password is asked for, so the running command waits.
-    pub fn asks(&mut self, cx: &Cx, asks: bool) {
+    pub fn asks(&mut self, cx: &Cx, asks: bool, alone: bool) {
         if let Some(run) = &self.run {
             run.asks(cx, &self.links, asks);
-            cx.commands(self.palette(cx));
+            // A program in front, such as ssh, keeps its own buttons.
+            if alone {
+                cx.commands(self.palette(cx));
+            }
         }
     }
 

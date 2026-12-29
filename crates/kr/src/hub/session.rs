@@ -865,7 +865,7 @@ impl Task {
     /// A password question began or ended: the session waits for the person, or goes on.
     fn tell_question(&mut self) {
         let open = self.question.open();
-        self.shell.asks(&self.cx, open.is_some());
+        self.shell.asks(&self.cx, open.is_some(), self.over.is_none());
         self.cx.hub.update(&self.cx.session, |live| live.password = open);
         self.changed();
     }
@@ -1302,7 +1302,8 @@ impl Task {
         // before the password line sends it this way, and so does one that hasn't heard of the
         // question yet. It may not have been noticed here either, so the terminal is asked.
         // Stop types no words.
-        let stop = matches!(&act, Act::Run { command, .. } if command == "shell/stop");
+        let stop = matches!(&act, Act::Run { command, .. }
+            if command == "shell/stop" || command == "screen/stop");
         if matches!(act, Act::Say { .. } | Act::Run { .. })
             && !stop
             && (self.question.open().is_some()

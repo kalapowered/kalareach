@@ -99,10 +99,11 @@ impl Front {
         }
     }
 
-    /// The running command asks for a password, or no longer does.
-    pub fn asks(&mut self, cx: &Cx, asks: bool) {
+    /// The running command asks for a password, or no longer does. `alone`: nothing is in front of
+    /// the shell, so the buttons are the shell's.
+    pub fn asks(&mut self, cx: &Cx, asks: bool, alone: bool) {
         if let Front::Shell(shell) = self {
-            shell.asks(cx, asks);
+            shell.asks(cx, asks, alone);
         }
     }
 
