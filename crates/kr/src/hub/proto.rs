@@ -77,9 +77,27 @@ pub enum FromMain {
     Unknown,
 }
 
+/// Whether the main process keeps the computer awake, and if not, why.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Staying {
+    /// It sleeps as usual, as there is no phone that could want it.
+    #[default]
+    NoPhone,
+    /// Awake while plugged in.
+    PluggedIn,
+    /// Awake on battery too.
+    Always,
+    /// It isn't plugged in, and staying awake then wasn't asked for.
+    OnBattery,
+    /// The system wouldn't have it.
+    Cannot,
+}
+
 /// What `kr status` shows.
 #[derive(Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default)]
+    pub awake: Staying,
     pub machine: Machine,
     pub sessions: Vec<Listed>,
     pub asks: Vec<Ask>,

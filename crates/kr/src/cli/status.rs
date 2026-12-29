@@ -4,7 +4,7 @@
 
 use super::out::{self, Tone, clean, paint};
 use crate::hub::client::{self, Main};
-use crate::hub::{FromMain, Listed, Status, ToMain, now};
+use crate::hub::{FromMain, Listed, Status, Staying, ToMain, now};
 use crate::{paths, update};
 use kr_wire::{Phone, Session, SessionKind, SessionState};
 use std::fmt::Write;
@@ -83,7 +83,17 @@ fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
         let _ = writeln!(text, "\nAnswer on your phone, or type kr open {n}.");
     }
     if details {
-        let _ = writeln!(text, "\nYour phone calls this computer {}.", clean(&machine.name));
+        let awake = match status.awake {
+            Staying::NoPhone => "This computer may sleep as usual, as no phone can get in yet.",
+            Staying::PluggedIn => "Stays awake while plugged in, so your phone can reach it.",
+            Staying::Always => "Stays awake, on battery too, so your phone can reach it.",
+            Staying::OnBattery => {
+                "May sleep, as it runs on battery. The app on your phone can change that."
+            }
+            Staying::Cannot => "May sleep: KalaReach couldn't keep it awake.",
+        };
+        let _ = writeln!(text, "\n{awake}");
+        let _ = writeln!(text, "Your phone calls this computer {}.", clean(&machine.name));
         let source = update::FROM_SOURCE;
         let system = clean(&machine.system);
         let _ = writeln!(text, "kr {}{source} on {system}", machine.version);
@@ -223,6 +233,7 @@ mod tests {
         let needs = SessionState::NeedsYou { since: NOW - 40_000 };
         let working = SessionState::Working { since: NOW - 180_000 };
         let status = Status {
+            awake: Staying::default(),
             machine: Machine {
                 id: String::new(),
                 name: "Studio Mac".to_owned(),

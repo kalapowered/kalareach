@@ -3,15 +3,15 @@
 //! `kr main`: the one main process of this person. It can be killed at any moment and goes on where
 //! it was, because what it knows about a session is kept by the session's holder.
 
-use super::{Hub, attach, list, log, settings, start};
+use super::{Hub, Staying, attach, list, log, settings, start};
 use crate::{agents, link, paths, push, shell, system, update};
-use kr_wire::{Event, Machine, MachineSettings, SessionState};
+use kr_wire::{Event, Machine, MachineSettings};
 use std::fs::File;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until};
 
 pub fn main() -> ExitCode {
     #[cfg(windows)]
@@ -192,33 +192,54 @@ fn stop_asked() -> std::io::Result<impl Future<Output = ()>> {
     })
 }
 
-/// Keeps the computer awake while something runs or waits for an answer.
+/// Keeps the computer awake so that a phone can reach it at any time: on mains power for as long
+/// as a phone is paired, busy or not, and on battery only if the person asked for that.
 async fn stay_awake(hub: Arc<Hub>) {
+    let Some(link) = hub.link() else { return };
+    let mut paired_now = link.new_phones();
     let mut awake: Option<(bool, system::Awake)> = None;
     let (mut now, mut changes) = hub.watch();
     loop {
-        let busy = now.sessions.iter().any(|session| {
-            matches!(session.state, SessionState::Working { .. } | SessionState::NeedsYou { .. })
-        });
-        let on_battery = now.machine.settings.awake_on_battery;
-        // Whoever unplugs a laptop sends no word, so it is looked up now and then while something
-        // runs. The Mac's tool sees to that itself.
-        let look_again = !cfg!(target_os = "macos") && busy && !on_battery;
-        let next = Instant::now() + Duration::from_secs(60);
-        match (busy && (on_battery || !system::on_battery_now()), &awake) {
-            (true, Some((as_set, _))) if *as_set == on_battery => {}
-            (true, _) => awake = system::keep_awake(on_battery).map(|awake| (on_battery, awake)),
-            (false, _) => awake = None,
+        let on_battery_too = now.machine.settings.awake_on_battery;
+        let stale = |(as_set, awake): &mut (bool, system::Awake)| {
+            *as_set != on_battery_too || !awake.holds()
+        };
+        if awake.as_mut().is_some_and(stale) {
+            awake = None;
         }
+        let state = if link.phones().is_empty() {
+            Staying::NoPhone
+        } else if !on_battery_too && system::on_battery_now() {
+            Staying::OnBattery
+        } else {
+            if awake.is_none() {
+                awake = system::keep_awake(on_battery_too).map(|awake| (on_battery_too, awake));
+                // Long enough for a tool that isn't let in to have ended.
+                sleep(Duration::from_millis(500)).await;
+            }
+            let holds = awake.as_mut().is_some_and(|(_, awake)| awake.holds());
+            match (holds, on_battery_too) {
+                (false, _) => Staying::Cannot,
+                (true, true) => Staying::Always,
+                (true, false) => Staying::PluggedIn,
+            }
+        };
+        if !matches!(state, Staying::PluggedIn | Staying::Always) {
+            awake = None;
+        }
+        hub.set_awake(state);
+        // Whoever unplugs a laptop or removes a phone sends no word, so it is looked at once a
+        // minute.
+        let next = Instant::now() + Duration::from_secs(60);
         loop {
             tokio::select! {
                 change = changes.recv() => match change {
-                    Ok(Event::Session { .. } | Event::Ended { .. } | Event::Machine { .. }) => break,
+                    Ok(Event::Machine { .. }) | Err(RecvError::Lagged(_)) => break,
                     Ok(_) => {}
-                    Err(RecvError::Lagged(_)) => break,
                     Err(RecvError::Closed) => return,
                 },
-                () = sleep_until(next), if look_again => break,
+                Ok(_) = paired_now.recv() => break,
+                () = sleep_until(next) => break,
             }
         }
         (now, changes) = hub.watch();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! Keeping the computer awake while something runs, with a power request. Windows drops it when the
+//! Keeping the computer awake so that a phone can reach it, with a power request. Windows drops it when the
 //! process ends, so a crash never leaves the computer awake for good.
 
 use super::owned;
@@ -19,6 +19,12 @@ use windows_sys::Win32::System::Threading::{
 pub struct Awake {
     /// Closing it ends the request.
     _request: OwnedHandle,
+}
+
+impl Awake {
+    pub fn holds(&mut self) -> bool {
+        true
+    }
 }
 
 /// The caller looks with `on_battery_now` whether that is wanted: the request holds on battery too.

@@ -42,7 +42,8 @@ pub enum Os {
 #[serde(default)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MachineSettings {
-    /// Keep a laptop awake on battery while something runs. Off unless the person asks for it.
+    /// Keep a laptop awake on battery too, so that a phone can reach it. Off unless the person
+    /// asks for it. On mains power it stays awake without this.
     pub awake_on_battery: bool,
 }
 

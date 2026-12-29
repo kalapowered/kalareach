@@ -29,7 +29,7 @@ mod talk;
 mod watch;
 
 pub use asks::{AskTicket, Reply};
-pub use proto::{FromMain, Listed, Status, ToMain};
+pub use proto::{FromMain, Listed, Status, Staying, ToMain};
 pub use run::main;
 pub use session::{Cx, Done, Hook, HookReply, Mail, now};
 
@@ -84,6 +84,8 @@ struct State {
     before: Vec<list::Entry>,
     /// Sessions whose holder went without a word. They stay in the list until the next reboot.
     lost: Vec<list::Entry>,
+    /// Whether the computer is kept awake.
+    awake: Staying,
     /// The last sessions that ended. Their holders linger for a moment and are not taken in again.
     ended: Vec<String>,
     /// Sessions of windows that have taken the place of a restored one. Each takes one.
@@ -231,6 +233,7 @@ impl Hub {
             before: Vec::new(),
             lost: Vec::new(),
             ended: Vec::new(),
+            awake: Staying::default(),
             stood_for: BTreeSet::new(),
         };
         Arc::new(Hub {
@@ -386,7 +389,13 @@ impl Hub {
             .map(|live| Listed { number: live.number, session: live.info.clone() })
             .collect();
         sessions.sort_by_key(|listed| listed.number);
-        Status { machine: state.machine.clone(), sessions, asks: state.asks.open(), phones }
+        // The last phone may have been removed a moment ago.
+        let awake = if phones.is_empty() { Staying::NoPhone } else { state.awake };
+        Status { awake, machine: state.machine.clone(), sessions, asks: state.asks.open(), phones }
+    }
+
+    fn set_awake(&self, awake: Staying) {
+        self.state().awake = awake;
     }
 
     fn remember(&self, saved: &list::Saved) {
