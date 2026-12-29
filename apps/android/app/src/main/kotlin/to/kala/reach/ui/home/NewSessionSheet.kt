@@ -71,6 +71,11 @@ import to.kala.reach.model.NewSession
 import to.kala.reach.model.Words
 import uniffi.kr_core.MachineCard
 import uniffi.kr_core.MachineLink
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import to.kala.reach.design.FolderText
+import uniffi.kr_core.Trouble
 
 @Composable
 fun NewSessionSheet(model: AppModel, request: NewSession) {
@@ -81,7 +86,7 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
     // What was asked for, else what was started here last (the empty string is the shell), else the first agent.
     var app by remember(request, machine) {
         val last = machine?.let(model.prefs::lastApp)
-        val usual = if (last != null) last.ifEmpty { null } else machine?.let(model::card)?.apps?.firstOrNull()?.id
+        val usual = if (last != null) last.ifEmpty { null } else machine?.let(model::card)?.apps?.firstOrNull { it.agent }?.id
         mutableStateOf(request.app ?: usual)
     }
     var folder by remember(machine) { mutableStateOf(machine?.let(model.prefs::lastFolder)) }
@@ -90,7 +95,9 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
     // What the machine no longer has counts as a plain terminal, in the list and in what is asked for.
     val chosen = card?.apps?.firstOrNull { it.id == app }
 
-    KalaSheet(onDismiss = { model.newSession = null }, state = sheet) {
+    val haptics = LocalHapticFeedback.current
+    // Never up to the status bar: the sheet stays a sheet.
+    KalaSheet(onDismiss = { model.newSession = null }, state = sheet, modifier = Modifier.statusBarsPadding()) {
         Column(Modifier.navigationBarsPadding()) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Text(
@@ -105,26 +112,31 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
                         Folders(model, card, folder) { folder = it }
                         SectionLabel(stringResource(R.string.start))
                         Starts(card, chosen?.id) { app = it }
-                        if (card.machine.canShowWindows) {
-                            SwitchRow(
-                                stringResource(R.string.open_window),
-                                stringResource(R.string.open_window_note, card.machine.name),
-                                window,
-                            ) {
-                                window = it
-                                model.prefs.openWindow = it
-                            }
-                        }
                     }
                 }
             }
             val id = machine
             if (card != null && id != null) {
+                // The window choice and the button stay in view, however long the list above is.
+                if (card.machine.canShowWindows) {
+                    SwitchRow(
+                        stringResource(R.string.open_window),
+                        stringResource(R.string.open_window_note, card.machine.name),
+                        window,
+                    ) {
+                        window = it
+                        model.prefs.openWindow = it
+                    }
+                }
                 KalaButton(
                     chosen?.let { stringResource(R.string.start_named, it.name) } ?: stringResource(R.string.new_terminal),
-                    { model.startSession(id, chosen?.id, folder, window) },
+                    {
+                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                        model.startSession(id, chosen?.id, folder, window)
+                    },
                     Modifier.fillMaxWidth().padding(horizontal = Space.page, vertical = Space.s).testTag("start"),
-                    enabled = !model.starting && card.link == MachineLink.Connected,
+                    enabled = model.starting == null && card.link == MachineLink.Connected,
+                    busy = model.starting == id,
                 )
             }
         }
@@ -187,7 +199,11 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
             return@LaunchedEffect
         }
         delay(150)
-        runCatching { model.core.folders(id, like) }.onSuccess { found = it }
+        found = try {
+            model.core.folders(id, like)
+        } catch (e: Trouble) {
+            emptyList()
+        }
     }
     SectionLabel(stringResource(R.string.folder))
     val home = card.machine.home
@@ -216,17 +232,18 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
                     .selectable(on, role = Role.RadioButton) {
                         onSelect(path)
                         // While browsing, a tap goes into the folder.
-                        if (typing) browse("${Words.folder(path, home)}/")
+                        if (typing) {
+                            // The rows of the folder that was left can't be tapped by mistake.
+                            found = emptyList()
+                            browse("${Words.folder(path, home)}/")
+                        }
                     }
                     .heightIn(min = 48.dp)
                     .padding(horizontal = Space.page),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.width(28.dp)) { if (on) Icon(Icons.Rounded.Check, null, tint = p.sageText) }
-                Text(
-                    Words.folder(path, home), Modifier.weight(1f), style = Type.mono, maxLines = 1,
-                    overflow = TextOverflow.StartEllipsis,
-                )
+                FolderText(Words.folder(path, home), Type.mono, Modifier.weight(1f))
                 if (path == model.prefs.lastFolder(id)) {
                     Text(stringResource(R.string.used_last), style = Type.footnote, color = p.inkThird)
                 }
@@ -247,16 +264,21 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
     }
 }
 
+private const val AT_FIRST = 6
+
 private data class Start(val id: String?, val name: String, val hint: String)
 
-/** The programs of this machine, two in a row, with nothing off screen. */
+/** The programs of this machine, two in a row: the six most used, and the rest behind More. */
 @Composable
 private fun Starts(card: MachineCard, selected: String?, onSelect: (String?) -> Unit) {
     val p = kala
-    val terminal = stringResource(R.string.terminal)
-    // The agents, then a plain terminal, then the rest, so that the common ones are seen at once.
-    val (agents, others) = card.apps.partition { it.agent }
-    val choices = agents.map { Start(it.id, it.name, it.hint) } + Start(null, terminal, "") + others.map { Start(it.id, it.name, it.hint) }
+    var all by remember(card.machine.id) { mutableStateOf(false) }
+    val terminal = Start(null, stringResource(R.string.terminal), "")
+    // The machine's apps come with the most used first. A plain terminal is always among the six.
+    val apps = card.apps.map { Start(it.id, it.name, it.hint) }
+    var few = apps.take(AT_FIRST - 1)
+    if (selected != null && few.none { it.id == selected }) few = few.dropLast(1) + apps.filter { it.id == selected }
+    val choices = (if (all) apps else few) + terminal
     Column(Modifier.padding(horizontal = Space.page), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         for (pair in choices.chunked(2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
@@ -284,5 +306,8 @@ private fun Starts(card: MachineCard, selected: String?, onSelect: (String?) -> 
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
+    }
+    if (!all && apps.size > few.size) {
+        TextAction(stringResource(R.string.more), { all = true }, Modifier.padding(horizontal = Space.s))
     }
 }

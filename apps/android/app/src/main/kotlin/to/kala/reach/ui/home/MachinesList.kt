@@ -83,6 +83,8 @@ import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.InstalledApp
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 
 private const val FOLD_OVER = 5
 
@@ -207,7 +209,8 @@ private fun Paired(model: AppModel, card: MachineCard) {
     Offer(
         stringResource(R.string.is_paired, card.machine.name),
         app?.let { stringResource(R.string.start_named, it.name) } ?: stringResource(R.string.new_terminal),
-        enabled = card.link == MachineLink.Connected && !model.starting,
+        enabled = card.link == MachineLink.Connected && model.starting == null,
+        busy = model.starting == id,
         onStart = { model.startSession(id, app?.id, model.prefs.lastFolder(id), false) },
         onLater = { model.welcome = false },
     )
@@ -220,18 +223,18 @@ private fun NewApp(model: AppModel, card: MachineCard, app: InstalledApp) {
     Offer(
         stringResource(R.string.app_now_on, app.name, card.machine.name),
         stringResource(R.string.start_named, app.name),
-        enabled = !model.starting,
-        onStart = {
-            model.core.appSeen(id, app.id)
-            model.startSession(id, app.id, model.prefs.lastFolder(id), false)
-        },
+        enabled = model.starting == null,
+        busy = model.starting == id,
+        // The offer goes once it was taken up, so a start that failed can be tried again.
+        onStart = { model.startSession(id, app.id, model.prefs.lastFolder(id), false) { model.core.appSeen(id, app.id) } },
         onLater = { model.core.appSeen(id, app.id) },
     )
 }
 
 /** A short word about a machine, with the one thing to do about it. */
 @Composable
-private fun Offer(title: String, start: String, enabled: Boolean, onStart: () -> Unit, onLater: () -> Unit) {
+private fun Offer(title: String, start: String, enabled: Boolean, busy: Boolean, onStart: () -> Unit, onLater: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
     Column(
         Modifier
             .fillMaxWidth()
@@ -243,7 +246,14 @@ private fun Offer(title: String, start: String, enabled: Boolean, onStart: () ->
         Text(title, style = Type.secondaryStrong)
         // One under the other where large text leaves no room beside.
         FlowRow(Modifier.padding(top = Space.xs), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-            KalaButton(start, onStart, height = 40.dp, style = Type.secondaryStrong, enabled = enabled)
+            KalaButton(
+                start,
+                {
+                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                    onStart()
+                },
+                height = 40.dp, style = Type.secondaryStrong, enabled = enabled, busy = busy,
+            )
             TextAction(stringResource(R.string.not_now), onLater, color = kala.inkSecond)
         }
     }

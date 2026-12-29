@@ -110,7 +110,7 @@
     <string name="move_up">Move up</string>
     <string name="needs_you">Needs you</string>
     <string name="new_session">New session</string>
-    <string name="new_terminal">New terminal</string>
+    <string name="new_terminal">Open a terminal</string>
     <string name="new_session_on">New session on %1$s</string>
     <string name="next_session">Next session</string>
     <string name="no_app_for_it">No app on this phone opens that file.</string>
@@ -287,6 +287,7 @@
     <string name="details">Details</string>
     <string name="ready">Ready</string>
     <string name="your_aliases">Your aliases</string>
+    <string name="commands">Commands</string>
     <string name="search">Search</string>
     <string name="no_curl">No curl?</string>
     <string name="account">Account</string>
@@ -335,5 +336,4 @@
     <string name="which_number_note">Tap the same one here. If you see none of these, tap Cancel.</string>
     <string name="will_hear">%1$s will be told of the removal when next turned on.</string>
     <string name="your_other_phone">your other phone</string>
-    <string name="commands">Commands</string>
 </resources>

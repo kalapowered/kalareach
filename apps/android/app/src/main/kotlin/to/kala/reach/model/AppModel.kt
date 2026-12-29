@@ -342,17 +342,19 @@ class AppModel(
     }
 
     /** A session is on its way; a second tap, or a sheet opened again, doesn't start another. */
-    var starting by mutableStateOf(false)
+    var starting by mutableStateOf<String?>(null)
         private set
 
-    fun startSession(machine: String, app: String?, folder: String?, window: Boolean) {
-        if (starting) return
-        starting = true
+    /** [started] is called once the machine has started it. */
+    fun startSession(machine: String, app: String?, folder: String?, window: Boolean, started: () -> Unit = {}) {
+        if (starting != null) return
+        starting = machine
         // The sheet that asked, if one did. What comes of this moves nobody who has gone on since.
         val asked = newSession
         scope.launch {
             try {
                 val session = core.start(machine, app, folder, window)
+                started()
                 folder?.let { prefs.setLastFolder(machine, it) }
                 prefs.setLastApp(machine, app.orEmpty())
                 if (machine == newest) welcome = false
@@ -365,7 +367,7 @@ class AppModel(
                 problem = words(e)
                 if (newSession === asked) newSession = null
             } finally {
-                starting = false
+                starting = null
             }
         }
     }
