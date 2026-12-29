@@ -277,7 +277,10 @@ impl Reading {
                 };
                 let (title, mut detail) = tools::title(name, &call.input);
                 if tool["backgroundTaskId"].is_string() {
-                    "Runs in the background".clone_into(&mut detail);
+                    detail = match detail.as_str() {
+                        "" => "Runs in the background".to_owned(),
+                        command => format!("Runs in the background: {command}"),
+                    };
                 }
                 let (output, more) = match (stopped, boilerplate) {
                     (true, true) => (String::new(), false),

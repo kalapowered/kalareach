@@ -27,7 +27,12 @@ pub fn title(name: &str, input: &Value) -> (String, String) {
     };
     let line = |text: &str| short(text.lines().next().unwrap_or_default(), 120);
     match name {
-        "Bash" | "PowerShell" => (line(field("command")), field("description").to_owned()),
+        // Claude Code says what a command is for, which reads better than its first line. The
+        // command itself is then the second line.
+        "Bash" | "PowerShell" => match line(field("description")) {
+            said if !said.is_empty() => (said, short(field("command"), 2000)),
+            _ => (line(field("command")), String::new()),
+        },
         "Read" => (format!("Read {}", file_name(path())), path().to_owned()),
         "Edit" | "NotebookEdit" => (format!("Edit {}", file_name(path())), path().to_owned()),
         "Write" => (format!("Write {}", file_name(path())), path().to_owned()),

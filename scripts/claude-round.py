@@ -424,6 +424,11 @@ def talk(r):
     check(any("PONG" in text for text in said), f"what I said: {said}")
 
 
+def command(item):
+    """The command of a row that ran one: under Claude Code's own words for it, if it gave any."""
+    return item["what"].get("detail") or item["what"]["title"]
+
+
 def allow(r):
     ask = r.ask_for("Run exactly this with Bash: touch allowed.txt")
     check("touch allowed.txt" in ask["what"]["detail"], ask["what"])
@@ -432,7 +437,7 @@ def allow(r):
     check(got["got"] == "done", f"allow: {got}")
     r.wait("file", lambda: r.exists("allowed.txt"), 20)
     r.finished()
-    ran = [i["what"] for i in r.items() if i["what"]["is"] == "ran" and "allowed" in i["what"]["title"]]
+    ran = [i["what"] for i in r.items() if i["what"]["is"] == "ran" and "allowed" in command(i)]
     check(ran and ran[-1]["state"] == "good", f"the tool line: {ran}")
 
 
@@ -443,7 +448,7 @@ def deny(r):
     r.finished()
     time.sleep(1)
     check(not r.exists("denied.txt"), "denied.txt must not exist")
-    ran = [i["what"] for i in r.items() if i["what"]["is"] == "ran" and "denied" in i["what"]["title"]]
+    ran = [i["what"] for i in r.items() if i["what"]["is"] == "ran" and "denied" in command(i)]
     check(ran and ran[-1]["state"] == "stopped" and not ran[-1].get("output"), f"the line: {ran}")
 
 
@@ -593,7 +598,7 @@ def no_main(r):
 def interrupt(r):
     r.say("Run exactly this with Bash, in the foreground: sleep 45")
     sleeping = lambda: any(i["what"]["is"] == "ran" and i["what"]["state"] == "running"
-                           and i["what"]["title"].startswith("sleep 45") for i in r.items())
+                           and command(i).startswith("sleep 45") for i in r.items())
     r.wait("the run", sleeping, 30)
     check(r.state() == "working", f"working, not {r.state()}")
     check(r.info().get("can_queue"), "can queue while it works")
