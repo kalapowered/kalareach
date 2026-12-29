@@ -11,7 +11,7 @@ mod state;
 use crate::proto::{self, Ended, Hello, Info, Reply, Request, Welcome};
 use kr_wire::TermSize;
 pub use state::State;
-use state::{Conn, Input, Only, QUEUE, Resize};
+use state::{Conn, Input, Only, QUEUE, Resize, phone_of};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -66,6 +66,11 @@ pub trait Pty: Send + Sync {
     }
     /// Throws those away.
     fn drop_unread(&self);
+    /// The terminal keeps what is typed until a line ends, and `unread` doesn't count a line that
+    /// is half typed.
+    fn line_mode(&self) -> bool {
+        false
+    }
     /// No process but the shell has this terminal, and the shell is still a shell.
     fn alone(&self) -> bool;
     /// Hangs up the way a closed window does and makes sure of it. Returns at once, with the
@@ -252,6 +257,9 @@ impl Holder {
         if request.op == "close" {
             self.close();
         }
+        if request.op == "forget" {
+            self.forget(&request.name);
+        }
         let mut state = self.state();
         match request.op.as_str() {
             "attach" => {
@@ -277,12 +285,7 @@ impl Holder {
                     answer.clone_from(blob);
                 }
             }
-            "close" => {}
-            // Its phone was removed.
-            "forget" => {
-                state.forget(conn);
-                self.typing.notify_all();
-            }
+            "close" | "forget" => {}
             "type" => {
                 if let Some(program) = request.program {
                     let only = Only { program, unshown: request.unshown, conn, id: request.id };
@@ -297,6 +300,20 @@ impl Holder {
         }
         // Queued under the same lock as the attach, so that no output gets in front of it.
         state.tell(conn, proto::with_blob(proto::REPLY, &reply, &answer));
+    }
+
+    /// A phone was removed: what it typed and no program has taken yet goes.
+    fn forget(&self, phone: &str) {
+        let mut state = self.state();
+        if state.forget(phone) {
+            // Not under the lock: a console answers only while its output is taken, which needs it.
+            state.flushing = true;
+            drop(state);
+            self.empty();
+            self.state().flushing = false;
+        }
+        // For who waited for room in the queue, and for who writes into the terminal.
+        self.typing.notify_all();
     }
 
     fn info(&self) -> Info {
@@ -329,8 +346,13 @@ impl Holder {
         self.apply(resize);
         self.typing.notify_all();
         self.news.notify_all();
-        // A program that doesn't read holds back whoever types at it, and nobody else.
-        while state.input_bytes > QUEUE && !state.closing && state.ended.is_none() {
+        // A program that doesn't read holds back whoever types at it, and nobody else. One whose
+        // phone was removed types nothing more, and holds nothing back.
+        while state.input_bytes > QUEUE
+            && !state.closing
+            && state.ended.is_none()
+            && state.takes(conn)
+        {
             state = self.typing.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
         }
     }
@@ -397,7 +419,7 @@ impl Holder {
                         holder.hand(&mut terminal, &only, &bytes);
                         0
                     }
-                    None if terminal.write_all(&bytes).is_ok() => number,
+                    None if holder.pass(&mut terminal, &client, &bytes) => number,
                     None => 0,
                 };
                 holder.state().typed(&client, number, bytes.len());
@@ -406,6 +428,48 @@ impl Holder {
             }
         })
         .map(drop)
+    }
+
+    /// Throws away what waits in the terminal. The system feeds in more as it is emptied.
+    fn empty(&self) {
+        // Twice in a row: more may still be on its way after one look that finds nothing.
+        let mut quiet = 0;
+        for _ in 0..100 {
+            self.pty.drop_unread();
+            thread::sleep(Duration::from_millis(1));
+            quiet = if self.pty.unread() == 0 { quiet + 1 } else { 0 };
+            if quiet == 2 {
+                break;
+            }
+        }
+    }
+
+    /// Writes what one screen typed, a piece at a time: what a program is slow to read can still
+    /// be dropped.
+    fn pass(&self, terminal: &mut impl Write, client: &str, bytes: &[u8]) -> bool {
+        let mut rest = bytes;
+        loop {
+            let (removed, alone) = {
+                let state = self.state();
+                (state.writing != client, state.alone)
+            };
+            if removed {
+                // The piece that was on its way when the phone was removed is there by now.
+                if alone {
+                    self.empty();
+                }
+                return false;
+            }
+            if rest.is_empty() {
+                return true;
+            }
+            let (chunk, after) = rest.split_at(cut(rest));
+            if terminal.write_all(chunk).is_err() {
+                return false;
+            }
+            self.state().wrote(chunk);
+            rest = after;
+        }
     }
 
     /// Types for one program and nobody else: what it leaves unread, a shell behind it would run.
@@ -429,10 +493,22 @@ impl Holder {
             } else if only.unshown && self.pty.shows() {
                 break false;
             } else {
+                {
+                    let mut state = self.state();
+                    // Nothing goes in while the terminal is emptied.
+                    if state.flushing {
+                        drop(state);
+                        thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    // From the first byte on, whoever typed last is not the last any more.
+                    state.writing.clear();
+                }
                 let (chunk, after) = rest.split_at(cut(rest));
                 if terminal.write_all(chunk).is_err() {
                     break false;
                 }
+                self.state().wrote(chunk);
                 self.pty.arrived(only.program);
                 rest = after;
             }
@@ -445,7 +521,23 @@ impl Holder {
     fn next_input(&self) -> Option<Input> {
         let mut state = self.state();
         loop {
-            if let Some(input) = state.input.pop_front() {
+            if !state.flushing
+                && let Some(input) = state.input.pop_front()
+            {
+                // Words for one program wait until nothing else does: hand() says when they go in.
+                if input.only.is_none() {
+                    let other = phone_of(&state.writing) != phone_of(&input.client);
+                    state.writing.clone_from(&input.client);
+                    // Only a phone, which is "<key>/<screen>", can be removed.
+                    if other && input.client.contains('/') {
+                        // Not known until it was looked at, which is not done under the lock.
+                        state.alone = false;
+                        let ended_line = state.ended_line;
+                        drop(state);
+                        let alone = (ended_line || !self.pty.line_mode()) && self.pty.unread() == 0;
+                        self.state().alone = alone;
+                    }
+                }
                 return Some(input);
             }
             if state.ended.is_some() {

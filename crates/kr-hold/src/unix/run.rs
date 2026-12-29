@@ -161,6 +161,10 @@ impl holder::Pty for System {
         pty::drop_unread(&self.tty);
     }
 
+    fn line_mode(&self) -> bool {
+        pty::line_mode(&self.tty)
+    }
+
     fn alone(&self) -> bool {
         let shell = self.shell;
         let others = super::procs::session(shell).iter().any(|process| process.pid != shell);

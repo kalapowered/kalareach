@@ -19,7 +19,8 @@ use kr_wire::{Opened, TermSize, Why};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::{Instant, sleep_until};
 
 /// More output than this waiting for the phone, and it gets a fresh screen instead.
@@ -32,6 +33,20 @@ const CHUNK: usize = 64 * 1024;
 const SCREENS: Duration = Duration::from_millis(100);
 /// A phone's name for one of its screens is a random id.
 const MAX_SCREEN: usize = 128;
+
+/// Drops what a removed phone typed and no program has taken yet, whether it is connected or not.
+/// That is what its terminals typed: what it sent from Conversation goes in under the main
+/// process's name.
+pub async fn forget_removed(mut gone: broadcast::Receiver<String>, hub: Arc<Hub>) {
+    loop {
+        match gone.recv().await {
+            Ok(phone) => hub.forget_typed(&phone),
+            // More at once than the channel holds, which no list of one person's phones has.
+            Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => break,
+        }
+    }
+}
 
 pub struct Request {
     pub session: String,
@@ -58,6 +73,11 @@ pub async fn run(
         let _ = to.finish();
         return;
     };
+    // A phone that was removed while the holder took this screen in types nothing: the holder was
+    // told before it knew the screen. One that is removed from here on, the holder is told of.
+    if !link.inner.phones.allows(&caller) {
+        return;
+    }
     let _looking = hub.looking(&session, &caller.pairing);
     let _ = to.set_priority(1);
     if send(&mut to, &Opened::Terminal { size: pump.size }).await.is_err() {
@@ -66,17 +86,13 @@ pub async fn run(
     let (frames, writing) = mpsc::channel(1);
     tokio::spawn(write(to, writing));
     let (seen, drawn) = watch::channel(None);
-    let typing = tokio::spawn(type_in(from, client.clone(), seen));
+    let typing = tokio::spawn(type_in(from, client, seen));
     // A phone that goes away is noticed even while its input waits for a program to read it.
     tokio::select! {
         () = show(&hub, &session, pump, news, frames, drawn) => {}
         _ = connection.closed() => {}
     }
     typing.abort();
-    // What a removed phone typed and no program has taken yet is not typed any more.
-    if !link.inner.phones.allows(&caller) {
-        let _ = client.forget().await;
-    }
 }
 
 /// Attaches to the holder from where the phone is, or from a fresh screen.

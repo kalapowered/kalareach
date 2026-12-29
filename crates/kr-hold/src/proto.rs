@@ -81,7 +81,7 @@ pub struct Request {
     /// `attach`: only what comes from now on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub new: bool,
-    /// `stash` and `stashed`: which blob.
+    /// `stash` and `stashed`: which blob. `forget`: the phone.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     /// `type`: the blob is typed for this process and no other. The reply comes once it has read

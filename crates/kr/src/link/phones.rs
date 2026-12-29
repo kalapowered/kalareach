@@ -21,7 +21,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 /// Signed removals that are kept, to tell phones.
 const MOST_REMOVALS: usize = 100;
@@ -104,6 +104,8 @@ pub struct Phones {
     listed: watch::Sender<Vec<CanGetIn>>,
     /// A phone was taken off and the disk didn't take it. Changed with `state` held.
     unsaved: AtomicBool,
+    /// The keys of phones, as they are taken off the list.
+    gone: broadcast::Sender<String>,
 }
 
 /// What a removal took off the list.
@@ -150,7 +152,8 @@ impl Phones {
         saved.taken.get_or_insert_with(|| saved.removed.clone());
         let listed = watch::Sender::new(can_get_in(&saved));
         let state = Mutex::new(State { saved, ..State::default() });
-        Ok(Phones { state, file, listed, unsaved: AtomicBool::new(false) })
+        let gone = broadcast::channel(MOST_REMOVALS).0;
+        Ok(Phones { state, file, listed, unsaved: AtomicBool::new(false), gone })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -219,6 +222,11 @@ impl Phones {
     /// Who can get in, and whenever that changes.
     pub fn watch(&self) -> watch::Receiver<Vec<CanGetIn>> {
         self.listed.subscribe()
+    }
+
+    /// Tells of every phone that is taken off the list from now on, by its key.
+    pub fn gone(&self) -> broadcast::Receiver<String> {
+        self.gone.subscribe()
     }
 
     /// Puts a new pairing on the list in place of an older one of the same phone, and returns the
@@ -330,6 +338,9 @@ impl Phones {
         let phones = std::mem::take(&mut state.saved.phones);
         let (gone, stay): (Vec<Entry>, Vec<Entry>) = phones.into_iter().partition(goes);
         state.saved.phones = stay;
+        if !gone.is_empty() {
+            let _ = self.gone.send(removal.removed.clone());
+        }
         for entry in &gone {
             let left = Left { key: entry.key.clone(), name: entry.name.clone(), at: now() };
             state.saved.left.retain(|other| other.key != left.key);
@@ -449,6 +460,7 @@ impl Phones {
         let at = state.saved.phones.iter().position(|entry| entry.pairing == pairing)?;
         let entry = state.saved.phones.remove(at);
         put_key(&mut state.saved.removed, &entry.key);
+        let _ = self.gone.send(entry.key.clone());
         if taken {
             put_key(state.saved.taken.get_or_insert_default(), &entry.key);
         }

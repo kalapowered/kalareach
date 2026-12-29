@@ -194,6 +194,60 @@ fn output_is_all_there_after_the_window_went_and_the_program_was_replaced() {
 }
 
 #[test]
+fn what_a_removed_phone_typed_and_nothing_has_read_is_dropped() {
+    let session = Session::start("removed");
+    let mut desk = session.attach_as("desk", true);
+    // Nothing reads for a moment, and then one line.
+    let job = "stty -icanon -echo; echo re''ady; sleep 2; sed -n '/q/{p;q;}' >line";
+    desk.type_in(
+        1,
+        &format!("{job}; tr -cd p <line | wc -c; tr -cd z <line | wc -c; echo do''ne\n"),
+    );
+    desk.until("ready");
+    let mut phone = session.attach("phone/screen");
+    phone.type_in(1, &"p".repeat(200_000));
+    // An answer on the same connection comes after the input was taken in.
+    phone.conn.info().unwrap();
+    Conn::connect(&session.socket, "test", false).unwrap().forget("phone").unwrap();
+    // What still comes from it is not typed either.
+    phone.type_in(2, "zzzz");
+    phone.conn.info().unwrap();
+    desk.type_in(2, "q\n");
+    let seen = desk.until("done\r\n");
+    let counts: Vec<usize> = seen.lines().filter_map(|line| line.trim().parse().ok()).collect();
+    let [typed, later] = counts[..] else { panic!("no two counts in {seen:?}") };
+    // The terminal is emptied, so at most the piece that was on its way is left.
+    assert!(typed <= 512, "{typed} of the removed phone's bytes were typed");
+    assert_eq!(later, 0, "it typed after it was removed");
+}
+
+#[test]
+fn what_the_desk_typed_ahead_is_kept_when_a_phone_is_removed() {
+    // Key by key, and a line at a time, where a half typed line doesn't count as unread.
+    for (name, mode) in [("ahead", "-icanon -echo"), ("half", "-echo")] {
+        desk_keeps(name, mode);
+    }
+}
+
+fn desk_keeps(name: &str, mode: &str) {
+    let session = Session::start(name);
+    let mut desk = session.attach_as("desk", true);
+    let job = format!("stty {mode}; echo re''ady; sleep 2; sed -n '/q/{{p;q;}}'; echo do''ne");
+    desk.type_in(1, &format!("{job}\n"));
+    desk.until("ready");
+    // Nothing reads yet, and both type.
+    desk.type_in(2, "from-the-desk ");
+    desk.conn.info().unwrap();
+    let mut phone = session.attach("phone/screen");
+    phone.type_in(1, "from-the-phone ");
+    phone.conn.info().unwrap();
+    Conn::connect(&session.socket, "test", false).unwrap().forget("phone").unwrap();
+    desk.type_in(3, "q\n");
+    let seen = desk.until("done\r\n");
+    assert!(seen.contains("from-the-desk "), "{seen:?}");
+}
+
+#[test]
 fn two_type_at_once_and_what_is_sent_twice_is_typed_once() {
     let session = Session::start("typing");
     let mut one = session.attach("one");

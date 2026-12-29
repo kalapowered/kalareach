@@ -157,12 +157,6 @@ impl Client {
         self.send(proto::fits(size, (0, 0))).await
     }
 
-    /// Drops what this screen typed and no program has taken yet. A holder from before this does
-    /// nothing.
-    pub async fn forget(&self) -> Result<(), Closed> {
-        self.call(Request::op(0, "forget"), Vec::new()).await.map(drop)
-    }
-
     /// Keeps a blob with the session, for the next main process.
     pub async fn stash(&self, name: &str, blob: Vec<u8>) -> Result<(), Closed> {
         // One that doesn't fit is not kept. The session is still there.
@@ -188,6 +182,19 @@ impl Client {
         self.calls.send(Call { request, blob, answer }).await.map_err(|_| Closed)?;
         reply.await.map_err(|_| Closed)
     }
+}
+
+/// Has a session's holder drop what a removed phone typed there and no program has taken yet.
+pub async fn forget(session: &str, phone: &str) -> io::Result<()> {
+    // Under a name of its own: a holder that drops by the name of who asks must hit nobody else.
+    let (mut stream, _) = connect(session, "forget").await?;
+    let request = Request::named(1, "forget", phone);
+    stream.write_all(&proto::with_blob(proto::REQUEST, &request, &[])).await?;
+    let replied = async {
+        while !matches!(next(&mut stream).await?, Msg::Reply(..)) {}
+        Ok(())
+    };
+    timeout(ANSWER, replied).await.map_err(|_| io::ErrorKind::TimedOut)?
 }
 
 async fn connect(session: &str, screen: &str) -> io::Result<(Stream, proto::Welcome)> {

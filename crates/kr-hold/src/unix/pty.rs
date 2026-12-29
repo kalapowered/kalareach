@@ -119,6 +119,16 @@ pub fn unread(tty: &Path) -> usize {
     if asked == 0 { usize::try_from(count).unwrap_or(0) } else { 1 }
 }
 
+/// Whether the terminal keeps typing until a line ends. A look that fails counts as yes.
+pub fn line_mode(tty: &Path) -> bool {
+    let Ok(line) = line(tty) else { return true };
+    // SAFETY: all zero is a value of this struct, which is then filled in.
+    let mut modes: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: a pointer to the struct that this call fills in.
+    let asked = unsafe { libc::tcgetattr(line.as_raw_fd(), &mut modes) };
+    asked != 0 || modes.c_lflag & libc::ICANON != 0
+}
+
 /// Throws away what waits there.
 pub fn drop_unread(tty: &Path) {
     if let Ok(line) = line(tty) {

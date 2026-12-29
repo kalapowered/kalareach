@@ -374,6 +374,20 @@ impl Hub {
         Some(self.state().sessions.get(session)?.info.clone())
     }
 
+    /// A phone was removed: what it typed and no program has taken yet is dropped.
+    pub fn forget_typed(&self, phone: &str) {
+        // Every holder that has a socket, also one that isn't taken in at the moment.
+        for socket in std::fs::read_dir(crate::paths::sockets()).into_iter().flatten().flatten() {
+            let Ok(session) = socket.file_name().into_string() else { continue };
+            let phone = phone.to_owned();
+            tokio::spawn(async move {
+                if let Err(error) = crate::hold::forget(&session, &phone).await {
+                    tracing::warn!("couldn't drop what a removed phone typed: {error}");
+                }
+            });
+        }
+    }
+
     /// The text of the full-screen program in a session.
     pub fn screen(&self, session: &str) -> Option<ScreenText> {
         self.state().sessions.get(session)?.screen.clone()

@@ -283,6 +283,25 @@ async fn a_terminal_types_once_and_comes_back_where_it_was() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_removed_phone_typed_and_no_program_took_is_never_typed() {
+    // One short command, which the terminal holds already.
+    let got = removed_while_nothing_reads(vec!["echo gone\r".into()], false).await;
+    assert_eq!(got, 0);
+    // Half a megabyte, most of it still on its way.
+    let got = removed_while_nothing_reads(vec!["x".repeat(2048); 256], false).await;
+    assert!(got <= 512, "{got} bytes of it were typed");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn also_when_the_phone_was_gone_before_it_was_removed() {
+    let got = removed_while_nothing_reads(vec!["x".repeat(2048); 256], true).await;
+    assert!(got <= 512, "{got} bytes of it were typed");
+}
+
+/// How many of the bytes that the phone typed at a program that wasn't reading it reads, after the
+/// phone is removed.
+#[cfg(unix)]
+async fn removed_while_nothing_reads(typed: Vec<String>, gone_first: bool) -> u64 {
     let mut machine = Machine::start();
     let phone = Phone::pair(Phone::endpoint().await, &machine).await;
     let mut control = phone.control().await;
@@ -295,11 +314,15 @@ async fn what_a_removed_phone_typed_and_no_program_took_is_never_typed() {
         format!("stty raw -echo; {}; sleep 3; cat >{}{ENTER}", mark("r").trim_end(), got.display());
     send_term(&mut to, &input(1, run)).await.unwrap();
     until(&mut from, "Mark-r2", &mut Vec::new()).await;
-    for number in 2..=257 {
-        send_term(&mut to, &input(number, "x".repeat(2048))).await.unwrap();
+    for (number, bytes) in (2..).zip(typed) {
+        send_term(&mut to, &input(number, bytes)).await.unwrap();
     }
     // On its way to the holder.
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    if gone_first {
+        control.connection.close(0u32.into(), b"");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
     machine.remove(&phone.pairing);
 
     let size = || std::fs::metadata(&got).map(|file| file.len()).ok();
@@ -310,8 +333,7 @@ async fn what_a_removed_phone_typed_and_no_program_took_is_never_typed() {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         (last, now) = (now, size());
     }
-    // What the terminal held already arrives. The rest of the half megabyte does not.
-    assert!(now.unwrap() < 256 * 1024, "{now:?} bytes of it were typed");
+    now.unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -31,6 +31,15 @@ pub struct State {
     screens: VecDeque<Screen>,
     pub input: VecDeque<Input>,
     pub input_bytes: usize,
+    /// Who typed what is being written into the terminal now.
+    pub writing: String,
+    /// Nothing that somebody else typed waited in the terminal when the phone that writes now
+    /// began.
+    pub alone: bool,
+    /// What was written into the terminal last ended a line.
+    pub ended_line: bool,
+    /// The terminal is being emptied, and nothing is written into it meanwhile.
+    pub flushing: bool,
     stash: BTreeMap<String, Vec<u8>>,
     desk_typed: u64,
     /// A window has attached at some time.
@@ -80,7 +89,7 @@ impl Conn {
 }
 
 /// The phone behind a screen, which is named "<phone>/<screen>".
-fn phone_of(screen: &str) -> &str {
+pub fn phone_of(screen: &str) -> &str {
     screen.split_once('/').map_or(screen, |(phone, _)| phone)
 }
 
@@ -125,6 +134,10 @@ impl State {
             screens: VecDeque::new(),
             input: VecDeque::new(),
             input_bytes: 0,
+            writing: String::new(),
+            alone: false,
+            ended_line: true,
+            flushing: false,
             stash: BTreeMap::new(),
             desk_typed: 0,
             window_seen: false,
@@ -201,20 +214,39 @@ impl State {
         resize
     }
 
-    /// Drops what this screen typed and no program has been given yet, and takes nothing more from
-    /// its connections.
-    pub fn forget(&mut self, conn: u64) {
-        let Some(client) = self.conns.get(&conn).map(|who| who.client.clone()) else { return };
+    pub fn wrote(&mut self, bytes: &[u8]) {
+        self.ended_line = matches!(bytes.last(), Some(b'\r' | b'\n'));
+    }
+
+    /// Whether what this connection types is still taken.
+    pub fn takes(&self, conn: u64) -> bool {
+        self.conns.get(&conn).is_some_and(|who| !who.removed)
+    }
+
+    /// Drops what the screens of this phone typed and no program has been given yet, and takes
+    /// nothing more from their connections. True if the terminal itself is to be emptied too: the
+    /// phone typed last, and nobody else's typing waited there when it began. The terminal can't
+    /// tell one typist's bytes from another's.
+    pub fn forget(&mut self, phone: &str) -> bool {
+        // No name is no phone: the main process's own typing has none.
+        if phone.is_empty() {
+            return false;
+        }
+        for who in self.conns.values_mut().filter(|who| phone_of(&who.client) == phone) {
+            who.removed = true;
+        }
         let mut dropped = 0;
         self.input.retain(|input| {
-            let keep = input.only.is_some() || input.client != client;
+            let keep = phone_of(&input.client) != phone;
             dropped += if keep { 0 } else { input.bytes.len() };
             keep
         });
         self.input_bytes -= dropped;
-        for who in self.conns.values_mut().filter(|who| who.client == client) {
-            who.removed = true;
+        let last = phone_of(&self.writing) == phone;
+        if last {
+            self.writing.clear();
         }
+        last && self.alone
     }
 
     /// Takes input for one program, in line with all other input.

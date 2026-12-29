@@ -89,6 +89,8 @@ pub async fn start(hub: Arc<Hub>) -> anyhow::Result<Link> {
         }),
     };
     tokio::spawn(net::keep(link.clone()));
+    // Listens before anything can remove a phone.
+    tokio::spawn(terminal::forget_removed(link.inner.phones.gone(), link.inner.hub.clone()));
     tokio::spawn(account::keep_fresh(link.clone()));
     Ok(link)
 }

@@ -131,6 +131,11 @@ impl Conn {
         self.request(request, bytes).map(drop)
     }
 
+    /// Drops what this phone typed and no program has taken yet.
+    pub fn forget(&mut self, phone: &str) -> io::Result<()> {
+        self.request(Request::named(0, "forget", phone), &[]).map(drop)
+    }
+
     /// Ends the programs in the session.
     pub fn close(&mut self) -> io::Result<()> {
         self.request(Request::op(0, "close"), &[]).map(drop)
