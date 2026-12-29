@@ -166,17 +166,18 @@ async fn serve(shared: Arc<Shared>, door: Arc<Door>, first: Listeners) {
     let mut listeners = Some(first);
     let mut active = shared.active.subscribe();
     let mut carried = JoinSet::new();
+    let mut away = false;
     loop {
-        // Nothing is open while the app is away: a phone may kill listening sockets then, and
-        // other apps have no business with them.
-        if !*active.borrow_and_update() {
-            listeners = None;
+        // Away, nobody is served. The port stays ours all the same: an app that took it would get
+        // the web view's next request, and the cookie with it.
+        let front = *active.borrow_and_update();
+        if !front {
             carried.abort_all();
-            if active.changed().await.is_err() {
-                return;
-            }
-            continue;
+        } else if away {
+            // A phone may have taken the socket from under us meanwhile. A new one, at once.
+            listeners = None;
         }
+        away = !front;
         let Some(open) = &listeners else {
             listeners = Listeners::bind(door.local).await.ok();
             if listeners.is_none() {
@@ -186,7 +187,7 @@ async fn serve(shared: Arc<Shared>, door: Arc<Door>, first: Listeners) {
         };
         tokio::select! {
             accepted = open.accept() => match accepted {
-                Ok(stream) if carried.len() < MOST => {
+                Ok(stream) if front && carried.len() < MOST => {
                     carried.spawn(carry(shared.clone(), door.clone(), stream));
                 }
                 Ok(_) => {}

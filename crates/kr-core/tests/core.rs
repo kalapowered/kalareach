@@ -300,6 +300,22 @@ async fn a_phone_does_everything() {
         tcp.read_to_string(&mut reply).await.expect("read");
         assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
     }
+    // Away, nobody is answered and nobody else gets the port.
+    core.active(false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(std::net::TcpListener::bind(("127.0.0.1", local)).is_err(), "the port was given up");
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", local)).await.expect("ours");
+    let mut reply = String::new();
+    let _ = tcp.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+    let _ = tcp.read_to_string(&mut reply).await;
+    assert_eq!(reply, "");
+    core.active(true);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", local)).await.expect("ours");
+    let mut reply = String::new();
+    let _ = tcp.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+    let _ = tcp.read_to_string(&mut reply).await;
+    assert!(reply.starts_with("HTTP/1.1 403"), "it serves again: {reply}");
     let nothing = core.open_web_app(fake.id.clone(), 1).await;
     assert!(matches!(nothing, Err(Trouble::Refused { why: kr_wire::Why::NothingThere, .. })));
 
