@@ -81,6 +81,15 @@ impl Api {
         Err(Refused { words, missing })
     }
 
+    /// Whether the server turns away a request that comes without the password. One that answers
+    /// it would answer any other person on this computer.
+    #[cfg_attr(windows, expect(dead_code, reason = "kr runs no OpenCode of its own there"))]
+    pub async fn guarded(&self) -> bool {
+        let request = self.client.get(self.url("/api/session", false)).timeout(ANSWER);
+        let answer = request.send().await;
+        answer.is_ok_and(|answer| matches!(answer.status().as_u16(), 401 | 403))
+    }
+
     /// The same server, asked about another folder.
     pub fn in_folder(&self, folder: &str) -> Api {
         Api { folder: folder.to_owned(), ..self.clone() }

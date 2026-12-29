@@ -121,6 +121,9 @@ async fn stand_in(
         Server::start(opencode, &password, &here).await.ok_or("its server didn't start")?;
     let api = |url: &str| Api::new(url, password.clone(), folder.clone());
     let first = api(&server.url).ok_or("its server can't be reached")?;
+    if !first.guarded().await {
+        return Err("its server doesn't turn away a request without the password");
+    }
     let info = first.get("/api/info").await.map_err(|_| "its server can't be reached")?;
     if !info["version"].as_str().is_some_and(|version| version.starts_with("2.")) {
         return Err("this version of OpenCode isn't one that we know");
@@ -309,6 +312,10 @@ impl Run<'_> {
         let Some(server) = Server::start(self.opencode, self.password, self.here).await else {
             return false;
         };
+        let api = Api::new(&server.url, self.password.to_owned(), String::new());
+        if !matches!(api, Some(api) if api.guarded().await) {
+            return false;
+        }
         let _ = self.at.send(Some(server.address));
         self.prepare.restarted().await;
         self.server = Some(server);
