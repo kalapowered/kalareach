@@ -78,7 +78,14 @@ struct TerminalSurface: UIViewRepresentable {
         }
 
         private func applyFont() {
-            controller.view.font = .monospacedSystemFont(ofSize: textSize, weight: .regular)
+            let view = controller.view
+            // SwiftTerm fits its grid to the view's frame when the font changes, and that frame was
+            // measured in the old cells: lines would be cut. With no frame it keeps the grid.
+            view.transform = .identity
+            view.bounds.size = .zero
+            view.font = .monospacedSystemFont(ofSize: textSize, weight: .regular)
+            // More than SwiftTerm's 500 lines. It also works out how far the new cells scroll.
+            view.changeScrollback(5000)
             setNeedsLayout()
         }
 

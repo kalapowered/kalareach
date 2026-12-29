@@ -19,6 +19,10 @@ final class TerminalController {
     @ObservationIgnored private var remote: RemoteTerminal?
     @ObservationIgnored private let core: any CoreProtocol
     @ObservationIgnored private var feeding = false
+    /// A new size whose fresh screen is on its way, and whether the old one is to be wiped for it.
+    @ObservationIgnored private var coming: TermSize?
+    @ObservationIgnored private var wiping = false
+    @ObservationIgnored private var drawn = false
     @ObservationIgnored private var delegate: Delegate?
     @ObservationIgnored private var fits = TermSize(cols: 0, rows: 0)
     @ObservationIgnored private var lastTap: (key: String, at: Date)?
@@ -71,21 +75,45 @@ final class TerminalController {
         if fits.cols > 0 { start(fits: fits) }
     }
 
+    /// The new size, the wipe and the fresh screen all happen in one turn, so that no cut or empty
+    /// frame shows.
     fileprivate func draw(_ bytes: Data) {
-        feeding = true
-        view.feed(byteArray: [UInt8](bytes)[...])
-        feeding = false
+        if let coming {
+            self.coming = nil
+            layOut(coming)
+        }
+        if wiping {
+            wiping = false
+            feed(Data("\u{1B}c".utf8))
+            view.getTerminal().setCursorStyle(.steadyBlock)
+        }
+        feed(bytes)
+        drawn = true
     }
 
-    fileprivate func clear() {
-        draw(Data("\u{1B}c".utf8))
-        view.getTerminal().setCursorStyle(.steadyBlock)
-    }
+    /// The core draws after every clear.
+    fileprivate func clear() { wiping = true }
 
+    /// Once something shows, a new width or fewer rows come right before a fresh screen.
     fileprivate func sized(_ new: TermSize) {
+        if drawn, let size, new.cols != size.cols || new.rows < size.rows {
+            coming = new
+        } else {
+            coming = nil
+            layOut(new)
+        }
+    }
+
+    private func layOut(_ new: TermSize) {
         guard size != new else { return }
         size = new
         resized(new)
+    }
+
+    private func feed(_ bytes: Data) {
+        feeding = true
+        view.feed(byteArray: [UInt8](bytes)[...])
+        feeding = false
     }
 
     /// From SwiftTerm: keys of the system keyboard, pasted text and mouse events.
