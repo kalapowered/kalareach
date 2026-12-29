@@ -60,9 +60,12 @@ def prepare():
         with open(os.path.join(refuse, name), "w") as file:
             file.write("#!/bin/sh\necho 'The round updates nothing.' >&2\nexit 1\n")
         os.chmod(os.path.join(refuse, name), 0o755)
+    # A login shell puts the system's folders first, so the codex under test goes in front again.
+    under_test = os.path.dirname(real)
     for name in (".zshrc", ".bashrc"):
         with open(os.path.join(home, name), "w") as file:
-            file.write(f'export PATH="{refuse}:$HOME/.kalareach/shims:$PATH"\nPS1="ready> "\n')
+            path = f"{refuse}:$HOME/.kalareach/shims:{under_test}:$PATH"
+            file.write(f'export PATH="{path}"\nPS1="ready> "\n')
     for folder in (work, other):
         subprocess.run(["git", "init", "-q", folder], check=True)
 
@@ -267,8 +270,12 @@ class Round:
 
 def start(r):
     """`codex` typed at the desk ends up connected, with its buttons."""
+    version = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=True)
+    version = version.stdout.split()[-1]
+    print(f"      with Codex {version}", flush=True)
     keys("codex", "Enter")
     wait("Codex's buttons", lambda: r.session() and r.button("codex/new"), 60)
+    wait(f"Codex {version} on the screen", lambda: f"(v{version})" in screen(), 30)
     session = r.session()
     assert session["app"] == "codex" and session["kind"] == "agent", session
     # Ready for the first words, with nothing that turns.
@@ -435,7 +442,9 @@ def pickers(r):
         wait(f"{command} to be {value}", lambda: r.button(command)["does"].get("now") == value, 30)
 
     # What Codex began with: it asks the person, or has its own reviewer do so.
-    assert r.button("codex/permissions")["does"].get("now") in ("default", "auto-review")
+    began = wait("its permissions", lambda: r.button("codex/permissions"), 30)["does"].get("now")
+    print(f"      began with {began}", flush=True)
+    assert began in ("default", "auto-review")
     model = r.button("codex/model")["does"]
     other = next(c["id"] for c in model["choices"] if c["id"] != model["now"])
     r.press("codex/model", other)
