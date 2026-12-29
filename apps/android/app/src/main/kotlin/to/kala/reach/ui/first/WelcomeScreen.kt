@@ -94,8 +94,7 @@ fun WelcomeScreen(model: AppModel) {
                     style = Type.secondary, color = p.inkSecond, textAlign = TextAlign.Center,
                 )
                 Column(Modifier.widthIn(max = 520.dp)) {
-                    Step(1, stringResource(R.string.run_on_computer))
-                    InstallLine()
+                    InstallStep()
                     Spacer(Modifier.height(Space.l))
                     Step(2, stringResource(R.string.scan_shown_code))
                     Text(
@@ -137,10 +136,10 @@ private fun Step(number: Int, text: String) {
     }
 }
 
-/** The line that installs KalaReach, for either kind of computer, with copy and share. */
+/** Step one: the line that installs KalaReach, for either kind of computer, with copy and share. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun InstallLine() {
+private fun InstallStep() {
     val p = kala
     var windows by rememberSaveable { mutableIntStateOf(0) }
     // Some Linux computers come without curl.
@@ -155,6 +154,8 @@ private fun InstallLine() {
     val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
 
+    // The Windows line runs in PowerShell alone: the older command window can't read it.
+    Step(1, stringResource(if (windows == 1) R.string.run_in_powershell else R.string.run_on_computer))
     Column(Modifier.padding(start = 30.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
             listOf(R.string.mac_or_linux, R.string.windows).forEachIndexed { i, name ->

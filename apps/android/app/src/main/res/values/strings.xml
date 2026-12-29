@@ -54,7 +54,7 @@
     <string name="close">Close</string>
     <string name="code_field">Code, %1$d of 8 characters typed</string>
     <string name="computer">Computer</string>
-    <string name="computer_shows_code">Your computer shows the code at the end of the install.</string>
+    <string name="computer_shows_code">Your computer shows the code at the end of the install, or when you type kr pair.</string>
     <string name="connecting">Connecting</string>
     <string name="file_unreadable">This file couldn’t be read.</string>
     <string name="connecting_session">Connecting…</string>
@@ -195,6 +195,7 @@
     <string name="reply">Reply</string>
     <string name="right">Right</string>
     <string name="run_on_computer">Run this in a terminal on your computer</string>
+    <string name="run_in_powershell">Run this in PowerShell on your computer</string>
     <string name="running">Running</string>
     <string name="running_now">Running</string>
     <string name="save">Save</string>
