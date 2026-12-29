@@ -209,7 +209,13 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         }.collect { if (it) read = true }
     }
 
-    if (what.detail.isNotBlank()) {
+    // The file of a change that is inside the session's folder: its path from there says it all.
+    val inside = diff?.let { insideFolder(what.detail, open.ask.folder) }
+    if (inside != null) {
+        Box(Modifier.padding(vertical = Space.xs).heightIn(max = if (compact) 128.dp else 200.dp).verticalScroll(detail)) {
+            Text(inside, style = Type.mono, color = p.ink)
+        }
+    } else if (what.detail.isNotBlank()) {
         // In full; a long one scrolls inside its own place.
         CodeBlock(
             Modifier.fillMaxWidth().padding(vertical = Space.xs).heightIn(max = if (compact) 128.dp else 200.dp),
@@ -234,14 +240,13 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         )
         // More than fits here, or the computer sent only its start: say so, and open what there is.
         val more = changes.maxValue in 1 until Int.MAX_VALUE
-        Row(Modifier.padding(bottom = Space.xs), verticalAlignment = Alignment.CenterVertically) {
-            if (more || cut) {
-                Text(
-                    stringResource(R.string.only_the_start), Modifier.weight(1f),
-                    style = Type.footnoteStrong, color = p.inkSecond,
-                )
-                if (more && !cut) TextAction(stringResource(R.string.show_all), { inFull = true })
-            }
+        if (cut) {
+            Text(
+                stringResource(R.string.only_the_start), Modifier.padding(bottom = Space.xs),
+                style = Type.footnoteStrong, color = p.inkSecond,
+            )
+        } else if (more) {
+            TextAction(stringResource(R.string.show_all_changes), { inFull = true })
         }
         if (inFull) FullChange(what.detail, diff, cut, seen = { readInFull = true }, close = { inFull = false })
     }
@@ -315,6 +320,15 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     }
 }
 
+/** [path] as seen from [folder], or null when it is not inside it. */
+internal fun insideFolder(path: String, folder: String): String? {
+    val top = folder.trimEnd('/', '\\')
+    // More than one line says more than a path, so it stays as it came.
+    if ('\n' in path) return null
+    if (top.isEmpty() || !path.startsWith(top) || path.getOrNull(top.length) !in setOf('/', '\\')) return null
+    return path.substring(top.length + 1).ifEmpty { null }
+}
+
 /** Whether the end of what scrolls has been laid out in view. */
 private val ScrollState.reachedEnd get() = value >= maxValue
 
@@ -346,7 +360,7 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
     val bare = questions.size == 1 && !(compact && !headline(questions.single().text))
     Column(
         Modifier.padding(top = if (bare) Space.s else 0.dp)
-            .heightIn(max = if (compact) 260.dp else 420.dp)
+            .heightIn(max = if (compact) 280.dp else 420.dp)
             .verticalScroll(rememberScrollState()),
     ) {
         for (q in questions) {
@@ -370,7 +384,7 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
                         typed.remove(q.id)
                     }
                 }
-                Row(row.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(row.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = Space.xs), verticalAlignment = Alignment.CenterVertically) {
                     if (q.many) Checkbox(on, null) else RadioButton(on, null)
                     Column(Modifier.padding(start = Space.s)) {
                         Text(choice.name, style = Type.body)
@@ -386,7 +400,7 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
                         typed[q.id] = it
                         if (!q.many && it.isNotEmpty()) picked.remove(q.id)
                     },
-                    Modifier.fillMaxWidth().padding(vertical = Space.xs).testTag("free-${q.id}"),
+                    Modifier.fillMaxWidth().padding(top = Space.s, bottom = Space.xs).testTag("free-${q.id}"),
                     placeholder = { Text(stringResource(if (q.choices.isEmpty()) R.string.type_answer else R.string.something_else)) },
                     visualTransformation = if (q.secret) PasswordVisualTransformation() else VisualTransformation.None,
                     // The keyboard neither shows nor learns a secret.
