@@ -491,6 +491,17 @@ impl Hub {
         self.state().pending.insert(session.to_owned(), pending);
     }
 
+    /// Where the window that asks for this session is heard. It is given once: whoever takes it
+    /// answers for how the session starts.
+    fn take_window(&self, session: &str) -> Option<oneshot::Sender<attach::Window>> {
+        self.state().pending.get_mut(session)?.window.take()
+    }
+
+    /// The session is starting and isn't taken in yet.
+    fn is_pending(&self, session: &str) -> bool {
+        self.state().pending.contains_key(session)
+    }
+
     fn made_here(&self, session: &str) {
         self.state().pending.entry(session.to_owned()).or_default().made_here = true;
     }

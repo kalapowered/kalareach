@@ -2,7 +2,7 @@
 
 //! Starting sessions: with a window that runs `kr`, or without one, and again after a reboot.
 
-use super::attach::{self, Pending};
+use super::attach::{self, Pending, Window};
 use super::{Hub, list, session};
 use crate::agents::{apps, no, quote};
 use crate::hold;
@@ -11,6 +11,7 @@ use kr_wire::{Got, TermSize, Why};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 /// How long a terminal app has to show its window before the session starts without one.
@@ -51,28 +52,46 @@ pub async fn start(
             },
         },
     };
-    hub.pending(&id, Pending { startup: startup.clone(), ..Pending::default() });
+    let (wants, asked) = oneshot::channel();
+    let wants = window.then_some(wants);
+    hub.pending(&id, Pending { startup: startup.clone(), window: wants, ..Pending::default() });
+    let mut there = None;
     if window {
         // What the phone is told where it asked for a window and there is none.
-        let note = match open_window(&id, &folder).await {
+        let note = match open_window(&id).await {
             Ok(None) => None,
-            Ok(Some(true)) if appears(hub, &id).await => return Got::Started { session: id },
-            Ok(Some(true)) => {
-                system::forget_window(&id);
-                tracing::warn!("no window came up, so the session starts without one");
-                Some("No window opened, so it runs without one.")
-            }
+            Ok(Some(true)) => match timeout(WINDOW, asked).await {
+                Ok(Ok(window)) => {
+                    there = Some(window);
+                    None
+                }
+                _ => {
+                    system::forget_window(&id);
+                    tracing::warn!("no window came up, so the session starts without one");
+                    Some("No window opened, so it runs without one.")
+                }
+            },
             Ok(Some(false)) => Some("No terminal app was found, so it runs without a window."),
             Err(error) => {
                 tracing::warn!("couldn't open a window: {error:#}");
                 Some("No window opened, so it runs without one.")
             }
         };
-        if let Some(note) = note {
-            hub.pending(&id, Pending { startup, note: Some(note.into()), ..Pending::default() });
+        if there.is_none() {
+            // A window that asks from now on is shown the session that starts without it.
+            hub.take_window(&id);
+            if let Some(note) = note {
+                let note = Some(note.into());
+                hub.pending(&id, Pending { startup, note, ..Pending::default() });
+            }
         }
     }
-    match headless(hub, &id, &folder).await {
+    let (record, answer) = there.map(|window: Window| (window.start, window.started)).unzip();
+    let began = begin(hub, &id, &folder, record).await;
+    if let Some(answer) = answer {
+        let _ = answer.send(began.is_ok());
+    }
+    match began {
         Ok(()) => Got::Started { session: id },
         Err(error) => {
             tracing::warn!("couldn't start a session: {error:#}");
@@ -82,40 +101,80 @@ pub async fn start(
     }
 }
 
-/// Asks the system for a window that starts the session. `None` where there is no screen, and
+/// Asks the system for a window that shows the session. `None` where there is no screen, and
 /// `Some(false)` where no terminal app was found.
-async fn open_window(id: &str, folder: &Path) -> anyhow::Result<Option<bool>> {
-    let (id, folder) = (id.to_owned(), folder.to_path_buf());
+async fn open_window(id: &str) -> anyhow::Result<Option<bool>> {
+    let id = id.to_owned();
     tokio::task::spawn_blocking(move || {
         if !system::can_open_windows() {
             return Ok(None);
         }
-        system::open_window(&id, &folder).map(Some)
+        system::open_window(&id).map(Some)
     })
     .await?
 }
 
-/// The window that was just opened makes the session, and it is taken in.
-async fn appears(hub: &Arc<Hub>, id: &str) -> bool {
+/// The window that was opened for a phone asks for its session with the start record that it
+/// made. True if the session started in it. Otherwise it starts, or has started, without the
+/// window, which only shows it.
+pub async fn for_window(hub: &Arc<Hub>, start: hold::Start) -> bool {
+    let id = start.session.clone();
+    let (started, answer) = oneshot::channel();
+    let wants = hub.take_window(&id);
+    if wants.is_some_and(|wants| wants.send(Window { start, started }).is_ok())
+        && let Ok(started) = answer.await
+    {
+        return started;
+    }
+    if hub.is_pending(&id) {
+        appears(hub, &id).await;
+    }
+    false
+}
+
+/// The session that is starting is taken in.
+async fn appears(hub: &Arc<Hub>, id: &str) {
     let there = async {
-        // The window says when its holder is up. This also finds it when that word gets lost.
         while !attach::attach(hub, id).await {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    timeout(WINDOW, there).await.is_ok()
+    let _ = timeout(WINDOW, there).await;
 }
 
-/// A session that no window shows: the person's login shell, as a new terminal would start it.
-async fn headless(hub: &Arc<Hub>, id: &str, folder: &Path) -> anyhow::Result<()> {
+/// A session that this process starts, in a window that asked for it or in none: the person's
+/// login shell, as a new terminal would start it. Whoever starts a session decides whose
+/// permissions macOS takes it to have, so it is `kr`'s for every session that a phone asked for.
+/// In a window it is what that window would have started: its shell, its environment, its terminal
+/// and its size.
+async fn begin(
+    hub: &Arc<Hub>,
+    id: &str,
+    folder: &Path,
+    window: Option<hold::Start>,
+) -> anyhow::Result<()> {
     hub.made_here(id);
     let (name, folder) = (id.to_owned(), folder.to_path_buf());
     tokio::task::spawn_blocking(move || {
-        // Asking for the environment runs a program, which is nothing for the shared threads.
-        let socket = paths::session_socket(&name);
-        let shell = system::login_shell();
-        let mut start = hold::Start::new(&name, socket, shell, folder, system::environment());
-        start.size = TermSize { cols: 100, rows: 32 };
+        let (session, socket) = (name.clone(), paths::session_socket(&name));
+        let start = match window {
+            Some(window) => hold::Start {
+                session,
+                socket,
+                folder,
+                own_window: true,
+                from_window: false,
+                ..window
+            },
+            None => {
+                // Asking for the environment runs a program, which is nothing for the shared
+                // threads.
+                let (shell, env) = (system::login_shell(), system::environment());
+                let mut start = hold::Start::new(&session, socket, shell, folder, env);
+                start.size = TermSize { cols: 100, rows: 32 };
+                start
+            }
+        };
         hold::start(&start)
     })
     .await??;
@@ -203,7 +262,7 @@ pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
         let there = PathBuf::from(&entry.folder);
         let folder = system::aside(move || there.is_dir().then_some(there)).await.flatten();
         let folder = folder.unwrap_or_else(paths::home);
-        if let Err(error) = headless(&hub, &entry.id, &folder).await {
+        if let Err(error) = begin(&hub, &entry.id, &folder, None).await {
             // It stays in the list, for the next restart of the computer.
             tracing::warn!("couldn't start a session in {} again: {error:#}", entry.folder);
             continue;
@@ -212,7 +271,7 @@ pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
         if let Some(window) = hub.window_session_in(&entry.folder).await
             && let Some(mail) = hub.stand_in(&window, &entry.id)
         {
-            let (done, _) = tokio::sync::oneshot::channel();
+            let (done, _) = oneshot::channel();
             let _ = mail.try_send(session::Mail::Close { done });
         }
     }

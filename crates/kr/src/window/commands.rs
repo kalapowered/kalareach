@@ -70,7 +70,6 @@ pub fn here() -> ExitCode {
         shell: None,
         login: cfg!(target_os = "macos"),
         from_lines: false,
-        folder: None,
     };
     let mut start = record(&wanted);
     start.from_window = true;
@@ -95,19 +94,16 @@ pub fn open(session: &str) -> ExitCode {
     }
 }
 
-/// `kr window <session> [--new] [--folder <folder>] [--back <shell>] [--login]`: a session as
-/// what a terminal window runs. It exits as the shell in the session did.
+/// `kr window <session> [--back <shell>] [--login]`: a session as what a terminal window runs. It
+/// exits as the shell in the session did. With no shell to go back to it shows a session that
+/// runs, or is the window that the main process opened for one that a phone asked for.
 pub fn run(args: &[String]) -> ExitCode {
     let mut session = None;
-    let mut new = false;
-    let mut folder = None;
     let mut shell = None;
     let mut login = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--new" => new = true,
-            "--folder" => folder = args.next().map(PathBuf::from),
             "--back" => shell = args.next().map(PathBuf::from),
             "--login" => login = true,
             id if session.is_none() && is_id(id) => session = Some(id.to_owned()),
@@ -118,30 +114,30 @@ pub fn run(args: &[String]) -> ExitCode {
     if !tty::on_a_terminal() {
         return complain("kr needs a terminal.");
     }
-    // A window of KalaReach's is named like one without it: after its shell.
+    // A window of KalaReach's is named like one without it: after its shell. One that `kr` opened
+    // has a login shell.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let named = shell.clone().unwrap_or_else(crate::system::login_shell);
     #[cfg(target_os = "linux")]
-    crate::system::name_process(&shell.clone().unwrap_or_else(crate::system::login_shell));
+    crate::system::name_process(&named);
     #[cfg(target_os = "macos")]
-    if let Some(shell) = &shell {
-        crate::system::name_window(shell, login);
+    if shell.is_some() || login {
+        crate::system::name_window(&named, login);
     }
     let back = shell.map(|shell| Back { shell, login });
-    if new {
+    // Whether the session was started for this window a moment ago, so that all it has printed is
+    // still to be seen. With a shell to go back to, it was.
+    let new = back.is_some() || {
         // The file that opened this window has done its part.
         let _ = std::fs::remove_file(paths::run().join("open").join(format!("{session}.command")));
-        // A window that `kr` opened itself, for a session that it asked for.
-        let wanted = Wanted { session, shell: None, login: true, from_lines: false, folder };
-        let mut start = record(&wanted);
-        start.own_window = true;
-        #[cfg(target_os = "macos")]
-        crate::system::name_window(&start.shell, start.login);
-        return match begin(&start).and_then(|()| attach(&wanted.session, true, None)) {
-            Ok(code) => over(code),
-            Err(why) => complain(&why),
-        };
-    }
-    // With a shell to go back to, the session was started for this terminal a moment ago.
-    match attach(&session, back.is_some(), back.as_ref()) {
+        // A session that a phone asked for starts now, and the main process starts it.
+        !paths::session_socket(&session).exists() && {
+            let wanted =
+                Wanted { session: session.clone(), shell: None, login: true, from_lines: false };
+            crate::hub::client::start_for_window(record(&wanted))
+        }
+    };
+    match attach(&session, new, back.as_ref()) {
         Ok(code) => over(code),
         Err(why) => match back {
             Some(back) => back.take_over(&why),
@@ -180,7 +176,7 @@ pub fn new(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let session = hold::new_id();
-    let wanted = Wanted { session, shell, login, from_lines: true, folder: None };
+    let wanted = Wanted { session, shell, login, from_lines: true };
     let mut start = record(&wanted);
     start.from_window = true;
     match begin(&start) {

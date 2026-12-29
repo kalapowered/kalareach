@@ -78,7 +78,11 @@ impl Main {
     /// Starts the main process if it isn't running, and connects.
     pub fn start() -> anyhow::Result<Main> {
         crate::system::ensure_main()?;
-        // It listens a moment before it greets.
+        Main::running().map_err(|_| silent())
+    }
+
+    /// Connects to a main process that runs. It listens a moment before it greets.
+    fn running() -> io::Result<Main> {
         let mut tried = Main::connect();
         for _ in 0..10 {
             if tried.is_ok() {
@@ -87,7 +91,7 @@ impl Main {
             std::thread::sleep(Duration::from_millis(100));
             tried = Main::connect();
         }
-        tried.map_err(|_| silent())
+        tried
     }
 
     pub fn ask(&mut self, to: &ToMain) -> io::Result<FromMain> {
@@ -107,6 +111,14 @@ impl Main {
 pub fn silent() -> anyhow::Error {
     let log = crate::paths::log();
     anyhow::anyhow!("KalaReach runs, but doesn't answer. Details are in {}", log.display())
+}
+
+/// Asks the main process to start the session that this window was opened for. True if it did.
+pub fn start_for_window(start: kr_hold::Start) -> bool {
+    let to = ToMain::Window { start: Box::new(start) };
+    // The main process opened this window, so it runs.
+    let said = Main::running().and_then(|mut main| main.ask(&to));
+    matches!(said, Ok(FromMain::Done))
 }
 
 /// Tells the main process about a holder that was just started. If it isn't running it finds the

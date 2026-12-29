@@ -18,7 +18,6 @@ pub struct Wanted {
     pub login: bool,
     /// The lines in a start file asked, so the new shell stands in for the one that runs them.
     pub from_lines: bool,
-    pub folder: Option<PathBuf>,
 }
 
 pub fn record(wanted: &Wanted) -> Start {
@@ -38,7 +37,7 @@ pub fn record(wanted: &Wanted) -> Start {
         }
     }
     let shell = wanted.shell.clone().filter(|shell| shell.is_file()).unwrap_or_else(own_shell);
-    let folder = wanted.folder.clone().or_else(|| std::env::current_dir().ok());
+    let folder = std::env::current_dir().ok();
     let folder = folder.unwrap_or_else(|| if cfg!(windows) { r"C:\" } else { "/" }.into());
     let socket = paths::session_socket(&wanted.session);
     let mut start = Start::new(&wanted.session, socket, shell, folder, env);

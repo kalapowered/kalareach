@@ -95,7 +95,11 @@ struct Main(Child);
 
 impl Main {
     fn start(home: &Home) -> Main {
-        let child = home.kr(&["main"]).stdin(Stdio::null()).spawn().unwrap();
+        Main::run(home, home.kr(&["main"]))
+    }
+
+    fn run(home: &Home, mut command: Command) -> Main {
+        let child = command.stdin(Stdio::null()).spawn().unwrap();
         let main = Main(child);
         until("the main process answers", || UnixStream::connect(home.0.join("run/main")).is_ok());
         main
@@ -241,6 +245,113 @@ fn output_that_the_holder_dropped_is_skipped() {
     let older = json!({ "do": "older", "session": id, "before": 1u64 << 62, "limit": 50 });
     let items = call(&home, older, None).to_string();
     assert!(items.contains("Some of what happened while KalaReach restarted"), "{items}");
+}
+
+/// A main process that opens windows in a terminal app of our own, which only notes which session
+/// it was asked to show. What it gives back waits for that note.
+#[cfg(target_os = "linux")]
+fn main_with_windows(home: &Home) -> (Main, impl Fn() -> String) {
+    use std::os::unix::fs::PermissionsExt;
+    let (apps, asked) = (home.0.join("apps"), home.0.join("asked"));
+    std::fs::create_dir(&apps).unwrap();
+    let app = apps.join("xterm");
+    std::fs::write(&app, format!("#!/bin/sh\necho \"$4\" > '{}'\n", asked.display())).unwrap();
+    std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(home.0.join("terminal"), "xterm").unwrap();
+    let path = format!("{}:{}", apps.display(), std::env::var("PATH").unwrap_or_default());
+    let mut main = home.kr(&["main"]);
+    main.env("HOME", &home.0).env("DISPLAY", ":99").env("PATH", path).env("OF_MAIN", "1");
+    let main = Main::run(home, main);
+    let asked = move || {
+        let read = || std::fs::read_to_string(&asked).unwrap_or_default();
+        until("the terminal app is asked", || read().ends_with('\n'));
+        read().trim().to_owned()
+    };
+    (main, asked)
+}
+
+/// What a phone sends to start a session with a window.
+#[cfg(target_os = "linux")]
+fn start_with_window(home: &Home) -> Value {
+    let start = json!({ "do": "start", "folder": home.work(), "window": true });
+    call(home, start, Some("window"))
+}
+
+/// The window that the main process opens for a phone only shows the session. The main process
+/// starts it, so that macOS takes what runs in it for `kr`, and it has what that window's terminal
+/// says about itself. It ends like any session whose window was closed.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_main_process_starts_the_session_of_a_window_that_it_opens() {
+    let home = Home::new("opened");
+    let (_main, asked) = main_with_windows(&home);
+    let (id, mut window) = std::thread::scope(|threads| {
+        let started = threads.spawn(|| start_with_window(&home));
+        let id = asked();
+        let window = Command::new("script")
+            .args(["-qfc", &format!("exec '{KR}' window {id}"), "/dev/null"])
+            .envs([("KR_HOME", &home.0), ("HOME", &home.0)])
+            .envs([("SHELL", "/bin/sh"), ("ENV", "/dev/null"), ("OF_WINDOW", "1")])
+            .env_remove("KR_SESSION")
+            .env_remove("KR_TTY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let got = started.join().unwrap();
+        assert_eq!(got["got"], "started", "{got}");
+        assert_eq!(got["session"], id);
+        (id, window)
+    });
+
+    // Typed in the window: what the shell has, and what its holder got from whoever started it.
+    let report = home.0.join("report");
+    let typed = window.stdin.as_mut().unwrap();
+    let line = format!(
+        "{{ echo \"$OF_WINDOW,$OF_MAIN\"; tr '\\0' '\\n' </proc/$PPID/environ | grep ^OF_; \
+         echo end; }} > '{}'\r",
+        report.display()
+    );
+    typed.write_all(line.as_bytes()).unwrap();
+    let read = || std::fs::read_to_string(&report).unwrap_or_default();
+    until("the shell answers", || read().ends_with("end\n"));
+    assert_eq!(read(), "1,\nOF_MAIN=1\nend\n");
+
+    // Longer than the holder waits for a window that is on its way: this one is there.
+    std::thread::sleep(Duration::from_secs(6));
+    let sessions = status(&home);
+    assert_eq!(sessions[0]["session"]["id"], id);
+    assert_eq!(sessions[0]["session"]["window"], true, "{sessions:?}");
+
+    window.kill().unwrap();
+    window.wait().unwrap();
+    let closed = Instant::now();
+    while !status(&home).is_empty() {
+        assert!(closed.elapsed() < Duration::from_secs(60), "the session stayed without a window");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The session starts at the size that the window says, and only for the window that asks first.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_window_that_asks_gets_its_session_once_and_at_its_size() {
+    let home = Home::new("asks");
+    let (_main, asked) = main_with_windows(&home);
+    std::thread::scope(|threads| {
+        let started = threads.spawn(|| start_with_window(&home));
+        let id = asked();
+        let env = vec![("PATH".into(), "/usr/bin:/bin".into())];
+        let mut start =
+            Start::new(&id, home.socket(&id), "/bin/sh".into(), home.work().into(), env);
+        start.size = TermSize { cols: 93, rows: 21 };
+        let window = json!({ "to": "window", "start": start });
+        assert_eq!(Socket::open(&home).ask(window.clone())["from"], "done");
+        assert_eq!(started.join().unwrap()["got"], "started");
+        assert_eq!(home.holder(&id).info().unwrap().size, TermSize { cols: 93, rows: 21 });
+        assert_eq!(Socket::open(&home).ask(window)["from"], "nothing");
+        assert_eq!(status(&home).len(), 1);
+    });
 }
 
 #[test]

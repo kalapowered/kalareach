@@ -19,6 +19,12 @@ pub enum ToMain {
         #[serde(default)]
         key: Option<String>,
     },
+    /// From a window that the main process opened for a phone: the start record that it would
+    /// have used itself. The main process starts the session instead, so that the system takes
+    /// what runs in it for `kr` and not for the terminal app.
+    Window {
+        start: Box<kr_hold::Start>,
+    },
     /// A holder is there that the main process may not know yet.
     Announce {
         session: String,

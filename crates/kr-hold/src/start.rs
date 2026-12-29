@@ -30,7 +30,7 @@ pub struct Start {
     /// Started for somebody at the desk, not from a phone. Such a session ends by itself when it
     /// is left behind.
     pub from_window: bool,
-    /// A window that `kr` opened itself starts it.
+    /// `kr` opened a window for it.
     pub own_window: bool,
     /// The terminal settings of the window that starts it, as this system writes them.
     pub termios: Option<Vec<u8>>,

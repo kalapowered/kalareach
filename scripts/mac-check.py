@@ -2,14 +2,15 @@
 """Checks KalaReach on a Mac that has never seen it.
 
     python3 scripts/mac-check.py --vm NAME --ssh HOST --snapshot NAME --phone PATH --out DIR
-        [--updates DIR] [install pairing sessions restart iterm update]
+        [--updates DIR] [--kr FILE] [install pairing sessions restart iterm update]
 
 The Mac is a virtual machine in Parallels with a snapshot that never saw KalaReach, a person who is
 logged in at its screen, and ssh. The phone is the program that
 `cargo build -p kr-core --example phone` makes. Every check starts from the snapshot. The report
 goes to DIR/report.txt, and pictures of what a person would see to DIR/shots, in order. `update`
 needs the versions that release/test/mac-update-build.sh makes, in --updates. `iterm` is `restart`
-with iTerm2 in place of Terminal, which the check fetches from its makers.
+with iTerm2 in place of Terminal, which the check fetches from its makers. --kr sets up a signed kr
+that was built here, in place of the install line.
 """
 
 import argparse
@@ -192,7 +193,13 @@ class Check:
         self.phones += 1
         self.shot("desktop")
         self.open_terminal()
-        code, took = self.shown_code(f"curl -fsSL {self.args.install} | sh")
+        line = f"curl -fsSL {self.args.install} | sh"
+        if self.args.kr:
+            self.must("mkdir -p ~/kr-first")
+            subprocess.run(["scp", "-q", self.args.kr, f"{self.args.ssh}:kr-first/kr"], check=True,
+                           timeout=300)
+            line = "~/kr-first/kr setup --test"
+        code, took = self.shown_code(line)
         self.shot("code")
         self.holds("a code within a minute of the install line", code and took < 60, f"{took:.1f} s")
         if not code:
@@ -215,8 +222,12 @@ class Check:
         session = self.start()
         if not session:
             return False
-        out = self.typed(session, "ls ~/Documents ~/Desktop ~/Downloads >/dev/null && echo files-$((1+1))", 5)
+        read = self.reads_folders(session)
         self.phone("close", session)
+        return read
+
+    def reads_folders(self, session):
+        out = self.typed(session, "ls ~/Documents ~/Desktop ~/Downloads >/dev/null && echo files-$((1+1))", 5)
         return "files-2" in out and "not permitted" not in out
 
     def pair_first(self, code):
@@ -320,7 +331,10 @@ class Check:
             out = self.typed(session, "cd /usr/share && ls . >/dev/null && echo at-$((40+2))-$PWD")
             self.holds(f"the phone changes folder and types ({kind})", "at-42-/usr/share" in out)
             if window:
-                self.says_why(session)
+                read = self.reads_folders(session)
+                self.shot("documents-in-window")
+                self.holds("a window that the phone opened reads the person's folders, "
+                           "with nobody at the desk", read)
             self.phone("close", session)
             gone, took = self.until(
                 lambda: session not in self.sessions()
@@ -359,26 +373,6 @@ class Check:
                 self.phone("close", session)
             else:
                 self.holds("closing a window with nothing running ends the session", closed and not there)
-
-    def says_why(self, session):
-        """In a window macOS may ask about Terminal, on the Mac's screen. Then nobody who holds
-        only the phone knows, unless it says so."""
-        out = self.typed(session, "ls ~/Documents >/dev/null && echo seen-$((40+2))", 8)
-        notes = [line.get("text", "") for line in self.phone("items", session)]
-        waits = "seen-42" not in out
-        self.shot("documents-in-window")
-        self.holds(
-            "a window that the phone opened doesn't wait for a folder without a word",
-            not waits or any("your Documents folder" in note for note in notes),
-            "waits for Allow on the Mac's screen" if waits else "",
-        )
-        if waits:
-            self.mac.allow()
-            time.sleep(2)
-            out = self.typed(session, "echo after-$((40+2))")
-            self.holds("and it goes on once allowed", "after-42" in out)
-
-    # 10. A restart: sessions back in their folders, once each.
 
     def check_restart(self):
         self.install()
@@ -555,6 +549,7 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--updates", help="what release/test/mac-update-build.sh made")
     parser.add_argument("--install", default="https://reach.kala.to/install")
+    parser.add_argument("--kr", help="a signed kr of your own to set up, instead of the install line")
     args = parser.parse_args()
     wanted = args.checks or [name for name in checks if name != "update" or args.updates]
     if unknown := set(wanted) - set(checks):

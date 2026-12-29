@@ -79,19 +79,7 @@ fn look_by_itself() {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     look.env_remove("KR_SESSION").env_remove("KR_TTY");
-    // SAFETY: setsid, fork and _exit are safe to call between fork and exec.
-    unsafe {
-        std::os::unix::process::CommandExt::pre_exec(&mut look, || {
-            // Off this terminal and on its own: closing the window neither ends it nor makes the
-            // terminal ask about it. The second fork leaves nobody who has to wait for it.
-            libc::setsid();
-            match libc::fork() {
-                -1 => Err(std::io::Error::last_os_error()),
-                0 => Ok(()),
-                _ => libc::_exit(0),
-            }
-        });
-    }
+    crate::system::on_its_own(&mut look);
     if let Ok(mut first) = look.spawn() {
         let _ = first.wait();
     }

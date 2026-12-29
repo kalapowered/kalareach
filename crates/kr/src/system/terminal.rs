@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! Opening a terminal window on this computer's screen that shows a session, in the terminal app
-//! that the person uses. The window runs `kr`, so what runs in it has the app's environment and
-//! permissions.
+//! that the person uses. The window runs `kr`, which has the main process start the session, so
+//! what runs in it has the app's environment and `kr`'s permissions.
 
 use super::environment;
 use crate::agents::apps;
@@ -113,12 +113,10 @@ pub fn expects_screen() -> bool {
             .any(|at| Path::new(at).join("systemd/system/display-manager.service").exists())
 }
 
-/// A window that runs `kr window <session> --new --folder <folder>`. False if no terminal app was
-/// found.
-pub fn open_window(session: &str, folder: &Path) -> anyhow::Result<bool> {
+/// A window that runs `kr window <session>`. False if no terminal app was found.
+pub fn open_window(session: &str) -> anyhow::Result<bool> {
     let kr = paths::this_kr();
-    let folder = folder.to_string_lossy();
-    let args = ["window", session, "--new", "--folder", &folder];
+    let args = ["window", session];
     if cfg!(target_os = "linux") {
         return open_linux(&kr, &args);
     }
@@ -193,15 +191,23 @@ fn open_mac(kr: &Path, args: &[&str], session: &str) -> anyhow::Result<()> {
     };
     let file = command_file(session);
     std::fs::create_dir_all(paths::run().join("open"))?;
-    let line: Vec<String> = std::iter::once(kr.to_string_lossy().as_ref())
-        .chain(args.iter().copied())
-        .map(quoted)
-        .collect();
     // A home of its own is only for tests and development, but the window has to know it.
     let home = std::env::var("KR_HOME")
         .map(|home| format!("export KR_HOME={}\n", quoted(&home)))
         .unwrap_or_default();
-    std::fs::write(&file, format!("#!/bin/sh\n{home}exec {}\n", line.join(" ")))?;
+    // A terminal names a window after its program and the program's arguments, so `kr` gets the
+    // shell's name and none, as from the lines in a start file, and the spaces make room for the
+    // names of programs.
+    let shell = super::login_shell();
+    let shell =
+        shell.file_name().map_or("shell".into(), |name| name.to_string_lossy().into_owned());
+    let line = format!(
+        "KR_WINDOW={} KR_LOGIN=1 exec -a {} {}",
+        quoted(session),
+        quoted(&format!("-{shell}{:48}", "")),
+        quoted(&kr.to_string_lossy()),
+    );
+    std::fs::write(&file, format!("#!/bin/bash\n{home}{line}\n"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -259,11 +265,10 @@ fn open_linux(kr: &Path, args: &[&str]) -> anyhow::Result<bool> {
         command.arg(kr).args(args);
     }
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Some stay as long as their window does, also longer than this version of the main process.
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn()?;
-    // Some stay as long as their window does.
-    std::thread::spawn(move || child.wait());
+    super::on_its_own(&mut command);
+    command.spawn()?.wait()?;
     Ok(true)
 }
 

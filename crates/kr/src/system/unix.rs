@@ -56,6 +56,23 @@ pub fn folder_of(pid: u32) -> Option<PathBuf> {
     os::cwd(pid)
 }
 
+/// What `command` starts is on its own: off this terminal, whose end doesn't end it and which
+/// never asks about it, and nobody's child, so nobody has to wait for it, also after this process
+/// has become the next version. `spawn` and then `wait` is all there is to do.
+pub fn on_its_own(command: &mut std::process::Command) {
+    // SAFETY: setsid, fork and _exit are safe to call between fork and exec.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(command, || {
+            libc::setsid();
+            match libc::fork() {
+                -1 => Err(std::io::Error::last_os_error()),
+                0 => Ok(()),
+                _ => libc::_exit(0),
+            }
+        });
+    }
+}
+
 /// The person's own shell.
 pub fn login_shell() -> PathBuf {
     // The account's record, because a service has no SHELL or an old one.

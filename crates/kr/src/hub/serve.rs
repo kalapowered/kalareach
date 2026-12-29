@@ -100,6 +100,10 @@ async fn answer(
             let got = hub.call(&Who::Here, call, key.as_deref()).await;
             say(write, &FromMain::Got { got }).await
         }
+        ToMain::Window { start } => {
+            let started = crate::hub::start::for_window(hub, *start).await;
+            say(write, if started { &FromMain::Done } else { &FromMain::Nothing }).await
+        }
         ToMain::Announce { session } => {
             attach::attach(hub, &session).await;
             say(write, &FromMain::Done).await

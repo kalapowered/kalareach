@@ -11,7 +11,7 @@ use crate::{paths, system};
 use kr_wire::{Session, SessionKind, SessionState, What};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 
@@ -20,12 +20,22 @@ use tokio::time::sleep;
 pub struct Pending {
     /// Typed at its first prompt.
     pub startup: Option<String>,
+    /// Where a window that was opened for this session is heard, until it has asked.
+    pub window: Option<oneshot::Sender<Window>>,
     /// Said first in its conversation.
     pub note: Option<String>,
     pub restored: bool,
     pub number: u32,
     /// This main process makes the session itself, so no other one has answered its programs.
     pub made_here: bool,
+}
+
+/// What a window that was opened for a session asks for.
+pub struct Window {
+    /// The start record that it made, as it would have used it itself.
+    pub start: crate::hold::Start,
+    /// Told whether its session started.
+    pub started: oneshot::Sender<bool>,
 }
 
 /// Every holder that has a socket, side by side: one that doesn't answer holds up no other. Gives
@@ -185,7 +195,8 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         view,
         size: info.size,
         old: if pending.made_here { 0 } else { info.next },
-        by_kr: !info.from_window && !info.own_window,
+        by_kr: !info.from_window,
+        ends_when_left: info.from_window || info.own_window,
         resumed,
         startup: pending.startup,
     };

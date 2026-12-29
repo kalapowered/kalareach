@@ -42,8 +42,8 @@ pub use terminal::{
 };
 #[cfg(unix)]
 pub use unix::{
-    alive, folder_of, forget_typed, login_shell, make_private, program, random, replace,
-    room_for_files,
+    alive, folder_of, forget_typed, login_shell, make_private, on_its_own, program, random,
+    replace, room_for_files,
 };
 #[cfg(windows)]
 pub use windows::{
