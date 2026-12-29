@@ -71,10 +71,17 @@ final class TransferRelay: TransferProgress, @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
     private var reported = -1
+    private var limit: UInt64
     private let receive: @MainActor @Sendable (Double) -> Void
-    init(_ receive: @escaping @MainActor @Sendable (Double) -> Void) { self.receive = receive }
+
+    /// Stops by itself when the file turns out to be larger than the limit.
+    init(limit: UInt64 = .max, _ receive: @escaping @MainActor @Sendable (Double) -> Void) {
+        self.limit = limit
+        self.receive = receive
+    }
 
     func stop() { lock.withLock { stopped = true } }
+    func allowAnySize() { lock.withLock { limit = .max } }
 
     func progress(done: UInt64, total: UInt64) -> Bool {
         let fraction = total > 0 ? Double(done) / Double(total) : 0
@@ -83,6 +90,7 @@ final class TransferRelay: TransferProgress, @unchecked Sendable {
         let (go, report) = lock.withLock { () -> (Bool, Bool) in
             let report = step != reported
             reported = step
+            stopped = stopped || max(done, total) > limit
             return (!stopped, report)
         }
         if report {

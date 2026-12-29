@@ -6,6 +6,12 @@ import SwiftUI
 
 struct DiffView: View {
     let diff: String
+    /// The most lines to draw.
+    var most = DiffView.short
+
+    static let short = 120
+    /// Whether the usual view leaves lines out.
+    static func isCut(_ diff: String) -> Bool { parse(diff).count > short }
 
     private struct Line: Identifiable {
         enum Kind { case add, remove, same, gap }
@@ -15,7 +21,6 @@ struct DiffView: View {
         let text: String
     }
 
-    private static let most = 120
     @State private var width: CGFloat = 0
 
     var body: some View {
@@ -23,7 +28,7 @@ struct DiffView: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(lines.prefix(Self.most)) { row($0) }
+                    ForEach(lines.prefix(most)) { row($0) }
                 }
                 .padding(.vertical, 6)
                 // As wide as the longest line, so that every line's colour reaches the same place.
@@ -32,8 +37,8 @@ struct DiffView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            if lines.count > Self.most {
-                Text("\(lines.count - Self.most) more lines")
+            if lines.count > most {
+                Text("\(lines.count - most) more lines")
                     .font(Type.note)
                     .foregroundStyle(.inkThird)
                     .padding(Space.xs)
@@ -63,16 +68,17 @@ struct DiffView: View {
 
     private static func parse(_ diff: String) -> [Line] {
         var lines: [Line] = []
-        var old = 0
-        var new = 0
+        // Only a hunk header says where a line is in the file.
+        var old: Int?
+        var new: Int?
         var started = false
         for raw in diff.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(raw)
             if line.hasPrefix("@@") {
                 // "@@ -12,7 +12,9 @@ fn name()"
                 let parts = line.split(separator: " ")
-                old = Int(parts.dropFirst().first?.dropFirst().split(separator: ",").first ?? "") ?? 0
-                new = Int(parts.dropFirst(2).first?.dropFirst().split(separator: ",").first ?? "") ?? 0
+                old = start(parts.dropFirst().first)
+                new = start(parts.dropFirst(2).first)
                 if started { lines.append(Line(id: lines.count, kind: .gap, number: nil, text: "⋯")) }
                 started = true
             } else if !started {
@@ -81,7 +87,6 @@ struct DiffView: View {
                 }
                 // A diff without headers: take it as it is.
                 started = true
-                (old, new) = (1, 1)
                 append(line, &lines, &old, &new)
             } else {
                 append(line, &lines, &old, &new)
@@ -91,21 +96,26 @@ struct DiffView: View {
         return lines
     }
 
-    private static func append(_ line: String, _ lines: inout [Line], _ old: inout Int, _ new: inout Int) {
+    /// The first line of a side, "-12,7". Bounded, so that counting on from it can't overflow.
+    private static func start(_ side: Substring?) -> Int? {
+        side.flatMap { Int($0.dropFirst().prefix { $0 != "," }) }.map { min(max($0, 0), 1_000_000_000) }
+    }
+
+    private static func append(_ line: String, _ lines: inout [Line], _ old: inout Int?, _ new: inout Int?) {
         let id = lines.count
         switch line.first {
         case "+":
             lines.append(Line(id: id, kind: .add, number: new, text: String(line.dropFirst())))
-            new += 1
+            new? += 1
         case "-":
             lines.append(Line(id: id, kind: .remove, number: old, text: String(line.dropFirst())))
-            old += 1
+            old? += 1
         case "\\":
             break
         default:
             lines.append(Line(id: id, kind: .same, number: new, text: String(line.dropFirst())))
-            old += 1
-            new += 1
+            old? += 1
+            new? += 1
         }
     }
 }

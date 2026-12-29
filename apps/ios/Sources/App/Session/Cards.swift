@@ -15,6 +15,8 @@ struct FileCard: View {
     @State private var preview: URL?
     @State private var failure: String?
     @State private var relay: TransferRelay?
+    /// Tapped while it was coming by itself, so it opens when it is here.
+    @State private var wanted = false
 
     /// Small pictures come by themselves, so they show where they are talked about.
     private static let shownBySelf: UInt64 = 3_000_000
@@ -23,7 +25,14 @@ struct FileCard: View {
 
     var body: some View {
         Button {
-            if let local { preview = local } else { fetch(thenShow: true) }
+            if let local {
+                preview = local
+            } else if progress == nil {
+                fetch(thenShow: true)
+            } else {
+                wanted = true
+                relay?.allowAnySize()
+            }
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 if picture, let local, let image = UIImage(contentsOfFile: local.path) {
@@ -81,16 +90,18 @@ struct FileCard: View {
         guard progress == nil else { return }
         failure = nil
         progress = 0
-        let relay = TransferRelay { progress = $0 }
+        let relay = TransferRelay(limit: thenShow ? .max : Self.shownBySelf) { progress = $0 }
         self.relay = relay
         Task {
             do {
                 let path = try await model.core.download(machine: machine, path: file.path, progress: relay)
                 local = URL(fileURLWithPath: path)
-                if thenShow { preview = local }
+                if thenShow || wanted { preview = local }
             } catch {
-                failure = Trouble.words(error)
+                // What nobody asked for fails without a word.
+                if thenShow || wanted { failure = Trouble.words(error) }
             }
+            wanted = false
             progress = nil
             self.relay = nil
         }
@@ -173,19 +184,12 @@ struct AskedItem: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// "Denied", or "Denied at the computer".
+    private var denied: Bool { reply?.hasPrefix("Denied") == true }
+
     private var symbol: String {
-        switch reply {
-        case nil: "questionmark.circle"
-        case "Denied": "xmark.circle"
-        default: "checkmark.circle"
-        }
+        reply == nil ? "questionmark.circle" : denied ? "xmark.circle" : "checkmark.circle"
     }
 
-    private var tint: Color {
-        switch reply {
-        case nil: .amberText
-        case "Denied": .danger
-        default: .ok
-        }
-    }
+    private var tint: Color { reply == nil ? .amberText : denied ? .danger : .ok }
 }
