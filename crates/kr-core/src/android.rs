@@ -9,9 +9,10 @@ use std::sync::Once;
 
 static INSTALL: Once = Once::new();
 
-/// `to.kala.reach.core.Android.install(context)`, from `Application.onCreate`.
+/// `to.kala.reach.core.Android.install(context)`, from `Application.onCreate`. It gives us the
+/// application's context here.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_to_kala_reach_core_Android_install(
+pub extern "system" fn Java_to_kala_reach_core_Android_keep(
     env: JNIEnv,
     _class: JClass,
     context: JObject,

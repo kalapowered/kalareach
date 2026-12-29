@@ -8,6 +8,7 @@ use crate::trouble::Trouble;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::{Frames, send};
 use kr_wire::{Open, Opened};
+use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +18,8 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{sleep, timeout};
 
 const REACH: Duration = Duration::from_secs(10);
+/// More connections than a web view opens to one address.
+const MOST: usize = 64;
 
 /// A port of a machine, on this phone, until it is dropped.
 #[derive(uniffi::Object)]
@@ -43,18 +46,36 @@ impl Drop for WebApp {
     }
 }
 
+/// Both loopback addresses, because "localhost" may mean either to the web view.
 struct Listeners {
     v4: TcpListener,
-    /// "localhost" may mean `::1` to the web view.
     v6: Option<TcpListener>,
 }
 
 impl Listeners {
-    async fn bind(port: u16) -> std::io::Result<Listeners> {
+    async fn bind(port: u16) -> io::Result<Listeners> {
         let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
         let port = v4.local_addr()?.port();
-        let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await.ok();
+        let v6 = match TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await {
+            Ok(v6) => Some(v6),
+            // Something else has the port there, and it would get the web view's requests.
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => return Err(error),
+            // A phone without IPv6 on loopback.
+            Err(_) => None,
+        };
         Ok(Listeners { v4, v6 })
+    }
+
+    /// A port that is free on both.
+    async fn anywhere() -> io::Result<Listeners> {
+        let mut bound = Listeners::bind(0).await;
+        for _ in 0..4 {
+            if bound.is_ok() {
+                break;
+            }
+            bound = Listeners::bind(0).await;
+        }
+        bound
     }
 
     async fn accept(&self) -> std::io::Result<TcpStream> {
@@ -88,7 +109,7 @@ pub(crate) async fn open(
     // something on the phone has it.
     let listeners = match Listeners::bind(port).await {
         Ok(listeners) => listeners,
-        Err(_) => Listeners::bind(0)
+        Err(_) => Listeners::anywhere()
             .await
             .map_err(|_| Trouble::here("This phone couldn't open a port."))?,
     };
@@ -107,6 +128,14 @@ async fn serve(shared: Arc<Shared>, machine: String, port: u16, local: u16, firs
     let mut carried = JoinSet::new();
     loop {
         let Some(open) = &listeners else {
+            // Nothing is open while the app is away: a phone may kill listening sockets then, and
+            // other apps have no business with them.
+            if !*active.borrow_and_update() {
+                if active.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            }
             listeners = Listeners::bind(local).await.ok();
             if listeners.is_none() {
                 sleep(Duration::from_secs(1)).await;
@@ -115,16 +144,17 @@ async fn serve(shared: Arc<Shared>, machine: String, port: u16, local: u16, firs
         };
         tokio::select! {
             accepted = open.accept() => match accepted {
-                Ok(stream) => {
+                Ok(stream) if carried.len() < MOST => {
                     carried.spawn(carry(shared.clone(), machine.clone(), port, stream));
                 }
+                Ok(_) => {}
                 Err(_) => listeners = None,
             },
-            // A phone may kill listening sockets while the app sleeps.
             changed = active.changed() => {
-                if changed.is_ok() && *active.borrow_and_update() {
-                    listeners = None;
+                if changed.is_err() {
+                    return;
                 }
+                listeners = None;
             }
             Some(_) = carried.join_next() => {}
         }

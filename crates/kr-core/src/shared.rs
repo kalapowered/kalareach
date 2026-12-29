@@ -16,6 +16,7 @@ use crate::store::{Folder, KeptMachine, Secrets};
 use crate::talk::{Talk, TalkNews};
 use crate::trouble::Trouble;
 use kr_net::iroh::endpoint::Connection;
+use kr_net::plain_name;
 use kr_wire::{AskOver, Call, Event, Failure, Got, Machine, SessionKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -342,9 +343,11 @@ impl Shared {
     // What machines say.
 
     pub(crate) fn welcomed(self: &Arc<Self>, machine: &str, welcome: Event) {
-        let Event::Welcome { pairing, machine: info, sessions, asks, apps, .. } = welcome else {
+        let Event::Welcome { pairing, machine: mut info, sessions, asks, apps, .. } = welcome
+        else {
             return;
         };
+        info.name = plain_name(&info.name, "Computer");
         let live: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
         let confirmed = self.model().machine(machine).is_some_and(|record| record.unsure);
         self.update(|model| {
@@ -414,7 +417,8 @@ impl Shared {
 
     pub(crate) fn heard(&self, machine: &str, event: Event) {
         match event {
-            Event::Machine { machine: info } => {
+            Event::Machine { machine: mut info } => {
+                info.name = plain_name(&info.name, "Computer");
                 self.name_machine(machine, &info.name);
                 self.update(|model| {
                     if let Some(record) = model.machine(machine) {
@@ -461,8 +465,12 @@ impl Shared {
                             over: AskOver::Gone,
                         });
                     }
-                    if let Some(talk) = model.talks.get(&(machine.to_owned(), session.clone())) {
+                    let key = (machine.to_owned(), session.clone());
+                    if let Some(talk) = model.talks.get_mut(&key) {
                         talk.tell(|| TalkNews::Ended);
+                        if !talk.watched() {
+                            model.talks.remove(&key);
+                        }
                     }
                 });
                 self.folder.remove(&talk_file(machine, &session));

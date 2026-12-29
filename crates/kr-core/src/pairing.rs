@@ -57,11 +57,13 @@ pub(crate) async fn pair(
     let endpoint = shared.net.endpoint().await?;
     let about = About { name: shared.setup.phone.clone(), system: shared.setup.system.clone() };
     let step = |step| {
-        listener.step(match step {
+        let step = match step {
             Step::Looking => PairStep::Looking,
             Step::Connecting => PairStep::Connecting,
             Step::Checking => PairStep::Checking,
-        });
+        };
+        // The app may take its time.
+        tokio::task::block_in_place(|| listener.step(step));
     };
     let mut connect = Connect { shared: &shared, kept: None };
     let mut before = None;

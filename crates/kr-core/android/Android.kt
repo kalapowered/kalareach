@@ -9,5 +9,7 @@ object Android {
         System.loadLibrary("kr_core")
     }
 
-    external fun install(context: Context)
+    fun install(context: Context) = keep(context.applicationContext)
+
+    private external fun keep(context: Context)
 }

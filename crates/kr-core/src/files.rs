@@ -6,10 +6,10 @@ use crate::session::{Attachment, TransferProgress};
 use crate::shared::Shared;
 use crate::store::file_name;
 use crate::trouble::Trouble;
-use kr_net::iroh::endpoint::Connection;
+use kr_net::iroh::endpoint::{Connection, RecvStream, SendStream};
 use kr_net::{Frames, send};
 use kr_wire::{FileRef, Open, Opened};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::fs::File;
@@ -60,6 +60,11 @@ async fn connection(
     total: u64,
 ) -> Result<Connection, Trouble> {
     shared.connection(machine, REACH, || !progress.at(0, total)).await
+}
+
+async fn open_stream(connection: &Connection) -> Result<(SendStream, RecvStream), Failed> {
+    let opened = timeout(STALL, connection.open_bi()).await.map_err(|_| Failed::Broke)?;
+    opened.map_err(|_| Failed::Broke)
 }
 
 /// Runs one try after another until one works or the person stops it.
@@ -113,7 +118,7 @@ async fn send_file(
     let mut file = File::open(path)
         .await
         .map_err(|_| Failed::Final(Trouble::here("That file can't be read.")))?;
-    let (mut to, from) = connection.open_bi().await.map_err(|_| Failed::Broke)?;
+    let (mut to, from) = open_stream(&connection).await?;
     send(&mut to, open).await.map_err(|_| Failed::Broke)?;
     let mut chunk = vec![0; CHUNK];
     let mut sent = 0;
@@ -158,12 +163,20 @@ pub(crate) async fn download(
         .fresh("downloads")
         .map_err(|_| Trouble::here("This phone has no room for the file."))?;
     let to = folder.join(file_name(&path));
-    let result = tries!(shared, machine, fetch_file(shared, machine, &path, &to, &mut progress));
-    match result {
-        Ok(()) => Ok(to.to_string_lossy().into_owned()),
-        Err(trouble) => {
-            let _ = tokio::fs::remove_dir_all(folder).await;
-            Err(trouble)
+    // Nothing half is left behind, also when the app stops waiting.
+    let mut half = Half(Some(folder));
+    tries!(shared, machine, fetch_file(shared, machine, &path, &to, &mut progress))?;
+    half.0 = None;
+    Ok(to.to_string_lossy().into_owned())
+}
+
+/// A download's folder, until the file is whole.
+struct Half(Option<PathBuf>);
+
+impl Drop for Half {
+    fn drop(&mut self) {
+        if let Some(folder) = self.0.take() {
+            let _ = std::fs::remove_dir_all(folder);
         }
     }
 }
@@ -177,7 +190,7 @@ async fn fetch_file(
 ) -> Result<(), Failed> {
     let full = || Failed::Final(Trouble::here("This phone has no room for the file."));
     let connection = connection(shared, machine, progress, 0).await.map_err(Failed::Final)?;
-    let (mut ask, from) = connection.open_bi().await.map_err(|_| Failed::Broke)?;
+    let (mut ask, from) = open_stream(&connection).await?;
     send(&mut ask, &Open::Download { path: path.to_owned() }).await.map_err(|_| Failed::Broke)?;
     let _ = ask.finish();
     let mut from = Frames::new(from);
@@ -194,13 +207,17 @@ async fn fetch_file(
     loop {
         match timeout(STALL, from.read(&mut chunk)).await {
             Ok(Ok(Some(n))) => {
-                file.write_all(&chunk[..n]).await.map_err(|_| full())?;
                 done += n as u64;
+                if done > size {
+                    let text = "The computer sent more than the file's size.";
+                    return Err(Failed::Final(Trouble::here(text)));
+                }
+                file.write_all(&chunk[..n]).await.map_err(|_| full())?;
             }
             Ok(Ok(None)) => break,
             _ => return Err(Failed::Broke),
         }
-        if !progress.at(done, size.max(done)) {
+        if !progress.at(done, size) {
             let _ = from.stop(0u32.into());
             return Err(Failed::Final(Trouble::stopped()));
         }

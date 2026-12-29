@@ -129,13 +129,12 @@ impl Conversation {
 
     pub fn stop(&self) {
         self.mailbox.stop();
-        let unwatched = {
-            let mut model = self.shared.model();
-            model.talks.get_mut(&self.key()).is_some_and(|talk| {
-                talk.unwatch(&Arc::downgrade(&self.mailbox));
-                !talk.watched()
-            })
-        };
+        let mut model = self.shared.model();
+        let unwatched = model.talks.get_mut(&self.key()).is_some_and(|talk| {
+            talk.unwatch(&Arc::downgrade(&self.mailbox));
+            !talk.watched()
+        });
+        // Under the lock, so that this can't come after the following of a new watch.
         if unwatched {
             self.shared.tell(&self.machine, Tell::Unfollow(self.session.clone()));
         }

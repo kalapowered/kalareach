@@ -104,7 +104,10 @@ impl Core {
         let secrets = Secrets::new(keep);
         let key = secrets.key()?;
         let (name, system) = (setup.phone.clone(), setup.system.clone());
-        secrets.set_phone(&KeptPhone { name, system, version: setup.version.clone() })?;
+        // Only an answer from a notification needs this, and it can do without.
+        let _ = secrets.set_phone(&KeptPhone { name, system, version: setup.version.clone() });
+        // Downloads are for now. What an earlier start brought over goes.
+        let _ = std::fs::remove_dir_all(folder.path("downloads"));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("kr-core")
@@ -307,8 +310,9 @@ impl Core {
             if let Some(link) = link {
                 mailbox.post(TalkNews::Link(link));
             }
+            // Under the lock, so that the unfollowing of another watch can't come after it.
+            self.shared.tell(&machine, Tell::Follow(session.clone()));
         }
-        self.shared.tell(&machine, Tell::Follow(session.clone()));
         Conversation::new(self.shared.clone(), machine, session, mailbox)
     }
 

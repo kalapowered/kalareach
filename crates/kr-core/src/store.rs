@@ -69,7 +69,19 @@ impl Folder {
 /// The last part of a path from another computer, safe to use as a file name here.
 pub(crate) fn file_name(path: &str) -> String {
     let last = path.rsplit(['/', '\\']).next().unwrap_or_default();
-    let name: String = last.chars().filter(|c| !c.is_control()).take(120).collect();
+    let mut name: String = last.chars().filter(|c| !c.is_control()).collect();
+    // A file system takes 255 bytes. The extension says what kind of file it is.
+    if name.len() > 200 {
+        let (stem, extension) = match name.rfind('.') {
+            Some(at) if at > 0 && name.len() - at <= 16 => name.split_at(at),
+            _ => (name.as_str(), ""),
+        };
+        let mut end = 200 - extension.len();
+        while !stem.is_char_boundary(end) {
+            end -= 1;
+        }
+        name = format!("{}{extension}", &stem[..end]);
+    }
     match Path::new(&name).file_name() {
         Some(_) if name != "." && name != ".." => name,
         _ => "file".into(),

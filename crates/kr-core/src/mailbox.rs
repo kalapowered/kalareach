@@ -65,6 +65,9 @@ impl<T: News> Mailbox<T> {
 
     pub(crate) fn post(&self, news: T) {
         let mut queue = self.0.lock();
+        if queue.stopped {
+            return;
+        }
         let left = match queue.waiting.back_mut() {
             Some(last) => last.absorb(news),
             None => Some(news),
