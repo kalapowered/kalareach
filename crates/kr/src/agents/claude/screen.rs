@@ -15,7 +15,9 @@ pub struct Dialog {
     pub text: &'static str,
 }
 
-const DIALOGS: [Dialog; 12] = [
+const SIGN_IN_CODE: &str = "Claude Code waits for the sign-in code.";
+
+const DIALOGS: [Dialog; 15] = [
     Dialog {
         words: &["trustthisfolder"],
         end: "entertoconfirm",
@@ -29,6 +31,14 @@ const DIALOGS: [Dialog; 12] = [
         text: "Claude Code asks you to sign in.",
     },
     Dialog {
+        words: &["oautherror"],
+        end: "pressentertoretry",
+        trust: false,
+        text: "Claude Code couldn't sign in.",
+    },
+    // Its last row says what Esc does, which changes with what was typed.
+    Dialog { words: &["pastecodehereifprompted"], end: "esc", trust: false, text: SIGN_IN_CODE },
+    Dialog {
         words: &["choosethetextstyle"],
         end: "entertocontinue",
         trust: false,
@@ -39,6 +49,12 @@ const DIALOGS: [Dialog; 12] = [
         end: "pressentertocontinue",
         trust: false,
         text: "Claude Code wants to be set up first.",
+    },
+    Dialog {
+        words: &["loginsuccessful"],
+        end: "entertocontinue",
+        trust: false,
+        text: "Claude Code is signed in.",
     },
     Dialog {
         words: &["updatestoconsumerterms"],
@@ -145,6 +161,11 @@ pub fn dialog(rows: &[String]) -> Option<&'static Dialog> {
     })
 }
 
+/// True while Claude Code waits for the code of the sign-in page.
+pub fn asks_code(rows: &[String]) -> bool {
+    dialog(rows).is_some_and(|dialog| dialog.text == SIGN_IN_CODE)
+}
+
 /// The rows of the two rules that the prompt lies between: the last two.
 fn box_of(rows: &[String]) -> Option<(usize, usize)> {
     let rule = |row: &String| row.trim_start().starts_with("────");
@@ -205,8 +226,10 @@ fn rule_across(row: &str) -> bool {
 /// Whether the top of what waits is on the screen. A dialog that is too tall for it has lost its
 /// title: then no rule, title or empty row stands where it began.
 pub fn top_in_view(rows: &[String]) -> bool {
-    rows.first().is_none_or(|row| row.trim().is_empty())
-        || dialog(rows).is_some()
+    rows.first().is_none_or(|row| {
+        // The greeting of a first start stands above all that it asks then.
+        row.trim().is_empty() || row.trim_start().starts_with("Welcome to Claude Code")
+    }) || dialog(rows).is_some()
         || rows.iter().any(|row| rule_across(row))
 }
 
@@ -335,6 +358,25 @@ mod tests {
         assert!(dialog(&rows(dialog_rows)).is_some_and(|dialog| dialog.trust));
         let later = format!("{dialog_rows}\nClaude Code didn't start.\n$ claude\n");
         assert!(dialog(&rows(&later)).is_none());
+    }
+
+    #[test]
+    fn a_first_sign_in_is_told_apart_and_can_be_answered() {
+        let greeting = "Welcome to Claude Code v2.1.358\n....\n\n";
+        let code = rows(&format!(
+            "{greeting} Browser didn't open? Use the URL below to sign in (c to copy)\n\n\
+             https://claude.ai/oauth/authorize?z-abc\n\n Paste code here if prompted\n  >\n\n \
+             esc to go back"
+        ));
+        assert!(asks_code(&code) && top_in_view(&code));
+        let refused = rows(&format!(
+            "{greeting}  \u{2718} OAuth error: That code wasn't accepted.\n\n  \
+             Press Enter to retry (esc to continue without logging in)"
+        ));
+        assert!(!asks_code(&refused));
+        assert_eq!(dialog(&refused).map(|d| d.text), Some("Claude Code couldn't sign in."));
+        // What a later version asks under the same greeting is not cut short either.
+        assert!(top_in_view(&rows(&format!("{greeting} Something new?\n\u{276f} 1. Yes"))));
     }
 
     #[test]

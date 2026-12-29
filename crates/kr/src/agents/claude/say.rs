@@ -3,9 +3,11 @@
 //! A message from a phone, typed into Claude Code as somebody at the desk would.
 
 use super::{Screen, screen};
+use crate::agents::no;
 use crate::hold;
 use crate::hub::Cx;
 use crate::system;
+use kr_wire::{Got, Why};
 use std::time::Duration;
 use tokio::time::{Instant, sleep};
 
@@ -97,6 +99,27 @@ pub async fn message(
         screen.type_in(cx, b"\x18\x13").await?;
     }
     Ok(if taken { Said::Sent } else { Said::Kept })
+}
+
+/// Types the sign-in code into the field that asks for it, as a paste, and Enter after it.
+pub async fn code(cx: &Cx, screen: &Screen, code: &str) -> Got {
+    if !screen::asks_code(&screen.rows()) {
+        return no(Why::NotNow, "Nothing was sent: Claude Code doesn't ask for a code now.");
+    }
+    // Ctrl+U first: what was left in the field is not part of it.
+    let pasted = if screen.paste() {
+        format!("\x15\x1b[200~{code}\x1b[201~")
+    } else {
+        format!("\x15{code}")
+    };
+    for keys in [pasted.as_str(), "\r"] {
+        match screen.type_in(cx, keys.as_bytes()).await {
+            Ok(true) => sleep(Duration::from_millis(300)).await,
+            Ok(false) => return no(Why::Gone, "Claude Code isn't in front now."),
+            Err(_) => return no(Why::Gone, "This session has ended."),
+        }
+    }
+    Got::Done
 }
 
 /// Looks at the screen until it says so, for no longer than `most`.

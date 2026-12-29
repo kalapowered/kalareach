@@ -31,10 +31,12 @@ impl Follow {
             }
             self.card.withdraw();
             self.trust = None;
+            self.watch_sign_in(&[]);
             return false;
         }
         let rows = self.screen.rows();
         self.watch_dialog(&rows);
+        self.watch_sign_in(&rows);
         self.watch_shown();
         self.watch_rest();
         if let Some(mode) = screen::mode(&rows)
@@ -52,8 +54,12 @@ impl Follow {
 
     /// The question about a new folder comes before Claude Code starts, and a phone can answer it.
     fn watch_dialog(&mut self, rows: &[String]) {
-        let asks =
-            self.connected.is_none() && screen::dialog(rows).is_some_and(|dialog| dialog.trust);
+        let known = screen::dialog(rows);
+        // Setting up and signing in come before the first hook, and a phone follows those.
+        if known.is_some() {
+            self.quiet_since = Instant::now();
+        }
+        let asks = self.connected.is_none() && known.is_some_and(|dialog| dialog.trust);
         match (asks, self.trust.take()) {
             (true, None) => {
                 let id = system::random::<16>().iter().map(|b| format!("{b:02x}")).collect();
@@ -66,7 +72,7 @@ impl Follow {
                 let _ = settle.send(());
             }
             (false, None) => {
-                if self.connected.is_none() && !self.silent && self.born.elapsed() > SILENT {
+                if self.connected.is_none() && !self.silent && self.quiet_since.elapsed() > SILENT {
                     self.silent = true;
                     let text = "Conversation can't follow this Claude Code. It works in Terminal.";
                     let note = What::Note { text: text.to_owned(), bad: true };

@@ -140,6 +140,10 @@ pub struct Follow {
     pub(super) program: Program,
     kept: Arc<Mutex<Kept>>,
     pub(super) born: Instant,
+    /// Since when no screen that we know has waited for an answer.
+    pub(super) quiet_since: Instant,
+    /// Set while Claude Code waits for a sign-in code, to the address of its page or to nothing.
+    pub(super) sign_in: Option<String>,
     /// The process whose hooks count. A Claude Code that runs below this one is another matter.
     pub(super) owner: Option<u32>,
     pub(super) moved: Moved,
@@ -203,6 +207,8 @@ impl Follow {
             program,
             kept,
             born: Instant::now(),
+            quiet_since: Instant::now(),
+            sign_in: None,
             owner: None,
             moved: Moved::default(),
             path: None,
@@ -301,6 +307,9 @@ impl Follow {
     fn message(&mut self, message: Msg) {
         match message {
             Msg::Hook(hook) => self.hook(hook),
+            Msg::Say { text, files, done, .. } if screen::asks_code(&self.screen.rows()) => {
+                self.send_code(&text, &files, done);
+            }
             Msg::Say { text, files, when, done } => {
                 self.waiting.push(Pending { text, files, when, done, since: Instant::now() });
                 self.deliver();

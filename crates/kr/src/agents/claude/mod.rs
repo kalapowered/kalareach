@@ -24,6 +24,7 @@ mod say;
 mod screen;
 mod sessions;
 mod shim;
+mod signin;
 mod text;
 mod tools;
 mod transcript;
@@ -59,6 +60,8 @@ struct Seen {
     /// How the program wants its keys: the arrows, and pastes.
     app_cursor: bool,
     paste: bool,
+    /// Where the link to a sign-in page leads, if one is on the screen.
+    link: Option<String>,
 }
 
 impl Screen {
@@ -80,12 +83,17 @@ impl Screen {
         lock(&self.seen).paste
     }
 
+    fn link(&self) -> Option<String> {
+        lock(&self.seen).link.clone()
+    }
+
     fn set(&self, view: &View) {
         let (mut rows, app_cursor) = (view.text_rows(), view.app_cursor());
         if cfg!(windows) {
             screen::usual_signs(&mut rows);
         }
-        *lock(&self.seen) = Seen { rows, app_cursor, paste: view.bracketed_paste() };
+        let (paste, link) = (view.bracketed_paste(), view.link("/oauth/"));
+        *lock(&self.seen) = Seen { rows, app_cursor, paste, link };
         self.stirred.notify_one();
     }
 }

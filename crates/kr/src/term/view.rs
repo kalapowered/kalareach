@@ -468,6 +468,18 @@ impl View {
         contained(rows).unwrap_or_default()
     }
 
+    /// Where the first link on the screen leads that has `part` in it. A program marks each row of
+    /// a long address with the whole of it, so this also finds one that is wrapped.
+    pub fn link(&self, part: &str) -> Option<String> {
+        let grid = self.emulator.term.grid();
+        contained(|| {
+            let cells = (0..i32::from(self.size.rows)).flat_map(|line| draw::row(grid, line));
+            let mut links = cells.filter_map(Cell::hyperlink);
+            links.find(|link| link.uri().contains(part)).map(|link| link.uri().to_owned())
+        })
+        .flatten()
+    }
+
     #[cfg(test)]
     pub(super) fn emulator(&mut self) -> &mut Emulator {
         &mut self.emulator

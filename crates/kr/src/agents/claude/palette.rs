@@ -300,6 +300,11 @@ fn pick(id: &str, name: &str, detail: &str) -> PickChoice {
     PickChoice { id: id.to_owned(), name: name.to_owned(), detail: detail.to_owned() }
 }
 
+/// The button while a sign-in code is asked: the same key as Stop, which there goes back.
+pub(super) fn button_back() -> PaletteCommand {
+    button("claude/stop", "Cancel sign-in", "Esc", Does::Run, 0)
+}
+
 fn button(id: &str, name: &str, hint: &str, does: Does, order: u32) -> PaletteCommand {
     PaletteCommand {
         id: id.to_owned(),
