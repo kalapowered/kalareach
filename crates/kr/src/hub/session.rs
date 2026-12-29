@@ -58,6 +58,8 @@ pub enum Mail {
     /// What a phone draws when it opens the terminal: an offset, and escape sequences.
     Snapshot(oneshot::Sender<(u64, TermSize, Vec<u8>)>),
     Hook(Hook),
+    /// The list of installed programs changed.
+    Apps,
     Close {
         done: Done,
     },
@@ -861,6 +863,9 @@ impl Task {
             Mail::Snapshot(done) => {
                 let _ = done.send((self.view.offset(), self.size, self.view.snapshot()));
             }
+            // The shell's buttons start them, while nothing else is in front.
+            Mail::Apps if self.over.is_none() => self.shell.shown(&cx, &self.view),
+            Mail::Apps => {}
             Mail::Hook(hook) => {
                 // A hook can be faster than our look at the program in front.
                 self.look_in_front().await;

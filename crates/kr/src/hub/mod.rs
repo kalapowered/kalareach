@@ -314,6 +314,10 @@ impl Hub {
         let mut state = self.state();
         if state.apps != apps {
             state.apps.clone_from(&apps);
+            // A shell that already stands at its prompt offers what is installed now.
+            for live in state.sessions.values() {
+                let _ = live.mail.try_send(Mail::Apps);
+            }
             self.send(Event::Apps { apps });
         }
     }
