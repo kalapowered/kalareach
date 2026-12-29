@@ -255,7 +255,12 @@ impl Core {
         }
         let call = Call::Start { app, folder, window };
         match self.shared.call(&machine, call, Duration::from_secs(30)).await? {
-            Got::Started { session } => Ok(session),
+            Got::Started { session } => {
+                // The reply and the news of the session travel apart, and whoever opens it at
+                // once must find it.
+                self.shared.listed(&machine, &session).await;
+                Ok(session)
+            }
             other => Err(surprise(other)),
         }
     }

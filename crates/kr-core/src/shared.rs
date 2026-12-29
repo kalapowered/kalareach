@@ -260,6 +260,17 @@ impl Shared {
         }
     }
 
+    /// Waits a moment for a session to be on a machine's list.
+    pub(crate) async fn listed(&self, machine: &str, session: &str) {
+        for _ in 0..150 {
+            let known = self.model().machine(machine).is_some_and(|r| r.session(session).is_some());
+            if known {
+                return;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// The connection to a machine, waiting for one if need be. `stop` is asked while it waits.
     pub(crate) async fn connection(
         &self,
