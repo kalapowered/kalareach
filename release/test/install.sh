@@ -127,7 +127,10 @@ prompt() {
         *) echo "with kr $1, no prompt: $out"; cp /tmp/kept "$target"; exit 1 ;;
     esac
 }
+# A running program can't be written into, so the broken one takes its place as a new file.
+rm "$target"
 printf 'broken' >"$target"
+chmod 755 "$target"
 prompt broken
 rm "$target"
 prompt deleted
