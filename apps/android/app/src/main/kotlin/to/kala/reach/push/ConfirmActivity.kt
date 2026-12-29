@@ -16,10 +16,11 @@ class ConfirmActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val tap = Tap.from(intent) ?: return finish()
-        // A second start after a turn of the screen would ask twice.
-        if (savedInstanceState != null) return
+        // The manifest keeps turns of the screen from making this again. Brought back after the
+        // system ended the app, there is no prompt to wait for.
+        if (savedInstanceState != null) return finish()
         fun send() {
-            startForegroundService(tap.into(Intent(this, AnswerService::class.java)))
+            startForegroundService(tap.copy(confirmed = true).into(Intent(this, AnswerService::class.java)))
             finish()
         }
         val locked = getSystemService(KeyguardManager::class.java).isDeviceLocked

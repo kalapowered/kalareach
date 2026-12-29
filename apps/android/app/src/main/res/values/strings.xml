@@ -30,6 +30,7 @@
     <string name="back">Back</string>
     <string name="back_one_page">Back one page</string>
     <string name="bringing">Bringing it over</string>
+    <string name="camera_broken">The camera couldn’t be started. Type the code instead.</string>
     <string name="camera_needed">KalaReach needs the camera to scan the code.</string>
     <string name="cancel">Cancel</string>
     <string name="change">Change</string>
@@ -43,6 +44,8 @@
     <string name="computer">Computer</string>
     <string name="computer_shows_code">Your computer shows the code after you run the install line or kr pair.</string>
     <string name="connecting">Connecting</string>
+    <string name="file_unreadable">This file couldn’t be read.</string>
+    <string name="connecting_session">Connecting…</string>
     <string name="connecting_terminal">Connecting to the terminal</string>
     <string name="connects_by_itself">Connects by itself after the eighth character.</string>
     <string name="conversation">Conversation</string>
@@ -178,6 +181,7 @@
     <string name="send_to_computer">Send to computer</string>
     <string name="sending">Sending</string>
     <string name="sending_answer">Sending your answer</string>
+    <string name="unlock_to_answer">Unlock your phone to answer.</string>
     <string name="sent">Sent</string>
     <string name="session">Session</string>
     <string name="session_ended">This session has ended.</string>

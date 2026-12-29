@@ -8,6 +8,7 @@ package to.kala.reach.ui.files
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -48,7 +51,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +61,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -67,7 +71,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import to.kala.reach.BuildConfig
 import to.kala.reach.R
@@ -79,6 +82,8 @@ import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.TransferRelay
+import to.kala.reach.ui.ProblemLine
+import java.io.Closeable
 import java.io.File
 
 /** Text beyond this is left to another app. */
@@ -105,7 +110,6 @@ private fun look(file: File, mime: String): Shown = when {
 fun FileScreen(model: AppModel, machine: String, path: String, name: String, mime: String) {
     val p = kala
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var file by remember { mutableStateOf<File?>(null) }
     var done by remember { mutableFloatStateOf(0f) }
     var failed by remember { mutableStateOf<String?>(null) }
@@ -122,13 +126,18 @@ fun FileScreen(model: AppModel, machine: String, path: String, name: String, mim
     DisposableEffect(transfer) { onDispose { transfer.stop() } }
 
     val type = mime.ifBlank { "application/octet-stream" }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(type)) { to: Uri? ->
-        val from = file ?: return@rememberLauncherForActivityResult
-        if (to == null) return@rememberLauncherForActivityResult
-        scope.launch(Dispatchers.IO) {
+    // The place chosen is kept until the file is here, which it may not be if the system ended the
+    // app while its file picker was up.
+    var saveTo by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(type)) { saveTo = it }
+    LaunchedEffect(saveTo, file) {
+        val to = saveTo ?: return@LaunchedEffect
+        val from = file ?: return@LaunchedEffect
+        val saved = withContext(Dispatchers.IO) {
             runCatching { context.contentResolver.openOutputStream(to)!!.use { out -> from.inputStream().use { it.copyTo(out) } } }
-                .onFailure { model.problem = context.getString(R.string.didnt_save) }
         }
+        if (saved.isFailure) model.problem = context.getString(R.string.didnt_save)
+        saveTo = null
     }
 
     Column(Modifier.fillMaxSize().background(p.ground).statusBarsPadding().navigationBarsPadding()) {
@@ -180,6 +189,7 @@ fun FileScreen(model: AppModel, machine: String, path: String, name: String, mim
                 }
             }
         }
+        ProblemLine(model)
     }
 }
 
@@ -195,7 +205,7 @@ private fun Middle(content: @Composable () -> Unit) {
 /** A picture, as large as fits, that two fingers make larger. */
 @Composable
 private fun Picture(file: File, name: String) {
-    val image by produceState<android.graphics.Bitmap?>(null, file) {
+    val image by produceState<Bitmap?>(null, file) {
         value = withContext(Dispatchers.IO) {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, bounds)
@@ -245,36 +255,62 @@ private fun Lines(lines: List<String>) {
     }
 }
 
-/** The first pages of a PDF, drawn by the system. */
+/** A PDF, drawn by the system a page at a time, as the pages come into view. */
 @Composable
 private fun Pages(file: File, name: String) {
-    val width = with(androidx.compose.ui.platform.LocalWindowInfo.current) { containerSize.width }.coerceAtMost(2000)
-    val pages by produceState(emptyList<android.graphics.Bitmap>(), file) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                    PdfRenderer(fd).use { pdf ->
-                        (0 until minOf(pdf.pageCount, 30)).map { n ->
-                            pdf.openPage(n).use { page ->
-                                val height = width * page.height / page.width.coerceAtLeast(1)
-                                val bitmap = android.graphics.Bitmap.createBitmap(width, height.coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
-                                bitmap.eraseColor(AndroidColor.WHITE)
-                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                bitmap
-                            }
-                        }
-                    }
-                }
-            }.getOrDefault(emptyList())
-        }
+    val p = kala
+    val width = LocalWindowInfo.current.containerSize.width.coerceIn(1, 1600)
+    val pdf = remember(file) { runCatching { Pdf(file) }.getOrNull() }
+    DisposableEffect(pdf) { onDispose { pdf?.close() } }
+    if (pdf == null) {
+        // Damaged, or locked with a password: another app may manage it.
+        Middle { Text(stringResource(R.string.no_preview), style = Type.body, textAlign = TextAlign.Center) }
+        return
     }
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        itemsIndexed(pages) { i, page ->
-            Image(
-                page.asImageBitmap(), stringResource(R.string.page_of, i + 1, name),
-                Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth,
-            )
+        items(pdf.count) { n ->
+            val page by produceState<Bitmap?>(null, pdf, n, width) { value = withContext(Dispatchers.IO) { pdf.draw(n, width) } }
+            val drawn = page
+            if (drawn == null) {
+                Box(Modifier.fillMaxWidth().aspectRatio(0.707f).background(p.fill))
+            } else {
+                Image(
+                    drawn.asImageBitmap(), stringResource(R.string.page_of, n + 1, name),
+                    Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth,
+                )
+            }
         }
+    }
+}
+
+/** The system's PDF reader has one page open at a time. */
+private class Pdf(file: File) : Closeable {
+    private val renderer = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).let { fd ->
+        try {
+            PdfRenderer(fd)
+        } catch (e: Exception) {
+            fd.close()
+            throw e
+        }
+    }
+    private var closed = false
+    val count = renderer.pageCount
+
+    @Synchronized
+    fun draw(n: Int, width: Int): Bitmap? = if (closed) null else runCatching {
+        renderer.openPage(n).use { page ->
+            val height = width * page.height / page.width.coerceAtLeast(1)
+            Bitmap.createBitmap(width, height.coerceAtLeast(1), Bitmap.Config.ARGB_8888).also {
+                it.eraseColor(AndroidColor.WHITE)
+                page.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            }
+        }
+    }.getOrNull()
+
+    @Synchronized
+    override fun close() {
+        closed = true
+        renderer.close()
     }
 }
 

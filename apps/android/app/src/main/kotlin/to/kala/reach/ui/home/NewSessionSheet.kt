@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -39,7 +38,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,19 +50,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import to.kala.reach.R
 import to.kala.reach.design.KalaButton
 import to.kala.reach.design.Radius
 import to.kala.reach.design.SectionLabel
 import to.kala.reach.design.Space
+import to.kala.reach.design.SwitchRow
 import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
-import to.kala.reach.model.Go
 import to.kala.reach.model.NewSession
-import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
 import uniffi.kr_core.MachineCard
 import uniffi.kr_core.MachineLink
@@ -83,8 +79,6 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
     }
     var folder by remember(machine) { mutableStateOf(machine?.let(model.prefs::lastFolder)) }
     var window by remember { mutableStateOf(false) }
-    var starting by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     val card = machine?.let(model::card)
     val chosen = card?.apps?.firstOrNull { it.id == app }
 
@@ -104,19 +98,11 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
                         SectionLabel(stringResource(R.string.start))
                         Starts(card, app) { app = it }
                         if (card.machine.canShowWindows) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = Space.page, vertical = Space.s),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(stringResource(R.string.open_window), style = Type.body)
-                                    Text(
-                                        stringResource(R.string.open_window_note, card.machine.name),
-                                        style = Type.footnote, color = p.inkThird,
-                                    )
-                                }
-                                Switch(window, { window = it })
-                            }
+                            SwitchRow(
+                                stringResource(R.string.open_window),
+                                stringResource(R.string.open_window_note, card.machine.name),
+                                window,
+                            ) { window = it }
                         }
                     }
                 }
@@ -125,23 +111,9 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
             if (card != null && id != null) {
                 KalaButton(
                     stringResource(R.string.start_named, chosen?.name ?: stringResource(R.string.shell)),
-                    {
-                        starting = true
-                        scope.launch {
-                            try {
-                                val session = model.core.start(id, app, folder, window)
-                                folder?.let { model.prefs.setLastFolder(id, it) }
-                                model.prefs.setLastApp(id, app.orEmpty())
-                                model.newSession = null
-                                model.go(Go.Open(SessionRef(id, session)))
-                            } catch (e: uniffi.kr_core.Trouble) {
-                                model.problem = model.words(e)
-                                model.newSession = null
-                            }
-                        }
-                    },
+                    { model.startSession(id, app, folder, window) },
                     Modifier.fillMaxWidth().padding(horizontal = Space.page, vertical = Space.s).testTag("start"),
-                    enabled = !starting,
+                    enabled = !model.starting && card.link == MachineLink.Connected,
                 )
             }
         }

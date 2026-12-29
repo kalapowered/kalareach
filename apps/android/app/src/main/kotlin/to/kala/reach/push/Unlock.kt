@@ -23,8 +23,9 @@ object Unlock {
     /** Runs [then] once the person is known to be the owner of this phone. */
     fun confirm(activity: Activity, title: String, subtitle: String, cancelled: () -> Unit = {}, then: () -> Unit) {
         // Without a screen lock there is nothing to ask for.
-        val secure = activity.getSystemService(KeyguardManager::class.java).isDeviceSecure
-        if (!secure || recently()) {
+        val guard = activity.getSystemService(KeyguardManager::class.java)
+        // A moment ago counts only while the phone is still unlocked.
+        if (!guard.isDeviceSecure || !guard.isDeviceLocked && recently()) {
             then()
             return
         }

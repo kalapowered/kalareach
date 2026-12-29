@@ -19,6 +19,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -81,21 +82,24 @@ import java.util.UUID
 
 /** Copies what the person chose or pasted into the app's cache, and starts bringing it over. */
 suspend fun attach(context: Context, store: ConversationStore, uri: Uri) {
-    val file = withContext(Dispatchers.IO) {
+    val name = withContext(Dispatchers.IO) {
         runCatching {
-            var name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { if (it.moveToFirst()) it.getString(0) else null }
-            if (name.isNullOrBlank()) {
-                val type = context.contentResolver.getType(uri).orEmpty()
-                name = "file." + type.substringAfter('/', "bin")
-            }
-            val dir = File(context.cacheDir, "outgoing/${UUID.randomUUID()}").apply { mkdirs() }
-            val out = File(dir, name.replace('/', '_'))
-            context.contentResolver.openInputStream(uri)!!.use { input -> out.outputStream().use(input::copyTo) }
-            out to name
-        }.getOrNull()
-    } ?: return
-    store.attach(file.first, file.second)
+                ?.takeIf { it.isNotBlank() }
+                ?: ("file." + context.contentResolver.getType(uri).orEmpty().substringAfter('/', "bin"))
+        }.getOrDefault("file")
+    }
+    store.attach(name, context.getString(R.string.file_unreadable)) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = File(context.cacheDir, "outgoing/${UUID.randomUUID()}").apply { mkdirs() }
+                File(dir, name.replace('/', '_')).also { out ->
+                    context.contentResolver.openInputStream(uri)!!.use { input -> out.outputStream().use(input::copyTo) }
+                }
+            }.getOrNull()
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -157,7 +161,8 @@ fun Composer(
                     },
                 )
             }
-            val two = working && canQueue && store.draft.isNotBlank()
+            val content = store.draft.isNotBlank() || store.files.any { it.state is PendingFile.State.Ready }
+            val two = working && canQueue && content
             if (!two) {
                 Spacer(Modifier.width(6.dp))
                 IconAction(
@@ -169,10 +174,12 @@ fun Composer(
                 )
             }
         }
-        if (working && canQueue && store.draft.isNotBlank()) {
-            Row(
+        if (working && canQueue && (store.draft.isNotBlank() || store.files.any { it.state is PendingFile.State.Ready })) {
+            // One under the other where large text leaves no room beside.
+            FlowRow(
                 Modifier.fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xxs),
                 horizontalArrangement = Arrangement.spacedBy(Space.xs, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(Space.xxs),
             ) {
                 KalaButton(
                     stringResource(R.string.interrupt_and_send), { store.send(When.NOW) },
@@ -191,6 +198,10 @@ fun Composer(
 /** Keeps the field and the draft the same: the draft outlives the screen. */
 @Composable
 private fun Sync(store: ConversationStore, field: TextFieldState) {
+    // A field that the system brought back after ending the app has what a new store doesn't.
+    LaunchedEffect(store, field) {
+        if (store.draft.isEmpty() && field.text.isNotEmpty()) store.draft = field.text.toString()
+    }
     LaunchedEffect(store, field) {
         snapshotFlow { field.text.toString() }.drop(1).collect { if (it != store.draft) store.draft = it }
     }
@@ -223,7 +234,7 @@ private fun Attachments(store: ConversationStore) {
                             Text(it.why, style = Type.caption, color = p.danger, maxLines = 2)
                         }
                     }
-                    if (failed) IconAction(Icons.Rounded.Refresh, stringResource(R.string.try_again), { store.upload(file.key) }, iconSize = 18.dp)
+                    if (failed && file.local != null) IconAction(Icons.Rounded.Refresh, stringResource(R.string.try_again), { store.upload(file.key) }, iconSize = 18.dp)
                     IconAction(
                         Icons.Rounded.Close, stringResource(R.string.remove_named, file.name), { store.remove(file.key) },
                         iconSize = 18.dp,

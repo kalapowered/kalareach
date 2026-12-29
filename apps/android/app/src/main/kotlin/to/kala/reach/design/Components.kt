@@ -36,9 +36,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -312,6 +314,23 @@ fun TitleAndNote(title: String, note: String?, titleColor: Color = kala.ink, mon
     Column {
         Text(title, style = if (mono) Type.mono else Type.body, color = titleColor)
         if (note != null) Text(note, style = Type.footnote, color = kala.inkThird)
+    }
+}
+
+/** A setting that is on or off. The whole row switches it, and TalkBack reads it as one. */
+@Composable
+fun SwitchRow(title: String, note: String?, on: Boolean, change: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .toggleable(on, role = Role.Switch, onValueChange = change)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = Space.page, vertical = Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.m),
+    ) {
+        Box(Modifier.weight(1f)) { TitleAndNote(title, note) }
+        Switch(on, null)
     }
 }
 

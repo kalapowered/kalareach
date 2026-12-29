@@ -13,6 +13,7 @@ import android.util.Base64
 import uniffi.kr_core.SecretStore
 import uniffi.kr_core.Unreadable
 import java.io.File
+import java.io.FileOutputStream
 import java.security.KeyStore
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
@@ -34,8 +35,13 @@ class Keys(context: Context) : SecretStore {
         if (!file.exists()) return null
         return try {
             val data = file.readBytes()
+            // Cut off while it was written: as good as gone.
+            if (data.size < IV + TAG) {
+                file.delete()
+                return null
+            }
             val cipher = Cipher.getInstance(TRANSFORM)
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, IV))
+            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG * 8, data, 0, IV))
             cipher.doFinal(data, IV, data.size - IV)
         } catch (_: AEADBadTagException) {
             // Sealed with a key that is gone: nothing can read it again.
@@ -53,7 +59,11 @@ class Keys(context: Context) : SecretStore {
         val sealed = cipher.iv + cipher.doFinal(value)
         val file = file(name)
         val next = File(file.path + ".next")
-        next.writeBytes(sealed)
+        // On the disk before the rename, or a phone that dies here could leave an empty file.
+        FileOutputStream(next).use {
+            it.write(sealed)
+            it.fd.sync()
+        }
         check(next.renameTo(file))
     }.isSuccess
 
@@ -80,5 +90,6 @@ class Keys(context: Context) : SecretStore {
         const val ALIAS = "kr.secrets"
         const val TRANSFORM = "AES/GCM/NoPadding"
         const val IV = 12
+        const val TAG = 16
     }
 }

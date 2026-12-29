@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -202,67 +203,69 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
             // A tall grid starts at its end, where the typing is.
             LaunchedEffect(gridRows, rows, remote.drawn) { down.scrollTo(down.maxValue) }
             val description = stringResource(R.string.terminal)
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(p.tty)
-                    .clipToBounds()
-                    .pointerInput(theirs, wide, tall, cellHeight) {
-                        dragAndPinch(
-                            pan = if (wide) across else null,
-                            lift = if (tall) down else null,
-                            program = if (theirs) { lines -> model.core.scroll(ref.machine, ref.session, session.front, lines) } else null,
-                            line = cellHeight,
-                            zoom = { textSize = (textSize * it).coerceIn(SMALLEST, LARGEST) },
-                        )
-                    }
-                    .padding(horizontal = 4.dp)
-                    .horizontalScroll(across, enabled = false)
-                    .testTag("terminal")
-                    .semantics { contentDescription = description },
-            ) {
-                Terminal(
-                    terminalEmulator = emulator,
-                    // Exactly the grid: the view takes its rows and columns from its size. (Forcing
-                    // them instead draws a frame around the grid.)
-                    modifier = Modifier
-                        .wrapContentSize(Alignment.TopStart, unbounded = true)
-                        .size(
-                            width = with(density) { (ceil(cellWidth * gridCols) + 1).toDp() },
-                            height = with(density) { (cellHeight * gridRows + 1).toDp() }),
-                    typeface = typeface,
-                    initialFontSize = textSize.sp,
-                    minFontSize = textSize.sp,
-                    maxFontSize = textSize.sp,
-                    backgroundColor = p.tty,
-                    foregroundColor = p.ttyText,
-                    keyboardEnabled = true,
-                    showSoftKeyboard = keyboard,
-                    focusRequester = focus,
-                    onTerminalTap = { keyboard = true },
-                    onImeVisibilityChanged = { keyboard = it },
-                    onHyperlinkClick = { url -> to.kala.reach.ui.session.openLink(model, ref, url) },
-                    onPasteRequest = { paste(context, emulator) },
-                    // These would otherwise go out as escape codes that not every program asked for.
-                    onInterceptKey = { event ->
-                        if (event.type != KeyEventType.KeyDown) {
-                            false
-                        } else when {
-                            event.isCtrlPressed && event.key == Key.J -> { remote.type("\n".toByteArray()); true }
-                            event.isCtrlPressed && event.key == Key.I -> { remote.type("\t".toByteArray()); true }
-                            event.isShiftPressed && event.key == Key.Enter -> {
-                                remote.type((if (session.isAgent) "\u001b\r" else "\r").toByteArray())
-                                true
-                            }
-                            else -> false
+            // The waiting words sit over the scrolled grid, not inside it.
+            Box(Modifier.weight(1f).fillMaxWidth().background(p.tty), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .clipToBounds()
+                        .pointerInput(theirs, wide, tall, cellHeight, session.front) {
+                            dragAndPinch(
+                                pan = if (wide) across else null,
+                                lift = if (tall) down else null,
+                                program = if (theirs) { lines -> model.core.scroll(ref.machine, ref.session, session.front, lines) } else null,
+                                line = cellHeight,
+                                zoom = { textSize = (textSize * it).coerceIn(SMALLEST, LARGEST) },
+                            )
                         }
-                    },
-                )
+                        .padding(horizontal = 4.dp)
+                        .horizontalScroll(across, enabled = false)
+                        .verticalScroll(down, enabled = false)
+                        .testTag("terminal")
+                        .semantics { contentDescription = description },
+                ) {
+                    Terminal(
+                        terminalEmulator = emulator,
+                        // Exactly the grid: the view takes its rows and columns from its size. (Forcing
+                        // them instead draws a frame around the grid.)
+                        modifier = Modifier
+                            .wrapContentSize(Alignment.TopStart, unbounded = true)
+                            .size(
+                                width = with(density) { (ceil(cellWidth * gridCols) + 1).toDp() },
+                                height = with(density) { (cellHeight * gridRows + 1).toDp() }),
+                        typeface = typeface,
+                        initialFontSize = textSize.sp,
+                        minFontSize = textSize.sp,
+                        maxFontSize = textSize.sp,
+                        backgroundColor = p.tty,
+                        foregroundColor = p.ttyText,
+                        keyboardEnabled = true,
+                        showSoftKeyboard = keyboard,
+                        focusRequester = focus,
+                        onTerminalTap = { keyboard = true },
+                        onImeVisibilityChanged = { keyboard = it },
+                        onHyperlinkClick = { url -> to.kala.reach.ui.session.openLink(model, ref, url) },
+                        onPasteRequest = { paste(context, emulator) },
+                        // These would otherwise go out as escape codes that not every program asked for.
+                        onInterceptKey = { event ->
+                            if (event.type != KeyEventType.KeyDown) {
+                                false
+                            } else when {
+                                event.isCtrlPressed && event.key == Key.J -> { remote.type("\n".toByteArray()); true }
+                                event.isCtrlPressed && event.key == Key.I -> { remote.type("\t".toByteArray()); true }
+                                event.isShiftPressed && event.key == Key.Enter -> {
+                                    remote.type((if (session.isAgent) "\u001b\r" else "\r").toByteArray())
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
+                    )
+                }
                 if (!remote.drawn) {
                     Text(
-                        stringResource(R.string.connecting_terminal), Modifier.align(Alignment.Center),
-                        style = Type.secondary, color = p.inkThird, textAlign = TextAlign.Center,
+                        stringResource(R.string.connecting_terminal), style = Type.secondary, color = p.inkThird,
+                        textAlign = TextAlign.Center,
                     )
                 }
             }

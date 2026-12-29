@@ -49,7 +49,8 @@ sealed interface Go {
     data class Open(val ref: SessionRef) : Go
     data class Machine(val id: String) : Go
     data class Pair(val scan: Boolean, val link: String? = null) : Go
-    data class Web(val machine: String, val port: Int) : Go
+    /** [path] is where in the app, with what follows the question mark: "" for its front page. */
+    data class Web(val machine: String, val port: Int, val path: String = "") : Go
     data class File(val machine: String, val path: String, val name: String, val mime: String) : Go
     data object Licences : Go
     data object Back : Go
@@ -124,6 +125,9 @@ class AppModel(
     /** This comes before the list that no longer has the ask. */
     private fun askOver(@Suppress("UNUSED_PARAMETER") machine: String, ask: String, over: AskOver) {
         ended[ask] = over
+        Notifications.answered(context, ask)
+        // A failure that no longer matters.
+        if (answering[ask]?.state == Answering.State.Failed) answering.remove(ask)
         if (over !is AskOver.Answered || answering.containsKey(ask)) return
         val open = openAsks.firstOrNull { it.id == ask } ?: return
         overtaken[ask] = Overtaken(open, over.`by`, over.reply)
@@ -153,9 +157,12 @@ class AppModel(
             }
         }.sortedWith(compareBy({ it.ask.since }, { it.id }))
 
+    /** The session whose terminal is on screen. */
+    var inTerminal by mutableStateOf<SessionRef?>(null)
+
     /** The asks that should come up by themselves. */
     val asksToShow: List<OpenAsk>
-        get() = openAsks.filter { it.id !in putAside && it.ref != onScreen }
+        get() = openAsks.filter { it.id !in putAside && (it.ref != onScreen || it.ref == inTerminal) }
 
     fun putAside(ask: String) {
         putAside = putAside + ask
@@ -189,7 +196,7 @@ class AppModel(
         scope.launch {
             try {
                 core.answer(open.machine.id, open.ask.id, answer)
-                Notifications.seen(context, open.ref)
+                Notifications.answered(context, open.ask.id)
                 answering[open.id] = Answering(open, allows, word, Answering.State.Done)
                 delay(900)
                 withdrawn = withdrawn + open.id
@@ -247,6 +254,32 @@ class AppModel(
                 work()
             } catch (e: Trouble) {
                 problem = words(e)
+            }
+        }
+    }
+
+    /** A session is on its way; a second tap, or a sheet opened again, doesn't start another. */
+    var starting by mutableStateOf(false)
+        private set
+
+    fun startSession(machine: String, app: String?, folder: String?, window: Boolean) {
+        if (starting) return
+        starting = true
+        scope.launch {
+            try {
+                val session = core.start(machine, app, folder, window)
+                folder?.let { prefs.setLastFolder(machine, it) }
+                prefs.setLastApp(machine, app.orEmpty())
+                // Whoever put the sheet away meanwhile finds the session in the list.
+                if (newSession != null) {
+                    newSession = null
+                    go(Go.Open(SessionRef(machine, session)))
+                }
+            } catch (e: Trouble) {
+                problem = words(e)
+                newSession = null
+            } finally {
+                starting = false
             }
         }
     }

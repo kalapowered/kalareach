@@ -61,13 +61,13 @@ private val LOCAL = setOf("localhost", "127.0.0.1", "[::1]", "::1")
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun WebAppScreen(model: AppModel, machine: String, port: Int) {
+fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
     val p = kala
     var app by remember { mutableStateOf<WebApp?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
     var view by remember { mutableStateOf<WebView?>(null) }
-    var address by remember { mutableStateOf("localhost:$port") }
+    var address by remember { mutableStateOf("localhost:$port" + path.substringBefore('?').takeIf { it != "/" }.orEmpty()) }
     var loading by remember { mutableStateOf(true) }
     var canGoBack by remember { mutableStateOf(false) }
     val name = model.card(machine)?.machine?.name.orEmpty()
@@ -80,13 +80,19 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int) {
             failed = model.words(e)
         }
     }
-    DisposableEffect(Unit) {
-        onDispose {
-            view?.destroy()
-            app?.stop()
-        }
+    // The port is open on the phone only as long as this screen shows it.
+    DisposableEffect(app) {
+        val open = app
+        onDispose { open?.stop() }
     }
     BackHandler(canGoBack) { view?.goBack() }
+    fun again() {
+        app = null
+        view = null
+        canGoBack = false
+        loading = true
+        attempt++
+    }
 
     Column(Modifier.fillMaxSize().background(p.ground).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = Space.xxs), verticalAlignment = Alignment.CenterVertically) {
@@ -105,7 +111,7 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int) {
                 enabled = canGoBack, tint = if (canGoBack) p.ink else p.line,
             )
             IconAction(Icons.Rounded.Refresh, stringResource(R.string.reload), {
-                if (failed != null) attempt++ else view?.reload()
+                if (failed != null) again() else view?.reload()
             })
         }
         if (loading && failed == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = p.sageText, trackColor = p.fill)
@@ -119,7 +125,7 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int) {
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(problem, style = Type.body, textAlign = TextAlign.Center)
-                    KalaButton(stringResource(R.string.try_again), { attempt++ }, Modifier.padding(top = Space.m), height = 48.dp)
+                    KalaButton(stringResource(R.string.try_again), ::again, Modifier.padding(top = Space.m), height = 48.dp)
                 }
             } else if (open != null) {
                 AndroidView(
@@ -134,8 +140,10 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int) {
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                     if (request.url.host in LOCAL) return false
-                                    // Elsewhere is for the browser.
-                                    model.openWeb(request.url.toString())
+                                    // Elsewhere is for the browser, when the person asked to go there.
+                                    if (request.hasGesture() && request.url.scheme in setOf("http", "https")) {
+                                        model.openWeb(request.url.toString())
+                                    }
                                     return true
                                 }
 
@@ -158,9 +166,10 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int) {
                                 }
                             }
                             view = this
-                            loadUrl(open.url())
+                            loadUrl(open.url().removeSuffix("/") + path.ifEmpty { "/" })
                         }
                     },
+                    onRelease = { it.destroy() },
                     modifier = Modifier.fillMaxSize().testTag("web"),
                 )
             }

@@ -45,11 +45,18 @@ fun NotificationOffer(model: AppModel) {
         model.prefs.askedNotifications = true
         model.offerNotifications = false
     }
+    // A no, also on Android 12, where notifications are on until somebody says otherwise.
+    fun notNow() {
+        model.prefs.notifyNeeds = false
+        model.prefs.notifyFinished = false
+        done()
+        PushSetup.refresh(context, model)
+    }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         done()
         PushSetup.refresh(context, model)
     }
-    KalaSheet(onDismiss = ::done) {
+    KalaSheet(onDismiss = ::notNow) {
         Column(
             Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = Space.page).testTag("notification-offer"),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -71,7 +78,7 @@ fun NotificationOffer(model: AppModel) {
                     PushSetup.refresh(context, model)
                 }
             }, Modifier.fillMaxWidth().testTag("allow-notifications"))
-            KalaButton(stringResource(R.string.not_now), ::done, Modifier.fillMaxWidth(), kind = ButtonKind.Plain, height = Space.xl + Space.m)
+            KalaButton(stringResource(R.string.not_now), ::notNow, Modifier.fillMaxWidth(), kind = ButtonKind.Plain, height = Space.xl + Space.m)
         }
     }
 }

@@ -76,6 +76,8 @@ import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
+import to.kala.reach.model.troubleWords
+import uniffi.kr_core.Trouble
 import uniffi.kr_core.Sending
 import uniffi.kr_wire.FileRef
 import uniffi.kr_wire.Item
@@ -161,9 +163,10 @@ fun ItemView(
 
 fun openLink(model: AppModel, ref: SessionRef, url: String) {
     val uri = android.net.Uri.parse(url)
-    val local = uri.host in setOf("localhost", "127.0.0.1", "0.0.0.0", "::1")
+    val local = uri.host in setOf("localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]")
     if (local) {
-        model.go(Go.Web(ref.machine, if (uri.port > 0) uri.port else 80))
+        val path = uri.encodedPath.orEmpty() + (uri.encodedQuery?.let { "?$it" } ?: "") + (uri.encodedFragment?.let { "#$it" } ?: "")
+        model.go(Go.Web(ref.machine, if (uri.port > 0) uri.port else if (uri.scheme == "https") 443 else 80, path))
     } else if (uri.scheme == "http" || uri.scheme == "https") {
         model.openWeb(url)
     }
@@ -341,6 +344,8 @@ private fun Output(store: ConversationStore, item: String, output: String, more:
     val p = kala
     var all by rememberSaveable(item) { mutableStateOf(false) }
     var full by remember(item) { mutableStateOf<String?>(null) }
+    var failed by remember(item) { mutableStateOf<String?>(null) }
+    val didntWork = stringResource(R.string.didnt_work)
     val scope = rememberCoroutineScope()
     val text = full ?: output
     val lines = text.trimEnd('\n').split('\n')
@@ -361,10 +366,18 @@ private fun Output(store: ConversationStore, item: String, output: String, more:
                 else stringResource(R.string.show_all),
                 {
                     all = true
-                    if (more && full == null) scope.launch { full = runCatching { store.output(item) }.getOrNull() }
+                    if (more && full == null) scope.launch {
+                        failed = null
+                        try {
+                            full = store.output(item)
+                        } catch (e: Trouble) {
+                            failed = troubleWords(e) ?: didntWork
+                        }
+                    }
                 },
             )
         }
+        failed?.let { Text(it, style = Type.footnote, color = p.danger) }
     }
 }
 

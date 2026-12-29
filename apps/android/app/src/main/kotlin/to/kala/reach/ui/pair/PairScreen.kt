@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -130,7 +131,7 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
     var camera by rememberSaveable { mutableStateOf(scan) }
     var code by rememberSaveable { mutableStateOf("") }
     var progress by remember { mutableStateOf(Progress()) }
-    var confirm by rememberSaveable { mutableStateOf(link) }
+    var confirm by rememberSaveable(link) { mutableStateOf(link) }
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
     var refused by remember { mutableStateOf<String?>(null) }
@@ -213,6 +214,12 @@ private fun CameraSide(progress: Progress, onCode: (String) -> Unit, typeInstead
     var allowed by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
+    // It may have been switched on in the system's settings meanwhile.
+    LifecycleResumeEffect(Unit) {
+        allowed = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        onPauseOrDispose {}
+    }
+    var broken by remember { mutableStateOf(false) }
     var asked by rememberSaveable { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { answers ->
         answers[Manifest.permission.CAMERA]?.let { allowed = it }
@@ -239,8 +246,13 @@ private fun CameraSide(progress: Progress, onCode: (String) -> Unit, typeInstead
                 style = Type.secondary, color = Color(0xFFB4BEC1), textAlign = TextAlign.Center,
             )
             Box(Modifier.widthIn(max = 420.dp).fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
-                if (allowed) {
-                    Scanner(Modifier.fillMaxSize().clip(RoundedCornerShape(24.dp)), onCode)
+                if (broken) {
+                    Text(
+                        stringResource(R.string.camera_broken),
+                        style = Type.secondary, color = Color.White, textAlign = TextAlign.Center,
+                    )
+                } else if (allowed) {
+                    Scanner(Modifier.fillMaxSize().clip(RoundedCornerShape(24.dp)), onCode) { broken = true }
                 } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(

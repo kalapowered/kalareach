@@ -54,6 +54,7 @@ import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.Words
 import to.kala.reach.ui.ProblemLine
 import to.kala.reach.ui.asks.AskCard
+import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.ScreenText
 import uniffi.kr_wire.Session
 
@@ -102,7 +103,10 @@ fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, comm
             Chip(stringResource(R.string.next_word), { press("ctrl+right") })
         }
         val name = screen?.title?.takeIf { it.isNotBlank() } ?: Words.name(LocalContext.current.resources, session)
-        Composer(store, stringResource(R.string.type_into, name), mono = true, working = false, canQueue = false)
+        // Nothing typed here would reach a computer that has removed this phone.
+        if (model.card(store.ref.machine)?.link != MachineLink.Removed) {
+            Composer(store, stringResource(R.string.type_into, name), mono = true, working = false, canQueue = false)
+        }
     }
 }
 

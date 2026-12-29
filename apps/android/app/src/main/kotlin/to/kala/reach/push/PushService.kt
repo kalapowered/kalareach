@@ -5,8 +5,11 @@ package to.kala.reach.push
 import android.util.Log
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import to.kala.reach.ReachApp
-import to.kala.reach.model.onMain
 
 /** Data messages only: the app opens each note and writes the notification itself. */
 class PushService : FirebaseMessagingService() {
@@ -18,9 +21,13 @@ class PushService : FirebaseMessagingService() {
     }
 
     override fun onNewToken(token: String) {
-        onMain {
-            val app = application as ReachApp
-            PushSetup.refresh(app, app.model(null))
+        val app = application as ReachApp
+        // Waited for here: the system may end the app as soon as this returns. What fails, for
+        // instance with the keys still locked, is tried again when the app is next opened.
+        runBlocking {
+            withTimeoutOrNull(15_000) {
+                runCatching { PushSetup.renew(app, withContext(Dispatchers.Main.immediate) { app.model(null) }, token) }
+            }
         }
     }
 }

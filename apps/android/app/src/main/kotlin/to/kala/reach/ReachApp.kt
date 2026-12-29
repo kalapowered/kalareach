@@ -19,6 +19,29 @@ class ReachApp : Application() {
     val prefs by lazy { Prefs(this) }
     val scope = MainScope()
     private var model: AppModel? = null
+    private var front = false
+    private var held = 0
+
+    /**
+     * Keeps the core connected while something runs without a screen, such as an answer from a
+     * notification; call what this gives when it is over. Main thread only.
+     */
+    fun hold(): () -> Unit {
+        held++
+        activate()
+        var released = false
+        return {
+            if (!released) {
+                released = true
+                held--
+                activate()
+            }
+        }
+    }
+
+    private fun activate() {
+        model?.core?.active(front || held > 0)
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -30,17 +53,22 @@ class ReachApp : Application() {
     fun model(fake: String?): AppModel = model ?: AppModel(this, CoreFactory.create(this, fake), prefs, scope).also { made ->
         model = made
         follow(made)
+        activate()
     }
 
     private fun follow(model: AppModel) {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                model.core.active(true)
+                front = true
+                activate()
                 model.bringBackAll()
                 PushSetup.refresh(this@ReachApp, model)
             }
 
-            override fun onStop(owner: LifecycleOwner) = model.core.active(false)
+            override fun onStop(owner: LifecycleOwner) {
+                front = false
+                activate()
+            }
         })
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
             object : ConnectivityManager.NetworkCallback() {

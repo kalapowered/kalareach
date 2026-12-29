@@ -24,7 +24,7 @@ import java.io.File
 import java.util.UUID
 
 /** A file on its way to the machine, or there already, and named in the message as [name]. */
-data class PendingFile(val key: String, val name: String, val local: File, val state: State) {
+data class PendingFile(val key: String, val name: String, val local: File?, val state: State) {
     sealed interface State {
         data class Uploading(val part: Float) : State
         data class Ready(val attachment: Attachment) : State
@@ -68,8 +68,20 @@ class ConversationStore(
     val files = mutableStateListOf<PendingFile>()
     private val transfers = HashMap<String, TransferRelay>()
 
-    private var handle: uniffi.kr_core.Conversation? =
-        core.watchConversation(ref.machine, ref.session, ConversationRelay(::take))
+    private var handle: uniffi.kr_core.Conversation? = null
+    private var screens = 0
+
+    /**
+     * A screen shows it. The machine takes a followed session for one that the person is looking
+     * at, and sends no push for it, so it is followed only while a screen is up.
+     */
+    fun show() {
+        if (screens++ == 0) handle = core.watchConversation(ref.machine, ref.session, ConversationRelay(::take))
+    }
+
+    fun hide() {
+        if (--screens == 0) stop()
+    }
 
     fun stop() {
         handle?.stop()
@@ -130,7 +142,8 @@ class ConversationStore(
         }
     }
 
-    suspend fun output(item: String): String = handle?.output(item).orEmpty()
+    /** The whole of a long output; null once no screen follows the conversation. */
+    suspend fun output(item: String): String? = handle?.output(item)
     fun seen() {
         handle?.seen()
     }
@@ -146,9 +159,12 @@ class ConversationStore(
 
     // Attachments.
 
-    /** Starts bringing a file to the machine. The name is made unique among the attached ones. */
-    fun attach(local: File, wanted: String) {
-        var name = wanted.replace('[', '(').replace(']', ')').ifBlank { local.name }
+    /**
+     * Names a file at once, so that a message can't leave without it, then copies it and brings it
+     * to the machine. The name is made unique among the attached ones.
+     */
+    fun attach(wanted: String, unreadable: String, copy: suspend () -> File?) {
+        var name = wanted.replace('[', '(').replace(']', ')').ifBlank { "file" }
         val dot = name.lastIndexOf('.')
         val stem = if (dot > 0) name.substring(0, dot) else name
         val ext = if (dot > 0) name.substring(dot) else ""
@@ -157,13 +173,25 @@ class ConversationStore(
             name = "$stem $n$ext"
             n++
         }
-        val file = PendingFile(UUID.randomUUID().toString(), name, local, PendingFile.State.Uploading(0f))
-        files.add(file)
-        upload(file.key)
+        val key = UUID.randomUUID().toString()
+        files.add(PendingFile(key, name, null, PendingFile.State.Uploading(0f)))
+        scope.launch {
+            val local = copy()
+            // It may have been taken off meanwhile.
+            val i = files.indexOfFirst { it.key == key }
+            if (i < 0) return@launch
+            if (local == null) {
+                set(key, PendingFile.State.Failed(unreadable))
+            } else {
+                files[i] = files[i].copy(local = local)
+                upload(key)
+            }
+        }
     }
 
     fun upload(key: String) {
         val file = files.firstOrNull { it.key == key } ?: return
+        val local = file.local ?: return
         set(key, PendingFile.State.Uploading(0f))
         val relay = TransferRelay { part ->
             if (files.firstOrNull { it.key == key }?.state is PendingFile.State.Uploading) {
@@ -173,7 +201,7 @@ class ConversationStore(
         transfers[key] = relay
         scope.launch {
             try {
-                val attachment = core.upload(ref.machine, ref.session, file.local.path, file.name, relay)
+                val attachment = core.upload(ref.machine, ref.session, local.path, file.name, relay)
                 set(key, PendingFile.State.Ready(attachment))
             } catch (e: Trouble) {
                 set(key, PendingFile.State.Failed(troubleWords(e).orEmpty()))

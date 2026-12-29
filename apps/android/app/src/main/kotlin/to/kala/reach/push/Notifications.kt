@@ -69,9 +69,11 @@ object Notifications {
         val at = note.at.toLong()
         if (at < memory.getLong("at.$push", 0)) return
         memory.edit { putLong("at.$push", at) }
+        prune(context)
         val prefs = Prefs(context)
         when (val what = note.what) {
             is NoteWhat.Over -> {
+                done(context, what.ask)
                 if (memory.getString("ask.$push", null) == what.ask) cancel(context, push)
                 return
             }
@@ -85,17 +87,67 @@ object Notifications {
             is NoteWhat.NeedsYou -> what.ask
             else -> null
         }
+        // Over already, even if the word that it is came first.
+        if (ask != null && memory.contains("done.$ask")) return
         memory.edit {
             putString("ask.$push", ask)
-            if (note.session.isNotEmpty()) putString("push.${note.machine}/${note.session}", push)
+            if (ask != null) putString("of.$ask", push)
+            if (note.session.isNotEmpty()) {
+                val key = "session.${note.machine}/${note.session}"
+                putStringSet(key, memory.getStringSet(key, emptySet())!! + push)
+            }
         }
         post(context, id(push), build(context, opened, sealed, push, loud, prefs).build())
         Log.i("kalareach", "notification shown")
     }
 
-    /** The person is looking at this session now, or has answered in the app. */
+    /** The person is looking at this session now. */
     fun seen(context: Context, ref: SessionRef) {
-        memory(context).getString("push.${ref.machine}/${ref.session}", null)?.let { cancel(context, it) }
+        val memory = memory(context)
+        val key = "session.${ref.machine}/${ref.session}"
+        memory.getStringSet(key, emptySet())!!.forEach { cancel(context, it) }
+        memory.edit { remove(key) }
+    }
+
+    /** [ask] is over, answered in the app or elsewhere: its notification goes. */
+    fun answered(context: Context, ask: String) {
+        val memory = memory(context)
+        done(context, ask)
+        val push = memory.getString("of.$ask", null) ?: return
+        if (memory.getString("ask.$push", null) == ask) cancel(context, push)
+    }
+
+    /** [ask] was answered from its notification, which now shows the outcome and stays. */
+    fun answeredHere(context: Context, ask: String) {
+        val memory = memory(context)
+        done(context, ask)
+        val push = memory.getString("of.$ask", null) ?: return
+        if (memory.getString("ask.$push", null) == ask) memory.edit { remove("ask.$push") }
+    }
+
+    private fun done(context: Context, ask: String) =
+        memory(context).edit { putLong("done.$ask", System.currentTimeMillis()) }
+
+    /** Forgets what is a week old, so that the file stays small. */
+    private fun prune(context: Context) {
+        val memory = memory(context)
+        val all = memory.all
+        if (all.size < 300) return
+        val old = System.currentTimeMillis() - 7 * 24 * 3_600_000L
+        val gone = all.filter { (_, value) -> value is Long && value < old }.keys
+        memory.edit {
+            for (key in gone) {
+                val id = key.substringAfter('.')
+                remove(key)
+                remove(if (key.startsWith("at.")) "ask.$id" else "of.$id")
+            }
+            for ((key, value) in all) {
+                if (key.startsWith("session.") && value is Set<*>) {
+                    val kept = value.filterIsInstance<String>().filter { "at.$it" !in gone }.toSet()
+                    if (kept.isEmpty()) remove(key) else putStringSet(key, kept)
+                }
+            }
+        }
     }
 
     private fun cancel(context: Context, push: String) {

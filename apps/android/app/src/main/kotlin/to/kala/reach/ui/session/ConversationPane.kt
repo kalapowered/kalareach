@@ -56,6 +56,7 @@ import to.kala.reach.model.isAgent
 import to.kala.reach.model.working
 import to.kala.reach.ui.ProblemLine
 import to.kala.reach.ui.asks.AskCard
+import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
 import uniffi.kr_wire.What
@@ -145,17 +146,20 @@ fun ConversationPane(
         ) {
             CommandRow(commands, session.working && cards.isEmpty(), openPalette)
         }
-        Composer(
-            store,
-            placeholder = when {
-                shell -> stringResource(R.string.type_command)
-                session.isAgent -> stringResource(R.string.message_to, session.title)
-                else -> stringResource(R.string.type_here)
-            },
-            mono = shell,
-            working = session.working && session.isAgent,
-            canQueue = session.canQueue,
-        )
+        // Nothing typed here would reach a computer that has removed this phone.
+        if (model.card(store.ref.machine)?.link != MachineLink.Removed) {
+            Composer(
+                store,
+                placeholder = when {
+                    shell -> stringResource(R.string.type_command)
+                    session.isAgent -> stringResource(R.string.message_to, session.title)
+                    else -> stringResource(R.string.type_here)
+                },
+                mono = shell,
+                working = session.working && session.isAgent,
+                canQueue = session.canQueue,
+            )
+        }
     }
 }
 

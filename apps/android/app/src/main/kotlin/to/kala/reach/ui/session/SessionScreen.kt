@@ -86,14 +86,30 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
             model.wantTerminal = null
         }
     }
-    DisposableEffect(ref) { onDispose { store.seen() } }
+    DisposableEffect(store) {
+        store.show()
+        onDispose {
+            store.seen()
+            store.hide()
+        }
+    }
+    // The terminal shows no card, so a question for this session comes up as a sheet there.
+    LaunchedEffect(ref, terminal) { model.inTerminal = if (terminal) ref else null }
     ReportDrawnWhen { store.loaded }
 
     Column(Modifier.fillMaxSize().background(p.ground).statusBarsPadding().navigationBarsPadding().imePadding()) {
         TopBar(model, ref, session, card?.machine?.name.orEmpty(), terminal) { terminal = it }
         LinkLine(card?.link ?: store.link, card?.machine?.name.orEmpty())
-        if (session == null || store.ended) {
+        // A session that was opened from a push may not be in the list yet.
+        val missing = session == null && card?.link == MachineLink.Connected && store.loaded
+        if (missing || store.ended) {
             Ended(model)
+            return@Column
+        }
+        if (session == null) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(stringResource(R.string.connecting_session), style = Type.secondary, color = p.inkThird)
+            }
             return@Column
         }
         val commands = remember(ref) { Commands(model, ref) }

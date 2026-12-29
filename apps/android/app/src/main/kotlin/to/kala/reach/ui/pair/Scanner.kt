@@ -33,8 +33,9 @@ import com.google.zxing.common.HybridBinarizer
 import kotlinx.coroutines.awaitCancellation
 import java.util.concurrent.Executors
 
+/** [onFail] when the phone has no camera that can be started. */
 @Composable
-fun Scanner(modifier: Modifier, onCode: (String) -> Unit) {
+fun Scanner(modifier: Modifier, onCode: (String) -> Unit, onFail: () -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val found by rememberUpdatedState(onCode)
@@ -42,7 +43,12 @@ fun Scanner(modifier: Modifier, onCode: (String) -> Unit) {
     val executor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) { onDispose { executor.shutdown() } }
     LaunchedEffect(owner) {
-        val provider = ProcessCameraProvider.awaitInstance(context)
+        val provider = runCatching { ProcessCameraProvider.awaitInstance(context) }.getOrNull()
+        val camera = provider?.let {
+            listOf(CameraSelector.DEFAULT_BACK_CAMERA, CameraSelector.DEFAULT_FRONT_CAMERA)
+                .firstOrNull { each -> runCatching { it.hasCamera(each) }.getOrDefault(false) }
+        }
+        if (provider == null || camera == null) return@LaunchedEffect onFail()
         val preview = Preview.Builder().build().apply { setSurfaceProvider { request = it } }
         val analysis = ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -54,9 +60,10 @@ fun Scanner(modifier: Modifier, onCode: (String) -> Unit) {
             val text = image.use { read(reader, it) }
             if (text != null) context.mainExecutor.execute { found(text) }
         }
-        val camera = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) CameraSelector.DEFAULT_BACK_CAMERA
-        else CameraSelector.DEFAULT_FRONT_CAMERA
-        provider.bindToLifecycle(owner, camera, preview, analysis)
+        // Busy with another app, or switched off by the person or their workplace.
+        if (runCatching { provider.bindToLifecycle(owner, camera, preview, analysis) }.isFailure) {
+            return@LaunchedEffect onFail()
+        }
         try {
             awaitCancellation()
         } finally {

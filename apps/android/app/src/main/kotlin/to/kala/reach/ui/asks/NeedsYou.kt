@@ -37,6 +37,7 @@ import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.design.sheetWash
+import to.kala.reach.model.Answering
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.OpenAsk
@@ -50,7 +51,8 @@ fun NeedsYouHost(model: AppModel) {
     var current by remember { mutableStateOf<String?>(null) }
     val waiting = model.asksToShow
     val held = current?.let { id ->
-        model.answering[id]?.open?.takeIf { id !in model.withdrawn }
+        // An answer on its way stays up until it is over; a failed one can be put aside.
+        model.answering[id]?.takeIf { it.state != Answering.State.Failed }?.open?.takeIf { id !in model.withdrawn }
             ?: model.overtaken[id]?.open
             ?: waiting.firstOrNull { it.id == id }
     }

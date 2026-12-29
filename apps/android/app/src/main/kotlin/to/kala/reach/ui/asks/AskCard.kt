@@ -72,6 +72,9 @@ import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Question
 import uniffi.kr_wire.QuestionReply
 
+/** The longest question that the card takes as its headline. */
+private const val HEADLINE = 140
+
 /** The card at the bottom of a conversation: as small as it can be. */
 @Composable
 fun AskCard(model: AppModel, open: OpenAsk, modifier: Modifier = Modifier) {
@@ -93,8 +96,8 @@ fun AskCard(model: AppModel, open: OpenAsk, modifier: Modifier = Modifier) {
         val what = open.ask.what
         val line = when (what) {
             is AskWhat.Permission -> stringResource(R.string.program_wants, open.ask.appName, what.title.replaceFirstChar { it.lowercase() })
-            // A question is its own headline.
-            is AskWhat.Question -> what.questions.singleOrNull()?.text
+            // A short question is its own headline.
+            is AskWhat.Question -> what.questions.singleOrNull()?.text?.takeIf { it.length <= HEADLINE }
                 ?: stringResource(R.string.program_asks, open.ask.appName)
             else -> stringResource(R.string.program_needs_you, open.ask.appName)
         }
@@ -214,7 +217,13 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         TextAction(stringResource(R.string.more), { more = true }, color = p.inkSecond, enabled = !sending && !done)
         DropdownMenu(more, { more = false }) {
             for (choice in what.always) {
-                DropdownMenuItem({ Text(choice.name) }, { more = false; allow(choice.id) })
+                // The detail says for how long and where, which the name alone may not.
+                DropdownMenuItem({
+                    Column {
+                        Text(choice.name)
+                        if (choice.detail.isNotBlank()) Text(choice.detail, style = Type.footnote, color = p.inkThird)
+                    }
+                }, { more = false; allow(choice.id) })
             }
             DropdownMenuItem({ Text(stringResource(R.string.tell_instead)) }, { more = false; say = "" })
         }
@@ -241,8 +250,8 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
     val context = LocalContext.current
     Column(Modifier.heightIn(max = if (compact) 260.dp else 420.dp).verticalScroll(rememberScrollState())) {
         for (q in questions) {
-            // A single question is already the headline of the card or the sheet.
-            if (questions.size > 1) {
+            // A single question is already the headline of the sheet, and of the card if it is short.
+            if (questions.size > 1 || compact && q.text.length > HEADLINE) {
                 Text(
                     q.text,
                     Modifier.padding(top = Space.xs, bottom = Space.xxs).semantics { heading() },

@@ -3,7 +3,8 @@
 """Writes the licences that ship with the Android app into apps/android/app/src/main/assets/notices.txt.
 
 It lists what is really in the app: the Rust crates the shared core links for Android, and the
-libraries on the release classpath. Run it from anywhere once Gradle and Cargo work there.
+libraries on the release classpath, with the licence texts they carry. It stops at a library whose
+licence it doesn't know. Run it from anywhere once Gradle and Cargo work there.
 """
 
 import json
@@ -12,6 +13,7 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+import zipfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -21,6 +23,31 @@ OUT = ANDROID / "app" / "src" / "main" / "assets" / "notices.txt"
 GRADLE_HOME = Path(os.environ.get("GRADLE_USER_HOME") or Path.home() / ".gradle")
 GRADLE_CACHE = GRADLE_HOME / "caches" / "modules-2" / "files-2.1"
 LICENCE_FILE = re.compile(r"(?i)^(licen[cs]e|copying|copyright|notice|unlicense)")
+# What may be in the app. Google's own libraries come under its SDK terms.
+ACCEPTED = re.compile(r"(?i)apache|\bMIT\b|BSD|Android Software Development Kit")
+
+# datastore carries a copy of protobuf's Java library without its licence.
+PROTOBUF = """Copyright 2008 Google Inc.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted
+provided that the following conditions are met:
+
+    * Redistributions of source code must retain the above copyright notice, this list of
+      conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright notice, this list of
+      conditions and the following disclaimer in the documentation and/or other materials provided
+      with the distribution.
+    * Neither the name of Google Inc. nor the names of its contributors may be used to endorse or
+      promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."""
 
 # termlib compiles libvterm into its own native library, so no package lists it.
 LIBVTERM = """libvterm (in the terminal view)
@@ -77,7 +104,7 @@ def crates():
 
 
 def libraries():
-    """Every library on the release classpath, with the licences its POM names."""
+    """Every library on the release classpath, with its licences and the texts its archive holds."""
     tree = run(["./gradlew", "--no-daemon", "-q", ":app:dependencies",
                 "--configuration", "releaseRuntimeClasspath"], ANDROID)
     line = re.compile(r"--- ([\w.\-]+):([\w.\-]+)(?::([\w.\-+]+))?(?: -> ([\w.\-+]+))?(?: \(([*cn])\))?\s*$")
@@ -91,7 +118,31 @@ def libraries():
                 found.add((group, name, resolved or version))
     for group, name, version in sorted(found):
         licences = pom_licences(group, name, version)
-        yield f"{group}:{name}", version, licences
+        yield f"{group}:{name}", version, licences, list(carried(group, name, version))
+
+
+def carried(group, name, version):
+    """The licence texts inside a library's jar or aar, Google's lists of what it uses among them."""
+    for archive in (GRADLE_CACHE / group / name / version).glob(f"*/{name}-{version}.[ja]ar"):
+        with zipfile.ZipFile(archive) as packed:
+            inside = packed.namelist()
+            if "third_party_licenses.json" in inside:
+                index = json.loads(packed.read("third_party_licenses.json"))
+                texts = packed.read("third_party_licenses.txt")
+                for at in index.values():
+                    yield texts[at["start"]:at["start"] + at["length"]].decode(errors="replace")
+            for each in inside:
+                if re.match(r"(?i)(META-INF/)?(licen[cs]e|notice|copying)", each) and not each.endswith("/"):
+                    yield packed.read(each).decode(errors="replace")
+
+
+def trimmed(text):
+    """Apache's terms are in the file once; of another copy only whose copyright it is stays."""
+    text = text.strip()
+    if " ".join(text.split()).startswith("Apache License Version 2.0, January 2004"):
+        return "\n".join(line.strip() for line in text.splitlines()
+                         if re.match(r"\s*Copyright (\(c\)|©|\d{4})", line))
+    return text
 
 
 def pom_licences(group, name, version, depth=0):
@@ -120,33 +171,28 @@ def main():
         (ROOT / "LICENSE").read_text().strip(),
         "Android libraries",
     ]
-    unnamed = []
-    for name, version, licences in libraries():
-        if not licences:
-            unnamed.append(f"{name} {version}")
-        parts.append(f"{name} {version}\n{', '.join(licences) or 'The Apache Software License, Version 2.0'}")
+    # The same text once, under everything that carries it.
+    texts = defaultdict(list)
+    for name, version, licences, carries in libraries():
+        if not any(ACCEPTED.search(licence) for licence in licences):
+            sys.exit(f"{name} {version} names no licence that may be in the app: {licences or 'none'}")
+        parts.append(f"{name} {version}\n{', '.join(licences)}")
+        for text in filter(None, map(trimmed, carries)):
+            texts[text].append(f"{name} {version}")
+        if name == "androidx.datastore:datastore-preferences-external-protobuf":
+            texts[PROTOBUF].append(f"{name} {version}")
     parts += [apache, LIBVTERM, "JetBrains Mono (the terminal font)", ofl, "Rust libraries"]
 
-    # The same text once, under every crate that carries it.
-    texts = defaultdict(list)
     for name, version, licence, files in crates():
         parts.append(f"{name} {version}\n{licence}")
-        for text in files:
-            flat = " ".join(text.split())
-            if flat.startswith("Apache License Version 2.0, January 2004"):
-                # The terms are already above, once. Keep only whose copyright it is.
-                text = "\n".join(line.strip() for line in text.splitlines()
-                                 if re.match(r"\s*Copyright (\(c\)|©|\d{4})", line))
-            if text:
-                texts[text].append(f"{name} {version}")
+        for text in filter(None, map(trimmed, files)):
+            texts[text].append(f"{name} {version}")
     for text, users in texts.items():
-        parts += [f"Used by {', '.join(users)}:", text]
+        parts += [f"Used by {', '.join(dict.fromkeys(users))}:", text]
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text("\n\n".join(parts) + "\n")
     print(f"{OUT.relative_to(ROOT)}: {OUT.stat().st_size // 1024} KiB")
-    if unnamed:
-        print("no licence named in the POM, listed as Apache 2.0, check: " + ", ".join(unnamed), file=sys.stderr)
 
 
 if __name__ == "__main__":

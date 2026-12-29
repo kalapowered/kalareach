@@ -20,7 +20,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +39,7 @@ import to.kala.reach.design.KalaButton
 import to.kala.reach.design.PlainRow
 import to.kala.reach.design.SectionLabel
 import to.kala.reach.design.Space
+import to.kala.reach.design.SwitchRow
 import to.kala.reach.design.TextAction
 import to.kala.reach.design.TitleAndNote
 import to.kala.reach.design.Type
@@ -137,16 +137,10 @@ fun MachineScreen(model: AppModel, id: String) {
                 }
                 item { SectionLabel(stringResource(R.string.this_machine)) }
                 item {
-                    PlainRow(
-                        trailing = {
-                            Switch(
-                                checked = card.machine.settings.awakeOnBattery,
-                                onCheckedChange = { on ->
-                                    model.attempt { model.core.setSettings(id, MachineSettings(on)) }
-                                },
-                            )
-                        },
-                    ) { TitleAndNote(stringResource(R.string.awake_on_battery), stringResource(R.string.awake_on_battery_note)) }
+                    SwitchRow(
+                        stringResource(R.string.awake_on_battery), stringResource(R.string.awake_on_battery_note),
+                        card.machine.settings.awakeOnBattery,
+                    ) { on -> model.attempt { model.core.setSettings(id, MachineSettings(on)) } }
                 }
                 item {
                     PlainRow(onClick = { renaming = card.machine.name }) {

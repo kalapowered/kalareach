@@ -35,15 +35,21 @@ private fun parse(diff: String): List<Line> {
     var old = 0
     var new = 0
     val lines = mutableListOf<Line>()
-    for (raw in diff.trimEnd('\n').split('\n')) {
+    val all = diff.trimEnd('\n').split('\n')
+    // A unified diff names its files before the first hunk of each. A change without hunks has
+    // no such lines, and then "++count;" is a line that was added, not a name.
+    var header = all.any { it.startsWith("@@") }
+    for (raw in all) {
         when {
+            raw.startsWith("diff ") -> header = true
+            header && !raw.startsWith("@@") -> {}
             raw.startsWith("@@") -> {
+                header = false
                 val m = Regex("""@@ -(\d+)(?:,\d+)? \+(\d+)""").find(raw)
                 old = m?.groupValues?.get(1)?.toIntOrNull() ?: 0
                 new = m?.groupValues?.get(2)?.toIntOrNull() ?: 0
                 if (lines.isNotEmpty()) lines.add(Line(null, '@', "⋯"))
             }
-            raw.startsWith("+++") || raw.startsWith("---") || raw.startsWith("diff ") || raw.startsWith("index ") -> {}
             raw.startsWith("+") -> lines.add(Line(new++, '+', raw.substring(1)))
             raw.startsWith("-") -> lines.add(Line(old++, '-', raw.substring(1)))
             else -> {

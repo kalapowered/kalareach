@@ -18,24 +18,29 @@ object PushSetup {
     fun refresh(context: Context, model: AppModel) {
         // Before the first machine is paired nobody has been asked, and nothing is registered.
         if (!model.prefs.askedNotifications) return
-        val wanted = model.prefs.notifyNeeds || model.prefs.notifyFinished
-        if (!wanted || !NotificationManagerCompat.from(context).areNotificationsEnabled()) {
-            set(model, null)
+        if (!wanted(context, model)) {
+            model.scope.launch { set(model, null) }
             return
         }
         // A build without the messaging settings has no pushes.
         if (FirebaseApp.getApps(context).isEmpty()) return
         FirebaseMessaging.getInstance().token
-            .addOnSuccessListener { set(model, PushToken.Fcm(it)) }
+            .addOnSuccessListener { model.scope.launch { set(model, PushToken.Fcm(it)) } }
             // Never the token itself in the log.
             .addOnFailureListener { Log.w("kalareach", "no messaging token: ${it.message}") }
     }
 
-    private fun set(model: AppModel, token: PushToken?) {
-        model.scope.launch {
-            runCatching { model.core.setPushToken(token) }
-                .onSuccess { Log.i("kalareach", if (token == null) "pushes off" else "pushes on") }
-                .onFailure { Log.w("kalareach", "could not tell the machines where to push: ${it.message}") }
-        }
+    /** The messaging service handed out a new token. */
+    suspend fun renew(context: Context, model: AppModel, token: String) {
+        if (model.prefs.askedNotifications && wanted(context, model)) set(model, PushToken.Fcm(token))
+    }
+
+    private fun wanted(context: Context, model: AppModel) =
+        (model.prefs.notifyNeeds || model.prefs.notifyFinished) && NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    private suspend fun set(model: AppModel, token: PushToken?) {
+        runCatching { model.core.setPushToken(token) }
+            .onSuccess { Log.i("kalareach", if (token == null) "pushes off" else "pushes on") }
+            .onFailure { Log.w("kalareach", "could not tell the machines where to push: ${it.message}") }
     }
 }

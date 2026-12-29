@@ -11,12 +11,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -24,7 +22,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
@@ -48,6 +44,7 @@ import to.kala.reach.design.IconAction
 import to.kala.reach.design.PlainRow
 import to.kala.reach.design.SectionLabel
 import to.kala.reach.design.Space
+import to.kala.reach.design.SwitchRow
 import to.kala.reach.design.TextAction
 import to.kala.reach.design.TitleAndNote
 import to.kala.reach.design.Type
@@ -55,6 +52,7 @@ import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.Prefs
+import to.kala.reach.push.PushSetup
 import to.kala.reach.ui.home.PageTitle
 import to.kala.reach.ui.home.machineStanding
 import to.kala.reach.ui.rememberNow
@@ -106,15 +104,21 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
             }
         }
         item {
-            Toggle(stringResource(R.string.when_needs_me), stringResource(R.string.when_needs_me_note), prefs.notifyNeeds) {
+            SwitchRow(stringResource(R.string.when_needs_me), stringResource(R.string.when_needs_me_note), prefs.notifyNeeds) {
                 prefs.notifyNeeds = it
+                PushSetup.refresh(context, model)
             }
         }
-        item { Toggle(stringResource(R.string.when_finishes), null, prefs.notifyFinished) { prefs.notifyFinished = it } }
+        item {
+            SwitchRow(stringResource(R.string.when_finishes), null, prefs.notifyFinished) {
+                prefs.notifyFinished = it
+                PushSetup.refresh(context, model)
+            }
+        }
 
         item { SectionLabel(stringResource(R.string.safety)) }
         item {
-            Toggle(stringResource(R.string.unlock_before_allow), stringResource(R.string.unlock_before_allow_note), prefs.unlockBeforeAllow) {
+            SwitchRow(stringResource(R.string.unlock_before_allow), stringResource(R.string.unlock_before_allow_note), prefs.unlockBeforeAllow) {
                 prefs.unlockBeforeAllow = it
             }
         }
@@ -161,19 +165,3 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
 
 @Composable
 private fun Arrow() = Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = kala.inkThird)
-
-@Composable
-private fun Toggle(title: String, note: String?, on: Boolean, change: (Boolean) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .toggleable(on, role = Role.Switch, onValueChange = change)
-            .heightIn(min = 56.dp)
-            .padding(horizontal = Space.page, vertical = Space.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Space.m),
-    ) {
-        androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { TitleAndNote(title, note) }
-        Switch(on, null)
-    }
-}

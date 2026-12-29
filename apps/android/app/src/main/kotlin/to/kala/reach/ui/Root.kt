@@ -31,6 +31,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -82,7 +83,6 @@ fun Root(model: AppModel) {
         val entry by nav.currentBackStackEntryAsState()
         val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
         val wide = width >= 840.dp
-        val start = if (wide) "empty" else "home"
 
         LaunchedEffect(nav) {
             model.gone.collect { follow(nav, it) }
@@ -93,14 +93,13 @@ fun Root(model: AppModel) {
         }
 
         Surface(Modifier.fillMaxSize(), color = kala.ground, contentColor = kala.ink) {
-            if (wide) {
-                Row(Modifier.fillMaxSize()) {
+            // The screens stay where they are when a turn or an unfolding adds the column beside them.
+            Row(Modifier.fillMaxSize()) {
+                if (wide) {
                     Box(Modifier.width(400.dp).fillMaxHeight()) { HomeScreen(model) }
                     VerticalDivider(color = kala.lineSoft)
-                    Box(Modifier.weight(1f)) { Screens(model, nav, start) }
                 }
-            } else {
-                Screens(model, nav, start)
+                Box(Modifier.weight(1f)) { Screens(model, nav, wide) }
             }
         }
 
@@ -112,7 +111,9 @@ fun Root(model: AppModel) {
 }
 
 @Composable
-private fun Screens(model: AppModel, nav: NavHostController, start: String) {
+private fun Screens(model: AppModel, nav: NavHostController, wide: Boolean) {
+    // Read inside the destination: a changed graph would lose the way back.
+    val beside by rememberUpdatedState(wide)
     val reduced = LocalReducedMotion.current
     val slide = tween<androidx.compose.ui.unit.IntOffset>(Motion.PUSH_MS, easing = Motion.push)
     val fade = tween<Float>(Motion.REDUCED_MS)
@@ -127,15 +128,14 @@ private fun Screens(model: AppModel, nav: NavHostController, start: String) {
 
     NavHost(
         nav,
-        startDestination = start,
+        startDestination = "home",
         modifier = Modifier.fillMaxSize().background(kala.ground),
         enterTransition = forward,
         exitTransition = under,
         popEnterTransition = uncovered,
         popExitTransition = away,
     ) {
-        composable("home") { HomeScreen(model) }
-        composable("empty") { Nothing() }
+        composable("home") { if (beside) Nothing() else HomeScreen(model) }
         composable("machine/{machine}") { MachineScreen(model, it.arg("machine")) }
         composable(SESSION) { SessionScreen(model, SessionRef(it.arg("machine"), it.arg("session"))) }
         composable(
@@ -147,8 +147,11 @@ private fun Screens(model: AppModel, nav: NavHostController, start: String) {
         ) {
             PairScreen(model, it.arguments?.getBoolean("scan") ?: true, it.arguments?.getString("link"))
         }
-        composable("web/{machine}/{port}") {
-            WebAppScreen(model, it.arg("machine"), it.arg("port").toIntOrNull() ?: 0)
+        composable(
+            "web/{machine}/{port}?path={path}",
+            arguments = listOf(navArgument("path") { type = NavType.StringType; defaultValue = "" }),
+        ) {
+            WebAppScreen(model, it.arg("machine"), it.arg("port").toIntOrNull() ?: 0, it.arg("path"))
         }
         composable(
             "file?machine={machine}&path={path}&name={name}&mime={mime}",
@@ -173,7 +176,7 @@ private fun follow(nav: NavHostController, go: Go) {
         is Go.Pair -> nav.navigate("pair?scan=${go.scan}" + (go.link?.let { "&link=${enc(it)}" } ?: "")) {
             launchSingleTop = true
         }
-        is Go.Web -> nav.navigate("web/${enc(go.machine)}/${go.port}")
+        is Go.Web -> nav.navigate("web/${enc(go.machine)}/${go.port}?path=${enc(go.path)}")
         is Go.File -> nav.navigate(
             "file?machine=${enc(go.machine)}&path=${enc(go.path)}&name=${enc(go.name)}&mime=${enc(go.mime)}")
         Go.Licences -> nav.navigate("licences")
