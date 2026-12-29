@@ -319,6 +319,7 @@ impl Task {
         let mut marked = false;
         let mut resume = None;
         let mut kept = None;
+        let mut left_over = None;
         if let Some(resumed) = start.resumed {
             kept = Some(resumed.program);
             if let Some(blob) = resumed.shell {
@@ -334,9 +335,11 @@ impl Task {
                 interactive: false,
             });
             resume = resumed.over;
+            left_over = resumed.startup;
         }
         shell.shown(&cx, &start.view);
-        let startup_at = start.startup.as_ref().map(|_| now + Duration::from_secs(5));
+        let startup = start.startup.or(left_over);
+        let startup_at = startup.as_ref().map(|_| now + Duration::from_secs(5));
         Task {
             cx,
             news,
@@ -356,7 +359,7 @@ impl Task {
             old: start.old,
             by_kr: start.by_kr,
             resume,
-            startup: start.startup,
+            startup,
             startup_at,
             last_output: now,
             look: Some(now),
@@ -689,9 +692,10 @@ impl Task {
     /// Types the program that this session was started for.
     async fn start_program(&mut self) {
         self.startup_at = None;
-        if let Some(line) = self.startup.take() {
-            let _ = self.cx.type_in(format!("{line}\r").as_bytes()).await;
-        }
+        let Some(line) = self.startup.take() else { return };
+        let _ = self.cx.type_in(format!("{line}\r").as_bytes()).await;
+        // Kept at once, so that a main process that takes over doesn't type it again.
+        self.save().await;
     }
 
     async fn look_in_front(&mut self) {
@@ -833,7 +837,7 @@ impl Task {
         };
         let parts = stash::Parts {
             offset: self.view.offset(),
-            size: self.size,
+            size: self.view.dimensions(),
             front: self.number,
             program: self.program.as_ref().map_or(0, |program| program.pid),
             marked: self.marked,
@@ -841,6 +845,7 @@ impl Task {
             snapshot: self.view.snapshot(),
             shell: self.shell.stash(),
             over,
+            startup: self.startup.clone(),
         };
         if let Some(blob) = self.cx.hub.pack(&self.cx.session, parts) {
             let _ = self.cx.hold.stash(stash::NAME, blob).await;

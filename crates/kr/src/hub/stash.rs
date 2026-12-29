@@ -27,6 +27,8 @@ pub struct Parts {
     pub shell: Option<Vec<u8>>,
     /// The module of the program in front, with the program's name.
     pub over: Option<(String, Vec<u8>)>,
+    /// What is still to be typed at the first prompt.
+    pub startup: Option<String>,
 }
 
 /// What the hub knows about it.
@@ -47,6 +49,7 @@ pub struct Resumed {
     pub command: Option<(String, u64)>,
     pub shell: Option<Vec<u8>>,
     pub over: Option<(String, Vec<u8>)>,
+    pub startup: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -63,6 +66,8 @@ struct Head {
     title: String,
     active: u64,
     number: u32,
+    #[serde(default)]
+    startup: Option<String>,
     talk: Talk,
     /// The lengths of what follows the head.
     snapshot: usize,
@@ -84,6 +89,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         title: kept.title,
         active: kept.active,
         number: kept.number,
+        startup: parts.startup.clone(),
         talk: kept.talk,
         snapshot: parts.snapshot.len(),
         shell: parts.shell.as_ref().map(Vec::len),
@@ -156,6 +162,7 @@ pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
             command: head.command,
             shell,
             over,
+            startup: head.startup,
         },
     })
 }
