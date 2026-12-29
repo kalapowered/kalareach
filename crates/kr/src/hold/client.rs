@@ -56,6 +56,17 @@ impl std::fmt::Display for Closed {
 
 impl std::error::Error for Closed {}
 
+/// What became of typing for one program.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// It has read all of it.
+    Read,
+    /// It isn't the one that reads any more, and what it hadn't read is thrown away.
+    Gone,
+    /// The holder is from before it could tell: nothing is typed.
+    Unknown,
+}
+
 /// A connection to one holder. Clones share it.
 ///
 /// Input and news go over one connection. Questions go over a second one, so that they are answered
@@ -113,6 +124,17 @@ impl Client {
     /// Like `input`, for somebody who doesn't count.
     pub async fn type_in(&self, bytes: &[u8]) -> Result<(), Closed> {
         self.send(proto::input(self.instance, 0, bytes)).await
+    }
+
+    /// Types these bytes for one program, and waits until it has read them.
+    pub async fn type_to(&self, program: u32, bytes: &[u8]) -> Result<Typed, Closed> {
+        let request = Request { program: Some(program), ..Request::op(0, "type") };
+        let (reply, _) = self.call(request, bytes.to_vec()).await?;
+        Ok(match reply.error.as_deref() {
+            None => Typed::Read,
+            Some("unsupported") => Typed::Unknown,
+            Some(_) => Typed::Gone,
+        })
     }
 
     /// Like `type_in`, for the answer to what a program asked. It is dropped, not waited for, while

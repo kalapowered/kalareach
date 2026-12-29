@@ -41,11 +41,12 @@ impl TerminalCard {
 
     /// Call it on every look at the screen. `waits`: what to call it, while something on the screen
     /// waits for a key that nothing else explains. Once it is `None` again, it was answered.
+    /// `program` gets the keys, and nothing else does; `app_cursor` is how it wants the arrows.
     pub fn look(
         &mut self,
         cx: &Cx,
         rows: &[String],
-        app_cursor: bool,
+        (app_cursor, program): (bool, u32),
         app_name: &str,
         waits: Option<&str>,
     ) {
@@ -95,8 +96,9 @@ impl TerminalCard {
                             up.tapped = true;
                             let cx = cx.clone();
                             tokio::spawn(async move {
-                                let got = match cx.type_in(&bytes).await {
-                                    Ok(()) => Got::Done,
+                                let got = match cx.type_to(program, &bytes).await {
+                                    Ok(true) => Got::Done,
+                                    Ok(false) => no(Why::Gone, "It doesn't wait for a key now."),
                                     Err(_) => no(Why::Gone, "This session has ended."),
                                 };
                                 let _ = tap.done.send(got);

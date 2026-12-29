@@ -68,7 +68,7 @@ pub struct Welcome {
     pub session: String,
 }
 
-/// `op` is "attach", "info", "stash", "stashed" or "close". Later versions add more.
+/// `op` is "attach", "info", "stash", "stashed", "close" or "type". Later versions add more.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Request {
@@ -83,6 +83,11 @@ pub struct Request {
     /// `stash` and `stashed`: which blob.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// `type`: the blob is typed for this process and no other. The reply comes once it has read
+    /// all of it, or says "gone": then what it didn't read is thrown away, so that a shell behind
+    /// it never runs it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -217,7 +222,7 @@ impl Request {
             From::Offset(offset) => (Some(offset), false),
             From::Now => (None, true),
         };
-        Request { id, op: "attach".into(), from: offset, new, name: String::new() }
+        Request { id, op: "attach".into(), from: offset, new, ..Request::default() }
     }
 
     pub fn op(id: u64, op: &str) -> Request {

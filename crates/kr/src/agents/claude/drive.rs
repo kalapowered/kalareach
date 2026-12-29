@@ -32,8 +32,8 @@ async fn seen<T>(screen: &Screen, look: impl Fn(&[String]) -> Option<T>) -> Opti
     }
 }
 
-async fn press(cx: &Cx, key: &[u8]) -> Option<()> {
-    cx.type_in(key).await.ok()?;
+async fn press(cx: &Cx, screen: &Screen, key: &[u8]) -> Option<()> {
+    screen.type_in(cx, key).await.ok()?.then_some(())?;
     // One key at a time, or Claude Code takes them for a paste.
     sleep(Duration::from_millis(30)).await;
     Some(())
@@ -46,7 +46,7 @@ pub async fn mode(cx: &Cx, screen: &Screen, want: &str) -> Option<()> {
         if now == want {
             return Some(());
         }
-        press(cx, SHIFT_TAB).await?;
+        press(cx, screen, SHIFT_TAB).await?;
         now = seen(screen, |rows| screen::mode(rows).filter(|mode| *mode != now)).await?;
     }
     None
@@ -54,8 +54,8 @@ pub async fn mode(cx: &Cx, screen: &Screen, want: &str) -> Option<()> {
 
 /// Opens a picker by its command.
 async fn open(cx: &Cx, screen: &Screen, command: &str, draft: bool) -> Option<()> {
-    let taken = say::message(cx, screen, command, &[], draft, false, || false).await.ok()?;
-    taken.then_some(())
+    let said = say::message(cx, screen, command, &[], draft, false).await.ok()?;
+    matches!(said, say::Said::Sent).then_some(())
 }
 
 /// Picks the model with this name, for this session.
@@ -63,16 +63,16 @@ pub async fn model(cx: &Cx, screen: &Screen, name: &str, draft: bool) -> Option<
     open(cx, screen, "/model", draft).await?;
     let (names, at) = seen(screen, screen::models).await?;
     let Some(want) = names.iter().position(|row| row == name) else {
-        press(cx, ESC).await?;
+        press(cx, screen, ESC).await?;
         return None;
     };
     let key = if want > at { DOWN } else { UP };
     for _ in 0..want.abs_diff(at) {
-        press(cx, key).await?;
+        press(cx, screen, key).await?;
     }
     let there = seen(screen, |rows| screen::models(rows).filter(|(_, at)| *at == want)).await;
     if there.is_none() {
-        press(cx, ESC).await?;
+        press(cx, screen, ESC).await?;
         return None;
     }
     for_this_session(cx, screen).await
@@ -81,7 +81,7 @@ pub async fn model(cx: &Cx, screen: &Screen, name: &str, draft: bool) -> Option<
 /// Takes what the picker stands on, for this session. With a conversation that has to be read
 /// again for it, Claude Code asks whether it really should, and the person has said so.
 async fn for_this_session(cx: &Cx, screen: &Screen) -> Option<()> {
-    press(cx, b"s").await?;
+    press(cx, screen, b"s").await?;
     let asks = seen(screen, |rows| {
         if screen::asks_to_switch(rows) {
             return Some(true);
@@ -90,7 +90,7 @@ async fn for_this_session(cx: &Cx, screen: &Screen) -> Option<()> {
     })
     .await?;
     if asks {
-        press(cx, b"\r").await?;
+        press(cx, screen, b"\r").await?;
         seen(screen, screen::mode).await?;
     }
     Some(())
@@ -103,11 +103,11 @@ pub async fn effort(cx: &Cx, screen: &Screen, level: &str, draft: bool) -> Optio
     let at = seen(screen, screen::effort).await?;
     let key = if want > at { RIGHT } else { LEFT };
     for _ in 0..want.abs_diff(at) {
-        press(cx, key).await?;
+        press(cx, screen, key).await?;
     }
     let there = seen(screen, |rows| screen::effort(rows).filter(|at| *at == want)).await;
     if there.is_none() {
-        press(cx, ESC).await?;
+        press(cx, screen, ESC).await?;
         return None;
     }
     for_this_session(cx, screen).await

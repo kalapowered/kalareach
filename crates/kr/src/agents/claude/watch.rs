@@ -82,7 +82,8 @@ impl Follow {
         }
         let rows = self.screen.rows();
         let waits = self.waits(&rows);
-        self.card.look(&self.cx, &rows, self.screen.app_cursor(), "Claude Code", waits);
+        let keys = (self.screen.app_cursor(), self.program.pid);
+        self.card.look(&self.cx, &rows, keys, "Claude Code", waits);
     }
 
     /// What to call it, if something on the screen waits for a key.

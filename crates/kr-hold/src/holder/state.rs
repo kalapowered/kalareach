@@ -92,6 +92,15 @@ pub struct Input {
     pub client: String,
     pub number: u64,
     pub bytes: Vec<u8>,
+    /// Set for what only one program may get.
+    pub only: Option<Only>,
+}
+
+/// The program that has to read it, and the question that asked for it.
+pub struct Only {
+    pub program: u32,
+    pub conn: u64,
+    pub id: u64,
 }
 
 /// The terminal has to take another size.
@@ -184,8 +193,15 @@ impl State {
             }
         }
         self.input_bytes += bytes.len();
-        self.input.push_back(Input { client, number, bytes: bytes.to_vec() });
+        self.input.push_back(Input { client, number, bytes: bytes.to_vec(), only: None });
         resize
+    }
+
+    /// Takes input for one program, in line with all other input.
+    pub fn input_for(&mut self, only: Only, bytes: &[u8]) {
+        self.input_bytes += bytes.len();
+        let (client, number, bytes) = (String::new(), 0, bytes.to_vec());
+        self.input.push_back(Input { client, number, bytes, only: Some(only) });
     }
 
     /// Every window at the desk shows what programs ask the terminal, and only one terminal may

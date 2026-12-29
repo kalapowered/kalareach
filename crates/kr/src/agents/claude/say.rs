@@ -5,6 +5,7 @@
 use super::{Screen, screen};
 use crate::hold;
 use crate::hub::Cx;
+use crate::system;
 use std::time::Duration;
 use tokio::time::{Instant, sleep};
 
@@ -16,9 +17,19 @@ const DRAW: Duration = Duration::from_secs(2);
 /// How long it may take to clear its prompt, or to end, once it has Enter.
 const TAKE: Duration = Duration::from_secs(5);
 
+/// What became of a message.
+pub enum Said {
+    /// Claude Code took it from its prompt.
+    Sent,
+    /// The words are still in the prompt, unsent.
+    Kept,
+    /// Claude Code ended or stopped reading midway, and the rest was thrown away.
+    Cut,
+}
+
 /// `draft`: somebody may have left a half-written line at the desk. `now`: don't wait for what
-/// Claude Code does at the moment. `gone`: Claude Code has ended, which leaves its last screen as
-/// it was. False: the words are still in the prompt, unsent.
+/// Claude Code does at the moment. Every key goes to Claude Code alone: once it has ended or left
+/// the terminal to another program, the rest is dropped, or a shell would run it.
 pub async fn message(
     cx: &Cx,
     screen: &Screen,
@@ -26,22 +37,28 @@ pub async fn message(
     files: &[String],
     draft: bool,
     now: bool,
-    gone: impl Fn() -> bool,
-) -> Result<bool, hold::Closed> {
+) -> Result<Said, hold::Closed> {
     if draft {
         // Ctrl+S puts the line aside, and Claude Code brings it back after the message.
-        cx.type_in(b"\x13").await?;
+        if !screen.type_in(cx, b"\x13").await? {
+            return Ok(Said::Cut);
+        }
         sleep(Duration::from_millis(80)).await;
     }
     for file in files {
         // As a file that is dragged in, so that a picture is attached.
-        cx.paste(&format!("{} ", dragged(file))).await?;
+        let pasted = format!("\x1b[200~{} \x1b[201~", dragged(file));
+        if !screen.type_in(cx, pasted.as_bytes()).await? {
+            return Ok(Said::Cut);
+        }
         sleep(Duration::from_millis(150)).await;
     }
     let words = typed(text);
     for piece in pieces(&words) {
         // A line break is Ctrl+J, which starts a new line and sends nothing.
-        cx.type_in(piece.as_bytes()).await?;
+        if !screen.type_in(cx, piece.as_bytes()).await? {
+            return Ok(Said::Cut);
+        }
         sleep(Duration::from_millis(10)).await;
     }
     // Enter has to reach Claude Code on its own. What it reads in one go with the words, it takes
@@ -52,23 +69,25 @@ pub async fn message(
     // Neither the words nor the footer of the prompt: something else is in front, and Enter would
     // answer it.
     if !drawn && screen::mode(&screen.rows()).is_none() {
-        return Ok(false);
+        return Ok(Said::Kept);
     }
     sleep(Duration::from_millis(150)).await;
-    cx.type_in(b"\r").await?;
-    let sent = |rows: &[String]| !held(rows) || gone();
+    if !screen.type_in(cx, b"\r").await? {
+        return Ok(Said::Cut);
+    }
+    // `/exit` ends Claude Code, and its screen stays as it was.
+    let sent = |rows: &[String]| !held(rows) || !system::alive(screen.program);
     let mut taken = until(screen, TAKE, sent).await;
     // Once more, if the prompt is still there with the words in it: no dialog is in front then.
     if !taken && screen::mode(&screen.rows()).is_some() {
-        cx.type_in(b"\r").await?;
-        taken = until(screen, TAKE, sent).await;
+        taken = screen.type_in(cx, b"\r").await? && until(screen, TAKE, sent).await;
     }
     if taken && now {
         sleep(Duration::from_millis(200)).await;
         // Claude Code's "send now": Ctrl+X Ctrl+S.
-        cx.type_in(b"\x18\x13").await?;
+        screen.type_in(cx, b"\x18\x13").await?;
     }
-    Ok(taken)
+    Ok(if taken { Said::Sent } else { Said::Kept })
 }
 
 /// Looks at the screen until it says so, for no longer than `most`.

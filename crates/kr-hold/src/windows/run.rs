@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
 };
@@ -142,6 +142,22 @@ impl holder::Pty for System {
     fn front(&self) -> u32 {
         console::front(self.shell)
     }
+
+    // Windows has no group in front, and nothing says how much of the input was read.
+    fn takes(&self, program: u32) -> bool {
+        // SAFETY: no pointers.
+        let process = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, program) });
+        process.is_ok_and(|process| {
+            // SAFETY: a handle that lives through the call.
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_TIMEOUT }
+        })
+    }
+
+    fn unread(&self) -> usize {
+        0
+    }
+
+    fn drop_unread(&self) {}
 
     fn alone(&self) -> bool {
         console::alone(self.shell)

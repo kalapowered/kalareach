@@ -28,6 +28,31 @@ pub fn session(leader: i32) -> Vec<Process> {
         .collect()
 }
 
+/// The process group of a process that still runs. Nothing for a dead one.
+#[cfg(target_os = "linux")]
+pub fn group(pid: u32) -> Option<u32> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let after = stat.iter().rposition(|&byte| byte == b')')? + 1;
+    let mut fields = std::str::from_utf8(&stat[after..]).ok()?.split_ascii_whitespace();
+    let state = fields.next()?;
+    let _parent = fields.next()?;
+    let group = fields.next()?.parse().ok()?;
+    (state != "Z" && state != "X").then_some(group)
+}
+
+#[cfg(target_os = "macos")]
+pub fn group(pid: u32) -> Option<u32> {
+    let info = short_info(i32::try_from(pid).ok()?)?;
+    (info.status != libc::SZOMB).then_some(info.group)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn group(pid: u32) -> Option<u32> {
+    // SAFETY: takes no pointer.
+    let group = unsafe { libc::getpgid(i32::try_from(pid).ok()?) };
+    u32::try_from(group).ok()
+}
+
 /// The name of the program that a process runs. BusyBox is many programs in one, so there it is the
 /// one that was asked for.
 #[cfg(target_os = "linux")]

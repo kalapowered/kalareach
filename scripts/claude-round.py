@@ -9,9 +9,11 @@ It plays both the phone (over the main process's socket) and the person at the d
 Everything kr keeps goes into a scratch folder.
 """
 import json
+import random
 import os
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -1019,6 +1021,53 @@ def dialogs(r):
     r.claude()
 
 
+def killed_midway(r):
+    """Claude Code dies while a message is typed into it, twenty times over: the shell behind it
+    gets none of it."""
+    if not (os.path.exists("/run/.containerenv") or os.path.exists("/.dockerenv")):
+        print("      killed_midway: only in a container, it kills a process")
+        return
+
+    def in_front():
+        """The Claude Code that reads a terminal now."""
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{pid}/stat") as file:
+                    stat = file.read()
+            except OSError:
+                continue
+            # After the name: state, parent, group, session, terminal, group in front.
+            fields = stat[stat.rindex(")") + 2:].split()
+            name = stat[stat.index("(") + 1:stat.rindex(")")]
+            if name == "claude" and fields[4] != "0" and fields[2] == fields[5]:
+                return int(pid)
+
+    history = os.path.join(r.scratch, "history.txt")
+    cut = 0
+    for trial in range(20):
+        # Eleven lines, so ten line breaks: typed into a shell, each would run.
+        lines = [f"touch midway-{trial}-{line} KILLME " + "word " * 150 for line in range(11)]
+        reply = r.say_later("\n".join(lines))
+        time.sleep(random.uniform(0.1, 1.2))
+        os.kill(r.wait("Claude Code's number", in_front, 5), signal.SIGKILL)
+        got = reply()
+        check(got["got"] == "no" and "dropped" in got["failure"]["text"], f"{trial}: {got}")
+        cut += 1
+        r.wait("shell", lambda: r.info().get("app") == "shell", 20)
+        time.sleep(1.5)
+        rows = [row.strip() for row in r.screen().splitlines() if row.strip()]
+        check(rows[-1] == "$", f"{trial}: at the prompt: {rows[-1][:120]!r}")
+        r.desk(*f"fc -ln 1 > {history}", "enter")
+        time.sleep(1)
+        with open(history) as file:
+            ran = file.read()
+        check("KILLME" not in ran and "midway-" not in ran, f"{trial}: in the history: {ran[-300:]}")
+        left = [name for name in os.listdir(r.folder) if name.startswith("midway-")]
+        check(not left, f"{trial}: the shell ran a line of it: {left}")
+        r.claude()
+    print(f"      cut {cut} times, nothing of it reached the shell")
+
+
 def quit(r):
     r.say("/exit")
     r.wait("shell", lambda: r.info().get("app") == "shell", 20)
@@ -1030,7 +1079,7 @@ def quit(r):
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
          question, edits, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
          own_command, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
-         quit]
+         killed_midway, quit]
 
 
 def main():

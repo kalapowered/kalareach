@@ -13,6 +13,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
 use std::process::{Child, ExitCode};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -109,7 +110,7 @@ fn hold(start: Start) -> io::Result<()> {
     let state = State::new(size, due);
     let shell = child.id() as i32;
     let program = super::procs::program(shell);
-    let system = System { master: master.try_clone()?, shell, program };
+    let system = System { master: master.try_clone()?, tty: name.clone(), shell, program };
     let holder = Holder::new(state, Box::new(system), crate::random(), facts);
     let (told, tell) = pipe()?;
     holder.types(master.try_clone()?)?;
@@ -126,6 +127,9 @@ fn hold(start: Start) -> io::Result<()> {
 
 struct System {
     master: File,
+    /// The terminal's name. It is opened for a moment to look at what waits in it: a hand on it
+    /// all the time would hide that the last program has left.
+    tty: PathBuf,
     shell: i32,
     /// What the shell ran as when it started.
     program: Option<String>,
@@ -138,6 +142,19 @@ impl holder::Pty for System {
 
     fn front(&self) -> u32 {
         pty::front(self.master.as_raw_fd())
+    }
+
+    fn takes(&self, program: u32) -> bool {
+        let front = self.front();
+        front != 0 && super::procs::group(program) == Some(front)
+    }
+
+    fn unread(&self) -> usize {
+        pty::unread(&self.tty)
+    }
+
+    fn drop_unread(&self) {
+        pty::drop_unread(&self.tty);
     }
 
     fn alone(&self) -> bool {

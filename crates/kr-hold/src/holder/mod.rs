@@ -11,7 +11,7 @@ mod state;
 use crate::proto::{self, Ended, Hello, Info, Reply, Request, Welcome};
 use kr_wire::TermSize;
 pub use state::State;
-use state::{Conn, Input, QUEUE, Resize};
+use state::{Conn, Input, Only, QUEUE, Resize};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -29,12 +29,33 @@ pub const WINDOW_DUE: Duration = Duration::from_secs(5);
 /// A session that a window started ends after this long with nobody connected and nothing running,
 /// or up to twice that when something ran in it at first.
 const ORPHAN: Duration = Duration::from_secs(600);
+/// How long a program may take to read what was typed for it and nobody else.
+const READS: Duration = Duration::from_secs(5);
+/// Less than a terminal takes unread, so that writing it never waits: a write that waits goes on
+/// into whatever reads next.
+const CHUNK: usize = 512;
+
+/// How much to write in one go, without stopping inside an escape sequence: an Esc on its own is a
+/// key.
+fn cut(bytes: &[u8]) -> usize {
+    if bytes.len() <= CHUNK {
+        return bytes.len();
+    }
+    let escape = bytes[CHUNK - 8..CHUNK].iter().rposition(|&byte| byte == 0x1b);
+    escape.map_or(CHUNK, |at| CHUNK - 8 + at)
+}
 
 /// The terminal and what runs in it.
 pub trait Pty: Send + Sync {
     fn resize(&self, size: TermSize, pixels: (u16, u16));
     /// The process group in front, or zero.
     fn front(&self) -> u32;
+    /// This program runs, and it is what reads the typing: it or its group is in front.
+    fn takes(&self, program: u32) -> bool;
+    /// How many typed bytes nothing has read yet. Zero where the system doesn't say.
+    fn unread(&self) -> usize;
+    /// Throws those away.
+    fn drop_unread(&self);
     /// No process but the shell has this terminal, and the shell is still a shell.
     fn alone(&self) -> bool;
     /// Hangs up the way a closed window does and makes sure of it. Returns at once, with the
@@ -247,6 +268,15 @@ impl Holder {
                 }
             }
             "close" => {}
+            "type" => {
+                if let Some(program) = request.program {
+                    state.input_for(Only { program, conn, id: request.id }, blob);
+                    self.typing.notify_all();
+                    // Whoever writes into the terminal answers.
+                    return;
+                }
+                reply.error = Some("unsupported".into());
+            }
             _ => reply.error = Some("unsupported".into()),
         }
         // Queued under the same lock as the attach, so that no output gets in front of it.
@@ -343,14 +373,51 @@ impl Holder {
         let holder = self.clone();
         spawn(move || {
             loop {
-                let Some(Input { client, number, bytes }) = holder.next_input() else { return };
-                let number = if terminal.write_all(&bytes).is_ok() { number } else { 0 };
+                let Some(Input { client, number, bytes, only }) = holder.next_input() else {
+                    return;
+                };
+                let number = match only {
+                    Some(only) => {
+                        holder.hand(&mut terminal, &only, &bytes);
+                        0
+                    }
+                    None if terminal.write_all(&bytes).is_ok() => number,
+                    None => 0,
+                };
                 holder.state().typed(&client, number, bytes.len());
                 holder.typing.notify_all();
                 holder.news.notify_all();
             }
         })
         .map(drop)
+    }
+
+    /// Types for one program and nobody else: what it leaves unread, a shell behind it would run.
+    fn hand(&self, terminal: &mut impl Write, only: &Only, bytes: &[u8]) {
+        let since = Instant::now();
+        let mut rest = bytes;
+        let read = loop {
+            // In this order: a program that reads no more never does again.
+            let unread = self.pty.unread();
+            if !self.pty.takes(only.program) || since.elapsed() > READS {
+                self.pty.drop_unread();
+                break false;
+            }
+            if unread > 0 {
+                thread::sleep(Duration::from_micros(200));
+            } else if rest.is_empty() {
+                break true;
+            } else {
+                let (chunk, after) = rest.split_at(cut(rest));
+                if terminal.write_all(chunk).is_err() {
+                    break false;
+                }
+                rest = after;
+            }
+        };
+        let error = (!read).then(|| "gone".to_owned());
+        let reply = Reply { id: only.id, error, ..Reply::default() };
+        self.state().tell(only.conn, proto::with_blob(proto::REPLY, &reply, &[]));
     }
 
     fn next_input(&self) -> Option<Input> {

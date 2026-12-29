@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 pub struct Pty {
@@ -94,6 +94,28 @@ pub fn front(master: RawFd) -> u32 {
     // SAFETY: takes no pointer.
     let group = unsafe { libc::tcgetpgrp(master) };
     u32::try_from(group).unwrap_or(0)
+}
+
+fn line(tty: &Path) -> io::Result<File> {
+    let flags = libc::O_NOCTTY | libc::O_NONBLOCK;
+    OpenOptions::new().read(true).write(true).custom_flags(flags).open(tty)
+}
+
+/// How many typed bytes wait in the terminal for somebody to read them.
+pub fn unread(tty: &Path) -> usize {
+    let Ok(line) = line(tty) else { return 0 };
+    let mut count: libc::c_int = 0;
+    // SAFETY: a pointer to an int, which is what this request takes.
+    let asked = unsafe { libc::ioctl(line.as_raw_fd(), libc::FIONREAD as _, &mut count) };
+    if asked == 0 { usize::try_from(count).unwrap_or(0) } else { 0 }
+}
+
+/// Throws away what waits there.
+pub fn drop_unread(tty: &Path) {
+    if let Ok(line) = line(tty) {
+        // SAFETY: takes no pointer.
+        unsafe { libc::tcflush(line.as_raw_fd(), libc::TCIFLUSH) };
+    }
 }
 
 /// Starts the shell as the leader of a session of its own, with the terminal as its own.

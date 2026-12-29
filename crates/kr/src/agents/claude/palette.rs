@@ -115,8 +115,8 @@ impl Follow {
     /// A button that types a command of Claude Code, or its stop key.
     fn press_button(&mut self, command: &str, value: &str) -> Got {
         if command == "claude/stop" {
-            let cx = self.cx.clone();
-            tokio::spawn(async move { cx.type_in(b"\x1b").await });
+            let (cx, screen) = (self.cx.clone(), self.screen.clone());
+            tokio::spawn(async move { screen.type_in(&cx, b"\x1b").await });
             return Got::Done;
         }
         let typed = match command {

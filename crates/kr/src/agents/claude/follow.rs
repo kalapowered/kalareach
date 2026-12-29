@@ -488,14 +488,19 @@ impl Follow {
         let draft = self.draft();
         self.submitted = now();
         let (cx, keyboard) = (self.cx.clone(), Arc::clone(&self.keyboard));
-        let (screen, pid) = (self.screen.clone(), self.program.pid);
+        let screen = self.screen.clone();
         tokio::spawn(async move {
             let _turn = keyboard.lock().await;
-            let gone = || !system::alive(pid);
-            let taken = say::message(&cx, &screen, &text, &files, draft, now_too, gone).await;
-            let got = match taken {
-                Ok(true) => Got::Done,
-                Ok(false) => no(Why::NotNow, "Claude Code didn't send this. Look at the terminal."),
+            let said = say::message(&cx, &screen, &text, &files, draft, now_too).await;
+            let got = match said {
+                Ok(say::Said::Sent) => Got::Done,
+                Ok(say::Said::Kept) => {
+                    no(Why::NotNow, "Claude Code didn't send this. Look at the terminal.")
+                }
+                Ok(say::Said::Cut) => {
+                    let text = "Claude Code stopped reading. The rest of the message was dropped.";
+                    no(Why::Gone, text)
+                }
                 Err(hold::Closed) => no(Why::Gone, "This session has ended."),
             };
             if let Some(done) = done {

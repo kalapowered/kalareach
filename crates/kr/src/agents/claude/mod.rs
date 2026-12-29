@@ -34,6 +34,7 @@ pub use plugin::prepare;
 pub use shim::{asked, launch};
 
 use crate::agents::no;
+use crate::hold;
 use crate::hub::{Cx, Done, Hook};
 use crate::system::Program;
 use crate::term::{Marked, View};
@@ -42,9 +43,12 @@ use kr_wire::{Got, When, Why};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 
-/// The screen as it is now, for the follower to look at.
+/// The screen of one Claude Code as it is now, for the follower to look at, and its keyboard.
 #[derive(Clone, Default)]
-pub struct Screen(Arc<Mutex<Seen>>);
+pub struct Screen {
+    seen: Arc<Mutex<Seen>>,
+    program: u32,
+}
 
 #[derive(Default)]
 struct Seen {
@@ -55,21 +59,27 @@ struct Seen {
 }
 
 impl Screen {
+    /// Types for this Claude Code and nothing else. False once it reads no more: what it hadn't
+    /// read is gone then, and no shell behind it gets it.
+    async fn type_in(&self, cx: &Cx, bytes: &[u8]) -> Result<bool, hold::Closed> {
+        cx.type_to(self.program, bytes).await
+    }
+
     fn rows(&self) -> Vec<String> {
-        lock(&self.0).rows.clone()
+        lock(&self.seen).rows.clone()
     }
 
     fn app_cursor(&self) -> bool {
-        lock(&self.0).app_cursor
+        lock(&self.seen).app_cursor
     }
 
     fn paste(&self) -> bool {
-        lock(&self.0).paste
+        lock(&self.seen).paste
     }
 
     fn set(&self, view: &View) {
         let (rows, app_cursor) = (view.text_rows(), view.app_cursor());
-        *lock(&self.0) = Seen { rows, app_cursor, paste: view.bracketed_paste() };
+        *lock(&self.seen) = Seen { rows, app_cursor, paste: view.bracketed_paste() };
     }
 }
 
@@ -103,7 +113,7 @@ impl Claude {
         }
         let (mail, inbox) = mpsc::unbounded_channel();
         let kept = Arc::<Mutex<Kept>>::default();
-        let screen = Screen::default();
+        let screen = Screen { program: program.pid, ..Screen::default() };
         let follow = Follow::new(
             cx.clone(),
             mail.downgrade(),

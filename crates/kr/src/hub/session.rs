@@ -243,14 +243,21 @@ impl Cx {
         self.hold.type_in(bytes).await
     }
 
+    /// Types these bytes for one program, and only while it is the one that reads: false once it
+    /// isn't, and then nothing of them is left for what comes after it.
+    pub async fn type_to(&self, program: u32, bytes: &[u8]) -> Result<bool, hold::Closed> {
+        match self.hold.type_to(program, bytes).await? {
+            hold::Typed::Read => Ok(true),
+            hold::Typed::Gone => Ok(false),
+            // A session that an earlier version holds: it can't look, so we do, a moment before.
+            hold::Typed::Unknown if !system::alive(program) => Ok(false),
+            hold::Typed::Unknown => self.hold.type_in(bytes).await.map(|()| true),
+        }
+    }
+
     /// Types the answer to what a program asked, if the terminal takes it now.
     pub fn answer(&self, bytes: &[u8]) {
         self.hold.answer(bytes);
-    }
-
-    /// Pastes text into the terminal, so that line breaks in it don't submit it.
-    pub async fn paste(&self, text: &str) -> Result<(), hold::Closed> {
-        self.type_in(format!("\x1b[200~{text}\x1b[201~").as_bytes()).await
     }
 }
 

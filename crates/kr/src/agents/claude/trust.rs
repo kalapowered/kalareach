@@ -132,10 +132,10 @@ impl Dialog {
             let Some(at) = cursor().filter(|_| self.in_front()) else { return false };
             if at.contains(words) {
                 // "No" ends Claude Code, and its screen then stays as it was.
-                return self.cx.type_in(b"\r").await.is_ok()
+                return self.screen.type_in(&self.cx, b"\r").await.is_ok_and(|typed| typed)
                     && until(|| !self.in_front() || !system::alive(self.pid)).await;
             }
-            if self.cx.type_in(arrow).await.is_err() {
+            if !self.screen.type_in(&self.cx, arrow).await.is_ok_and(|typed| typed) {
                 return false;
             }
             until(|| cursor().is_some_and(|now| now != at)).await;
