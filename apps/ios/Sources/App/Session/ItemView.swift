@@ -304,12 +304,22 @@ private struct ToolLine: View {
         .sheet(isPresented: $full) { OutputSheet(title: title, item: item, store: store) }
     }
 
-    /// "Read Checkout.tsx": what it did in bold, the thing it did it to in monospace.
+    /// "Read Checkout.tsx": what it did in bold, the thing it did it to in monospace. Any other line,
+    /// as a sentence about a command, reads as one piece.
     private var words: Text {
         let parts = title.split(separator: " ", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return Text(title).font(Type.secondStrong).foregroundStyle(.ink) }
+        guard namesAThing else { return Text(title).font(Type.secondStrong).foregroundStyle(.ink) }
         let verb = Text(parts[0]).font(Type.secondStrong).foregroundStyle(.ink)
         return Text("\(verb) \(Text(parts[1]).font(Type.monoNote).foregroundStyle(.inkSecond))")
+    }
+
+    /// A known verb and its object: then the detail is empty, or says which file or folder. A
+    /// command's row has the command as its detail, or what was said about the command.
+    private var namesAThing: Bool {
+        let parts = title.split(separator: " ", maxSplits: 1)
+        guard parts.count == 2, verbSymbol != nil else { return false }
+        let isPath = !detail.contains(" ") && (detail.hasPrefix("/") || detail.dropFirst().hasPrefix(":\\"))
+        return detail.isEmpty || detail.hasSuffix(parts[1]) || isPath
     }
 
     private var metaColor: Color {
@@ -354,15 +364,23 @@ private struct ToolLine: View {
     }
 
     private var symbol: String {
+        // A command, whatever its sentence begins with. "server: tool" is not one.
+        if !detail.isEmpty, !namesAThing, title.split(separator: " ").first?.hasSuffix(":") != true {
+            return "terminal"
+        }
+        return verbSymbol ?? "checkmark.circle"
+    }
+
+    private var verbSymbol: String? {
         let verb = title.split(separator: " ").first.map { $0.lowercased() } ?? ""
         return switch verb {
-        case "read", "opened": "doc.text"
+        case "read", "opened", "open": "doc.text"
         case "edited", "edit", "wrote", "write", "created", "update", "updated": "pencil"
-        case "searched", "search", "grep", "glob", "found": "magnifyingglass"
+        case "searched", "search", "grep", "glob", "found", "look": "magnifyingglass"
         case "fetched", "fetch", "browsed": "globe"
         case "ran", "run", "bash": "terminal"
         case "asked": "questionmark.circle"
-        default: "checkmark.circle"
+        default: nil
         }
     }
 }
@@ -457,7 +475,8 @@ private struct CommandBlockItem: View {
                 Text("Open").font(Type.note).foregroundStyle(.inkSecond)
             }
         case .good:
-            Label(took.map(Words.took) ?? "Done", systemImage: "checkmark")
+            // Under a second the time says nothing.
+            Label(took.flatMap { $0 >= 1000 ? Words.took($0) : nil } ?? "Done", systemImage: "checkmark")
                 .font(Type.noteStrong)
                 .foregroundStyle(.ok)
                 .monospacedDigit()
