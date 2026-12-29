@@ -21,6 +21,15 @@ pub struct Ask {
     #[serde(default)]
     #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub partly_shown: bool,
+    /// It changes a file outside the session's folder, or one that something runs by itself. Allow
+    /// comes on only once the whole change was on the screen.
+    #[serde(default)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub see_first: bool,
+    /// How much it changes in files: "48 lines added, 6 removed". Empty for anything else.
+    #[serde(default)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
+    pub changed: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

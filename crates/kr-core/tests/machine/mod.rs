@@ -142,6 +142,8 @@ impl Fake {
                 always: Vec::new(),
             },
             partly_shown: false,
+            see_first: false,
+            changed: String::new(),
         };
         self.state.lock().unwrap().asks.push(ask.clone());
         let _ = self.events.send(Event::Ask { ask });

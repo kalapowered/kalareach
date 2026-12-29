@@ -355,6 +355,8 @@ mod tests {
             since: 0,
             what: AskWhat::Unknown,
             partly_shown: false,
+            see_first: false,
+            changed: String::new(),
         })
     }
 

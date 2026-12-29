@@ -47,6 +47,11 @@ pub struct Note {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub open: Option<Vec<String>>,
+    /// The ask's `see_first`. Allow is there only because the body holds the whole change, so a
+    /// notification that can't show all of the body has no Allow.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub see_first: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

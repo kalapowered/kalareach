@@ -407,6 +407,7 @@ async fn the_next_start_and_the_notifications() {
         what: NoteWhat::Permission { ask: "a2".into() },
         sent: 0,
         open: None,
+        see_first: false,
     };
     let mut sealed = serde_json::to_vec(&note).unwrap();
     let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &seal).unwrap());

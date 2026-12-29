@@ -233,6 +233,8 @@ impl Cx {
             what,
             // The hub says so, if it is so.
             partly_shown: false,
+            see_first: false,
+            changed: String::new(),
         })
     }
 

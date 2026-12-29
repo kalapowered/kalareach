@@ -63,6 +63,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
         what,
         sent: 0,
         open: None,
+        see_first: false,
     }
 }
 
@@ -125,6 +126,7 @@ pub fn finished(machine: &Machine, session: &Session, at: u64, failed: bool) -> 
         what: NoteWhat::Finished,
         sent: 0,
         open: None,
+        see_first: false,
     }
 }
 
@@ -139,6 +141,7 @@ pub fn paired(machine: &Machine, phone: &str, name: &str, at: u64) -> Note {
         what: NoteWhat::Paired { phone: phone.to_owned(), name: name.to_owned() },
         sent: 0,
         open: None,
+        see_first: false,
     }
 }
 
@@ -153,6 +156,7 @@ pub fn code_used(machine: &Machine, at: u64) -> Note {
         what: NoteWhat::CodeUsed,
         sent: 0,
         open: None,
+        see_first: false,
     }
 }
 
@@ -241,6 +245,8 @@ mod tests {
             since: 5,
             what,
             partly_shown: false,
+            see_first: false,
+            changed: String::new(),
         }
     }
 

@@ -133,6 +133,8 @@ fn ask(id: &str) -> Ask {
             always: Vec::new(),
         },
         partly_shown: false,
+        see_first: false,
+        changed: String::new(),
     }
 }
 
