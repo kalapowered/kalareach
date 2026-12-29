@@ -606,7 +606,7 @@ async fn a_phone_follows_a_real_shell() {
     assert!((1..5).all(|n| !work.join(format!("p{n}")).exists()));
     assert_eq!(std::fs::read_dir(&named).unwrap().count(), 1);
     shell.say("cd ..", Vec::new());
-    shell.done("cd ..").await;
+    wait("out of it", || shell.now().folder.ends_with("/work").then_some(())).await;
     shell.back().await;
     // Without a locale, as here, bash takes some bytes of a name outside ASCII for keys.
     let named = work.join("\u{a3}true; touch p5 #");
