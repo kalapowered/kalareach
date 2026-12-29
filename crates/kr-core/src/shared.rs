@@ -464,6 +464,8 @@ impl Shared {
         }
         let live: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
         let confirmed = self.model().machine(machine).is_some_and(|record| record.unsure);
+        let updated =
+            self.model().machine(machine).is_some_and(|r| r.machine.version != info.version);
         self.update(|model| {
             let Some(record) = model.machine(machine) else { return };
             // Asks that went while the phone was away.
@@ -522,7 +524,8 @@ impl Shared {
             self.send_quietly(machine, Call::Appearance { dark });
         }
         // A pairing whose last step got no answer turns out to have happened: it gets its pass.
-        if confirmed {
+        // An updated `kr` may have to hear the person's choice about notifications again.
+        if confirmed || updated {
             push::retry(self);
         }
     }

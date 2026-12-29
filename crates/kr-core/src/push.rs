@@ -73,8 +73,8 @@ struct Written {
     delivered: Vec<String>,
     /// The person wants no notification when an agent has finished.
     quiet: bool,
-    /// Machines that were last told that.
-    told_quiet: Vec<String>,
+    /// Machines that were told that, each with the version of its `kr` then.
+    told_quiet: Vec<(String, String)>,
     /// Machines that were removed, whose passes the server still has to take back.
     forget: Vec<String>,
 }
@@ -118,12 +118,13 @@ impl Push {
 
     pub(crate) fn delivered(&self, shared: &Shared, machine: &str, quiet: bool) {
         self.asked().remove(machine);
+        let version = version_of(shared, machine);
         self.change(&shared.folder, |written| {
             written.delivered.retain(|m| m != machine);
             written.delivered.push(machine.to_owned());
-            written.told_quiet.retain(|m| m != machine);
+            written.told_quiet.retain(|(m, _)| m != machine);
             if quiet {
-                written.told_quiet.push(machine.to_owned());
+                written.told_quiet.push((machine.to_owned(), version));
             }
         });
     }
@@ -189,6 +190,11 @@ pub(crate) async fn set_token(
     done
 }
 
+/// The version of a machine's `kr`, as it last said.
+fn version_of(shared: &Shared, machine: &str) -> String {
+    shared.model().machine(machine).map(|r| r.machine.version.clone()).unwrap_or_default()
+}
+
 pub(crate) fn notifies_finished(shared: &Shared) -> bool {
     !shared.push.written.lock().unwrap_or_else(|p| p.into_inner()).quiet
 }
@@ -244,13 +250,16 @@ async fn register(shared: &Arc<Shared>, token: &PushToken) -> Result<(), Trouble
     };
     for machine in paired {
         let has_key = kept.iter().any(|k| k.id == machine && !k.seals.is_empty());
-        let (delivered, told, quiet) = {
+        let version = version_of(shared, &machine);
+        let (delivered, chosen, quiet) = {
             let written = shared.push.written.lock().unwrap_or_else(|p| p.into_inner());
-            let told_quiet = written.told_quiet.contains(&machine);
-            (written.delivered.contains(&machine), told_quiet, written.quiet)
+            let told = written.told_quiet.iter().find(|(m, _)| *m == machine);
+            // A `kr` that was updated since may have let the choice pass when it was told.
+            let chosen = told.is_some() == written.quiet && told.is_none_or(|(_, v)| *v == version);
+            (written.delivered.contains(&machine), chosen, written.quiet)
         };
         let known = passed.as_ref().is_none_or(|passed| passed.contains(&machine));
-        let has_all = has_key && delivered && known && told == quiet;
+        let has_all = has_key && delivered && known && chosen;
         if shared.push.asked().contains(&machine) || has_all {
             continue;
         }
