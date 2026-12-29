@@ -17,12 +17,7 @@ final class Real: XCTestCase {
         }
         continueAfterFailure = false
         app.launch()
-
-        tap("type-code")
-        tap("code-field")
-        app.typeText(code)
-        XCTAssertTrue(element("allow-notifications").waitForExistence(timeout: 60), "pairing did not finish")
-        tap("not-now")
+        pair(code)
         XCTAssertTrue(element("machine-\(machine)").waitForExistence(timeout: 20))
         shot("80-real-paired")
 
@@ -62,6 +57,81 @@ final class Real: XCTestCase {
         if again.waitForExistence(timeout: 2) { again.tap() }
         XCTAssertTrue(row.waitForNonExistence(timeout: 15), "the session did not end")
         shot("85-real-closed")
+    }
+
+    /// Claude Code on a real machine: started from the phone, talked to, one permission allowed on
+    /// the phone and one at the desk. `scripts/desk.py` plays the machine and the person at it: give
+    /// the runner its code in KR_CODE and its folder in KR_FOLDER.
+    func testClaudeStartTalkAndAllow() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let code = environment["KR_CODE"], let folder = environment["KR_FOLDER"] else {
+            throw XCTSkip("no desk to try against")
+        }
+        continueAfterFailure = false
+        app.launch()
+        pair(code)
+        tap("new-session")
+        tap("another-folder")
+        tap("folder-field")
+        app.typeText(folder + "\n")
+        tap("app-claude")
+        shot("90-claude-new-session")
+        tap("start")
+        XCTAssertTrue(element("message-field").waitForExistence(timeout: 30), "no session came up")
+
+        // A new folder: Claude Code asks in its terminal whether the folder can be trusted.
+        let open = app.buttons["Open Terminal"].firstMatch
+        if open.waitForExistence(timeout: 30) {
+            shot("91-claude-trust-card")
+            open.tap()
+            XCTAssertTrue(element("terminal").waitForExistence(timeout: 10))
+            Thread.sleep(forTimeInterval: 2)
+            shot("92-claude-trust")
+            tap("terminal")
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+            app.buttons["Down"].firstMatch.tap()
+            app.keyboards.buttons.matching(NSPredicate(format: "identifier ==[c] 'return'")).firstMatch.tap()
+            tap("pane-conversation")
+        }
+        Thread.sleep(forTimeInterval: 8)
+        shot("93-claude-ready")
+
+        say("Reply with exactly the word PONG and nothing else.")
+        XCTAssertTrue(text(beginning: "PONG").waitForExistence(timeout: 90), "no reply")
+        shot("94-claude-replied")
+
+        say("Run exactly this with Bash: touch phone.txt")
+        XCTAssertTrue(element("ask-card").waitForExistence(timeout: 90), "no question")
+        shot("95-claude-asks")
+        tap("allow")
+        XCTAssertTrue(element("ask-card").waitForNonExistence(timeout: 30), "the card stayed")
+        Thread.sleep(forTimeInterval: 6)
+        shot("96-claude-allowed")
+
+        say("Run exactly this with Bash: touch desk.txt")
+        XCTAssertTrue(element("ask-card").waitForExistence(timeout: 90), "no second question")
+        shot("97-claude-asks-again")
+        XCTAssertTrue(element("ask-card").waitForNonExistence(timeout: 60), "the desk's answer did not arrive")
+        Thread.sleep(forTimeInterval: 6)
+        shot("98-claude-answered-at-desk")
+    }
+
+    private func pair(_ code: String) {
+        tap("type-code")
+        tap("code-field")
+        app.typeText(code)
+        XCTAssertTrue(element("allow-notifications").waitForExistence(timeout: 60), "pairing did not finish")
+        tap("not-now")
+    }
+
+    private func say(_ words: String) {
+        tap("message-field")
+        app.typeText(words)
+        tap("send")
+    }
+
+    private func text(beginning: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", beginning)).firstMatch
     }
 
     override func tearDown() async throws {
