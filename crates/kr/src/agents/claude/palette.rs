@@ -72,9 +72,11 @@ impl Follow {
         let modes = screen::MODES.iter().filter(|(id, ..)| {
             *id != "bypassPermissions" || self.mode == "bypassPermissions" || self.bypass
         });
-        let choices = modes.map(|(id, _, name)| pick(id, name, "")).collect();
+        let choices = modes.map(|(id, _, name, about)| pick(id, name, about)).collect();
         let now = (!self.mode.is_empty()).then(|| self.mode.clone());
-        button("claude/mode", "Mode", "Shift+Tab", Does::Pick { choices, now }, order)
+        let on = screen::MODES.iter().find(|(id, ..)| *id == self.mode);
+        let name = on.map_or("Mode".to_owned(), |(_, _, name, _)| format!("Mode: {name}"));
+        button("claude/mode", &name, "", Does::Pick { choices, now }, order)
     }
 
     pub(super) fn command(&mut self, command: &str, value: Option<&str>, done: Done) {
@@ -202,7 +204,7 @@ impl Follow {
                     // Shift+Tab may have stopped half way round.
                     let at = screen::mode(&screen.rows()).filter(|_| what == "mode");
                     let now_at = screen::MODES.iter().find(|(id, ..)| Some(*id) == at);
-                    let now_at = now_at.map_or(String::new(), |(.., name)| {
+                    let now_at = now_at.map_or(String::new(), |(_, _, name, _)| {
                         format!(" It is \u{201c}{name}\u{201d} now.")
                     });
                     // To the phone that asked, and not into the conversation, where it would stay.

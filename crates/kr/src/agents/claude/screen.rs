@@ -146,13 +146,19 @@ pub fn asks_to_switch(rows: &[String]) -> bool {
     cursor(rows).is_some_and(|row| row.starts_with("❯1.yes,switch"))
 }
 
-/// The permission modes: what Claude Code calls them, how their footer reads, and their name.
-pub const MODES: [(&str, &str, &str); 5] = [
-    ("default", "manualmodeon", "Ask first"),
-    ("acceptEdits", "accepteditson", "Accept edits"),
-    ("plan", "planmodeon", "Plan"),
-    ("auto", "automodeon", "Auto"),
-    ("bypassPermissions", "bypasspermissionson", "No permissions"),
+/// The permission modes: what Claude Code calls them, how their footer reads, their name, and in a
+/// few words what each does.
+pub const MODES: [(&str, &str, &str, &str); 5] = [
+    ("default", "manualmodeon", "Ask first", "Asks before it changes or runs something"),
+    ("acceptEdits", "accepteditson", "Accept edits", "Changes files itself, asks before commands"),
+    ("plan", "planmodeon", "Plan", "Only plans, changes nothing"),
+    ("auto", "automodeon", "Auto", "Decides itself, asks rarely"),
+    (
+        "bypassPermissions",
+        "bypasspermissionson",
+        "No permissions",
+        "Does everything without asking",
+    ),
 ];
 
 /// The mode that the footer shows, if it shows one. The footer is at the end of what is drawn,
@@ -160,7 +166,7 @@ pub const MODES: [(&str, &str, &str); 5] = [
 pub fn mode(rows: &[String]) -> Option<&'static str> {
     let end = rows.iter().rposition(|row| !row.trim().is_empty()).map_or(0, |at| at + 1);
     let footer = packed(&rows[end.saturating_sub(4)..end]);
-    let found = MODES.iter().find(|(_, words, _)| footer.contains(words));
+    let found = MODES.iter().find(|(_, words, ..)| footer.contains(words));
     found.map(|(id, ..)| *id)
 }
 

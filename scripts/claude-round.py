@@ -724,6 +724,12 @@ def pickers(r):
                lambda: shown() if shown else r.commands()[picker]["does"].get("now") == value, 30)
         time.sleep(1)
 
+    # The button says which mode is on, also when somebody changed it at the desk.
+    named = lambda: r.commands()["claude/mode"]["name"]
+    r.wait("Mode: Ask first", lambda: named() == "Mode: Ask first", 10)
+    r.desk("shift+tab")
+    r.wait("Mode: Accept edits", lambda: named() == "Mode: Accept edits", 10)
+    time.sleep(1)
     chooses("claude/mode", "plan", lambda: "planmodeon" in r.footer())
     chooses("claude/mode", "default", lambda: "manualmodeon" in r.footer())
     chooses("claude/model", "sonnet")
