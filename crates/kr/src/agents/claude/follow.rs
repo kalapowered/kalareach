@@ -32,6 +32,9 @@ use tokio::time::{MissedTickBehavior, interval};
 /// How often it looks for new lines in the transcript, and every how many of those at the rest.
 const LOOK: Duration = Duration::from_millis(150);
 const WATCH: u32 = 4;
+/// How long Claude Code may take to write down a command that a button typed, in milliseconds. It
+/// writes /compact only once it has summarised.
+const WRITES: u64 = 600_000;
 /// How much of the end of a long transcript is read when it is opened.
 const TAIL: u64 = 4 * 1024 * 1024;
 /// How many items of an earlier conversation are shown.
@@ -143,6 +146,8 @@ pub struct Follow {
     made: Option<made::Turn>,
     /// The last thing that Claude Code wrote in this turn.
     said: String,
+    /// The commands that buttons typed of late, and when.
+    pressed: Vec<(String, u64)>,
     pub(super) submitted: u64,
     /// Since when Claude Code has written itself down as idle, while we take it for working.
     pub(super) resting_since: Option<Instant>,
@@ -190,6 +195,7 @@ impl Follow {
             working: None,
             made: None,
             said: String::new(),
+            pressed: Vec::new(),
             submitted: 0,
             resting_since: None,
             model: String::new(),
@@ -658,7 +664,29 @@ impl Follow {
         self.keep();
     }
 
+    /// A button types this command now.
+    pub(super) fn presses(&mut self, command: &str) {
+        let name = command.split_whitespace().next().unwrap_or_default();
+        self.pressed.push((name.to_owned(), now()));
+    }
+
+    /// True for a command that a button typed. Claude Code writes it down as the person's own
+    /// words, which it isn't.
+    fn of_a_button(&mut self, text: &str, written: u64) -> bool {
+        self.pressed.retain(|(_, at)| now().saturating_sub(*at) < WRITES);
+        let name = text.split_whitespace().next().unwrap_or_default();
+        // Not one that an earlier part of the conversation holds.
+        let found =
+            self.pressed.iter().position(|(command, at)| command == name && written + 5000 >= *at);
+        found.map(|found| self.pressed.remove(found)).is_some()
+    }
+
     fn put(&mut self, entry: Entry) {
+        if let What::Said { text, .. } = &entry.what
+            && self.of_a_button(text, entry.at)
+        {
+            return;
+        }
         if let Some(place) = entry.output_at {
             self.outputs.insert(entry.id.clone(), place);
         }

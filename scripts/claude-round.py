@@ -532,6 +532,10 @@ def talk(r):
     check(any("PONG" in text for text in said), f"what I said: {said}")
 
 
+def said_since(r, mark):
+    return [i["what"]["text"] for i in r.items() if i["place"] > mark and i["what"]["is"] == "said"]
+
+
 def command(item):
     """The command of a row that ran one: under Claude Code's own words for it, if it gave any."""
     return item["what"].get("detail") or item["what"]["title"]
@@ -678,10 +682,8 @@ def compact(r):
     r.wait("the note", note, 120)
     r.finished()
     check([item["id"] for item in r.items()][: len(before)] == before, "the conversation stays")
-    # The command itself is what the person said; the summary that follows it is not.
-    said = [i["what"]["text"] for i in r.items()
-            if i["place"] > mark and i["what"]["is"] == "said" and i["what"]["text"] != "/compact"]
-    check(not said, f"Claude Code's summary is not something the person said: {said}")
+    # Neither the button's command nor the summary is something the person said.
+    check(not said_since(r, mark), f"said: {said_since(r, mark)}")
 
 
 def no_main(r):
@@ -848,15 +850,20 @@ def pickers(r):
     time.sleep(1)
     chooses("claude/mode", "plan", lambda: "planmodeon" in r.footer())
     chooses("claude/mode", "default", lambda: "manualmodeon" in r.footer())
+    mark = r.place()
     chooses("claude/model", "sonnet")
     chooses("claude/effort", "low")
     chooses("claude/model", "haiku")
+    # A button's command is no message of the person's.
+    time.sleep(2)
+    check(not said_since(r, mark), f"said: {said_since(r, mark)}")
     bad = [i["what"] for i in r.items() if i["what"]["is"] == "note" and i["what"].get("bad")]
     check(not bad, bad)
 
 
 def init(r):
     """Claude Code's own /init, from its button."""
+    mark = r.place()
     r.run("claude/init")
 
     def written():
@@ -872,6 +879,7 @@ def init(r):
         return r.state() == "finished" and not r.asks()
 
     r.wait("the end of /init", over, 240)
+    check(not said_since(r, mark), f"said: {said_since(r, mark)}")
 
 
 def own_command(r):
@@ -879,11 +887,14 @@ def own_command(r):
     r.run("claude/cmd/magic")
     r.wait("reply", lambda: "ABRACADABRA" in r.said_by_claude(mark), 60)
     r.finished()
+    check(not said_since(r, mark), f"said: {said_since(r, mark)}")
 
 
 def new_and_back(r):
     r.run("claude/new")
     r.wait("the note", lambda: any(i["what"].get("text") == "New conversation." for i in r.items()), 20)
+    said = [i["what"]["text"] for i in r.items() if i["what"]["is"] == "said"]
+    check("/clear" not in said, f"said: {said[-5:]}")
     mark = r.place()
     r.say("Reply with the word FRESH.")
     r.wait("reply", lambda: "FRESH" in r.said_by_claude(mark))

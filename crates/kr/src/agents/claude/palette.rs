@@ -142,6 +142,16 @@ impl Follow {
         if let Some(why) = self.held() {
             return no(Why::NotNow, why);
         }
+        self.presses(&typed);
+        // The others leave a note of their own in the conversation.
+        let note = match command {
+            "claude/review" => Some("Review changes"),
+            "claude/init" => Some("Init"),
+            _ => command.strip_prefix("claude/cmd/"),
+        };
+        if let Some(note) = note {
+            self.note(note.to_owned());
+        }
         self.type_message(typed, Vec::new(), When::Queue, None);
         Got::Done
     }
@@ -164,6 +174,7 @@ impl Follow {
             return;
         };
         let screen = self.screen.clone();
+        self.presses("/model");
         self.pick("model", done, move |cx, draft| async move {
             drive::model(&cx, &screen, &model.name, draft).await?;
             Some(Changed::Model { full: model.full, name: model.name })
@@ -176,6 +187,7 @@ impl Follow {
             return;
         }
         let (screen, level) = (self.screen.clone(), level.to_owned());
+        self.presses("/effort");
         self.pick("effort", done, move |cx, draft| async move {
             drive::effort(&cx, &screen, &level, draft).await?;
             Some(Changed::Effort(level))
