@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# Asks people from outside to sign CLA.md, and records who did. Both jobs run the script and the
+# workflow that are on main; neither ever runs anything from a pull request.
+name: cla
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  ask:
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: cla-ask-${{ github.event.pull_request.number }}
+    steps:
+      # For this event that is main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: scripts/cla.sh ask "$PULL"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ github.event.pull_request.number }}
+
+  sign:
+    if: github.event.issue.pull_request && contains(github.event.comment.body, 'and I sign it')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      # To write the signature on the branch `cla`, and to run the failed check again.
+      contents: write
+      pull-requests: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: scripts/cla.sh sign "$PULL" "$COMMENT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ github.event.issue.number }}
+          COMMENT: ${{ github.event.comment.id }}
+      - name: Run the check again, so that it turns green
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ github.event.issue.number }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL" --jq .head.sha)
+          run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow check.yml --commit "$head" --limit 1 \
+            --json databaseId --jq '.[0].databaseId')
+          [ -n "$run" ] || exit 0
+          # Only a run that is over can be run again.
+          gh run watch -R "$GITHUB_REPOSITORY" "$run" >/dev/null 2>&1 || true
+          gh run rerun -R "$GITHUB_REPOSITORY" "$run" --failed || true
