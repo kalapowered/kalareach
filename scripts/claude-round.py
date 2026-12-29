@@ -7,6 +7,11 @@
 Run it after a new version of Claude Code. It needs `claude` signed in, and uses a small model.
 It plays both the phone (over the main process's socket) and the person at the desk (keys).
 Everything kr keeps goes into a scratch folder.
+
+On Windows it runs on the Windows computer itself, with Python. A session there starts with the
+environment that Windows gives the person, so whatever else the sign-in needs goes in a script that
+KR_ROUND_PROFILE names. Some steps end processes or leave
+conversations behind: they run only in a container, or where KR_ROUND_DISPOSABLE is set.
 """
 import json
 import random
@@ -44,24 +49,89 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], "result": result}), flush=True)
 """
 
+WINDOWS = os.name == "nt"
+# Where Windows has no Git Bash, Claude Code runs commands with PowerShell.
+TOOL = "PowerShell" if WINDOWS else "Bash"
+AND = ";" if WINDOWS else "&&"
+
+
+def touch(name):
+    return f"New-Item {name}" if WINDOWS else f"touch {name}"
+
+
+def disposable():
+    """A machine that can lose processes and keep strange conversations."""
+    return any(os.path.exists(mark) for mark in ("/run/.containerenv", "/.dockerenv")) \
+        or bool(os.environ.get("KR_ROUND_DISPOSABLE"))
+
+
 MODEL = "haiku"
-# $ROUND_MCP stands for a tool server that goes by Pushary's name: see `no_pushary`.
-BASE = f'claude --model {MODEL} --permission-mode manual --mcp-config "$ROUND_MCP" --strict-mcp-config'
+# ROUND_MCP stands for a tool server that goes by Pushary's name: see `no_pushary`.
+MCP = f' --mcp-config "{"$env:ROUND_MCP" if WINDOWS else "$ROUND_MCP"}" --strict-mcp-config'
+BASE = f"claude --model {MODEL} --permission-mode manual{MCP}"
 # Nothing of the person's own settings is read, so none of their hooks run.
-COMMAND = f"{BASE} --setting-sources project,local"
+COMMAND = f"{BASE} --setting-sources 'project,local'"
 # In the home folder the "project" settings are the person's own.
 HOME_COMMAND = f"{BASE} --setting-sources local"
 
 
+class Pipe:
+    """Windows: the named pipe that is called after the path of the socket, like a socket."""
+
+    account = None
+
+    def __init__(self, path):
+        if not Pipe.account:
+            who = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"], text=True)
+            Pipe.account = who.strip().split(",")[1].strip('"')
+        number = 0xCBF29CE484222325
+        for byte in os.path.abspath(path).lower().encode():
+            number = (number ^ byte) * 0x100000001B3 % 2**64
+        name = rf"\\.\pipe\kalareach-{Pipe.account}-{number:016x}"
+        if os.path.exists(path + ".pipe"):
+            with open(path + ".pipe") as file:
+                name += "-" + file.read()
+        for _ in range(50):
+            try:
+                self.file = open(name, "r+b", buffering=0)
+                return
+            except FileNotFoundError:
+                raise
+            except OSError:
+                # Busy with another connection.
+                time.sleep(0.1)
+        raise OSError("the pipe stayed busy")
+
+    def recv(self, count):
+        return self.file.read(count)
+
+    def sendall(self, data):
+        while data:
+            data = data[self.file.write(data):]
+
+    def close(self):
+        self.file.close()
+
+
+def connect(path):
+    if WINDOWS:
+        return Pipe(path)
+    stream = socket.socket(socket.AF_UNIX)
+    # A message can wait 20 seconds for Claude Code.
+    stream.settimeout(40)
+    stream.connect(path)
+    return stream
+
+
 class Round:
     def __init__(self, kr):
-        base = "/private/tmp" if os.path.isdir("/private/tmp") else "/tmp"
+        base = None if WINDOWS else "/private/tmp" if os.path.isdir("/private/tmp") else "/tmp"
         self.scratch = tempfile.mkdtemp(prefix="kr-round-", dir=base)
         self.home = os.path.join(self.scratch, "home")
         # Where `kr setup` puts it, which the start file and our `claude` look for.
         bin_folder = os.path.join(self.home, "bin")
         os.makedirs(bin_folder)
-        self.kr = shutil.copy(kr, os.path.join(bin_folder, "kr"))
+        self.kr = shutil.copy(kr, os.path.join(bin_folder, "kr.exe" if WINDOWS else "kr"))
         self.folder = os.path.join(self.scratch, "project")
         zsh = os.path.join(self.scratch, "zsh")
         for folder in (self.folder, zsh):
@@ -79,16 +149,30 @@ class Round:
         open(os.path.join(zsh, ".zshrc"), "w").write(
             f"[[ -r {start} ]] && source {start}\nPS1='$ '\nexport PUSHARY_API_KEY=not-a-key\n"
             f"export ROUND_MCP={servers}\n")
-        subprocess.run(["git", "init", "-q", self.folder], check=True)
+        # PowerShell has no start file of its own to point at, so the same lines are typed.
+        own = os.environ.get("KR_ROUND_PROFILE")
+        self.profile = (f"function prompt {{ '$ ' }}; $env:PUSHARY_API_KEY='not-a-key'; "
+                        + (f". '{own}'; " if own else "")
+                        + f"$env:ROUND_MCP='{servers}'; . '{self.home}\\shell\\start.ps1'")
+        if shutil.which("git"):
+            subprocess.run(["git", "init", "-q", self.folder], check=True)
         commands = os.path.join(self.folder, ".claude", "commands")
         os.makedirs(commands)
         open(os.path.join(commands, "magic.md"), "w").write(
             "---\ndescription: Say the magic word\n---\nReply with exactly the word ABRACADABRA.\n")
-        open(os.path.join(self.folder, "Makefile"), "w").write(f"claude:\n\t@{COMMAND.replace('$', '$$')}\n")
+        if WINDOWS:
+            # cmd knows no single quotes.
+            line = COMMAND.replace("$env:ROUND_MCP", "%ROUND_MCP%").replace("'", '"')
+            open(os.path.join(self.folder, "claude-here.cmd"), "w").write(f"@{line}\n")
+        else:
+            line = COMMAND.replace("$", "$$")
+            open(os.path.join(self.folder, "Makefile"), "w").write(f"claude:\n\t@{line}\n")
         # A hook of the project's own, which says whether it was given Pushary's key.
         seen = os.path.join(self.scratch, "pushary-seen")
-        word = f'test -z "$PUSHARY_API_KEY" && echo NOKEY > {seen} || echo HASKEY > {seen}'
-        hooks = {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": word}]}]}
+        word = ("import os, sys; open(sys.argv[1], 'w').write("
+                "'HASKEY' if os.environ.get('PUSHARY_API_KEY') else 'NOKEY')")
+        hook = {"type": "command", "command": sys.executable, "args": ["-I", "-c", word, seen]}
+        hooks = {"UserPromptSubmit": [{"hooks": [hook]}]}
         with open(os.path.join(self.folder, ".claude", "settings.json"), "w") as settings:
             json.dump({"hooks": hooks}, settings)
         user = os.path.expanduser("~")
@@ -104,6 +188,10 @@ class Round:
             # A hook of Pushary's that runs anyway finds no key, and does nothing.
             "PUSHARY_CONFIG_FILE": os.path.join(self.scratch, "no-pushary.json"),
         }
+        if WINDOWS:
+            # Windows programs need most of what they get, and this round has its own machine.
+            ours = ("KR_HOME", "PUSHARY_CONFIG_FILE")
+            self.env = dict(os.environ) | {name: self.env[name] for name in ours}
         self.main = None
         self.session = None
 
@@ -119,11 +207,8 @@ class Round:
         self.main.wait(10)
 
     def send(self, message, extra=False):
-        stream = socket.socket(socket.AF_UNIX)
-        # A message can wait 20 seconds for Claude Code.
-        stream.settimeout(40)
         try:
-            stream.connect(os.path.join(self.home, "run", "main"))
+            stream = connect(os.path.join(self.home, "run", "main"))
         except OSError:
             return None
 
@@ -347,6 +432,10 @@ def start(r):
     got = r.call(do="start", folder=r.folder, window=False)
     check(got["got"] == "started", f"start: {got}")
     r.session = got["session"]
+    if WINDOWS:
+        r.wait("PowerShell", lambda: "PS " in r.screen(), 30)
+        time.sleep(2)
+        r.desk(*r.profile, "enter")
     r.wait("shell", lambda: r.info().get("app") == "shell", 20)
     time.sleep(2)
     r.claude()
@@ -398,7 +487,7 @@ def not_trusted(r):
 def home_folder(r):
     """The home folder is never remembered, so this is what a session from the phone meets."""
     r.quit_claude()
-    r.desk(*"cd", "enter")
+    r.desk(*("cd ~" if WINDOWS else "cd"), "enter")
     time.sleep(1)
     r.desk(*HOME_COMMAND, "enter")
     ask = r.trust_ask()
@@ -430,8 +519,8 @@ def command(item):
 
 
 def allow(r):
-    ask = r.ask_for("Run exactly this with Bash: touch allowed.txt")
-    check("touch allowed.txt" in ask["what"]["detail"], ask["what"])
+    ask = r.ask_for(f"Run exactly this with {TOOL}: {touch('allowed.txt')}")
+    check(touch("allowed.txt") in ask["what"]["detail"], ask["what"])
     check(r.state() == "needs_you", f"needs you, not {r.state()}")
     got = r.answer(ask, **{"is": "allow"})
     check(got["got"] == "done", f"allow: {got}")
@@ -442,7 +531,7 @@ def allow(r):
 
 
 def deny(r):
-    ask = r.ask_for("Run exactly this with Bash: touch denied.txt")
+    ask = r.ask_for(f"Run exactly this with {TOOL}: {touch('denied.txt')}")
     got = r.answer(ask, **{"is": "deny"})
     check(got["got"] == "done", f"deny: {got}")
     r.finished()
@@ -453,7 +542,7 @@ def deny(r):
 
 
 def deny_say(r):
-    ask = r.ask_for("Run exactly this with Bash: touch wrong-name.txt")
+    ask = r.ask_for(f"Run exactly this with {TOOL}: {touch('wrong-name.txt')}")
     mark = r.place()
     got = r.answer(ask, **{"is": "deny", "say": "Do not run it. Reply with the word OKAY instead."})
     check(got["got"] == "done", f"deny with a sentence: {got}")
@@ -463,7 +552,7 @@ def deny_say(r):
 
 
 def desk_yes(r):
-    ask = r.ask_for("Run exactly this with Bash: touch desk-yes.txt && sleep 8")
+    ask = r.ask_for(f"Run exactly this with {TOOL}: {touch('desk-yes.txt')} {AND} sleep 8")
     time.sleep(1.5)
     began = time.time()
     r.desk("enter")
@@ -477,7 +566,7 @@ def desk_yes(r):
 
 
 def desk_no(r):
-    r.ask_for("Run exactly this with Bash: touch desk-no.txt")
+    r.ask_for(f"Run exactly this with {TOOL}: {touch('desk-no.txt')}")
     time.sleep(1.5)
     began = time.time()
     r.desk("esc")
@@ -547,7 +636,7 @@ def made_files(r):
     ]
     for name, words in asked:
         mark = r.place()
-        r.say(f"{words} Do it with Bash, not with the Write tool.")
+        r.say(f"{words} Do it with {TOOL}, not with the Write tool.")
 
         def shown():
             if r.asks():
@@ -596,7 +685,7 @@ def no_main(r):
 
 
 def interrupt(r):
-    r.say("Run exactly this with Bash, in the foreground: sleep 45")
+    r.say(f"Run exactly this with {TOOL}, in the foreground: sleep 45")
     sleeping = lambda: any(i["what"]["is"] == "ran" and i["what"]["state"] == "running"
                            and command(i).startswith("sleep 45") for i in r.items())
     r.wait("the run", sleeping, 30)
@@ -609,7 +698,8 @@ def interrupt(r):
 
 
 def queue(r):
-    ask = r.ask_for("Run exactly this with Bash: touch queue.txt && sleep 6 . Then reply with the word FIRST.")
+    ask = r.ask_for(f"Run exactly this with {TOOL}: {touch('queue.txt')} {AND} sleep 6 . "
+                    "Then reply with the word FIRST.")
     r.answer(ask, **{"is": "allow"})
     r.wait("working", lambda: r.state() == "working", 15)
     mark = r.place()
@@ -669,7 +759,7 @@ def attach(r):
 
 def restart(r):
     """The main process is replaced while Claude Code waits for an answer."""
-    ask = r.ask_for("Run exactly this with Bash: touch restart.txt")
+    ask = r.ask_for(f"Run exactly this with {TOOL}: {touch('restart.txt')}")
     before = [item["id"] for item in r.items()]
     time.sleep(1.5)
     r.stop_main()
@@ -798,20 +888,28 @@ def web_app(r):
     down = lambda port: lambda: link(port) and not link(port)[-1]["up"]
     # One that leaves its parents, as `nohup ... &` does.
     port = free_port()
-    ask = r.ask_for(f"Run exactly this with Bash: nohup python3 -m http.server {port} "
-                    "> /dev/null 2>&1 & sleep 1")
+    serve = f"python3 -m http.server {port}"
+    start = f"nohup {serve} > /dev/null 2>&1 & sleep 1"
+    stop = f"pkill -f 'http.server {port}'"
+    if WINDOWS:
+        start = (f"Start-Process -WindowStyle Hidden python -ArgumentList '-m','http.server',{port}; "
+                 "sleep 1")
+        stop = (f"Stop-Process -Id ((netstat -ano | Select-String ':{port} .*LISTENING')[0] "
+                "-split '\\s+')[-1]")
+    ask = r.ask_for(f"Run exactly this with {TOOL}: {start}")
     r.answer(ask, **{"is": "allow"})
     r.wait("the link", up(port), 30)
     r.wait("the page's title on the card", named(port), 15)
     r.finished()
-    ask = r.ask_for(f"Run exactly this with Bash: pkill -f 'http.server {port}'")
+    ask = r.ask_for(f"Run exactly this with {TOOL}: {stop}")
     r.answer(ask, **{"is": "allow"})
     r.wait("the link to go", down(port), 30)
     check(link(port)[-1]["title"] == "Round & page", link(port)[-1])
     r.finished()
     # One that Claude Code keeps as its own background work, and stops as it leaves.
     port = free_port()
-    ask = r.ask_for(f"Start `python3 -m http.server {port}` with the Bash tool's "
+    python = "python" if WINDOWS else "python3"
+    ask = r.ask_for(f"Start `{python} -m http.server {port}` with the {TOOL} tool's "
                     "run_in_background, then reply done.")
     r.answer(ask, **{"is": "allow"})
     r.wait("the link", up(port), 30)
@@ -822,6 +920,9 @@ def web_app(r):
 
 
 def suspend(r):
+    if WINDOWS:
+        print("      skipped: Windows has no way to suspend")
+        return
     r.desk("ctrl+z")
     r.wait("shell", lambda: r.info().get("app") == "shell", 15)
     time.sleep(1)
@@ -846,7 +947,8 @@ def print_mode(r):
 
 
 def from_make(r):
-    r.claude(line="make claude")
+    """Started by something else: a Makefile, or on Windows a script of the old command line."""
+    r.claude(line=".\\claude-here.cmd" if WINDOWS else "make claude")
     mark = r.place()
     r.say("Reply with the word BUILT.")
     r.wait("reply", lambda: "BUILT" in r.said_by_claude(mark))
@@ -869,7 +971,7 @@ def hooks_off(r):
 def left_arrow(r):
     """One left arrow moves the conversation into Claude Code's background service, which runs it in
     another process. Conversation goes on as before, also after a restart of the main process."""
-    if not (os.path.exists("/run/.containerenv") or os.path.exists("/.dockerenv")):
+    if not disposable():
         # On a person's own machine it would leave conversations in their list.
         print("      skipped: only in a container")
         return
@@ -1038,7 +1140,7 @@ def dialogs(r):
     r.claude()
 
     # Claude Code's own question on the way out, with work still running.
-    r.say("Run this with Bash with run_in_background set to true: sleep 300 . Then say STARTED.")
+    r.say(f"Run this with {TOOL} with run_in_background set to true: sleep 300 . Then say STARTED.")
     r.wait("the answer", lambda: "STARTED" in r.said_by_claude(), 60)
     r.finished()
     r.desk(*"/exit", "enter")
@@ -1057,7 +1159,7 @@ def dialogs(r):
     with open(os.path.join(folder, ".mcp.json"), "w") as file:
         args = ["-c", "import time; time.sleep(600)"]
         json.dump({"mcpServers": {"mine": {"command": sys.executable, "args": args}}}, file)
-    r.desk(*BASE.replace(' --mcp-config "$ROUND_MCP" --strict-mcp-config', ""), "enter")
+    r.desk(*BASE.replace(MCP, ""), "enter")
     trust = r.wait("the trust ask", r.asks, 20)[0]
     r.trust(trust, "yes")
     ask = card("newmcpserver")
@@ -1069,7 +1171,7 @@ def dialogs(r):
     # The warning before it runs without permissions.
     r.desk(*f"cd '{r.folder}'", "enter")
     time.sleep(1)
-    r.desk(*f"{BASE} --dangerously-skip-permissions --setting-sources project,local", "enter")
+    r.desk(*f"{BASE} --dangerously-skip-permissions --setting-sources 'project,local'", "enter")
     ask = card("bypasspermissionsmode", 20)
     check(tap(ask, "enter")["got"] == "done", "no, exit")
     r.wait("shell", lambda: r.info().get("app") == "shell", 20)
@@ -1078,7 +1180,9 @@ def dialogs(r):
 
     # A Claude Code that was never set up or signed in: each screen on the way, one after another.
     fresh = os.path.join(r.scratch, "fresh-config")
-    r.desk(*f"CLAUDE_CONFIG_DIR={fresh} env -u ANTHROPIC_AUTH_TOKEN claude", "enter")
+    r.desk(*(f"$env:CLAUDE_CONFIG_DIR='{fresh}'; $t=$env:ANTHROPIC_AUTH_TOKEN; "
+             "$env:ANTHROPIC_AUTH_TOKEN=$null; claude" if WINDOWS
+             else f"CLAUDE_CONFIG_DIR={fresh} env -u ANTHROPIC_AUTH_TOKEN claude"), "enter")
     ask = card("textstyle", 20)
     check(tap(ask, "enter")["got"] == "done", "the theme")
     r.wait("the next screen", lambda: any(a["what"].get("seen") != ask["what"]["seen"]
@@ -1089,6 +1193,9 @@ def dialogs(r):
     r.wait("shell", lambda: r.info().get("app") == "shell", 20)
     gone()
     time.sleep(1)
+    if WINDOWS:
+        r.desk(*"$env:ANTHROPIC_AUTH_TOKEN=$t; $env:CLAUDE_CONFIG_DIR=$null", "enter")
+        time.sleep(1)
     r.claude()
 
 
@@ -1127,6 +1234,9 @@ finally:
 def autocompact_notice(r):
     """The one-time question about compaction that stands on the screen at a start: the card shows
     it with its words and keys, and a tap answers it."""
+    if WINDOWS:
+        print("      skipped: the stand-in is a Unix program")
+        return
     stand_in = os.path.join(r.scratch, "stand-in", "claude")
     os.makedirs(os.path.dirname(stand_in), exist_ok=True)
     with open(stand_in, "w") as file:
@@ -1158,12 +1268,17 @@ def autocompact_notice(r):
 def killed_midway(r):
     """Claude Code dies while a message is typed into it, twenty times over: the shell behind it
     gets none of it."""
-    if not (os.path.exists("/run/.containerenv") or os.path.exists("/.dockerenv")):
+    if not disposable():
         print("      killed_midway: only in a container, it kills a process")
         return
 
     def in_front():
         """The Claude Code that reads a terminal now."""
+        if WINDOWS:
+            newest = "(Get-Process claude | Sort-Object StartTime | Select-Object -Last 1).Id"
+            found = subprocess.run(["pwsh" if shutil.which("pwsh") else "powershell", "-NoProfile",
+                                    "-Command", newest], capture_output=True, text=True)
+            return int(found.stdout) if found.stdout.strip() else None
         for pid in filter(str.isdigit, os.listdir("/proc")):
             try:
                 with open(f"/proc/{pid}/stat") as file:
@@ -1180,10 +1295,13 @@ def killed_midway(r):
     cut = 0
     for trial in range(20):
         # Eleven lines, so ten line breaks: typed into a shell, each would run.
-        lines = [f"touch midway-{trial}-{line} KILLME " + "word " * 150 for line in range(11)]
+        # `#` keeps the rest of a line out of PowerShell's command.
+        make = "mkdir midway-{}-{} # KILLME " if WINDOWS else "touch midway-{}-{} KILLME "
+        lines = [make.format(trial, line) + "word " * 150 for line in range(11)]
         reply = r.say_later("\n".join(lines))
         time.sleep(random.uniform(0.1, 1.2))
-        os.kill(r.wait("Claude Code's number", in_front, 5), signal.SIGKILL)
+        os.kill(r.wait("Claude Code's number", in_front, 5),
+                signal.SIGTERM if WINDOWS else signal.SIGKILL)
         got = reply()
         check(got["got"] == "no" and "dropped" in got["failure"]["text"], f"{trial}: {got}")
         cut += 1
@@ -1191,7 +1309,8 @@ def killed_midway(r):
         time.sleep(1.5)
         rows = [row.strip() for row in r.screen().splitlines() if row.strip()]
         check(rows[-1] == "$", f"{trial}: at the prompt: {rows[-1][:120]!r}")
-        r.desk(*f"fc -ln 1 > {history}", "enter")
+        r.desk(*(f"Get-History | % CommandLine > '{history}'" if WINDOWS
+                 else f"fc -ln 1 > {history}"), "enter")
         time.sleep(1)
         with open(history) as file:
             ran = file.read()
@@ -1219,6 +1338,8 @@ STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, de
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
+    # A screen has signs that the console's own encoding may not.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     r = Round(sys.argv[1])
     wanted = sys.argv[2:]
     failed = []
@@ -1252,6 +1373,9 @@ def main():
                 print(f"FAIL  {step.__name__}: {why}", flush=True)
                 tail = [line.rstrip() for line in r.screen().splitlines() if line.strip()][-14:]
                 print(f"      state: {r.state()}", *tail, sep="\n      ")
+                if os.environ.get("DEBUG_ITEMS"):
+                    print("ITEMS", json.dumps(r.items())[-3000:])
+                    print("INFO", json.dumps(r.info())[:1500])
                 if step is start:
                     break
                 # Clear whatever is open, so that the next step has a fair start.
