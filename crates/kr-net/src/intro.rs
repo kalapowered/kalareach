@@ -93,7 +93,7 @@ impl Intro {
         lives: Duration,
     ) -> Result<(), IntroError> {
         let lives = lives.min(LIVES).as_millis() as u64;
-        self.change(Method::PUT, key, label, |now| {
+        self.change(Method::PUT, key, self.url(label), |now| {
             format!(r#"{{"key":"{}","until":{}}}"#, key.public(), now + lives)
         })
         .await
@@ -101,8 +101,14 @@ impl Intro {
 
     /// Takes it back.
     pub async fn withdraw(&self, key: &SecretKey, label: &str) -> Result<(), IntroError> {
-        self.change(Method::DELETE, key, label, |_| format!(r#"{{"key":"{}"}}"#, key.public()))
-            .await
+        let url = self.url(label);
+        self.change(Method::DELETE, key, url, |_| format!(r#"{{"key":"{}"}}"#, key.public())).await
+    }
+
+    /// Sends `body` to a path of our server's API, such as `/push`, signed by the key that it names.
+    pub async fn post(&self, key: &SecretKey, path: &str, body: &str) -> Result<(), IntroError> {
+        let url = format!("{}{path}", self.api);
+        self.change(Method::POST, key, url, |_| body.to_owned()).await
     }
 
     /// The machines that show a code with this label now.
@@ -121,10 +127,9 @@ impl Intro {
         &self,
         method: Method,
         key: &SecretKey,
-        label: &str,
+        url: String,
         body: impl Fn(u64) -> String,
     ) -> Result<(), IntroError> {
-        let url = self.url(label);
         let path = reqwest::Url::parse(&url).map_err(|_| IntroError::Unreachable)?;
         // Twice: a computer whose clock is wrong learns the server's and signs again.
         for _ in 0..2 {

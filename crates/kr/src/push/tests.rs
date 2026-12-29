@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The timing rules, with a real hub and a server that remembers what it got. Time stands still
+//! until somebody waits.
+
+use super::*;
+use crate::link::Pushable;
+use data_encoding::BASE64;
+use kr_wire::push::{NoteWhat, PushPass};
+use kr_wire::{AskWhat, Machine, Os, TermSize};
+use std::sync::Mutex;
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+const KEY: [u8; 32] = [7; 32];
+
+struct Sent {
+    pass: String,
+    note: Note,
+    id: String,
+    loud: bool,
+}
+
+struct Fake {
+    phones: Mutex<Vec<String>>,
+    /// What the server answers next. When nothing is left it takes everything.
+    failures: Mutex<VecDeque<IntroError>>,
+    tries: Mutex<u32>,
+    gone: Mutex<Vec<String>>,
+    sent: mpsc::UnboundedSender<Sent>,
+}
+
+fn pass_of(phone: &str) -> PushPass {
+    PushPass { pass: format!("pass of {phone}"), key: BASE64.encode(&KEY) }
+}
+
+impl Out for Arc<Fake> {
+    fn phones(&self) -> Vec<Pushable> {
+        let phones = self.phones.lock().unwrap();
+        let pushable = |phone: &String| Pushable {
+            phone: phone.clone(),
+            name: "Riley's iPhone".into(),
+            pass: pass_of(phone),
+        };
+        phones.iter().map(pushable).collect()
+    }
+
+    fn gone(&self, phone: &Pushable) {
+        self.gone.lock().unwrap().push(phone.phone.clone());
+        self.phones.lock().unwrap().retain(|other| *other != phone.phone);
+    }
+
+    async fn push(&self, pass: &str, push: &Sealed<'_>) -> Result<(), IntroError> {
+        *self.tries.lock().unwrap() += 1;
+        if let Some(failure) = self.failures.lock().unwrap().pop_front() {
+            return Err(failure);
+        }
+        let opened = seal::open(&BASE64.encode(&KEY), push.note).expect("sealed for this phone");
+        let sent = Sent {
+            pass: pass.to_owned(),
+            note: serde_json::from_slice(&opened).unwrap(),
+            id: push.id.to_owned(),
+            loud: push.loud,
+        };
+        let _ = self.sent.send(sent);
+        Ok(())
+    }
+}
+
+struct Test {
+    pusher: Arc<Pusher<Arc<Fake>>>,
+    fake: Arc<Fake>,
+    sent: mpsc::UnboundedReceiver<Sent>,
+    new_phones: broadcast::Sender<(String, String)>,
+}
+
+impl Test {
+    /// A watcher for a machine with these phones.
+    async fn new(phones: &[&str]) -> Test {
+        Test::with(phones, None).await
+    }
+
+    async fn with(phones: &[&str], record: Option<std::path::PathBuf>) -> Test {
+        let machine = Machine {
+            id: "a".repeat(64),
+            name: "Studio Mac".into(),
+            os: Os::Mac,
+            system: "macOS 27.2".into(),
+            version: "0.1.0".into(),
+            home: "/Users/riley".into(),
+            can_show_windows: true,
+            updating: false,
+            settings: Default::default(),
+        };
+        let (sender, sent) = mpsc::unbounded_channel();
+        let fake = Arc::new(Fake {
+            phones: Mutex::new(phones.iter().map(|phone| (*phone).to_owned()).collect()),
+            failures: Mutex::default(),
+            tries: Mutex::default(),
+            gone: Mutex::default(),
+            sent: sender,
+        });
+        let pusher = Arc::new(Pusher { hub: Hub::new(machine), out: fake.clone(), record });
+        let (new_phones, receiver) = broadcast::channel(4);
+        tokio::spawn(watch(pusher.clone(), receiver));
+        tokio::task::yield_now().await;
+        Test { pusher, fake, sent, new_phones }
+    }
+
+    async fn next(&mut self) -> Sent {
+        timeout(Duration::from_secs(300), self.sent.recv()).await.expect("a push").unwrap()
+    }
+
+    /// Nothing more comes, however long one waits.
+    async fn quiet(&mut self) {
+        assert!(timeout(Duration::from_secs(3600), self.sent.recv()).await.is_err());
+    }
+}
+
+fn ask(id: &str) -> Ask {
+    Ask {
+        id: id.into(),
+        session: "s1".into(),
+        app: "claude".into(),
+        app_name: "Claude Code".into(),
+        folder: "/tmp".into(),
+        since: now(),
+        what: AskWhat::Permission {
+            title: "Run a command".into(),
+            detail: "npm install".into(),
+            why: None,
+            diff: None,
+            always: Vec::new(),
+        },
+    }
+}
+
+fn session(kind: SessionKind, state: SessionState) -> Session {
+    Session {
+        id: "s1".into(),
+        title: "Claude Code".into(),
+        app: Some("claude".into()),
+        front: 1,
+        folder: "/tmp".into(),
+        state,
+        line: "Added the tests".into(),
+        kind,
+        window: false,
+        size: TermSize { cols: 80, rows: 24 },
+        started: 0,
+        active: 0,
+        commands: Vec::new(),
+        can_queue: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ask_rings_every_phone_once_and_is_taken_back_when_it_is_over() {
+    let mut test = Test::new(&["p1", "p2"]).await;
+    let ticket = test.pusher.hub.ask(ask("a1"));
+    let mut passes = Vec::new();
+    for _ in 0..2 {
+        let push = test.next().await;
+        assert!(push.loud);
+        assert_eq!(push.id, "a1");
+        assert_eq!(push.note.title, "Claude Code on Studio Mac");
+        assert_eq!(push.note.body, "Run: npm install");
+        assert_eq!(push.note.what, NoteWhat::Permission { ask: "a1".into() });
+        passes.push(push.pass);
+    }
+    passes.sort();
+    assert_eq!(passes, ["pass of p1", "pass of p2"]);
+    test.quiet().await;
+    drop(ticket);
+    for _ in 0..2 {
+        let push = test.next().await;
+        assert!(!push.loud);
+        assert_eq!(push.id, "a1");
+        assert_eq!(push.note.what, NoteWhat::Over { ask: "a1".into() });
+    }
+    test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_push_that_fails_is_tried_again_until_it_gets_through() {
+    let mut test = Test::new(&["p1"]).await;
+    test.fake.failures.lock().unwrap().extend([IntroError::Unreachable, IntroError::Refused(503)]);
+    let _ticket = test.pusher.hub.ask(ask("a1"));
+    assert!(test.next().await.loud);
+    test.quiet().await;
+    assert_eq!(*test.fake.tries.lock().unwrap(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ask_that_is_over_is_not_tried_any_more() {
+    let mut test = Test::new(&["p1"]).await;
+    let failures = std::iter::repeat_with(|| IntroError::Unreachable).take(3);
+    test.fake.failures.lock().unwrap().extend(failures);
+    let ticket = test.pusher.hub.ask(ask("a1"));
+    sleep(Duration::from_millis(1500)).await;
+    drop(ticket);
+    let push = test.next().await;
+    assert!(!push.loud, "only the quiet push that takes it back");
+    test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dead_pass_is_forgotten() {
+    let mut test = Test::new(&["p1"]).await;
+    test.fake.failures.lock().unwrap().push_back(IntroError::Refused(410));
+    let _ticket = test.pusher.hub.ask(ask("a1"));
+    test.quiet().await;
+    assert_eq!(*test.fake.gone.lock().unwrap(), ["p1"]);
+    assert_eq!(*test.fake.tries.lock().unwrap(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_an_agents_long_turn_is_worth_a_push_when_it_ends() {
+    let mut test = Test::new(&["p1"]).await;
+    let mut seen = Seen::default();
+    let working = |since| SessionState::Working { since };
+    let finished = |at| SessionState::Finished { at, failed: false };
+    let turn = |kind, since, at| {
+        [session(kind, working(since)), session(kind, finished(at)), session(kind, finished(at))]
+    };
+    for state in turn(SessionKind::Agent, 1_000, 20_000) {
+        test.pusher.changed(&mut seen, state);
+    }
+    for state in turn(SessionKind::Shell, 1_000, 90_000) {
+        test.pusher.changed(&mut seen, state);
+    }
+    test.quiet().await;
+    let asked = SessionState::NeedsYou { since: 20_000 };
+    for state in [working(1_000), asked, working(1_000), finished(90_000), finished(90_000)] {
+        test.pusher.changed(&mut seen, session(SessionKind::Agent, state));
+    }
+    let push = test.next().await;
+    assert_eq!(push.note.what, NoteWhat::Finished);
+    assert_eq!(push.note.body, "Added the tests");
+    // The id says nothing about the session to anybody but the phone.
+    assert_eq!(push.id.len(), 32);
+    assert!(!push.id.contains("s1"));
+    test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_phone_that_gives_its_pass_while_the_ask_is_open_hears_of_it() {
+    let mut test = Test::new(&[]).await;
+    let _ticket = test.pusher.hub.ask(ask("a1"));
+    test.quiet().await;
+    test.fake.phones.lock().unwrap().push("p1".into());
+    assert_eq!(test.next().await.pass, "pass of p1");
+    test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ask_does_not_ring_again_after_a_restart_but_is_still_taken_back() {
+    let name = format!("kr-pushed-{}.json", std::process::id());
+    let record = std::env::temp_dir().join(name);
+    let mut before = Test::with(&["p1"], Some(record.clone())).await;
+    let _ticket = before.pusher.hub.ask(ask("a1"));
+    assert!(before.next().await.loud);
+
+    let mut after = Test::with(&["p1"], Some(record.clone())).await;
+    let ticket = after.pusher.hub.ask(ask("a1"));
+    after.quiet().await;
+    drop(ticket);
+    let push = after.next().await;
+    assert!(!push.loud);
+    assert_eq!(push.note.what, NoteWhat::Over { ask: "a1".into() });
+    std::fs::remove_file(record).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_phones_that_were_there_hear_of_a_new_one() {
+    let mut test = Test::new(&["p1", "p2"]).await;
+    test.new_phones.send(("p2".into(), "Riley's iPad".into())).unwrap();
+    let push = test.next().await;
+    assert_eq!(push.pass, "pass of p1");
+    let what = NoteWhat::Paired { phone: "p2".into(), name: "Riley's iPad".into() };
+    assert_eq!(push.note.what, what);
+    test.quiet().await;
+}

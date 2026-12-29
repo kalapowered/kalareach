@@ -18,5 +18,5 @@ pub use endpoint::{address, api, closed_with, endpoint, relay};
 pub use frame::{FrameError, Frames, send, send_term};
 pub use intro::{Intro, IntroError, LIVES, signed_text};
 pub use iroh;
-pub use name::plain_name;
+pub use name::{hides, plain_name};
 pub use pair::{About, NewPhone, Offer, PairError, Paired, Step, Tried, pair};

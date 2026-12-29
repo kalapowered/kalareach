@@ -234,6 +234,18 @@ impl Phones {
         self.write(&state.list).is_ok()
     }
 
+    /// Forgets this pass of a phone, unless it has given a newer one since.
+    pub fn pass_gone(&self, pairing: &str, pass: &PushPass) {
+        let mut state = self.state();
+        let Some(entry) = state.list.iter_mut().find(|entry| entry.pairing == pairing) else {
+            return;
+        };
+        if entry.push.as_ref() == Some(pass) {
+            entry.push = None;
+            self.write_or_log(&state.list);
+        }
+    }
+
     fn write_or_log(&self, list: &[Entry]) {
         if let Err(error) = self.write(list) {
             tracing::warn!("couldn't write {}: {error}", self.file.display());

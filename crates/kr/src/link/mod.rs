@@ -22,13 +22,14 @@ pub use show::{can_show, show_pairing};
 use crate::agents::no;
 use crate::hub::{Hub, Who};
 use crate::paths;
-use kr_net::iroh::SecretKey;
+use kr_net::iroh::{Endpoint, SecretKey};
 use kr_wire::push::PushPass;
 use kr_wire::{Call, Got, Phone, Why, closed};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 
 /// A phone that wants pushes.
+#[derive(Clone)]
 pub struct Pushable {
     /// Its pairing id, the same as in [`Hub::lookers`].
     pub phone: String,
@@ -96,6 +97,21 @@ impl Link {
     /// The phones that a push can go to. A removed phone is gone from it at once.
     pub fn pushable(&self) -> Vec<Pushable> {
         self.inner.phones.pushable()
+    }
+
+    /// Our server says that this pass of a phone is no good. A newer one stays.
+    pub fn pass_gone(&self, phone: &str, pass: &PushPass) {
+        self.inner.phones.pass_gone(phone, pass);
+    }
+
+    /// The key by which phones and our server know this machine.
+    pub fn key(&self) -> &SecretKey {
+        &self.inner.key
+    }
+
+    /// The endpoint, once there is one. What it trusts, we trust for our server too.
+    pub async fn endpoint(&self) -> Option<Endpoint> {
+        self.inner.net.endpoint().await
     }
 
     /// The pairing id and name of every phone that is paired from now on.

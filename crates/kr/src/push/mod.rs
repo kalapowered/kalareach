@@ -1,9 +1,327 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! When to push what to which phone, the seal, and handing it to our server.
+//! When to push what to which phone. `note` writes the words, `seal` closes them for one phone and
+//! `send` hands them to our server. A phone that looks at the session gets nothing.
 
-use crate::hub::Hub;
+mod note;
+mod seal;
+mod send;
+#[cfg(test)]
+mod tests;
+
+use crate::hub::{Hub, Now, now};
+use crate::paths;
+use kr_net::IntroError;
+use kr_wire::push::{Note, NoteWhat};
+use kr_wire::{Ask, Event, Session, SessionKind, SessionState};
+use send::{Out, Sealed};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::oneshot;
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep};
+
+/// Somebody who typed at the machine within this long may answer there.
+const AT_DESK: Duration = Duration::from_secs(30);
+/// How long they get before the phones hear of it.
+const DESK_WAIT: Duration = Duration::from_secs(10);
+/// An agent's turn that took longer than this is worth a push when it ends.
+const LONG_TURN: Duration = Duration::from_secs(30);
+/// While an ask is open: who has stopped looking, or has only now given a pass.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+const DAY: u64 = 24 * 60 * 60;
+
+/// How a push goes out: whether it rings, how long Apple or Google keep it, and how long we keep
+/// trying while our server can't be reached.
+#[derive(Clone, Copy)]
+struct Kind {
+    loud: bool,
+    ttl: u64,
+    tries: Duration,
+}
+
+/// Tried for as long as the ask is open: the task is stopped when it ends.
+const ASK: Kind = Kind { loud: true, ttl: DAY, tries: Duration::from_secs(30 * DAY) };
+const OVER: Kind = Kind { loud: false, ttl: DAY, tries: Duration::from_secs(120) };
+const FINISHED: Kind = Kind { loud: true, ttl: DAY, tries: Duration::from_secs(600) };
+const PAIRED: Kind = Kind { loud: true, ttl: 7 * DAY, tries: Duration::from_secs(3600) };
 
 /// Watches the hub and pushes to the phones that don't look.
-pub async fn run(_hub: Arc<Hub>) {}
+pub async fn run(hub: Arc<Hub>) {
+    let Some(link) = hub.link().cloned() else { return };
+    let new_phones = link.new_phones();
+    let record = Some(paths::root().join("pushed.json"));
+    watch(Arc::new(Pusher { hub, out: send::Server::new(link), record }), new_phones).await;
+}
+
+async fn watch<O: Out>(
+    pusher: Arc<Pusher<O>>,
+    mut new_phones: broadcast::Receiver<(String, String)>,
+) {
+    let mut seen = Seen { asked: pusher.remembered(), ..Seen::default() };
+    let (now, mut changes) = pusher.hub.watch();
+    pusher.catch_up(&mut seen, now);
+    let mut pairing = true;
+    loop {
+        tokio::select! {
+            event = changes.recv() => match event {
+                Ok(event) => pusher.event(&mut seen, event),
+                Err(RecvError::Lagged(_)) => {
+                    let (now, again) = pusher.hub.watch();
+                    changes = again;
+                    pusher.catch_up(&mut seen, now);
+                }
+                Err(RecvError::Closed) => return,
+            },
+            phone = new_phones.recv(), if pairing => match phone {
+                Ok((phone, name)) => {
+                    tokio::spawn(pusher.clone().paired(phone, name));
+                }
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => pairing = false,
+            },
+        }
+    }
+}
+
+/// What the watcher remembers.
+#[derive(Default)]
+struct Seen {
+    /// Asks that a task looks after. Dropping the sender tells it that the ask is over.
+    open: HashMap<String, oneshot::Sender<()>>,
+    /// The last asks that were pushed. None rings twice.
+    asked: VecDeque<String>,
+    /// Since when each session's turn runs.
+    working: HashMap<String, u64>,
+}
+
+struct Pusher<O> {
+    hub: Arc<Hub>,
+    out: O,
+    /// The file that keeps which asks rang, so that a restart doesn't ring them again.
+    record: Option<PathBuf>,
+}
+
+/// What became of a push.
+#[derive(Debug, PartialEq)]
+enum Done {
+    /// It is with Apple or Google, or it is no use any more.
+    Yes,
+    /// Not now: the phone looks at the session, or its pass is gone until it gives a new one.
+    No,
+}
+
+impl<O: Out> Pusher<O> {
+    fn event(self: &Arc<Self>, seen: &mut Seen, event: Event) {
+        match event {
+            Event::Ask { ask } => self.asked(seen, ask),
+            Event::AskOver { ask, .. } => {
+                seen.open.remove(&ask);
+            }
+            Event::Session { session } => self.changed(seen, session),
+            Event::Ended { session } => {
+                seen.working.remove(&session);
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes in everything as it is now, at the start and after falling behind.
+    fn catch_up(self: &Arc<Self>, seen: &mut Seen, now: Now) {
+        seen.open.retain(|id, _| now.asks.iter().any(|ask| ask.id == *id));
+        for ask in now.asks {
+            self.asked(seen, ask);
+        }
+        for session in now.sessions {
+            self.changed(seen, session);
+        }
+    }
+
+    fn asked(self: &Arc<Self>, seen: &mut Seen, ask: Ask) {
+        if seen.open.contains_key(&ask.id) {
+            return;
+        }
+        // One that rang before a restart doesn't ring again, but still has to be taken back.
+        let ring = !seen.asked.contains(&ask.id);
+        if ring {
+            seen.asked.push_back(ask.id.clone());
+            if seen.asked.len() > 500 {
+                seen.asked.pop_front();
+            }
+            self.remember(&seen.asked);
+        }
+        let (open, over) = oneshot::channel();
+        seen.open.insert(ask.id.clone(), open);
+        tokio::spawn(self.clone().ask(ask, ring, over));
+    }
+
+    fn remembered(&self) -> VecDeque<String> {
+        let bytes = self.record.as_ref().and_then(|file| std::fs::read(file).ok());
+        bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    fn remember(&self, asked: &VecDeque<String>) {
+        let Some(file) = &self.record else { return };
+        let json = serde_json::to_vec(asked).expect("strings always serialise");
+        if let Err(error) = std::fs::write(file, json) {
+            tracing::warn!("couldn't write {}: {error}", file.display());
+        }
+    }
+
+    fn changed(self: &Arc<Self>, seen: &mut Seen, session: Session) {
+        match session.state {
+            SessionState::Working { since } => {
+                seen.working.entry(session.id).or_insert(since);
+            }
+            SessionState::Finished { at, failed } => {
+                let long = seen.working.remove(&session.id).is_some_and(|since| {
+                    u128::from(at.saturating_sub(since)) > LONG_TURN.as_millis()
+                });
+                if long && session.kind == SessionKind::Agent {
+                    tokio::spawn(self.clone().finished(session, at, failed));
+                }
+            }
+            // A question in the middle of a turn doesn't end it.
+            SessionState::NeedsYou { .. } => {}
+            SessionState::Idle | SessionState::Unknown => {
+                seen.working.remove(&session.id);
+            }
+        }
+    }
+
+    fn at_desk(&self, session: &str) -> bool {
+        self.hub
+            .desk(session)
+            .is_some_and(|desk| u128::from(now().saturating_sub(desk.typed)) < AT_DESK.as_millis())
+    }
+
+    /// The pairing ids of the phones that can be pushed to.
+    fn phones(&self) -> Vec<String> {
+        self.out.phones().into_iter().map(|phone| phone.phone).collect()
+    }
+
+    /// Tells the phones, and takes it off them again when the ask is over.
+    async fn ask(self: Arc<Self>, ask: Ask, ring: bool, mut over: oneshot::Receiver<()>) {
+        if ring && self.at_desk(&ask.session) {
+            tokio::select! {
+                () = sleep(DESK_WAIT) => {}
+                _ = &mut over => return,
+            }
+        }
+        let shown = Arc::new(note::ask(&self.hub.machine(), &ask));
+        // The phones that have it, or are about to.
+        let mut told: HashSet<String> =
+            if ring { HashSet::new() } else { self.phones().into_iter().collect() };
+        let mut ringing = JoinSet::new();
+        loop {
+            if ring {
+                let looking = self.hub.lookers(&ask.session);
+                for phone in self.phones() {
+                    if !looking.contains(&phone) && told.insert(phone.clone()) {
+                        let push = self.clone().deliver(phone, shown.clone(), ask.id.clone(), ASK);
+                        ringing.spawn(push);
+                    }
+                }
+            }
+            tokio::select! {
+                _ = &mut over => break,
+                () = sleep(LOOK_AGAIN) => {}
+                Some(Ok((phone, Done::No))) = ringing.join_next() => {
+                    told.remove(&phone);
+                }
+            }
+        }
+        ringing.shutdown().await;
+        // The quiet push also takes the place of a loud one that Apple or Google still hold.
+        let quiet = Arc::new(note::over(&shown, &ask.id));
+        for phone in told {
+            tokio::spawn(self.clone().deliver(phone, quiet.clone(), ask.id.clone(), OVER));
+        }
+    }
+
+    async fn finished(self: Arc<Self>, session: Session, at: u64, failed: bool) {
+        if self.at_desk(&session.id) {
+            sleep(DESK_WAIT).await;
+        }
+        let shown = Arc::new(note::finished(&self.hub.machine(), &session, at, failed));
+        let looking = self.hub.lookers(&session.id);
+        for phone in self.phones().into_iter().filter(|phone| !looking.contains(phone)) {
+            let name = format!("finished-{}", session.id);
+            tokio::spawn(self.clone().deliver(phone, shown.clone(), name, FINISHED));
+        }
+    }
+
+    /// Tells the phones that were paired before about the new one.
+    async fn paired(self: Arc<Self>, new: String, name: String) {
+        let shown = Arc::new(note::paired(&self.hub.machine(), &new, &name, now()));
+        for phone in self.phones().into_iter().filter(|phone| *phone != new) {
+            let name = format!("paired-{new}");
+            tokio::spawn(self.clone().deliver(phone, shown.clone(), name, PAIRED));
+        }
+    }
+
+    /// Somebody looked at the finished session, or the agent went on.
+    fn superseded(&self, note: &Note) -> bool {
+        note.what == NoteWhat::Finished
+            && self.hub.session(&note.session).is_some_and(|session| {
+                !matches!(session.state, SessionState::Finished { at, .. } if at == note.at)
+            })
+    }
+
+    /// Hands one note for one phone to our server, again and again if that fails. `name` is what
+    /// the push replaces: a later one of the same name takes its place on the phone.
+    async fn deliver(
+        self: Arc<Self>,
+        phone: String,
+        note: Arc<Note>,
+        name: String,
+        kind: Kind,
+    ) -> (String, Done) {
+        let end = Instant::now() + kind.tries;
+        let mut wait = FIRST_WAIT;
+        let bytes = note::bytes(&note);
+        loop {
+            // Looked up each time: the phone may be removed, or have a new pass by now.
+            let found = self.out.phones().into_iter().find(|other| other.phone == phone);
+            let Some(to) = found else { return (phone, Done::No) };
+            if kind.loud && self.hub.lookers(&note.session).contains(&phone) {
+                return (phone, Done::No);
+            }
+            if self.superseded(&note) {
+                return (phone, Done::Yes);
+            }
+            let Some(sealed) = seal::seal(&to.pass.key, &bytes) else {
+                tracing::warn!("{} gave a key for notifications that is none", to.name);
+                return (phone, Done::Yes);
+            };
+            // Ask ids are random. Other names would tell our server which session or phone it is.
+            let id = match note.what {
+                NoteWhat::Finished | NoteWhat::Paired { .. } => note::hidden(&to.pass.key, &name),
+                _ => note::id(&name),
+            };
+            let push = Sealed { note: &sealed, id: &id, loud: kind.loud, ttl: kind.ttl };
+            match self.out.push(&to.pass.pass, &push).await {
+                Ok(()) => return (phone, Done::Yes),
+                Err(IntroError::Refused(410)) => {
+                    self.out.gone(&to);
+                    return (phone, Done::No);
+                }
+                Err(error @ IntroError::Refused(400 | 403 | 413)) => {
+                    tracing::warn!("a notification for {}: {error}", to.name);
+                    return (phone, Done::Yes);
+                }
+                Err(error) => tracing::debug!("a notification for {}: {error}", to.name),
+            }
+            if Instant::now() >= end {
+                return (phone, Done::Yes);
+            }
+            sleep(wait).await;
+            wait = (wait * 2).min(LONGEST_WAIT);
+        }
+    }
+}
