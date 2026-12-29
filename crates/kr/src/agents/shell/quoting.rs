@@ -30,6 +30,12 @@ fn line(shell: &str, inside: &Path) -> String {
     shell.go(inside.to_str().unwrap())
 }
 
+/// Whether the shell says that it is in that folder. Windows may give one folder a short name and a
+/// long one.
+fn is_at(said: &str, inside: &Path) -> bool {
+    std::fs::canonicalize(said).is_ok_and(|said| said == std::fs::canonicalize(inside).unwrap())
+}
+
 fn alone(base: &Path, inside: &Path) {
     let made: Vec<_> =
         std::fs::read_dir(base).unwrap().map(|entry| entry.unwrap().path()).collect();
@@ -84,7 +90,7 @@ fn powershell_goes_to_the_folder_and_runs_nothing() {
     {
         let (base, inside) = folder(test, &name);
         let said = run(&inside, &base);
-        assert!(!goes || said == inside.to_str().unwrap(), "{said}");
+        assert!(!goes || is_at(&said, &inside), "{said}");
         alone(&base, &inside);
         std::fs::remove_dir_all(&base).unwrap();
     }
@@ -102,7 +108,7 @@ fn cmd_goes_to_the_folder_and_runs_nothing() {
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&ran.stdout);
-    assert_eq!(said.trim_end(), inside.to_str().unwrap(), "{ran:?}");
+    assert!(is_at(said.trim_end(), &inside), "{ran:?}");
     alone(&base, &inside);
     std::fs::remove_dir_all(&base).unwrap();
 }
