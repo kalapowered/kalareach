@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 const KEEP: usize = 2000;
 /// How many a phone gets at once when it opens a session.
 const FIRST: usize = 120;
+/// What one answer to a phone carries at most, well within a frame.
+const PAGE: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Talk {
@@ -77,12 +79,15 @@ impl Talk {
 
     /// What somebody misses who has everything up to `after`, or a fresh start.
     pub fn after(&self, session: &str, epoch: &str, after: u64) -> Event {
-        let fresh = epoch != self.epoch || after > self.rev;
-        let items: Vec<Item> = if fresh {
-            self.items.iter().rev().take(FIRST).rev().cloned().collect()
-        } else {
-            self.items.iter().filter(|item| item.rev > after).cloned().collect()
-        };
+        let known = epoch == self.epoch && after <= self.rev;
+        let missed = known.then(|| {
+            let missed = self.items.iter().filter(|item| item.rev > after);
+            missed.cloned().collect::<Vec<_>>()
+        });
+        // Somebody who missed more than one answer carries starts again with the newest.
+        let missed = missed.filter(|missed| newest(missed, KEEP).len() == missed.len());
+        let fresh = missed.is_none();
+        let items = missed.unwrap_or_else(|| newest(&self.items, FIRST).to_vec());
         Event::Items {
             session: session.to_owned(),
             epoch: self.epoch.clone(),
@@ -109,7 +114,43 @@ impl Talk {
     /// Items before a place, the nearest `limit` of them, and whether there are more.
     pub fn before(&self, place: u64, limit: usize) -> (Vec<Item>, bool) {
         let end = self.items.partition_point(|item| item.place < place);
-        let start = end.saturating_sub(limit);
-        (self.items[start..end].to_vec(), start > 0)
+        let items = newest(&self.items[..end], limit);
+        (items.to_vec(), items.len() < end)
+    }
+}
+
+/// The last of these, at most `most` of them and no more than one answer carries, but at least one.
+fn newest(items: &[Item], most: usize) -> &[Item] {
+    let mut size = 0;
+    let fit = items.iter().rev().take(most).take_while(|item| {
+        let first = size == 0;
+        size += serde_json::to_vec(item).map_or(0, |json| json.len());
+        first || size <= PAGE
+    });
+    &items[items.len() - fit.count()..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_to_a_phone_fits_a_frame() {
+        let mut talk = Talk::new("e".to_owned());
+        for number in 0..12 {
+            let text = "x".repeat(1024 * 1024);
+            let what = What::Note { text, bad: false };
+            talk.put("s", Item { id: number.to_string(), place: 0, rev: 0, at: 0, what });
+        }
+        // It missed everything, which is more than one answer carries.
+        let Event::Items { fresh, older, items, .. } = talk.after("s", "e", 0) else { panic!() };
+        assert!(fresh && older);
+        assert_eq!(items.last().map(|item| item.id.as_str()), Some("11"));
+        assert_eq!(items.len(), 3);
+        let (before, more) = talk.before(items[0].place, 500);
+        assert_eq!((before.len(), more), (3, true));
+        // What is new since then comes as it is.
+        let Event::Items { fresh, items, .. } = talk.after("s", "e", 11) else { panic!() };
+        assert_eq!((fresh, items.len()), (false, 1));
     }
 }
