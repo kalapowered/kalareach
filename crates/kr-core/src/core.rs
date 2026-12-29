@@ -3,7 +3,7 @@
 use crate::calls::{Done, Waiting};
 use crate::machines::{MachineCard, MachineLink, MachinesListener, MachinesNews, Watch};
 use crate::mailbox::Mailbox;
-use crate::model::{Record, now};
+use crate::model::now;
 use crate::net::Net;
 use crate::pairing::{self, PairListener};
 use crate::push::{self, PushToken};
@@ -481,11 +481,5 @@ impl Core {
         }
         let mut task = Stop(self.shared.handle.spawn(work));
         (&mut task.0).await.map_err(|_| Trouble::here("KalaReach had a problem. Try again."))?
-    }
-
-    /// A machine as the model has it, for tests.
-    #[doc(hidden)]
-    pub fn record_of(&self, machine: &str) -> Option<String> {
-        self.shared.model().machine(machine).map(|record: &mut Record| record.pairing.clone())
     }
 }
