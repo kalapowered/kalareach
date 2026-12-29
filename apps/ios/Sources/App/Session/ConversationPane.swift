@@ -446,6 +446,7 @@ private struct StartingLine: View {
 private struct EmptyConversation: View {
     let session: Session?
     let commands: Commands
+    @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -456,24 +457,54 @@ private struct EmptyConversation: View {
                 .multilineTextAlignment(.center)
             if session?.isAgent != true, !commands.starts.isEmpty {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xs), GridItem(.flexible())], spacing: Space.xs) {
-                    ForEach(commands.starts) { command in
-                        Button { commands.run(command) } label: {
-                            HStack(spacing: Space.xs) {
-                                if commands.onItsWay == command.id { ProgressView() }
-                                Text(command.isAlias ? "Start \(command.name)" : command.name)
-                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                                    .minimumScaleFactor(0.8)
-                            }
-                        }
-                        .buttonStyle(CapsuleStyle(kind: .quiet, height: 52))
-                        .disabled(commands.onItsWay != nil)
-                            .accessibilityIdentifier("start-\(command.id)")
-                    }
+                    ForEach(commands.starts) { start($0) }
                 }
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, Space.xl)
+    }
+
+    /// One with choices, as Docker's and Git's, shows them at a tap: by itself it would only print
+    /// the program's help.
+    private func start(_ command: PaletteCommand) -> some View {
+        Group {
+            if case .pick(let choices, let now) = command.does {
+                Menu {
+                    ForEach(choices) { choice in
+                        Button { commands.run(command, value: choice.id) } label: {
+                            if choice.id == now { Label(choice.name, systemImage: "checkmark") } else { Text(choice.name) }
+                        }
+                    }
+                } label: {
+                    words(command)
+                }
+                .menuStyle(.button)
+            } else {
+                Button { commands.run(command) } label: { words(command) }
+            }
+        }
+        .buttonStyle(CapsuleStyle(kind: .quiet, height: 52))
+        .disabled(commands.onItsWay != nil)
+        .accessibilityIdentifier("start-\(command.id)")
+    }
+
+    /// An alias says "Start" only when it starts an agent: "Start gs" for `git status` would promise
+    /// something else. Any other alias is its name, with what it runs below.
+    private func words(_ command: PaletteCommand) -> some View {
+        let apps = model.card(commands.ref.machine)?.apps ?? []
+        let agent = command.isAlias && apps.contains { $0.id == command.id && $0.agent }
+        return HStack(spacing: Space.xs) {
+            if commands.onItsWay == command.id { ProgressView() }
+            VStack(spacing: 0) {
+                Text(agent ? "Start \(command.name)" : command.name)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(0.8)
+                if command.isAlias, !agent {
+                    Text(command.hint).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1)
+                }
+            }
+        }
     }
 }
 

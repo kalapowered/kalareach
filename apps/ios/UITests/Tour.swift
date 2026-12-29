@@ -221,7 +221,14 @@ class Screens: XCTestCase {
         notNow()
         tap("session-shell")
         XCTAssertTrue(exists("start-alias/work"))
+        XCTAssertTrue(app.buttons["start-alias/work"].label.contains("Start work"))
+        XCTAssertFalse(app.buttons["start-alias/gst"].label.contains("Start"), "a plain alias is no agent")
         shot("45-shell-aliases")
+        tap("start-start/docker")
+        XCTAssertTrue(app.buttons["compose up"].waitForExistence(timeout: 6), "no choices for Docker")
+        shot("45b-shell-docker")
+        // A tap beside the menu closes it.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
         tap("all-commands")
         shot("46-palette")
         let find = app.searchFields.firstMatch

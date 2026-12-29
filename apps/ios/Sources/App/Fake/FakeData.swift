@@ -66,7 +66,9 @@ enum FakeData {
             [command("start/claude", "Start Claude Code", "claude", "start"),
              command("start/codex", "Start Codex", "codex", "start"),
              command("start/nano", "Open nano", "nano", "file", .fill(hint: "File name")),
-             command("start/docker", "Start Docker", "docker compose up", "start"),
+             command("start/docker", "Docker", "docker", "start", .pick(
+                 choices: [PickChoice(id: "ps", name: "ps", detail: "What runs"),
+                           PickChoice(id: "compose up", name: "compose up", detail: "")], now: nil)),
              command("shell/status", "git status", "git status", "run")]
         }
     }
@@ -217,11 +219,14 @@ enum FakeData {
             if let i = cards[0].sessions.firstIndex(where: { $0.id == "shell" }) {
                 var work = command("alias/work", "work", "codex --profile work", "start")
                 work.start = true
+                // One that is used often without starting an agent.
+                var status = command("alias/gst", "gst", "git status", "")
+                status.start = true
                 // Enough of them that the whole list gets a search field.
                 let plain = [("gs", "git status"), ("gd", "git diff"), ("gl", "git log --oneline"), ("ll", "ls -lah"),
                              ("k", "kubectl"), ("dc", "docker compose"), ("t", "tmux attach")]
                     .map { command("alias/\($0.0)", $0.0, $0.1, "") }
-                cards[0].sessions[i].commands += [work] + plain
+                cards[0].sessions[i].commands += [work, status] + plain
             }
         case "stream", "stream-long", "stream-pause":
             cards[0].asks = []
