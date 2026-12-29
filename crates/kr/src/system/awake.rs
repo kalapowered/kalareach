@@ -52,6 +52,16 @@ impl Awake {
         }
         holds
     }
+
+    /// Whether Windows is kept awake too, which only WSL asks for. A policy of Windows may forbid
+    /// it, while the system is held open all the same.
+    pub fn windows_holds(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        if super::wsl::distro().is_some() {
+            return self.windows.as_mut().is_some_and(|tool| matches!(tool.try_wait(), Ok(None)));
+        }
+        true
+    }
 }
 
 impl Drop for Awake {

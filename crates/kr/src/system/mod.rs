@@ -63,7 +63,10 @@ pub use windows::{
     replace, same_file,
 };
 #[cfg(target_os = "linux")]
-pub use wsl::distro as wsl_distro;
+pub use wsl::{
+    distro as wsl_distro, starts_at_sign_in as wsl_starts_at_sign_in,
+    windows_programs as wsl_windows_programs,
+};
 
 use kr_wire::Os;
 use std::path::PathBuf;

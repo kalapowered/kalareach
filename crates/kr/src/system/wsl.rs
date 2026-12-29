@@ -26,6 +26,26 @@ pub fn distro() -> Option<&'static str> {
         .as_deref()
 }
 
+/// Whether Windows programs start from in here. `/etc/wsl.conf` can turn them off, and one that is
+/// started then only fails some seconds later.
+pub fn windows_programs() -> bool {
+    let conf = std::fs::read_to_string("/etc/wsl.conf").unwrap_or_default();
+    let mut interop = false;
+    for line in conf.lines().map(str::trim) {
+        if line.starts_with('[') {
+            interop = line.eq_ignore_ascii_case("[interop]");
+        } else if interop
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("enabled")
+        {
+            // As WSL reads it: `false`, `"false"` or `0`, with a comment after it or not.
+            let value = value.split('#').next().unwrap_or_default().trim().trim_matches('"');
+            return !(value.eq_ignore_ascii_case("false") || value == "0");
+        }
+    }
+    true
+}
+
 /// Counts for Windows as a window of this system, for as long as the program runs: until its input
 /// is closed, which also happens when we are gone.
 pub fn hold_open() -> Option<Child> {
@@ -36,7 +56,8 @@ pub fn hold_open() -> Option<Child> {
 /// or also on battery.
 pub fn hold_awake(on_battery: bool) -> Option<Child> {
     let script = format!(
-        r#"$onBattery = ${on_battery}
+        r#"$ErrorActionPreference = 'Stop'
+$onBattery = ${on_battery}
 $api = Add-Type -Name Power -Namespace KalaReach -PassThru -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);'
 Add-Type -AssemblyName System.Windows.Forms
 $closed = [Console]::OpenStandardInput().ReadAsync([byte[]]::new(1), 0, 1)
@@ -55,7 +76,7 @@ do {{
 /// Has Windows start this system and `kr` in it when the person signs in, so that the phone reaches
 /// it after a restart too.
 pub fn start_at_sign_in(kr: &std::path::Path) {
-    let Some(distro) = distro() else { return };
+    let Some(distro) = distro().filter(|_| windows_programs()) else { return };
     // Without a console window, which `wsl.exe` would show for a moment.
     let launcher = [r"C:\Program Files\WSL\wslg.exe", r"C:\Windows\System32\wslg.exe"]
         .into_iter()
@@ -67,6 +88,11 @@ pub fn start_at_sign_in(kr: &std::path::Path) {
     let kr = kr.display();
     let line = format!(r#""{launcher}" -d {distro}{user} --shell-type none -- "{kr}" status"#);
     registry(&["add", RUN, "/v", &entry(distro), "/t", "REG_SZ", "/d", &line, "/f"]);
+}
+
+/// Whether Windows will: its programs may be switched off in here, or drive `C:` not there.
+pub fn starts_at_sign_in() -> bool {
+    distro().is_some_and(|distro| registry(&["query", RUN, "/v", &entry(distro)]))
 }
 
 pub fn no_start_at_sign_in() {
@@ -82,15 +108,18 @@ fn entry(distro: &str) -> String {
     format!("KalaReach ({distro})")
 }
 
-fn registry(args: &[&str]) {
-    let Some(reg) = windows(r"C:\Windows\System32\reg.exe") else { return };
+fn registry(args: &[&str]) -> bool {
+    let Some(reg) = windows(r"C:\Windows\System32\reg.exe") else { return false };
     let mut reg = Command::new(reg);
     reg.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let _ = reg.status();
+    reg.status().is_ok_and(|status| status.success())
 }
 
 /// Windows programs don't start in a folder of this side.
 fn held(program: PathBuf, args: &[&str]) -> Option<Child> {
+    if !windows_programs() {
+        return None;
+    }
     let folder = program.parent()?.to_owned();
     let mut command = Command::new(program);
     command.args(args).current_dir(folder);

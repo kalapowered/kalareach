@@ -25,6 +25,11 @@ impl Awake {
     pub fn holds(&mut self) -> bool {
         true
     }
+
+    /// Only WSL asks Windows apart from holding its system open.
+    pub fn windows_holds(&mut self) -> bool {
+        true
+    }
 }
 
 /// The caller looks with `on_battery_now` whether that is wanted: the request holds on battery too.

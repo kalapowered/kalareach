@@ -280,14 +280,15 @@ async fn stay_awake(hub: Arc<Hub>) {
                 // Long enough for a tool that isn't let in to have ended.
                 sleep(Duration::from_millis(500)).await;
             }
-            let holds = awake.as_mut().is_some_and(|(_, awake)| awake.holds());
+            let holds =
+                awake.as_mut().is_some_and(|(_, awake)| awake.holds() && awake.windows_holds());
             match (holds, on_battery_too) {
                 (false, _) => Staying::Cannot,
                 (true, true) => Staying::Always,
                 (true, false) => Staying::PluggedIn,
             }
         };
-        if !matches!(state, Staying::PluggedIn | Staying::Always) {
+        if matches!(state, Staying::NoPhone | Staying::OnBattery) {
             awake = None;
         }
         hub.set_awake(state);

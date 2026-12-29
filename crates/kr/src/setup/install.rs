@@ -219,6 +219,15 @@ fn paths_are_private() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// In WSL it is Windows that starts it, elsewhere the person's systemd.
+#[cfg(target_os = "linux")]
+fn starts_by_itself() -> bool {
+    match crate::system::wsl_distro() {
+        Some(_) => crate::system::wsl_starts_at_sign_in(),
+        None => crate::system::starts_at_login(),
+    }
+}
+
 /// Starts it now and at every login. A failure isn't the end: the next `kr` starts it.
 fn start() {
     let lingered = traces::lingers();
@@ -233,9 +242,17 @@ fn start() {
     match started {
         // Installing again doesn't switch it on.
         Ok(()) if crate::system::switched_off() => println!("{}", crate::system::OFF),
+        #[cfg(target_os = "linux")]
+        Ok(())
+            if crate::system::wsl_distro().is_some() && !crate::system::wsl_windows_programs() =>
+        {
+            println!(
+                "It runs only while a WSL window is open, as /etc/wsl.conf turns Windows programs off."
+            )
+        }
         // Alpine, a container and others without the person's systemd.
         #[cfg(target_os = "linux")]
-        Ok(()) if !crate::system::starts_at_login() && crate::system::wsl_distro().is_none() => {
+        Ok(()) if !starts_by_itself() => {
             println!("It runs now. After a restart of this computer, type kr to start it again.")
         }
         Ok(()) => println!("It runs now and starts by itself when you log in."),
