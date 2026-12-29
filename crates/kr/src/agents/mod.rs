@@ -93,10 +93,16 @@ impl Front {
     pub fn stash(&self) -> Option<Vec<u8>> {
         each!(self, module => module.stash())
     }
+
+    /// Gets back what `stash` gave, after the main process restarted.
+    pub fn restore(&mut self, _cx: &Cx, _blob: &[u8]) {}
+
+    /// It is in front now: its palette and its kind of Conversation go out.
+    pub fn shown(&mut self, _cx: &Cx, _view: &View) {}
 }
 
 /// The module for a program that has just come in front, or nothing for a command that only prints.
-pub fn for_program(_cx: &Cx, _program: &Program) -> Option<Front> {
+pub fn for_program(_cx: &Cx, _program: &Program, _full_screen: bool) -> Option<Front> {
     None
 }
 

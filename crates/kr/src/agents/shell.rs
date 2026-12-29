@@ -6,9 +6,14 @@ use crate::hub::Cx;
 use crate::term::{Marked, View};
 use kr_wire::{Got, When};
 
+#[derive(Default)]
 pub struct Shell {}
 
 impl Shell {
+    pub fn new() -> Shell {
+        Shell {}
+    }
+
     pub fn output(&mut self, _cx: &Cx, _view: &View, _at: u64, _bytes: &[u8], _marks: &[Marked]) {}
 
     pub async fn say(&mut self, _cx: &Cx, _text: &str, _files: &[String], _when: When) -> Got {

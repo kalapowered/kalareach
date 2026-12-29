@@ -3,7 +3,9 @@
 //! The programs that KalaReach has a button for. A button needs nothing but the program being
 //! installed.
 
+use crate::hub::Hub;
 use crate::system::Program;
+use std::sync::Arc;
 
 /// A program that we know.
 pub struct Known {
@@ -26,3 +28,9 @@ pub const KNOWN: &[Known] = &[
 pub fn known(program: &Program) -> Option<&'static Known> {
     KNOWN.iter().find(|app| app.commands.contains(&program.name.as_str()))
 }
+
+/// Looks which of them are installed, and again when that may have changed.
+pub async fn follow(_hub: Arc<Hub>) {}
+
+/// A phone has seen that this program is new.
+pub fn seen(_hub: &Hub, _app: &str) {}

@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! `kr main`: the one main process of this person. It can be killed at any moment and goes on where
+//! it was, because what it knows about a session is kept by the session's holder.
+
+use super::{Hub, attach, list, log, settings, start};
+use crate::{agents, link, paths, push, system, update};
+use kr_wire::{Event, Machine, MachineSettings, SessionState};
+use std::fs::File;
+use std::process::ExitCode;
+use std::sync::Arc;
+use tokio::sync::broadcast::error::RecvError;
+
+pub fn main() -> ExitCode {
+    // Before anything else: a new version that can't start gives way to the old one.
+    update::on_start();
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!("{error:#}");
+            eprintln!("kr main: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
+    for folder in [paths::root(), paths::run(), paths::sockets()] {
+        std::fs::create_dir_all(&folder)?;
+        system::make_private(&folder)?;
+    }
+    let lock = File::options().create(true).truncate(false).write(true).open(paths::main_lock())?;
+    if lock.try_lock().is_err() {
+        // One is running already, and that is what was wanted.
+        return Ok(());
+    }
+    log::start();
+    let runtime =
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let ran = runtime.block_on(serve());
+    // Not before the runtime has stopped: the lock stands for the tasks too.
+    drop(runtime);
+    drop(lock);
+    ran
+}
+
+#[cfg(unix)]
+async fn serve() -> anyhow::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut stop = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+
+    let settings = settings::load();
+    let hub = Hub::new(Machine {
+        id: String::new(),
+        name: settings.name.clone().unwrap_or_else(system::machine_name),
+        os: system::os(),
+        system: system::system_version(),
+        version: update::VERSION.to_owned(),
+        home: paths::home().to_string_lossy().into_owned(),
+        can_show_windows: system::can_open_windows(),
+        updating: false,
+        settings: MachineSettings { awake_on_battery: settings.awake_on_battery },
+    });
+    let listener = super::serve::bind()?;
+    let saved = list::load();
+    hub.remember(&saved);
+    tokio::spawn(super::serve::accept(hub.clone(), listener));
+
+    // Early, so that a fault further down can still be fixed by an update.
+    let updating = hub.clone();
+    let mut installed = tokio::spawn(update::follow(move |on| {
+        updating.update_machine(|machine| machine.updating = on);
+    }));
+
+    attach::all(&hub).await;
+    start::restore(&hub, saved).await;
+    tokio::spawn(list::keep(hub.clone()));
+    hub.list.notify_one();
+    match link::start(hub.clone()).await {
+        Ok(link) => hub.set_link(link),
+        Err(error) => tracing::error!("no connection for phones: {error:#}"),
+    }
+    tokio::spawn(agents::apps::follow(hub.clone()));
+    tokio::spawn(push::run(hub.clone()));
+    tokio::spawn(stay_awake(hub.clone()));
+    update::healthy();
+    tracing::info!("kr {} runs", update::VERSION);
+
+    let new_version = tokio::select! {
+        _ = stop.recv() => false,
+        _ = interrupt.recv() => false,
+        installed = &mut installed => installed.is_ok(),
+    };
+    // From here on the list of sessions stays as it is, whatever ends now.
+    if !new_version {
+        hub.freeze();
+    }
+    hub.save_all().await;
+    if let Some(link) = hub.link() {
+        link.stopping().await;
+    }
+    if new_version {
+        return Err(update::restart().into());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn serve() -> anyhow::Result<()> {
+    anyhow::bail!("not built yet")
+}
+
+/// Keeps the computer awake while something runs or waits for an answer.
+async fn stay_awake(hub: Arc<Hub>) {
+    let mut awake: Option<(bool, system::Awake)> = None;
+    let (mut now, mut changes) = hub.watch();
+    loop {
+        let busy = now.sessions.iter().any(|session| {
+            matches!(session.state, SessionState::Working { .. } | SessionState::NeedsYou { .. })
+        });
+        let on_battery = now.machine.settings.awake_on_battery;
+        match (busy, &awake) {
+            (true, Some((as_set, _))) if *as_set == on_battery => {}
+            (true, _) => awake = system::keep_awake(on_battery).map(|awake| (on_battery, awake)),
+            (false, _) => awake = None,
+        }
+        loop {
+            match changes.recv().await {
+                Ok(Event::Session { .. } | Event::Ended { .. } | Event::Machine { .. }) => break,
+                Ok(_) => {}
+                Err(RecvError::Lagged(_)) => break,
+                Err(RecvError::Closed) => return,
+            }
+        }
+        (now, changes) = hub.watch();
+    }
+}

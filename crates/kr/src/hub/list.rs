@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! `sessions.json`: the open sessions and their folders, so that they come back after a reboot.
+
+use super::Hub;
+use crate::{paths, system};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// How long a change waits. A computer that shuts down ends sessions too, and the main process
+/// hears of its own end within this time, so that the list stays as it was.
+const SETTLE: Duration = Duration::from_secs(1);
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Saved {
+    /// Which start of the computer this was written in.
+    pub boot: String,
+    pub sessions: Vec<Entry>,
+    /// Folders that sessions were in, the newest first.
+    pub recent: Vec<String>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    pub id: String,
+    pub number: u32,
+    pub folder: String,
+    /// Started again after a reboot and not used since.
+    pub restored: bool,
+}
+
+pub fn load() -> Saved {
+    std::fs::read(paths::sessions())
+        .ok()
+        .and_then(|json| serde_json::from_slice(&json).ok())
+        .unwrap_or_default()
+}
+
+pub fn write(saved: &Saved) -> std::io::Result<()> {
+    let file = paths::sessions();
+    let new = file.with_extension("new");
+    std::fs::write(&new, serde_json::to_vec_pretty(saved)?)?;
+    system::make_private(&new)?;
+    std::fs::rename(new, file)
+}
+
+/// Writes the list whenever it changed.
+pub async fn keep(hub: Arc<Hub>) {
+    loop {
+        hub.list.notified().await;
+        tokio::time::sleep(SETTLE).await;
+        if hub.frozen() {
+            return;
+        }
+        if let Err(error) = write(&hub.listed()) {
+            tracing::warn!("couldn't write the list of sessions: {error}");
+        }
+    }
+}

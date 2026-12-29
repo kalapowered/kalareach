@@ -3,13 +3,17 @@
 //! What a phone or `kr` can ask for. Each call ends here in one match.
 
 use super::session::{Act, Done, Mail};
-use super::{Hub, Who};
-use crate::agents::no;
-use kr_wire::{Call, Got, SessionState, Why};
+use super::{Hub, Who, settings, start};
+use crate::agents::{self, no};
+use crate::paths;
+use kr_wire::{Call, Got, MachineSettings, SessionState, Why};
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
-pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call) -> Got {
+/// How many folders a phone gets to choose from.
+const FOLDERS: usize = 20;
+
+pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call, key: Option<&str>) -> Got {
     match call {
         Call::Say { session, front, text, files, when } => {
             hub.act(&session, front, Act::Say { text, files, when }).await
@@ -36,28 +40,91 @@ pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call) -> Got {
             None => gone(),
         },
         Call::Seen { session } => {
-            hub.update(&session, |session| {
-                if matches!(session.state, SessionState::Finished { .. }) {
-                    session.state = SessionState::Idle;
+            hub.update(&session, |live| {
+                live.restored = false;
+                if matches!(live.state, SessionState::Finished { .. }) {
+                    live.state = SessionState::Idle;
                 }
             });
             Got::Done
         }
         Call::Answer { ask, answer } => hub.answer(who, &ask, answer).await,
+        Call::Start { app, folder, window } => start::start(hub, app, folder, window, key).await,
+        Call::Folders { like } => Got::Folders { folders: folders(hub, &like) },
+        Call::Rename { name } => rename(hub, &name),
+        Call::SetSettings { settings } => set(hub, settings),
+        Call::AppSeen { app } => {
+            agents::apps::seen(hub, &app);
+            Got::Done
+        }
         Call::Ping => Got::Done,
         // `link` follows conversations for its own phone and never passes these on.
         Call::Follow { .. } | Call::Unfollow { .. } => Got::Done,
-        Call::Start { .. }
-        | Call::Folders { .. }
-        | Call::Phones
+        call @ (Call::Phones
         | Call::RemovePhone { .. }
         | Call::Leave { .. }
-        | Call::SetPush { .. }
-        | Call::SetSettings { .. }
-        | Call::Rename { .. }
-        | Call::AppSeen { .. }
-        | Call::Unknown => no(Why::Unsupported, "This version of kr can't do that yet."),
+        | Call::SetPush { .. }) => match hub.link() {
+            Some(link) => link.call(who, call).await,
+            None => no(Why::NotNow, "Phones can't be changed right now."),
+        },
+        Call::Unknown => no(Why::Unsupported, "This version of kr can't do that yet."),
     }
+}
+
+/// Recent folders, or the ones that begin with what was typed.
+fn folders(hub: &Hub, like: &str) -> Vec<String> {
+    if !like.starts_with(['/', '~']) {
+        let like = like.to_lowercase();
+        let recent = hub.recent().into_iter();
+        return recent
+            .filter(|folder| folder.to_lowercase().contains(&like))
+            .take(FOLDERS)
+            .collect();
+    }
+    let typed = start::expand(like).to_string_lossy().into_owned();
+    let (parent, part) = match typed.rfind('/') {
+        _ if like == "~" => (typed.clone(), String::new()),
+        Some(at) => (typed[..=at].to_owned(), typed[at + 1..].to_owned()),
+        None => return Vec::new(),
+    };
+    let Ok(entries) = std::fs::read_dir(&parent) else { return Vec::new() };
+    let mut found: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            name.starts_with(&part.to_lowercase())
+                && (part.starts_with('.') || !name.starts_with('.'))
+        })
+        .map(|entry| entry.path().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    found.truncate(FOLDERS);
+    found
+}
+
+fn rename(hub: &Hub, name: &str) -> Got {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return no(Why::Unsupported, "A computer needs a name.");
+    }
+    if let Err(error) = settings::change(|settings| settings.name = Some(name.clone())) {
+        tracing::warn!("couldn't write {}: {error}", paths::settings().display());
+        return no(Why::Other, "The name couldn't be saved.");
+    }
+    hub.update_machine(|machine| machine.name = name);
+    Got::Done
+}
+
+fn set(hub: &Hub, to: MachineSettings) -> Got {
+    let written = settings::change(|settings| settings.awake_on_battery = to.awake_on_battery);
+    if let Err(error) = written {
+        tracing::warn!("couldn't write {}: {error}", paths::settings().display());
+        return no(Why::Other, "The setting couldn't be saved.");
+    }
+    hub.update_machine(|machine| machine.settings = to);
+    Got::Done
 }
 
 impl Hub {
@@ -66,9 +133,7 @@ impl Hub {
     }
 
     async fn mail(&self, session: &str, letter: impl FnOnce(Done) -> Mail) -> Got {
-        let Some(mail) = self.state().sessions.get(session).map(|live| live.mail.clone()) else {
-            return gone();
-        };
+        let Some(mail) = self.mail_of(session) else { return gone() };
         let (done, got) = oneshot::channel();
         if mail.send(letter(done)).await.is_err() {
             return gone();

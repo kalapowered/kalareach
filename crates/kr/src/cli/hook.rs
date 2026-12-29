@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! `kr hook <agent>`: passes on what an agent gave its hook and prints what comes back. Whatever
+//! goes wrong, it prints nothing and succeeds, so the agent goes on as if KalaReach weren't there.
+
+use crate::hub::client::Main;
+use crate::hub::{FromMain, ToMain};
+use crate::system;
+use std::io::{Read, Write};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+/// How long it tries to reach a main process that went away while it waited, for an update for
+/// example. A question that was asked must not get lost.
+const AGAIN: Duration = Duration::from_secs(60);
+/// No agent gives a hook more than this.
+const MOST: u64 = 16 * 1024 * 1024;
+
+pub fn run(args: &[String]) -> ExitCode {
+    let _ = pass_on(args);
+    ExitCode::SUCCESS
+}
+
+fn pass_on(args: &[String]) -> Option<()> {
+    let agent = args.first()?.clone();
+    // Outside a session there is nothing to tell.
+    let session = std::env::var("KR_SESSION").ok()?;
+    let mut event = String::new();
+    std::io::stdin().take(MOST).read_to_string(&mut event).ok()?;
+    let event = serde_json::from_str(&event).ok()?;
+    let id = system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect();
+    let question = ToMain::Hook { agent, session, id, event };
+
+    let mut main = Main::connect().ok()?;
+    loop {
+        if main.send(&question).and_then(|()| main.wait_for(None)).is_ok() {
+            match main.recv() {
+                Ok(FromMain::Print { value }) => {
+                    let mut out = std::io::stdout().lock();
+                    writeln!(out, "{value}").and_then(|()| out.flush()).ok()?;
+                    // Only now does the agent have it.
+                    return main.send(&ToMain::Printed).ok();
+                }
+                Ok(_) => return Some(()),
+                Err(_) => {}
+            }
+        }
+        main = again()?;
+    }
+}
+
+fn again() -> Option<Main> {
+    let start = Instant::now();
+    while start.elapsed() < AGAIN {
+        std::thread::sleep(Duration::from_millis(300));
+        if let Ok(main) = Main::connect() {
+            return Some(main);
+        }
+    }
+    None
+}

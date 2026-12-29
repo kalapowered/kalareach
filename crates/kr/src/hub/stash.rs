@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What a session leaves with its holder, so that the next main process goes on where this one
+//! was. It is one blob, so that its parts always fit each other.
+
+use super::talk::Talk;
+use kr_wire::{SessionState, TermSize};
+use serde::{Deserialize, Serialize};
+
+pub const NAME: &str = "kr";
+const MAGIC: &[u8; 4] = b"KRS1";
+/// The holder keeps at most 16 MB.
+const MOST: usize = 12 * 1024 * 1024;
+
+/// What the session's task knows.
+pub struct Parts {
+    /// The output that the snapshot has in it ends here.
+    pub offset: u64,
+    pub size: TermSize,
+    pub front: u64,
+    pub marked: bool,
+    /// The command that runs, and since when.
+    pub command: Option<(String, u64)>,
+    pub snapshot: Vec<u8>,
+    pub shell: Option<Vec<u8>>,
+    /// The module of the program in front, with the program's name.
+    pub over: Option<(String, Vec<u8>)>,
+}
+
+/// What the hub knows about it.
+pub struct Kept {
+    pub talk: Talk,
+    pub state: SessionState,
+    pub line: String,
+    pub title: String,
+    pub active: u64,
+    pub number: u32,
+}
+
+/// What the next task goes on with.
+pub struct Resumed {
+    pub front: u64,
+    pub marked: bool,
+    pub command: Option<(String, u64)>,
+    pub shell: Option<Vec<u8>>,
+    pub over: Option<(String, Vec<u8>)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Head {
+    offset: u64,
+    cols: u16,
+    rows: u16,
+    front: u64,
+    marked: bool,
+    command: Option<(String, u64)>,
+    state: SessionState,
+    line: String,
+    title: String,
+    active: u64,
+    number: u32,
+    talk: Talk,
+    /// The lengths of what follows the head.
+    snapshot: usize,
+    shell: Option<usize>,
+    over: Option<(String, usize)>,
+}
+
+pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
+    let mut head = Head {
+        offset: parts.offset,
+        cols: parts.size.cols,
+        rows: parts.size.rows,
+        front: parts.front,
+        marked: parts.marked,
+        command: parts.command.clone(),
+        state: kept.state,
+        line: kept.line,
+        title: kept.title,
+        active: kept.active,
+        number: kept.number,
+        talk: kept.talk,
+        snapshot: parts.snapshot.len(),
+        shell: parts.shell.as_ref().map(Vec::len),
+        over: parts.over.as_ref().map(|(name, blob)| (name.clone(), blob.len())),
+    };
+    let rest = [
+        parts.snapshot.as_slice(),
+        parts.shell.as_deref().unwrap_or_default(),
+        parts.over.as_ref().map(|(_, blob)| blob.as_slice()).unwrap_or_default(),
+    ];
+    let rest_len: usize = rest.iter().map(|part| part.len()).sum();
+    loop {
+        let json = serde_json::to_vec(&head).ok()?;
+        if json.len() + rest_len <= MOST {
+            let mut blob = Vec::with_capacity(8 + json.len() + rest_len);
+            blob.extend_from_slice(MAGIC);
+            blob.extend((json.len() as u32).to_be_bytes());
+            blob.extend(json);
+            rest.iter().for_each(|part| blob.extend_from_slice(part));
+            return Some(blob);
+        }
+        head.talk = head.talk.newest_half()?;
+    }
+}
+
+pub struct Unpacked {
+    pub offset: u64,
+    pub size: TermSize,
+    pub snapshot: Vec<u8>,
+    pub kept: Kept,
+    pub resumed: Resumed,
+}
+
+/// Nothing for a blob that this version can't read. The session then starts afresh.
+pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
+    let rest = blob.strip_prefix(MAGIC)?;
+    let len = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+    let head: Head = serde_json::from_slice(rest.get(4..4 + len)?).ok()?;
+    let mut rest = rest.get(4 + len..)?;
+    let mut take = |len: usize| {
+        let (part, after) = rest.split_at_checked(len)?;
+        rest = after;
+        Some(part.to_vec())
+    };
+    let snapshot = take(head.snapshot)?;
+    let shell = match head.shell {
+        Some(len) => Some(take(len)?),
+        None => None,
+    };
+    let over = match head.over {
+        Some((name, len)) => Some((name, take(len)?)),
+        None => None,
+    };
+    Some(Unpacked {
+        offset: head.offset,
+        size: TermSize { cols: head.cols, rows: head.rows },
+        snapshot,
+        kept: Kept {
+            talk: head.talk,
+            state: head.state,
+            line: head.line,
+            title: head.title,
+            active: head.active,
+            number: head.number,
+        },
+        resumed: Resumed {
+            front: head.front,
+            marked: head.marked,
+            command: head.command,
+            shell,
+            over,
+        },
+    })
+}

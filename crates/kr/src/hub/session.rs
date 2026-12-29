@@ -3,22 +3,33 @@
 //! One task per session. It follows the holder's output, knows which program is in front, and owns
 //! the modules that turn that program into a conversation and a palette.
 
-use super::{AskTicket, Hub};
+use super::{AskTicket, Hub, stash};
 use crate::agents::{self, Front, Shell};
 use crate::hold::{self, Client, Desk, News};
 use crate::system::{self, Program};
-use crate::term::{Marked, View, key_bytes};
+use crate::term::{Mark, Marked, View, key_bytes};
 use kr_wire::{
-    Ask, AskWhat, Got, Item, PaletteCommand, Session, SessionState, Spot, TermSize, What, When, Why,
+    Ask, AskWhat, Got, InstalledApp, Item, PaletteCommand, ScreenText, Session, SessionKind,
+    SessionState, Spot, TermSize, What, When, Why,
 };
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
 
-/// How long after new output it looks which program is in front, and saves what it knows.
+/// After a mark or a pause in the output, this long until it looks which program is in front.
 const LOOK: Duration = Duration::from_millis(80);
-const SAVE: Duration = Duration::from_secs(30);
+/// Output after this long without any means that something new may have started.
+const PAUSE: Duration = Duration::from_millis(400);
+/// What it knows is saved when the output pauses this long, and at least this often when it doesn't.
+const QUIET: Duration = Duration::from_secs(1);
+const UNSAVED: Duration = Duration::from_secs(20);
+/// A window's session goes this long after the window, if nothing runs in it.
+const LEAVE: Duration = Duration::from_secs(30);
+/// A command that ran longer than this is "finished" until somebody has looked.
+const FINISHED: Duration = Duration::from_secs(5);
+/// A shell without our marks has its prompt when it has been quiet this long.
+const PROMPT: Duration = Duration::from_millis(1500);
 
 /// What reaches a session's task.
 pub enum Mail {
@@ -39,6 +50,8 @@ pub enum Mail {
     Close {
         done: Done,
     },
+    /// Save now, the main process is about to end.
+    Save(oneshot::Sender<()>),
 }
 
 pub type Done = oneshot::Sender<Got>;
@@ -56,11 +69,38 @@ pub enum Act {
 pub struct Hook {
     /// "claude", "codex".
     pub agent: String,
+    /// Made by the hook process and never used again: the id for an ask. It is the same when the
+    /// hook connects again after the main process restarted.
+    pub id: String,
     /// The JSON that the agent gave the hook.
     pub event: serde_json::Value,
     /// What the hook prints for the agent. Drop it to print nothing, which means "carry on as if I
     /// weren't here".
-    pub reply: oneshot::Sender<serde_json::Value>,
+    pub reply: HookReply,
+}
+
+/// The way back to a waiting hook.
+pub struct HookReply(oneshot::Sender<(serde_json::Value, oneshot::Sender<()>)>);
+
+/// The hook's side of a [`HookReply`]: what to print, and where to say that it was printed.
+pub type Printing = oneshot::Receiver<(serde_json::Value, oneshot::Sender<()>)>;
+
+impl HookReply {
+    pub fn new() -> (HookReply, Printing) {
+        let (send, receive) = oneshot::channel();
+        (HookReply(send), receive)
+    }
+
+    /// Gives the hook what to print. True once it has printed it, so the agent has it.
+    pub async fn send(self, value: serde_json::Value) -> bool {
+        let (printed, done) = oneshot::channel();
+        self.0.send((value, printed)).is_ok() && done.await.is_ok()
+    }
+
+    /// Ends when the hook process is gone, for example because the person answered at the desk.
+    pub async fn gone(&mut self) {
+        self.0.closed().await;
+    }
 }
 
 /// What the module for the program in front can do to its session.
@@ -72,6 +112,10 @@ pub struct Cx {
 }
 
 impl Cx {
+    pub(super) fn new(hub: Arc<Hub>, session: String, hold: Client) -> Cx {
+        Cx { hub, session, hold }
+    }
+
     pub fn session(&self) -> &str {
         &self.session
     }
@@ -86,21 +130,36 @@ impl Cx {
     }
 
     pub fn state(&self, state: SessionState) {
-        self.hub.update(&self.session, |session| session.state = state);
+        self.hub.update(&self.session, |live| live.state = state);
     }
 
     /// One line about what it is doing now.
     pub fn line(&self, line: impl Into<String>) {
         let line = line.into();
-        self.hub.update(&self.session, |session| session.line = line);
+        self.hub.update(&self.session, |live| live.line = line);
     }
 
     pub fn commands(&self, commands: Vec<PaletteCommand>) {
-        self.hub.update(&self.session, |session| session.commands = commands);
+        self.hub.update(&self.session, |live| live.info.commands = commands);
     }
 
     pub fn can_queue(&self, can_queue: bool) {
-        self.hub.update(&self.session, |session| session.can_queue = can_queue);
+        self.hub.update(&self.session, |live| live.info.can_queue = can_queue);
+    }
+
+    /// How Conversation shows the session.
+    pub fn kind(&self, kind: SessionKind) {
+        self.hub.kind(&self.session, kind);
+    }
+
+    /// The text of a full-screen program as it is now.
+    pub fn screen(&self, screen: ScreenText) {
+        self.hub.put_screen(&self.session, screen);
+    }
+
+    /// The programs that are installed here.
+    pub fn apps(&self) -> Vec<InstalledApp> {
+        self.hub.apps()
     }
 
     /// Asks the person. `id` must never have been used before.
@@ -128,11 +187,31 @@ impl Cx {
     }
 }
 
+/// The command that runs now, from the shell's marks.
+struct Running {
+    line: String,
+    since: Instant,
+    /// An agent or a full-screen program ran in it, so it ends without anything to report.
+    interactive: bool,
+}
+
+/// What a task starts with: fresh, or what an earlier main process left.
+pub(super) struct Start {
+    pub view: View,
+    pub size: TermSize,
+    /// Output before this offset was printed before this task came.
+    pub old: u64,
+    pub from_window: bool,
+    pub resumed: Option<stash::Resumed>,
+    pub startup: Option<String>,
+}
+
 /// Follows one session until it ends.
-pub struct Task {
+pub(super) struct Task {
     cx: Cx,
     news: mpsc::Receiver<News>,
     mail: mpsc::Receiver<Mail>,
+    wake: Arc<Notify>,
     view: View,
     size: TermSize,
     desk: Desk,
@@ -142,8 +221,23 @@ pub struct Task {
     program: Option<Program>,
     /// Goes up with every change of the program in front.
     number: u64,
+    full_screen: bool,
+    command: Option<Running>,
+    /// The shell prints our marks.
+    marked: bool,
+    old: u64,
+    from_window: bool,
+    /// What the module for this program said that it needs to go on.
+    resume: Option<(String, Vec<u8>)>,
+    startup: Option<String>,
+    startup_at: Option<Instant>,
+    last_output: Instant,
     look: Option<Instant>,
+    /// Looks left after a command started, until its program is in front.
+    tries: u8,
     save: Option<Instant>,
+    unsaved: Option<Instant>,
+    leave: Option<Instant>,
 }
 
 impl Task {
@@ -151,27 +245,66 @@ impl Task {
         cx: Cx,
         news: mpsc::Receiver<News>,
         mail: mpsc::Receiver<Mail>,
-        view: View,
-        size: TermSize,
-        shell: Shell,
+        wake: Arc<Notify>,
+        start: Start,
     ) -> Task {
+        let mut shell = Front::Shell(Shell::new());
+        let now = Instant::now();
+        let mut task_number = 1;
+        let mut command = None;
+        let mut marked = false;
+        let mut resume = None;
+        if let Some(resumed) = start.resumed {
+            if let Some(blob) = resumed.shell {
+                shell.restore(&cx, &blob);
+            }
+            task_number = resumed.front;
+            marked = resumed.marked;
+            command = resumed.command.map(|(line, since)| Running {
+                line,
+                since: now
+                    .checked_sub(Duration::from_millis(self::now().saturating_sub(since)))
+                    .unwrap_or(now),
+                interactive: false,
+            });
+            resume = resumed.over;
+        }
+        shell.shown(&cx, &start.view);
+        let startup_at = start.startup.as_ref().map(|_| now + Duration::from_secs(5));
         Task {
             cx,
             news,
             mail,
-            view,
-            size,
+            wake,
+            view: start.view,
+            size: start.size,
             desk: Desk::default(),
-            shell: Front::Shell(shell),
+            shell,
             over: None,
             program: None,
-            number: 1,
-            look: Some(Instant::now()),
+            number: task_number,
+            full_screen: false,
+            command,
+            marked,
+            old: start.old,
+            from_window: start.from_window,
+            resume,
+            startup: start.startup,
+            startup_at,
+            last_output: now,
+            look: Some(now),
+            tries: 0,
             save: None,
+            unsaved: None,
+            leave: None,
         }
     }
 
     pub async fn run(mut self) {
+        if let Ok(info) = self.cx.hold.info().await {
+            self.at_the_desk(info.desk);
+        }
+        self.describe();
         loop {
             tokio::select! {
                 news = self.news.recv() => match news {
@@ -179,96 +312,336 @@ impl Task {
                     Some(News::Size(size)) => self.resized(size),
                     Some(News::Desk(desk)) => self.at_the_desk(desk),
                     Some(News::Typed(_)) => {}
-                    Some(News::Ended) | None => break,
+                    Some(News::Ended) => break self.cx.hub.ended(&self.cx.session),
+                    // The holder is gone without a word, for example because the computer stops.
+                    None => break self.cx.hub.lost(&self.cx.session),
                 },
                 mail = self.mail.recv() => match mail {
                     Some(mail) => self.mail(mail).await,
                     None => break,
                 },
+                () = self.wake.notified() => self.woken(),
                 () = at(self.look) => {
                     self.look = None;
                     self.look_in_front().await;
                 }
-                () = at(self.save) => {
-                    self.save = None;
-                    self.save().await;
-                }
+                () = at(self.save) => self.save().await,
+                () = at(self.leave) => self.leave().await,
+                () = at(self.startup_at) => self.start_program().await,
             }
         }
-        self.cx.hub.ended(&self.cx.session);
     }
 
     fn front(&mut self) -> &mut Front {
         self.over.as_mut().unwrap_or(&mut self.shell)
     }
 
+    fn is_agent(&self) -> bool {
+        matches!(self.over, Some(Front::Claude(_)))
+    }
+
     async fn output(&mut self, offset: u64, bytes: &[u8]) {
+        let end = offset + bytes.len() as u64;
         let marks = self.view.output(bytes);
-        // The shell needs its own marks even when a program is in front of it.
-        if let Some(over) = &mut self.over {
-            over.output(&self.cx, &self.view, offset, bytes, &marks);
-            if !marks.is_empty() {
-                self.shell.output(&self.cx, &self.view, offset, &[], &marks);
+        // The shell needs its own marks even when a program is in front of it, and the output too
+        // unless the program is an agent.
+        let agent = self.is_agent();
+        match &mut self.over {
+            Some(over) => {
+                over.output(&self.cx, &self.view, offset, bytes, &marks);
+                let shown: &[u8] = if agent { &[] } else { bytes };
+                if !shown.is_empty() || !marks.is_empty() {
+                    self.shell.output(&self.cx, &self.view, offset, shown, &marks);
+                }
             }
-        } else {
-            self.shell.output(&self.cx, &self.view, offset, bytes, &marks);
+            None => self.shell.output(&self.cx, &self.view, offset, bytes, &marks),
         }
-        self.place(&marks);
+        self.marks(&marks);
         let replies = self.view.replies();
-        if !self.desk.window && !replies.is_empty() {
+        if !self.desk.window && !replies.is_empty() && end > self.old {
             let _ = self.cx.type_in(&replies).await;
         }
         let now = Instant::now();
-        self.look.get_or_insert(now + LOOK);
-        self.save.get_or_insert(now + SAVE);
+        let after_pause = now.duration_since(self.last_output) > PAUSE;
+        self.last_output = now;
+        if after_pause {
+            self.cx.hub.update(&self.cx.session, |live| live.info.active = self::now());
+        }
+        if after_pause || !marks.is_empty() || self.view.full_screen() != self.full_screen {
+            self.look.get_or_insert(now + LOOK);
+        }
+        if self.startup.is_some() && !self.marked {
+            self.startup_at = Some(now + PROMPT);
+        }
+        self.changed();
     }
 
-    /// The folder and the title, for the list of sessions.
-    fn place(&mut self, marks: &[Marked]) {
-        use crate::term::Mark;
+    /// What the shell's marks say about the session.
+    fn marks(&mut self, marks: &[Marked]) {
         for marked in marks {
-            if let Mark::Folder(folder) = &marked.mark {
-                self.cx.hub.update(&self.cx.session, |session| session.folder.clone_from(folder));
+            match &marked.mark {
+                Mark::Started { line } => {
+                    self.marked = true;
+                    let line = line.as_deref().unwrap_or_default();
+                    let line = line.lines().next().unwrap_or_default().trim().to_owned();
+                    let since = now();
+                    self.cx.hub.update(&self.cx.session, |live| {
+                        live.state = SessionState::Working { since };
+                        live.line.clone_from(&line);
+                        live.info.active = since;
+                        live.restored = false;
+                    });
+                    self.command =
+                        Some(Running { line, since: Instant::now(), interactive: false });
+                    self.tries = 3;
+                    self.describe();
+                }
+                Mark::Ended { exit } => {
+                    if let Some(command) = self.command.take() {
+                        self.command_ended(&command, exit.is_some_and(|exit| exit != 0));
+                    }
+                }
+                Mark::Prompt => {
+                    self.marked = true;
+                    self.command = None;
+                    self.cx.hub.update(&self.cx.session, |live| {
+                        if matches!(
+                            live.state,
+                            SessionState::Working { .. } | SessionState::Unknown
+                        ) {
+                            live.state = SessionState::Idle;
+                        }
+                    });
+                    self.describe();
+                }
+                Mark::Ready => {
+                    self.marked = true;
+                    if self.startup.is_some() {
+                        // The line editor reads in a moment.
+                        self.startup_at = Some(Instant::now() + Duration::from_millis(50));
+                    }
+                }
+                Mark::Folder(folder) => {
+                    self.cx
+                        .hub
+                        .update(&self.cx.session, |live| live.info.folder.clone_from(folder));
+                }
+                Mark::Title(_) | Mark::Bell | Mark::FullScreen(_) => {}
             }
         }
+    }
+
+    fn command_ended(&mut self, command: &Running, failed: bool) {
+        let quiet = command.interactive || self.view.full_screen();
+        let long = command.since.elapsed() >= FINISHED;
+        let line = match (quiet, failed, long) {
+            (false, true, _) => format!("{} failed", short(&command.line)),
+            (false, false, true) => format!("{} finished", short(&command.line)),
+            _ => String::new(),
+        };
+        let at = now();
+        self.cx.hub.update(&self.cx.session, |live| {
+            live.state = if long && !quiet {
+                SessionState::Finished { at, failed }
+            } else {
+                SessionState::Idle
+            };
+            live.line = line;
+            live.info.active = at;
+        });
     }
 
     fn resized(&mut self, size: TermSize) {
         self.size = size;
         self.view.size(size);
-        self.cx.hub.update(&self.cx.session, |session| session.size = size);
+        self.cx.hub.update(&self.cx.session, |live| live.info.size = size);
+        self.changed();
     }
 
     fn at_the_desk(&mut self, desk: Desk) {
         self.desk = desk;
-        self.cx.hub.update(&self.cx.session, |session| session.window = desk.window);
+        self.cx.hub.update(&self.cx.session, |live| {
+            live.info.window = desk.window;
+            live.desk = desk;
+        });
+        self.consider_leaving();
+    }
+
+    /// Something changed that was not in the output: an item, a state, who looks.
+    fn woken(&mut self) {
+        let dirty = self
+            .cx
+            .hub
+            .live(&self.cx.session, |live| std::mem::take(&mut live.dirty))
+            .unwrap_or_default();
+        if dirty {
+            self.changed();
+        }
+        self.consider_leaving();
+    }
+
+    fn changed(&mut self) {
+        let now = Instant::now();
+        let latest = *self.unsaved.get_or_insert(now) + UNSAVED;
+        self.save = Some((now + QUIET).min(latest));
+    }
+
+    fn consider_leaving(&mut self) {
+        let unwatched = self.from_window
+            && !self.desk.window
+            && self.cx.hub.lookers(&self.cx.session).is_empty();
+        match unwatched {
+            true => {
+                self.leave.get_or_insert(Instant::now() + LEAVE);
+            }
+            false => self.leave = None,
+        }
+    }
+
+    /// The window has been closed for a while.
+    async fn leave(&mut self) {
+        self.leave = None;
+        let Ok(info) = self.cx.hold.info().await else { return };
+        // With anything else in it, or when in doubt, it stays.
+        if info.alone && !info.desk.window && self.cx.hub.lookers(&self.cx.session).is_empty() {
+            let _ = self.cx.hold.close().await;
+        }
+    }
+
+    /// Types the program that this session was started for.
+    async fn start_program(&mut self) {
+        self.startup_at = None;
+        if let Some(line) = self.startup.take() {
+            let _ = self.cx.type_in(format!("{line}\r").as_bytes()).await;
+        }
     }
 
     async fn look_in_front(&mut self) {
         let Ok(info) = self.cx.hold.info().await else { return };
-        let program = system::program(info.front).filter(|program| program.pid != info.shell);
-        if program == self.program {
+        let program = (info.front != 0 && info.front != info.shell)
+            .then(|| system::program(info.front))
+            .flatten()
+            .filter(|program| program.pid != info.shell);
+        let full_screen = self.view.full_screen();
+        if program.is_none() && self.command.is_some() && self.tries > 0 {
+            // The shell marks a command before its program has taken the terminal.
+            self.tries -= 1;
+            let wait = [2000, 500, 200][usize::from(self.tries)];
+            self.look = Some(Instant::now() + Duration::from_millis(wait));
+        }
+        let same = program == self.program;
+        if same && (full_screen == self.full_screen || self.is_agent()) {
+            self.full_screen = full_screen;
             return;
         }
-        self.over = program.as_ref().and_then(|program| agents::for_program(&self.cx, program));
-        self.program = program;
-        self.number += 1;
-        let number = self.number;
-        let app = self.program.as_ref().and_then(agents::apps::known).map(|app| app.id.to_owned());
-        self.cx.hub.update(&self.cx.session, |session| {
-            session.app = app;
-            session.front = number;
+        self.full_screen = full_screen;
+        let had = self.over.is_some();
+        self.over = program
+            .as_ref()
+            .and_then(|program| agents::for_program(&self.cx, program, full_screen));
+        if !same {
+            self.program = program;
+            self.number += 1;
+            if had {
+                self.cx.commands(Vec::new());
+                self.cx.can_queue(false);
+            }
+        }
+        self.settle();
+        self.describe();
+        match &mut self.over {
+            Some(over) => {
+                let name = self.program.as_ref().map(|program| program.name.as_str());
+                if self.resume.as_ref().is_some_and(|(before, _)| Some(before.as_str()) == name)
+                    && let Some((_, blob)) = self.resume.take()
+                {
+                    over.restore(&self.cx, &blob);
+                }
+                over.shown(&self.cx, &self.view);
+            }
+            None if had => self.shell.shown(&self.cx, &self.view),
+            None => {}
+        }
+        self.consider_leaving();
+        self.changed();
+    }
+
+    /// The state after another program came in front. An agent's module says more itself.
+    fn settle(&mut self) {
+        let known = self.program.as_ref().and_then(agents::apps::known);
+        let waits_for_person =
+            self.is_agent() || known.is_some() || (self.program.is_some() && self.full_screen);
+        if waits_for_person && let Some(command) = &mut self.command {
+            command.interactive = true;
+        }
+        let marked = self.marked;
+        let running = self.program.is_some();
+        self.cx.hub.update(&self.cx.session, |live| {
+            let works = matches!(live.state, SessionState::Working { .. });
+            if waits_for_person {
+                live.state = SessionState::Idle;
+                live.line.clear();
+            } else if !marked && running && !works {
+                // Without marks, a program in front is all that we know about work being done.
+                live.state = SessionState::Working { since: now() };
+            } else if !running && (works && !marked || live.state == SessionState::Unknown) {
+                live.state = SessionState::Idle;
+            }
         });
+    }
+
+    /// The name, the program and the front number, as the phones see them.
+    fn describe(&mut self) {
+        let known = self.program.as_ref().and_then(agents::apps::known);
+        let app = match (&self.program, known) {
+            (None, _) => Some("shell".to_owned()),
+            (Some(_), app) => app.map(|app| app.id.to_owned()),
+        };
+        let title = match (known, &self.command, &self.program) {
+            (Some(app), ..) => app.name.to_owned(),
+            (None, Some(command), _) if !command.line.is_empty() => short(&command.line),
+            (None, _, Some(program)) => program.name.clone(),
+            _ => shell_name(),
+        };
+        let kind = match known {
+            Some(app) if app.agent => SessionKind::Agent,
+            _ if self.view.full_screen() => SessionKind::Screen,
+            _ => SessionKind::Shell,
+        };
+        let number = self.number;
+        self.cx.hub.update(&self.cx.session, |live| {
+            live.info.app = app;
+            live.info.title = title;
+            live.info.front = number;
+        });
+        self.cx.kind(kind);
     }
 
     /// Leaves what the next main process needs with the session.
     async fn save(&mut self) {
-        let _ = self.cx.hold.stash("view", self.view.snapshot()).await;
-        if let Some(blob) = self.shell.stash() {
-            let _ = self.cx.hold.stash("shell", blob).await;
-        }
-        if let Some(blob) = self.over.as_ref().and_then(Front::stash) {
-            let _ = self.cx.hold.stash("over", blob).await;
+        self.save = None;
+        self.unsaved = None;
+        let command = self.command.as_ref().map(|command| {
+            let ago = command.since.elapsed().as_millis() as u64;
+            (command.line.clone(), now().saturating_sub(ago))
+        });
+        let over = match (&self.over, &self.program) {
+            (Some(over), Some(program)) => over.stash().map(|blob| (program.name.clone(), blob)),
+            // Not looked yet: keep what was left for it.
+            _ => self.resume.clone(),
+        };
+        let parts = stash::Parts {
+            offset: self.view.offset(),
+            size: self.size,
+            front: self.number,
+            marked: self.marked,
+            command,
+            snapshot: self.view.snapshot(),
+            shell: self.shell.stash(),
+            over,
+        };
+        if let Some(blob) = self.cx.hub.pack(&self.cx.session, parts) {
+            let _ = self.cx.hold.stash(stash::NAME, blob).await;
         }
     }
 
@@ -296,6 +669,10 @@ impl Task {
                 };
                 let _ = done.send(got);
             }
+            Mail::Save(done) => {
+                self.save().await;
+                let _ = done.send(());
+            }
         }
     }
 
@@ -303,6 +680,7 @@ impl Task {
         if front != self.number {
             return agents::no(Why::NotNow, "Another program is in front now.");
         }
+        self.cx.hub.update(&self.cx.session, |live| live.restored = false);
         let cx = self.cx.clone();
         let module = self.over.as_mut().unwrap_or(&mut self.shell);
         match act {
@@ -327,6 +705,19 @@ impl Task {
             Err(hold::Closed) => agents::no(Why::Gone, "This session has ended."),
         }
     }
+}
+
+/// The start of a command line, short enough for a list.
+fn short(line: &str) -> String {
+    match line.char_indices().nth(40) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.to_owned(),
+    }
+}
+
+fn shell_name() -> String {
+    let shell = system::login_shell();
+    shell.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 async fn at(when: Option<Instant>) {

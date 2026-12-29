@@ -3,12 +3,14 @@
 //! The conversation of one session: items by id, in order, each with a revision.
 
 use kr_wire::{Event, Item};
+use serde::{Deserialize, Serialize};
 
 /// Older items are dropped. An agent's transcript still has them.
 const KEEP: usize = 2000;
 /// How many a phone gets at once when it opens a session.
 const FIRST: usize = 120;
 
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Talk {
     epoch: String,
     rev: u64,
@@ -22,6 +24,28 @@ impl Talk {
     /// and couldn't read the old ones back.
     pub fn new(epoch: String) -> Talk {
         Talk { epoch, rev: 0, place: 0, items: Vec::new() }
+    }
+
+    /// Goes on after the main process restarted. A phone may have revisions that were not saved, so
+    /// the next ones must be higher than any of them.
+    pub fn resume(&mut self) {
+        self.rev += 1 << 32;
+    }
+
+    /// The same items as a new conversation, after some that came in between were lost.
+    pub fn again(mut self, epoch: String) -> Talk {
+        self.epoch = epoch;
+        self
+    }
+
+    /// The same without the oldest half, for when it is too big to keep with the session. Nothing
+    /// when there is nothing left to drop.
+    pub fn newest_half(mut self) -> Option<Talk> {
+        if self.items.is_empty() {
+            return None;
+        }
+        self.items.drain(..self.items.len().div_ceil(2));
+        Some(self)
     }
 
     /// Adds an item, or replaces the one with the same id in its old place.

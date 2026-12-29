@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Finding holders and giving each session its task, new ones and ones that ran before the main
+//! process did.
+
+use super::session::{Cx, Mail, Start, Task, now};
+use super::{Hub, Live, stash, talk};
+use crate::hold::{Client, From, Screen};
+use crate::term::View;
+use crate::{paths, system};
+use kr_wire::{Session, SessionKind, SessionState, What};
+use std::sync::Arc;
+use tokio::sync::{Notify, mpsc};
+
+/// What is known about a session before its holder is there.
+#[derive(Default)]
+pub struct Pending {
+    /// Typed at its first prompt.
+    pub startup: Option<String>,
+    /// Said first in its conversation.
+    pub note: Option<String>,
+    pub restored: bool,
+    pub number: u32,
+}
+
+/// Every holder that has a socket.
+pub async fn all(hub: &Arc<Hub>) {
+    let Ok(sockets) = std::fs::read_dir(paths::sockets()) else { return };
+    for socket in sockets.flatten() {
+        if let Some(id) = socket.file_name().to_str() {
+            attach(hub, id).await;
+        }
+    }
+}
+
+/// True if the session is there now.
+pub async fn attach(hub: &Arc<Hub>, id: &str) -> bool {
+    let _one_at_a_time = hub.attaching.lock().await;
+    if hub.session(id).is_some() {
+        return true;
+    }
+    let socket = paths::session_socket(id);
+    if hub.has_ended(id) || id.is_empty() || id.contains(['/', '\\', '.']) || !socket.exists() {
+        return false;
+    }
+    let screen = || Screen { id: "main".to_owned(), size: None };
+    // Once to ask where to go on, and then from there.
+    let (info, left) = {
+        let Ok((client, _)) = Client::attach(id, screen(), From::Now).await else {
+            forget_dead(id);
+            return false;
+        };
+        let Ok(info) = client.info().await else { return false };
+        let left = client.stashed(stash::NAME).await.ok().flatten();
+        (info, left.and_then(|blob| stash::unpack(&blob)))
+    };
+    let from = left.as_ref().map_or(From::Start, |left| From::Offset(left.offset));
+    let Ok((client, news)) = Client::attach(id, screen(), from).await else { return false };
+
+    let pending = hub.take_pending(id);
+    let entry = hub.entry(id);
+    let shell = system::folder_of(info.shell).map(|folder| folder.to_string_lossy().into_owned());
+    let folder = shell
+        .or_else(|| entry.as_ref().map(|entry| entry.folder.clone()))
+        .unwrap_or_else(|| paths::home().to_string_lossy().into_owned());
+    let (view, mut conversation, kept, resumed, lost) = match left {
+        Some(mut left) => {
+            left.kept.talk.resume();
+            let lost = info.first > left.offset;
+            (
+                View::restore(left.size, left.offset, &left.snapshot),
+                left.kept.talk,
+                Some((
+                    left.kept.state,
+                    left.kept.line,
+                    left.kept.title,
+                    left.kept.active,
+                    left.kept.number,
+                )),
+                Some(left.resumed),
+                lost,
+            )
+        }
+        None => {
+            let view = View::new(info.size, info.first);
+            (view, talk::Talk::new(epoch()), None, None, false)
+        }
+    };
+    if lost {
+        conversation = conversation.again(epoch());
+    }
+    let (state, line, title, active, number) =
+        kept.unwrap_or((SessionState::Idle, String::new(), String::new(), now(), 0));
+    let number = [pending.number, entry.as_ref().map_or(0, |entry| entry.number), number]
+        .into_iter()
+        .find(|number| *number != 0)
+        .unwrap_or(0);
+    let restored = pending.restored || entry.as_ref().is_some_and(|entry| entry.restored);
+    let session = Session {
+        id: id.to_owned(),
+        title,
+        app: Some("shell".to_owned()),
+        front: resumed.as_ref().map_or(1, |resumed| resumed.front),
+        folder: folder.clone(),
+        state,
+        line: line.clone(),
+        kind: SessionKind::Shell,
+        window: info.desk.window,
+        size: info.size,
+        started: info.started,
+        active,
+        commands: Vec::new(),
+        can_queue: false,
+    };
+    let (mail, letters) = mpsc::channel(64);
+    let wake = Arc::new(Notify::new());
+    hub.add(Live {
+        info: session,
+        state,
+        line,
+        talk: conversation,
+        screen: None,
+        mail,
+        wake: wake.clone(),
+        dirty: false,
+        lookers: Vec::new(),
+        desk: info.desk,
+        number,
+        from_window: info.from_window,
+        restored,
+    });
+    let cx = Cx::new(hub.clone(), id.to_owned(), client);
+    if let Some(note) = pending.note {
+        cx.put("restarted", What::Note { text: note, bad: false });
+    }
+    if lost {
+        let text = "Some of what happened while KalaReach restarted isn't shown here.".to_owned();
+        cx.put(format!("lost-{}", now()), What::Note { text, bad: false });
+    }
+    let start = Start {
+        view,
+        size: info.size,
+        old: info.next,
+        from_window: info.from_window,
+        resumed,
+        startup: pending.startup,
+    };
+    tokio::spawn(Task::new(cx, news, letters, wake, start).run());
+    if info.from_window && !restored {
+        replace_restored(hub, id, &folder);
+    }
+    true
+}
+
+/// A window that opens where a restored session is takes its place, because macOS opens its own
+/// windows again after a restart too.
+fn replace_restored(hub: &Arc<Hub>, new: &str, folder: &str) {
+    if let Some(mail) = hub.unused_restored(folder, new) {
+        let (done, _) = tokio::sync::oneshot::channel();
+        let _ = mail.try_send(Mail::Close { done });
+    }
+}
+
+/// A socket that nothing answers on: its holder was killed.
+#[cfg(unix)]
+fn forget_dead(id: &str) {
+    let socket = paths::session_socket(id);
+    if std::os::unix::net::UnixStream::connect(&socket)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+    {
+        let _ = std::fs::remove_file(socket);
+    }
+}
+
+#[cfg(not(unix))]
+fn forget_dead(_id: &str) {}
+
+/// A name for a conversation whose revisions start from the beginning.
+fn epoch() -> String {
+    system::random::<8>().iter().map(|byte| format!("{byte:02x}")).collect()
+}

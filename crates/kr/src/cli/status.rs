@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! `kr status`: is it on, which phones can get in, what runs here, and what waits for an answer.
+
+use super::out::{self, Tone, clean, paint};
+use crate::hub::client::Main;
+use crate::hub::{FromMain, Listed, Status, ToMain, now};
+use crate::paths;
+use kr_wire::{Phone, SessionState};
+use std::fmt::Write;
+use std::process::ExitCode;
+
+pub fn run(args: &[String]) -> ExitCode {
+    let details = args.iter().any(|arg| arg == "--details");
+    match fetch() {
+        Ok(status) => {
+            print!("{}", draw(&status, details, now(), out::colours()));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("KalaReach is off. {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub fn fetch() -> anyhow::Result<Status> {
+    let mut main = Main::start()?;
+    match main.ask(&ToMain::Status)? {
+        FromMain::Status { status } => Ok(status),
+        _ => anyhow::bail!("It answered with something that this version can't read."),
+    }
+}
+
+fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
+    let mut text = String::new();
+    let machine = &status.machine;
+    let on = paint("on", Tone::Good, colours);
+    let _ = writeln!(text, "KalaReach is {on} on {}.", clean(&machine.name));
+
+    if status.phones.is_empty() {
+        let _ = writeln!(text, "\nNo phone can get in yet. Type kr pair to add one.");
+    } else {
+        let _ = writeln!(text, "\nPhones that can get in");
+        let names: Vec<String> = status.phones.iter().map(|phone| clean(&phone.name)).collect();
+        let width = names.iter().map(|name| name.chars().count()).max().unwrap_or(0).min(40);
+        for (phone, name) in status.phones.iter().zip(&names) {
+            let seen = paint(&seen(phone, now), Tone::Faint, colours);
+            let _ = writeln!(text, "  {name:width$}   {seen}");
+        }
+    }
+
+    if status.sessions.is_empty() {
+        let _ = writeln!(text, "\nNothing runs here. Type kr for a new session.");
+    } else {
+        let _ = writeln!(text, "\nSessions");
+        let rows: Vec<[String; 4]> =
+            status.sessions.iter().map(|listed| row(listed, &machine.home, now)).collect();
+        let width =
+            |column: usize| rows.iter().map(|row| row[column].chars().count()).max().unwrap_or(0);
+        let (number, title, folder) = (width(0), width(1), width(2));
+        for (listed, row) in status.sessions.iter().zip(&rows) {
+            let [n, t, f, state] = row;
+            let state = paint(state, tone(listed.session.state), colours);
+            let _ = writeln!(text, "  {n:>number$}  {t:title$}  {f:folder$}  {state}");
+            if details {
+                let session = &listed.session;
+                let window = if session.window { "in a window" } else { "no window" };
+                let more = format!(
+                    "started {} ago, {window}, {}x{}, id {}",
+                    out::length(now.saturating_sub(session.started)),
+                    session.size.cols,
+                    session.size.rows,
+                    session.id,
+                );
+                let _ = writeln!(text, "  {:number$}  {}", "", paint(&more, Tone::Faint, colours));
+            }
+        }
+    }
+
+    let waits = status
+        .sessions
+        .iter()
+        .find(|listed| matches!(listed.session.state, SessionState::NeedsYou { .. }));
+    if let Some(waits) = waits {
+        let n = waits.number;
+        let _ = writeln!(text, "\nAnswer on your phone, or here with kr open {n}.");
+    }
+    if details {
+        let _ = writeln!(text, "\nkr {} on {}", machine.version, clean(&machine.system));
+        if !machine.id.is_empty() {
+            let _ = writeln!(text, "This computer's key: {}", machine.id);
+        }
+        let _ = writeln!(text, "Log: {}", paths::log().display());
+    }
+    text
+}
+
+fn row(listed: &Listed, home: &str, now: u64) -> [String; 4] {
+    let session = &listed.session;
+    let line = clean(&session.line);
+    let ago = |since: u64| out::length(now.saturating_sub(since));
+    let state = match session.state {
+        SessionState::Idle if line.is_empty() => format!("quiet for {}", ago(session.active)),
+        SessionState::Idle => format!("{line}, {} ago", ago(session.active)),
+        SessionState::Working { since } => format!("working for {}", ago(since)),
+        SessionState::NeedsYou { since } => {
+            let what = line.strip_prefix("Waits for you: ").unwrap_or(&line);
+            format!("needs you for {}: {what}", ago(since))
+        }
+        SessionState::Finished { at, failed } => {
+            let how = if failed { "failed" } else { "finished" };
+            format!("{how} {} ago", ago(at))
+        }
+        SessionState::Unknown => format!("started {} ago", ago(session.started)),
+    };
+    [
+        listed.number.to_string(),
+        out::fit(&clean(&session.title), 24),
+        out::fit(&out::folder(&clean(&session.folder), home), 32),
+        out::fit(&state, 60),
+    ]
+}
+
+fn tone(state: SessionState) -> Tone {
+    match state {
+        SessionState::NeedsYou { .. } => Tone::Look,
+        SessionState::Finished { failed: true, .. } => Tone::Bad,
+        SessionState::Finished { .. } => Tone::Good,
+        SessionState::Idle => Tone::Faint,
+        _ => Tone::Plain,
+    }
+}
+
+fn seen(phone: &Phone, now: u64) -> String {
+    match phone.seen {
+        _ if phone.here => "connected now".to_owned(),
+        Some(seen) => format!("last here {} ago", out::length(now.saturating_sub(seen))),
+        None => format!("added {} ago", out::length(now.saturating_sub(phone.paired))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_wire::{Machine, MachineSettings, Os, Session, SessionKind, TermSize};
+
+    const NOW: u64 = 100_000_000_000;
+
+    fn session(title: &str, folder: &str, state: SessionState, line: &str) -> Session {
+        Session {
+            id: "a1b2c3d4e5f6".to_owned(),
+            title: title.to_owned(),
+            app: None,
+            front: 1,
+            folder: folder.to_owned(),
+            state,
+            line: line.to_owned(),
+            kind: SessionKind::Shell,
+            window: true,
+            size: TermSize { cols: 120, rows: 40 },
+            started: NOW - 7_200_000,
+            active: NOW - 90_000,
+            commands: Vec::new(),
+            can_queue: false,
+        }
+    }
+
+    #[test]
+    fn one_phone_and_three_sessions() {
+        let needs = SessionState::NeedsYou { since: NOW - 40_000 };
+        let working = SessionState::Working { since: NOW - 180_000 };
+        let status = Status {
+            machine: Machine {
+                id: String::new(),
+                name: "Studio Mac".to_owned(),
+                os: Os::Mac,
+                system: "macOS 27.2".to_owned(),
+                version: "0.1.0".to_owned(),
+                home: "/Users/riley".to_owned(),
+                can_show_windows: true,
+                updating: false,
+                settings: MachineSettings::default(),
+            },
+            sessions: vec![
+                Listed {
+                    number: 1,
+                    session: session(
+                        "Claude Code",
+                        "/Users/riley/code/shop",
+                        needs,
+                        "Waits for you: npm install",
+                    ),
+                },
+                Listed {
+                    number: 2,
+                    session: session("cargo build", "/Users/riley/code/kr", working, "cargo build"),
+                },
+                Listed {
+                    number: 3,
+                    session: session("zsh", "/Users/riley", SessionState::Idle, ""),
+                },
+            ],
+            asks: Vec::new(),
+            phones: vec![Phone {
+                id: "p".to_owned(),
+                name: "Riley's iPhone".to_owned(),
+                paired: NOW - 259_200_000,
+                seen: Some(NOW),
+                here: true,
+                this: false,
+            }],
+        };
+        let expected = "\
+KalaReach is on on Studio Mac.
+
+Phones that can get in
+  Riley's iPhone   connected now
+
+Sessions
+  1  Claude Code  ~/code/shop  needs you for 40 s: npm install
+  2  cargo build  ~/code/kr    working for 3 min
+  3  zsh          ~            quiet for 1 min
+
+Answer on your phone, or here with kr open 1.
+";
+        assert_eq!(draw(&status, false, NOW, false), expected);
+    }
+}

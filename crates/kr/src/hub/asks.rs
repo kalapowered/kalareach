@@ -40,6 +40,15 @@ pub struct Asks {
 }
 
 impl Asks {
+    /// The one that has waited longest in this session.
+    pub fn waiting(&self, session: &str) -> Option<&Ask> {
+        self.open
+            .values()
+            .map(|(ask, _)| ask)
+            .filter(|ask| ask.session == session)
+            .min_by_key(|ask| ask.since)
+    }
+
     pub fn open(&self) -> Vec<Ask> {
         let mut asks: Vec<Ask> = self.open.values().map(|(ask, _)| ask.clone()).collect();
         asks.sort_by_key(|ask| ask.since);
@@ -79,22 +88,24 @@ impl Hub {
     pub fn ask(self: &Arc<Self>, ask: Ask) -> AskTicket {
         let (send, receive) = oneshot::channel();
         let id = ask.id.clone();
+        let session = ask.session.clone();
         self.state().asks.open.insert(id.clone(), (ask.clone(), Some(send)));
         self.send(Event::Ask { ask });
+        self.update(&session, |_| {});
         AskTicket { hub: self.clone(), id, reply: Some(receive) }
     }
 
     /// Only the first call for an ask counts.
     fn ask_over(&self, id: &str, over: AskOver) {
         let mut state = self.state();
-        if state.asks.open.remove(id).is_none() {
-            return;
-        }
+        let Some((ask, _)) = state.asks.open.remove(id) else { return };
         state.asks.over.push((id.to_owned(), over.clone()));
         if state.asks.over.len() > 200 {
             state.asks.over.remove(0);
         }
         self.send(Event::AskOver { ask: id.to_owned(), over });
+        drop(state);
+        self.update(&ask.session, |_| {});
     }
 
     pub(super) async fn answer(&self, who: &Who, id: &str, answer: Answer) -> Got {

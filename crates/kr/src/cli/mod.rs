@@ -3,20 +3,93 @@
 //! What a person types, and what they read. Every line is for somebody who has never seen
 //! KalaReach. More detail goes behind `--details`.
 
+mod hook;
+mod out;
+mod phones;
+mod sessions;
+mod status;
+
+use crate::{hold, hub, setup, system, update, window};
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
+const HELP: &str = "\
+KalaReach: your terminals, on your phone.
+
+  kr                     a new session in this terminal
+  kr status              what runs here, and which phones can get in
+  kr pair                add a phone
+  kr remove <phone>      take a phone's access away
+  kr open <session>      show a running session in this terminal
+  kr close <session>     end a session and what runs in it
+  kr update              get the newest version
+  kr uninstall           remove KalaReach from this computer
+  kr help                this list
+
+Sessions and phones have numbers in `kr status`.
+";
+
 pub fn run() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let rest = args.get(1..).unwrap_or_default();
-    match args.first().map(String::as_str) {
-        Some("--version") => {
-            println!("kr {}", crate::update::VERSION);
+    let mut args = std::env::args().skip(1);
+    let command = args.next();
+    let rest: Vec<String> = args.collect();
+    match command.as_deref() {
+        None => bare(),
+        Some("main") => hub::main(),
+        Some("hold") => hold::run(),
+        Some("window") => {
+            prepare();
+            window::run(&rest)
+        }
+        Some("new") => {
+            system::remember_terminal();
+            update::nudge();
+            window::new(&rest)
+        }
+        Some("hook") => hook::run(&rest),
+        Some("status") => status::run(&rest),
+        Some("pair") => phones::pair(),
+        Some("remove") => phones::remove(&rest),
+        Some("open") => sessions::open(&rest),
+        Some("close") => sessions::close(&rest),
+        Some("update") => update::command(&rest),
+        Some("selftest") => update::selftest(),
+        Some("setup") => setup::run(&rest),
+        Some("uninstall") => setup::uninstall(&rest),
+        Some("help" | "--help" | "-h") => {
+            print!("{HELP}");
             ExitCode::SUCCESS
         }
-        Some("setup") => crate::setup::run(rest),
-        Some("uninstall") => crate::setup::uninstall(rest),
-        Some("update") => crate::update::command(rest),
-        Some("selftest") => crate::update::selftest(),
-        _ => ExitCode::SUCCESS,
+        Some("version" | "--version" | "-V") => {
+            println!("kr {}", update::VERSION);
+            ExitCode::SUCCESS
+        }
+        Some(other) => {
+            eprintln!(
+                "kr has no command \"{}\". Type kr help to see the ones it has.",
+                out::clean(other)
+            );
+            ExitCode::from(2)
+        }
     }
+}
+
+/// `kr` alone.
+fn bare() -> ExitCode {
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if window::inside() || !terminal {
+        return status::run(&[]);
+    }
+    prepare();
+    window::here()
+}
+
+/// What a window does beside showing its session. Nobody waits for it.
+fn prepare() {
+    system::remember_terminal();
+    update::nudge();
+    // Without a service that keeps it running, the first window starts the main process.
+    std::thread::spawn(|| {
+        let _ = system::ensure_main();
+    });
 }

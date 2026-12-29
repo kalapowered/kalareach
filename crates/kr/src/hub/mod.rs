@@ -8,17 +8,39 @@
 //! program in front.
 
 mod asks;
+mod attach;
 mod call;
+pub mod client;
+mod list;
+mod log;
+mod proto;
+mod run;
+#[cfg(unix)]
+mod serve;
 mod session;
+mod settings;
+mod start;
+mod stash;
 mod talk;
 
 pub use asks::{AskTicket, Reply};
-pub use session::{Act, Cx, Hook, Mail};
+pub use proto::{FromMain, Listed, Status, ToMain};
+pub use run::main;
+pub use session::{Act, Cx, Hook, HookReply, Mail, now};
 
-use kr_wire::{Ask, Call, Event, Got, InstalledApp, Item, Machine, Session};
+use crate::hold::Desk;
+use crate::link::Link;
+use crate::system;
+use kr_wire::{
+    Ask, AskWhat, Call, Event, Got, InstalledApp, Item, Machine, ScreenText, Session, SessionKind,
+    SessionState, TermSize,
+};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard};
-use tokio::sync::{broadcast, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
+use tokio::sync::{Notify, broadcast, mpsc, oneshot};
+use tokio::time::timeout;
 
 /// Who does something: a phone, or somebody at this machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +52,14 @@ pub enum Who {
 pub struct Hub {
     state: Mutex<State>,
     changes: broadcast::Sender<Event>,
+    /// The connection to the phones, once it is there.
+    link: OnceLock<Link>,
+    /// The list of open sessions changed and has to be written.
+    list: Notify,
+    /// The computer or the service stops. What is open now is what comes back.
+    frozen: AtomicBool,
+    /// One holder at a time is taken in.
+    attaching: tokio::sync::Mutex<()>,
 }
 
 struct State {
@@ -37,14 +67,72 @@ struct State {
     apps: Vec<InstalledApp>,
     sessions: BTreeMap<String, Live>,
     asks: asks::Asks,
+    /// Folders that sessions were in, the newest first.
+    recent: Vec<String>,
+    /// Sessions that are about to start.
+    pending: BTreeMap<String, attach::Pending>,
+    /// What `sessions.json` said when the main process started.
+    before: Vec<list::Entry>,
+    /// Sessions whose holder went without a word. They stay in the list until the next reboot.
+    lost: Vec<list::Entry>,
+    /// The last sessions that ended. Their holders linger for a moment and are not taken in again.
+    ended: Vec<String>,
 }
 
 /// A session that runs now.
 struct Live {
+    /// What the phones see of it.
     info: Session,
+    /// What it does and says by itself. An open ask goes over this.
+    state: SessionState,
+    line: String,
     talk: talk::Talk,
+    /// The text of a full-screen program.
+    screen: Option<ScreenText>,
     /// To its task.
     mail: mpsc::Sender<session::Mail>,
+    /// Wakes its task when something changed that it has to know about.
+    wake: Arc<Notify>,
+    /// The conversation or the state changed since it was last saved.
+    dirty: bool,
+    /// The phones that look at it now.
+    lookers: Vec<String>,
+    desk: Desk,
+    /// Its short number in `kr status`.
+    number: u32,
+    from_window: bool,
+    /// Started again after a reboot, and not used since.
+    restored: bool,
+}
+
+impl Live {
+    /// What the phones see follows from what the session does and what it waits for.
+    fn refresh(&mut self, asks: &asks::Asks) {
+        match asks.waiting(&self.info.id) {
+            Some(ask) => {
+                self.info.state = SessionState::NeedsYou { since: ask.since };
+                self.info.line = waits_for(ask);
+            }
+            None => {
+                self.info.state = self.state;
+                self.info.line.clone_from(&self.line);
+            }
+        }
+    }
+}
+
+fn waits_for(ask: &Ask) -> String {
+    match &ask.what {
+        AskWhat::Permission { detail, .. } => {
+            format!("Waits for you: {}", detail.lines().next().unwrap_or_default())
+        }
+        AskWhat::Question { questions } => {
+            let first = questions.first().map(|question| question.text.as_str());
+            format!("Asks you: {}", first.unwrap_or_default())
+        }
+        AskWhat::InTerminal { text } => text.clone(),
+        AskWhat::Unknown => "Waits for you".to_owned(),
+    }
 }
 
 /// What a phone gets when it connects.
@@ -55,6 +143,24 @@ pub struct Now {
     pub apps: Vec<InstalledApp>,
 }
 
+/// A phone that looks at a session, for as long as this is alive.
+pub struct Looking {
+    hub: Arc<Hub>,
+    session: String,
+    phone: String,
+}
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        self.hub.live(&self.session, |live| {
+            if let Some(at) = live.lookers.iter().position(|phone| *phone == self.phone) {
+                live.lookers.remove(at);
+            }
+            live.wake.notify_one();
+        });
+    }
+}
+
 impl Hub {
     pub fn new(machine: Machine) -> Arc<Hub> {
         let (changes, _) = broadcast::channel(1024);
@@ -63,8 +169,20 @@ impl Hub {
             apps: Vec::new(),
             sessions: BTreeMap::new(),
             asks: asks::Asks::default(),
+            recent: Vec::new(),
+            pending: BTreeMap::new(),
+            before: Vec::new(),
+            lost: Vec::new(),
+            ended: Vec::new(),
         };
-        Arc::new(Hub { state: Mutex::new(state), changes })
+        Arc::new(Hub {
+            state: Mutex::new(state),
+            changes,
+            link: OnceLock::new(),
+            list: Notify::new(),
+            frozen: AtomicBool::new(false),
+            attaching: tokio::sync::Mutex::new(()),
+        })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -96,9 +214,211 @@ impl Hub {
         Some(self.state().sessions.get(session)?.info.clone())
     }
 
-    /// Does what a phone or `kr` asks for. Streams (terminal, files, ports) don't come through here.
-    pub async fn call(self: &Arc<Self>, who: &Who, call: Call) -> Got {
-        call::call(self, who, call).await
+    /// The text of the full-screen program in a session.
+    pub fn screen(&self, session: &str) -> Option<ScreenText> {
+        self.state().sessions.get(session)?.screen.clone()
+    }
+
+    /// What a phone draws when it opens the terminal: an offset, the size, and escape sequences.
+    pub async fn snapshot(&self, session: &str) -> Option<(u64, TermSize, Vec<u8>)> {
+        let mail = self.state().sessions.get(session)?.mail.clone();
+        let (done, got) = oneshot::channel();
+        mail.send(Mail::Snapshot(done)).await.ok()?;
+        got.await.ok()
+    }
+
+    /// Who is at the desk of a session, and when they last typed there.
+    pub fn desk(&self, session: &str) -> Option<Desk> {
+        Some(self.state().sessions.get(session)?.desk)
+    }
+
+    /// A phone shows this session now, so it stays and needs no push about it.
+    pub fn looking(self: &Arc<Self>, session: &str, phone: &str) -> Looking {
+        self.live(session, |live| {
+            live.lookers.push(phone.to_owned());
+            live.restored = false;
+            live.wake.notify_one();
+        });
+        Looking { hub: self.clone(), session: session.to_owned(), phone: phone.to_owned() }
+    }
+
+    /// The phones that look at a session now.
+    pub fn lookers(&self, session: &str) -> Vec<String> {
+        self.state().sessions.get(session).map(|live| live.lookers.clone()).unwrap_or_default()
+    }
+
+    pub fn apps(&self) -> Vec<InstalledApp> {
+        self.state().apps.clone()
+    }
+
+    pub fn set_apps(&self, apps: Vec<InstalledApp>) {
+        let mut state = self.state();
+        if state.apps != apps {
+            state.apps.clone_from(&apps);
+            self.send(Event::Apps { apps });
+        }
+    }
+
+    pub fn machine(&self) -> Machine {
+        self.state().machine.clone()
+    }
+
+    pub fn update_machine(&self, change: impl FnOnce(&mut Machine)) {
+        let mut state = self.state();
+        let before = state.machine.clone();
+        change(&mut state.machine);
+        if state.machine != before {
+            self.send(Event::Machine { machine: state.machine.clone() });
+        }
+    }
+
+    /// Does what a phone or `kr` asks for. Streams (terminal, files, ports) don't come through
+    /// here. `key` is the request's own, the same when it is sent again.
+    pub async fn call(self: &Arc<Self>, who: &Who, call: Call, key: Option<&str>) -> Got {
+        call::call(self, who, call, key).await
+    }
+
+    /// Saves every session with its holder, before the main process ends on purpose.
+    pub async fn save_all(&self) {
+        let sessions: Vec<_> =
+            self.state().sessions.values().map(|live| live.mail.clone()).collect();
+        let mut saved = Vec::new();
+        for mail in sessions {
+            let (done, got) = oneshot::channel();
+            if mail.try_send(Mail::Save(done)).is_ok() {
+                saved.push(got);
+            }
+        }
+        let all = async {
+            for got in saved {
+                let _ = got.await;
+            }
+        };
+        let _ = timeout(Duration::from_secs(2), all).await;
+    }
+
+    fn set_link(&self, link: Link) {
+        let _ = self.link.set(link);
+    }
+
+    fn link(&self) -> Option<&Link> {
+        self.link.get()
+    }
+
+    /// Everything that `kr status` shows.
+    fn status(&self) -> Status {
+        let phones = self.link().map(Link::phones).unwrap_or_default();
+        let state = self.state();
+        let mut sessions: Vec<Listed> = state
+            .sessions
+            .values()
+            .map(|live| Listed { number: live.number, session: live.info.clone() })
+            .collect();
+        sessions.sort_by_key(|listed| listed.number);
+        Status { machine: state.machine.clone(), sessions, asks: state.asks.open(), phones }
+    }
+
+    fn remember(&self, saved: &list::Saved) {
+        let mut state = self.state();
+        state.recent.clone_from(&saved.recent);
+        state.before.clone_from(&saved.sessions);
+    }
+
+    fn entry(&self, session: &str) -> Option<list::Entry> {
+        self.state().before.iter().find(|entry| entry.id == session).cloned()
+    }
+
+    fn recent(&self) -> Vec<String> {
+        self.state().recent.clone()
+    }
+
+    /// The list of sessions as it is to be written.
+    fn listed(&self) -> list::Saved {
+        let mut state = self.state();
+        let State { sessions, recent, lost, .. } = &mut *state;
+        let mut open: Vec<list::Entry> = sessions
+            .values()
+            .map(|live| list::Entry {
+                id: live.info.id.clone(),
+                number: live.number,
+                folder: live.info.folder.clone(),
+                restored: live.restored,
+            })
+            .collect();
+        for entry in &open {
+            if !recent.contains(&entry.folder) {
+                recent.insert(0, entry.folder.clone());
+            }
+        }
+        recent.truncate(30);
+        open.extend(lost.iter().cloned());
+        list::Saved { boot: system::boot_id(), sessions: open, recent: recent.clone() }
+    }
+
+    fn pending(&self, session: &str, pending: attach::Pending) {
+        self.state().pending.insert(session.to_owned(), pending);
+    }
+
+    fn take_pending(&self, session: &str) -> attach::Pending {
+        self.state().pending.remove(session).unwrap_or_default()
+    }
+
+    fn mail_of(&self, session: &str) -> Option<mpsc::Sender<session::Mail>> {
+        Some(self.state().sessions.get(session)?.mail.clone())
+    }
+
+    fn has_window_session_in(&self, folder: &str) -> bool {
+        let state = self.state();
+        state.sessions.values().any(|live| live.from_window && live.info.folder == folder)
+    }
+
+    /// A session that was started again after a reboot, in this folder, that nobody has used.
+    fn unused_restored(&self, folder: &str, not: &str) -> Option<mpsc::Sender<session::Mail>> {
+        let mut state = self.state();
+        let live = state
+            .sessions
+            .values_mut()
+            .find(|live| live.restored && live.info.folder == folder && live.info.id != not)?;
+        live.restored = false;
+        Some(live.mail.clone())
+    }
+
+    /// The holder of a session went without saying that the shell ended. It may only have lost the
+    /// connection, so it looks again before it lets the session go.
+    fn lost(self: &Arc<Self>, session: &str) {
+        let Some(live) = self.state().sessions.remove(session) else { return };
+        let entry = list::Entry {
+            id: session.to_owned(),
+            number: live.number,
+            folder: live.info.folder,
+            restored: live.restored,
+        };
+        self.send(Event::Ended { session: session.to_owned() });
+        let (hub, session) = (self.clone(), session.to_owned());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if !attach::attach(&hub, &session).await {
+                hub.state().lost.push(entry);
+                hub.list.notify_one();
+            }
+        });
+    }
+
+    /// The blob that a session's holder keeps for the next main process.
+    fn pack(&self, session: &str, parts: stash::Parts) -> Option<Vec<u8>> {
+        let kept = {
+            let state = self.state();
+            let live = state.sessions.get(session)?;
+            stash::Kept {
+                talk: live.talk.clone(),
+                state: live.state,
+                line: live.line.clone(),
+                title: live.info.title.clone(),
+                active: live.info.active,
+                number: live.number,
+            }
+        };
+        stash::pack(&parts, kept)
     }
 
     fn send(&self, event: Event) {
@@ -106,21 +426,26 @@ impl Hub {
         let _ = self.changes.send(event);
     }
 
-    /// Changes what the phones see of a session, and tells them if something really changed.
-    fn update(&self, session: &str, change: impl FnOnce(&mut Session)) {
-        let mut state = self.state();
-        let Some(live) = state.sessions.get_mut(session) else { return };
-        let before = live.info.clone();
-        change(&mut live.info);
-        if live.info != before {
-            let session = live.info.clone();
-            self.send(Event::Session { session });
-        }
+    fn live<T>(&self, session: &str, look: impl FnOnce(&mut Live) -> T) -> Option<T> {
+        self.state().sessions.get_mut(session).map(look)
     }
 
-    fn ended(&self, session: &str) {
-        if self.state().sessions.remove(session).is_some() {
-            self.send(Event::Ended { session: session.to_owned() });
+    /// Changes a session, and tells the phones if something that they see really changed.
+    fn update(&self, session: &str, change: impl FnOnce(&mut Live)) {
+        let mut state = self.state();
+        let State { sessions, asks, .. } = &mut *state;
+        let Some(live) = sessions.get_mut(session) else { return };
+        let before = live.info.clone();
+        change(live);
+        live.refresh(asks);
+        if live.info != before {
+            live.dirty = true;
+            live.wake.notify_one();
+            if live.info.folder != before.folder {
+                self.list.notify_one();
+            }
+            let session = live.info.clone();
+            self.send(Event::Session { session });
         }
     }
 
@@ -128,6 +453,67 @@ impl Hub {
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session) else { return };
         let event = live.talk.put(session, item);
+        live.dirty = true;
+        live.wake.notify_one();
         self.send(event);
+    }
+
+    fn kind(&self, session: &str, kind: SessionKind) {
+        self.update(session, |live| {
+            live.info.kind = kind;
+            if kind != SessionKind::Screen {
+                live.screen = None;
+            }
+        });
+    }
+
+    fn put_screen(&self, session: &str, screen: ScreenText) {
+        let mut state = self.state();
+        let Some(live) = state.sessions.get_mut(session) else { return };
+        if live.screen.as_ref() == Some(&screen) {
+            return;
+        }
+        live.screen = Some(screen.clone());
+        self.send(Event::Screen { session: session.to_owned(), screen });
+    }
+
+    /// Takes a new session in. The number of one that was there before is kept if it is free.
+    fn add(&self, mut live: Live) {
+        let mut state = self.state();
+        let taken = |number| state.sessions.values().any(|other| other.number == number);
+        if live.number == 0 || taken(live.number) {
+            live.number = (1..).find(|number| !taken(*number)).unwrap_or(1);
+        }
+        live.refresh(&state.asks);
+        let session = live.info.clone();
+        state.sessions.insert(session.id.clone(), live);
+        self.send(Event::Session { session });
+        drop(state);
+        self.list.notify_one();
+    }
+
+    /// The session is over for good: the shell ended or somebody closed it.
+    fn ended(&self, session: &str) {
+        let mut state = self.state();
+        state.ended.push(session.to_owned());
+        if state.ended.len() > 100 {
+            state.ended.remove(0);
+        }
+        if state.sessions.remove(session).is_some() {
+            self.send(Event::Ended { session: session.to_owned() });
+            self.list.notify_one();
+        }
+    }
+
+    fn has_ended(&self, session: &str) -> bool {
+        self.state().ended.iter().any(|ended| ended == session)
+    }
+
+    fn freeze(&self) {
+        self.frozen.store(true, Ordering::SeqCst);
+    }
+
+    fn frozen(&self) -> bool {
+        self.frozen.load(Ordering::SeqCst)
     }
 }

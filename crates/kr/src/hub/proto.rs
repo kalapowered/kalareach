@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What goes over the local socket, as JSON frames (`kr_wire::frame`). The main process says hello
+//! first. The command, a window and an agent's hook can be a newer or an older `kr` than it is, so
+//! fields are only added.
+
+use kr_wire::{Ask, Call, Got, Machine, Phone, Session, TermSize};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "to", rename_all = "snake_case")]
+pub enum ToMain {
+    Status,
+    /// What a phone could ask for, from somebody at this computer.
+    Call {
+        call: Call,
+        #[serde(default)]
+        key: Option<String>,
+    },
+    /// A holder is there that the main process may not know yet.
+    Announce {
+        session: String,
+    },
+    Snapshot {
+        session: String,
+    },
+    /// From `kr hook <agent>`. `id` is the ask's and stays the same when it connects again.
+    Hook {
+        agent: String,
+        session: String,
+        id: String,
+        event: serde_json::Value,
+    },
+    /// The hook has printed the answer.
+    Printed,
+    /// A code for a new phone, and what happens with it.
+    Pair,
+    Remove {
+        phone: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "from", rename_all = "snake_case")]
+pub enum FromMain {
+    Hello {
+        version: String,
+    },
+    Status {
+        status: Status,
+    },
+    Got {
+        got: Got,
+    },
+    /// `len` bytes of escape sequences follow, outside any frame.
+    Snapshot {
+        offset: u64,
+        size: TermSize,
+        len: usize,
+    },
+    /// What the hook prints for its agent.
+    Print {
+        value: serde_json::Value,
+    },
+    /// Nothing to print, or nothing there.
+    Nothing,
+    Done,
+    Pair {
+        news: serde_json::Value,
+    },
+    Removed {
+        phone: Option<Phone>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// What `kr status` shows.
+#[derive(Serialize, Deserialize)]
+pub struct Status {
+    pub machine: Machine,
+    pub sessions: Vec<Listed>,
+    pub asks: Vec<Ask>,
+    pub phones: Vec<Phone>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Listed {
+    /// The short number that `kr open` and `kr close` take.
+    pub number: u32,
+    pub session: Session,
+}
