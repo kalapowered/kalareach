@@ -6,7 +6,7 @@
 use super::api::Api;
 use super::args::{self, Plan};
 use super::host::Host;
-use super::link;
+use super::link::{self, Down};
 use super::prepare::{self, Prepare};
 use super::proxy::Proxy;
 use super::server::Server;
@@ -134,7 +134,7 @@ async fn stand_in(
     let (at, server_at) = watch::channel(Some(server.address));
     let (screen, shown) = watch::channel(None);
     let screen = Arc::new(screen);
-    let (show, show_asked) = mpsc::unbounded_channel();
+    let (ask, asked) = mpsc::unbounded_channel();
     // With the password, so never to the server's own port, which may be anybody's later.
     let through = api(&format!("http://{address}")).ok_or("its server can't be reached")?;
     let prepare = Arc::new(Prepare::new(through.clone(), record.into()));
@@ -157,7 +157,7 @@ async fn stand_in(
         password: password.clone(),
         folder: folder.clone(),
         screen: shown,
-        show,
+        asked: ask,
     };
     tokio::spawn(host.run(main));
 
@@ -180,7 +180,7 @@ async fn stand_in(
         watch,
         signalled: false,
     };
-    let code = run.screen(show_asked).await;
+    let code = run.screen(asked).await;
     prepare.take_back().await;
     if let Some(server) = run.server {
         server.stop().await;
@@ -225,7 +225,7 @@ async fn ended(server: &mut Option<Server>) {
 impl Run<'_> {
     /// Runs the OpenCode screen until the person leaves it. Gives its exit code, or nothing if it
     /// couldn't be started at all.
-    async fn screen(&mut self, mut show: mpsc::UnboundedReceiver<String>) -> Option<u8> {
+    async fn screen(&mut self, mut asked: mpsc::UnboundedReceiver<Down>) -> Option<u8> {
         let saved = terminal_settings();
         let mut hangup = signal(SignalKind::hangup()).ok()?;
         let mut terminate = signal(SignalKind::terminate()).ok()?;
@@ -269,7 +269,16 @@ impl Run<'_> {
                             return Some(1);
                         }
                     }
-                    Some(session) = show.recv() => break session,
+                    Some(down) = asked.recv() => match down {
+                        Down::Show { session } => break session,
+                        Down::Quit => {
+                            stop(&mut screen).await;
+                            running(0);
+                            undo(saved.as_ref());
+                            return Some(0);
+                        }
+                        Down::Unknown => {}
+                    },
                     _ = hangup.recv() => {
                         self.signalled = true;
                         stop(&mut screen).await;

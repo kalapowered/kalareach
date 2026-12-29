@@ -41,6 +41,8 @@ pub enum Up {
 pub enum Down {
     /// Start the screen again on this conversation.
     Show { session: String },
+    /// End the screen, and `kr opencode` with it.
+    Quit,
     #[serde(other)]
     Unknown,
 }

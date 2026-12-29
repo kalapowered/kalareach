@@ -30,11 +30,24 @@ fn api(shared: &Shared) -> Result<Api, Got> {
     shared.state().api.clone().ok_or_else(gone)
 }
 
+/// Has `kr opencode` end its screen. Nothing is typed, because a half-written line or an open box at
+/// the desk would take the words for itself.
+async fn quit(shared: &Shared) -> Got {
+    let screen = shared.state().out.clone();
+    match screen {
+        Some(screen) if screen.send(Down::Quit).await.is_ok() => Got::Done,
+        _ => gone(),
+    }
+}
+
 pub async fn say(cx: &Cx, shared: &Shared, text: &str, files: &[String], when: When) -> Got {
     let text = text.trim_end();
     if let Some((name, rest)) = slash(text) {
         if !files.is_empty() {
             return no(Why::Unsupported, "A command can't take files. Send them without it.");
+        }
+        if matches!(name, "quit" | "exit") && rest.is_empty() {
+            return quit(shared).await;
         }
         let known = shared.state().commands.iter().any(|command| command["name"] == name);
         if when == When::Now && (known || name == "new" || name == "compact") {
@@ -177,6 +190,10 @@ async fn send(cx: &Cx, shared: &Shared, mut body: Value, when: When) -> Got {
 
 /// A button of the palette.
 pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -> Got {
+    // Also while the server can't be reached: leaving doesn't need it.
+    if command == "opencode/quit" {
+        return quit(shared).await;
+    }
     let api = match api(shared) {
         Ok(api) => api,
         Err(gone) => return gone,

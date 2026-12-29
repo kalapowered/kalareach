@@ -519,6 +519,22 @@ def plain(r):
     wait("the shell", lambda: r.session()["app"] == "shell", 30)
 
 
+def left_from_phone(r):
+    """The Quit button and a typed /exit or /quit leave OpenCode, also with a draft at the desk."""
+    for leave in [lambda: r.press("opencode/quit"), lambda: r.say("/exit"), lambda: r.say("/quit")]:
+        keys("clear && opencode", "Enter")
+        wait("OpenCode's buttons", lambda: r.button("opencode/command/review"), 60)
+        assert r.session()["commands"][-1]["id"] == "opencode/quit", r.session()["commands"]
+        keys("-l", "a draft that stays unsent")
+        time.sleep(0.5)
+        pids = ours()
+        leave()
+        wait("the shell", lambda: r.session()["app"] == "shell", 20)
+        gone(pids)
+        keys("clear && echo home-again-$((6 * 7))", "Enter")
+        wait("the shell to answer", lambda: "home-again-42" in screen(), 10)
+
+
 def started_from_phone(r):
     """"Start OpenCode" from a phone goes the same way."""
     got = r.main.call(do="start", app="opencode", folder=work, window=False)
@@ -566,7 +582,8 @@ def killed(r):
 
 STEPS = [
     talk, told, phone_allows, phone_denies, desk_allows, desk_shell, question, files, made, queue, stop, model, dialog,
-    restart_while_asked, new_and_resume, server_dies, quit, plain, started_from_phone, killed,
+    restart_while_asked, new_and_resume, server_dies, quit, plain,
+    left_from_phone, started_from_phone, killed,
 ]
 
 

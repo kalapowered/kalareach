@@ -17,8 +17,8 @@ pub struct Host {
     pub folder: String,
     /// The conversation on the screen.
     pub screen: watch::Receiver<Option<String>>,
-    /// Asked to show another conversation.
-    pub show: mpsc::UnboundedSender<String>,
+    /// What the main process asks for the screen.
+    pub asked: mpsc::UnboundedSender<Down>,
 }
 
 impl Host {
@@ -62,8 +62,8 @@ impl Host {
                 }
                 line = lines.next_line() => {
                     let Ok(Some(line)) = line else { return };
-                    if let Ok(Down::Show { session }) = serde_json::from_str(&line) {
-                        let _ = self.show.send(session);
+                    if let Ok(down) = serde_json::from_str(&line) {
+                        let _ = self.asked.send(down);
                     }
                 }
             }

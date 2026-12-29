@@ -85,6 +85,13 @@ fn conversation(listed: &Value, time: u64) -> Option<PickChoice> {
 }
 
 pub fn commands(catalog: &Catalog, now: &Now) -> Vec<PaletteCommand> {
+    let mut all = fitting(catalog, now);
+    all.push(button("opencode/quit", "Quit", "/quit", "exit"));
+    numbered(all)
+}
+
+/// What there is to do now, but for leaving.
+fn fitting(catalog: &Catalog, now: &Now) -> Vec<PaletteCommand> {
     let mut all = Vec::new();
     if now.working {
         all.push(button("opencode/stop", "Stop", "Esc", "stop"));
@@ -116,7 +123,7 @@ pub fn commands(catalog: &Catalog, now: &Now) -> Vec<PaletteCommand> {
         }
     }
     if now.working {
-        return numbered(all);
+        return all;
     }
     if now.session.is_some() {
         all.push(button("opencode/compact", "Compact", "/compact", "compact"));
@@ -141,7 +148,7 @@ pub fn commands(catalog: &Catalog, now: &Now) -> Vec<PaletteCommand> {
             all.push(fill(&id, name, "", "run", "What should it do?"));
         }
     }
-    numbered(all)
+    all
 }
 
 #[cfg(test)]
@@ -175,10 +182,22 @@ mod tests {
         };
         assert_eq!(
             ids(&now),
-            ["new", "resume", "model", "agent", "compact", "command/review", "command/ship"]
-                .map(|id| format!("opencode/{id}"))
+            [
+                "new",
+                "resume",
+                "model",
+                "agent",
+                "compact",
+                "command/review",
+                "command/ship",
+                "quit"
+            ]
+            .map(|id| format!("opencode/{id}"))
         );
         now.working = true;
-        assert_eq!(ids(&now), ["stop", "model", "agent"].map(|id| format!("opencode/{id}")));
+        assert_eq!(
+            ids(&now),
+            ["stop", "model", "agent", "quit"].map(|id| format!("opencode/{id}"))
+        );
     }
 }
