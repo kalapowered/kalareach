@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+[package]
+name = "kr-core"
+description = "What KalaReach's phone apps run on"
+license-file = "../../LICENSE"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[dependencies]
+kr-brand.workspace = true
+kr-net.workspace = true
+kr-wire = { workspace = true, features = ["uniffi"] }
+thiserror = "2"
+tokio.workspace = true
+uniffi = { version = "0.33", features = ["tokio"] }
+
+[lints]
+workspace = true

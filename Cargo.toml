@@ -16,6 +16,7 @@ kr-net = { path = "crates/kr-net" }
 kr-wire = { path = "crates/kr-wire" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1.55", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

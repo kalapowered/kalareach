@@ -8,7 +8,9 @@ use crate::agents::{self, Front, Shell};
 use crate::hold::{self, Client, Desk, News};
 use crate::system::{self, Program};
 use crate::term::{Marked, View, key_bytes};
-use kr_wire::{Ask, AskWhat, Command, Got, Item, Session, Size, Spot, State, What, When, Why};
+use kr_wire::{
+    Ask, AskWhat, Got, Item, PaletteCommand, Session, SessionState, Spot, TermSize, What, When, Why,
+};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot};
@@ -49,7 +51,7 @@ pub enum Mail {
         done: Done,
     },
     /// What a phone draws when it opens the terminal: an offset, and escape sequences.
-    Snapshot(oneshot::Sender<(u64, Size, Vec<u8>)>),
+    Snapshot(oneshot::Sender<(u64, TermSize, Vec<u8>)>),
     Hook(Hook),
     Close {
         done: Done,
@@ -91,7 +93,7 @@ impl Cx {
         self.hub.put(&self.session, Item { id: id.into(), rev: 0, place: 0, at: now(), what });
     }
 
-    pub fn state(&self, state: State) {
+    pub fn state(&self, state: SessionState) {
         self.hub.update(&self.session, |session| session.state = state);
     }
 
@@ -101,7 +103,7 @@ impl Cx {
         self.hub.update(&self.session, |session| session.line = line);
     }
 
-    pub fn commands(&self, commands: Vec<Command>) {
+    pub fn commands(&self, commands: Vec<PaletteCommand>) {
         self.hub.update(&self.session, |session| session.commands = commands);
     }
 
@@ -140,7 +142,7 @@ pub struct Task {
     news: mpsc::Receiver<News>,
     mail: mpsc::Receiver<Mail>,
     view: View,
-    size: Size,
+    size: TermSize,
     desk: Desk,
     /// The shell is always there. Programs come in front of it and go.
     shell: Front,
@@ -156,7 +158,7 @@ impl Task {
         news: mpsc::Receiver<News>,
         mail: mpsc::Receiver<Mail>,
         view: View,
-        size: Size,
+        size: TermSize,
         shell: Shell,
     ) -> Task {
         Task {
@@ -236,7 +238,7 @@ impl Task {
         }
     }
 
-    fn resized(&mut self, size: Size) {
+    fn resized(&mut self, size: TermSize) {
         self.size = size;
         self.view.size(size);
         self.cx.hub.update(&self.cx.session, |session| session.size = size);

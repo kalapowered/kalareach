@@ -161,7 +161,7 @@ pub enum TodoState {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct Screen {
+pub struct ScreenText {
     /// "notes.md", when the program says it.
     pub title: String,
     /// The rows that matter, styled, without the program's own title and key rows.

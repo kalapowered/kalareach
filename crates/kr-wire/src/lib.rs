@@ -7,10 +7,10 @@
 //! bytes of JSON. After its first frame:
 //!
 //! - a control stream carries [`Request`] frames from the app and [`Event`] frames from the machine;
-//! - a terminal stream carries [`term`] frames both ways;
-//! - an upload carries the file's bytes from the app, then one [`Uploaded`] frame from the machine;
-//! - a download carries one [`Sending`] frame, then the file's bytes from the machine;
-//! - a forward carries the raw bytes of one TCP connection both ways.
+//! - on every other stream the machine says with one [`Opened`] frame if it can do that. Then a
+//!   terminal carries [`term`] frames both ways, a download the file's bytes from the machine, and a
+//!   forward the raw bytes of one TCP connection both ways. An upload carries the file's bytes from
+//!   the app first, and the [`Opened`] frame comes after them.
 //!
 //! Rules for changes: fields and variants are only ever added, new fields have a default, and
 //! readers ignore what they don't know. A new `kr` has to work with the app from the release before.

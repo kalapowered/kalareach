@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// One button of the command palette. The machine says what there is, the app orders it by use.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct Command {
+pub struct PaletteCommand {
     /// Stays the same between versions, because the app counts uses and keeps pins by it:
     /// "claude/model", "nano/save", "start/claude".
     pub id: String,

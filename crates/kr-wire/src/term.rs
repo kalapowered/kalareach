@@ -3,7 +3,7 @@
 //! The raw part of a terminal stream: `u8` kind, `u32` length, that many bytes. Numbers are
 //! big-endian. Readers skip kinds they don't know.
 
-use crate::Size;
+use crate::TermSize;
 
 /// From the app: `u64` number, then the bytes that were typed. Numbers start at 1 for a new
 /// `screen` and go up by one. The machine ignores a number it has already typed.
@@ -33,7 +33,7 @@ pub enum Term {
         number: u64,
         bytes: Vec<u8>,
     },
-    Fits(Size),
+    Fits(TermSize),
     Output {
         offset: u64,
         bytes: Vec<u8>,
@@ -45,7 +45,7 @@ pub enum Term {
     Typed {
         number: u64,
     },
-    Size(Size),
+    Size(TermSize),
     Ended,
     /// A kind from a later version. Skip it.
     Unknown(u8),
@@ -79,7 +79,7 @@ impl Term {
     pub fn decode(kind: u8, body: &[u8]) -> Option<Term> {
         let number = || Some(u64::from_be_bytes(body.get(..8)?.try_into().ok()?));
         let size = || {
-            Some(Size {
+            Some(TermSize {
                 cols: u16::from_be_bytes(body.get(..2)?.try_into().ok()?),
                 rows: u16::from_be_bytes(body.get(2..4)?.try_into().ok()?),
             })
@@ -97,7 +97,7 @@ impl Term {
     }
 }
 
-fn sized(kind: u8, size: Size) -> Vec<u8> {
+fn sized(kind: u8, size: TermSize) -> Vec<u8> {
     let mut out = vec![kind, 0, 0, 0, 4];
     out.extend(size.cols.to_be_bytes());
     out.extend(size.rows.to_be_bytes());

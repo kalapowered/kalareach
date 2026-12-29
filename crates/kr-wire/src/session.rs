@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{Command, Millis};
+use crate::{Millis, PaletteCommand};
 use serde::{Deserialize, Serialize};
 
 /// The machine as its phones see it.
@@ -48,7 +48,7 @@ pub struct MachineSettings {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct Size {
+pub struct TermSize {
     pub cols: u16,
     pub rows: u16,
 }
@@ -65,21 +65,21 @@ pub struct Session {
     pub app: Option<String>,
     /// The folder it is in, as a full path.
     pub folder: String,
-    pub state: State,
+    pub state: SessionState,
     /// One line about what it is doing now.
     #[serde(default)]
     pub line: String,
-    pub view: View,
+    pub kind: SessionKind,
     /// A window on the machine's screen shows it.
     #[serde(default)]
     pub window: bool,
-    pub size: Size,
+    pub size: TermSize,
     pub started: Millis,
     /// When something last happened in it.
     pub active: Millis,
     /// The commands for the program in front.
     #[serde(default)]
-    pub commands: Vec<Command>,
+    pub commands: Vec<PaletteCommand>,
     /// The program in front works and takes more text: "queue" and "now" both make sense.
     #[serde(default)]
     pub can_queue: bool,
@@ -88,7 +88,7 @@ pub struct Session {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum State {
+pub enum SessionState {
     /// A prompt, or an agent that waits for me to say something.
     Idle,
     Working {
@@ -112,7 +112,7 @@ pub enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum View {
+pub enum SessionKind {
     /// Commands and their output.
     Shell,
     /// Messages with an agent.
@@ -126,7 +126,7 @@ pub enum View {
 /// A program on the machine that a session can start with.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct App {
+pub struct InstalledApp {
     /// "claude", "codex", "opencode", "nano", "docker".
     pub id: String,
     /// "Claude Code".

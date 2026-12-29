@@ -15,7 +15,7 @@ mod talk;
 pub use asks::{AskTicket, Reply};
 pub use session::{Cx, Hook, Mail};
 
-use kr_wire::{App, Ask, Call, Event, Got, Item, Machine, Session};
+use kr_wire::{Ask, Call, Event, Got, InstalledApp, Item, Machine, Session};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::{broadcast, mpsc};
@@ -34,7 +34,7 @@ pub struct Hub {
 
 struct State {
     machine: Machine,
-    apps: Vec<App>,
+    apps: Vec<InstalledApp>,
     sessions: BTreeMap<String, Live>,
     asks: asks::Asks,
 }
@@ -52,7 +52,7 @@ pub struct Now {
     pub machine: Machine,
     pub sessions: Vec<Session>,
     pub asks: Vec<Ask>,
-    pub apps: Vec<App>,
+    pub apps: Vec<InstalledApp>,
 }
 
 impl Hub {

@@ -2,8 +2,8 @@
 
 use crate::push::PushPass;
 use crate::{
-    Answer, App, Ask, AskOver, FileRef, Item, Machine, MachineSettings, Phone, Screen, Session,
-    Size, Spot,
+    Answer, Ask, AskOver, FileRef, InstalledApp, Item, Machine, MachineSettings, Phone, ScreenText,
+    Session, Spot, TermSize,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,7 @@ pub enum Open {
         #[serde(default)]
         from: Option<u64>,
         /// The size that would fit this screen.
-        size: Size,
+        size: TermSize,
         /// Stays the same when this screen reconnects, so its input isn't typed twice.
         screen: String,
     },
@@ -56,7 +56,7 @@ pub struct Hello {
 pub enum Opened {
     /// [`term`](crate::term) frames follow.
     Terminal {
-        size: Size,
+        size: TermSize,
     },
     /// The file's bytes follow.
     Sending {
@@ -212,7 +212,7 @@ pub enum Event {
         machine: Machine,
         sessions: Vec<Session>,
         asks: Vec<Ask>,
-        apps: Vec<App>,
+        apps: Vec<InstalledApp>,
     },
     Reply {
         id: u64,
@@ -222,7 +222,7 @@ pub enum Event {
         machine: Machine,
     },
     Apps {
-        apps: Vec<App>,
+        apps: Vec<InstalledApp>,
     },
     /// A new or changed session.
     Session {
@@ -251,7 +251,7 @@ pub enum Event {
     },
     Screen {
         session: String,
-        screen: Screen,
+        screen: ScreenText,
     },
     #[serde(other)]
     Unknown,

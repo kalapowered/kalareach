@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-use kr_wire::Size;
+use kr_wire::TermSize;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -11,7 +11,7 @@ pub struct Screen {
     pub id: String,
     /// The size that fits this screen. The terminal takes it with the first input from here.
     /// Nothing for somebody who only reads, or who types without a screen (the Conversation).
-    pub size: Option<Size>,
+    pub size: Option<TermSize>,
 }
 
 /// Where the output starts.
@@ -34,7 +34,7 @@ pub enum News {
         bytes: Vec<u8>,
     },
     /// The terminal has this size from here on.
-    Size(Size),
+    Size(TermSize),
     /// All input from this screen up to this number has been typed.
     Typed(u64),
     /// A window at the desk came or went, or somebody typed there.
@@ -63,7 +63,7 @@ pub struct Info {
     /// The process group in front of the terminal. Zero if the system doesn't say.
     pub front: u32,
     pub started: u64,
-    pub size: Size,
+    pub size: TermSize,
     /// The bytes that the holder still has.
     pub first: u64,
     pub next: u64,
@@ -115,7 +115,7 @@ impl Client {
     }
 
     /// The size that fits this screen now.
-    pub async fn fits(&self, _size: Size) -> Result<(), Closed> {
+    pub async fn fits(&self, _size: TermSize) -> Result<(), Closed> {
         Err(Closed)
     }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-use kr_wire::Size;
+use kr_wire::TermSize;
 
 /// Something in the output that isn't text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,16 +36,16 @@ pub struct Marked {
 pub struct View {}
 
 impl View {
-    pub fn new(_size: Size, _offset: u64) -> View {
+    pub fn new(_size: TermSize, _offset: u64) -> View {
         View {}
     }
 
     /// Goes on from a snapshot that an earlier main process left.
-    pub fn restore(_size: Size, _offset: u64, _snapshot: &[u8]) -> View {
+    pub fn restore(_size: TermSize, _offset: u64, _snapshot: &[u8]) -> View {
         View {}
     }
 
-    pub fn size(&mut self, _size: Size) {}
+    pub fn size(&mut self, _size: TermSize) {}
 
     /// Takes the next output and says which marks were in it.
     pub fn output(&mut self, _bytes: &[u8]) -> Vec<Marked> {

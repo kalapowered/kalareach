@@ -16,7 +16,7 @@ kr-net.workspace = true
 kr-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { version = "1.55", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio.workspace = true
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [lints]

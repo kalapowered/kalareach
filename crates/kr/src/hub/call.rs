@@ -5,7 +5,7 @@
 use super::session::{Done, Mail};
 use super::{Hub, Who};
 use crate::agents::no;
-use kr_wire::{Call, Got, State, Why};
+use kr_wire::{Call, Got, SessionState, Why};
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
@@ -39,8 +39,8 @@ pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call) -> Got {
         },
         Call::Seen { session } => {
             hub.update(&session, |session| {
-                if matches!(session.state, State::Finished { .. }) {
-                    session.state = State::Idle;
+                if matches!(session.state, SessionState::Finished { .. }) {
+                    session.state = SessionState::Idle;
                 }
             });
             Got::Done
