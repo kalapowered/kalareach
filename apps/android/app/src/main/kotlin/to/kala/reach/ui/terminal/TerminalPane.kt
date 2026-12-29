@@ -282,7 +282,6 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
             ProblemLine(model)
             KeyRow(
                 mods,
-                agent = session.isAgent,
                 keyboard = keyboard,
                 send = remote::type,
                 key = { bits, code -> emulator.dispatchKey(bits, code) },

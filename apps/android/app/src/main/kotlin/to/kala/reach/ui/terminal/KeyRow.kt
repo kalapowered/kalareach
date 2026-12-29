@@ -125,7 +125,6 @@ class Modifiers {
 @Composable
 fun KeyRow(
     mods: Modifiers,
-    agent: Boolean,
     keyboard: Boolean,
     send: (ByteArray) -> Unit,
     key: (Int, Int) -> Unit,
@@ -143,12 +142,14 @@ fun KeyRow(
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             Key("esc", { special(VTermKey.ESCAPE) })
             Key("tab", { special(VTermKey.TAB) })
+            // Shift+Tab changes Claude Code's mode and Enter answers a dialog, with no keyboard up.
+            Key("⇧tab", { special(VTermKey.TAB, 1) }, label = stringResource(R.string.shift_tab))
             val now = { System.currentTimeMillis() }
             Key("ctrl", { mods.tapCtrl(now()) }, held = mods.ctrl)
-            // The first seven fit on the narrowest phone; the rest are a swipe away.
+            // Up to Enter fits an ordinary phone; the rest are a swipe away.
             Arrows { code -> special(code) }
+            Key("⏎", { special(VTermKey.ENTER) }, label = stringResource(R.string.enter_key))
             Key("alt", { mods.tapAlt(now()) }, held = mods.alt)
-            if (agent) Key("⇧tab", { special(VTermKey.TAB, 1) }, label = stringResource(R.string.shift_tab))
             Key("|", { text("|") })
             Key("/", { text("/") })
             Key("~", { text("~") })
@@ -205,7 +206,7 @@ private fun Cap(text: String, label: String?, held: Sticky, touch: Modifier, dow
     Box(
         Modifier
             .height(48.dp)
-            .widthIn(min = 48.dp)
+            .widthIn(min = 36.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(
                 when (held) {
@@ -218,7 +219,7 @@ private fun Cap(text: String, label: String?, held: Sticky, touch: Modifier, dow
                 if (label != null) contentDescription = label
                 if (state != null) stateDescription = state
             }
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, style = Type.monoSmall, color = if (held == Sticky.Locked) p.onSage else p.ink)
