@@ -70,10 +70,12 @@ final class ConversationStore {
     private func take(_ event: ConversationEvent) {
         switch event {
         case .items(let new, let fresh, let older):
+            let end = items.last
             merge(new, fresh: fresh)
             self.older = older
             loaded = true
-            changes += 1
+            // A page of older messages changes nothing at the end.
+            if fresh || items.last != end { changes += 1 }
         case .sending(let list):
             let grew = list.count > sending.count
             sending = list
