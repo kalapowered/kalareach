@@ -44,6 +44,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 case $channel in test | stable) ;; *) die "the channel is test or stable" ;; esac
+[ -z "$promote" ] || [ -z "$dry_run" ] || die "--promote publishes, so it has no dry run"
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 config=${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}
@@ -76,10 +77,24 @@ put() { # key file
     echo "  $1"
 }
 
+# The version that a channel is at, or nothing if it has none. The list isn't signed and its first
+# line goes into shell commands, so only a version number is taken from it.
 newest_of() { # channel
-    local list
-    list=$(curl -sS -f "$downloads/$1.txt" 2>/dev/null) || return 0
-    printf '%s\n' "$list" | head -1
+    local code version
+    code=$(curl -sS -o "$WORK/newest" -w '%{http_code}' "$downloads/$1.txt") || die "couldn't reach $downloads"
+    [ "$code" != 404 ] || return 0
+    [ "$code" = 200 ] || die "$downloads/$1.txt answers $code"
+    version=$(head -1 "$WORK/newest")
+    case $version in *[!0-9.]* | '') die "$1 is at something that is no version" ;; esac
+    printf '%s\n' "$version"
+}
+
+# Stops if this version is out or the channel is past it.
+not_out_yet() {
+    [ "$(status_of "$version/manifest")" = 404 ] || die "$version is published already, or the server doesn't answer"
+    local at
+    at=$(newest_of "$channel")
+    newer "$version" "$at" || die "$channel is at $at already"
 }
 
 newer() { # a b: a is a later version than b
@@ -103,7 +118,9 @@ if [ -n "$promote" ]; then
     openssl pkey -in "$SIGNING_KEY" -pubout -out "$out/public.pem"
     openssl pkeyutl -verify -pubin -inkey "$out/public.pem" -rawin -in "$out/body" -sigfile "$out/signature" >/dev/null ||
         die "the published manifest of $promote isn't signed by this key"
-    newer "$promote" "$(newest_of stable)" || die "the stable version is $(newest_of stable) already"
+    [ "$(jq -r .version "$out/body")" = "$promote" ] || die "the manifest at $promote is of another version"
+    at=$(newest_of stable)
+    newer "$promote" "$at" || die "the stable version is $at already"
     channel_files stable "$out/body" "$out"
     say "Publishing $promote as the stable version"
     put stable.txt "$out/stable.txt"
@@ -126,10 +143,7 @@ version=$series.$(git -C "$repo" rev-list --count "$commit")
 git -C "$repo" show "$commit:brand/src/lib.rs" | grep -q "\"$(public_key)\"" ||
     die "the signing key isn't one of the keys built into this commit, so machines would refuse it"
 
-if [ -z "$dry_run" ]; then
-    [ "$(status_of "$version/manifest")" = 404 ] || die "$version is published already, or the server doesn't answer"
-    newer "$version" "$(newest_of "$channel")" || die "$channel is at $(newest_of "$channel") already"
-fi
+[ -n "$dry_run" ] || not_out_yet
 
 out=$WORK/$version
 rm -rf "${out:?}"
@@ -196,6 +210,17 @@ for program in "$out"/bin/macos-*; do
         --identifier to.kala.reach.kr "$program"
     codesign --verify --strict "$program"
 done
+# A new installation has nothing to test it with, so it has to start here. Not from a removable
+# volume, which macOS asks about.
+run_folder=$(mktemp -d /private/tmp/kr-release.XXXXXX)
+for cpu in aarch64 x86_64; do
+    arch=$([ "$cpu" = aarch64 ] && echo arm64 || echo x86_64)
+    arch -"$arch" /usr/bin/true 2>/dev/null || continue
+    cp "$out/bin/macos-$cpu" "$run_folder/kr"
+    [ "$(HOME=$run_folder KR_HOME=$run_folder/home "$run_folder/kr" --version)" = "kr $version" ] ||
+        die "the program for macOS on $cpu doesn't start"
+done
+rm -rf "${run_folder:?}"
 
 say "Notarising"
 rm -rf "${out:?}/notarise"
@@ -249,6 +274,8 @@ if [ -n "$dry_run" ]; then
 fi
 
 say "Publishing"
+# Building took a while, and somebody else may have published meanwhile.
+not_out_yet
 for file in "$out/dl/$version"/*; do
     put "$version/$(basename "$file")" "$file"
 done

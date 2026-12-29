@@ -52,6 +52,15 @@ engine=\$(command -v podman || command -v docker)
             sleep 1
         done
         .kalareach/bin/kr --version | grep -qx "kr $new"
+        # The new main process runs, answers and has proven itself: its trial is over.
+        .kalareach/bin/kr status >/dev/null
+        for _ in \$(seq 90); do
+            grep -q "\"trial\": null" .kalareach/update.json && break
+            sleep 1
+        done
+        grep -q "\"trial\": null" .kalareach/update.json
+        .kalareach/bin/kr --version | grep -qx "kr $new"
+        .kalareach/bin/kr status >/dev/null
     '
 EOF
 echo "  $published updated itself to $new"
