@@ -174,12 +174,16 @@ pub fn phone_rows(phones: &[Phone], which: &[usize], now: u64, colours: bool) ->
     text
 }
 
+/// What a session is called, by the list and by the commands that name one.
+pub fn name(session: &Session) -> String {
+    if at_the_prompt(session) { "Terminal".to_owned() } else { clean(&session.title) }
+}
+
 fn row(listed: &Listed, home: &str, now: u64) -> [String; 4] {
     let session = &listed.session;
-    let name = if at_the_prompt(session) { "Terminal".to_owned() } else { clean(&session.title) };
     [
         listed.number.to_string(),
-        out::fit(&name, 24),
+        out::fit(&name(session), 24),
         out::fit(&out::folder(&clean(&session.folder), home), 32),
         out::fit(&doing(session, now), 64),
     ]

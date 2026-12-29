@@ -30,7 +30,7 @@ pub fn close(args: &[String]) -> ExitCode {
     let name = format!(
         "{} ({} in {})",
         found.number,
-        clean(&found.session.title),
+        status::name(&found.session),
         out::folder(&clean(&found.session.folder), &status.machine.home),
     );
     let closed = Main::start()
@@ -66,7 +66,8 @@ fn find(command: &str, args: &[String]) -> Result<(Status, Listed), ExitCode> {
     let matches = |listed: &Listed| match wanted.parse::<u32>() {
         Ok(number) => listed.number == number,
         Err(_) => {
-            listed.session.id.starts_with(&wanted) || listed.session.title.to_lowercase() == wanted
+            listed.session.id.starts_with(&wanted)
+                || status::name(&listed.session).to_lowercase() == wanted
         }
     };
     let found: Vec<usize> =
