@@ -3,7 +3,10 @@
 //! What only macOS does.
 
 use std::ffi::{CStr, CString, c_void};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 /// The processes of a process group.
 pub fn members(group: u32) -> Vec<u32> {
@@ -67,6 +70,53 @@ pub fn args(pid: u32) -> Vec<String> {
         .take(usize::try_from(count).unwrap_or(0))
         .map(|arg| String::from_utf8_lossy(arg).into_owned())
         .collect()
+}
+
+/// The name of the program that is in front in this shell's terminal, or `None` while the shell
+/// itself is.
+pub fn in_front(shell: u32) -> Option<String> {
+    // SAFETY: a zeroed proc_bsdinfo is valid, and proc_pidinfo fills at most its size.
+    let info = unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let size = size_of::<libc::proc_bsdinfo>() as i32;
+        let got = libc::proc_pidinfo(
+            shell as i32,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&raw mut info).cast::<c_void>(),
+            size,
+        );
+        (got == size).then_some(info)
+    }?;
+    if info.e_tpgid == 0 || info.e_tpgid == info.pbi_pgid {
+        return None;
+    }
+    let started_as = args(info.e_tpgid).into_iter().next()?;
+    started_as.rsplit('/').next().filter(|name| !name.is_empty()).map(str::to_owned)
+}
+
+/// Calls this process by another name, which is what a terminal reads for its tab. There is room
+/// for as much as the name that the process was started with.
+pub fn rename(name: &str) {
+    static ROOM: OnceLock<usize> = OnceLock::new();
+    // SAFETY: the first argument is this process's own memory, where it was put when the process
+    // started, and nothing is written past its first length. Only one thread calls this.
+    unsafe {
+        let first = **libc::_NSGetArgv();
+        let room = *ROOM.get_or_init(|| libc::strlen(first));
+        let len = name.len().min(room);
+        std::ptr::copy_nonoverlapping(name.as_ptr(), first.cast::<u8>(), len);
+        std::ptr::write_bytes(first.add(len), 0, room + 1 - len);
+    }
+    // iTerm2 reads the name again when a process starts or ends under the tab, and the programs
+    // in the session don't run under it. So a child that does nothing comes and goes, outside the
+    // group in front.
+    let _ = Command::new("/usr/bin/true")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 pub fn cwd(pid: u32) -> Option<PathBuf> {

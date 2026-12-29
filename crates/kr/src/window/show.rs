@@ -18,6 +18,8 @@ use kr_vt::Cutter;
 use std::io;
 #[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -33,6 +35,11 @@ const PLAIN: &[u8] = b"\x1b[?1047l\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x
 const PICTURE: Duration = Duration::from_millis(200);
 /// The number of the request for the output from a fresh picture on.
 const AGAIN: u64 = u64::MAX;
+/// When the program in front is looked at after output, and then once more.
+#[cfg(target_os = "macos")]
+const SOON: Duration = Duration::from_millis(100);
+#[cfg(target_os = "macos")]
+const LATER: Duration = Duration::from_secs(1);
 
 /// How showing a session came to an end.
 pub enum Over {
@@ -95,7 +102,7 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
             back.take_over("KalaReach stopped unexpectedly.");
         }));
     }
-    // Without an answer the window stays where it started.
+    // Without an answer the window stays where and as it started.
     #[cfg(unix)]
     let mut front = conn.info().ok().map(|info| Front::new(info.shell));
     let over = (|| -> io::Result<Over> {
@@ -167,18 +174,25 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
     }
 }
 
-/// Keeps this process, the program that the terminal started, in the folder that the session's
-/// shell is in: that is where the terminal opens a new tab or split.
+/// What a terminal reads from this process, the program that it started: the folder that a new
+/// tab or split opens in, and the name on the tab. Both follow the session.
 #[cfg(unix)]
 struct Front {
     shell: u32,
     folder: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
+    name: Option<SyncSender<()>>,
 }
 
 #[cfg(unix)]
 impl Front {
     fn new(shell: u32) -> Front {
-        let mut front = Front { shell, folder: None };
+        let mut front = Front {
+            shell,
+            folder: None,
+            #[cfg(target_os = "macos")]
+            name: name_tab(shell),
+        };
         front.follow();
         front
     }
@@ -192,7 +206,41 @@ impl Front {
         {
             self.folder = Some(folder);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(name) = &self.name {
+            let _ = name.try_send(());
+        }
     }
+}
+
+/// Calls this process by the name of the program in front in the session, and by the shell's while
+/// the shell is. It looks a moment after output and once more later, because a program can take a
+/// moment to start and may then say nothing. The lines in a start file leave room for the name
+/// with spaces behind the shell's; a `kr` that a person typed keeps its own.
+#[cfg(target_os = "macos")]
+fn name_tab(shell: u32) -> Option<SyncSender<()>> {
+    let started_as = std::env::args_os().next()?.into_string().ok()?;
+    let own = started_as.trim_end().to_owned();
+    if own == started_as {
+        return None;
+    }
+    system::rename(&own);
+    let (output, news) = sync_channel(1);
+    let _ = thread::Builder::new().spawn(move || {
+        let mut shown = own.clone();
+        while news.recv().is_ok() {
+            for pause in [SOON, LATER] {
+                thread::sleep(pause);
+                let _ = news.try_recv();
+                let name = system::in_front(shell).unwrap_or_else(|| own.clone());
+                if name != shown {
+                    system::rename(&name);
+                    shown = name;
+                }
+            }
+        }
+    });
+    Some(output)
 }
 
 /// Tells the main process about this session, in case it is new. Nobody waits for it.

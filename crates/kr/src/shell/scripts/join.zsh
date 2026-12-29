@@ -26,7 +26,10 @@ if [[ -z $KR_OFF$TMUX$STY$ZELLIJ$INSIDE_EMACS$VIM_TERMINAL$NVIM$ZED_TERM$__kr_as
     # The terminal is kr's from here: closing it asks no questions, and a session that can't be
     # shown gives it back with a new shell. A terminal names a window after its program and the
     # program's arguments, so kr gets the shell's name and none: the rest is in the environment.
+    # On a Mac kr writes the running program's name over the shell's, and the spaces make room.
+    local room=
+    [[ $OSTYPE == darwin* ]] && room=${(l:48:: :):-}
     KR_WINDOW=$session KR_BACK=${ZSH_EXEPATH:-$SHELL} KR_LOGIN=${login:+1} \
-      exec -a ${login:+-}zsh "$kr"
+      exec -a "${login:+-}zsh$room" "$kr"
   }
 fi

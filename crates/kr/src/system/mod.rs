@@ -29,6 +29,8 @@ pub use env::environment;
 pub use folders::{aside, ask_for_folders, why_no_folder};
 #[cfg(target_os = "linux")]
 pub use linux::name_process;
+#[cfg(target_os = "macos")]
+pub use mac::{in_front, rename};
 #[cfg(windows)]
 pub use service::replace_main;
 pub use service::{ensure_main, install_service, remove_service};
