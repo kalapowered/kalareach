@@ -9,9 +9,10 @@ pub(super) mod links;
 mod palette;
 mod run;
 
-use crate::agents::{self, apps, quote, screen};
+use crate::agents::{self, apps, quote, quote_cmd, screen};
 use crate::hub::Cx;
 use crate::shell::SET_ASIDE;
+use crate::system;
 use crate::term::{Mark, Marked, View};
 use data_encoding::BASE64;
 use kr_wire::{Got, PaletteCommand, SessionKind, When, Why};
@@ -38,6 +39,8 @@ pub struct Shell {
     told: String,
     /// The shell prints our marks, so it can be asked to put a half typed line aside.
     marked: bool,
+    /// The shell is cmd, which reads quotes and folders in its own way. Once it is known.
+    cmd: Option<bool>,
     /// From the last output: what typing has to look like.
     paste: bool,
     app_cursor: bool,
@@ -72,6 +75,40 @@ struct Saved {
 impl Shell {
     pub fn new() -> Shell {
         Shell::default()
+    }
+
+    /// `process` is the shell that runs in this session.
+    pub fn runs_in(&mut self, process: u32) {
+        if self.cmd.is_none() {
+            self.cmd = system::program(process).map(|it| it.name.eq_ignore_ascii_case("cmd"));
+        }
+    }
+
+    /// A path or a word as this shell reads it back.
+    fn quoted(&self) -> fn(&str) -> String {
+        if self.cmd == Some(true) { quote_cmd } else { quote }
+    }
+
+    /// The line that goes to a folder.
+    fn go(&self, folder: &str) -> String {
+        let quoted = self.quoted()(folder);
+        match (cfg!(windows), self.cmd == Some(true), self.marked) {
+            // Also to another drive.
+            (_, true, _) => format!("cd /d {quoted}"),
+            // PowerShell takes brackets for wildcards otherwise.
+            (true, _, true) => format!("cd -LiteralPath {quoted}"),
+            _ => format!("cd {quoted}"),
+        }
+    }
+
+    /// The word that starts a program, which may be a path.
+    fn start(&self, program: String) -> String {
+        if !program.contains(['/', '\\', ' ']) {
+            return program;
+        }
+        let quoted = self.quoted()(&program);
+        // PowerShell would only print a quoted path.
+        if cfg!(windows) && self.cmd != Some(true) { format!("& {quoted}") } else { quoted }
     }
 
     /// `at` is the offset of the first byte. An agent's output isn't given, only its marks.
@@ -207,7 +244,7 @@ impl Shell {
         if self.run.is_none() && self.marked {
             bytes.extend_from_slice(SET_ASIDE);
         }
-        bytes.extend(agents::typed(&agents::with_files(text, files, quote), self.paste));
+        bytes.extend(agents::typed(&agents::with_files(text, files, self.quoted()), self.paste));
         bytes.push(b'\r');
         agents::type_in(cx, &bytes).await
     }
@@ -227,16 +264,10 @@ impl Shell {
             ("shell/no", _) => agents::type_in(cx, b"n\r").await,
             ("shell/clear", _) if self.run.is_none() => agents::type_in(cx, b"\x0c").await,
             ("shell/history", Some(line)) => self.submit(cx, line).await,
-            ("shell/folder", Some(folder)) => {
-                self.submit(cx, &format!("cd {}", quote(folder))).await
-            }
+            ("shell/folder", Some(folder)) => self.submit(cx, &self.go(folder)).await,
             _ => {
                 if let Some(app) = command.strip_prefix("start/") {
-                    let program = apps::command(app).unwrap_or_else(|| app.to_owned());
-                    let program = match program.contains(['/', '\\', ' ']) {
-                        true => quote(&program),
-                        false => program,
-                    };
+                    let program = self.start(apps::command(app).unwrap_or_else(|| app.to_owned()));
                     let line = value.map(|value| format!("{program} {value}")).unwrap_or(program);
                     return self.submit(cx, &line).await;
                 }

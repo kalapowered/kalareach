@@ -656,6 +656,9 @@ impl Task {
 
     async fn look_in_front(&mut self) {
         let Ok(info) = self.cx.hold.info().await else { return };
+        if let Front::Shell(shell) = &mut self.shell {
+            shell.runs_in(info.shell);
+        }
         let program = (info.front != 0 && info.front != info.shell)
             .then(|| system::program(info.front))
             .flatten()

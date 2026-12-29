@@ -16,10 +16,27 @@ pub fn typed(text: &str, paste: bool) -> Vec<u8> {
     }
 }
 
-/// A path or a word as the shell reads it back.
+/// A path or a word as the shell reads it back: a POSIX shell, or PowerShell on Windows.
 pub fn quote(text: &str) -> String {
-    let inner = if cfg!(windows) { "''" } else { r"'\''" };
-    format!("'{}'", text.replace('\'', inner))
+    if cfg!(not(windows)) {
+        return format!("'{}'", text.replace('\'', r"'\''"));
+    }
+    let mut word = String::from("'");
+    for c in text.chars() {
+        word.push(c);
+        // PowerShell takes the curly ones for single quotes too.
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            word.push(c);
+        }
+    }
+    word.push('\'');
+    word
+}
+
+/// The same for cmd, which has no single quotes. Inside double quotes `%` still reads a variable,
+/// so it stands outside them. No file name on Windows has a `"`.
+pub fn quote_cmd(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "").replace('%', "\"^%\""))
 }
 
 pub fn file_name(path: &str) -> String {
