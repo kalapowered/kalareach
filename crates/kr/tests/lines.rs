@@ -263,6 +263,14 @@ fn no_pushary_by_path(home: &Home, window: &mut Window, shell: &str) {
         window.line(line);
         window.expect(shows);
     }
+    // The name twice on one line, which bash's trap sees once for each command.
+    let agent = format!("{}/claude", home.0.display());
+    for line in [format!("{agent}; {agent}"), format!("{agent} | grep -v claude")] {
+        window.line(&line);
+        window.expect("key=.");
+        window.line("echo \"then=$PUSHARY_API_KEY.$PUSHARY_CONFIG_FILE.\"");
+        window.expect("then=not-a-key..");
+    }
     let after = variables(home, window, list);
     assert_eq!(after.symmetric_difference(&before).collect::<Vec<_>>(), [""; 0], "{shell}");
 }
