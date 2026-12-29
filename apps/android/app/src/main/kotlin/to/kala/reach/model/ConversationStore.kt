@@ -136,7 +136,8 @@ class ConversationStore(
     }
 
     fun retry(id: String) {
-        handle?.retry(id)
+        val front = session?.front ?: return
+        handle?.retry(id, front)
     }
 
     fun cancel(id: String) {

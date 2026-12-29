@@ -9,7 +9,7 @@ use kr_net::{Frames, Intro, LIVES, Offer, send, send_term};
 use kr_wire::term::Term;
 use kr_wire::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -55,6 +55,8 @@ pub struct Fake {
     pub drop_upload_at: AtomicUsize,
     /// Drop the connection once this many bytes of a download have gone.
     pub drop_download_at: AtomicUsize,
+    /// The program that is in front, as `Session.front` counts them.
+    front: AtomicU64,
     /// Answer nothing on the control streams that are open now.
     deaf: Mutex<HashSet<usize>>,
 }
@@ -78,6 +80,7 @@ impl Fake {
             drop_before_reply: AtomicBool::new(false),
             drop_upload_at: AtomicUsize::new(0),
             drop_download_at: AtomicUsize::new(0),
+            front: AtomicU64::new(1),
             deaf: Mutex::default(),
         });
         tokio::spawn(fake.clone().accept());
@@ -111,6 +114,11 @@ impl Fake {
     pub fn go_deaf(&self) {
         let open = self.connections.lock().unwrap().iter().map(Connection::stable_id).collect();
         *self.deaf.lock().unwrap() = open;
+    }
+
+    pub fn another_program(&self) {
+        self.front.fetch_add(1, Ordering::SeqCst);
+        let _ = self.events.send(Event::Session { session: self.session() });
     }
 
     pub fn ask(&self, id: &str) {
@@ -165,11 +173,17 @@ impl Fake {
             updating: false,
             settings: MachineSettings::default(),
         };
-        let session = Session {
+        let asks = self.state.lock().unwrap().asks.clone();
+        let sessions = vec![self.session()];
+        Event::Welcome { wire: WIRE, pairing, machine, sessions, asks, apps: vec![] }
+    }
+
+    fn session(&self) -> Session {
+        Session {
             id: SESSION.into(),
             title: "Claude Code".into(),
             app: Some("claude".into()),
-            front: 1,
+            front: self.front.load(Ordering::SeqCst),
             folder: "/home/me".into(),
             state: SessionState::Idle,
             line: String::new(),
@@ -180,9 +194,7 @@ impl Fake {
             active: 1,
             commands: Vec::new(),
             can_queue: false,
-        };
-        let asks = self.state.lock().unwrap().asks.clone();
-        Event::Welcome { wire: WIRE, pairing, machine, sessions: vec![session], asks, apps: vec![] }
+        }
     }
 
     async fn accept(self: Arc<Fake>) {
@@ -304,6 +316,12 @@ impl Fake {
                 then = Some(Event::Items { session, epoch, fresh, older: false, items });
                 Got::Done
             }
+            Call::Say { front, .. } if *front != self.front.load(Ordering::SeqCst) => Got::No {
+                failure: Failure {
+                    why: Why::NotNow,
+                    text: "Another program is in front now.".into(),
+                },
+            },
             Call::Say { text, .. } => {
                 self.state.lock().unwrap().done.said.push(text.clone());
                 self.put(What::Said { text: text.clone(), files: Vec::new(), queued: false });

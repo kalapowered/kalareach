@@ -90,23 +90,20 @@ impl Conversation {
         self.shared.send_quietly(&self.machine, Call::Seen { session: self.session.clone() });
     }
 
-    /// Sends something again that failed.
-    pub fn retry(&self, sending: String) {
-        let front = {
+    /// Sends something again that failed. `front` is `Session.front` as the screen shows it when
+    /// the person taps, as for [`Core::say`](crate::Core): a sentence for an agent never goes to a
+    /// program that came to the front without the person seeing it.
+    pub fn retry(&self, sending: String, front: u64) {
+        {
             let mut model = self.shared.model();
-            let front = model
-                .machine(&self.machine)
-                .and_then(|r| r.session(&self.session))
-                .map(|s| s.front);
             let Some(talk) = model.talks.get_mut(&self.key()) else { return };
             let Some(out) = talk.outbox.iter_mut().find(|o| o.id == sending) else { return };
             if out.failed.take().is_none() {
                 return;
             }
             talk.tell_sending();
-            front
-        };
-        self.shared.say(&self.machine, &self.session, front.unwrap_or(0), &sending);
+        }
+        self.shared.say(&self.machine, &self.session, front, &sending);
     }
 
     /// Takes back something that wasn't sent.

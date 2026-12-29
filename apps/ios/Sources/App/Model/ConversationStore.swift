@@ -113,7 +113,10 @@ final class ConversationStore {
     }
 
     func seen() { handle?.seen() }
-    func retry(_ id: String) { handle?.retry(sending: id) }
+    func retry(_ id: String) {
+        guard let front = session?.front else { return }
+        handle?.retry(sending: id, front: front)
+    }
     func cancel(_ id: String) { handle?.cancel(sending: id) }
 
     // MARK: Attachments

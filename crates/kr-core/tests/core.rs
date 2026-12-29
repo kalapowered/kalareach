@@ -406,3 +406,23 @@ async fn a_change_of_network_does_not_end_a_pairing() {
     let listener = Arc::new(Restless(core.clone()));
     core.pair(fake.code().await, listener).await.expect("paired");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_never_goes_to_a_program_the_person_did_not_see() {
+    let fake = Fake::start().await;
+    let phone = paired("front", &fake).await;
+    let talk =
+        phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    fake.another_program();
+    phone.say(&fake, "for the agent");
+    wait("refused", || {
+        phone.screen.sending.lock().unwrap().first().is_some_and(|s| s.failed.is_some())
+    })
+    .await;
+    assert!(fake.done(|d| d.said.is_empty()));
+    // Sent again on purpose, to what the screen shows now.
+    let id = phone.screen.sending.lock().unwrap()[0].id.clone();
+    talk.retry(id, 2);
+    wait("sent", || said(&phone.screen) == ["for the agent"]).await;
+    assert_eq!(fake.done(|d| d.said.clone()), ["for the agent"]);
+}

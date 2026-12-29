@@ -135,7 +135,7 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
                 delay(300)
                 return (1..120).joinToString("\n") { "   Compiling crate-$it v0.1.0" }
             }
-            override fun retry(sending: String) {}
+            override fun retry(sending: String, front: ULong) {}
             override fun seen() {}
             override fun stop() {
                 conversations[key]?.remove(listener)

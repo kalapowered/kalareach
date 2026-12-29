@@ -139,7 +139,7 @@ private final class FakeConversation: Conversation, @unchecked Sendable {
         (1...400).map { "line \($0) of the whole output" }.joined(separator: "\n")
     }
     override func seen() {}
-    override func retry(sending: String) {}
+    override func retry(sending: String, front: UInt64) {}
     override func cancel(sending: String) {}
     override func stop() {}
 }
