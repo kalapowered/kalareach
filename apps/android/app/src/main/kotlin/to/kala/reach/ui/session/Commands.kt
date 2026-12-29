@@ -212,7 +212,7 @@ private fun PaletteRow(commands: Commands, entry: PaletteEntry, pinned: List<Pal
                 Icons.Rounded.PushPin, stringResource(if (entry.pinned) R.string.unpin else R.string.pin),
                 { commands.pin(command, !entry.pinned) },
                 Modifier.semantics { stateDescription = pinState },
-                tint = if (entry.pinned) p.sageText else p.line,
+                tint = if (entry.pinned) p.sageText else p.inkThird,
                 iconSize = 18.dp,
             )
         }
