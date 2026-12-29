@@ -4,7 +4,7 @@
 //! that a phone pairs with.
 
 use super::{interrupt, next, traces, uninstall};
-use crate::agents::apps::KNOWN;
+use crate::agents::apps::{self, KNOWN};
 use crate::paths;
 use crate::shell;
 use crate::update::{self, VERSION, manifest, state, versions};
@@ -232,14 +232,11 @@ fn start() {
 
 /// The programs that the phone gets a button for.
 fn programs() -> Vec<&'static str> {
-    let Some(path) = std::env::var_os("PATH") else { return Vec::new() };
+    // As the phone's buttons are found: by their names on any system, such as `claude.exe`.
+    let here = |command: &&str| apps::program(command).is_some();
     KNOWN
         .iter()
-        .filter(|app| app.agent)
-        .filter(|app| {
-            std::env::split_paths(&path)
-                .any(|folder| app.commands.iter().any(|command| folder.join(command).is_file()))
-        })
+        .filter(|app| app.agent && app.commands.iter().any(here))
         .map(|app| app.name)
         .collect()
 }
