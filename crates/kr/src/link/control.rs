@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Semaphore, broadcast, mpsc};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 /// The oldest app that this `kr` still understands.
 const OLDEST_WIRE: u32 = 1;
@@ -26,6 +26,8 @@ const OLDEST_WIRE: u32 = 1;
 const MAX_KEY: usize = 200;
 /// Requests of one phone that are under way at once, not counting what is typed.
 const AT_ONCE: usize = 16;
+/// How long a phone that takes itself off has to hear so.
+const LAST_WORD: Duration = Duration::from_secs(3);
 
 enum Out {
     Event(Event),
@@ -150,7 +152,14 @@ async fn leave(
     out: &mpsc::Sender<Out>,
     id: u64,
 ) {
-    let got = match link.inner.phones.remove(&caller.pairing) {
+    let removed = link.inner.phones.remove(&caller.pairing);
+    // Closed in any case: a phone that doesn't read would hold the reply up, and stay.
+    let leaving = connection.clone();
+    tokio::spawn(async move {
+        sleep(LAST_WORD).await;
+        leaving.close(closed::NOT_PAIRED.into(), b"");
+    });
+    let got = match removed {
         Some((_, connections)) => {
             for other in connections {
                 if other.stable_id() != connection.stable_id() {
