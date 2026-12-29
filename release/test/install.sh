@@ -71,6 +71,8 @@ same() { # one other what
     grep -vxF -f "$1" "$2" | sed 's/^/  after:  /' || :
     exit 1
 }
+# A shell makes folders of its own on its first run. That is not ours to put back.
+"$SHELL" -i -c true >/dev/null 2>&1 </dev/null || :
 snapshot >/tmp/before
 if command -v curl >/dev/null; then get='curl -fsSL'; else get='wget -qO-'; fi
 started=$(date +%s)
