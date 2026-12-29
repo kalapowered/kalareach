@@ -50,6 +50,9 @@ pub struct OpenedNote {
     pub note: Note,
     /// The machine that sent it, by the name that this phone knows.
     pub machine: String,
+    /// For a note that says an ask is over: the ids that the pushes about it can have had. A
+    /// notification that couldn't be opened has nothing but its id.
+    pub ids: Vec<String>,
 }
 
 const FILE: &str = "push.json";
@@ -375,7 +378,13 @@ pub fn open_note(sealed: String, keep: Arc<dyn SecretStore>) -> Result<OpenedNot
             own.then(|| {
                 let shown = kept_name(&machines, machine);
                 note.title = title(&note, &machine.name, &shown);
-                OpenedNote { note, machine: shown }
+                let ids = match &note.what {
+                    NoteWhat::Over { ask } => {
+                        machine.seals.iter().map(|seal| kr_net::ask_id(seal, ask)).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                OpenedNote { note, machine: shown, ids }
             })
         })
         .ok_or_else(unknown)

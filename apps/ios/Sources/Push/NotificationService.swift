@@ -5,6 +5,7 @@
 // nobody can allow something that they cannot read.
 
 import CryptoKit
+import UIKit
 @preconcurrency import UserNotifications
 
 final class NotificationService: UNNotificationServiceExtension, @unchecked Sendable {
@@ -64,13 +65,25 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 ready.sound = nil
             }
             await Delivered.keep(note)
-            let category = PushCategories.identifier(for: note.what)
+            let what = Self.buttons(for: note)
+            let category = PushCategories.identifier(for: what)
             if !category.isEmpty {
-                await PushCategories.register(for: note.what)
+                await PushCategories.register(for: what)
                 ready.categoryIdentifier = category
             }
             finish(ready)
         }
+    }
+
+    /// What the computer allows from here, unless text on this phone is larger than usual: the
+    /// computer counted what usual text shows, and there is no Allow for what is cut off.
+    private static func buttons(for note: Note) -> NoteWhat {
+        // 17 points is the usual size of body text. A few words show at any size.
+        let large = UIFont.preferredFont(forTextStyle: .body).pointSize > 17
+        if case .permission(let ask) = note.what, !note.cutOk, large, note.body.count > 60 {
+            return .needsYou(ask: ask)
+        }
+        return note.what
     }
 
     /// Older than Apple keeps it for a phone that is off (a day, a week for one about pairing), with a

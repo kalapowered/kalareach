@@ -193,7 +193,8 @@ async fn an_id_that_says_which_agent_asks_is_hidden_from_the_server() {
     let ticket = test.pusher.hub.ask(ask("codex-4f2a-7"));
     let rang = test.next().await;
     assert_eq!(rang.note.what, NoteWhat::Permission { ask: "codex-4f2a-7".into() });
-    assert!(note::random(&rang.id) && !rang.id.contains("codex"), "{}", rang.id);
+    // As random ones look, and not the name it has.
+    assert!(rang.id.len() == 32 && !rang.id.contains("codex"), "{}", rang.id);
     // What takes it away names it the same way.
     drop(ticket);
     assert_eq!(test.next().await.id, rang.id);

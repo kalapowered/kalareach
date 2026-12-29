@@ -166,7 +166,7 @@ enum PushHooks {
         await Delivered.remove {
             let info = $0.request.content.userInfo
             return info["outcome"] == nil
-                && ($0.request.identifier == ask
+                && (opened.ids.contains($0.request.identifier)
                     || info["ask"] as? String == ask && info["machine"] as? String == machine)
         }
         await Delivered.keep(opened.note)

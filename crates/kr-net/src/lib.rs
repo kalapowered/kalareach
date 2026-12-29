@@ -11,6 +11,7 @@ mod frame;
 mod intro;
 mod name;
 mod pair;
+mod push;
 mod relays;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -23,4 +24,5 @@ pub use intro::{Intro, IntroError, LIVES, signed_text};
 pub use iroh;
 pub use name::{hides, plain_name};
 pub use pair::{About, NewPhone, Offer, PairError, Paired, Step, Tried, new_pairing, pair};
+pub use push::{ask_id, hidden_id};
 pub use relays::{instead_of, lost_relay, move_relay, relays, works};
