@@ -6,7 +6,7 @@ package to.kala.reach.ui.session
 
 import android.content.ContentResolver
 import android.content.Context
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -89,14 +89,14 @@ import uniffi.kr_wire.When
  * Copies what the person chose or pasted into the app's cache, and starts bringing it over. Only
  * what another app hands out is taken: a path could name one of this app's own files.
  */
-fun attach(context: Context, store: ConversationStore, uris: List<Uri>) {
+fun attach(context: Context, store: ConversationStore, uris: List<Uri>, photos: Boolean = false) {
     val offered = uris.filter { it.scheme == ContentResolver.SCHEME_CONTENT }
     // All are counted before the first is asked for its name, so that none is left behind by Send.
     store.naming += offered.size
     store.launch {
         for (uri in offered) {
             try {
-                attach(context.applicationContext, store, uri)
+                attach(context.applicationContext, store, uri, photos)
             } finally {
                 store.naming--
             }
@@ -104,8 +104,10 @@ fun attach(context: Context, store: ConversationStore, uris: List<Uri>) {
     }
 }
 
-private suspend fun attach(context: Context, store: ConversationStore, uri: Uri) {
-    val name = withContext(Dispatchers.IO) {
+private suspend fun attach(context: Context, store: ConversationStore, uri: Uri, photos: Boolean) {
+    // What was chosen as a file goes byte for byte. A photo from the library goes as a taken one does.
+    val photo = photos && withContext(Dispatchers.IO) { context.contentResolver.getType(uri) } in PHOTOS
+    var name = withContext(Dispatchers.IO) {
         runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { if (it.moveToFirst()) it.getString(0) else null }
@@ -113,12 +115,14 @@ private suspend fun attach(context: Context, store: ConversationStore, uri: Uri)
                 ?: ("file." + context.contentResolver.getType(uri).orEmpty().substringAfter('/', "bin"))
         }.getOrDefault("file")
     }
+    if (photo) name = name.substringBeforeLast('.') + ".jpg"
     store.attach(name, context.getString(R.string.file_unreadable)) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val dir = File(context.cacheDir, "outgoing/${UUID.randomUUID()}").apply { mkdirs() }
                 File(dir, name.replace('/', '_')).also { out ->
-                    context.contentResolver.openInputStream(uri)!!.use { input -> out.outputStream().use(input::copyTo) }
+                    if (photo) savePhoto(ImageDecoder.createSource(context.contentResolver, uri), out)
+                    else context.contentResolver.openInputStream(uri)!!.use { input -> out.outputStream().use(input::copyTo) }
                 }
             }.getOrNull()
         }
@@ -301,14 +305,8 @@ private fun Thumbnail(file: File?) {
 }
 
 /** The picture at about the size of a thumbnail; null if it is none. */
-private fun small(file: File): ImageBitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.path, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 128) sample *= 2
-    return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
-}
+private fun small(file: File): ImageBitmap? =
+    runCatching { upright(ImageDecoder.createSource(file), 256).asImageBitmap() }.getOrNull()
 
 /** Typing `[` offers the attached files. */
 @Composable

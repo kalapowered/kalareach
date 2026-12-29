@@ -6,6 +6,7 @@ package to.kala.reach.ui.session
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.graphics.ImageDecoder
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +32,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import to.kala.reach.BuildConfig
 import to.kala.reach.R
 import to.kala.reach.design.IconAction
@@ -46,7 +49,7 @@ fun AttachButton(store: ConversationStore, problem: (String) -> Unit) {
     }
     // The system's own picker: it hands over what is chosen and needs no permission.
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) {
-        attach(context, store, it)
+        attach(context, store, it, photos = true)
     }
     // Where the camera is writing. Kept, as the system may end the app while the camera is up.
     var taking by rememberSaveable { mutableStateOf<String?>(null) }
@@ -55,7 +58,16 @@ fun AttachButton(store: ConversationStore, problem: (String) -> Unit) {
         val photo = taking?.let(::File) ?: return@rememberLauncherForActivityResult
         taking = null
         if (taken) {
-            store.attach(photo.name, unreadable) { photo.takeIf { it.length() > 0 } }
+            val app = context.applicationContext
+            store.attach(photo.name, unreadable) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val folder = File(app.cacheDir, "outgoing/${UUID.randomUUID()}").apply { mkdirs() }
+                        File(folder, photo.name).also { savePhoto(ImageDecoder.createSource(photo), it) }
+                    }.onSuccess { photo.parentFile?.deleteRecursively() }.getOrNull()
+                        ?: photo.takeIf { it.length() > 0 }
+                }
+            }
         } else {
             photo.parentFile?.deleteRecursively()
         }

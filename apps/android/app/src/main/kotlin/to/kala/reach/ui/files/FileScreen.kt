@@ -12,7 +12,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -86,6 +86,7 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.TransferRelay
 import to.kala.reach.ui.ProblemLine
+import to.kala.reach.ui.session.upright
 import java.io.Closeable
 import java.io.File
 
@@ -250,13 +251,7 @@ private fun Middle(content: @Composable () -> Unit) {
 @Composable
 private fun Picture(file: File, name: String) {
     val image by produceState<Bitmap?>(null, file) {
-        value = withContext(Dispatchers.IO) {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.path, bounds)
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 4096) sample *= 2
-            BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
-        }
+        value = withContext(Dispatchers.IO) { runCatching { upright(ImageDecoder.createSource(file), 4096) }.getOrNull() }
     }
     var scale by remember { mutableFloatStateOf(1f) }
     var at by remember { mutableStateOf(Offset.Zero) }
