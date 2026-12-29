@@ -15,7 +15,9 @@ git -c core.quotepath=off ls-files -- '*.rs' '*.swift' '*.kt' '*.kts' '*.py' '*.
                 crates/kr-wire/*) licence='Apache-2.0' ;;
                 *) licence='GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception' ;;
             esac
-            head -n 3 "$file" | grep -qE "SPDX-License-Identifier: $licence( -->)?\$" && continue
+            # Nothing may follow it, and its dots are dots.
+            exact=$(printf '%s' "$licence" | sed 's/\./\\./g')
+            head -n 3 "$file" | grep -qE "SPDX-License-Identifier: $exact( -->)?\$" && continue
             echo "$file: needs 'SPDX-License-Identifier: $licence' at the top"
             bad=1
         done
