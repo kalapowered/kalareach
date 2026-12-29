@@ -843,6 +843,60 @@ class UsedUp(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class NearlyUsedUp(http.server.BaseHTTPRequestHandler):
+    """A model service that answers, and says that little of the limit is left."""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        message = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "CLOVE"}]}
+        usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+        events = [
+            {"type": "response.created", "response": {"id": "near"}},
+            {"type": "response.output_item.done", "item": message},
+            {"type": "response.completed", "response": {"id": "near", "usage": usage}},
+        ]
+        body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("content-length", str(len(body)))
+        back = int(time.time()) + 3600
+        for window, value in (("used-percent", 95), ("window-minutes", 300), ("reset-at", back)):
+            self.send_header(f"x-codex-primary-{window}", str(value))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+def near_limit(r):
+    """Codex's offer of a cheaper model, near the limit and in mid-conversation, is on the phone."""
+    service = http.server.ThreadingHTTPServer(("127.0.0.1", 0), NearlyUsedUp)
+    threading.Thread(target=service.serve_forever, daemon=True).start()
+    # A sign-in of its own that is worth nothing: the person's never goes to our service.
+    paid = os.path.join(base, "paid-by-key")
+    os.makedirs(paid, exist_ok=True)
+    with open(os.path.join(paid, "auth.json"), "w") as file:
+        json.dump({"OPENAI_API_KEY": "sk-not-a-key"}, file)
+    with open(os.path.join(paid, "config.toml"), "w") as file:
+        file.write(f'[projects."{work}"]\ntrust_level = "trusted"\n')
+    url = f"http://127.0.0.1:{service.server_port}/v1"
+    keys(
+        f"cd '{work}' && clear && CODEX_HOME='{paid}' codex -c openai_base_url={url} "
+        "-c model=gpt-6-astra -c check_for_update_on_startup=false", "Enter",
+    )
+    wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+    before = len(r.items())
+    r.say("Hello")
+    r.wrote("CLOVE", before)
+    ask = card(r, "near your usage limit")
+    tap(r, ask, "esc")
+    r.no_asks()
+    r.idle(30)
+    leave_codex(r)
+    service.shutdown()
+
+
 def used_up_limit(r):
     """The phone hears that the limit is reached and when it is over."""
     service = http.server.ThreadingHTTPServer(("127.0.0.1", 0), UsedUp)
@@ -899,7 +953,7 @@ STEPS = [
     send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     mid_menus,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
-    made_files, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, plain, script,
+    made_files, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, script,
     started_from_phone, server_dies,
     killed,
 ]
