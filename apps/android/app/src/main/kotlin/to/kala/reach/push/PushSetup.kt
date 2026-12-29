@@ -6,16 +6,17 @@
 package to.kala.reach.push
 
 import android.content.Context
+import android.text.format.DateUtils
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationManagerCompat
-import com.google.firebase.FirebaseApp
-import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.launch
+import to.kala.reach.BuildConfig
 import to.kala.reach.R
 import to.kala.reach.model.AppModel
+import to.kala.reach.model.Prefs
 import to.kala.reach.model.troubleWords
 import uniffi.kr_core.PushToken
 
@@ -36,24 +37,45 @@ object PushSetup {
             return
         }
         // A build without the messaging settings has no pushes.
-        if (FirebaseApp.getApps(context).isEmpty()) return
+        if (!PlayServices.configured) return
         busy = true
-        FirebaseMessaging.getInstance().token
-            // Pushes may have been switched off while the token was fetched.
-            .addOnSuccessListener {
-                if (wanted(context, model)) model.scope.launch { set(context, model, PushToken.Fcm(it)) } else busy = false
+        model.scope.launch {
+            val address = address(context, model.prefs)
+            when {
+                // Pushes may have been switched off while the address was fetched.
+                !wanted(context, model) -> busy = false
+                address != null -> set(context, model, PushToken.Fcm(address))
+                else -> {
+                    busy = false
+                    failure = context.getString(R.string.no_push_address)
+                }
             }
-            // Never the token itself in the log.
-            .addOnFailureListener {
-                busy = false
-                failure = context.getString(R.string.no_push_address)
-                Log.w("kalareach", "no messaging token: ${it.message}")
-            }
+        }
     }
 
-    /** The messaging service handed out a new token. */
-    suspend fun renew(context: Context, model: AppModel, token: String) {
-        if (model.prefs.askedNotifications && wanted(context, model)) set(context, model, PushToken.Fcm(token))
+    /**
+     * This phone's address. Google is asked once a day and after an update, as each question goes over
+     * the network; in between, and whenever it can't say, the last answer stands. Not so without Play
+     * services: nothing would arrive there, and the person has to hear of that.
+     */
+    private suspend fun address(context: Context, prefs: Prefs): String? {
+        val present = PlayServices.present(context)
+        // Once it is back it gets asked at once: after being switched off it waits for that to connect.
+        if (!present) prefs.pushAddressAt = 0
+        val known = prefs.pushAddress.takeIf { present }
+        val since = System.currentTimeMillis() - prefs.pushAddressAt
+        if (known != null && prefs.pushAddressBuild == BuildConfig.VERSION_CODE && since in 0 until DateUtils.DAY_IN_MILLIS) {
+            return known
+        }
+        return runCatching { PlayServices.address(context) }
+            .onSuccess {
+                prefs.pushAddress = it
+                prefs.pushAddressAt = System.currentTimeMillis()
+                prefs.pushAddressBuild = BuildConfig.VERSION_CODE
+            }
+            // Never the address itself in the log.
+            .onFailure { Log.w("kalareach", "no push address: ${it.message}") }
+            .getOrDefault(known)
     }
 
     private fun wanted(context: Context, model: AppModel) =

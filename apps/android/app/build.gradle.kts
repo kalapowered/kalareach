@@ -2,12 +2,16 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose)
-    alias(libs.plugins.google.services) apply false
 }
 
-// Firebase reads the project from this file, which is not in the repository. Without it the app
-// builds and runs, and gets no notifications.
-if (file("google-services.json").exists()) apply(plugin = libs.plugins.google.services.get().pluginId)
+// Pushes are asked for under the sender id of the Firebase project, which its settings file names. The
+// file is not in the repository; without it the app builds and runs, and gets no notifications.
+val sender = file("google-services.json").takeIf { it.exists() }
+    ?.let {
+        val number = Regex("\"project_number\"\\s*:\\s*\"(\\d+)\"").find(it.readText())
+        checkNotNull(number) { "${it.name} names no project number" }.groupValues[1]
+    }
+    .orEmpty()
 
 android {
     namespace = "to.kala.reach"
@@ -22,6 +26,7 @@ android {
         versionCode = System.getenv("KR_VERSION_CODE")?.toInt() ?: 130000
         versionName = System.getenv("KR_VERSION_NAME") ?: "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "GCM_SENDER", "\"$sender\"")
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildFeatures {
@@ -73,8 +78,6 @@ dependencies {
     implementation(libs.commonmark.tables)
     implementation(libs.commonmark.strikethrough)
     implementation(libs.termlib)
-    implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.messaging)
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.compose.bom))

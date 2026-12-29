@@ -23,8 +23,8 @@ OUT = ANDROID / "app" / "src" / "main" / "assets" / "notices.txt"
 GRADLE_HOME = Path(os.environ.get("GRADLE_USER_HOME") or Path.home() / ".gradle")
 GRADLE_CACHE = GRADLE_HOME / "caches" / "modules-2" / "files-2.1"
 LICENCE_FILE = re.compile(r"(?i)^(licen[cs]e|copying|copyright|notice|unlicense)")
-# What may be in the app. Google's own libraries come under its SDK terms.
-ACCEPTED = re.compile(r"(?i)apache|\bMIT\b|BSD|Android Software Development Kit")
+# What may be in the app.
+ACCEPTED = re.compile(r"(?i)apache|\bMIT\b|BSD")
 
 # datastore carries a copy of protobuf's Java library without its licence.
 PROTOBUF = """Copyright 2008 Google Inc.  All rights reserved.

@@ -196,6 +196,8 @@ object Notifications {
             )
             .setContentIntent(open)
             .setAutoCancel(true)
+            // Google hands a push over twice now and then.
+            .setOnlyAlertOnce(true)
             .setSilent(quiet)
             .build()
         post(context, id(push), notification)

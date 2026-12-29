@@ -41,6 +41,17 @@ class Prefs(context: Context) {
         get() = file.getBoolean("askedNotifications", false)
         set(value) = file.edit { putBoolean("askedNotifications", value) }
 
+    /** The address Google last gave this phone for pushes, when, and to which build. */
+    var pushAddress: String?
+        get() = file.getString("pushAddress", null)
+        set(value) = file.edit { putString("pushAddress", value) }
+    var pushAddressAt: Long
+        get() = file.getLong("pushAddressAt", 0)
+        set(value) = file.edit { putLong("pushAddressAt", value) }
+    var pushAddressBuild: Int
+        get() = file.getInt("pushAddressBuild", 0)
+        set(value) = file.edit { putInt("pushAddressBuild", value) }
+
     /** The machines whose web apps have stored something in this phone's web view. */
     var webMachines: Set<String>
         get() = file.getStringSet("webMachines", null).orEmpty().toSet()
