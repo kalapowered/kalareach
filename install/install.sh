@@ -31,10 +31,12 @@ install_kalareach() {
     fi
     name=kr-$os-$cpu.gz
 
+    # A download has worked when the file has something in it: some versions of curl exit as if all
+    # was well when there is nothing at the address and they were told to retry.
     if command -v curl >/dev/null 2>&1; then
-        fetch() { curl -fsSL --retry 2 -o "$2" "$1"; }
+        fetch() { curl -fsSL --retry 2 -o "$2" "$1" && [ -s "$2" ]; }
     elif command -v wget >/dev/null 2>&1; then
-        fetch() { wget -q -O "$2" "$1"; }
+        fetch() { wget -q -O "$2" "$1" && [ -s "$2" ]; }
     else
         stop "Install curl or wget and run this again."
     fi
