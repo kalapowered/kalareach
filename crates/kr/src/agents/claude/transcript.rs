@@ -73,6 +73,11 @@ impl Reading {
             Some("call-started") => {
                 if let Some(call) = record["toolUseId"].as_str() {
                     self.started.push(call.to_owned());
+                    // Written when a tool that was asked about begins to run: the wait before it
+                    // was the person's, not the step's.
+                    if let Some(open) = self.open.get_mut(call) {
+                        open.at = open.at.max(at);
+                    }
                 }
             }
             _ => {}
