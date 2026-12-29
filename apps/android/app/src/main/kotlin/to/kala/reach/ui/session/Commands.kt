@@ -124,7 +124,9 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
 @Composable
 fun CommandRow(commands: Commands, working: Boolean, openAll: () -> Unit) {
     val p = kala
-    val chips = commands.shown.map { it.command }.filter { !it.id.startsWith("start/") }
+    // While something works our own Stop comes first, so the machine's is not shown twice.
+    val chips = commands.shown.map { it.command }
+        .filter { !it.id.startsWith("start/") && !(working && it.id.endsWith("/stop")) }
     Row(Modifier.fillMaxWidth().padding(start = Space.xs), verticalAlignment = Alignment.CenterVertically) {
         if (working) {
             Chip(stringResource(R.string.stop), commands::stop, Modifier.padding(end = 6.dp).testTag("stop"), icon = Icons.Rounded.Stop, tinted = true)
