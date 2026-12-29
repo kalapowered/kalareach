@@ -474,10 +474,13 @@ private struct EmptyConversation: View {
 
     var body: some View {
         VStack(spacing: Space.m) {
-            Text(session?.isAgent == true ? "Tell \(session?.displayName ?? "it") what to do." : "Type a command below.")
-                .font(Type.second)
-                .foregroundStyle(.inkThird)
-                .multilineTextAlignment(.center)
+            // Where there are buttons to start with, the field below says enough.
+            if session?.isAgent == true || commands.starts.isEmpty {
+                Text(session?.isAgent == true ? "Tell \(session?.displayName ?? "it") what to do." : "Type a command below.")
+                    .font(Type.second)
+                    .foregroundStyle(.inkThird)
+                    .multilineTextAlignment(.center)
+            }
             if session?.isAgent != true, !commands.starts.isEmpty {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xs), GridItem(.flexible())], spacing: Space.xs) {
                     ForEach(commands.starts) { start($0) }
@@ -520,9 +523,18 @@ private struct EmptyConversation: View {
         return HStack(spacing: Space.xs) {
             if commands.onItsWay == command.id { ProgressView() }
             VStack(spacing: 0) {
-                Text(agent ? "Start \(command.name)" : command.name)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                    .minimumScaleFactor(0.8)
+                HStack(spacing: Space.xxs) {
+                    Text(agent ? "Start \(command.name)" : command.name)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .minimumScaleFactor(0.8)
+                    // A tap shows choices first, and doesn't start anything.
+                    if case .pick = command.does {
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.inkThird)
+                            .accessibilityHidden(true)
+                    }
+                }
                 if command.isAlias, !agent {
                     Text(command.hint).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1)
                 }
