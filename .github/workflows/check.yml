@@ -64,8 +64,6 @@ jobs:
           echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
           unzip -q xcodegen.zip
           echo "$PWD/xcodegen/bin" >>"$GITHUB_PATH"
-      # Its first boot takes minutes, which pass while the app is built.
-      - run: scripts/ios-launch.sh boot
       - run: scripts/core-ios.sh check
       - name: Build the app for the simulator
         working-directory: apps/ios
