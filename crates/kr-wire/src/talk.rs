@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::Removal;
 use crate::push::PushPass;
 use crate::{
     Answer, Ask, AskOver, FileRef, InstalledApp, Item, Machine, MachineSettings, Phone, ScreenText,
@@ -202,6 +203,10 @@ pub enum Call {
     AppSeen {
         app: String,
     },
+    /// Take off your list what this signed removal names.
+    Forget {
+        removal: Removal,
+    },
     Ping,
     /// How the phone draws its terminal, so that a program that asks for the colours is told what
     /// the person looks at.
@@ -235,6 +240,9 @@ pub enum Event {
         sessions: Vec<Session>,
         asks: Vec<Ask>,
         apps: Vec<InstalledApp>,
+        /// The signed removals that the machine has acted on.
+        #[serde(default)]
+        removals: Vec<Removal>,
     },
     Reply {
         id: u64,

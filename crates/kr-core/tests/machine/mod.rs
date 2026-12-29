@@ -181,7 +181,8 @@ impl Fake {
         };
         let asks = self.state.lock().unwrap().asks.clone();
         let sessions = vec![self.session()];
-        Event::Welcome { wire: WIRE, pairing, machine, sessions, asks, apps: vec![] }
+        let (apps, removals) = (vec![], vec![]);
+        Event::Welcome { wire: WIRE, pairing, machine, sessions, asks, apps, removals }
     }
 
     fn session(&self) -> Session {

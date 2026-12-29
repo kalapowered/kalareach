@@ -18,6 +18,7 @@
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
+mod account;
 mod ask;
 mod frame;
 mod item;
@@ -28,6 +29,7 @@ mod session;
 mod talk;
 pub mod term;
 
+pub use account::*;
 pub use ask::*;
 pub use frame::*;
 pub use item::*;

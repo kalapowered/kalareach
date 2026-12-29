@@ -126,6 +126,7 @@ impl Host {
             sessions: Vec::new(),
             asks: Vec::new(),
             apps: Vec::new(),
+            removals: Vec::new(),
         };
         send(&mut to, &welcome).await.unwrap();
         connection.closed().await;

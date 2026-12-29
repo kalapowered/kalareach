@@ -23,6 +23,9 @@ pub const LIVES: Duration = Duration::from_secs(5 * 60);
 /// How many machines a phone tries for one label. The server keeps no more.
 const MOST: usize = 20;
 const TIMEOUT: Duration = Duration::from_secs(8);
+const MOST_LOOKUP: usize = 64 * 1024;
+/// The largest one is an account with all that its phones signed.
+const MOST_ANSWER: usize = 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum IntroError {
@@ -118,7 +121,7 @@ impl Intro {
         if !reply.status().is_success() {
             return Err(IntroError::Refused(reply.status().as_u16()));
         }
-        let body = read(reply).await.ok_or(IntroError::Unreachable)?;
+        let body = read(reply, MOST_LOOKUP).await.ok_or(IntroError::Unreachable)?;
         let found: Entries = serde_json::from_slice(&body).map_err(|_| IntroError::Unreachable)?;
         Ok(found.entries.iter().filter_map(|e| e.key.parse().ok()).take(MOST).collect())
     }
@@ -130,38 +133,49 @@ impl Intro {
         url: String,
         body: impl Fn(u64) -> String,
     ) -> Result<(), IntroError> {
-        let path = reqwest::Url::parse(&url).map_err(|_| IntroError::Unreachable)?;
+        match self.signed(method, key, &url, None, body).await? {
+            (status, _) if status.is_success() => Ok(()),
+            (StatusCode::CONFLICT, _) => Err(IntroError::Full),
+            (status, _) => Err(IntroError::Refused(status.as_u16())),
+        }
+    }
+
+    /// Sends a signed request, with a sign-in token if there is one, and gives back the answer.
+    pub(crate) async fn signed(
+        &self,
+        method: Method,
+        key: &SecretKey,
+        url: &str,
+        token: Option<&str>,
+        body: impl Fn(u64) -> String,
+    ) -> Result<(StatusCode, Vec<u8>), IntroError> {
+        let path = reqwest::Url::parse(url).map_err(|_| IntroError::Unreachable)?;
         // Twice: a computer whose clock is wrong learns the server's and signs again.
         for _ in 0..2 {
             let now = self.now();
             let body = body(now);
             let signed = signed_text(method.as_str(), path.path(), now, body.as_bytes());
             let signature = BASE64URL_NOPAD.encode(&key.sign(signed.as_bytes()).to_bytes());
-            let reply = self
+            let mut request = self
                 .client()?
-                .request(method.clone(), &url)
+                .request(method.clone(), url)
                 .header("content-type", "application/json")
                 .header("kr-time", now)
-                .header("kr-signature", signature)
-                .body(body)
-                .send()
-                .await
-                .map_err(|_| IntroError::Unreachable)?;
-            let status = reply.status();
-            if status.is_success() {
-                return Ok(());
+                .header("kr-signature", signature);
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
             }
-            let said = read(reply).await;
-            let said = said.and_then(|body| serde_json::from_slice::<Refusal>(&body).ok());
-            match said {
-                Some(Refusal { error, now: Some(theirs) }) if error == "stale" => {
+            let reply = request.body(body).send().await.map_err(|_| IntroError::Unreachable)?;
+            let status = reply.status();
+            let said = read(reply, MOST_ANSWER).await.ok_or(IntroError::Unreachable)?;
+            match serde_json::from_slice::<Refusal>(&said) {
+                Ok(Refusal { error, now: Some(theirs) }) if error == "stale" => {
                     self.ahead.store(theirs as i64 - local_now() as i64, Ordering::Relaxed);
                 }
-                _ if status == StatusCode::CONFLICT => return Err(IntroError::Full),
-                _ => return Err(IntroError::Refused(status.as_u16())),
+                _ => return Ok((status, said)),
             }
         }
-        Err(IntroError::Refused(StatusCode::UNAUTHORIZED.as_u16()))
+        Ok((StatusCode::UNAUTHORIZED, Vec::new()))
     }
 
     fn client(&self) -> Result<&reqwest::Client, IntroError> {
@@ -178,10 +192,10 @@ impl Intro {
 }
 
 /// Our server's answers are small. More than this isn't one, and isn't kept.
-async fn read(mut reply: reqwest::Response) -> Option<Vec<u8>> {
+async fn read(mut reply: reqwest::Response, most: usize) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = reply.chunk().await.ok()? {
-        if body.len() + chunk.len() > 64 * 1024 {
+        if body.len() + chunk.len() > most {
             return None;
         }
         body.extend_from_slice(&chunk);

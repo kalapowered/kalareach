@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Signing in. An account only lets a person's computers and phones find each other: trust is made
+//! between the devices. `docs/accounts.md` has the rules that both sides follow.
+//!
+//! On a connection with [`JOIN_ALPN`] the side that dialled opens one stream, and frames go both
+//! ways as everywhere, at most [`MAX_JOIN_FRAME`].
+
+use crate::Millis;
+use serde::{Deserialize, Serialize};
+
+/// The protocol of two devices of one account that compare digits or show a grant.
+pub const JOIN_ALPN: &[u8] = b"kalareach-join/1";
+/// No frame of it is bigger than this.
+pub const MAX_JOIN_FRAME: usize = 16 * 1024;
+/// What the commitment is hashed from, before a 0x00 byte and the values.
+pub const COMMIT_LABEL: &[u8] = b"kalareach-join-1 commit";
+/// What the six digits are hashed from, before a 0x00 byte and the values.
+pub const NUMBER_LABEL: &[u8] = b"kalareach-join-1 number";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "join", rename_all = "snake_case")]
+pub enum Join {
+    /// From the side that dialled.
+    Start {
+        account: String,
+        name: String,
+        system: String,
+        /// SHA-256 over the dialler's nonce and both keys, base64url.
+        commit: String,
+    },
+    Nonce {
+        /// 32 random bytes, base64url.
+        nonce: String,
+        name: String,
+        system: String,
+        /// From a computer: the id that the pairing will have.
+        #[serde(default)]
+        pairing: String,
+    },
+    Reveal {
+        nonce: String,
+    },
+    /// My person said yes to the digits.
+    Yes,
+    /// From a computer: the phone is on its list now.
+    Kept {
+        #[serde(default)]
+        pairing: String,
+        #[serde(default)]
+        name: String,
+    },
+    /// Between phones, after both said yes: what I let you into.
+    Give {
+        grants: Vec<Grant>,
+    },
+    /// A new phone to a computer, with a grant that one of its phones signed.
+    Vouched {
+        grant: Grant,
+    },
+    No {
+        why: JoinRefused,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinRefused {
+    /// The person said no, or tapped other digits.
+    Declined,
+    /// It isn't waiting for a comparison now, or isn't on that account.
+    NotWaiting,
+    /// The grant wasn't accepted.
+    Refused,
+    #[serde(other)]
+    Other,
+}
+
+/// What a phone signs: `phone` may get into `computer` too.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Grant {
+    pub account: String,
+    pub phone: String,
+    pub computer: String,
+    /// The signer's pairing with that computer.
+    pub pairing: String,
+    pub made: Millis,
+    pub phone_name: String,
+    pub computer_name: String,
+    /// The public key that signed.
+    #[serde(default)]
+    pub signer: String,
+    /// base64url without padding.
+    #[serde(default)]
+    pub sig: String,
+}
+
+impl Grant {
+    /// What `signer` signs. Nothing if a field has a line break, which would let one signature say
+    /// two things.
+    pub fn text(&self) -> Option<String> {
+        lines(&[
+            "kalareach-grant-1",
+            &self.account,
+            &self.phone,
+            &self.computer,
+            &self.pairing,
+            &self.made.to_string(),
+            &self.phone_name,
+            &self.computer_name,
+        ])
+    }
+}
+
+/// What a phone signs to take a device off the account.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Removal {
+    pub account: String,
+    /// The key of the computer or phone that goes.
+    pub removed: String,
+    pub made: Millis,
+    #[serde(default)]
+    pub signer: String,
+    #[serde(default)]
+    pub sig: String,
+    /// The grant that lets the signer in, for a computer that doesn't know it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Grant>,
+}
+
+impl Removal {
+    /// What `signer` signs.
+    pub fn text(&self) -> Option<String> {
+        lines(&["kalareach-remove-1", &self.account, &self.removed, &self.made.to_string()])
+    }
+}
+
+fn lines(fields: &[&str]) -> Option<String> {
+    (!fields.iter().any(|field| field.contains(['\n', '\r']))).then(|| fields.join("\n"))
+}

@@ -119,7 +119,8 @@ fn reply(id: u64, got: Got) -> Out {
 fn welcome(caller: &Caller, now: Now) -> Event {
     let Now { machine, sessions, asks, apps } = now;
     let pairing = caller.pairing.clone();
-    Event::Welcome { wire: kr_wire::WIRE, pairing, machine, sessions, asks, apps }
+    let removals = Vec::new();
+    Event::Welcome { wire: kr_wire::WIRE, pairing, machine, sessions, asks, apps, removals }
 }
 
 async fn write(connection: Connection, mut to: SendStream, mut queue: mpsc::Receiver<Out>) {

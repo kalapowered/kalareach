@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! What `kr` and the apps' core share: an iroh endpoint that uses only our relays, frames on iroh
-//! streams, and both sides of pairing.
+//! streams, both sides of pairing, and accounts.
 
+mod account;
 mod code;
 mod dns;
 mod endpoint;
@@ -14,6 +15,7 @@ mod relays;
 #[cfg(feature = "testing")]
 pub mod testing;
 
+pub use account::*;
 pub use code::Code;
 pub use endpoint::{address, api, closed_with, endpoint, widen};
 pub use frame::{FrameError, Frames, send, send_term};

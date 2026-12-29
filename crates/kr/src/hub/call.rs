@@ -73,6 +73,7 @@ pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call, key: Option<&str
         call @ (Call::Phones
         | Call::RemovePhone { .. }
         | Call::Leave { .. }
+        | Call::Forget { .. }
         | Call::SetPush { .. }) => match hub.link() {
             Some(link) => link.call(who, call).await,
             None => no(Why::NotNow, "Phones can't be changed right now."),
