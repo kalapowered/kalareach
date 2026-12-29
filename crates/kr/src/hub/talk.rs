@@ -237,7 +237,8 @@ mod tests {
     fn a_waiting_message_moves_to_where_it_was_taken() {
         let mut talk = Talk::new("e".to_owned());
         let item = |id: &str, what| Item { id: id.to_owned(), place: 0, rev: 0, at: 0, what };
-        let said = |queued| What::Said { text: "also".into(), files: Vec::new(), queued };
+        let said =
+            |queued| What::Said { text: "also".into(), files: Vec::new(), queued, held: false };
         let note = |text: &str| What::Note { text: text.into(), bad: false };
         talk.put("s", item("mine", said(true)));
         talk.put("s", item("reply", note("done")));

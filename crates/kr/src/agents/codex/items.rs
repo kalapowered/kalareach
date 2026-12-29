@@ -117,7 +117,12 @@ fn said(item: &Value) -> Option<What> {
             text = answers.collect::<Vec<_>>().join("\n");
         }
     }
-    (!text.is_empty() || !files.is_empty()).then_some(What::Said { text, files, queued: false })
+    (!text.is_empty() || !files.is_empty()).then_some(What::Said {
+        text,
+        files,
+        queued: false,
+        held: false,
+    })
 }
 
 fn state(status: &Value) -> RunState {
@@ -464,7 +469,7 @@ PY"#;
         let item = json!({ "id": "u", "type": "userMessage", "content": [{ "type": "text", "text": text }] });
         assert_eq!(
             shown(&item, true, "/")[0].1,
-            What::Said { text: "Pear".into(), files: Vec::new(), queued: false }
+            What::Said { text: "Pear".into(), files: Vec::new(), queued: false, held: false }
         );
     }
 }

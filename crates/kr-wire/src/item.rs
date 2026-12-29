@@ -28,6 +28,12 @@ pub enum What {
         /// It waits in the queue until the agent is done with what it does now.
         #[serde(default)]
         queued: bool,
+        /// It waited, and the agent was stopped before it took it. Nothing sends it unless the
+        /// person says so, with the buttons "held/send" and "held/delete", whose value is this
+        /// item's id. `queued` stays true.
+        #[serde(default)]
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+        held: bool,
     },
     /// What the agent said, in Markdown.
     Wrote {

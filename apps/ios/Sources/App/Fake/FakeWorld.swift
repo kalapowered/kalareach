@@ -247,7 +247,7 @@ final class FakeWorld {
                     took: 40, folder: nil))
                 return
             }
-            add(machine, session, .said(text: text, files: files.map(\.file), queued: false))
+            add(machine, session, .said(text: text, files: files.map(\.file), queued: false, held: false))
             change(machine, session) {
                 $0.state = .working(since: Date.now.millis)
                 $0.canQueue = true

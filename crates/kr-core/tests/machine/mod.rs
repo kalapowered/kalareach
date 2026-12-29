@@ -357,7 +357,12 @@ impl Fake {
             },
             Call::Say { text, .. } => {
                 self.state.lock().unwrap().done.said.push(text.clone());
-                self.put(What::Said { text: text.clone(), files: Vec::new(), queued: false });
+                self.put(What::Said {
+                    text: text.clone(),
+                    files: Vec::new(),
+                    queued: false,
+                    held: false,
+                });
                 Got::Done
             }
             Call::Answer { ask, answer } => {

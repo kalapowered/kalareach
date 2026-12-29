@@ -581,7 +581,7 @@ impl Follow {
     /// Something that the person said, which may still wait.
     fn said(&mut self, id: &str, payload: &Value, queued: bool) {
         let text = payload["text"].as_str().unwrap_or_default().to_owned();
-        let what = What::Said { text, files: items::files(payload), queued };
+        let what = What::Said { text, files: items::files(payload), queued, held: false };
         if queued {
             self.queued.insert(id.to_owned(), what.clone());
         }
@@ -645,7 +645,7 @@ impl Follow {
             "session.inbox.delivered" => {
                 let id = data["inboxID"].as_str().unwrap_or_default();
                 if let Some(What::Said { text, files, .. }) = self.queued.remove(id) {
-                    self.cx.put(id, What::Said { text, files, queued: false });
+                    self.cx.put(id, What::Said { text, files, queued: false, held: false });
                 }
             }
             "session.inbox.cancelled" => {

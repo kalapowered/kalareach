@@ -19,7 +19,7 @@ struct ItemView: View {
 
     var body: some View {
         switch item.what {
-        case .said(let text, let files, let queued):
+        case .said(let text, let files, let queued, _):
             SaidBubble(text: text, files: files.map(\.name), note: queued ? queuedNote : nil, outlined: queued)
         case .wrote(let text, let writing):
             MarkdownView(text: text, writing: writing)

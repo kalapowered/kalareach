@@ -2,7 +2,9 @@
 
 //! What the parts of the module share: the way to `kr codex`, and what Codex does right now.
 
+use super::held::Held;
 use super::link::{Down, Thread};
+use kr_wire::What;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
@@ -47,6 +49,12 @@ pub struct State {
     outputs: VecDeque<(String, String)>,
     /// Messages of ours that Codex has taken up, newest last.
     taken: VecDeque<String>,
+    /// Messages of ours that wait in Codex's queue, as a phone shows them, by their ids.
+    pub queued: HashMap<String, What>,
+    /// Those that a stop took out of the queue.
+    pub held: HashMap<String, Held>,
+    /// "Interrupt and send" stops the turn too, and what waits stays for after the new one.
+    pub replacing: bool,
 }
 
 #[derive(Clone, Default)]
@@ -139,6 +147,8 @@ impl Shared {
     /// Codex has started on this message of ours.
     pub fn took(&self, id: &str) {
         let mut state = self.state();
+        state.queued.remove(id);
+        state.held.remove(id);
         state.taken.push_back(id.to_owned());
         if state.taken.len() > OUTPUTS {
             state.taken.pop_front();

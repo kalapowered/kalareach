@@ -3,6 +3,7 @@
 //! Follows one `kr codex`: what its server says becomes the conversation, the state, the asks and
 //! the palette of the session.
 
+use super::held;
 use super::link::{Down, Thread, Up};
 use super::palette::{self, Catalog};
 use super::shared::{Seen, Shared};
@@ -489,6 +490,9 @@ impl Follow {
         match method.as_str() {
             "turn/started" if !self.reviewing => self.started(&params["turn"]["id"]),
             "turn/completed" => {
+                if params["turn"]["status"] == "interrupted" {
+                    self.stopped();
+                }
                 self.offer_files(&params["turn"]);
                 // The end of a turn may come after the next one has started.
                 let now = self.shared.state().thread.as_ref().and_then(|t| t.turn.clone());
@@ -749,6 +753,16 @@ impl Follow {
             let Files { reply, ran, shown, .. } = files;
             made::show(&cx, &id, made::Turn { folder: folder.into(), since, reply, ran, shown });
         });
+    }
+
+    /// A turn was stopped. Unless something was said in its place, what waits is held back.
+    fn stopped(&mut self) {
+        let replacing = std::mem::take(&mut self.shared.state().replacing);
+        if let Some(thread) = self.thread.clone()
+            && !replacing
+        {
+            tokio::spawn(held::hold(self.cx.clone(), self.shared.clone(), thread));
+        }
     }
 
     fn finished(&mut self, turn: &Value) {

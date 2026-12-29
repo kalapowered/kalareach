@@ -260,7 +260,12 @@ pub fn message(message: &Value, folder: &str) -> Vec<Shown> {
     let text = message["text"].as_str().unwrap_or_default();
     match message["type"].as_str().unwrap_or_default() {
         "user" => {
-            let what = What::Said { text: text.to_owned(), files: files(message), queued: false };
+            let what = What::Said {
+                text: text.to_owned(),
+                files: files(message),
+                queued: false,
+                held: false,
+            };
             vec![Shown::new(id, what)]
         }
         "shell" => {

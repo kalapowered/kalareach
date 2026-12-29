@@ -421,7 +421,7 @@ enum FakeData {
         return switch session {
         case "claude", "site":
             [
-                item(1, .said(text: "Add a discount code field to checkout.", files: [], queued: false), at: 600),
+                item(1, .said(text: "Add a discount code field to checkout.", files: [], queued: false, held: false), at: 600),
                 item(2, .thought(text: "The checkout page is Checkout.tsx. Codes need a table first.")),
                 item(3, .ran(title: "Read Checkout.tsx", detail: "src/pages/Checkout.tsx", state: .good,
                              output: "", more: false, exit: nil, took: 200, folder: nil)),
@@ -443,20 +443,20 @@ enum FakeData {
             ]
         case "release":
             [
-                item(1, .said(text: "Cut the 1.0 release.", files: [], queued: false), at: 500),
+                item(1, .said(text: "Cut the 1.0 release.", files: [], queued: false, held: false), at: 500),
                 item(2, .asked(ask: "old", title: "Run a command", detail: "git fetch --tags", reply: "Allowed")),
                 item(3, .wrote(text: "Two branches could be it.", writing: false)),
             ]
         case "codex":
             [
                 item(1, .said(text: "Make retries back off properly, see [errors.log].",
-                              files: [file("errors.log", 9000, "text/plain")], queued: false), at: 800),
+                              files: [file("errors.log", 9000, "text/plain")], queued: false, held: false), at: 800),
                 item(2, .plan(text: "1. Read the client\n2. Add jitter and a ceiling\n3. Run the tests")),
                 item(3, .ran(title: "Ran cargo test retry", detail: "cargo test retry", state: .good,
                              output: "running 1 test\ntest retry_gives_up ... \u{1B}[32mok\u{1B}[0m\n",
                              more: false, exit: 0, took: 14_000, folder: nil)),
                 item(4, .wrote(text: "Rewriting the retry logic.", writing: true)),
-                item(5, .said(text: "Keep the public API as it is.", files: [], queued: true)),
+                item(5, .said(text: "Keep the public API as it is.", files: [], queued: true, held: false)),
             ]
         case "shell":
             [

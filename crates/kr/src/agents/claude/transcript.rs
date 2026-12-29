@@ -263,7 +263,8 @@ impl Reading {
             }
         }
         if found {
-            let what = What::Said { text: text.clone(), files: files.clone(), queued: false };
+            let what =
+                What::Said { text: text.clone(), files: files.clone(), queued: false, held: false };
             out.push(entry(id, at, what));
         }
     }
@@ -522,7 +523,7 @@ fn entry(id: &str, at: u64, what: What) -> Entry {
 }
 
 fn said(id: &str, at: u64, text: String, queued: bool) -> Entry {
-    entry(id, at, What::Said { text, files: Vec::new(), queued })
+    entry(id, at, What::Said { text, files: Vec::new(), queued, held: false })
 }
 
 fn todo_state(status: &Value) -> TodoState {
