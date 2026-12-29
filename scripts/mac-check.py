@@ -18,6 +18,7 @@ import collections
 import importlib.util
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -40,6 +41,9 @@ STAMPS = {
     ".zshrc": "zmodload zsh/datetime; stamp() { print -r -- $$ prompt $EPOCHREALTIME >>/tmp/stamps;"
     " precmd_functions=(${precmd_functions:#stamp}) }; precmd_functions+=(stamp)",
 }
+
+
+LOGIN = re.compile(r"(/usr/bin/)?login ")
 
 
 class Check:
@@ -93,8 +97,10 @@ class Check:
         return self.over_ssh("ps -axo pid=,command=")
 
     def windows(self):
-        """How many terminal tabs are open: each has a login of its own."""
-        return sum(" login " in f" {line} " for line in self.processes().splitlines())
+        """How many terminal tabs are open: each has a login of its own, which iTerm2 names with its
+        path."""
+        return sum(bool(LOGIN.match(line.strip().partition(" ")[2].strip()))
+                   for line in self.processes().splitlines())
 
     def window_program(self):
         """What a terminal reads from the newest program that a login of its started: the name for
@@ -102,7 +108,7 @@ class Check:
         listed = self.over_ssh("ps -axo pid=,ppid=,command=")
         rows = [line.split(None, 2) for line in listed.splitlines()]
         rows = [row for row in rows if len(row) == 3]
-        logins = {pid for pid, _, command in rows if command.startswith("login ")}
+        logins = {pid for pid, _, command in rows if LOGIN.match(command)}
         ours = [(int(pid), command.strip()) for pid, parent, command in rows if parent in logins]
         if not ours:
             return None, None
