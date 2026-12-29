@@ -14,19 +14,19 @@ Sign in to both using the same email address. Select Add on the phone. Six digit
 
 ### Another computer
 
-Install KalaReach and sign in. You are notified on your phone. Do the same digit comparison. The computer is automatically made accessible to your other phones.
+Install KalaReach and sign in. You are notified on your phone. Do the same digit comparison. The computer is then added to the phones that you let in by comparing numbers.
 
 ### A new phone
 
-Sign in on it. Using an existing phone, indicate that it is yours. Both phones display three numbers. Select the number that is common to both, using both phones. Your computers are made accessible to the new phone. If you have no other phone, use `kr pair` on each computer and do the comparison there, or use the code as above.
+Sign in on it. Using an existing phone, indicate that it is yours. Both phones display three numbers. Select the number that is common to both, using both phones. The new phone gets the signed-in computers that the old phone can get into. If you have no other phone, use `kr pair` on each computer and do the comparison there, or use the code as above.
 
 ### Removing
 
 If you remove a phone from another phone, it is removed from your account and your computers. As soon as each signed-in computer learns of this, it disconnects the phone from itself. This happens in a few seconds if the phone that you remove it from can connect to the computer. If not, it can take up to five minutes from when the computer is on and can connect to our server. It closes the phone's connections there, and the phone can't connect again unless it is added again there. Your terminals are unaffected. Your other phones are informed, and on the computer `kr status` will report that your account removed the phone.
 
-For each phone, the app can show the computers that it can get into. Each signed-in computer tells your account what it has on this list. Once you remove a phone, the app can show the computers that it can still get into, even when they are off or your account and this phone can't reach them. If a computer isn't signed in, your account isn't told anything about it, and the app can't show it. Run `kr remove` there.
+For each phone, the app can show the computers that it can get into. Each signed-in computer tells your account which phones it lets in. Once you remove a phone, the app can show the computers that it can still get into, including those that are off or can't be reached. A computer that isn't signed in tells your account nothing. The phone that you remove with still tells it, if that phone can get into it. Otherwise, run `kr remove` there.
 
-Running `kr remove` on the computer is always possible, whether or not it is signed in to your account, and `kr sign-out` on a computer ends whatever your account can do there. If you sign out, the device is removed from your account, but is not removed from devices that it was given access to unless you remove it. Deleting your account erases all traces of it on our server.
+Running `kr remove` on the computer is always possible, whether or not it is signed in to your account, and `kr sign-out` on a computer ends whatever your account can do there. If you sign out, the device is removed from your account, but is not removed from devices that it was given access to unless you remove it. A computer that is offline when it signs out may stay listed. Deleting your account erases all traces of it on our server.
 
 ### If you lose a phone
 
@@ -36,11 +36,11 @@ Being able to remove a phone remotely has a price: someone with access to your e
 
 ## What a lying server can do
 
-This also applies to anyone who has your code for signing in.
+Someone with your sign-in code can see the same details, remove devices and delete the account.
 
-They can see your email address, your devices' names and keys, and the names and keys of the phones that your signed-in computers let in. They can decline to provide service or information, sign your devices out, or delete your account and show phones and computers that aren't yours, though these are only names until a digit comparison is done, and their digits match nothing of yours. They can block your phones from your computers, delay a removal (so that computers learn of it late or never), or replay a removal against a phone that you added again. None of this can get them in, and if you run `kr sign-out` on a computer, it will no longer accept these removals.
+A lying server can see your email address, your devices' names and keys, and the names and keys of the phones that your signed-in computers let in. It can decline to provide service or information, sign your devices out, or delete your account and show phones and computers that aren't yours, though these are only names until a digit comparison is done, and their digits match nothing of yours. It can block your phones from your computers, delay a removal (so that computers learn of it late or never), or replay a removal against a phone that you added again. None of this can get it in, and if you run `kr sign-out` on a computer, it will no longer accept these removals.
 
-They cannot gain access to a computer. Therefore the only precaution you need to take is to only accept digits that are displayed on one of your own devices. When three numbers are displayed on a phone, tapping without checking will be correct one time in three.
+It cannot gain access to a computer. Therefore the only precaution you need to take is to only accept digits that are displayed on one of your own devices. When three numbers are displayed on a phone, tapping without checking will be correct one time in three.
 
 ## The exact steps
 
@@ -55,7 +55,7 @@ dialler -> other   {"join":"start","account":..,"name":..,"system":..,"commit":.
 other -> dialler   {"join":"nonce","nonce":..,"name":..,"system":..,"pairing":..,"check":..}
 dialler -> other   {"join":"reveal","nonce":..}
 either way         {"join":"yes"}
-computer -> phone  {"join":"kept"}
+computer -> phone  {"join":"kept","pairing":..,"name":..}
 phone <-> phone    {"join":"give","grants":[..]}
 phone -> computer  {"join":"look","account":..}
 computer -> phone  {"join":"looked"}
@@ -87,7 +87,7 @@ The commitment scheme ensures that six digits suffice: without a commitment, the
 
 #### Who answers, and when
 
-A computer only does a digit comparison when you run `kr sign-in` or `kr pair` on it. It also accepts a `look` or a grant at any time when it is signed in, though a `look` only causes it to contact our server, and a grant only counts as described below. A phone only answers when it is displaying that it is waiting to be let in. It only permits one digit comparison, beginning when it gets `start`, each time it waits, so a person is needed for each attempt. A phone only calls what its user selected. A digit comparison only lasts until the connection is over or for five minutes, and a yes is never carried over to the next one.
+A computer only does a digit comparison when you run `kr sign-in` or `kr pair` on it. It also accepts a `look` or a grant at any time when it is signed in, though a `look` only causes it to contact our server, and a grant only counts as described below. A phone only answers when it is displaying that it is waiting to be let in. It only permits one digit comparison, beginning when it gets `start`, each time it waits, so a person is needed for each attempt. A phone starts a digit comparison only with a device that its user selected. A digit comparison only lasts until the connection is over or for five minutes, and a yes is never carried over to the next one.
 
 #### One comparison at a time
 
@@ -135,7 +135,7 @@ Phones that could already access the computer are notified.
 
 A phone accepts a computer on a `grant` only if `phone` is its own key, `signer` is a phone it has done a numeric comparison with, `computer` is not on its own list of removed keys, and conditions 4 and 5 are true.
 
-Phones issue `grant`s only to phones they have performed a numeric comparison with, for computers they can currently access that are on the account. They are re-issued weekly while this remains the case, so that they become invalid a month after the signing phone no longer wants them to be valid. Our server stores grants and distributes them to all devices on the account. It cannot generate them.
+Phones issue `grant`s only to phones they have performed a numeric comparison with, for computers they can currently access that are on the account. They are re-issued weekly while this remains the case, so that they become invalid a month after the signing phone no longer wants them to be valid. Our server stores grants and gives each phone those made for it. It cannot generate them.
 
 ### Removing a device
 
@@ -153,16 +153,16 @@ A removal that our server lists counts if `sig` is valid, `account` is the compu
 - if `by` names this computer, the signer is on its list under that very pairing
 - if not, the computer has never removed the signer's key
 
-The signer doesn't have to be on the list, so a phone can remove another from a computer that it never got into. With `at`, the computer takes off the entry for `removed` if `at` names its pairing, and takes off one that came in on a grant in any case. A pairing that a person made there since stays. The entry for `removed` is removed if `at` names no pairing with this computer, such as if the computer had not yet announced who was in it, unless the entry was created more than 10 minutes after the removal. If the key is not on the list at all, the computer bars it all the same, since a grant for it may still be good. Without `at`, which is an older app, the removal counts as if a phone had sent it.
+The signer doesn't have to be on the list, so a phone can remove another from a computer that it never got into. With `at`, the computer takes off the entry for `removed` if `at` names its pairing, and takes off one that came in on a grant in any case. A pairing that a person made there since stays. The entry for `removed` is removed if `at` names no pairing with this computer, such as if the computer had not yet announced who was in it, unless a person made the entry more than 10 minutes after the removal. If the key is not on the list at all, the computer bars it all the same, since a grant for it may still be good. Without `at`, which is an older app, the removal counts as if a phone had sent it.
 
 A phone can also forward a removal to a computer it is in. This is accepted if `sig` is valid and `signer` is in its list and still allowed to remove as above. With `at` for this computer, it takes what it would take from the account. Without, it is not acted on if it was before or if it seems older than a pairing by a user on this computer with the removed phone (with 10 minutes clock skew). Grants do not establish pairings, and a removal outranks a grant even if the grant arrives later. If the phone is still on the list afterwards, or the list couldn't be saved, the computer responds that it didn't remove the phone, and the app will continue to indicate that.
 
 A computer that takes a removal forgets the key, closes its connections, tells the phones that stay, and adds the key to its list of removed keys. `kr remove` and a phone that removes a computer add to that list too. A key on it can't get in with a grant. Only a code or a numeric comparison at that computer takes it off. A computer that is taken off the account hears the removals of that account with the answer, and applies them before it signs out.
 
-A phone asks each computer on the account to look, and forwards the removal to the other computers it is in, until it got a response from all. If a removal names no pairing with a computer, such as if it was created by an older app or if the computer had not yet announced who was in it, then a phone that is in the computer also pushes the removal to the computer itself. It indicates those it didn't get a response from. The pairings reported in `at` are based on the last status the computers provided for the account. A phone processes a removal it signed, or that was signed by a phone it has compared digits with, by deleting the key, not signing for it anymore, and forwarding the removal with its own pairings in `by`. If it is any other signed removal on the account, the phone only ends its own trust in the phone that was removed. It does this only once, so that if the user compares digits with that phone again, the trust is restored. These steps are not performed if the phone has compared digits with that key after the removal was created (with 10 minutes clock skew), ensuring that a removal is never undone by signing in again. Phones do not process removals of their own key, because our server signs out a phone when it is removed. A phone does not stop storing the phones it has compared with when the user signs out and back in on the same account, but if it is removed when it is signed in, it drops them.
+A phone asks each computer on the account to look, and forwards the removal to the other computers it is in, until it got a response from all. If a removal names no pairing with a computer, such as if it was created by an older app or if the computer had not yet announced who was in it, then a phone that is in the computer also pushes the removal to the computer itself. It indicates those it didn't get a response from. The pairings reported in `at` are based on the last status the computers provided for the account. A phone processes a removal it signed, or that was signed by a phone it has compared digits with, by deleting the key, not signing for it anymore, and forwarding the removal with its own pairings in `by`. If it is any other signed removal on the account, the phone only ends its own trust in the phone that was removed. It does this only once, so that if the user compares digits with that phone again, the trust is restored. These steps are not performed if the phone has compared digits with that key after the removal was created (with 10 minutes clock skew), so that an old removal does not undo a new comparison. Phones do not process removals of their own key, because our server signs out a phone when it is removed. A phone does not stop storing the phones it has compared with when the user signs out and back in on the same account, but if it is removed when it is signed in, it drops them.
 
 ## What our server keeps
 
-Your email address. The name, public key, device type and addition time for each computer and phone. For each signed-in computer, who can get into it: each phone's key, name and pairing id. Grants and removals. A hash of each sign-in token, and of a sign-in code for up to ten minutes.
+Your email address. The name, public key, device type and addition time for each computer and phone. For each signed-in computer, who can get into it: each phone's key, name and pairing id. Grants and removals. A hash of each sign-in token, and a hash of a sign-in code. Codes are valid for 10 minutes and are removed within about an hour after they expire. A record of code requests and invalid codes is retained for approximately a day, including hashes of the address and network.
 
 Removals are stored if they apply to a device on the account or a phone listed by a computer on the account. The latest 20 removals of phones and all removals of computers are stored from each phone. They are not overwritten. Removing a device deletes its record, token and grants. Signing a device out does the same. Deleting the account deletes all records for it.
