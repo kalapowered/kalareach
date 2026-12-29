@@ -94,11 +94,10 @@ fn draw(
         let _ = writeln!(text, "{}", paint(&line, Tone::Look, colours));
     }
     if let Some(after) = sleeps {
+        let after = out::length(u64::try_from(after.as_millis()).unwrap_or(u64::MAX));
         let _ = writeln!(
             text,
-            "Your phones lose this computer if nobody logs in within {} of a restart: \
-             reach.kala.to/support",
-            out::length(u64::try_from(after.as_millis()).unwrap_or(u64::MAX)),
+            "This computer sleeps after {after} at the login screen: reach.kala.to/support",
         );
     }
 
