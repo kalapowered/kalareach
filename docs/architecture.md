@@ -70,7 +70,7 @@ The phone registers its push token with our server and provisions each host with
 
 ## Pairing and trust
 
-All hosts and phones have an Ed25519 key used as their iroh identity. Hosts only communicate using the main protocol with keys on their list of phones. A host opens no connection for phones at all until a phone is paired or `kr pair` is used. Pairing grants complete control over the user's terminals which cannot be obtained through any other means, such as our server, the relay, or an account.
+All hosts and phones have an Ed25519 key used as their iroh identity. Hosts only communicate using the main protocol with keys on their list of phones. A host opens no connection for phones at all until a phone is paired, `kr pair` is used or it is signed in to an account. Pairing grants complete control over the user's terminals which cannot be obtained through any other means, such as our server, the relay, or an account.
 
 `kr pair` displays an eight character base58 pairing code, both as text and as a QR code that is not a web link, preventing the code from being sent to a web page. The QR code should be scanned using the app, since another app on the phone could handle `kalareach:` links and receive a code scanned by the phone's camera. The first three characters are a public identifier: the host publishes its public key to our server using it. The remaining five characters are not shared with anyone. The phone uses the identifier to retrieve the host key and establish a connection using a separate pairing-only protocol. Both parties perform SPAKE2 using the entire code as the password, with the protocol name, identifier, both keys and both roles in the transcript, and then both confirm, the phone first.
 
