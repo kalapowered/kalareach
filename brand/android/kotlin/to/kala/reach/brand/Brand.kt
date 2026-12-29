@@ -11,6 +11,7 @@ object Brand {
     const val WORD_END = "Reach"
 
     const val INSTALL_UNIX = "curl -fsSL https://reach.kala.to/install | sh"
+    const val INSTALL_WGET = "wget -qO- https://reach.kala.to/install | sh"
     const val INSTALL_WINDOWS = "irm https://reach.kala.to/install.ps1 | iex"
     const val PAIR_SCHEME = "kalareach"
 

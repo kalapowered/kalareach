@@ -178,7 +178,7 @@
     <string name="rename">Rename</string>
     <string name="reply">Reply</string>
     <string name="right">Right</string>
-    <string name="run_on_computer">Run this on your computer</string>
+    <string name="run_on_computer">Run this in a terminal on your computer</string>
     <string name="running">Running</string>
     <string name="running_now">Running</string>
     <string name="save">Save</string>
@@ -293,4 +293,5 @@
     <string name="ready">Ready</string>
     <string name="your_aliases">Your aliases</string>
     <string name="search">Search</string>
+    <string name="no_curl">No curl?</string>
 </resources>

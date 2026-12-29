@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -169,6 +170,19 @@ private fun InstallLine() {
             }
         }
         Text(stringResource(R.string.one_line), Modifier.padding(top = Space.xxs), style = Type.caption, color = p.inkThird)
+        // Some Linux computers come without curl.
+        if (windows == 0) {
+            Text(stringResource(R.string.no_curl), Modifier.padding(top = Space.xs), style = Type.footnoteStrong, color = p.inkSecond)
+            SelectionContainer {
+                BasicText(
+                    Brand.INSTALL_WGET,
+                    style = Type.mono.copy(color = p.inkSecond),
+                    maxLines = 1,
+                    softWrap = false,
+                    autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 12.sp),
+                )
+            }
+        }
         Row {
             TextAction(stringResource(R.string.send_to_computer), { share(context, command) }, icon = Icons.Rounded.Share)
             Spacer(Modifier.width(Space.s))
