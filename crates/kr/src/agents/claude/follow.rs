@@ -429,7 +429,9 @@ impl Follow {
                 self.reading.asked(call, &id);
                 call.clone()
             }
-            _ => format!("ask:{id}"),
+            // Allowing a run is about that run's row, and a phone shows the two as one.
+            Some(call) => format!("{call}/ask"),
+            None => format!("ask:{id}"),
         };
         let (asked, headline) = (id.clone(), (title.clone(), detail.clone()));
         let what_said =

@@ -93,7 +93,8 @@ pub enum What {
     Todo {
         entries: Vec<TodoEntry>,
     },
-    /// A permission or a question in the flow of the conversation.
+    /// A permission or a question in the flow of the conversation. When it is about one run of a
+    /// tool, its item has that run's item id with "/ask" after it, and the two are shown as one line.
     Asked {
         ask: String,
         title: String,

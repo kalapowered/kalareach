@@ -4,10 +4,16 @@
 
 import SwiftUI
 
+/// What was asked about a run, told on the run's own row.
+enum RunAsk: Equatable {
+    case waiting, denied
+}
+
 struct ItemView: View {
     let item: Item
     let store: ConversationStore
     let session: Session?
+    var asked: RunAsk?
 
     @Environment(AppModel.self) private var model
 
@@ -30,8 +36,8 @@ struct ItemView: View {
                 }
             } else {
                 ToolLine(
-                    title: title, detail: detail, state: state, output: output, more: more, took: took,
-                    item: item.id, store: store)
+                    title: title, detail: detail, state: state, asked: asked, output: output, more: more,
+                    took: took, item: item.id, store: store)
             }
         case .edited(let file, let created, let added, let removed, let diff):
             EditedLine(file: file, created: created, added: added, removed: removed, diff: diff)
@@ -61,6 +67,19 @@ struct ItemView: View {
 }
 
 extension Item {
+    /// The run that an ask is about, whose row the two share.
+    var askedRun: String? {
+        guard case .asked = what, id.hasSuffix("/ask") else { return nil }
+        return String(id.dropLast(4))
+    }
+
+    var isRun: Bool {
+        switch what {
+        case .ran, .edited: true
+        default: false
+        }
+    }
+
     /// Tool lines sit close together, everything else has room around it.
     var isToolLine: Bool {
         switch what {
@@ -186,6 +205,7 @@ private struct ToolLine: View {
     let title: String
     let detail: String
     let state: RunState
+    let asked: RunAsk?
     let output: String
     let more: Bool
     let took: UInt64?
@@ -210,8 +230,8 @@ private struct ToolLine: View {
                     Spacer(minLength: Space.xs)
                     if let meta {
                         Text(meta)
-                            .font(Type.note)
-                            .foregroundStyle(state == .failed ? Color.danger : Color.inkThird)
+                            .font(asked == nil ? Type.note : Type.noteStrong)
+                            .foregroundStyle(metaColor)
                             .monospacedDigit()
                             .fixedSize()
                     }
@@ -263,8 +283,17 @@ private struct ToolLine: View {
         return Text("\(verb) \(Text(parts[1]).font(Type.monoNote).foregroundStyle(.inkSecond))")
     }
 
+    private var metaColor: Color {
+        switch asked {
+        case .waiting: .amberText
+        case .denied: .danger
+        case nil: state == .failed ? .danger : .inkThird
+        }
+    }
+
     private var meta: String? {
-        switch state {
+        if let asked { return asked == .waiting ? "Waiting" : "Denied" }
+        return switch state {
         case .running: nil
         case .failed: "Failed"
         case .stopped: "Stopped"
@@ -274,6 +303,17 @@ private struct ToolLine: View {
 
     @ViewBuilder
     private var mark: some View {
+        if let asked {
+            Image(systemName: asked == .waiting ? "questionmark.circle" : "xmark.circle")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(metaColor)
+        } else {
+            running
+        }
+    }
+
+    @ViewBuilder
+    private var running: some View {
         switch state {
         case .running: Ring().frame(width: 12, height: 12)
         case .failed: Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(.danger)

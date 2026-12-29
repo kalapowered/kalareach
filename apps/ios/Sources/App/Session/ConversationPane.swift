@@ -160,7 +160,7 @@ private struct ItemList: View {
                         .onAppear(perform: loadOlder)
                 }
                 ForEach(rows, id: \.item.id) { row in
-                    ItemView(item: row.item, store: store, session: session)
+                    ItemView(item: row.item, store: store, session: session, asked: row.asked)
                         // Tool lines belong together.
                         .padding(.top, row.tight ? -10 : 0)
                 }
@@ -242,12 +242,27 @@ private struct ItemList: View {
         .animation(Motion.fade, value: atEnd)
     }
 
-    private var rows: [(item: Item, tight: Bool)] {
+    private var rows: [(item: Item, tight: Bool, asked: RunAsk?)] {
+        // Allowing a run and the run itself are one action, so they are one row.
+        let runs = Set(store.items.lazy.filter(\.isRun).map(\.id))
+        var asks: [String: RunAsk] = [:]
+        var merged: Set<String> = []
+        for item in store.items {
+            guard let run = item.askedRun, runs.contains(run), case .asked(_, _, _, let reply) = item.what else {
+                continue
+            }
+            merged.insert(item.id)
+            if let reply {
+                if reply.hasPrefix("Denied") { asks[run] = .denied }
+            } else {
+                asks[run] = .waiting
+            }
+        }
         var previous = false
-        return store.items.map { item in
+        return store.items.filter { !merged.contains($0.id) }.map { item in
             let tool = session?.kind != .shell && item.isToolLine
             defer { previous = tool }
-            return (item, tool && previous)
+            return (item, tool && previous, asks[item.id])
         }
     }
 
