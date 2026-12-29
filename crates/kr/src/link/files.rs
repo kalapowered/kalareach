@@ -37,12 +37,18 @@ impl Uploads {
         list.iter().find(|(p, i, _)| p == phone && i == id).map(|(_, _, file)| file.clone())
     }
 
-    fn put(&self, phone: &str, id: &str, file: FileRef) {
+    /// Notes an upload that was saved. Gives the file that is kept: a try that was slow to end
+    /// may have saved the same upload meanwhile.
+    fn put(&self, phone: &str, id: &str, file: FileRef) -> FileRef {
         let mut list = self.lock();
-        list.push_back((phone.to_owned(), id.to_owned(), file));
+        if let Some((_, _, first)) = list.iter().find(|(p, i, _)| p == phone && i == id) {
+            return first.clone();
+        }
+        list.push_back((phone.to_owned(), id.to_owned(), file.clone()));
         if list.len() > REMEMBERED {
             list.pop_front();
         }
+        file
     }
 }
 
@@ -71,9 +77,13 @@ pub async fn upload(
             Opened::Uploaded { file }
         }
         None => match save(link, &session, &name, size, &mut from).await {
-            Ok(file) => {
+            Ok(mut file) => {
                 if remember {
-                    link.inner.uploads.put(&caller.key, &id, file.clone());
+                    let kept = link.inner.uploads.put(&caller.key, &id, file.clone());
+                    if kept.path != file.path {
+                        let _ = std::fs::remove_file(&file.path);
+                        file = kept;
+                    }
                 }
                 Opened::Uploaded { file }
             }
