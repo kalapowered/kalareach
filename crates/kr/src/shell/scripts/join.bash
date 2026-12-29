@@ -22,8 +22,9 @@ if [[ -z ${KR_OFF-}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${NV
       return
     fi
     # The terminal is kr's from here: closing it asks no questions, and a session that can't be
-    # shown gives it back with a new shell.
-    exec "$kr" window "$session" --back "$BASH" $login
+    # shown gives it back with a new shell. A terminal names a window after its program and the
+    # program's arguments, so kr gets the shell's name and none: the rest is in the environment.
+    KR_WINDOW=$session KR_BACK=$BASH KR_LOGIN=$login exec -a "${login:+-}bash" "$kr"
   }
   __kr_join
   unset -f __kr_join

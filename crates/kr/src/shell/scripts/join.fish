@@ -43,8 +43,12 @@ function __kr_join
         return
     end
     # The terminal is kr's from here: closing it asks no questions, and a session that can't be
-    # shown gives it back with a new shell.
-    exec $kr window $session --back (status fish-path) $login
+    # shown gives it back with a new shell. kr gets no arguments, which a terminal would put in
+    # the window's name: they are in the environment.
+    set -gx KR_WINDOW $session
+    set -gx KR_BACK (status fish-path)
+    set -gx KR_LOGIN $login
+    exec $kr
 end
 
 if not __kr_elsewhere

@@ -34,7 +34,13 @@ pub fn run() -> ExitCode {
     let command = args.next();
     let rest: Vec<String> = args.collect();
     match command.as_deref() {
-        None => bare(),
+        None => match window::from_lines() {
+            Some(args) => {
+                prepare();
+                window::run(&args)
+            }
+            None => bare(),
+        },
         Some("main") => hub::main(),
         Some("hold") => hold::run(),
         Some("window") => {
