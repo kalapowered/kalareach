@@ -2,10 +2,11 @@
 
 //! What `kr codex` asks of Windows: the console, its events, and jobs that end what we started.
 
+use crate::agents::which::real_program;
 use crate::system;
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::os::windows::io::OwnedHandle;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{ExitCode, ExitStatus};
@@ -16,10 +17,12 @@ use tokio::signal::windows::{CtrlBreak, CtrlC, CtrlClose, CtrlLogoff, CtrlShutdo
 use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
 use tokio::time::timeout;
 use windows_sys::Win32::System::Console::{
-    CONSOLE_MODE, ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
-    GetStdHandle, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
+    CONSOLE_MODE, CTRL_BREAK_EVENT, CTRL_C_EVENT, ENABLE_PROCESSED_OUTPUT,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode,
 };
 use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+use windows_sys::core::BOOL;
 
 /// Windows ends a job, with all that is in it, when we end. So nothing has to watch over us.
 pub enum Watch {}
@@ -44,17 +47,41 @@ pub fn group() -> u32 {
     std::process::id()
 }
 
+/// npm puts Codex in place as a `.cmd` script. `cmd` takes no argument with a line break in it, and
+/// asks "Terminate batch job (Y/N)?" after Ctrl+C, so Node runs what the script would.
+pub fn command(codex: &Path) -> std::process::Command {
+    let script = codex.with_file_name(r"node_modules\@openai\codex\bin\codex.js");
+    if codex.extension().is_some_and(|end| end.eq_ignore_ascii_case("cmd")) && script.is_file() {
+        let beside = codex.with_file_name("node.exe");
+        if let Some(node) = beside.is_file().then_some(beside).or_else(|| real_program("node")) {
+            let mut command = std::process::Command::new(node);
+            command.arg(script);
+            return command;
+        }
+    }
+    std::process::Command::new(codex)
+}
+
 /// Plain Codex. We wait for it, because Windows can't put it in our place.
 pub fn plain(codex: &Path, args: &[OsString]) -> ExitCode {
-    // Its keys are its own: Ctrl+C must not end us and leave it behind.
-    // SAFETY: no handler, only that we ignore it.
-    unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1) };
-    let job = std::process::Command::new(codex).args(args).spawn().and_then(|mut child| {
-        use std::os::windows::io::AsRawHandle;
-        let _job = system::end_with_us(child.as_raw_handle())?;
-        child.wait()
+    // Its keys are its own: Ctrl+C must not end us and leave it behind. A handler of ours stays
+    // here, where the setting that ignores Ctrl+C would be handed down to Codex too.
+    unsafe extern "system" fn stay(event: u32) -> BOOL {
+        BOOL::from(matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT))
+    }
+    // SAFETY: a handler that only answers.
+    unsafe { SetConsoleCtrlHandler(Some(stay), 1) };
+    let ran = command(codex).args(args).spawn().and_then(|mut child| {
+        // Without a job it runs all the same, and is waited for.
+        let job = system::end_with_us(child.as_raw_handle()).ok();
+        let status = child.wait();
+        // It ended by itself, so what it left running stays, as a browser that signing in opened.
+        if let Some(job) = &job {
+            system::let_go(job);
+        }
+        status
     });
-    match job {
+    match ran {
         Ok(status) => {
             ExitCode::from(status.code().and_then(|code| code.try_into().ok()).unwrap_or(1))
         }
@@ -87,6 +114,13 @@ impl Tree {
     /// Ends everything in it.
     pub fn end(&mut self) {
         self.0 = None;
+    }
+
+    /// Lets what still runs in it stay.
+    pub fn leave(&mut self) {
+        if let Some(job) = self.0.take() {
+            system::let_go(&job);
+        }
     }
 }
 

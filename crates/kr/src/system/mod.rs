@@ -50,8 +50,8 @@ pub use unix::{
 };
 #[cfg(windows)]
 pub use windows::{
-    alive, ask, asked, end_with_us, environment, folder_of, forget_typed, listeners, login_shell,
-    make_private, parent_shell, program, random, replace, same_file,
+    alive, ask, asked, end_with_us, environment, folder_of, forget_typed, let_go, listeners,
+    login_shell, make_private, parent_shell, program, random, replace, same_file,
 };
 
 use kr_wire::Os;

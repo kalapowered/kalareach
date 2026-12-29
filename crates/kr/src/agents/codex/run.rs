@@ -22,8 +22,9 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-/// How long our part may take to start before plain Codex runs instead.
-const READY: Duration = Duration::from_secs(2);
+/// How long our part may take to start before plain Codex runs instead. The first start on Windows
+/// can sit in a virus scan for seconds.
+const READY: Duration = Duration::from_secs(if cfg!(windows) { 10 } else { 2 });
 /// How long the screen or the server may take to end when asked.
 const LEAVE: Duration = Duration::from_secs(2);
 /// Undoes what the Codex screen switches on in the terminal, for a screen that we ended.
@@ -118,8 +119,9 @@ async fn stand_in(
     // Its input closes with the relay, and the server ends what it runs and then itself.
     relay.abort();
     let _ = relay.await;
-    if timeout(LEAVE, server.wait()).await.is_err() {
-        tree.end();
+    match timeout(LEAVE, server.wait()).await {
+        Ok(_) => tree.leave(),
+        Err(_) => tree.end(),
     }
     match ended.ok_or("its screen didn't start")? {
         // An older Codex, or words or settings that only the plain one takes. Nothing was said.
@@ -133,7 +135,7 @@ type Server = (Child, Tree, ChildStdin, Lines<BufReader<ChildStdout>>);
 /// A server that is too slow is not killed: in the middle of its first start it may hold a lock
 /// that the plain Codex after it would wait for. Its input closes, and it ends by itself.
 async fn start_server(codex: &Path, settings: &[OsString], folder: &Path) -> Option<Server> {
-    let mut command = Command::new(codex);
+    let mut command = Command::from(sys::command(codex));
     command
         .arg("app-server")
         .args(settings)
@@ -143,7 +145,7 @@ async fn start_server(codex: &Path, settings: &[OsString], folder: &Path) -> Opt
         .stderr(Stdio::null());
     sys::apart(&mut command);
     let mut server = command.spawn().ok()?;
-    let tree = Tree::of(&server);
+    let mut tree = Tree::of(&server);
     let mut input = server.stdin.take()?;
     let mut output = BufReader::new(server.stdout.take()?).lines();
     // A request before `initialize` is refused, and that is enough to know that it is there.
@@ -154,7 +156,10 @@ async fn start_server(codex: &Path, settings: &[OsString], folder: &Path) -> Opt
         while !output.next_line().await.ok()??.contains("kr-ready") {}
         Some(())
     };
-    timeout(READY, answered).await.ok()??;
+    if timeout(READY, answered).await.ok().flatten().is_none() {
+        tree.leave();
+        return None;
+    }
     Some((server, tree, input, output))
 }
 
@@ -221,7 +226,7 @@ async fn show(
     // Where to go back to if a screen that we started again doesn't get anywhere.
     let mut back: Option<String> = None;
     loop {
-        let mut command = Command::new(codex);
+        let mut command = Command::from(sys::command(codex));
         command.arg("--remote").arg(&remote);
         if here {
             command.arg("-C").arg(folder);
@@ -249,6 +254,7 @@ async fn show(
             tokio::select! {
                 status = screen.wait() => {
                     running(0);
+                    tree.leave();
                     let status = status.ok()?;
                     if let Some(code) = sys::killed_by(&status) {
                         // So it didn't put the terminal back itself.

@@ -34,6 +34,10 @@ pub fn watch(undo: &'static [u8], names: &[&Path]) -> Option<Watch> {
 }
 
 /// Plain Codex, in our place.
+pub fn command(codex: &Path) -> std::process::Command {
+    std::process::Command::new(codex)
+}
+
 pub fn plain(codex: &Path, args: &[OsString]) -> ExitCode {
     let why = std::process::Command::new(codex).args(args).exec();
     eprintln!("codex: {why}");
@@ -64,6 +68,11 @@ impl Tree {
             // SAFETY: the server leads a process group of its own.
             unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
         }
+    }
+
+    /// Lets what still runs in the group stay.
+    pub fn leave(&mut self) {
+        self.0 = None;
     }
 }
 

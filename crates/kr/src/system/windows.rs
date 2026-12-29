@@ -328,6 +328,20 @@ pub fn same_file(one: &Path, other: &Path) -> bool {
     identity(one).is_some_and(|one| identity(other) == Some(one))
 }
 
+/// What still runs in a job of ours stays when its handle goes.
+pub fn let_go(job: &OwnedHandle) {
+    // SAFETY: plain data, and a handle that lives. A job with no limit outlives its handle.
+    unsafe {
+        let limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        );
+    }
+}
+
 /// Puts a process, and all that it starts from now on, into a job that is ended when the returned
 /// handle is dropped, or when this process ends.
 pub fn end_with_us(process: *mut c_void) -> io::Result<OwnedHandle> {
