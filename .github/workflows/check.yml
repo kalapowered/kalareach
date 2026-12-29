@@ -26,7 +26,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-2025]
+        # The Intel Mac: releases are built for both kinds, and jobs for the other kind waited
+        # up to a quarter of an hour for a runner and were then dropped. Only the iPhone app has
+        # to have one.
+        os: [ubuntu-24.04, macos-26-intel, windows-2025]
         do: [lint, test]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
