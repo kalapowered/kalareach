@@ -47,8 +47,26 @@ struct ConversationPane: View {
         let cards = model.cards(for: store.ref)
         return VStack(spacing: Space.xxs) {
             ProblemLine()
-            // With the keyboard up only the commands and the bar stay.
-            if let open = cards.first, !typing {
+            // With the keyboard up only the commands and the bar stay. A half-written message keeps the
+            // keyboard, so what waits says so in one line.
+            if !cards.isEmpty, typing {
+                Button {
+                    typing = false
+                } label: {
+                    HStack(spacing: Space.xs) {
+                        Leaf().fill(Color.amberLeaf).frame(width: 6, height: 16).accessibilityHidden(true)
+                        Text("\(session?.displayName ?? "It") waits for your answer")
+                            .font(Type.secondStrong)
+                        Spacer(minLength: Space.xs)
+                        Text("Show").font(Type.secondStrong).foregroundStyle(.sageText)
+                    }
+                    .padding(.horizontal, Space.page)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle(scale: 0.98))
+                .accessibilityIdentifier("show-ask")
+            } else if let open = cards.first {
                 SessionCard(open: open, others: cards.count - 1, openTerminal: openTerminal)
                     .padding(.horizontal, Space.xs)
                     .padding(.bottom, Space.xxs)
@@ -70,6 +88,10 @@ struct ConversationPane: View {
         .background(Color.ground)
         .animation(Motion.either(Motion.sheetOpen, reduce: reduce), value: cards.map(\.id))
         .animation(Motion.fade, value: atEnd)
+        // A question that arrives must be seen. With nothing written, the keyboard just goes.
+        .onChange(of: cards.first?.id) { _, waits in
+            if waits != nil, store.draft.isEmpty { typing = false }
+        }
     }
 }
 
