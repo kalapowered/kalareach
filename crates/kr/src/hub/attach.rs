@@ -228,6 +228,12 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         by_kr: !info.from_window,
         ends_when_left: info.from_window || info.own_window,
         window_late: pending.window_late,
+        // One that no window has opened yet is still on its way, also to a main process that has
+        // just taken over, as after an update while the windows come up.
+        takes_place_in: (info.from_window
+            && !restored
+            && (newcomer || info.desk.opened == Some(false)))
+        .then(|| folder.clone()),
         resumed,
         startup: pending.startup,
     };
@@ -241,15 +247,12 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
             hub.update_machine(|machine| machine.can_show_windows = can);
         });
     }
-    if info.from_window && !restored && newcomer {
-        replace_restored(hub, id, &folder).await;
-    }
     true
 }
 
 /// A window that opens where a restored session is takes its place, because macOS opens its own
 /// windows again after a restart too.
-async fn replace_restored(hub: &Arc<Hub>, new: &str, folder: &str) {
+pub(super) async fn replace_restored(hub: &Arc<Hub>, new: &str, folder: &str) {
     if let Some(mail) = hub.unused_restored(folder, new).await {
         let (done, _) = tokio::sync::oneshot::channel();
         let _ = mail.try_send(Mail::Close { done });

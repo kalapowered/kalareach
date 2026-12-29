@@ -177,7 +177,7 @@ impl State {
         // While the window that starts the session is on its way, the main process mustn't answer
         // what the shell asks the terminal.
         let due = !self.window_seen && self.window_due.is_some_and(|until| Instant::now() < until);
-        Desk { window: shown || due, typed: self.desk_typed }
+        Desk { window: shown || due, typed: self.desk_typed, opened: Some(self.window_seen) }
     }
 
     /// Takes input from a connection. A new size if the terminal has to change for it.

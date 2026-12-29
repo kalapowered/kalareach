@@ -648,9 +648,12 @@ impl Hub {
         Some(self.state().sessions.get(session)?.mail.clone())
     }
 
-    /// A window's session in this folder that doesn't stand for a restored one yet.
+    /// A window's session in this folder that doesn't stand for a restored one yet. Only one that
+    /// a window shows or has shown: a shell that stopped waiting for us leaves a session that no
+    /// window ever opens, and that one takes no place.
     async fn window_session_in(&self, folder: &str) -> Option<String> {
-        let mut windows = self.folders_of(|live| live.from_window);
+        let mut windows =
+            self.folders_of(|live| live.from_window && live.desk.opened == Some(true));
         windows.retain(|(id, _)| !self.state().stood_for.contains(id));
         same_place(folder, windows).await
     }
@@ -905,7 +908,7 @@ impl Hub {
             arrived: Arc::default(),
             dirty: false,
             lookers: Vec::new(),
-            desk: Desk { window: true, typed },
+            desk: Desk { window: true, typed, opened: Some(true) },
             number: 0,
             from_window: true,
             had_window: true,

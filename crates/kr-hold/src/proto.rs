@@ -121,6 +121,10 @@ pub struct Desk {
     pub window: bool,
     /// When somebody last typed in that window, in milliseconds since 1970.
     pub typed: u64,
+    /// A window has shown this session, now or before. `window` is also true for the moment that
+    /// one is on its way, and one whose shell has stopped waiting never comes. A holder that was
+    /// started by an earlier version doesn't say.
+    pub opened: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

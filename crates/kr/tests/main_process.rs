@@ -589,13 +589,18 @@ fn windows_opened_after_a_restart_take_the_places_of_sessions_that_had_one() {
         std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
 
         let again = ["again1", "again2"];
+        let open = |id: &str| {
+            home.window_session(id);
+            home.holder_as_window(id)
+        };
+        let mut windows = Vec::new();
         if windows_first {
-            again.iter().for_each(|id| home.window_session(id));
+            windows.extend(again.iter().map(|id| open(id)));
         }
         let _main = Main::start(&home);
         if !windows_first {
             until("all are back", || status(&home).len() == 3);
-            again.iter().for_each(|id| home.window_session(id));
+            windows.extend(again.iter().map(|id| open(id)));
             std::thread::scope(|scope| {
                 again.iter().for_each(|id| {
                     scope.spawn(|| announce(&home, id));
@@ -617,7 +622,7 @@ fn windows_opened_after_a_restart_take_the_places_of_sessions_that_had_one() {
         assert_eq!(phones.unwrap()["number"], 1, "{now:?}");
 
         // Another window there takes nothing: what is left never had one.
-        home.window_session("again3");
+        let _third = open("again3");
         announce(&home, "again3");
         std::thread::sleep(Duration::from_secs(2));
         let now = status(&home);
@@ -625,6 +630,64 @@ fn windows_opened_after_a_restart_take_the_places_of_sessions_that_had_one() {
         let windows = |one: &Value| one["session"]["id"].as_str().unwrap().starts_with("again");
         assert_eq!(now.iter().filter(|one| !windows(one)).count(), 1, "{now:?}");
     }
+}
+
+/// Ten terminals that are opened again all at once while the main process isn't up, as after a
+/// restart of a slow computer. Five windows open right away, one more that is closed at once, two
+/// only seconds later, as with a slow start file, and the lines of two have stopped waiting for
+/// their sessions, which no window then opens. KalaReach updates itself before the slow two are
+/// there. Each terminal that wasn't closed is still there.
+#[test]
+fn ten_windows_reopened_after_a_restart_lose_no_terminal() {
+    let home = Home::new("ten");
+    let main = Main::start(&home);
+    let before: Vec<String> = (0..10).map(|n| format!("desk{n:02}")).collect();
+    for id in &before {
+        home.window_session(id);
+        Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
+    }
+    until("all are listed", || home.list()["sessions"].as_array().map_or(0, Vec::len) == 10);
+    let numbers: Vec<Value> = status(&home).iter().map(|one| one["number"].clone()).collect();
+    drop(main);
+    for id in &before {
+        home.holder(id).close().unwrap();
+        until("the holder is gone", || !home.socket(id).exists());
+    }
+    let mut list = home.list();
+    list["boot"] = json!("an earlier one");
+    std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+
+    let ids: Vec<String> = (0..10).map(|n| format!("new{n:02}")).collect();
+    ids.iter().for_each(|id| home.window_session(id));
+    let _at_once: Vec<Conn> = ids[..5].iter().map(|id| home.holder_as_window(id)).collect();
+    drop(home.holder_as_window(&ids[5]));
+    let main = Main::start(&home);
+    std::thread::sleep(Duration::from_secs(2));
+    main.stop();
+    let _main = Main::start(&home);
+    std::thread::sleep(Duration::from_secs(2));
+    let _late: Vec<Conn> = ids[6..8].iter().map(|id| home.holder_as_window(id)).collect();
+
+    let listed = |now: &[Value], id: &str| now.iter().any(|one| one["session"]["id"] == id);
+    // Nine are left: the one whose window was closed ends some half a minute after that, and the
+    // two that no window ever opened after a minute.
+    let start = Instant::now();
+    loop {
+        let now = status(&home);
+        if now.len() == 9 && [5, 8, 9].iter().all(|n| !listed(&now, &ids[*n])) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(90), "{now:?}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let now = status(&home);
+    assert!([0, 1, 2, 3, 4, 6, 7].iter().all(|n| listed(&now, &ids[*n])), "{now:?}");
+    // Under the numbers that they had, each once.
+    let mut held: Vec<u64> = now.iter().map(|one| one["number"].as_u64().unwrap()).collect();
+    held.sort_unstable();
+    held.dedup();
+    assert_eq!(held.len(), 9, "{now:?}");
+    assert!(held.iter().all(|number| numbers.contains(&json!(number))), "{now:?}");
 }
 
 /// An update ends one main process and starts the next one. A person sees no difference: not the
@@ -707,11 +770,15 @@ fn a_session_leaves_with_its_window_when_nothing_runs_in_it() {
     let _main = Main::start(&home);
     home.window_session("alone1");
     home.window_session("busy01");
+    let windows = ["alone1", "busy01"].map(|id| home.holder_as_window(id));
     home.type_into("busy01", "sleep 90 &\r");
     for id in ["alone1", "busy01"] {
         Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
     }
+    let shown = || status(&home).iter().all(|one| one["session"]["window"] == true);
+    until("the windows are seen", shown);
     assert_eq!(status(&home).len(), 2);
+    drop(windows);
     let start = Instant::now();
     while status(&home).len() == 2 {
         assert!(

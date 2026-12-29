@@ -4,7 +4,7 @@
 //! the modules that turn that program into a conversation and a palette.
 
 use super::password::{self, Asker, Question};
-use super::{AskTicket, Hub, ran, stash};
+use super::{AskTicket, Hub, attach, ran, stash};
 use crate::agents::aliases::Alias;
 use crate::agents::{self, Front, Shell};
 use crate::change::{self, Files};
@@ -37,6 +37,9 @@ const GAP: Duration = Duration::from_secs(3);
 const ACTIVE: u64 = 5000;
 /// A window's session goes this long after the window, if nothing runs in it.
 const LEAVE: Duration = Duration::from_secs(30);
+/// Longer for one that no window has opened yet: a computer that has just started can be slow to
+/// open it, and then it would find its session gone.
+const UNOPENED: Duration = Duration::from_secs(60);
 /// And again after this long, if something else still ran in it.
 const LEAVE_AGAIN: Duration = Duration::from_secs(600);
 /// A command that ran longer than this is "finished" until somebody has looked.
@@ -373,6 +376,9 @@ pub(super) struct Start {
     pub ends_when_left: bool,
     /// A window was asked for and hasn't come yet.
     pub window_late: bool,
+    /// The folder of a window's new session, which takes a restored session's place once a window
+    /// has opened on it.
+    pub takes_place_in: Option<String>,
     pub resumed: Option<stash::Resumed>,
     pub startup: Option<String>,
 }
@@ -428,6 +434,7 @@ pub(super) struct Task {
     unsaved: Option<Instant>,
     saved: Option<Instant>,
     leave: Option<Instant>,
+    takes_place_in: Option<String>,
     /// A window was asked for and none has been at the desk yet.
     window_wanted: bool,
     /// When that window, which didn't come in time, is looked for again.
@@ -512,6 +519,7 @@ impl Task {
             unsaved: None,
             saved: None,
             leave: None,
+            takes_place_in: start.takes_place_in,
             window_wanted: start.window_late,
             late: start.window_late.then(|| now + LATE),
             tried_file: false,
@@ -793,7 +801,12 @@ impl Task {
         self.changed();
     }
 
-    fn at_the_desk(&mut self, desk: Desk) {
+    fn at_the_desk(&mut self, mut desk: Desk) {
+        // A look and the news come by different ways: what an older one says doesn't undo that a
+        // window has opened.
+        if self.desk.opened == Some(true) {
+            desk.opened = Some(true);
+        }
         // Whoever closes a window has seen what finished in it. It isn't news, and it keeps no
         // session that has nothing running in it.
         let closed = self.desk.window && !desk.window;
@@ -820,6 +833,12 @@ impl Task {
                 live.state = SessionState::Idle;
             }
         });
+        if desk.opened == Some(true)
+            && let Some(folder) = self.takes_place_in.take()
+        {
+            let (hub, id) = (Arc::clone(&self.cx.hub), self.cx.session.clone());
+            tokio::spawn(async move { attach::replace_restored(&hub, &id, &folder).await });
+        }
         self.consider_leaving();
     }
 
@@ -982,7 +1001,8 @@ impl Task {
             && self.cx.hub.lookers(&self.cx.session).is_empty();
         match unwatched {
             true => {
-                self.leave.get_or_insert(Instant::now() + LEAVE);
+                let after = if self.desk.opened == Some(false) { UNOPENED } else { LEAVE };
+                self.leave.get_or_insert(Instant::now() + after);
             }
             false => self.leave = None,
         }
