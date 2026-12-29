@@ -13,6 +13,7 @@ struct KalaReachApp: App {
                 switch delegate.launch {
                 case .ready(let model):
                     RootView(model: model)
+                        .modifier(TellAppearance(core: model.core))
                 case .failed(let why):
                     CouldNotStart(why: why) {
                         delegate.start()
@@ -33,6 +34,16 @@ struct KalaReachApp: App {
         guard active else { return Notifications.leave(core: model.core) }
         model.core.active(active: true)
         Task { await Notifications.refresh(core: model.core) }
+    }
+}
+
+/// A program on a computer may ask for the terminal's colours: the core tells it what the phone draws.
+private struct TellAppearance: ViewModifier {
+    let core: any CoreProtocol
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content.onChange(of: scheme, initial: true) { _, scheme in core.appearance(dark: scheme == .dark) }
     }
 }
 
