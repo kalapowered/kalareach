@@ -7,9 +7,14 @@ use super::sys::owned;
 use std::collections::{HashMap, HashSet};
 use std::os::windows::io::AsRawHandle;
 use std::sync::{Mutex, PoisonError};
-use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::Foundation::{FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
 use windows_sys::Win32::System::Console::{
-    AttachConsole, FreeConsole, GetConsoleProcessList, SetConsoleCtrlHandler,
+    AttachConsole, FlushConsoleInputBuffer, FreeConsole, GetConsoleProcessList,
+    GetNumberOfConsoleInputEvents, INPUT_RECORD, KEY_EVENT, PeekConsoleInputW,
+    SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -66,6 +71,59 @@ pub fn users(member: u32) -> Option<Vec<u32>> {
         list.retain(|&process| process != GetCurrentProcessId());
     }
     (!list.is_empty()).then_some(list)
+}
+
+/// Runs `look` with the input of the console that `member` uses.
+fn input<T>(member: u32, look: impl FnOnce(HANDLE) -> T) -> Option<T> {
+    let _one = LOOKING.lock().unwrap_or_else(PoisonError::into_inner);
+    let name: Vec<u16> = "CONIN$\0".encode_utf16().collect();
+    // SAFETY: a name that ends in zero, and a handle that is closed before the console is left.
+    unsafe {
+        FreeConsole();
+        if AttachConsole(member) == 0 {
+            return None;
+        }
+        let both = GENERIC_READ | GENERIC_WRITE;
+        let shared = FILE_SHARE_READ | FILE_SHARE_WRITE;
+        let none = std::ptr::null_mut();
+        let opened =
+            CreateFileW(name.as_ptr(), both, shared, std::ptr::null(), OPEN_EXISTING, 0, none);
+        let looked = owned(opened).ok().map(|input| look(input.as_raw_handle()));
+        FreeConsole();
+        looked
+    }
+}
+
+/// How many characters typed at the console that `member` uses nothing has read yet. Keys that
+/// are let go and other events don't count: a program may leave one of those for later.
+pub fn unread(member: u32) -> usize {
+    input(member, |input| {
+        let mut count = 0;
+        // SAFETY: a handle that lives, and as many records as the call is told.
+        unsafe {
+            if GetNumberOfConsoleInputEvents(input, &mut count) == 0 || count == 0 {
+                return 0;
+            }
+            let mut records: Vec<INPUT_RECORD> = vec![std::mem::zeroed(); count as usize];
+            if PeekConsoleInputW(input, records.as_mut_ptr(), count, &mut count) == 0 {
+                return 0;
+            }
+            records.truncate(count as usize);
+            records
+                .iter()
+                .filter(|record| u32::from(record.EventType) == KEY_EVENT)
+                .map(|record| record.Event.KeyEvent)
+                .filter(|key| key.bKeyDown != 0 && key.uChar.UnicodeChar != 0)
+                .count()
+        }
+    })
+    .unwrap_or(0)
+}
+
+/// Throws away what was typed and not read.
+pub fn flush(member: u32) {
+    // SAFETY: a handle that lives through the call.
+    input(member, |input| unsafe { FlushConsoleInputBuffer(input) });
 }
 
 /// Every process with the one that started it and the name of its file.

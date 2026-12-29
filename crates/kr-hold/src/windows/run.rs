@@ -143,7 +143,7 @@ impl holder::Pty for System {
         console::front(self.shell)
     }
 
-    // Windows has no group in front, and nothing says how much of the input was read.
+    // Windows has no group in front.
     fn takes(&self, program: u32) -> bool {
         // SAFETY: no pointers.
         let process = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, program) });
@@ -154,10 +154,14 @@ impl holder::Pty for System {
     }
 
     fn unread(&self) -> usize {
-        0
+        // What was just written reaches the console a moment later.
+        thread::sleep(Duration::from_millis(2));
+        console::unread(self.shell)
     }
 
-    fn drop_unread(&self) {}
+    fn drop_unread(&self) {
+        console::flush(self.shell);
+    }
 
     fn alone(&self) -> bool {
         console::alone(self.shell)
