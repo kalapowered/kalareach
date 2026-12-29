@@ -259,7 +259,12 @@ private struct ToolLine: View {
             } label: {
                 HStack(spacing: 10) {
                     mark.frame(width: 18)
-                    words.lineLimit(1).truncationMode(.middle)
+                    VStack(alignment: .leading, spacing: 1) {
+                        words.lineLimit(1).truncationMode(.middle)
+                        if let command, !open {
+                            Text(command).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1)
+                        }
+                    }
                     Spacer(minLength: Space.xs)
                     if let meta {
                         Text(meta)
@@ -308,6 +313,12 @@ private struct ToolLine: View {
         .sheet(isPresented: $full) { OutputSheet(title: title, item: item, store: store) }
     }
 
+    /// The command of a step whose title says what it is for, as its first line.
+    private var command: String? {
+        guard !detail.isEmpty, !namesAThing, !detail.hasPrefix("{") else { return nil }
+        return detail.split(separator: "\n").first.map(String.init)
+    }
+
     /// "Read Checkout.tsx": what it did in bold, the thing it did it to in monospace. Any other line,
     /// as a sentence about a command, reads as one piece.
     private var words: Text {
@@ -323,7 +334,9 @@ private struct ToolLine: View {
         let parts = title.split(separator: " ", maxSplits: 1)
         guard parts.count == 2, verbSymbol != nil else { return false }
         let isPath = !detail.contains(" ") && (detail.hasPrefix("/") || detail.dropFirst().hasPrefix(":\\"))
-        return detail.isEmpty || detail.hasSuffix(parts[1]) || isPath
+        let name = String(parts[1])
+        let named = detail == name || detail.hasSuffix("/" + name) || detail.hasSuffix("\\" + name)
+        return detail.isEmpty || named || isPath
     }
 
     private var metaColor: Color {
