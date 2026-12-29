@@ -162,6 +162,10 @@ class Round:
             subprocess.run(["git", "init", "-q", self.folder], check=True)
         commands = os.path.join(self.folder, ".claude", "commands")
         os.makedirs(commands)
+        notes = os.path.join(self.folder, ".claude", "skills", "notes")
+        os.makedirs(notes)
+        open(os.path.join(notes, "SKILL.md"), "w").write(
+            "---\nname: notes\ndescription: Take notes\n---\nTake notes.\n")
         open(os.path.join(commands, "magic.md"), "w").write(
             "---\ndescription: Say the magic word\n---\nReply with exactly the word ABRACADABRA.\n")
         if WINDOWS:
@@ -824,7 +828,7 @@ def pickers(r):
     r.finished()
     have = r.wait("the model list", lambda: "claude/model" in r.commands() and r.commands(), 30)
     for wanted in ("claude/new", "claude/mode", "claude/effort", "claude/compact",
-                   "claude/review", "claude/init", "claude/cmd/magic"):
+                   "claude/review", "claude/init", "claude/cmd/magic", "claude/skill/notes"):
         check(wanted in have, f"{wanted} in {sorted(have)}")
 
     def chooses(picker, value, shown=None):
@@ -879,6 +883,46 @@ def own_command(r):
     r.wait("reply", lambda: "ABRACADABRA" in r.said_by_claude(mark), 60)
     r.finished()
     check(not said_since(r, mark), f"said: {said_since(r, mark)}")
+
+
+def printed(r):
+    """What a command of Claude Code's own prints is in the conversation, as it is at the desk."""
+    mark = r.place()
+    r.desk(*"/context", "enter")
+    shown = lambda: [i["what"] for i in r.items() if i["place"] > mark and i["what"]["is"] == "ran"
+                     and i["what"]["title"] == "/context"]
+    got = r.wait("the context", shown, 20)[0]
+    check("tokens" in got["output"] and "\x1b" not in got["output"], got)
+
+
+def panel(r):
+    """A dialog that opens while Claude Code works takes the keys: it is a card, and no message
+    goes into it."""
+    mark = r.place()
+    r.say("Run exactly this with Bash, in the foreground: sleep 40")
+
+    def running():
+        return any(i["place"] > mark and i["what"]["is"] == "ran" and i["what"]["state"] == "running"
+                   for i in r.items())
+
+    r.wait("the run", running, 60)
+    r.desk(*"/model", "enter")
+    cards = lambda: [a for a in r.asks() if a["what"]["is"] == "in_terminal"]
+    ask = r.wait("the card", cards, 20)[0]
+    check(any("Select model" in row for row in ask["what"]["rows"]), ask["what"])
+    got = r.try_say("This must not go into the list.", "now")
+    check(got["got"] == "no", got)
+
+    def closed():
+        for one in cards():
+            r.answer(one, **{"is": "key", "key": "esc", "seen": one["what"]["seen"]})
+        time.sleep(1)
+        return not cards()
+
+    r.wait("the card to go", closed, 10)
+    r.finished()
+    notes = [i["what"]["text"] for i in r.items() if i["place"] > mark and i["what"]["is"] == "note"]
+    check("Stopped." not in notes, notes)
 
 
 def new_and_back(r):
@@ -1369,7 +1413,7 @@ def quit(r):
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
          question, edits, made_files, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
-         own_command, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
+         own_command, printed, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
          autocompact_notice, killed_midway, quit]
 
 
