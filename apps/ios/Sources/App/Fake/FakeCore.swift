@@ -155,7 +155,9 @@ private final class FakeTerminal: RemoteTerminal, @unchecked Sendable {
 
     /// Echoes what is typed, so that typing can be seen.
     override func typeIn(bytes: Data) {
-        let echo = bytes == Data([13]) ? Data("\r\n% ".utf8) : bytes
+        var echo = bytes == Data([13]) ? Data("\r\n% ".utf8) : bytes
+        // Keys that move the cursor are written out, so that a picture shows what was sent.
+        if bytes.first == 27 { echo = Data("^[".utf8) + bytes.dropFirst() }
         screen?.draw(bytes: echo)
     }
     override func fits(size: TermSize) {}

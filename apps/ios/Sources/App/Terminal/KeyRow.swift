@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// Esc, Tab, Ctrl, Alt, the arrows and what the program in front needs. A drag along the arrows moves
-// the cursor step by step.
+// Esc, Tab, Ctrl, Alt, the arrows and what the program in front needs. A swipe along the row only
+// scrolls it.
 
 import SwiftUI
 
@@ -11,6 +11,7 @@ struct KeyRow: View {
 
     @Environment(AppModel.self) private var model
     @State private var keyboard = false
+    @State private var held = false
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -19,7 +20,7 @@ struct KeyRow: View {
                 key("tab", "Tab") { terminal.press("\t") }
                 stick("ctrl", "Control", terminal.ctrl) { terminal.tap(ctrl: true) }
                 stick("alt", "Alt", terminal.alt) { terminal.tap(ctrl: false) }
-                Arrows(terminal: terminal)
+                Arrows(terminal: terminal, held: $held)
                 ForEach(extras, id: \.name) { extra in
                     key(extra.label, extra.name) { terminal.press(extra.send) }
                 }
@@ -37,6 +38,7 @@ struct KeyRow: View {
             .padding(.vertical, 4)
         }
         .scrollIndicators(.hidden)
+        .scrollDisabled(held)
         .background(Color.ground)
         .hairline(.top)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
@@ -99,13 +101,18 @@ struct KeyRow: View {
     }
 }
 
-/// The four arrows as one cluster: tap one, or drag anywhere on them to move step by step.
+/// The four arrows as one cluster. A tap sends one, holding one repeats it, and a drag that starts
+/// after a short hold moves the cursor step by step. A finger on its way to a scroll does none of it.
 private struct Arrows: View {
     let terminal: TerminalController
-    @State private var moved = CGSize.zero
-    @State private var steps = 0
+    /// Set while a finger holds an arrow: the row stays put then.
+    @Binding var held: Bool
 
-    private let step: CGFloat = 14
+    @State private var holds = 0
+    @State private var repeating: Task<Void, Never>?
+    @State private var sent = false
+    @State private var dragged: CGSize?
+    @State private var released = Date.distantPast
 
     var body: some View {
         HStack(spacing: 2) {
@@ -114,12 +121,14 @@ private struct Arrows: View {
             arrow(.down, "arrow.down", "Down")
             arrow(.right, "arrow.right", "Right")
         }
-        .highPriorityGesture(drag)
-        .sensoryFeedback(.selection, trigger: steps)
+        .sensoryFeedback(.impact(weight: .light), trigger: holds)
     }
 
     private func arrow(_ direction: TerminalController.Arrow, _ symbol: String, _ name: String) -> some View {
-        Button { terminal.press(direction) } label: {
+        Button {
+            // The end of a hold is not a tap as well.
+            if !held, Date.now.timeIntervalSince(released) > 0.2 { terminal.press(direction) }
+        } label: {
             Image(systemName: symbol)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.ink)
@@ -129,24 +138,90 @@ private struct Arrows: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle(scale: 0.92))
+        .gesture(Hold(
+            began: { begin(direction) },
+            moved: move,
+            ended: { end(direction, lifted: $0) }))
         .accessibilityLabel(name)
     }
 
-    private var drag: some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                let across = value.translation.width - moved.width
-                let down = value.translation.height - moved.height
-                if abs(across) >= step, abs(across) >= abs(down) {
-                    terminal.press(across > 0 ? .right : .left)
-                    moved.width += across > 0 ? step : -step
-                    steps += 1
-                } else if abs(down) >= step {
-                    terminal.press(down > 0 ? .down : .up)
-                    moved.height += down > 0 ? step : -step
-                    steps += 1
-                }
+    private func begin(_ direction: TerminalController.Arrow) {
+        held = true
+        holds += 1
+        sent = false
+        dragged = nil
+        repeating = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            while !Task.isCancelled {
+                terminal.press(direction)
+                sent = true
+                try? await Task.sleep(for: .milliseconds(80))
             }
-            .onEnded { _ in moved = .zero }
+        }
+    }
+
+    /// One step for every 14 points across and every 28 up or down.
+    private func move(_ by: CGSize) {
+        if dragged == nil {
+            guard hypot(by.width, by.height) > 6 else { return }
+            repeating?.cancel()
+            dragged = .zero
+        }
+        guard var done = dragged else { return }
+        while abs(by.width - done.width) >= 14 {
+            let right = by.width > done.width
+            terminal.press(right ? .right : .left)
+            done.width += right ? 14 : -14
+        }
+        while abs(by.height - done.height) >= 28 {
+            let down = by.height > done.height
+            terminal.press(down ? .down : .up)
+            done.height += down ? 28 : -28
+        }
+        dragged = done
+    }
+
+    private func end(_ direction: TerminalController.Arrow, lifted: Bool) {
+        repeating?.cancel()
+        // Lifted before anything repeated: that was a slow tap.
+        if lifted, !sent, dragged == nil { terminal.press(direction) }
+        released = .now
+        held = false
+    }
+}
+
+/// A short hold, then wherever the finger goes. Once it has begun, the scroll view can't take over;
+/// a finger that moves first is left to the scroll view.
+private struct Hold: UIGestureRecognizerRepresentable {
+    let began: () -> Void
+    let moved: (CGSize) -> Void
+    /// False when the system took the touch away.
+    let ended: (Bool) -> Void
+
+    final class Coordinator {
+        var from = CGPoint.zero
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let press = UILongPressGestureRecognizer()
+        press.minimumPressDuration = 0.25
+        press.allowableMovement = 8
+        return press
+    }
+
+    func handleUIGestureRecognizerAction(_ press: UILongPressGestureRecognizer, context: Context) {
+        let at = press.location(in: press.view?.window)
+        switch press.state {
+        case .began:
+            context.coordinator.from = at
+            began()
+        case .changed:
+            moved(CGSize(width: at.x - context.coordinator.from.x, height: at.y - context.coordinator.from.y))
+        case .ended: ended(true)
+        case .cancelled, .failed: ended(false)
+        default: break
+        }
     }
 }

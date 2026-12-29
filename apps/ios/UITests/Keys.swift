@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The key row with real touches. The fake terminal writes "^[" before every cursor key it gets, so
+// the pictures show what was sent.
+
+import XCTest
+
+@MainActor
+final class Keys: Screens {
+    func testKeyRow() {
+        open("demo")
+        notNow()
+        tap("session-shell")
+        tap("pane-terminal")
+        XCTAssertTrue(exists("terminal"))
+        let left = app.buttons["Left"].firstMatch
+        XCTAssertTrue(left.waitForExistence(timeout: 6))
+        let finger = left.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+
+        // A swipe that starts on an arrow scrolls the row and sends nothing.
+        finger.press(forDuration: 0.02, thenDragTo: finger.withOffset(CGVector(dx: -150, dy: 0)))
+        shot("k1-swiped")
+        let back = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 30, dy: left.frame.midY))
+        back.press(forDuration: 0.02, thenDragTo: back.withOffset(CGVector(dx: 300, dy: 0)))
+
+        left.tap()
+        shot("k2-tapped")
+        finger.press(forDuration: 0.7)
+        shot("k3-held")
+        finger.press(forDuration: 0.35, thenDragTo: finger.withOffset(CGVector(dx: 60, dy: 0)))
+        shot("k4-dragged")
+    }
+}
