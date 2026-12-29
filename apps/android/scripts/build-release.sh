@@ -14,6 +14,7 @@
 #   KEYSTORE                the upload key (PKCS12)
 #   KEYSTORE_PASSWORD_FILE  its password
 #   KEY_ALIAS               the key's name in it
+#   UPLOAD_SHA256           the SHA-256 fingerprint of the upload certificate, as keytool prints it
 #   BUNDLETOOL              bundletool-all-<version>.jar
 #   JAVA_HOME               a JDK here, for jarsigner and bundletool
 #
@@ -26,7 +27,7 @@ config=${KR_ANDROID_CONFIG:-$HOME/.config/kalareach-android-release.env}
 # shellcheck source=/dev/null
 . "$config"
 : "${OUT:?}" "${BUILD_HOST:?}" "${BUILD_DIR:?}" "${GOOGLE_SERVICES:?}" "${BUNDLETOOL:?}" "${JAVA_HOME:?}"
-: "${KEYSTORE:?}" "${KEYSTORE_PASSWORD_FILE:?}" "${KEY_ALIAS:?}"
+: "${KEYSTORE:?}" "${KEYSTORE_PASSWORD_FILE:?}" "${KEY_ALIAS:?}" "${UPLOAD_SHA256:?}"
 export JAVA_HOME
 
 root=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -39,44 +40,63 @@ name=kalareach-$version-$code
 say() { printf '\n== %s\n' "$*"; }
 
 say "Building $name from $(git -C "$root" rev-parse --short "$commit") on $BUILD_HOST"
-git -C "$root" archive "$commit" |
-    ssh "$BUILD_HOST" "rm -rf '${BUILD_DIR:?}/src' && mkdir -p '$BUILD_DIR/src' && tar x -C '$BUILD_DIR/src'"
-scp -q "$GOOGLE_SERVICES" "$BUILD_HOST:$BUILD_DIR/src/apps/android/app/google-services.json"
+git -C "$root" archive "$commit" | ssh "$BUILD_HOST" "mkdir -p '${BUILD_DIR:?}' && cat >'$BUILD_DIR/$name.tar'"
+scp -q "$GOOGLE_SERVICES" "$BUILD_HOST:$BUILD_DIR/$name.google-services.json"
+# One build at a time in the one source folder, and each leaves what it made in a folder of its own.
 ssh "$BUILD_HOST" bash -s <<REMOTE
 ${BUILD_SETUP:-true}
 set -euo pipefail
+exec 9>'$BUILD_DIR/lock'
+flock 9
+rm -rf '${BUILD_DIR:?}/src' && mkdir -p '$BUILD_DIR/src'
+# Every file is new: Cargo goes by times, and an older commit's files would pass as built already.
+tar xm -C '$BUILD_DIR/src' -f '$BUILD_DIR/$name.tar'
+rm '$BUILD_DIR/$name.tar'
 cd '$BUILD_DIR/src'
+mv '$BUILD_DIR/$name.google-services.json' apps/android/app/google-services.json
 export CARGO_TARGET_DIR='$BUILD_DIR/target'
 # Never ship a core that obeys the test settings.
 export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false
-export KR_VERSION_CODE=$code
+export KR_VERSION_CODE=$code KR_VERSION_NAME='$version'
 sh scripts/core-android.sh
-python3 scripts/android-notices.py
 cd apps/android
+# The libraries' licence texts come out of their archives, which this fetches.
+./gradlew --no-daemon -q :app:mergeReleaseJavaResource
+python3 ../../scripts/android-notices.py
 ./gradlew --no-daemon -q :app:bundleRelease
+mkdir -p '$BUILD_DIR/$name'
+cp app/build/outputs/bundle/release/app-release.aab app/build/outputs/mapping/release/mapping.txt '$BUILD_DIR/$name/'
 REMOTE
 
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 aab=$OUT/$name.aab
-built=$BUILD_HOST:$BUILD_DIR/src/apps/android/app/build/outputs
-scp -q "$built/bundle/release/app-release.aab" "$aab"
+scp -q "$BUILD_HOST:$BUILD_DIR/$name/app-release.aab" "$aab"
 # For reading crash reports of this build.
-scp -q "$built/mapping/release/mapping.txt" "$OUT/$name.mapping.txt"
+scp -q "$BUILD_HOST:$BUILD_DIR/$name/mapping.txt" "$OUT/$name.mapping.txt"
+ssh "$BUILD_HOST" "rm -rf '${BUILD_DIR:?}/$name'"
+manifest() {
+    "$JAVA_HOME/bin/java" -jar "$BUNDLETOOL" dump manifest --bundle="$aab" --xpath="/manifest/@$1"
+}
+[ "$(manifest android:versionCode)" = "$code" ] && [ "$(manifest android:versionName)" = "$version" ] ||
+    { echo "$aab is not version $version ($code)" >&2; exit 1; }
 
 say "Signing with the upload key"
 # The password is read from its file; it is never on a command line.
 "$JAVA_HOME/bin/jarsigner" -keystore "$KEYSTORE" -storetype PKCS12 -storepass:file "$KEYSTORE_PASSWORD_FILE" \
     -sigalg SHA256withRSA -digestalg SHA-256 "$aab" "$KEY_ALIAS" >/dev/null
 "$JAVA_HOME/bin/jarsigner" -verify "$aab" | grep -q "jar verified" || { echo "$aab is not signed" >&2; exit 1; }
-"$JAVA_HOME/bin/keytool" -printcert -jarfile "$aab" | grep "SHA256:"
+signer=$("$JAVA_HOME/bin/keytool" -printcert -jarfile "$aab" | sed -n 's/.*SHA256: *//p')
+[ "$signer" = "$UPLOAD_SHA256" ] ||
+    { echo "$aab is signed with $signer, not with the upload certificate" >&2; exit 1; }
+echo "SHA256: $signer"
 
 apks=$OUT/$name.apks
 "$JAVA_HOME/bin/java" -jar "$BUNDLETOOL" build-apks --bundle="$aab" --output="$apks" --mode=universal --overwrite \
     --ks="$KEYSTORE" --ks-key-alias="$KEY_ALIAS" --ks-pass="file:$KEYSTORE_PASSWORD_FILE"
 unzip -p "$apks" universal.apk >"$OUT/$name.apk"
 /bin/rm -f "$apks"
-[ -n "${BUILD_NUMBER:-}" ] || echo "$code" >"$config.last-build"
+echo $((code > last ? code : last)) >"$config.last-build"
 
 say "Built"
 ls -l "$aab" "$OUT/$name.apk" | awk '{print $5, $NF}'

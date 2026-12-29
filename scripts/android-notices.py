@@ -123,7 +123,12 @@ def libraries():
 
 def carried(group, name, version):
     """The licence texts inside a library's jar or aar, Google's lists of what it uses among them."""
-    for archive in (GRADLE_CACHE / group / name / version).glob(f"*/{name}-{version}.[ja]ar"):
+    folder = GRADLE_CACHE / group / name / version
+    archives = list(folder.glob(f"*/{name}-{version}.[ja]ar"))
+    # A list of dependencies fetches no archives; without them the texts would be left out unseen.
+    if not archives and not only_names_others(folder, name, version):
+        sys.exit(f"{group}:{name} {version} has not been fetched: resolve the release classpath first")
+    for archive in archives:
         with zipfile.ZipFile(archive) as packed:
             inside = packed.namelist()
             if "third_party_licenses.json" in inside:
@@ -134,6 +139,15 @@ def carried(group, name, version):
             for each in inside:
                 if re.match(r"(?i)(META-INF/)?(licen[cs]e|notice|copying)", each) and not each.endswith("/"):
                     yield packed.read(each).decode(errors="replace")
+
+
+def only_names_others(folder, name, version):
+    """Whether a library has no archive of its own: it sends on to one for the platform."""
+    modules = list(folder.glob(f"*/{name}-{version}.module"))
+    if modules:
+        return '"available-at"' in modules[0].read_text()
+    poms = list(folder.glob(f"*/{name}-{version}.pom"))
+    return bool(poms) and "<packaging>pom</packaging>" in poms[0].read_text()
 
 
 def trimmed(text):
