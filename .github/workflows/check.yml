@@ -199,7 +199,7 @@ jobs:
 
   check:
     if: always()
-    needs: [rust, android, install, rules, cla]
+    needs: [rust, iphone-build, android, install, rules, cla]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

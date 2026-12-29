@@ -1,6 +1,6 @@
 # KalaReach
 
-[![checks](https://github.com/kalapowered/kalareach/actions/workflows/badge.yml/badge.svg)](https://github.com/kalapowered/kalareach/actions/workflows/check.yml?query=branch%3Amain)
+[![checks](https://github.com/kalapowered/kalareach/actions/workflows/badge.yml/badge.svg)](https://github.com/kalapowered/kalareach/actions?query=branch%3Amain)
 
 Remote control for your terminals.
 
