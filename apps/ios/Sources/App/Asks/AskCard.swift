@@ -75,10 +75,12 @@ struct AskCard: View {
                             allows: !hidden)
                     }
             case .question(let questions):
-                headline("\(open.ask.appName) asks")
+                // In the sheet, one question is the headline itself.
+                let large = roomy && questions.count == 1
+                headline("\(open.ask.appName) asks", font: large ? Type.noteStrong : nil)
                 QuestionAnswer(
                     open: open, questions: questions, answering: answering,
-                    limit: roomy ? .infinity : screenHeight == .compact ? 100 : 280)
+                    limit: roomy ? .infinity : screenHeight == .compact ? 100 : 280, large: large)
             case .inTerminal(let text, let rows, let keys, let seen):
                 // A numbered menu is asked in its own words, with its choices on buttons.
                 if !text.isEmpty, !menuChoices(rows: rows, keys: keys).isEmpty {
@@ -130,14 +132,14 @@ struct AskCard: View {
         "\(open.ask.appName) wants to \(title.prefix(1).lowercased() + title.dropFirst())"
     }
 
-    private func headline(_ text: String) -> some View {
+    private func headline(_ text: String, font: Font? = nil) -> some View {
         // The mark's middle goes on the middle of the title's capitals.
         let capital = UIFont.preferredFont(forTextStyle: roomy ? .body : .subheadline).capHeight
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
             Leaf().fill(Color.amberLeaf).frame(width: 6, height: 16).accessibilityHidden(true)
                 .alignmentGuide(.firstTextBaseline) { ($0.height + capital) / 2 }
             Text(text)
-                .font(roomy ? Type.name : Type.secondStrong)
+                .font(font ?? (roomy ? Type.name : Type.secondStrong))
                 .foregroundStyle(.ink)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -375,6 +377,8 @@ private struct QuestionAnswer: View {
     let answering: Answering?
     /// A long set of questions scrolls inside this height, so that "Send answer" stays in reach.
     let limit: CGFloat
+    /// The one question in a sheet, set as its headline.
+    let large: Bool
 
     @Environment(AppModel.self) private var model
     @State private var height: CGFloat = 0
@@ -390,7 +394,7 @@ private struct QuestionAnswer: View {
                     ForEach(questions) { question in
                         VStack(alignment: .leading, spacing: Space.xs) {
                             Text(question.text)
-                                .font(Type.name)
+                                .font(large ? Type.machineName : Type.name)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .accessibilityAddTraits(.isHeader)
                             ForEach(question.choices) { choice in
@@ -467,16 +471,20 @@ private struct QuestionAnswer: View {
             if !new.isEmpty, !question.many { picked[question.id] = [] }
         }
         let placeholder = question.choices.isEmpty ? "Your answer" : "Or write your own"
+        let prompt = Text(placeholder).foregroundStyle(Color.inkThird)
+        let shape = RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
         Group {
             if question.secret {
-                SecureField(placeholder, text: text)
+                SecureField(placeholder, text: text, prompt: prompt)
             } else {
-                TextField(placeholder, text: text, axis: .vertical).lineLimit(1...4)
+                TextField(placeholder, text: text, prompt: prompt, axis: .vertical).lineLimit(1...4)
             }
         }
         .padding(.horizontal, Space.s)
         .frame(minHeight: 44)
-        .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+        // A field to write in, not one more choice.
+        .background(Color.surface, in: shape)
+        .overlay(shape.strokeBorder(Color.line, lineWidth: 1))
         .accessibilityIdentifier("own-answer")
     }
 

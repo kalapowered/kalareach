@@ -111,26 +111,45 @@ private struct NeedsYouView: View {
 
     private func header(_ open: OpenAsk) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Needs you").font(Type.askTitle).accessibilityAddTraits(.isHeader)
-                Spacer()
-                if queue.count > 1 {
-                    // The one shown is the first of those still waiting.
-                    Text("1 of \(queue.count)").font(Type.note).foregroundStyle(.inkThird)
+            // A question is its own headline.
+            if case .question = open.ask.what {
+                HStack(alignment: .firstTextBaseline) {
+                    place(open)
+                    Spacer()
+                    position
                 }
+            } else {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Needs you").font(Type.askTitle).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    position
+                }
+                place(open)
             }
-            Button {
-                openSession(open)
-            } label: {
-                Text("\(open.machine.name) · \(Words.folder(open.ask.folder, home: open.machine.home))")
-                    .font(Type.second)
-                    .foregroundStyle(.inkSecond)
-                    .lineLimit(2)
-                    .frame(minHeight: 44, alignment: .leading)
-            }
-            .buttonStyle(PressStyle())
-            .accessibilityHint("Opens the session")
         }
+    }
+
+    /// The one shown is the first of those still waiting.
+    @ViewBuilder
+    private var position: some View {
+        if queue.count > 1 {
+            Text("1 of \(queue.count)").font(Type.note).foregroundStyle(.inkThird)
+        }
+    }
+
+    /// Where it waits, and the way there.
+    private func place(_ open: OpenAsk) -> some View {
+        Button {
+            openSession(open)
+        } label: {
+            Text("\(open.machine.name) · \(Words.folder(open.ask.folder, home: open.machine.home))")
+                .font(Type.second)
+                .foregroundStyle(.inkSecond)
+                .lineLimit(2)
+                .frame(minHeight: 44, alignment: .leading)
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityHint("Opens the session")
     }
 
     private func openSession(_ open: OpenAsk, terminal: Bool = false) {
