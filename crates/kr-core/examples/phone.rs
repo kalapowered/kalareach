@@ -87,6 +87,9 @@ impl TerminalScreen for Seen {
     }
     fn size(&self, _size: TermSize) {}
     fn link(&self, _link: MachineLink) {}
+    fn problem(&self, text: String) {
+        eprintln!("{text}");
+    }
     fn ended(&self) {}
 }
 

@@ -88,6 +88,9 @@ impl TerminalScreen for Phone {
     fn draw(&self, _bytes: Vec<u8>) {}
     fn size(&self, _size: TermSize) {}
     fn link(&self, _link: MachineLink) {}
+    fn problem(&self, text: String) {
+        panic!("the terminal had a problem: {text}");
+    }
     fn ended(&self) {}
 }
 
