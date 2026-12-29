@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 # Gradle's own wrapper is left as Gradle ships it.
-git ls-files -- '*.rs' '*.swift' '*.kt' '*.kts' '*.py' '*.sh' '*.bash' '*.zsh' '*.fish' '*.ps1' \
+git -c core.quotepath=off ls-files -- '*.rs' '*.swift' '*.kt' '*.kts' '*.py' '*.sh' '*.bash' '*.zsh' '*.fish' '*.ps1' \
     '*.js' '*.ts' '*.toml' '*.yml' '*.yaml' '*.xml' '*.svg' '*.pro' 'apps/*gradle.properties' \
     ':!:apps/android/gradlew*' |
     {
@@ -15,7 +15,7 @@ git ls-files -- '*.rs' '*.swift' '*.kt' '*.kts' '*.py' '*.sh' '*.bash' '*.zsh' '
                 crates/kr-wire/*) licence='Apache-2.0' ;;
                 *) licence='GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception' ;;
             esac
-            head -n 3 "$file" | grep -qF "SPDX-License-Identifier: $licence" && continue
+            head -n 3 "$file" | grep -qE "SPDX-License-Identifier: $licence( -->)?\$" && continue
             echo "$file: needs 'SPDX-License-Identifier: $licence' at the top"
             bad=1
         done

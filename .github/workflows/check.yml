@@ -10,8 +10,9 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request takes the place of the older run. On main every push is checked.
 concurrency:
-  group: check-${{ github.ref }}
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -81,6 +82,10 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle/**') }}
       - run: rustup target add aarch64-linux-android
+      # The runner keeps only the newest NDK of each kind, so ours may have to be fetched.
+      - run: |
+          [ -d "$ANDROID_NDK_HOME" ] ||
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${ANDROID_NDK_HOME##*/}"
       - run: scripts/core-android.sh check
       - name: Build the app
         working-directory: apps/android
@@ -103,7 +108,7 @@ jobs:
           cargo build --locked -p kr --target x86_64-unknown-linux-musl
       - run: scripts/ci-install.sh target/x86_64-unknown-linux-musl/debug/kr
 
-  # Keys, words that stay with us, licence lines, and what the programs are built from.
+  # Keys, what a commit must not add, licence lines, and what the programs are built from.
   rules:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -111,13 +116,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0 }
       - run: scripts/check-headers.sh
-      - name: No internal words or addresses, in the files and the new commit messages
+      - name: Find the new commits
         env:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           range="$BEFORE..HEAD"
           git cat-file -e "$BEFORE^{commit}" 2>/dev/null || range=HEAD
-          scripts/check-words.py "$range"
+          echo "NEW=$range" >>"$GITHUB_ENV"
+      - name: No internet addresses in the new commits
+        run: scripts/check-commits.py "$NEW"
+      # The list is one base64 line, so that hiding it in the log never hides single words,
+      # which would give them away.
+      - name: Check the new commits against our list
+        if: github.event_name == 'push' && github.repository == 'kalapowered/kalareach'
+        env:
+          LIST: ${{ secrets.BLOCKED_WORDS }}
+        run: |
+          printf '%s' "$LIST" | base64 -d >"$RUNNER_TEMP/list"
+          scripts/check-commits.py --words "$RUNNER_TEMP/list" "$NEW"
       - name: Get the tools, checked against their published sums
         run: |
           cd "$RUNNER_TEMP"
@@ -131,7 +147,8 @@ jobs:
           mkdir tools
           mv gitleaks actionlint cargo-deny-*/cargo-deny tools/
           echo "$PWD/tools" >>"$GITHUB_PATH"
-      - run: gitleaks git . --redact --no-banner
+      # Also what was added while merging, which git leaves out unless asked.
+      - run: gitleaks git . --redact --no-banner --log-opts="--all --diff-merges=first-parent"
       - run: cargo-deny check
       - run: cargo-deny --manifest-path crates/kr-wire/Cargo.toml --config crates/kr-wire/deny.toml check licenses
       - run: actionlint

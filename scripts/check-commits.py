@@ -29,8 +29,11 @@ def is_public(text):
         address = ipaddress.ip_address(text)
     except ValueError:
         return False
+    # Version numbers have four parts too, and end like this where a machine's address doesn't.
+    if address.version == 4 and text.endswith(".0"):
+        return False
     if address in SHARED:
-        return address != SHARED.network_address
+        return True
     return address.is_global and not address.is_multicast
 
 
@@ -99,18 +102,18 @@ def main():
             yield "a blocked word"
 
     found = []
-    messages = git("log", "--format=%h%x00%B%x00", *arguments).split(b"\0")
+    messages = git("log", "--format=%H%x00%B%x00", *arguments).split(b"\0")
     for commit, message in zip(messages[0::2], messages[1::2]):
-        found += [f"{commit.decode().strip()}: {what} in the message" for what in wrong(message)]
+        found += [f"{commit.decode().strip()[:10]}: {what} in the message" for what in wrong(message)]
 
     if authors:
         # Whoever commits here is named on purpose. A machine's own address is not.
         own = b" ".join(git("config", "--default", "", key) for key in ("user.name", "user.email"))
         own = own.decode().lower()
         others = pattern([e for e in entries if not re.search(one_word(e), own)])
-        made = git("log", "--format=%h%x00%an <%ae> %cn <%ce>%x00", *arguments).split(b"\0")
+        made = git("log", "--format=%H%x00%an <%ae> %cn <%ce>%x00", *arguments).split(b"\0")
         for commit, names in zip(made[0::2], made[1::2]):
-            found += [f"{commit.decode().strip()}: {what} in who made it" for what in wrong(names, others)]
+            found += [f"{commit.decode().strip()[:10]}: {what} in who made it" for what in wrong(names, others)]
 
     # Every file a commit adds or changes, also against the first side of a merge.
     raw = git(
@@ -125,7 +128,7 @@ def main():
         if entry.startswith(b"commit "):
             # The first file of a commit follows its name after a new line.
             name, _, entry = entry.partition(b"\n")
-            commit = name.split()[1].decode()
+            commit = name.split()[1].decode()[:10]
             entry = entry.lstrip(b"\n")
         if entry.startswith(b":"):
             mode, blob = entry.split()[1], entry.split()[3].decode()
