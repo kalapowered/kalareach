@@ -50,6 +50,8 @@ for line in sys.stdin:
 """
 
 WINDOWS = os.name == "nt"
+if WINDOWS:
+    import windows_round
 # Where Windows has no Git Bash, Claude Code runs commands with PowerShell.
 TOOL = "PowerShell" if WINDOWS else "Bash"
 AND = ";" if WINDOWS else "&&"
@@ -113,25 +115,9 @@ class Pipe:
         self.file.close()
 
 
-def stop_event(process, numbered):
-    """Windows has no signals: `kr` asks its main process to end with an event of its own name."""
-    import ctypes
-    number = ""
-    if os.path.exists(numbered):
-        with open(numbered) as file:
-            number = "-" + file.read()
-    kernel = ctypes.windll.kernel32
-    kernel.OpenEventW.restype = ctypes.c_void_p
-    # 2 is the right to set it.
-    event = kernel.OpenEventW(2, False, f"Global\\kalareach-{process}{number}-stop")
-    check(event, "no way to ask the main process to stop")
-    kernel.SetEvent(ctypes.c_void_p(event))
-    kernel.CloseHandle(ctypes.c_void_p(event))
-
-
 def connect(path):
     if WINDOWS:
-        return Pipe(path)
+        return windows_round.Pipe(path)
     stream = socket.socket(socket.AF_UNIX)
     # A message can wait 20 seconds for Claude Code.
     stream.settimeout(40)
@@ -220,7 +206,7 @@ class Round:
 
     def stop_main(self):
         if WINDOWS:
-            stop_event(self.main.pid, os.path.join(self.home, "run", "main.pipe"))
+            windows_round.stop(self.main.pid, os.path.join(self.home, "run", "main"))
         else:
             self.main.terminate()
         self.main.wait(10)
@@ -447,6 +433,9 @@ def red_square(path):
 # The steps, in order. Each leaves Claude Code waiting for the next message.
 
 def start(r):
+    if WINDOWS and disposable():
+        # Claude Code's background service outlives a round, and holds the environment of the old one.
+        subprocess.run(["taskkill", "/F", "/IM", "claude.exe"], capture_output=True)
     r.start_main()
     got = r.call(do="start", folder=r.folder, window=False)
     check(got["got"] == "started", f"start: {got}")
@@ -1018,7 +1007,7 @@ def left_arrow(r):
         check(r.exists(f"{word}.txt"), f"{word}.txt")
 
     def run(word):
-        return (f"Run exactly this with Bash: touch {word}.txt . "
+        return (f"Run exactly this with {TOOL}: {touch(word + '.txt')} . "
                 f"Then reply with the word {word.upper()}.")
 
     start = r.place()
@@ -1329,12 +1318,15 @@ def killed_midway(r):
         make = "mkdir midway-{}-{} # KILLME " if WINDOWS else "touch midway-{}-{} KILLME "
         lines = [make.format(trial, line) + "word " * 150 for line in range(11)]
         reply = r.say_later("\n".join(lines))
-        time.sleep(random.uniform(0.1, 1.2))
+        # Windows takes a paste at once, so there the cut has to come sooner.
+        time.sleep(random.uniform(0.02, 0.5) if WINDOWS else random.uniform(0.1, 1.2))
         os.kill(r.wait("Claude Code's number", in_front, 5),
                 signal.SIGTERM if WINDOWS else signal.SIGKILL)
         got = reply()
-        check(got["got"] == "no" and "dropped" in got["failure"]["text"], f"{trial}: {got}")
-        cut += 1
+        # A message that was sent before the cut is done. The shell still gets none of it.
+        if not (WINDOWS and got["got"] == "done"):
+            check(got["got"] == "no" and "dropped" in got["failure"]["text"], f"{trial}: {got}")
+            cut += 1
         r.wait("shell", lambda: r.info().get("app") == "shell", 20)
         time.sleep(1.5)
         rows = [row.strip() for row in r.screen().splitlines() if row.strip()]
@@ -1348,6 +1340,7 @@ def killed_midway(r):
         left = [name for name in os.listdir(r.folder) if name.startswith("midway-")]
         check(not left, f"{trial}: the shell ran a line of it: {left}")
         r.claude()
+    check(cut, "no message was cut in the middle")
     print(f"      cut {cut} times, nothing of it reached the shell")
 
 
