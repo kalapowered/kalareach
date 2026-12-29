@@ -112,15 +112,16 @@ struct Written {
 }
 
 impl Written {
-    /// What outlives a sign-in: what was removed, who still has to hear of it, and the phones that
-    /// this one compared digits with, for the next sign-in to the same account.
+    /// What outlives a sign-in: what was removed, every removal with who still has to hear of it,
+    /// and the phones that this one compared digits with, for the next sign-in to the same account.
+    /// A removal that everybody has heard stays too: our server still lists it, and one forgotten
+    /// here would be obeyed again, on a computer that may have been added again since.
     fn left(&mut self) -> Written {
-        let removals = std::mem::take(&mut self.removals);
         Written {
             account: std::mem::take(&mut self.account),
             mine: std::mem::take(&mut self.mine),
             removed: std::mem::take(&mut self.removed),
-            removals: removals.into_iter().filter(|sent| !sent.waiting.is_empty()).collect(),
+            removals: std::mem::take(&mut self.removals),
             ..Written::default()
         }
     }

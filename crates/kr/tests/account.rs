@@ -439,6 +439,20 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     })
     .await;
 
+    // A computer that was removed, signed in again and added again stays when the phone signs out
+    // and in, though our server still lists the old removal.
+    first.core.remove_device(computer.clone()).await.expect("removed");
+    wait("the computer to go", || first.seen.cards.lock().unwrap().is_empty()).await;
+    sign_in_machine(&machine);
+    first.core.refresh_account().await.expect("listed");
+    add(&first, &machine, &computer).await;
+    wait("the computer again", || first.connected()).await;
+    first.core.sign_out().await.expect("signed out");
+    first.sign_in().await;
+    // Long enough for a computer that is taken off to leave the screen.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(first.connected(), "an old removal took the computer off again");
+
     // Deleting the account leaves nothing on the server, and the computer stays usable.
     first.core.delete_account().await.expect("deleted");
     assert!(testing::book().accounts.iter().all(|a| a.email != EMAIL));
