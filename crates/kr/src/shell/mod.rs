@@ -35,6 +35,15 @@ pub const SHIMS: &[&str] = &["claude", "codex", "opencode"];
 pub const SET_ASIDE: &[u8] =
     if cfg!(windows) { b"\x1b[135;0;0;1;0;1_\x1b[135;0;0;0;0;1_" } else { b"\x1b[57999u" };
 
+/// Whether the shell that a new session runs has our lines, which put the shims first on its PATH.
+pub fn login_joins() -> bool {
+    let login = crate::system::login_shell();
+    let name = login.file_name();
+    Shell::ALL
+        .into_iter()
+        .any(|shell| shell.joins() && name.is_some_and(|name| name == shell.name()))
+}
+
 /// A shell that `kr` has lines for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shell {

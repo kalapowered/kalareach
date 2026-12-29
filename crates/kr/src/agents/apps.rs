@@ -7,7 +7,8 @@ mod find;
 
 pub use find::{command, follow, look_again, seen, usual_folders};
 
-use crate::shell::SHIMS;
+use crate::paths;
+use crate::shell::{self, SHIMS};
 use crate::system::Program;
 
 /// A program that we know.
@@ -67,12 +68,18 @@ pub const KNOWN: &[Known] = &[
 /// The program to type to start one, by id: a name, or a path that the shell still needs quoted.
 pub fn to_start(id: &str) -> Option<String> {
     let app = KNOWN.iter().find(|app| app.id == id)?;
-    // An agent that our shim stands in front of is typed by its name: a path would pass the shim by.
-    let shim = app.commands.iter().find(|name| cfg!(unix) && SHIMS.contains(name));
-    Some(match shim {
-        Some(name) => (*name).to_owned(),
-        None => command(id).unwrap_or_else(|| app.commands[0].to_owned()),
-    })
+    // An agent that our shim stands in front of goes through it: by its name where the shell has
+    // our lines, and else by the shim's own path.
+    if let Some(name) = app.commands.iter().find(|name| cfg!(unix) && SHIMS.contains(name)) {
+        if shell::login_joins() {
+            return Some((*name).to_owned());
+        }
+        let shim = paths::root().join("shims").join(name);
+        if shim.exists() {
+            return Some(shim.to_string_lossy().into_owned());
+        }
+    }
+    Some(command(id).unwrap_or_else(|| app.commands[0].to_owned()))
 }
 
 /// Which of them this is. A runtime that runs a script is named after the script, so `python3`

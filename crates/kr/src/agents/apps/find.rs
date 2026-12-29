@@ -70,7 +70,8 @@ pub async fn follow(hub: Arc<Hub>) {
         }
         tokio::select! {
             () = tokio::time::sleep(EVERY) => {}
-            () = AGAIN.notified() => {}
+            // Looked at whatever the folders say: a file can become runnable without them changing.
+            () = AGAIN.notified() => before = None,
         }
     }
 }
