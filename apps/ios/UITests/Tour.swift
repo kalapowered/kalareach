@@ -260,6 +260,17 @@ class Screens: XCTestCase {
             .waitForNonExistence(timeout: 6), "the card stayed")
     }
 
+    func testDialogOnAWholeScreen() {
+        open("dialog-long")
+        XCTAssertTrue(app.buttons["key-1"].waitForExistence(timeout: 10))
+        shot("57-dialog-long")
+        open("dialog-esc")
+        XCTAssertTrue(app.buttons["key-esc"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["key-1"].exists, "a choice the computer doesn't offer")
+        XCTAssertTrue(app.buttons["ask-terminal"].exists)
+        shot("58-dialog-esc")
+    }
+
     func testChangeToAFile() {
         open("edit")
         XCTAssertTrue(exists("ask-changed"))

@@ -145,6 +145,32 @@ enum FakeData {
         return ask
     }
 
+    /// A whole screen: the conversation, then a menu whose choices say much about themselves.
+    static var picker: Ask {
+        var ask = trust
+        ask.what = .inTerminal(
+            text: "Claude Code asks which model to use",
+            rows: ["● The field is in. It checks the code as you type.", "", "❯ /model", "",
+                   "────────────────────────────────────────────────", " Select model",
+                   " Switch between models. Your pick is kept for new sessions.", "",
+                   " ❯ 1. Default (recommended)   Opus, the most capable",
+                   "   2. Sonnet                  Best for everyday tasks",
+                   "   3. Haiku                   Fastest for quick answers", "",
+                   " ● High effort (default) ← → to adjust", "", " Use /fast to turn on fast mode.",
+                   " Enter to confirm · s to use this session only", " Esc to cancel"],
+            keys: ["1", "2", "3", "up", "down", "enter", "esc"], seen: 1)
+        return ask
+    }
+
+    /// A screen that only the computer may say yes to.
+    static var sale: Ask {
+        var ask = trust
+        ask.what = .inTerminal(
+            text: "", rows: ["Buy 500 more requests for $20?", "", "❯ 1. Buy", "  2. Not now"],
+            keys: ["esc"], seen: 1)
+        return ask
+    }
+
     static func demo() -> [MachineCard] {
         [
             MachineCard(
@@ -202,6 +228,10 @@ enum FakeData {
             if let i = cards[0].sessions.firstIndex(where: { $0.id == "claude" }) { cards[0].sessions[i].state = .idle }
         case "edit", "edit-see":
             cards[0].asks = [edit(seeFirst: name == "edit-see")]
+        case "dialog-long":
+            cards[0].asks = [picker]
+        case "dialog-esc":
+            cards[0].asks = [sale]
         case "newapp":
             cards[0].apps[2].new = true
         case "nothing":

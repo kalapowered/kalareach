@@ -15,6 +15,7 @@ struct DialogAnswer: View {
     let press: (String) async throws -> Void
 
     @State private var height: CGFloat = 0
+    @State private var position = ScrollPosition(edge: .bottom)
     @State private var sending: String?
     @State private var failure: String?
     /// Off for a moment after the screen shows something else: a key is for what was read.
@@ -23,8 +24,7 @@ struct DialogAnswer: View {
     var body: some View {
         let choices = menuChoices(rows: rows, keys: keys)
         VStack(alignment: .leading, spacing: Space.s) {
-            // With its choices on buttons, what matters on the screen is the question above them.
-            if !rows.isEmpty { screen(anchor: choices.isEmpty ? .bottomLeading : .topLeading) }
+            if !rows.isEmpty { screen(menu: choices.isEmpty ? nil : menuRow) }
             VStack(spacing: Space.xs) {
                 ForEach(choices, id: \.key) { button($0) }
                 keypad(keys.filter { key in !choices.contains { $0.key == key } }, menu: !choices.isEmpty)
@@ -51,8 +51,19 @@ struct DialogAnswer: View {
         }
     }
 
+    private static let window: CGFloat = 200
+
+    /// The row that the menu's first choice stands on.
+    private var menuRow: Int? {
+        rows.lastIndex { row in
+            let words = row.drop { " │┃║❯›▶".contains($0) }
+            return words.hasPrefix("1. ") || words.hasPrefix("1) ")
+        }
+    }
+
     /// The rows line up as they do on the screen, so a long one scrolls sideways and doesn't wrap.
-    private func screen(anchor: UnitPoint) -> some View {
+    /// `menu` is the row where a menu starts whose choices are on buttons.
+    private func screen(menu: Int?) -> some View {
         ScrollView([.horizontal, .vertical]) {
             Text(Ansi.attributed(rows.joined(separator: "\n")))
                 .font(Type.monoNote)
@@ -62,13 +73,23 @@ struct DialogAnswer: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
         // What is asked stands at the end.
-        .defaultScrollAnchor(anchor)
+        .defaultScrollAnchor(.bottomLeading)
+        .scrollPosition($position)
+        .onChange(of: [height, CGFloat(menu ?? -1)], initial: true) { reveal(menu) }
         .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
         .fadingEdges()
-        .frame(height: min(height == 0 ? 80 : height, 200))
+        .frame(height: min(height == 0 ? 80 : height, Self.window))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.block, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
         .accessibilityIdentifier("ask-rows")
+    }
+
+    /// What is asked stands above its menu, so the menu's start goes no higher than two thirds down,
+    /// however much follows it.
+    private func reveal(_ menu: Int?) {
+        guard let menu, height > Self.window else { return }
+        let start = Space.s + CGFloat(menu) * (height - 2 * Space.s) / CGFloat(rows.count)
+        position.scrollTo(y: min(max(0, start - Self.window * 2 / 3), height - Self.window))
     }
 
     /// A choice of the menu, by its words; it presses the digit that stands before it on the screen.
