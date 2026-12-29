@@ -56,9 +56,10 @@ install_kalareach() {
     trap 'rm -rf "$work"' EXIT
     trap 'exit 130' HUP INT TERM
 
-    # Until there is a first tried version, everybody gets the test ones.
+    # Until there is a first tried version, everybody gets the test ones, and stays with them.
     channel=${KR_CHANNEL:-stable}
     if ! fetch "$downloads/$channel.txt" "$work/list" 2>/dev/null; then
+        channel='test'
         fetch "$downloads/test.txt" "$work/list" ||
             stop "Couldn't reach $downloads. Check the internet connection and run this again."
     fi

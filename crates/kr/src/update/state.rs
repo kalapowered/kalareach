@@ -13,10 +13,9 @@ use std::io::{self, Write};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
-    /// The person asked for test versions.
+    /// Test versions too. Set when it is installed, and only `kr update` changes it: what the
+    /// download server says or leaves out never does.
     pub test: bool,
-    /// The server has had a tried version for this computer, so no more test ones without asking.
-    pub stable_seen: bool,
     pub trial: Option<Trial>,
     /// Versions that didn't start here. They are not tried again.
     pub bad: Vec<String>,
@@ -58,7 +57,15 @@ pub fn load() -> State {
 /// trial and the version to go back to.
 pub fn read() -> io::Result<State> {
     match std::fs::read(paths::root().join("update.json")) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Ok(bytes) => {
+            let mut state: State = serde_json::from_slice(&bytes)?;
+            // Up to 0.1.204 an install from the test list, made while there was no tried version,
+            // didn't write that down. Remove this once those have updated.
+            if state.other.remove("stable_seen") == Some(false.into()) {
+                state.test = true;
+            }
+            Ok(state)
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(State::default()),
         Err(error) => Err(error),
     }

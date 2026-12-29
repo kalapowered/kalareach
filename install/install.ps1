@@ -33,10 +33,11 @@ function Install-KalaReach {
             Invoke-WebRequest -UseBasicParsing -Uri $address -OutFile (Join-Path $work $file)
         }
 
-        # Until there is a first tried version, everybody gets the test ones.
+        # Until there is a first tried version, everybody gets the test ones, and stays with them.
         $channel = if ($env:KR_CHANNEL) { $env:KR_CHANNEL } else { 'stable' }
         try { fetch "$downloads/$channel.txt" 'list' }
         catch {
+            $channel = 'test'
             try { fetch "$downloads/test.txt" 'list' }
             catch { throw "Couldn't reach $downloads. Check the internet connection and run this again." }
         }

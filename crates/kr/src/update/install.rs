@@ -47,16 +47,8 @@ pub async fn install_newest() -> anyhow::Result<Outcome> {
         state.clone()
     })?;
     let client = crate::web::client()?;
-    let mut found = fetch::manifest(&client, state.channel()).await?;
-    let stable_seen = state.stable_seen || (!state.test && found.is_some());
-    // Until there is a first tried version, everybody gets the test ones.
-    if found.is_none() && !state.test && !state.stable_seen {
-        found = fetch::manifest(&client, "test").await?;
-    }
-    state::change(|state| {
-        state.checked = state::now();
-        state.stable_seen = stable_seen;
-    })?;
+    let found = fetch::manifest(&client, state.channel()).await?;
+    state::change(|state| state.checked = state::now())?;
     let current = versions::installed().unwrap_or_else(|| VERSION.to_owned());
     let Some(found) = found.filter(|found| manifest::is_newer(&found.version, &current)) else {
         return Ok(Outcome::Newest(current));
