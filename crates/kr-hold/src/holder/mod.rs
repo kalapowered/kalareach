@@ -35,6 +35,11 @@ const READS: Duration = Duration::from_secs(5);
 /// into whatever reads next.
 const CHUNK: usize = 512;
 
+/// Ctrl-C and its like, pressed alone: a terminal acts on them at once, whatever waits to be read.
+pub fn stops(bytes: &[u8]) -> bool {
+    matches!(bytes, [0x03 | 0x1a | 0x1c])
+}
+
 /// How much to write in one go, without stopping inside an escape sequence: an Esc on its own is a
 /// key.
 fn cut(bytes: &[u8]) -> usize {
@@ -480,7 +485,10 @@ impl Holder {
         let read = loop {
             // In this order: a program that reads no more never does again.
             let unread = self.pty.unread();
-            if !self.pty.takes(only.program) || since.elapsed() > READS {
+            // Somebody who presses Ctrl-C at the desk doesn't wait for a program to read.
+            let stop = unread > 0
+                && self.state().input.iter().any(|next| next.only.is_none() && stops(&next.bytes));
+            if !self.pty.takes(only.program) || stop || since.elapsed() > READS {
                 // It may have read everything and then ended, as a pager does on "q". Windows throws
                 // the rest away by itself, so there nothing left says nothing.
                 let all = cfg!(unix) && rest.is_empty() && self.pty.unread() == 0;

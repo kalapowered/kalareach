@@ -42,6 +42,11 @@ pub fn childless(pid: u32) -> bool {
     count == 0
 }
 
+/// A Mac says where the file of every program is, so there is none to go by its name alone.
+pub fn called(_pid: u32) -> Option<String> {
+    None
+}
+
 pub fn exe(pid: u32) -> Option<PathBuf> {
     let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: the buffer is as long as we say.

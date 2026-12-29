@@ -35,7 +35,7 @@ pub fn program(front: u32) -> Option<Program> {
     // The leader first, then the oldest, so that the same one is found each time.
     members.sort_unstable_by_key(|pid| (*pid != front, *pid));
     let mut first = None;
-    for pid in members {
+    for &pid in &members {
         let args = os::args(pid);
         let path = match os::exe(pid) {
             Some(path) => path,
@@ -53,7 +53,17 @@ pub fn program(front: u32) -> Option<Program> {
         }
         first.get_or_insert(program);
     }
-    first
+    first.or_else(|| closed(&members))
+}
+
+/// A program whose file may not be asked for, as `ping`'s on Linux, goes by the name that anybody
+/// may read. It is in front like any other, and what a phone types for it must not reach the shell.
+fn closed(members: &[u32]) -> Option<Program> {
+    members.iter().find_map(|&pid| {
+        let name = os::called(pid)?;
+        // No path: nothing may run what another says is theirs.
+        Some(Program { pid, path: PathBuf::new(), args: os::args(pid), name })
+    })
 }
 
 /// True while the process runs or is suspended.

@@ -68,6 +68,17 @@ pub fn above() -> impl Iterator<Item = String> {
     })
 }
 
+/// The name of a process that runs, also of one whose file it doesn't let anybody ask for.
+pub fn called(pid: u32) -> Option<String> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name is in brackets and may hold anything. What has ended has one too.
+    let (before, after) = stat.rsplit_once(')')?;
+    if after.trim_start().starts_with(['Z', 'X']) {
+        return None;
+    }
+    Some(before.split_once('(')?.1.to_owned())
+}
+
 pub fn exe(pid: u32) -> Option<PathBuf> {
     fs::read_link(format!("/proc/{pid}/exe")).ok()
 }

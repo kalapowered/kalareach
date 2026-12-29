@@ -836,19 +836,25 @@ fn words_for_a_program_that_has_ended_never_reach_the_shell() {
     home.type_into(&id, "touch still-here\r");
     until("the shell is still there", || work.join("still-here").exists());
 
-    // One that can't be asked what it is, as `sudo` can't on Linux, is in front all the same.
+    // One whose file may not be asked for, as `ping`'s on Linux, is a program like any other:
+    // neither words that it never reads nor words that arrive once it has ended reach the shell.
     #[cfg(target_os = "linux")]
     {
-        let code =
-            "import ctypes,time; ctypes.CDLL(None).prctl(4,0); open('up','w'); time.sleep(3)";
-        home.type_into(&id, &format!("python3 -c \"{code}\"\r"));
-        until("it runs", || work.join("up").exists());
-        let front = status(&home)[0]["session"]["front"].as_u64().unwrap();
-        let got = call(&home, say(front, "touch unnamed"), None);
+        use std::os::unix::fs::PermissionsExt;
+        let closed = work.join("closed/sleep");
+        std::fs::create_dir(work.join("closed")).unwrap();
+        std::fs::copy("/bin/sleep", &closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o111)).unwrap();
+        let front = run("./closed/sleep 3", "sleep");
+        let got = call(&home, say(front, "touch unread"), None);
         assert_eq!(got["got"], "no", "{got}");
-        home.type_into(&id, "touch after-unnamed\r");
-        until("the shell runs again", || work.join("after-unnamed").exists());
-        assert!(!work.join("unnamed").exists(), "the shell ran what was meant for it");
+        let front = run("./closed/sleep 1", "sleep");
+        until("it has ended", || status(&home)[0]["session"]["title"] != "sleep");
+        let got = call(&home, say(front, "touch late"), None);
+        assert_eq!(got["got"], "no", "{got}");
+        home.type_into(&id, "touch after-closed\r");
+        until("the shell runs again", || work.join("after-closed").exists());
+        assert!(!work.join("unread").exists() && !work.join("late").exists(), "the shell ran it");
     }
 
     // Stop gets through also when a line that was typed at the desk waits to be read.
@@ -857,6 +863,18 @@ fn words_for_a_program_that_has_ended_never_reach_the_shell() {
     let got = call(&home, press(front, vec!["ctrl+c".into()]), None);
     assert_eq!(got["got"], "done", "{got}");
     until("it is stopped", || status(&home)[0]["session"]["title"] != "sleep");
+
+    // At the desk too, while a message from the phone waits to be read.
+    let front = run("sleep 60", "sleep");
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(|| call(&home, say(front, "unread"), None));
+        std::thread::sleep(Duration::from_millis(500));
+        let pressed = Instant::now();
+        home.type_into(&id, "\x03");
+        until("it is stopped", || status(&home)[0]["session"]["title"] != "sleep");
+        assert!(pressed.elapsed() < Duration::from_secs(3), "{:?}", pressed.elapsed());
+        assert_eq!(sent.join().unwrap()["got"], "no");
+    });
 
     // A key that the program reads and then ends on was not lost.
     let front = run("./aider -c 'read -rsn1 key; :'", "Aider");

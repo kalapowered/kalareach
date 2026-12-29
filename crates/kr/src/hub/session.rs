@@ -13,7 +13,7 @@ use crate::paths;
 use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
 use crate::web;
-use kr_hold::holder::WINDOW_DUE;
+use kr_hold::holder::{WINDOW_DUE, stops};
 use kr_wire::{
     Ask, AskWhat, Got, InstalledApp, Item, PaletteCommand, ScreenText, Secret, Session,
     SessionKind, SessionState, Spot, TermSize, What, When, Why,
@@ -322,7 +322,7 @@ impl Cx {
     pub async fn type_to(&self, program: u32, bytes: &[u8]) -> Result<bool, hold::Closed> {
         // Ctrl-C and its like are acted on at once, whatever is still unread, and are nothing that
         // a shell runs. The holder's way would keep them behind what waits, and drop them with it.
-        if !matches!(bytes, [0x03 | 0x1a | 0x1c]) {
+        if !stops(bytes) {
             match self.hold.type_to(program, bytes).await? {
                 hold::Typed::Read => return Ok(true),
                 hold::Typed::Gone => return Ok(false),
@@ -414,8 +414,6 @@ pub(super) struct Task {
     look: Option<Instant>,
     /// Where the shell's process was at its prompt.
     prompt_in: Option<PathBuf>,
-    /// The group in front, while it isn't the shell and nothing in it can be named.
-    unnamed: Option<u32>,
     /// Once the output has stopped. A shell without our marks says no other way that a command
     /// started or ended.
     settled: Option<Instant>,
@@ -505,7 +503,6 @@ impl Task {
             last_output: now,
             look: Some(now),
             prompt_in,
-            unnamed: None,
             // One that was there before has printed its prompt, and may print nothing more.
             settled: (kept.is_some() && !marked).then(|| now + PROMPT),
             overdue: (!marked).then(|| now + OVERDUE),
@@ -1034,9 +1031,6 @@ impl Task {
             .then(|| system::program(info.front))
             .flatten()
             .filter(|program| program.pid != info.shell);
-        // One that may not be asked its name, as `sudo` on Linux, is in front all the same.
-        self.unnamed = (program.is_none() && info.front != 0 && info.front != info.shell)
-            .then_some(info.front);
         if program.is_none() && self.command.is_none() {
             let at = system::folder_of(info.shell);
             // A shell without our lines never says where it is: that its process moved is all.
@@ -1363,7 +1357,7 @@ impl Task {
         }
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);
         let mut cx = self.cx.clone();
-        cx.to = self.program.as_ref().map(|program| program.pid).or(self.unnamed);
+        cx.to = self.program.as_ref().map(|program| program.pid);
         let module = self.over.as_mut().unwrap_or(&mut self.shell);
         let got = match act {
             // It answers itself, because the program may not be ready to take it yet.

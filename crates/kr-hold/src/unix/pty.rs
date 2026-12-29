@@ -163,7 +163,9 @@ fn ends_within(program: u32, moment: &libc::timespec) -> io::Result<()> {
     // SAFETY: takes no pointer.
     let process = unsafe { libc::syscall(libc::SYS_pidfd_open, program as libc::pid_t, 0) };
     if process < 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        // Ended and waited for already: there is no moment to let pass.
+        return if error.raw_os_error() == Some(libc::ESRCH) { Ok(()) } else { Err(error) };
     }
     // SAFETY: a descriptor that was just opened and that nothing else has.
     let process = unsafe { OwnedFd::from_raw_fd(process as RawFd) };
