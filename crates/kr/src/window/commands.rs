@@ -118,14 +118,13 @@ pub fn run(args: &[String]) -> ExitCode {
     if !tty::on_a_terminal() {
         return complain("kr needs a terminal.");
     }
-    // A window of KalaReach's is named like one without it: after its shell. A window that `kr`
-    // opened has a login shell.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let named = shell.clone().unwrap_or_else(crate::system::login_shell);
+    // A window of KalaReach's is named like one without it: after its shell.
     #[cfg(target_os = "linux")]
-    crate::system::name_process(&named);
+    crate::system::name_process(&shell.clone().unwrap_or_else(crate::system::login_shell));
     #[cfg(target_os = "macos")]
-    crate::system::name_window(&named, login || new);
+    if let Some(shell) = &shell {
+        crate::system::name_window(shell, login);
+    }
     let back = shell.map(|shell| Back { shell, login });
     if new {
         // The file that opened this window has done its part.
@@ -134,6 +133,8 @@ pub fn run(args: &[String]) -> ExitCode {
         let wanted = Wanted { session, shell: None, login: true, from_lines: false, folder };
         let mut start = record(&wanted);
         start.own_window = true;
+        #[cfg(target_os = "macos")]
+        crate::system::name_window(&start.shell, start.login);
         return match begin(&start).and_then(|()| attach(&wanted.session, true, None)) {
             Ok(code) => over(code),
             Err(why) => complain(&why),

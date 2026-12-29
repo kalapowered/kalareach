@@ -38,11 +38,14 @@ const PICTURE: Duration = Duration::from_millis(200);
 /// answers.
 #[cfg(unix)]
 const PATIENCE: Duration = Duration::from_millis(50);
-/// When the program in front is looked at after output, and then how often.
+/// When the program in front is looked at after output, then how often, and for how long a window
+/// that says nothing is still looked at.
 #[cfg(unix)]
 const SOON: Duration = Duration::from_millis(100);
 #[cfg(unix)]
 const LATER: Duration = Duration::from_secs(1);
+#[cfg(unix)]
+const LINGER: Duration = Duration::from_secs(10);
 
 /// How showing a session came to an end.
 pub enum Over {
@@ -239,8 +242,8 @@ impl Front {
 }
 
 /// Keeps this process in the folder of the session's shell, and on a Mac calls it by the name of
-/// the program in front. It looks when there is output and then for a moment longer, because a
-/// program can take a moment to start and may say nothing, and for as long as one is in front.
+/// the program in front. It looks when there is output and then for a while longer, because a
+/// program can take a moment to start and may say nothing.
 #[cfg(unix)]
 fn watch(shell: u32, asked: &Receiver<()>, answer: &SyncSender<()>) {
     let mut folder = None;
@@ -270,10 +273,8 @@ fn watch(shell: u32, asked: &Receiver<()>, answer: &SyncSender<()>) {
             continue;
         }
         #[cfg(target_os = "macos")]
-        let busy = tab.follow();
-        #[cfg(not(target_os = "macos"))]
-        let busy = false;
-        again = (busy || output.elapsed() < LATER).then(|| Instant::now() + LATER);
+        tab.follow();
+        again = (output.elapsed() < LINGER).then(|| Instant::now() + LATER);
     }
 }
 
@@ -287,17 +288,14 @@ struct Tab {
 #[cfg(target_os = "macos")]
 impl Tab {
     /// Calls this process by the name of the program in front, and by the shell's while the shell
-    /// is. Says whether a program is. A `kr` that a person typed keeps its own name.
-    fn follow(&mut self) -> bool {
-        let Some(own) = system::window_name() else { return false };
-        let front = system::in_front(self.shell);
-        let busy = front.is_some();
-        let name = front.unwrap_or_else(|| own.to_owned());
+    /// is. A `kr` that a person typed keeps its own name.
+    fn follow(&mut self) {
+        let Some(own) = system::window_name() else { return };
+        let name = system::in_front(self.shell).unwrap_or_else(|| own.to_owned());
         if self.shown.as_ref() != Some(&name) {
             system::rename(&name);
             self.shown = Some(name);
         }
-        busy
     }
 }
 
