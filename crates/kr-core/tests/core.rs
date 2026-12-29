@@ -114,10 +114,39 @@ impl PairListener for Screen {
     }
 }
 
-fn folder(name: &str) -> String {
+fn folder(name: &str) -> Folder {
     let folder = std::env::temp_dir().join(format!("kr-core-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
-    folder.to_string_lossy().into_owned()
+    Folder(folder.to_string_lossy().into_owned())
+}
+
+/// The app's folder of one test, which goes when the test is over.
+struct Folder(String);
+
+impl std::ops::Deref for Folder {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Folder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<std::path::Path> for Folder {
+    fn as_ref(&self) -> &std::path::Path {
+        self.0.as_ref()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn setup(folder: &str) -> CoreSetup {
@@ -142,7 +171,7 @@ struct Phone {
     keep: Arc<Keychain>,
     screen: Arc<Screen>,
     _watch: Arc<Watch>,
-    folder: String,
+    folder: Folder,
 }
 
 /// A core that is paired with the machine and connected to it.
