@@ -44,8 +44,6 @@ class Round:
             "TERM": "xterm-256color",
             "KR_HOME": self.home,
             "ZDOTDIR": zsh,
-            # Until the holder sets it for every session.
-            "CLAUDE_CODE_PLUGIN_DIRS": os.path.join(self.home, "claude-plugin"),
         }
         self.main = None
         self.session = None
