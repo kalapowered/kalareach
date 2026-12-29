@@ -102,7 +102,7 @@ struct PairView: View {
                 ? "Only go on if you just ran the line on your own computer."
                 : typing || !Scanner.hasCamera
                     ? "The 8 characters on your computer's screen. It connects by itself after the eighth."
-                    : "Your computer shows it when the install line finishes.")
+                    : "Your computer shows the code at the end of the install.")
                 .font(Type.second)
                 .foregroundStyle(.inkSecond)
         }
