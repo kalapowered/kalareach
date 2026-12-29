@@ -302,6 +302,7 @@ class Walk:
             ("stuck", f"printf '#!/bin/sh\\nexec sleep 30\\n' > {kr}; chmod 755 {kr}"),
         ]
         shell = "bash" if self.guest("command -v bash", ok=True) else "sh"
+        slow = []
         for name, breaking in cases:
             self.guest(f"rm -f {kr}; {breaking}")
             # What a terminal window starts: a shell, interactive, not a login.
@@ -310,8 +311,11 @@ class Walk:
             took = time.time() - terminal.started
             terminal.close()
             self.said(f"a prompt with kr {name}", took)
-            self.check(took < 3, f"the prompt took {took:.1f} s with kr {name}")
+            if took >= 3:
+                slow.append(f"{took:.1f} s with kr {name}")
+        # Before anything fails: the later steps need the real one back.
         self.guest(f"rm -f {kr}; mv ~/kr.kept {kr}")
+        self.check(not slow, f"the prompt took {', '.join(slow)}")
 
     # ------------------------------------------------------------ 2: sessions
 
