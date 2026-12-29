@@ -272,6 +272,15 @@ impl Cx {
     }
 }
 
+/// The emulator's answer to a program that asks what terminal this is.
+const WHAT_WE_ARE: &[u8] = b"\x1b[?6c";
+
+fn take_out(replies: &mut Vec<u8>, answer: &[u8]) {
+    while let Some(at) = replies.windows(answer.len()).position(|bytes| bytes == answer) {
+        replies.drain(at..at + answer.len());
+    }
+}
+
 /// The command that runs now, from the shell's marks.
 struct Running {
     line: String,
@@ -515,7 +524,13 @@ impl Task {
         if self.view.full_screen() || self.view.reads_lines() {
             self.opened();
         }
-        let replies = self.view.replies();
+        let mut replies = self.view.replies();
+        // Windows asks the terminal what it is when a session starts, takes the first answer
+        // whenever it comes and types every later one at the prompt. Only a window answers that:
+        // one that is slow to arrive still asks its terminal, and ours would say nothing of use.
+        if cfg!(windows) {
+            take_out(&mut replies, WHAT_WE_ARE);
+        }
         if !self.desk.window && !replies.is_empty() && end > self.old {
             self.cx.answer(&replies);
         }
