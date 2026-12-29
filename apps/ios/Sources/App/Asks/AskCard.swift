@@ -42,12 +42,13 @@ struct AskCard: View {
                 }
                 let longChange = diff.map(isLong) == true
                 if let diff, !diff.isEmpty { change(diff, long: longChange) }
-                // The computer couldn't send all of it, or it hides characters: no Allow from here.
-                let hidden = open.ask.partlyShown
+                // The computer couldn't send all of it, it hides characters, or it is a change that has
+                // to be seen and has nothing to show: no Allow from here.
+                let hidden = open.ask.partlyShown || open.ask.seeFirst && (diff ?? "").isEmpty
                 let longCommand = commandHeight > commandLimit
-                // A command is allowed only where all of it is, and so is a change that the computer
-                // says has to be seen.
-                let unseen = longCommand || longChange && open.ask.seeFirst
+                // A command is allowed only where all of it is. A long change keeps Allow only where the
+                // computer says how much changes and not that it must be seen; an older one says neither.
+                let unseen = longCommand || longChange && (open.ask.seeFirst || open.ask.changed.isEmpty)
                 if longChange, !unseen, !hidden {
                     // Allow is right below, so the way to the rest has to be seen.
                     Button("Show all changes") { whole = true }
@@ -70,7 +71,8 @@ struct AskCard: View {
                     allows: !hidden)
                     .sheet(isPresented: $whole) {
                         WholeAsk(
-                            open: open, title: wants(title), detail: detail, why: why, diff: diff, always: always)
+                            open: open, title: wants(title), detail: detail, why: why, diff: diff, always: always,
+                            allows: !hidden)
                     }
             case .question(let questions):
                 headline("\(open.ask.appName) asks")
@@ -209,6 +211,8 @@ private struct WholeAsk: View {
     let why: String?
     let diff: String?
     let always: [Choice]
+    /// Off where the card gives no Allow: seeing what there is of it doesn't make it whole.
+    let allows: Bool
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -224,7 +228,7 @@ private struct WholeAsk: View {
                         Text(open.ask.changed).font(Type.noteStrong).foregroundStyle(.inkSecond)
                     }
                     if let diff, !diff.isEmpty { DiffView(diff: diff, most: .max, wraps: true) }
-                    PermissionAnswer(open: open, always: always, answering: model.answering[open.id])
+                    PermissionAnswer(open: open, always: always, answering: model.answering[open.id], allows: allows)
                         .settled()
                     AnswerFailed(answering: model.answering[open.id])
                 }

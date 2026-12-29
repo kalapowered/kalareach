@@ -317,6 +317,27 @@ class Screens: XCTestCase {
         app.swipeUp(velocity: .fast)
         app.swipeUp(velocity: .fast)
         XCTAssertTrue(app.buttons["allow"].firstMatch.isHittable, "no Allow at the end")
+
+        // An older computer says nothing about a change: then all of it has to be seen.
+        open("edit-old")
+        XCTAssertTrue(exists("show-whole"))
+        XCTAssertFalse(app.buttons["allow"].exists, "Allow without having seen the change")
+
+        // What has to be seen and has nothing to show is not allowed from the phone.
+        open("edit-none")
+        XCTAssertTrue(exists("ask-cut"))
+        XCTAssertFalse(app.buttons["allow"].exists, "Allow for a change that shows nothing")
+
+        // What the computer couldn't send all of is not allowed past the part that is there, either.
+        open("edit-cut")
+        XCTAssertTrue(exists("ask-cut"))
+        XCTAssertFalse(app.buttons["allow"].exists, "Allow for a change that isn't all there")
+        tap("ask-change")
+        XCTAssertTrue(app.navigationBars.buttons["Close"].waitForExistence(timeout: 6))
+        app.swipeUp(velocity: .fast)
+        app.swipeUp(velocity: .fast)
+        app.swipeUp(velocity: .fast)
+        XCTAssertFalse(app.buttons["allow"].exists, "Allow under part of a change")
     }
 
     func testPage() {

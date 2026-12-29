@@ -237,6 +237,21 @@ enum FakeData {
             if let i = cards[0].sessions.firstIndex(where: { $0.id == "claude" }) { cards[0].sessions[i].state = .idle }
         case "edit", "edit-see":
             cards[0].asks = [edit(seeFirst: name == "edit-see")]
+        case "edit-old":
+            var ask = edit(seeFirst: false)
+            ask.changed = ""
+            cards[0].asks = [ask]
+        case "edit-none":
+            var ask = edit(seeFirst: true)
+            if case .permission(let title, let detail, let why, _, let always) = ask.what {
+                ask.what = .permission(title: title, detail: detail, why: why, diff: nil, always: always)
+            }
+            ask.changed = ""
+            cards[0].asks = [ask]
+        case "edit-cut":
+            var ask = edit(seeFirst: false)
+            ask.partlyShown = true
+            cards[0].asks = [ask]
         case "dialog-long":
             cards[0].asks = [picker]
         case "dialog-esc":
