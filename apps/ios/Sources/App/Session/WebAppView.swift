@@ -17,6 +17,7 @@ struct WebAppView: View {
     @State private var page: WebPage?
     @State private var app: WebApp?
     @State private var failure: String?
+    @State private var attempt = 0
 
     var body: some View {
         NavigationStack {
@@ -26,7 +27,7 @@ struct WebAppView: View {
                 } else if let failure {
                     VStack(spacing: Space.m) {
                         Text(failure).font(Type.second).foregroundStyle(.inkSecond).multilineTextAlignment(.center)
-                        Button("Try again") { Task { await open() } }
+                        Button("Try again") { attempt += 1 }
                             .buttonStyle(CapsuleStyle(kind: .quiet, height: 44, wide: false))
                     }
                     .padding(Space.xl)
@@ -53,7 +54,7 @@ struct WebAppView: View {
                 }
             }
         }
-        .task { await open() }
+        .task(id: attempt) { await open() }
         .onDisappear { app?.stop() }
     }
 
@@ -71,6 +72,8 @@ struct WebAppView: View {
         failure = nil
         do {
             let app = try await model.core.openWebApp(machine: machine, port: port)
+            // The screen can have gone while this waited: then nothing keeps the port open.
+            guard !Task.isCancelled else { return app.stop() }
             self.app = app
             guard let local = URL(string: app.url(path: URL(string: address)?.path() ?? "/")) else {
                 failure = "That didn't work."
