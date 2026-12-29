@@ -51,6 +51,9 @@ struct PasswordBar: View {
         .onAppear { focused = typing }
         .onChange(of: focused) { _, focused in typing = focused }
         .onChange(of: typing) { _, typing in focused = typing }
+        // The bar goes when it is answered, here or at the computer. A keyboard that stayed up
+        // would type the rest into the message field, which keeps what it is given.
+        .onDisappear { typing = false }
     }
 
     private var sendButton: some View {

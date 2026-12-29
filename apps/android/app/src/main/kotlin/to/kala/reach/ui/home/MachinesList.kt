@@ -73,6 +73,7 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.JoinKind
 import to.kala.reach.model.JoinRequest
+import to.kala.reach.model.needsYou
 import to.kala.reach.model.newComputers
 import to.kala.reach.model.NewSession
 import to.kala.reach.model.SessionRef
@@ -268,8 +269,8 @@ private fun Offer(title: String, start: String, enabled: Boolean, busy: Boolean,
 @Composable
 private fun summary(model: AppModel): String? {
     val sessions = model.machines.flatMap { it.sessions }
-    val needs = sessions.count { it.state is SessionState.NeedsYou }
-    val working = sessions.count { it.state is SessionState.Working }
+    val needs = sessions.count { it.needsYou }
+    val working = sessions.count { it.state is SessionState.Working && !it.needsYou }
     val parts = listOfNotNull(
         if (needs > 0) pluralStringResource(R.plurals.count_needs_you, needs, needs) else null,
         if (working > 0) pluralStringResource(R.plurals.count_working, working, working) else null,

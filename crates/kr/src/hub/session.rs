@@ -3,7 +3,7 @@
 //! One task per session. It follows the holder's output, knows which program is in front, and owns
 //! the modules that turn that program into a conversation and a palette.
 
-use super::password::Question;
+use super::password::{self, Asker, Question};
 use super::{AskTicket, Hub, ran, stash};
 use crate::agents::aliases::Alias;
 use crate::agents::{self, Front, Shell};
@@ -498,7 +498,8 @@ impl Task {
             }
             self.at_the_desk(info.desk);
             self.tty = info.tty;
-            // A question may have been open before this task came.
+            // A question may have been open before this task came, whoever typed before that.
+            self.question.over();
             self.question.soon();
         }
         self.describe();
@@ -769,7 +770,13 @@ impl Task {
         // Whoever closes a window has seen what finished in it. It isn't news, and it keeps no
         // session that has nothing running in it.
         let closed = self.desk.window && !desk.window;
+        // Somebody at the desk answers what was asked. A phone's answer that is on its way must
+        // not reach what reads after it.
+        let typed = desk.typed > self.desk.typed;
         self.desk = desk;
+        if typed {
+            self.answered_here();
+        }
         // A window that was asked for and came after the session had started is that window all
         // the same: closing it is closing a window.
         if desk.window && std::mem::take(&mut self.window_wanted) {
@@ -809,21 +816,33 @@ impl Task {
 
     async fn look_for_question(&mut self) {
         self.question.look = None;
-        let front = self.asker().await;
-        if self.question.see(front, now(), self.cx.looked_at()) {
+        let asker = self.asker().await;
+        if self.question.see(asker, now(), self.cx.looked_at()) {
             self.tell_question();
         }
     }
 
-    /// The processes in front, if they ask for a password now.
-    async fn asker(&self) -> Option<u32> {
+    /// Who reads now without showing what is typed, the way a password is read.
+    async fn asker(&self) -> Option<Asker> {
         if self.view.full_screen() {
             return None;
         }
         let takes = system::unshown(&self.tty)?;
         let info = self.cx.hold.info().await.ok()?;
         let front = if info.front == 0 { info.shell } else { info.front };
-        (takes == system::Unshown::Lines || system::runs_sudo(front)).then_some(front)
+        // Key by key is also how a shell reads at its prompt, and much else.
+        let asks =
+            takes == system::Unshown::Lines || front != info.shell && system::sudo_asks(front);
+        asks.then(|| Asker { front, prompt: password::prompt(&self.view) })
+    }
+
+    /// Somebody has typed an answer by another way than the password line.
+    fn answered_here(&mut self) {
+        let asked = self.question.open().is_some();
+        self.question.answered();
+        if asked {
+            self.tell_question();
+        }
     }
 
     fn asked_no_more(&mut self) {
@@ -843,6 +862,15 @@ impl Task {
 
     /// Types what a phone sent for a password question, into the program that asked and no other.
     async fn password(&mut self, prompt: u64, text: &str) -> Got {
+        let ended = || agents::no(Why::Gone, "This session has ended.");
+        let Ok(info) = self.cx.hold.info().await else { return ended() };
+        // The screen may be behind what the program has printed, and that may be another question.
+        if info.next > self.view.offset() {
+            return agents::no(
+                Why::NotNow,
+                "Nothing was sent: something new was printed. Look, then send it again.",
+            );
+        }
         self.look_for_question().await;
         let Some(front) = self.question.asked_by(prompt) else {
             return agents::no(Why::NotNow, "Nothing was sent: that password isn't asked for now.");
@@ -858,13 +886,27 @@ impl Task {
         let mut bytes = vec![0x15];
         bytes.extend_from_slice(text.as_bytes());
         bytes.push(b'\r');
-        match self.cx.type_to(asked, &bytes).await {
-            Ok(true) => {}
-            Ok(false) => return gone(),
-            Err(hold::Closed) => return agents::no(Why::Gone, "This session has ended."),
+        match self.cx.hold.type_to(asked, &bytes).await {
+            Ok(hold::Typed::Read) => {}
+            // It may have read it and ended at once, so this can't say that nothing was sent.
+            Ok(hold::Typed::Gone) => {
+                self.answered_here();
+                return agents::no(
+                    Why::NotNow,
+                    "That program has ended. Look at the screen to see whether it got it.",
+                );
+            }
+            // A session that an earlier version holds: it can't make sure that nothing else reads it.
+            Ok(hold::Typed::Unknown) => {
+                return agents::no(
+                    Why::Unsupported,
+                    "Nothing was sent: this session started before KalaReach was updated. Type the \
+                     password on the computer.",
+                );
+            }
+            Err(hold::Closed) => return ended(),
         }
-        self.question.answered();
-        self.tell_question();
+        self.answered_here();
         let note = What::Note { text: "Password sent".to_owned(), bad: false };
         self.cx.put(format!("password-{prompt}"), note);
         Got::Done
@@ -1235,6 +1277,15 @@ impl Task {
             ));
             return;
         }
+        // Words for the conversation are kept there, and these might be the password: an app from
+        // before the password line sends it this way.
+        if self.question.open().is_some() && matches!(act, Act::Say { .. } | Act::Run { .. }) {
+            let _ = done.send(agents::no(
+                Why::NotNow,
+                "Not sent: a password is asked for here. Update KalaReach to type it.",
+            ));
+            return;
+        }
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);
         let cx = self.cx.clone();
         let module = self.over.as_mut().unwrap_or(&mut self.shell);
@@ -1263,6 +1314,9 @@ impl Task {
                 Some(key) => bytes.extend(key),
                 None => return agents::no(Why::Unsupported, "This key isn't known here."),
             }
+        }
+        if bytes.contains(&b'\r') {
+            self.answered_here();
         }
         match self.cx.type_in(&bytes).await {
             Ok(()) => Got::Done,

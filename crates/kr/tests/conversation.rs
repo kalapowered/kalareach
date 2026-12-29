@@ -121,7 +121,11 @@ print(answer[5:-1].decode())
 
 /// As `sudo` asks where it shows a star for each letter: it reads key by key.
 const STARS: &str = r#"
-import os, termios
+import os, subprocess, sys, termios
+if sys.argv[1:] == ["child"]:
+    # What `sudo` runs may read the same way, and that is no question for a password.
+    program = open(__file__).read()
+    sys.exit(subprocess.run([sys.executable, "-c", program]).returncode)
 before = termios.tcgetattr(0)
 now = termios.tcgetattr(0)
 now[3] &= ~(termios.ECHO | termios.ICANON | termios.IEXTEN)
@@ -248,7 +252,8 @@ impl Shell {
                 What::Ran { title, state, .. } if title == line => Some(state == RunState::Open),
                 _ => None,
             });
-            let waits = matches!(now.state, SessionState::NeedsYou { .. })
+            // Working, to an app from before the password line.
+            let waits = matches!(now.state, SessionState::Working { .. })
                 && now.line == "Waits for a password";
             now.password.filter(|_| waits && open == Some(true))
         })
@@ -620,6 +625,29 @@ async fn a_phone_follows_a_real_shell() {
     let done = shell.done(line).await;
     shell.back().await;
     assert!(done.output.contains("got 6"), "{done:?}");
+    // What `sudo` runs for the person has the terminal the same way, and asks for no password.
+    let line = "python3 ./sudo child";
+    shell.start_program(line).await;
+    wait("its question", || {
+        let asked = shell.items().into_iter().any(|item| {
+            matches!(item.what, What::Ran { title, output, .. }
+                if title == line && plain(&output).contains("[sudo] password:"))
+        });
+        asked.then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(shell.now().password, None);
+    shell.press("enter");
+    shell.done(line).await;
+    shell.back().await;
+    // Nor does a command in a terminal that was left not to show what is typed.
+    let line = "sh -c 'stty -echo; echo left like that; sleep 4; stty echo'";
+    shell.start_program(line).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(shell.now().password, None);
+    shell.done(line).await;
+    shell.back().await;
 
     // What was typed for a password is in no item and in no file, neither here nor on the phone.
     assert!(!format!("{:?}", shell.items()).contains("sekret"));

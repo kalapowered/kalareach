@@ -163,8 +163,14 @@ impl Live {
                 self.info.line = waits_for(ask);
             }
             None => match self.password {
+                // Working, and not waiting for an answer to a card: an app from before the
+                // password line keeps what is typed into a working command out of sight, and asks
+                // before it ends one. The others read `password`.
                 Some(since) => {
-                    self.info.state = SessionState::NeedsYou { since };
+                    self.info.state = match self.state {
+                        SessionState::Working { .. } => self.state,
+                        _ => SessionState::Working { since },
+                    };
                     self.info.line = "Waits for a password".to_owned();
                 }
                 None => {

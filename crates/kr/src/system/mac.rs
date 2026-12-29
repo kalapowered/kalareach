@@ -23,6 +23,25 @@ pub fn members(group: u32) -> Vec<u32> {
     pids[..count].iter().filter(|pid| **pid > 0).map(|pid| *pid as u32).collect()
 }
 
+/// Every process of a group.
+pub fn all(group: u32) -> Vec<u32> {
+    members(group)
+}
+
+/// It has started no process that still runs.
+pub fn childless(pid: u32) -> bool {
+    let mut pids = [0i32; 8];
+    // SAFETY: the buffer is as long as we say.
+    let count = unsafe {
+        libc::proc_listchildpids(
+            pid as libc::pid_t,
+            pids.as_mut_ptr().cast::<c_void>(),
+            size_of_val(&pids) as i32,
+        )
+    };
+    count == 0
+}
+
 pub fn exe(pid: u32) -> Option<PathBuf> {
     let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: the buffer is as long as we say.

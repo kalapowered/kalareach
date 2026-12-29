@@ -266,37 +266,33 @@ pub fn waits_on_the_person(program: &Program, line: Option<&str>) -> bool {
 
 /// `su` without a command to run.
 fn shell_as(args: &[&str]) -> bool {
-    !args.iter().any(|arg| matches!(*arg, "-c" | "--command" | "--session-command"))
+    let command = |arg: &&str| {
+        ["-c", "--command", "--session-command"].iter().any(|flag| arg.starts_with(flag))
+    };
+    !args.iter().any(command)
 }
 
 /// `sudo -s`, `sudo -i`, `sudo su` or `sudo bash`, and not `sudo make`.
 fn sudo_shell(args: &[&str]) -> bool {
-    let takes_a_value = [
-        "-u",
-        "-g",
-        "-U",
-        "-p",
-        "-C",
-        "-h",
-        "-r",
-        "-t",
-        "-T",
-        "-D",
-        "-R",
-        "--user",
-        "--group",
-        "--prompt",
-        "--host",
-        "--other-user",
-        "--close-from",
-        "--chdir",
-        "--role",
-        "--type",
-    ];
+    let long_with_a_value =
+        ["user", "group", "prompt", "host", "other-user", "close-from", "chdir", "role", "type"];
     let (mut at, mut asks_for_one) = (0, false);
     while let Some(arg) = args.get(at).filter(|arg| arg.starts_with('-')) {
-        asks_for_one |= matches!(*arg, "-s" | "-i" | "--shell" | "--login");
-        at += 1 + usize::from(takes_a_value.contains(arg));
+        at += 1;
+        if let Some(long) = arg.strip_prefix("--") {
+            asks_for_one |= matches!(long, "shell" | "login");
+            at += usize::from(long_with_a_value.contains(&long));
+            continue;
+        }
+        // Flags may share one dash, as in `-iu`. One that takes a value takes the rest of the word,
+        // or the next word.
+        for (place, flag) in arg.char_indices().skip(1) {
+            asks_for_one |= matches!(flag, 's' | 'i');
+            if "ugUpChrtTDR".contains(flag) {
+                at += usize::from(place + 1 == arg.len());
+                break;
+            }
+        }
     }
     match args.get(at..).unwrap_or_default() {
         [] => asks_for_one,
@@ -307,8 +303,14 @@ fn sudo_shell(args: &[&str]) -> bool {
 
 /// The last words are a shell and its options, with no script: `exec -it web sh`.
 fn ends_in_a_shell(args: &[&str]) -> bool {
-    let shell = args.iter().rposition(|arg| is_a_shell(arg));
-    shell.is_some_and(|at| args[at + 1..].iter().all(|arg| arg.starts_with('-')))
+    let Some(at) = args.iter().rposition(|arg| is_a_shell(arg)) else { return false };
+    // Right after an option such a word is what the option is set to: `find -name sh`.
+    let alone =
+        ["--", "-i", "-t", "-it", "-ti", "--interactive", "--tty", "--rm", "-l", "--latest"];
+    let set = at
+        .checked_sub(1)
+        .is_some_and(|before| args[before].starts_with('-') && !alone.contains(&args[before]));
+    !set && args[at + 1..].iter().all(|arg| arg.starts_with('-'))
 }
 
 fn is_a_shell(word: &str) -> bool {
@@ -405,4 +407,42 @@ pub fn no(why: Why, text: &str) -> Got {
 
 pub fn not_now() -> Got {
     no(Why::NotNow, "That doesn't work in this program.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_as_somebody_else_or_somewhere_else_waits_for_the_person() {
+        let waits = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            let program = Program { pid: 1, name: args[0].clone(), path: "".into(), args };
+            waits_on_the_person(&program, None)
+        };
+        let shells = [
+            "sudo -s",
+            "sudo -iu root",
+            "sudo -u root bash",
+            "sudo su -",
+            "su bob",
+            "docker exec -it web sh",
+            "docker run -ti bash",
+            "kubectl exec -it web -- bash",
+        ];
+        for line in shells {
+            assert!(waits(line), "{line}");
+        }
+        let commands = [
+            "sudo make",
+            "sudo -u root sh deploy.sh",
+            "su --command=sleep",
+            "su -c id bob",
+            "docker exec web find /data -name sh",
+            "docker build .",
+        ];
+        for line in commands {
+            assert!(!waits(line), "{line}");
+        }
+    }
 }

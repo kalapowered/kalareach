@@ -262,11 +262,13 @@ fn own(plugin: &Arc<Plugin>) -> impl Iterator<Item = PaletteCommand> {
     })
 }
 
-/// A tab ends at every fourth column or every eighth, as it is set up, and shows as spaces.
+/// A tab ends at every fourth column or every eighth, as it is set up, and shows as spaces. One
+/// space is too common to count, and going by the column is wrong where long lines are wrapped.
 fn may_hold_tab(view: &View, row: u16, column: u16) -> bool {
     let rows = view.text_rows();
     let row = rows.get(usize::from(row)).map(String::as_str).unwrap_or_default();
-    row.chars().take(usize::from(column)).skip(3).step_by(4).any(|c| c == ' ')
+    let before: Vec<char> = row.chars().take(usize::from(column)).collect();
+    before.chunks_exact(4).any(|four| four[2..] == [' ', ' '])
 }
 
 /// The buttons for any program that is shown as its screen.

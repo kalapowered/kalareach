@@ -39,6 +39,7 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.design.washBrush
 import to.kala.reach.model.Words
+import to.kala.reach.model.needsYou
 import uniffi.kr_wire.Ask
 import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Session
@@ -47,7 +48,7 @@ import androidx.compose.foundation.layout.widthIn
 import to.kala.reach.design.FolderText
 
 val Session.signal: Signal
-    get() = when (val s = state) {
+    get() = if (needsYou) Signal.NeedsYou else when (val s = state) {
         is SessionState.NeedsYou -> Signal.NeedsYou
         is SessionState.Working -> Signal.Working
         is SessionState.Finished -> if (s.failed) Signal.Failed else Signal.Finished
@@ -67,7 +68,7 @@ fun SessionRow(
 ) {
     val p = kala
     val res = LocalContext.current.resources
-    val needs = session.state is SessionState.NeedsYou && !faded
+    val needs = session.needsYou && !faded
     val words = if (faded) "" else Words.state(res, session, now)
     val away = stringResource(R.string.asleep)
     // Tells idle shells apart: what was last run there.

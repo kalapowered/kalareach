@@ -51,8 +51,8 @@ pub use terminal::{
 };
 #[cfg(unix)]
 pub use unix::{
-    Unshown, alive, folder_of, forget_typed, login_shell, make_private, member, on_its_own, program,
-    random, replace, room_for_files, runs_sudo, unshown,
+    Unshown, alive, folder_of, forget_typed, login_shell, make_private, member, on_its_own,
+    program, random, replace, room_for_files, sudo_asks, unshown,
 };
 #[cfg(windows)]
 pub use windows::{
@@ -78,7 +78,7 @@ pub fn unshown(_tty: &str) -> Option<Unshown> {
 }
 
 #[cfg(windows)]
-pub fn runs_sudo(_front: u32) -> bool {
+pub fn sudo_asks(_front: u32) -> bool {
     false
 }
 

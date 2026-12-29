@@ -86,7 +86,9 @@ enum Words {
 
 extension Session {
     var signal: Signal {
-        switch state {
+        // A program that waits for a password waits for the person, whatever else it does.
+        if password != nil { return .needsYou }
+        return switch state {
         case .needsYou: .needsYou
         case .working: .working
         case .finished(_, let failed): failed ? .failed : .finished
@@ -96,7 +98,8 @@ extension Session {
 
     /// The word at the end of a row: "Working 12 min".
     func stateWords(now: Date = .now) -> String {
-        switch state {
+        if password != nil { return "Needs you" }
+        return switch state {
         case .needsYou: "Needs you"
         case .working(let since): "Working \(Words.span(now.timeIntervalSince(since.date)))"
         case .finished(let at, let failed): "\(failed ? "Failed" : "Done") \(Words.ago(at, now: now))"

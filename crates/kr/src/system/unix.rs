@@ -137,7 +137,8 @@ pub enum Unshown {
     /// In whole lines, as programs read a password.
     Lines,
     /// Key by key, with Enter still arriving as a new line. `sudo` asks like this where it shows a
-    /// star for each letter. A shell at its prompt, which draws the keys itself, doesn't.
+    /// star for each letter. So may a shell at its prompt, and much else that draws what is typed
+    /// itself, so this alone says nothing.
     Keys,
 }
 
@@ -169,10 +170,11 @@ pub fn member(front: u32) -> Option<u32> {
     members.into_iter().find(|pid| alive(*pid))
 }
 
-/// `sudo` or `doas` is among what runs in front.
-pub fn runs_sudo(front: u32) -> bool {
-    os::members(front).into_iter().any(|pid| {
+/// `sudo` or `doas` in front is what reads itself: it has started nothing yet. What it runs later
+/// may have the terminal the same way, and that is no question for a password.
+pub fn sudo_asks(front: u32) -> bool {
+    os::all(front).into_iter().any(|pid| {
         let name = names::name(&os::exe(pid).unwrap_or_default(), &os::args(pid));
-        matches!(name.as_str(), "sudo" | "doas")
+        matches!(name.as_str(), "sudo" | "doas" | "sudoedit") && os::childless(pid)
     })
 }

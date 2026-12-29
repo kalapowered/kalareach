@@ -68,7 +68,9 @@ object Words {
     }
 
     /** The word at the end of a row: "Working 12 min". */
-    fun state(res: Resources, session: Session, now: Long): String = when (val s = session.state) {
+    fun state(res: Resources, session: Session, now: Long): String = if (session.needsYou) {
+        res.getString(R.string.needs_you)
+    } else when (val s = session.state) {
         is SessionState.NeedsYou -> res.getString(R.string.needs_you)
         is SessionState.Working -> res.getString(R.string.working_for, span(res, now - s.since.toLong()))
         is SessionState.Finished ->
@@ -93,3 +95,6 @@ object Words {
 
 val Session.isAgent get() = kind == SessionKind.AGENT
 val Session.working get() = state is SessionState.Working
+
+/** A card waits for an answer, or a program for a password. */
+val Session.needsYou get() = state is SessionState.NeedsYou || password != null

@@ -129,10 +129,10 @@ fn draw(
         }
     }
 
-    let waits = status
-        .sessions
-        .iter()
-        .find(|listed| matches!(listed.session.state, SessionState::NeedsYou { .. }));
+    let waits = status.sessions.iter().find(|listed| {
+        let session = &listed.session;
+        matches!(session.state, SessionState::NeedsYou { .. }) || session.password.is_some()
+    });
     if let Some(waits) = waits {
         let n = waits.number;
         let _ = writeln!(text, "\nAnswer on your phone, or type kr open {n}.");
@@ -204,6 +204,9 @@ fn doing(session: &Session, now: u64) -> String {
         length if length < from => String::new(),
         length => format!(" for {}", out::length(length)),
     };
+    if let Some(since) = session.password {
+        return format!("waits for a password{}", for_long(since, 10_000));
+    }
     match session.state {
         SessionState::Idle if !line.is_empty() => {
             format!("{line} {}", ago(session.active, now))

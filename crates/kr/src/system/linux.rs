@@ -28,10 +28,21 @@ pub fn members(group: u32) -> Vec<u32> {
         }
         return found;
     }
+    all(group)
+}
+
+/// Every process of a group, also one that its leader did not start: a pipeline's are the shell's.
+pub fn all(group: u32) -> Vec<u32> {
     let Ok(all) = fs::read_dir("/proc") else { return Vec::new() };
     all.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
         .filter(|pid| group_of(*pid) == Some(group))
         .collect()
+}
+
+/// It has started no process that still runs. Anybody may look, also at another person's.
+pub fn childless(pid: u32) -> bool {
+    let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"));
+    children.is_ok_and(|children| children.trim().is_empty())
 }
 
 fn group_of(pid: u32) -> Option<u32> {
@@ -63,6 +74,11 @@ pub fn exe(pid: u32) -> Option<PathBuf> {
 
 pub fn args(pid: u32) -> Vec<String> {
     let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    // Nothing for a process that is gone, or that has ended and is not yet taken away: not one
+    // empty word, which would count as running.
+    if line.is_empty() {
+        return Vec::new();
+    }
     let line = line.strip_suffix(&[0]).unwrap_or(&line);
     line.split(|byte| *byte == 0).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect()
 }

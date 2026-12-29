@@ -85,6 +85,7 @@ impl Record {
         let mut sessions = self.sessions.clone();
         sessions.sort_by_key(|session| {
             let rank = match session.state {
+                _ if session.password.is_some() => 0,
                 SessionState::NeedsYou { .. } => 0,
                 SessionState::Working { .. } => 1,
                 SessionState::Finished { .. } => 2,
