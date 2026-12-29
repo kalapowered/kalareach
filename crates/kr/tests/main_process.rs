@@ -629,6 +629,24 @@ fn a_new_main_process_changes_nothing_that_a_person_sees() {
 }
 
 #[test]
+fn the_list_is_written_once_the_disk_takes_it() {
+    let home = Home::new("full");
+    // A folder where the new list goes, so that writing it fails as on a full disk.
+    std::fs::create_dir(home.0.join("sessions.new")).unwrap();
+    let _main = Main::start(&home);
+    let id = start(&home, "five");
+    until("the write fails", || {
+        let log = std::fs::read_to_string(home.0.join("kr.log")).unwrap_or_default();
+        log.contains("couldn't write the list of sessions")
+    });
+    // Long enough for the session to have nothing more to say about itself.
+    std::thread::sleep(Duration::from_secs(3));
+    std::fs::remove_dir(home.0.join("sessions.new")).unwrap();
+    // Nothing else changes, so only trying again gets it there.
+    until("the list has the session", || home.list()["sessions"][0]["id"] == id.as_str());
+}
+
+#[test]
 fn a_session_leaves_with_its_window_when_nothing_runs_in_it() {
     let home = Home::new("leave");
     let _main = Main::start(&home);

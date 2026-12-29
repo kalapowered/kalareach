@@ -63,29 +63,42 @@ pub fn write(saved: &Saved) -> std::io::Result<()> {
 }
 
 /// Writes the list as it is now. One at a time, so that an older one never lands on a newer one.
-pub fn save(hub: &Hub) {
+pub fn save(hub: &Hub) -> std::io::Result<()> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let listed = hub.listed();
     // Stopped by now: what has ended since is to stay in the list.
     if hub.frozen() {
-        return;
+        return Ok(());
     }
-    if let Err(error) = write(&listed) {
-        tracing::warn!("couldn't write the list of sessions: {error}");
-    }
+    write(&listed)
 }
 
-/// Writes the list whenever it changed.
+/// Writes the list whenever it changed, until the disk has it. A list left behind would bring
+/// closed sessions back after a reboot, and not the newer ones.
 pub async fn keep(hub: Arc<Hub>) {
+    let mut behind = false;
     loop {
-        hub.list.notified().await;
+        // A list that the disk didn't take is tried again without a change. A change that comes
+        // meanwhile waits as long as any other, so that what a shutdown ends stays on the list.
+        if behind {
+            let _ = tokio::time::timeout(SETTLE, hub.list.notified()).await;
+        } else {
+            hub.list.notified().await;
+        }
         tokio::time::sleep(SETTLE).await;
         if hub.frozen() {
             return;
         }
         // Waiting for the disk is nothing for the threads that everything shares.
         let hub = hub.clone();
-        let _ = tokio::task::spawn_blocking(move || save(&hub)).await;
+        let written = tokio::task::spawn_blocking(move || save(&hub)).await;
+        // Once, not for every try.
+        if let Ok(Err(error)) = &written
+            && !behind
+        {
+            tracing::warn!("couldn't write the list of sessions: {error}");
+        }
+        behind = !matches!(written, Ok(Ok(())));
     }
 }

@@ -180,7 +180,9 @@ async fn serve() -> anyhow::Result<bool> {
     hub.save_all().await;
     if new_version {
         // The new version reads it: what changed a moment ago is not to be lost.
-        list::save(&hub);
+        if let Err(error) = list::save(&hub) {
+            tracing::warn!("couldn't write the list of sessions: {error}");
+        }
     }
     if let Some(link) = hub.link() {
         link.stopping().await;
