@@ -25,6 +25,9 @@ pub struct Api {
 #[derive(Debug)]
 pub struct Refused {
     pub words: String,
+    /// There is no such thing on the server.
+    #[cfg_attr(windows, expect(dead_code, reason = "kr runs no OpenCode of its own there"))]
+    pub missing: bool,
 }
 
 impl Api {
@@ -61,9 +64,11 @@ impl Api {
     }
 
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<Value, Refused> {
-        let unreachable = || Refused { words: "OpenCode isn't reachable right now.".into() };
+        let unreachable =
+            || Refused { words: "OpenCode isn't reachable right now.".into(), missing: false };
         let response = request.timeout(ANSWER).send().await.map_err(|_| unreachable())?;
         let fine = response.status().is_success();
+        let missing = response.status().as_u16() == 404;
         let body = response.bytes().await.map_err(|_| unreachable())?;
         let mut value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         if fine {
@@ -73,7 +78,12 @@ impl Api {
             });
         }
         let words = value["message"].as_str().unwrap_or("OpenCode said no.").to_owned();
-        Err(Refused { words })
+        Err(Refused { words, missing })
+    }
+
+    /// The same server, asked about another folder.
+    pub fn in_folder(&self, folder: &str) -> Api {
+        Api { folder: folder.to_owned(), ..self.clone() }
     }
 
     /// The `data` of a reply, or the whole reply when it has none.

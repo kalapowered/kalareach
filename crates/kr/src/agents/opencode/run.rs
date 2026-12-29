@@ -130,15 +130,18 @@ async fn stand_in(
     let address = front.local_addr().map_err(|_| "it can't listen")?;
     let (at, server_at) = watch::channel(Some(server.address));
     let (screen, shown) = watch::channel(None);
+    let screen = Arc::new(screen);
     let (show, show_asked) = mpsc::unbounded_channel();
-    let prepare = Arc::new(Prepare::new(first.clone(), record.into()));
-    tokio::spawn(async move { prepare::clean_up(first, &run).await });
+    // With the password, so never to the server's own port, which may be anybody's later.
+    let through = api(&format!("http://{address}")).ok_or("its server can't be reached")?;
+    let prepare = Arc::new(Prepare::new(through.clone(), record.into()));
+    tokio::spawn(async move { prepare::clean_up(through, &run).await });
     let seen = Arc::new(AtomicBool::new(false));
     let basic = data_encoding::BASE64.encode(format!("opencode:{password}").as_bytes());
     let proxy = Proxy {
         server: server_at,
         prepare: prepare.clone(),
-        screen: Arc::new(screen),
+        screen: screen.clone(),
         seen: seen.clone(),
         authorization: format!("Basic {basic}").into(),
         events: Default::default(),
@@ -164,9 +167,9 @@ async fn stand_in(
         opencode,
         plan,
         password: &password,
-        folder: &folder,
         here: &here,
         address,
+        shows: screen,
         server: Some(server),
         at,
         prepare: prepare.clone(),
@@ -191,11 +194,12 @@ struct Run<'a> {
     opencode: &'a Path,
     plan: &'a Plan,
     password: &'a str,
-    /// Where OpenCode works, and where this was started from.
-    folder: &'a str,
+    /// Where this was started from.
     here: &'a Path,
     /// The proxy.
     address: std::net::SocketAddr,
+    /// The conversation that the proxy takes to be on the screen.
+    shows: Arc<watch::Sender<Option<String>>>,
     server: Option<Server>,
     /// Tells the proxy where the server is.
     at: watch::Sender<Option<std::net::SocketAddr>>,
@@ -283,6 +287,8 @@ impl Run<'_> {
             stop(&mut screen).await;
             running(0);
             undo(saved.as_ref());
+            // So that going back from it to the one before counts as a change.
+            self.shows.send_replace(Some(session.clone()));
             words = self.plan.again.clone();
             words.push("--session".into());
             words.push(session.into());
@@ -294,7 +300,6 @@ impl Run<'_> {
     async fn again(&mut self) -> bool {
         // Nothing with the password goes to the old port, which is free for anybody now.
         let _ = self.at.send(None);
-        self.prepare.lost().await;
         self.server = None;
         self.restarted.retain(|at| at.elapsed() < Duration::from_secs(60));
         if self.restarted.len() >= 3 {
@@ -304,10 +309,8 @@ impl Run<'_> {
         let Some(server) = Server::start(self.opencode, self.password, self.here).await else {
             return false;
         };
-        if let Some(api) = Api::new(&server.url, self.password.to_owned(), self.folder.to_owned()) {
-            self.prepare.server(api).await;
-        }
         let _ = self.at.send(Some(server.address));
+        self.prepare.restarted().await;
         self.server = Some(server);
         true
     }

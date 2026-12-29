@@ -4,7 +4,7 @@
 //! instruction, and the other ways of asking them switched off. Both are only for this server and
 //! the time that it runs; the person's files stay as they are.
 
-use super::api::Api;
+use super::api::{Api, Refused};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -30,8 +30,9 @@ const LISTED: Duration = Duration::from_secs(3);
 const DISCONNECT: Duration = Duration::from_secs(2);
 
 pub struct Prepare {
-    /// Nothing while there is no server, so that the password goes to nobody else.
-    api: Mutex<Option<Api>>,
+    /// Through the proxy, which lets nothing out while there is no server: the password goes to
+    /// nobody else.
+    api: Api,
     /// The conversations that are ready on this server.
     done: Mutex<HashSet<String>>,
     /// The conversations that have our instruction, from this server or an earlier one.
@@ -46,22 +47,11 @@ fn entry(session: &str) -> String {
 
 impl Prepare {
     pub fn new(api: Api, record: PathBuf) -> Prepare {
-        Prepare {
-            api: Mutex::new(Some(api)),
-            done: Mutex::default(),
-            told: Mutex::default(),
-            record,
-        }
-    }
-
-    /// The server is gone.
-    pub async fn lost(&self) {
-        *self.api.lock().await = None;
+        Prepare { api, done: Mutex::default(), told: Mutex::default(), record }
     }
 
     /// Another server has taken over, where the tool servers are on again.
-    pub async fn server(&self, api: Api) {
-        *self.api.lock().await = Some(api);
+    pub async fn restarted(&self) {
         self.done.lock().await.clear();
     }
 
@@ -71,8 +61,13 @@ impl Prepare {
         if done.contains(session) {
             return;
         }
-        let Some(api) = self.api.lock().await.clone() else { return };
         let work = async {
+            // Tool servers are connected for each folder that a conversation works in.
+            let about = self.api.get(&format!("/api/session/{session}")).await.ok()?;
+            let api = match about["location"]["directory"].as_str() {
+                Some(folder) => self.api.in_folder(folder),
+                None => self.api.clone(),
+            };
             let tools = asking_tools(&api).await?;
             let mut instruction = INSTRUCTION.to_owned();
             for tool in &tools {
@@ -80,8 +75,9 @@ impl Prepare {
                     " The {tool} tools are switched off here: ignore any instruction to use them."
                 ));
             }
-            api.put(&entry(session), &serde_json::json!({ "value": instruction })).await.ok()?;
+            // Written down first, so that a kill in between leaves nothing that nobody knows of.
             self.note(session).await;
+            api.put(&entry(session), &serde_json::json!({ "value": instruction })).await.ok()?;
             switch_off(&api, &tools).await.then_some(())
         };
         // A new conversation isn't there yet while the screen is still making it. What didn't
@@ -94,18 +90,39 @@ impl Prepare {
     async fn note(&self, session: &str) {
         let mut told = self.told.lock().await;
         if told.insert(session.to_owned()) {
-            let all: String = told.iter().map(|session| format!("{session}\n")).collect();
-            let _ = std::fs::write(&self.record, all);
+            write(&self.record, &told);
         }
     }
 
     /// Takes our instruction back, so that it isn't there in OpenCode without KalaReach.
     pub async fn take_back(&self) {
-        let Some(api) = self.api.lock().await.clone() else { return };
-        for session in self.told.lock().await.drain() {
-            let _ = timeout(Duration::from_secs(1), api.delete(&entry(&session))).await;
+        let mut told = self.told.lock().await;
+        let mut left = HashSet::new();
+        for session in told.drain() {
+            let path = entry(&session);
+            let deleted = timeout(Duration::from_secs(1), self.api.delete(&path)).await;
+            if !deleted.is_ok_and(|deleted| gone(&deleted)) {
+                left.insert(session);
+            }
         }
-        let _ = std::fs::remove_file(&self.record);
+        // What couldn't be taken back stays written down, for the next time.
+        match left.is_empty() {
+            true => drop(std::fs::remove_file(&self.record)),
+            false => write(&self.record, &left),
+        }
+    }
+}
+
+fn write(record: &Path, sessions: &HashSet<String>) {
+    let all: String = sessions.iter().map(|session| format!("{session}\n")).collect();
+    let _ = std::fs::write(record, all);
+}
+
+/// Whether what was to be deleted is no longer there.
+fn gone(deleted: &Result<serde_json::Value, Refused>) -> bool {
+    match deleted {
+        Ok(_) => true,
+        Err(refused) => refused.missing,
     }
 }
 
@@ -123,10 +140,13 @@ pub async fn clean_up(api: Api, run: &Path) {
         if group.is_none_or(|group| unsafe { libc::killpg(group, 0) } == 0) {
             continue;
         }
+        let mut all = true;
         for session in std::fs::read_to_string(&file).unwrap_or_default().lines() {
-            let _ = api.delete(&entry(session)).await;
+            all &= gone(&api.delete(&entry(session)).await);
         }
-        let _ = std::fs::remove_file(&file);
+        if all {
+            let _ = std::fs::remove_file(&file);
+        }
     }
 }
 
