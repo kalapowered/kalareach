@@ -23,7 +23,9 @@ const TICK: Duration = Duration::from_secs(10 * 60);
 /// Runs in the main process for as long as it lives. It returns when another version is installed:
 /// save what the sessions need, then call [`restart`].
 pub async fn follow(updating: impl Fn(bool) + Sync) {
-    if !super::updates() {
+    // A build from source that was set up comes this way too: uninstalling ends it by its number.
+    // It never looks for updates, because `look` does nothing in such a build.
+    if !versions::running_installed() {
         return std::future::pending().await;
     }
     // Before anybody can know the number: an early SIGHUP must not end the process.
