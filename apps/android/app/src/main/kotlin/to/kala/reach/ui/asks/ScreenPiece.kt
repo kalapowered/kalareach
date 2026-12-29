@@ -58,6 +58,7 @@ import to.kala.reach.design.kala
 import to.kala.reach.design.pressable
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.OpenAsk
+import to.kala.reach.ui.session.openLink
 import uniffi.kr_core.MenuChoice
 import uniffi.kr_core.menuChoices
 import uniffi.kr_wire.AskWhat
@@ -137,6 +138,13 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
     val numbered = choices.isNotEmpty()
     val words = remember(what.rows, what.text, numbered) { if (numbered) wordsAbove(what.rows, what.text) else "" }
     val read = reading(words)
+    // The sheet lies over every screen, so it goes out of the way of a page that a link opens.
+    val follow = { url: String ->
+        if (!compact) model.putAside(open.id)
+        openLink(model, open.ref, url)
+    }
+    // A code and the address to type it at are seen together.
+    val signsIn = what.rows.any { oneTimeCode(it) != null }
     // What waits is at the bottom.
     LaunchedEffect(what.seen, down.maxValue) { down.scrollTo(down.maxValue) }
     Column(Modifier.fillMaxWidth()) {
@@ -148,18 +156,22 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
             )
         }
         val screen = @Composable {
-            CodeBlock(Modifier.padding(top = Space.xs).fillMaxWidth().heightIn(max = if (compact) 176.dp else 240.dp)) {
-                Text(what.rows.joinToString("\n"), Modifier.verticalScroll(down), style = Type.monoSmall, softWrap = false)
+            val room = if (signsIn) 320.dp else if (compact) 176.dp else 240.dp
+            CodeBlock(Modifier.padding(top = Space.xs).fillMaxWidth().heightIn(max = room)) {
+                ScreenRows(
+                    what.rows, Type.monoSmall, kala.blockDim, follow, Modifier.verticalScroll(down),
+                    softWrap = false,
+                )
             }
         }
         if (!numbered) screen()
         if (words.isNotEmpty()) {
-            Text(
-                words,
+            ScreenRows(
+                words.lines(), Type.secondary, kala.inkSecond, follow,
                 Modifier.padding(top = Space.xs).heightIn(max = 200.dp).fadeTop(read.more)
                     .fadeBottom(read.scroll.canScrollForward).verticalScroll(read.scroll)
                     .testTag("ask-rows"),
-                style = Type.secondary, color = kala.inkSecond,
+                color = kala.inkSecond,
             )
         }
         if (!read.whole && read.long) {
