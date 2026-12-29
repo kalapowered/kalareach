@@ -57,6 +57,9 @@ object Notifications {
     fun id(push: String) = push.hashCode()
 
     private const val DAY = 24 * 3_600_000L
+    /** The tag of the summary that a waiting notification has, under the same number as itself. */
+    private const val SUMMARY = "summary"
+
     // What a notification is sure to show of its text, by itself and above its own rows of choices.
     private const val TEXT_LINES = 8
     private const val ROW_LINES = 2
@@ -204,7 +207,8 @@ object Notifications {
     }
 
     private fun shown(context: Context, push: String) =
-        context.getSystemService(NotificationManager::class.java).activeNotifications.any { it.id == id(push) }
+        context.getSystemService(NotificationManager::class.java).activeNotifications
+            .any { it.id == id(push) && it.tag == null }
 
     /**
      * The person is looking at this session now, with the ask [asked] on screen: that ask's
@@ -271,12 +275,23 @@ object Notifications {
     private fun cancel(context: Context, push: String) {
         memory(context).edit { remove("ask.$push") }
         NotificationManagerCompat.from(context).cancel(id(push))
+        NotificationManagerCompat.from(context).cancel(SUMMARY, id(push))
     }
 
     @Suppress("MissingPermission")
     fun post(context: Context, id: Int, notification: Notification) {
         val manager = NotificationManagerCompat.from(context)
-        if (manager.areNotificationsEnabled()) manager.notify(id, notification)
+        if (!manager.areNotificationsEnabled()) return
+        manager.notify(id, notification)
+        // A group of its own needs a summary, or the system puts it into a group with others all the
+        // same. The system shows no summary of a single notification.
+        val group = notification.group ?: return manager.cancel(SUMMARY, id)
+        manager.notify(
+            SUMMARY, id,
+            builder(context).setGroup(group).setGroupSummary(true)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .build(),
+        )
     }
 
     fun builder(context: Context, channel: String = NEEDS) = NotificationCompat.Builder(context, channel)
@@ -341,6 +356,9 @@ object Notifications {
                     .setContentText(context.getString(R.string.something_needs_you))
                     .build())
             .setSilent(!loud)
+        // What waits for an answer stands by itself: in a group with older ones, its buttons are a
+        // second tap away on a locked phone.
+        if (what !is NoteWhat.Finished) b.setGroup("waiting.$push")
         val session = note.session.ifEmpty { null }
         // Which ask a tap on it is about, so that the session shows that one first.
         val asked = askOf(note)

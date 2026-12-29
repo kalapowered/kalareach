@@ -48,6 +48,7 @@ object CoreFactory {
             "studio", "claude", System.currentTimeMillis().toULong(), title,
             text, NoteWhat.Permission("ask-demo-${System.currentTimeMillis()}"),
         )
-        Notifications.shows(context, OpenedNote(note, "Studio Mac"), sealed = "demo ${System.currentTimeMillis()}", push = "demo", loud = true)
+        val id = "demo ${System.currentTimeMillis()}"
+        Notifications.shows(context, OpenedNote(note, "Studio Mac"), sealed = id, push = id, loud = true)
     }
 }
