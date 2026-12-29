@@ -137,13 +137,14 @@ fun FileScreen(model: AppModel, machine: String, path: String, name: String, mim
     // app while its file picker was up.
     var saveTo by rememberSaveable { mutableStateOf<Uri?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(type)) { saveTo = it }
+    val didntSave = stringResource(R.string.didnt_save)
     LaunchedEffect(saveTo, file) {
         val to = saveTo ?: return@LaunchedEffect
         val from = file ?: return@LaunchedEffect
         val saved = withContext(Dispatchers.IO) {
             runCatching { context.contentResolver.openOutputStream(to)!!.use { out -> from.inputStream().use { it.copyTo(out) } } }
         }
-        if (saved.isFailure) model.problem = context.getString(R.string.didnt_save)
+        if (saved.isFailure) model.problem = didntSave
         saveTo = null
     }
 
