@@ -223,8 +223,9 @@ async fn connect(
 impl Follow {
     fn up(&mut self, line: &str) {
         match serde_json::from_str::<Up>(line) {
-            Ok(Up::Hello { instance, thread, pending }) => {
+            Ok(Up::Hello { instance, thread, pending, quits }) => {
                 self.instance = instance;
+                self.shared.state().quits = quits;
                 // Asks that ended while we were away have no request here any more.
                 let ids: HashSet<String> =
                     pending.iter().map(|request| request["id"].to_string()).collect();
@@ -862,13 +863,13 @@ impl Follow {
         }
         let working = self.since.is_some();
         self.cx.can_queue(working);
-        let commands = match &self.shared.state().thread {
-            Some(thread) => {
-                palette::commands(&self.catalog, &thread.settings, &thread.id, working, now())
-            }
-            None => Vec::new(),
-        };
-        self.cx.commands(commands);
+        let state = self.shared.state();
+        let commands = state.thread.as_ref().map(|thread| {
+            let (settings, id) = (&thread.settings, &thread.id);
+            palette::commands(&self.catalog, settings, id, working, now(), state.quits)
+        });
+        drop(state);
+        self.cx.commands(commands.unwrap_or_default());
     }
 }
 

@@ -25,6 +25,8 @@ pub struct State {
     pub api: Option<Api>,
     /// To that `kr opencode`.
     pub out: Option<mpsc::Sender<Down>>,
+    /// It takes `Down::Quit`.
+    pub quits: bool,
     /// Tells the follower that we put another conversation on the screen.
     pub show: Option<mpsc::UnboundedSender<String>>,
     /// The conversation on the screen, once there is one.

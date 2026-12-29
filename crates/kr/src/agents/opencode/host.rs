@@ -42,6 +42,7 @@ impl Host {
             url: self.url.clone(),
             password: self.password.clone(),
             folder: self.folder.clone(),
+            quits: true,
         });
         self.screen.mark_changed();
         loop {

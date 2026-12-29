@@ -597,8 +597,8 @@ impl Relay {
             .filter(|(key, _)| !self.answered.contains(key))
             .map(|(_, request)| request.clone())
             .collect();
-        let hello =
-            Up::Hello { instance: self.instance.clone(), thread: self.thread.clone(), pending };
+        let (instance, thread) = (self.instance.clone(), self.thread.clone());
+        let hello = Up::Hello { instance, thread, pending, quits: true };
         self.tell(&hello);
     }
 

@@ -129,6 +129,9 @@ it is and say so.";
 pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -> Got {
     // Also before there is a conversation, as at the trust question.
     if command == "codex/quit" {
+        if !shared.state().quits {
+            return no(Why::Unsupported, "Quit Codex at the computer.");
+        }
         return tell_the_terminal(shared, Down::Quit).await;
     }
     let thread = match conversation(shared) {

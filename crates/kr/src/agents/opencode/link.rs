@@ -28,6 +28,9 @@ pub enum Up {
         password: String,
         /// Where OpenCode was started.
         folder: String,
+        /// It takes `Down::Quit`. One that started before `kr` was updated may not.
+        #[serde(default)]
+        quits: bool,
     },
     /// Another conversation is on the screen.
     Screen { session: String },

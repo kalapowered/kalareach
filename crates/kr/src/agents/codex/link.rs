@@ -29,6 +29,9 @@ pub enum Up {
         /// The server's requests that still wait for an answer.
         #[serde(default)]
         pending: Vec<Value>,
+        /// It takes `Down::Quit`. One that started before `kr` was updated may not.
+        #[serde(default)]
+        quits: bool,
     },
     /// Another conversation is on the screen.
     Thread { thread: Option<Thread> },

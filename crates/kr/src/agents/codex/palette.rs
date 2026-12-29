@@ -30,6 +30,7 @@ pub fn commands(
     thread: &str,
     working: bool,
     now: u64,
+    quits: bool,
 ) -> Vec<PaletteCommand> {
     let mut commands = Vec::new();
     if working {
@@ -99,7 +100,9 @@ pub fn commands(
         }
     }
     // Last in the row, also while Codex works, as `/quit` is at the desk.
-    commands.push(button("codex/quit", "Quit", "/quit", "exit"));
+    if quits {
+        commands.push(button("codex/quit", "Quit", "/quit", "exit"));
+    }
     numbered(commands)
 }
 
@@ -193,7 +196,7 @@ mod tests {
         };
         let settings = json!({ "model": "m", "approvalPolicy": "never", "sandbox": { "type": "dangerFullAccess" } });
         let ids = |working| {
-            let all = commands(&catalog, &settings, "other", working, 7_200_000);
+            let all = commands(&catalog, &settings, "other", working, 7_200_000, true);
             all.into_iter().map(|command| command.id).collect::<Vec<_>>()
         };
         let waiting = [

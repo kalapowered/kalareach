@@ -29,6 +29,8 @@ pub struct Now<'a> {
     pub working: bool,
     /// Milliseconds since 1970.
     pub time: u64,
+    /// The `kr opencode` takes a quit.
+    pub quits: bool,
 }
 
 fn choice(id: &str, name: &str, detail: &str) -> PickChoice {
@@ -86,7 +88,9 @@ fn conversation(listed: &Value, time: u64) -> Option<PickChoice> {
 
 pub fn commands(catalog: &Catalog, now: &Now) -> Vec<PaletteCommand> {
     let mut all = fitting(catalog, now);
-    all.push(button("opencode/quit", "Quit", "/quit", "exit"));
+    if now.quits {
+        all.push(button("opencode/quit", "Quit", "/quit", "exit"));
+    }
     numbered(all)
 }
 
@@ -176,6 +180,7 @@ mod tests {
             model: Some(&model),
             working: false,
             time: 1,
+            quits: true,
         };
         let ids = |now: &Now| -> Vec<String> {
             commands(&catalog, now).into_iter().map(|command| command.id).collect()

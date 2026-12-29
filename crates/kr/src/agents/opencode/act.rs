@@ -41,7 +41,13 @@ fn api(shared: &Shared) -> Result<Api, Got> {
 /// Has `kr opencode` end its screen. Nothing is typed, because a half-written line or an open box at
 /// the desk would take the words for itself.
 async fn quit(shared: &Shared) -> Got {
-    let screen = shared.state().out.clone();
+    let (screen, quits) = {
+        let state = shared.state();
+        (state.out.clone(), state.quits)
+    };
+    if !quits && screen.is_some() {
+        return no(Why::Unsupported, "Quit OpenCode at the computer.");
+    }
     match screen {
         Some(screen) if screen.send(Down::Quit).await.is_ok() => Got::Done,
         _ => gone(),

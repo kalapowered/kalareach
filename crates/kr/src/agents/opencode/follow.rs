@@ -235,7 +235,8 @@ async fn listen(api: Api, news: mpsc::UnboundedSender<News>) {
 impl Follow {
     fn up(&mut self, line: &str) {
         match serde_json::from_str::<Up>(line) {
-            Ok(Up::Hello { instance, url, password, folder }) => {
+            Ok(Up::Hello { instance, url, password, folder, quits }) => {
+                self.shared.state().quits = quits;
                 let Some(api) = Api::new(&url, password, folder) else { return };
                 self.turns.instance = instance;
                 self.api = Some(api.clone());
@@ -840,10 +841,11 @@ impl Follow {
     /// Sends the palette and whether words can wait in a queue.
     fn publish(&mut self) {
         // Stop and the queue are about the conversation on the screen, not one in another tab.
-        let (session, agent, model, working) = {
+        let (session, agent, model, working, quits) = {
             let state = self.shared.state();
             let working = state.session.as_ref().is_some_and(|shown| state.busy.contains(shown));
-            (state.session.clone(), state.agent.clone(), state.model.clone(), working)
+            let (agent, model) = (state.agent.clone(), state.model.clone());
+            (state.session.clone(), agent, model, working, state.quits)
         };
         self.cx.can_queue(working);
         let now = Now {
@@ -852,6 +854,7 @@ impl Follow {
             model: model.as_ref(),
             working,
             time: now(),
+            quits,
         };
         self.cx.commands(palette::commands(&self.catalog, &now));
     }
