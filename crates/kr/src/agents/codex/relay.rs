@@ -29,7 +29,8 @@ also on their phone. Whenever you need an answer or a decision from them, ask wi
 request_user_input tool and not in your reply: give the choices that you see, and they can always \
 answer in their own words. Codex's approval requests for commands and edits reach them by \
 themselves, so don't ask for that permission with the tool. Don't use other tools to ask them or \
-to notify them. When you made a file for them, name its full path in your reply.";
+to notify them. When you made a file for them, name its full path in your reply. Links to servers \
+on this computer, such as http://localhost:3000, and files that you name open on their phone too.";
 
 /// A main process that falls this far behind is let go. It joins again and catches up.
 const BEHIND: usize = 8192;
