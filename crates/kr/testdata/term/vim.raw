@@ -1,0 +1,136 @@
+[?1006;1000h[?1002h[?1049h[22;0;0t[>4;2m[?1h=[?2004h[?1004h[1;24r[?12h[?12l[22;2t[22;1t[27m[23m[29m[m[H[2J[?25l[24;1H"long.py" 240L, 8904B[2;1H▽[6n[2;1H  [3;1HPzz\[0%m[6n[3;1H           [1;1H[>c]10;?]11;?[1;1H[38;5;130mdef[m [36mstep_1[m(value):  [34m# keeps going until it is done[m
+    [38;5;130mreturn[m value + [31m1[m[2;21H[K[3;1H[38;5;130mdef[m [36mstep_2[m(value):  [34m# keeps going until it is done[m[3;51H[K[4;5H[38;5;130mreturn[m value + [31m2[m
+[38;5;130mdef[m [36mstep_3[m(value):  [34m# keeps going until it is done[m
+    [38;5;130mreturn[m value + [31m3[m
+[38;5;130mdef[m [36mstep_4[m(value):  [34m# keeps going until it is done[m
+    [38;5;130mreturn[m value + [31m4[m
+[38;5;130mdef[m [36mstep_5[m(value):  [34m# keeps going until it is done[m
+    [38;5;130mreturn[m value + [31m5[m
+[38;5;130mdef[m [36mstep_6[m(value):  [34m# keeps going until it is done[m
+    [38;5;130mreturn[m value + [31m6[m
+[38;5;130mdef[m [36mstep_7[m(value):  [34m# keeps going until it is done[m
+    [38;5;130mreturn[m value + [31m7[m
+[38;5;130mdef[m [36mstep_8[m(value):  [34m# keeps going until it is done[m
+    [38;5;130mreturn[m value + [31m8[m
+[38;5;130mdef[m [36mstep_9[m(value):  [34m# keeps going until it is done[m
+    [38;5;130mreturn[m value + [31m9[m
+[38;5;130mdef[m [36mstep_10[m(value):  [34m# keeps going until it is done[m
+    [38;5;130mreturn[m value + [31m10[m
+[38;5;130mdef[m [36mstep_11[m(value):  [34m# keeps going until it is done[m
+    [38;5;130mreturn[m value + [31m11[m
+[38;5;130mdef[m [36mstep_12[m(value):  [34m# keeps going until it is done[m[24;63H1,1[11CTop[1;1H[?25h[?4m[27m[23m[29m[m[H[2J[?25l[1;1H[93mdef[m [1m[96mstep_1[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m1[m
+[93mdef[m [1m[96mstep_2[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m2[m
+[93mdef[m [1m[96mstep_3[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m3[m
+[93mdef[m [1m[96mstep_4[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m4[m
+[93mdef[m [1m[96mstep_5[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m5[m
+[93mdef[m [1m[96mstep_6[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m6[m
+[93mdef[m [1m[96mstep_7[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m7[m
+[93mdef[m [1m[96mstep_8[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m8[m
+[93mdef[m [1m[96mstep_9[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m9[m
+[93mdef[m [1m[96mstep_10[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m10[m
+[93mdef[m [1m[96mstep_11[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m11[m
+[93mdef[m [1m[96mstep_12[m(value):  [96m# keeps going until it is done[m[24;63H1,1[11CTop"long.py" 240L, 8904B[1;1H[?25h[17C[?25l[96m# added at the top[m[1;21H[K[2;1H[93mdef[m [1m[96mstep_1[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m1[m[3;21H[K[4;1H[93mdef[m [1m[96mstep_2[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m2[m[5;21H[K[6;1H[93mdef[m [1m[96mstep_3[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m3[m[7;21H[K[8;1H[93mdef[m [1m[96mstep_4[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m4[m[9;21H[K[10;1H[93mdef[m [1m[96mstep_5[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m5[m[11;21H[K[12;1H[93mdef[m [1m[96mstep_6[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m6[m[13;21H[K[14;1H[93mdef[m [1m[96mstep_7[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m7[m[15;21H[K[16;1H[93mdef[m [1m[96mstep_8[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m8[m[17;21H[K[18;1H[93mdef[m [1m[96mstep_9[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m9[m[19;22H[K[20;1H[93mdef[m [1m[96mstep_10[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m10[m[21;22H[K[22;1H[93mdef[m [1m[96mstep_11[m(value):  [96m# keeps going until it is done[m
+    [93mreturn[m value + [95m11[m[23;22H[K[24;1H[1m-- INSERT --[m[24;13H[K[24;63H1,19[10CTop[1;19H[24;53H^[[1;18H[24;53H  [1;19H[24;1H[K[24;63H1,18[10CTop[1;18H[?25h[?25l[24;63H[K[24;1H:syntax on[62C1,18[10CTop[1;18H[?25h[?25l[24;1H[K[24;1H:set number[1;1H[93m  1 [m[96m# added at the top[m
+[93m  2 [m[93mdef[m [1m[96mstep_1[m(value):  [96m# keeps going until it is done[m
+[93m  3 [m    [1C[93meturn[m value + [95m1[m
+[93m  4 [m[93mdef[m [1m[96mstep_2[m(value):  [96m# keeps going until it is done[m
+[93m  5 [m    [1C[93meturn[m value + [95m2[m
+[93m  6 [m[93mdef[m [1m[96mstep_3[m(value):  [96m# keeps going until it is done[m
+[93m  7 [m    [1C[93meturn[m value + [95m3[m
+[93m  8 [m[93mdef[m [1m[96mstep_4[m(value):  [96m# keeps going until it is done[m
+[93m  9 [m    [1C[93meturn[m value + [95m4[m
+[93m 10 [m[93mdef[m [1m[96mstep_5[m(value):  [96m# keeps going until it is done[m
+[93m 11 [m    [1C[93meturn[m value + [95m5[m
+[93m 12 [m[93mdef[m [1m[96mstep_6[m(value):  [96m# keeps going until it is done[m
+[93m 13 [m    [1C[93meturn[m value + [95m6[m
+[93m 14 [m[93mdef[m [1m[96mstep_7[m(value):  [96m# keeps going until it is done[m
+[93m 15 [m    [1C[93meturn[m value + [95m7[m
+[93m 16 [m[93mdef[m [1m[96mstep_8[m(value):  [96m# keeps going until it is done[m
+[93m 17 [m    [1C[93meturn[m value + [95m8[m
+[93m 18 [m[93mdef[m [1m[96mstep_9[m(value):  [96m# keeps going until it is done[m
+[93m 19 [m    [1C[93meturn[m value + [95m9[m
+[93m 20 [m[93mdef[m [1m[96mstep_10[m(value):  [96m# keeps going until it is done[m
+[93m 21 [m    [1C[93meturn[m value + [95m10[m
+[93m 22 [m[93mdef[m [1m[96mstep_11[m(value):  [96m# keeps going until it is done[m
+[93m 23 [m    [1C[93meturn[m value + [95m11[m[24;63H1,18[10CTop[1;22H[?25h[?25l[24;53H50G[1;22H[24;53H   [12;5H[1;2H[93m39[m[1C    [93mreturn[m value + [95m19[m[2;2H[93m40[m[10C[1m[96m20[m(value):  [96m# keeps going until it is done[m[3;2H[93m41[m[20C[95m20[m[4;2H[93m42[m[11C[1m[96m1[m(value):  [96m# keeps going until it is done[m[5;2H[93m43[m[21C[95m1[m[6;2H[93m44[m[10C[1m[96m22[m(value):  [96m# keeps going until it is done[m[7;2H[93m45[m[20C[95m22[m[8;2H[93m46[m[10C[1m[96m23[m(value):  [96m# keeps going until it is done[m[9;2H[93m47[m[20C[95m23[m[10;2H[93m48[m[10C[1m[96m24[m(value):  [96m# keeps going until it is done[m[11;2H[93m49[m[20C[95m24[m[12;2H[93m50[m[10C[1m[96m25[m(value):  [96m# keeps going until it is done[m[13;2H[93m51[m[20C[95m25[m[14;2H[93m52[m[10C[1m[96m26[m(value):  [96m# keeps going until it is done[m[15;2H[93m53[m[20C[95m26[m[16;2H[93m54[m[10C[1m[96m27[m(value):  [96m# keeps going until it is done[m[17;2H[93m55[m[20C[95m27[m[18;2H[93m56[m[10C[1m[96m28[m(value):  [96m# keeps going until it is done[m[19;2H[93m57[m[20C[95m28[m[20;2H[93m58[m[10C[1m[96m29[m([21;2H[93m59[m[20C[95m29[m[22;2H[93m60[m[10C[1m[96m30[m([23;2H[93m61[m[20C[95m30[m[24;63H50,1[10C17%[12;5H[?25h[22C[?25l[12;5Hx = [95m"中文 and emoji 🎉[12;27H"[m[12;28H[K[24;1H[1m-- INSERT --[m[24;63H[K[24;63H50,28-24      17%[12;28H[24;53H^[[12;27H[24;53H  [12;28H[24;1H[K[24;63H50,27-23      17%[12;27H[?25h[?25l[24;63H[K[24;1H:vsplit[1;2H[93m40[m[1C[93mdef[m [1m[96mstep_20[m(value):  [96m# keeps going u[m[7m|[m[2;2H[93m  [m[1C[96mntil it is done[m                     [7m|[3;41H|[4;41H|[m[5;2H[93m  [m[1C[96mntil it is done[m       [14C[7m|[m[6;3H[93m3[m[1C    [93mreturn[m value + [95m21[m               [7m|[m[7;3H[93m4[m[1C[93mdef[m [1m[96mstep_22[m(value):  [96m# keeps going u[m[7m|[m[8;2H[93m  [m[1C[96mntil it is done[m                     [7m|[m[9;3H[93m5[m[21C[95m2[m[15C[7m|[m[10;3H[93m6[m[11C[1m[96m3[m([24C[7m|[m[11;2H[93m  [m[1C[96mntil it is done[m       [14C[7m|[m[12;2H[93m47[m[1C    [93mreturn[m value + [95m23 [m   [12C[7m|[m[13;2H[93m48[m[1C[93mdef[m [1m[96mstep_24[m(value):  [96m# keeps going u[m[7m|[m[14;2H[93m  [m[1C[96mntil it is done[m                     [7m|[m[15;2H[93m49[m[21C[95m4[m[15C[7m|[m[16;3H[93m0[m[1Cx = [95m"中文 and emoji 🎉[16;27H"[m             [7m|[m[17;3H[93m1[m[21C[95m5[m[15C[7m|[m[18;3H[93m2[m[11C[1m[96m6[m([24C[7m|[m[19;2H[93m  [m[1C[96mntil it is done[m       [14C[7m|[m[20;3H[93m3[m[1C    [93mreturn[m value + [95m26[m               [7m|[m[21;3H[93m4[m[1C[93mdef[m [1m[96mstep_27[m(value):  [96m# keeps going u[m[7m|[m[22;2H[93m  [m[1C[96mntil it is done[m                     [7m|[m
+[1m[7mlong.py [+]           50,27-23       17% [m[1;42H[93m 40 [m[93mdef[m [1m[96mstep_20[m(value):  [96m# keeps going [m[2;42H[93m    [m[96muntil it is done[m[3;42H[93m 41 [m    [93mreturn[m value + [95m20[m[4;42H[93m 42 [m[93mdef[m [1m[96mstep_21[m(value):  [96m# keeps going [m[5;42H[93m    [m[96muntil it is done[m[6;42H[93m 43 [m    [93mreturn[m value + [95m21[m[7;42H[93m 44 [m[93mdef[m [1m[96mstep_22[m(value):  [96m# keeps going [m[8;42H[93m    [m[96muntil it is done[m[9;42H[93m 45 [m    [93mreturn[m value + [95m22[m[10;42H[93m 46 [m[93mdef[m [1m[96mstep_23[m(value):  [96m# keeps going [m[11;42H[93m    [m[96muntil it is done[m[12;42H[93m 47 [m    [93mreturn[m value + [95m23[m[13;42H[93m 48 [m[93mdef[m [1m[96mstep_24[m(value):  [96m# keeps going [m[14;42H[93m    [m[96muntil it is done[m[15;42H[93m 49 [m    [93mreturn[m value + [95m24[m[16;42H[93m 50 [mx = [95m"中文 and emoji 🎉[16;68H"[m[17;42H[93m 51 [m    [93mreturn[m value + [95m25[m[18;42H[93m 52 [m[93mdef[m [1m[96mstep_26[m(value):  [96m# keeps going [m[19;42H[93m    [m[96muntil it is done[m[20;42H[93m 53 [m    [93mreturn[m value + [95m26[m[21;42H[93m 54 [m[93mdef[m [1m[96mstep_27[m(value):  [96m# keeps going [m[22;42H[93m    [m[96muntil it is done[m[23;42H[7mlong.py [+]          50,27-23       17%[16;27H[?25h[?25l[m[24;70HG[16;27H[24;70H [22;9H[1;1H[93m227[m[1C    [93mreturn[m value + [95m113[m              
+[93m228[m[1C[93mdef[m [1m[96mstep_114[m(value):  [96m# keeps going [m[3;2H[93m  [m[1C[96muntil it is done[m      
+[93m229[m[1C    [93mreturn[m value + [95m114[m              
+[93m230[m[1C[93mdef[m [1m[96mstep_115[m(value):  [96m# keeps going [m[6;2H[93m  [m[1C[96muntil it is done[m      
+[93m231[m[1C    [93mreturn[m value + [95m115[m              
+[93m232[m[1C[93mdef[m [1m[96mstep_116[m(value):  [96m# keeps going [m[9;2H[93m  [m[1C[96muntil it is done[m      
+[93m233[m[1C    [93mreturn[m value + [95m116[m              
+[93m234[m[1C[93mdef[m [1m[96mstep_117[m(value):  [96m# keeps going [m[12;2H[93m  [m[1C[96muntil it is done[m      
+[93m235[m[1C    [93mreturn[m value + [95m117[m              
+[93m236[m[1C[93mdef[m [1m[96mstep_118[m(value):  [96m# keeps going [m[15;2H[93m  [m[1C[96muntil it is done[m      
+[93m237[m[1C    [93mreturn[m value + [95m118[m  
+[93m238[m[1C[93mdef[m [1m[96mstep_119[m(value):  [96m# keeps going [m[18;2H[93m  [m[1C[96muntil it is done[m                    
+[93m239[m[1C    [93mreturn[m value + [95m119[m
+[93m240[m[1C[93mdef[m [1m[96mstep_120[m(value):  [96m# keeps going [m[21;2H[93m  [m[1C[96muntil it is done[m                    
+[93m241[m[1C    [93mreturn[m value + [95m120[m[23;23H[1m[7m241,5          Bot [22;9H[?25h[?25l[m[24;1H[K[24;1H:q[1;1H[93m 39[m[21C[95m9[m[1;26H[K[2;1H[93m 40[m[10C[1m[96m20[m(value):  [96m# keeps going until it is done[m[2;56H[K[3;2H[93m41[m[1C    [93mreturn[m value + [95m20[m[3;41H[K[4;1H[93m 42[m[1C[93mdef[m [1m[96mstep_21[m(value):  [96m# keeps going until it is done[m[4;56H[K[5;1H[93m 43[m[1C    [93mreturn[m value + [95m21[m[5;27H[K[6;2H[93m44[m[1C[93mdef[m [1m[96mstep_22[m(value):  [96m# keeps going until it is done[m[6;57H[K[7;1H[93m 45[m[20C[95m22[m[7;26H[K[8;1H[93m 46[m[10C[1m[96m23[m(value):  [96m# keeps going until it is done[m[8;56H[K[9;2H[93m47[m[1C    [93mreturn[m value + [95m23[m[9;41H[K[10;1H[93m 48[m[1C[93mdef[m [1m[96mstep_24[m(value):  [96m# keeps going until it is done[m[10;56H[K[11;1H[93m 49[m[1C    [93mreturn[m value + [95m24[m[11;27H[K[12;2H[93m50[m[1Cx = [95m"中文 and emoji 🎉[12;27H"[m[12;41H[K[13;1H[93m 51[m[20C[95m25[m[13;26H[K[14;1H[93m 52[m[10C[1m[96m26[m(value):  [96m# keeps going until it is done[m[14;56H[K[15;2H[93m53[m[1C    [93mreturn[m value + [95m26[m[15;41H[K[16;1H[93m 54[m[1C[93mdef[m [1m[96mstep_27[m(value):  [96m# keeps going until it is done[m[16;56H[K[17;1H[93m 55[m[1C    [93mreturn[m value + [95m27[m[17;27H[K[18;2H[93m56[m[1C[93mdef[m [1m[96mstep_28[m(value):  [96m# keeps going until it is done[m[18;56H[K[19;1H[93m 57[m[20C[95m28[m[19;26H[K[20;1H[93m 58[m[10C[1m[96m29[m(value):  [96m# keeps going until it is done[m[20;57H[K[21;2H[93m59[m[1C    [93mreturn[m value + [95m29[m[21;41H[K[22;1H[93m 60[m[1C[93mdef[m [1m[96mstep_30[m(value):  [96m# keeps going until it is done[m[22;56H[K[23;1H[93m 61 [m    [93mreturn[m value + [95m30[m[23;26H[K[24;63H50,27-23      17%[12;27H[?25h[?25l[24;1H[K[24;1H/step_9[1;1H[93m16[m[21C[95m84[m
+[93m17[m[11C[1m[96m85[m(
+[93m17[m[21C[95m85[m
+[93m17[m[11C[1m[96m86[m(
+[93m17[m[21C[95m86[m
+[93m17[m[11C[1m[96m87[m(
+[93m17[m[21C[95m87[m
+[93m17[m[11C[1m[96m88[m(
+[93m17[m[21C[95m88[m
+[93m17[m[11C[1m[96m89[m(
+[93m17[m[21C[95m89[m
+[93m18[m[2C[93mdef[m [1m[96mstep_90[m(value):  [96m# keeps going until it is done[m
+[93m18[m[21C[95m90[m
+[93m18[m[11C[1m[96m91[m(
+[93m18[m[21C[95m91[m
+[93m18[m[11C[1m[96m92[m(
+[93m18[m[21C[95m92[m
+[93m18[m[11C[1m[96m93[m(
+[93m18[m[21C[95m93[m
+[93m18[m[11C[1m[96m94[m(
+[93m18[m[21C[95m94[m
+[93m19[m[11C[1m[96m95[m(
+[93m19[m[21C[95m95[m[24;63H180,5[9C77%[12;9H[?25h[?25l[24;63H[K[24;1H[62C182,5[9C77%[14;9H[?25h[?25l[24;53Hzz[14;9H[24;53H  [12;9H[1;23r[1;1H[2M[1;24r[22;1H[93m192 [m[93mdef[m [1m[96mstep_96[m(value):  [96m# keeps going until it is done[m
+[93m193 [m    [93mreturn[m value + [95m96[m[24;1H[K[24;63H182,5[9C77%[12;9H[?25h[?25l[24;53Hdd[12;9H[24;53H  [12;9H[12;23r[23;1H
+[1;24r[12;3H[93m2
+183
+184
+185
+186
+187
+188
+189
+190
+191
+192
+193 [m[93mdef[m [1m[96mstep_97[m(value):  [96m# keeps going until it is done[m[24;63H[K[24;63H182,5[9C78%[12;9H[?25h[?25l[24;53Hu[12;9H[24;1H1 more line; before #3  0 seconds ago[24;53H[K[12;5H[12;23r[12;1H[L[1;24r[12;1H[93m182 [m[93mdef[m [1m[96mstep_91[m(value):  [96m# keeps going until it is done[m[13;3H[93m3
+184
+185
+186
+187
+188
+189
+190
+191
+192
+193[m[24;1H[K[24;63H182,1[9C77%1 more line; before #3  0 seconds ago[24;63H[K[24;63H182,1[9C77%[12;5H[?25h[?25l[24;1H[K[24;1H:q![?1006;1000l[?1002l[?2004l[>4;m[23;2t[23;1t[24;1H[K[24;1H[?1004l[?2004l[?1l>[?1049l[23;0;0t[?25h[>4;m

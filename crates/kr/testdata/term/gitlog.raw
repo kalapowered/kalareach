@@ -1,0 +1,285 @@
+*   [33mcommit aa752e72ae44673f64254f5e42bf54ab3d71a6ff[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmaster[m[33m)[m
+[31m|[m[32m\[m  Merge: 90411f5 d5021f9
+[31m|[m [32m|[m Author: Dev <dev@example.com>
+[31m|[m [32m|[m Date:   Tue Dec 29 11:10:24 2026 +0000
+[31m|[m [32m|[m 
+[31m|[m [32m|[m     Merge the feature
+[31m|[m [32m|[m 
+[31m|[m * [33mcommit d5021f9960786e317729ec797c57fdb1e21fb554[m[33m ([m[1;32mfeature[m[33m)[m
+[31m|[m[31m/[m  Author: Dev <dev@example.com>
+[31m|[m   Date:   Tue Dec 29 11:10:23 2026 +0000
+[31m|[m   
+[31m|[m       Start the feature
+[31m|[m   
+[31m|[m    main.rs | 1 [32m+[m
+[31m|[m    1 file changed, 1 insertion(+)
+[31m|[m 
+* [33mcommit 90411f5cc817e0f67542467f7941dd28d5f6623f[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 30: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit ed2623620566049800a56c6f777864ceb74e8cbb[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 29: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 0bf42a44ad5487902dbf412f5388241003ff6054[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 28: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 00dd72f7fd96317df63d2b3b842d948b015b0252[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 27: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 5c8b22bbd5d2d95bc35c0d3dea6bdeacd4124177[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 26: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 4500d23f00db8111d9ecebe2b33bce9c869722fe[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 25: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 4729e2bb9924af818316eef035eefd5571abeec1[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 24: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 1db04a3af8475fa31e5028140053991e2dd9be67[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 23: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit d861dd8b7cf45d1ee211c20c8ad94c4dbc004f78[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 22: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit a42819f392a4f71bb80f900e67108ed75c1e8dcb[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 21: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit a51de489c8369a41c0b0c968ce4996d3fd7465dc[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 20: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 0b46410ad60082cf3fe3c42c65ae924c355e0c14[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 19: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 8417a6b68187fe79559a00776b6ecf23a6d011ba[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 18: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 63f2756e66ab63bc4f51c3e56b5041399d4efda8[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 17: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 3f910965b4a693d829f98cf962a0332ca7c88d05[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 16: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 99163f919a635dc6d4e64ca3298deb4ec91dcf2b[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 15: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 83a72c665b72e9e3e6d62cc4b637e87543816681[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 14: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 654013023354846d6b034fa17d31eccaa77e3dc1[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 13: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 613cb2f068dbeb01e1c0b484eda59bcded96e757[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 12: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit a8fcb6c251f636a54b9f856d14edf0dcceda559e[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 11: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 452075a10fcd91b6055a5e79269fc3c0ee6fdeeb[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 10: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 46b75192e62bb893e48766b77724ce551df39894[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 9: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 2d6dd8c194fc9d22c8d011896356b0fda0202cc8[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 8: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit b7f5e74a3c95c649759a89e4e21f576c4e93bc8a[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 7: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 144191e32f6c149cbfa2ae152db49d71c55da39f[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 6: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 6d0f415ffb38773b4e5c16edb48ae1a8ce78fdcb[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 5: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 82c4fec4e1cb3f0fe4aa6f5ec271ce733f89e7ee[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 4: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit e7b192f5dccfe1706e2e1d93079e53f379414232[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 3: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 58210dbf5adb57c568b55d267952cbaa2ad6769b[m
+[32m|[m Author: Dev <dev@example.com>
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000
+[32m|[m 
+[32m|[m     Add line 2: tidy the parser and its tests
+[32m|[m 
+[32m|[m  notes.txt | 1 [32m+[m
+[32m|[m  1 file changed, 1 insertion(+)
+[32m|[m 
+* [33mcommit 8ed7d9ff9171ca1ebda98ebd8ba4794aeedb64b8[m
+  Author: Dev <dev@example.com>
+  Date:   Tue Dec 29 11:10:23 2026 +0000
+  
+      Add line 1: tidy the parser and its tests
+  
+   notes.txt | 1 [32m+[m
+   1 file changed, 1 insertion(+)

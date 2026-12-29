@@ -1,0 +1,10 @@
+Chinese: 终端里的中文字符，宽度是两个单元格。这是一个很长的句子，用来测试换行是否正确处理宽字符在行尾的情况，继续继续继续继续。
+Japanese: こんにちは世界。テキストが折り返されます。
+Korean: 안녕하세요 터미널
+Emoji: 🎉 🚀 👨‍👩‍👧‍👦 🇿🇦 ☕️ ✅ ❌ 👍🏽
+Combining: é ñ ö Å
+Tabs:	one	two	three
+Box: ┌──────┬──────┐ │ a    │ b    │ └──────┴──────┘
+Wide at the edge: 12345678901234567890123456789012345678901234567890123456789012345678901234567中文
+[31mred [1;32mbold green [0;4;33munderline [0;7minverse[0m [38;5;208morange[0m [38;2;10;200;250mtrue colour[0m [48;5;24m on blue [0m
+]8;;https://example.com/docs\a link]8;;\ and ]0;A titletext

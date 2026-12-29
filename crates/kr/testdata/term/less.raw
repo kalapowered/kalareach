@@ -1,0 +1,186 @@
+[?1049h[22;0;0t[24;1H[?1h=*   [33mcommit aa752e72ae44673f64254f5e42bf54ab3d71a6ff[m[m
+[31m|[m[32m\[m  Merge: 90411f5 d5021f9[m
+[31m|[m [32m|[m Author: Dev <dev@example.com>[m
+[31m|[m [32m|[m Date:   Tue Dec 29 11:10:24 2026 +0000[m
+[31m|[m [32m|[m [m
+[31m|[m [32m|[m     Merge the feature[m
+[31m|[m [32m|[m [m
+[31m|[m * [33mcommit d5021f9960786e317729ec797c57fdb1e21fb554[m[m
+[31m|[m[31m/[m  Author: Dev <dev@example.com>[m
+[31m|[m   Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[31m|[m   [m
+[31m|[m       Start the feature[m
+[31m|[m   [m
+[31m|[m    main.rs | 1 [32m+[m[m
+[31m|[m    1 file changed, 1 insertion(+)[m
+[31m|[m [m
+* [33mcommit 90411f5cc817e0f67542467f7941dd28d5f6623f[m[m
+[32m|[m Author: Dev <dev@example.com>[m
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[32m|[m [m
+[32m|[m     Add line 30: tidy the parser and its tests[m
+[32m|[m [m
+[32m|[m  notes.txt | 1 [32m+[m[m
+:[K[K[32m|[m  1 file changed, 1 insertion(+)[m
+[32m|[m [m
+* [33mcommit ed2623620566049800a56c6f777864ceb74e8cbb[m[m
+[32m|[m Author: Dev <dev@example.com>[m
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[32m|[m [m
+[32m|[m     Add line 29: tidy the parser and its tests[m
+[32m|[m [m
+[32m|[m  notes.txt | 1 [32m+[m[m
+[32m|[m  1 file changed, 1 insertion(+)[m
+[32m|[m [m
+* [33mcommit 0bf42a44ad5487902dbf412f5388241003ff6054[m[m
+[32m|[m Author: Dev <dev@example.com>[m
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[32m|[m [m
+[32m|[m     Add line 28: tidy the parser and its tests[m
+[32m|[m [m
+[32m|[m  notes.txt | 1 [32m+[m[m
+[32m|[m  1 file changed, 1 insertion(+)[m
+[32m|[m [m
+* [33mcommit 00dd72f7fd96317df63d2b3b842d948b015b0252[m[m
+[32m|[m Author: Dev <dev@example.com>[m
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+:[K[K[32m|[m [m
+[32m|[m     Add line 27: tidy the parser and its tests[m
+[32m|[m [m
+[32m|[m  notes.txt | 1 [32m+[m[m
+[32m|[m  1 file changed, 1 insertion(+)[m
+[32m|[m [m
+* [33mcommit 5c8b22bbd5d2d95bc35c0d3dea6bdeacd4124177[m[m
+[32m|[m Author: Dev <dev@example.com>[m
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[32m|[m [m
+[32m|[m     Add line 26: tidy the parser and its tests[m
+[32m|[m [m
+[32m|[m  notes.txt | 1 [32m+[m[m
+[32m|[m  1 file changed, 1 insertion(+)[m
+[32m|[m [m
+* [33mcommit 4500d23f00db8111d9ecebe2b33bce9c869722fe[m[m
+[32m|[m Author: Dev <dev@example.com>[m
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[32m|[m [m
+[32m|[m     Add line 25: tidy the parser and its tests[m
+[32m|[m [m
+[32m|[m  notes.txt | 1 [32m+[m[m
+[32m|[m  1 file changed, 1 insertion(+)[m
+:[K[K[HM[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[HM[32m|[m Author: Dev <dev@example.com>[m
+[HM* [33mcommit 00dd72f7fd96317df63d2b3b842d948b015b0252[m[m
+[HM[32m|[m [m
+[HM[32m|[m  1 file changed, 1 insertion(+)[m
+[HM[32m|[m  notes.txt | 1 [32m+[m[m
+[HM[32m|[m [m
+[HM[32m|[m     Add line 28: tidy the parser and its tests[m
+[HM[32m|[m [m
+[HM[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[HM[32m|[m Author: Dev <dev@example.com>[m
+[HM* [33mcommit 0bf42a44ad5487902dbf412f5388241003ff6054[m[m
+[HM[32m|[m [m
+[HM[32m|[m  1 file changed, 1 insertion(+)[m
+[HM[32m|[m  notes.txt | 1 [32m+[m[m
+[HM[32m|[m [m
+[HM[32m|[m     Add line 29: tidy the parser and its tests[m
+[HM[32m|[m [m
+[HM[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[HM[32m|[m Author: Dev <dev@example.com>[m
+[HM* [33mcommit ed2623620566049800a56c6f777864ceb74e8cbb[m[m
+[HM[32m|[m [m
+[HM[32m|[m  1 file changed, 1 insertion(+)[m
+[24;1H[K:[K[K/[KMM[Kee[Krr[Kgg[Kee[K[1;1H[K[32m|[m  1 file changed, 1 insertion(+)[m
+[2;1H[K[32m|[m [m
+[3;1H[K* [33mcommit ed2623620566049800a56c6f777864ceb74e8cbb[m[m
+[4;1H[K[32m|[m Author: Dev <dev@example.com>[m
+[5;1H[K[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[6;1H[K[32m|[m [m
+[7;1H[K[32m|[m     Add line 29: tidy the parser and its tests[m
+[8;1H[K[32m|[m [m
+[9;1H[K[32m|[m  notes.txt | 1 [32m+[m[m
+[10;1H[K[32m|[m  1 file changed, 1 insertion(+)[m
+[11;1H[K[32m|[m [m
+[12;1H[K* [33mcommit 0bf42a44ad5487902dbf412f5388241003ff6054[m[m
+[13;1H[K[32m|[m Author: Dev <dev@example.com>[m
+[14;1H[K[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[15;1H[K[32m|[m [m
+[16;1H[K[32m|[m     Add line 28: tidy the parser and its tests[m
+[17;1H[K[32m|[m [m
+[18;1H[K[32m|[m  notes.txt | 1 [32m+[m[m
+[19;1H[K[32m|[m  1 file changed, 1 insertion(+)[m
+[20;1H[K[32m|[m [m
+[21;1H[K* [33mcommit 00dd72f7fd96317df63d2b3b842d948b015b0252[m[m
+[22;1H[K[32m|[m Author: Dev <dev@example.com>[m
+[23;1H[K[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[24;1H[1;1H[K[32m|[m  1 file changed, 1 insertion(+)[m
+[2;1H[K[32m|[m [m
+[3;1H[K* [33mcommit ed2623620566049800a56c6f777864ceb74e8cbb[m[m
+[4;1H[K[32m|[m Author: Dev <dev@example.com>[m
+[5;1H[K[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[6;1H[K[32m|[m [m
+[7;1H[K[32m|[m     Add line 29: tidy the parser and its tests[m
+[8;1H[K[32m|[m [m
+[9;1H[K[32m|[m  notes.txt | 1 [32m+[m[m
+[10;1H[K[32m|[m  1 file changed, 1 insertion(+)[m
+[11;1H[K[32m|[m [m
+[12;1H[K* [33mcommit 0bf42a44ad5487902dbf412f5388241003ff6054[m[m
+[13;1H[K[32m|[m Author: Dev <dev@example.com>[m
+[14;1H[K[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[15;1H[K[32m|[m [m
+[16;1H[K[32m|[m     Add line 28: tidy the parser and its tests[m
+[17;1H[K[32m|[m [m
+[18;1H[K[32m|[m  notes.txt | 1 [32m+[m[m
+[19;1H[K[32m|[m  1 file changed, 1 insertion(+)[m
+[20;1H[K[32m|[m [m
+[21;1H[K* [33mcommit 00dd72f7fd96317df63d2b3b842d948b015b0252[m[m
+[22;1H[K[32m|[m Author: Dev <dev@example.com>[m
+[23;1H[K[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[24;1H[K[7mPattern not found  (press RETURN)[27m[24;1H[K[K/[K[K[7mPattern not found  (press RETURN)[27m[24;1H[K[K...skipping...
+[32m|[m [m
+[32m|[m     Add line 3: tidy the parser and its tests[m
+[32m|[m [m
+[32m|[m  notes.txt | 1 [32m+[m[m
+[32m|[m  1 file changed, 1 insertion(+)[m
+[32m|[m [m
+* [33mcommit 58210dbf5adb57c568b55d267952cbaa2ad6769b[m[m
+[32m|[m Author: Dev <dev@example.com>[m
+[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[32m|[m [m
+[32m|[m     Add line 2: tidy the parser and its tests[m
+[32m|[m [m
+[32m|[m  notes.txt | 1 [32m+[m[m
+[32m|[m  1 file changed, 1 insertion(+)[m
+[32m|[m [m
+* [33mcommit 8ed7d9ff9171ca1ebda98ebd8ba4794aeedb64b8[m[m
+  Author: Dev <dev@example.com>[m
+  Date:   Tue Dec 29 11:10:23 2026 +0000[m
+  [m
+      Add line 1: tidy the parser and its tests[m
+  [m
+   notes.txt | 1 [32m+[m[m
+   1 file changed, 1 insertion(+)[m
+[7m(END)[27m[K[K[H[2J[HM[32m|[m  notes.txt | 1 [32m+[m[m
+[HM[32m|[m [m
+[HM[32m|[m     Add line 30: tidy the parser and its tests[m
+[HM[32m|[m [m
+[HM[32m|[m Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[HM[32m|[m Author: Dev <dev@example.com>[m
+[HM* [33mcommit 90411f5cc817e0f67542467f7941dd28d5f6623f[m[m
+[HM[31m|[m [m
+[HM[31m|[m    1 file changed, 1 insertion(+)[m
+[HM[31m|[m    main.rs | 1 [32m+[m[m
+[HM[31m|[m   [m
+[HM[31m|[m       Start the feature[m
+[HM[31m|[m   [m
+[HM[31m|[m   Date:   Tue Dec 29 11:10:23 2026 +0000[m
+[HM[31m|[m[31m/[m  Author: Dev <dev@example.com>[m
+[HM[31m|[m * [33mcommit d5021f9960786e317729ec797c57fdb1e21fb554[m[m
+[HM[31m|[m [32m|[m [m
+[HM[31m|[m [32m|[m     [7mMerge[27m[m[32m[m the feature[m
+[HM[31m|[m [32m|[m [m
+[HM[31m|[m [32m|[m Date:   Tue Dec 29 11:10:24 2026 +0000[m
+[HM[31m|[m [32m|[m Author: Dev <dev@example.com>[m
+[HM[31m|[m[32m\[m  [7mMerge[27m[m[32m[m: 90411f5 d5021f9[m
+[HM*   [33mcommit aa752e72ae44673f64254f5e42bf54ab3d71a6ff[m[m
+[24;1H[K:[K[K[?1l>[?1049l[23;0;0t
