@@ -116,7 +116,9 @@ async fn save(
         failure(Why::Other, "The file couldn't be saved on this computer.")
     };
     let folder = session_folder(session).map_err(cant)?;
-    let (path, file) = create(&folder, &safe_name(name)).map_err(cant)?;
+    // Written under another name, so that a main process that stops here leaves no half file under
+    // the real one.
+    let (part, file) = create(&folder, ".part").map_err(cant)?;
     let mut file = tokio::fs::File::from_std(file);
     let written = async {
         let mut left = size;
@@ -131,11 +133,13 @@ async fn save(
         }
         file.flush().await
     };
-    if let Err(error) = written.await {
-        // Half a file is worse than none.
-        let _ = std::fs::remove_file(&path);
-        return Err(cant(error));
-    }
+    let path = match written.await {
+        Ok(()) => keep(&folder, &safe_name(name), &part),
+        Err(error) => Err(error),
+    };
+    // Half a file is worse than none.
+    let _ = std::fs::remove_file(&part);
+    let path = path.map_err(cant)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     Ok(FileRef { mime: mime(&name).into(), path: path.to_string_lossy().into_owned(), name, size })
 }
@@ -194,7 +198,8 @@ fn safe_name(name: &str) -> String {
     let clean: String =
         last.chars().filter(|c| !c.is_control() && !"<>:\"|?*".contains(*c)).collect();
     // Not hidden, and not taken for an option by a command.
-    let clean = clean.trim().trim_start_matches(['.', '-']).trim();
+    let hides = |c: char| c.is_whitespace() || c == '.' || c == '-';
+    let clean = clean.trim_start_matches(hides).trim_end();
     let (stem, extension) = split(clean);
     let mut end = stem.len().min(100);
     while !stem.is_char_boundary(end) {
@@ -228,18 +233,35 @@ fn split(name: &str) -> (&str, &str) {
 
 /// A new file, never one that is there.
 fn create(folder: &Path, name: &str) -> io::Result<(PathBuf, File)> {
+    under_a_free_name(folder, name, |path| {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(path)
+    })
+}
+
+/// Gives a written file its name. A link, because a rename would take the place of a file that is
+/// there.
+fn keep(folder: &Path, name: &str, written: &Path) -> io::Result<PathBuf> {
+    under_a_free_name(folder, name, |path| std::fs::hard_link(written, path)).map(|(path, ())| path)
+}
+
+/// Does `make` for the first of `name`, `name-2` and so on that isn't taken.
+fn under_a_free_name<T>(
+    folder: &Path,
+    name: &str,
+    make: impl Fn(&Path) -> io::Result<T>,
+) -> io::Result<(PathBuf, T)> {
     let (stem, extension) = split(name);
     for number in 1..1000 {
         let path = match number {
             1 => folder.join(name),
             _ => folder.join(format!("{stem}-{number}{extension}")),
         };
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        match options.open(&path) {
-            Ok(file) => return Ok((path, file)),
+        match make(&path) {
+            Ok(made) => return Ok((path, made)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }

@@ -314,6 +314,10 @@ async fn files_go_both_ways_and_localhost_is_forwarded() {
     let second_one = std::path::Path::new(&second.path);
     assert!(second_one.ends_with(uploads.join("notes-2.txt")), "{}", second.path);
 
+    // A name that would hide the file is trimmed, also with a space in it.
+    let third = upload(". .notes").await;
+    assert!(std::path::Path::new(&third.path).ends_with(uploads.join("notes")), "{}", third.path);
+
     let open = Open::Download { path: second.path.clone() };
     let (_to, from, opened) = Phone::open(&connection, open).await;
     let Opened::Sending { file } = opened else { panic!("{opened:?}") };
@@ -325,12 +329,6 @@ async fn files_go_both_ways_and_localhost_is_forwarded() {
     let open = Open::Download { path: machine.home.join("none").to_string_lossy().into_owned() };
     let (.., opened) = Phone::open(&connection, open).await;
     assert!(matches!(opened, Opened::No { failure } if failure.why == Why::Gone));
-
-    // Uploads stay after the test otherwise.
-    for file in [&first, &second] {
-        std::fs::remove_file(&file.path).unwrap();
-    }
-    std::fs::remove_dir(std::path::Path::new(&first.path).parent().unwrap()).unwrap();
 
     let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = server.local_addr().unwrap().port();
@@ -356,6 +354,27 @@ async fn files_go_both_ways_and_localhost_is_forwarded() {
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let (.., opened) = Phone::open(&connection, Open::Forward { port: free }).await;
     assert!(matches!(opened, Opened::No { failure } if failure.why == Why::NothingThere));
+
+    // A main process that stops during an upload leaves nothing under the file's name.
+    let folder = std::path::Path::new(&first.path).parent().unwrap().to_owned();
+    let files = || std::fs::read_dir(&folder).unwrap().count();
+    let before = files();
+    let (mut to, _from) = connection.open_bi().await.unwrap();
+    let name = "half.txt".to_owned();
+    let open = Open::Upload { session: session.clone(), name, size: 10, id: String::new() };
+    send(&mut to, &open).await.unwrap();
+    to.write_all(b"hello").await.unwrap();
+    timeout(SOON, async {
+        while files() == before {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the upload is being written");
+    machine.restart();
+    assert!(!folder.join("half.txt").exists(), "half a file stayed");
+    // Uploads stay after the test otherwise.
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 async fn read_all(mut from: RecvStream, into: &mut Vec<u8>) {
