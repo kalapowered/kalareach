@@ -9,6 +9,7 @@
 use crate::calls::{Done, Waiting};
 use crate::core::{SecretStore, running};
 use crate::direct::deliver;
+use crate::model::told_apart;
 use crate::remote::Tell;
 use crate::shared::Shared;
 use crate::store::{Folder, KeptMachine, Secrets, random};
@@ -338,13 +339,20 @@ pub fn open_note(sealed: String, keep: Arc<dyn SecretStore>) -> Result<OpenedNot
     let sealed = BASE64.decode(sealed.trim().as_bytes()).map_err(|_| unknown())?;
     let machines = Secrets::new(keep).machines()?;
     machines
-        .into_iter()
+        .iter()
         .find_map(|machine| {
             let note = machine.seals.iter().find_map(|seal| unsealed(seal, &sealed))?;
             // Each machine can only speak for itself.
-            (note.machine == machine.id).then_some(OpenedNote { note, machine: machine.name })
+            let own = note.machine == machine.id;
+            own.then(|| OpenedNote { note, machine: kept_name(&machines, machine) })
         })
         .ok_or_else(unknown)
+}
+
+/// The name of a machine as the app shows it.
+fn kept_name(machines: &[KeptMachine], machine: &KeptMachine) -> String {
+    let all = machines.iter().map(|m| (m.id.as_str(), m.name.as_str()));
+    told_apart(&machine.id, &machine.name, all)
 }
 
 /// Connects to the machine, answers, and returns when the machine has said yes or no.
@@ -372,7 +380,7 @@ pub async fn answer_from_push(
     let name = machines
         .iter()
         .find(|m| m.id == note.machine)
-        .map_or_else(|| "the computer".to_owned(), |m| m.name.clone());
+        .map_or_else(|| "the computer".to_owned(), |m| kept_name(&machines, m));
     let key = secrets.known_key()?.ok_or_else(|| Trouble::not_paired(&name))?;
     let phone = secrets.phone()?;
     let hello = Hello {

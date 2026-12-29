@@ -104,6 +104,21 @@ impl Record {
     }
 }
 
+/// A machine's name as it is shown. Two machines with one name are told apart, so that neither
+/// passes for the other. `all` are the ids and names of the machines.
+pub(crate) fn told_apart<'a>(
+    id: &str,
+    name: &str,
+    mut all: impl Iterator<Item = (&'a str, &'a str)>,
+) -> String {
+    let lower = name.to_lowercase();
+    if all.any(|(other, theirs)| other != id && theirs.to_lowercase() == lower) {
+        format!("{name} ({})", id.get(..4).unwrap_or(id))
+    } else {
+        name.to_owned()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Model {
     pub machines: Vec<Record>,
@@ -147,11 +162,21 @@ impl Model {
 
     pub(crate) fn name_of(&self, id: &str) -> String {
         let found = self.machines.iter().find(|record| record.machine.id == id);
-        found.map_or_else(|| "the computer".into(), |record| record.machine.name.clone())
+        found.map_or_else(|| "the computer".into(), |record| self.shown_name(record))
+    }
+
+    fn shown_name(&self, record: &Record) -> String {
+        let all = self.machines.iter().map(|r| (r.machine.id.as_str(), r.machine.name.as_str()));
+        told_apart(&record.machine.id, &record.machine.name, all)
     }
 
     pub(crate) fn cards(&self) -> Vec<MachineCard> {
-        self.machines.iter().map(Record::card).collect()
+        let card = |record: &Record| {
+            let mut card = record.card();
+            card.machine.name = self.shown_name(record);
+            card
+        };
+        self.machines.iter().map(card).collect()
     }
 
     pub(crate) fn watch(&mut self, watcher: Weak<Mailbox<MachinesNews>>) {
@@ -167,5 +192,19 @@ impl Model {
         for watcher in self.watchers.iter().filter_map(Weak::upgrade) {
             watcher.post(news(self));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::told_apart;
+
+    #[test]
+    fn only_a_name_that_two_machines_have_is_marked() {
+        let all = [("aaaa1111", "Studio Mac"), ("bbbb2222", "studio mac"), ("cccc3333", "Server")];
+        let shown = |id: &str, name: &str| told_apart(id, name, all.into_iter());
+        assert_eq!(shown("aaaa1111", "Studio Mac"), "Studio Mac (aaaa)");
+        assert_eq!(shown("bbbb2222", "studio mac"), "studio mac (bbbb)");
+        assert_eq!(shown("cccc3333", "Server"), "Server");
     }
 }
