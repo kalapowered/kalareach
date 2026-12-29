@@ -372,7 +372,8 @@ mod tests {
         let What::Edited { file, added, removed, diff, .. } = &shown[2].what else {
             panic!("{:?}", shown[2].what)
         };
-        assert_eq!((file.path.as_str(), *added, *removed), ("/work/hello.txt", 1, 1));
+        assert_eq!((*added, *removed), (1, 1));
+        assert_eq!(Path::new(&file.path), Path::new("/work").join("hello.txt"));
         assert_eq!(diff, "@@ -1,1 +1,1 @@\n-hello\n+hi\n");
     }
 
