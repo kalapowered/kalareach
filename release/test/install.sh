@@ -77,11 +77,19 @@ snapshot >/tmp/before
 if command -v curl >/dev/null; then get='curl -fsSL'; else get='wget -qO-'; fi
 started=$(date +%s)
 # The line as a person types it, in a real terminal.
-sleep 90 | script -qefc "$get $KR_INSTALL | $PIPE_TO" /tmp/install.log >/dev/null 2>&1 &
+mkfifo /tmp/typed
+script -qefc "$get $KR_INSTALL | $PIPE_TO" /tmp/install.log </tmp/typed >/dev/null 2>&1 &
 terminal=$!
+exec 3>/tmp/typed
+skipped=''
 shown='Code: '
 [ -z "$KR_OFFLINE" ] || shown='It runs now'
 while ! grep -q "$shown" /tmp/install.log 2>/dev/null; do
+    # Setup asks for an email address first, and Enter skips that.
+    if [ -z "$skipped" ] && grep -q 'Enter to skip' /tmp/install.log 2>/dev/null; then
+        printf '\r' >&3
+        skipped=1
+    fi
     [ $(($(date +%s) - started)) -lt 60 ] && kill -0 $terminal 2>/dev/null ||
         { echo "no \"$shown\" on the screen:"; cat /tmp/install.log; exit 1; }
     sleep 0.2
@@ -90,6 +98,7 @@ echo "\"$shown\" shows after $(($(date +%s) - started))s"
 sed -n 's/\r$//; /^Downloading/,/^It runs now/p' /tmp/install.log | sed 's/^/  | /'
 # The person closes the window.
 kill $terminal
+exec 3>&-
 sleep 1
 [ -z "$(find . -maxdepth 1 -name '.kalareach-install.*')" ] || { echo "the download stayed behind"; exit 1; }
 $get "$KR_INSTALL" >/tmp/install.sh
