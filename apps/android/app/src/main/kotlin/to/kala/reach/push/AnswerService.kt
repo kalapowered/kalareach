@@ -138,10 +138,10 @@ class AnswerService : Service() {
     private fun post(id: Int, outcome: Outcome) {
         val note = outcome.note
         // A later word from the machine that this ask is over must not take the outcome away.
-        if (outcome.final) {
-            when (val what = note?.note?.what) {
-                is NoteWhat.Permission -> Notifications.answeredHere(applicationContext, what.ask)
-                is NoteWhat.Question -> Notifications.answeredHere(applicationContext, what.ask)
+        if (outcome.final && note != null) {
+            when (val what = note.note.what) {
+                is NoteWhat.Permission -> Notifications.answeredHere(applicationContext, note.note.machine, what.ask)
+                is NoteWhat.Question -> Notifications.answeredHere(applicationContext, note.note.machine, what.ask)
                 else -> {}
             }
         }

@@ -11,10 +11,10 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
 
 final class MachinesRelay: MachinesListener {
     private let receive: @MainActor @Sendable ([MachineCard]) -> Void
-    private let over: @MainActor @Sendable (String, AskOver) -> Void
+    private let over: @MainActor @Sendable (String, String, AskOver) -> Void
     init(
         _ receive: @escaping @MainActor @Sendable ([MachineCard]) -> Void,
-        over: @escaping @MainActor @Sendable (String, AskOver) -> Void
+        over: @escaping @MainActor @Sendable (String, String, AskOver) -> Void
     ) {
         self.receive = receive
         self.over = over
@@ -27,7 +27,7 @@ final class MachinesRelay: MachinesListener {
 
     func askOver(machine: String, ask: String, over: AskOver) {
         let end = self.over
-        onMain { end(ask, over) }
+        onMain { end(machine, ask, over) }
     }
 }
 

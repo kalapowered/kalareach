@@ -31,7 +31,9 @@ struct OpenAsk: Identifiable, Equatable {
     let machine: Machine
     let session: Session?
     let ask: Ask
-    var id: String { ask.id }
+    /// An ask's id is its machine's own, so what is kept about one is kept under both.
+    var id: String { Self.key(machine.id, ask.id) }
+    static func key(_ machine: String, _ ask: String) -> String { "\(machine)/\(ask)" }
     var ref: SessionRef { SessionRef(machine: machine.id, session: ask.session) }
 }
 
@@ -80,7 +82,7 @@ final class AppModel {
                 self?.machines = cards
                 self?.arrived()
             },
-            over: { [weak self] ask, over in self?.ended[ask] = over }))
+            over: { [weak self] machine, ask, over in self?.ended[OpenAsk.key(machine, ask)] = over }))
     }
 
     // MARK: Looking things up
@@ -103,7 +105,7 @@ final class AppModel {
     /// Every ask that waits, the one that has waited longest first.
     var openAsks: [OpenAsk] {
         machines.filter(\.live).flatMap { card in
-            card.asks.filter { !withdrawn.contains($0.id) }.map { ask in
+            card.asks.filter { !withdrawn.contains(OpenAsk.key(card.machine.id, $0.id)) }.map { ask in
                 OpenAsk(machine: card.machine, session: card.sessions.first { $0.id == ask.session }, ask: ask)
             }
         }

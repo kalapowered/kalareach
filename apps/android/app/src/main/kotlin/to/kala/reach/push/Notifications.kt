@@ -21,6 +21,7 @@ import androidx.core.content.edit
 import to.kala.reach.MainActivity
 import to.kala.reach.R
 import to.kala.reach.model.Keys
+import to.kala.reach.model.OpenAsk
 import to.kala.reach.model.Prefs
 import to.kala.reach.model.SessionRef
 import uniffi.kr_core.OpenedNote
@@ -73,8 +74,9 @@ object Notifications {
         val prefs = Prefs(context)
         when (val what = note.what) {
             is NoteWhat.Over -> {
-                done(context, what.ask)
-                if (memory.getString("ask.$push", null) == what.ask) cancel(context, push)
+                val ask = OpenAsk.key(note.machine, what.ask)
+                done(context, ask)
+                if (memory.getString("ask.$push", null) == ask) cancel(context, push)
                 return
             }
             is NoteWhat.Finished -> if (!prefs.notifyFinished) return
@@ -86,7 +88,7 @@ object Notifications {
             is NoteWhat.Question -> what.ask
             is NoteWhat.NeedsYou -> what.ask
             else -> null
-        }
+        }?.let { OpenAsk.key(note.machine, it) }
         // Over already, even if the word that it is came first.
         if (ask != null && memory.contains("done.$ask")) return
         memory.edit {
@@ -109,16 +111,18 @@ object Notifications {
         memory.edit { remove(key) }
     }
 
-    /** [ask] is over, answered in the app or elsewhere: its notification goes. */
-    fun answered(context: Context, ask: String) {
+    /** An ask is over, answered in the app or elsewhere: its notification goes. */
+    fun answered(context: Context, machine: String, id: String) {
+        val ask = OpenAsk.key(machine, id)
         val memory = memory(context)
         done(context, ask)
         val push = memory.getString("of.$ask", null) ?: return
         if (memory.getString("ask.$push", null) == ask) cancel(context, push)
     }
 
-    /** [ask] was answered from its notification, which now shows the outcome and stays. */
-    fun answeredHere(context: Context, ask: String) {
+    /** An ask was answered from its notification, which now shows the outcome and stays. */
+    fun answeredHere(context: Context, machine: String, id: String) {
+        val ask = OpenAsk.key(machine, id)
         val memory = memory(context)
         done(context, ask)
         val push = memory.getString("of.$ask", null) ?: return

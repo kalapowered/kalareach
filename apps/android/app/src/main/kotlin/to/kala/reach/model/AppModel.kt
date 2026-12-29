@@ -36,8 +36,13 @@ data class Overtaken(val open: OpenAsk, val by: String?, val reply: String)
 
 /** An ask together with where it comes from. */
 data class OpenAsk(val machine: Machine, val session: Session?, val ask: Ask) {
-    val id get() = ask.id
+    /** An ask's id is its machine's own, so what is kept about one is kept under both. */
+    val id get() = key(machine.id, ask.id)
     val ref get() = SessionRef(machine.id, ask.session)
+
+    companion object {
+        fun key(machine: String, ask: String) = "$machine/$ask"
+    }
 }
 
 /** An answer on its way, or confirmed a moment ago. */
@@ -123,9 +128,10 @@ class AppModel(
     )
 
     /** This comes before the list that no longer has the ask. */
-    private fun askOver(@Suppress("UNUSED_PARAMETER") machine: String, ask: String, over: AskOver) {
+    private fun askOver(machine: String, id: String, over: AskOver) {
+        val ask = OpenAsk.key(machine, id)
         ended[ask] = over
-        Notifications.answered(context, ask)
+        Notifications.answered(context, machine, id)
         // A failure that no longer matters.
         if (answering[ask]?.state == Answering.State.Failed) answering.remove(ask)
         if (over !is AskOver.Answered || answering.containsKey(ask)) return
@@ -152,7 +158,7 @@ class AppModel(
     /** Every ask that waits, the one that has waited longest first. */
     val openAsks: List<OpenAsk>
         get() = machines.flatMap { card ->
-            card.asks.filter { it.id !in withdrawn }.map { ask ->
+            card.asks.filter { OpenAsk.key(card.machine.id, it.id) !in withdrawn }.map { ask ->
                 OpenAsk(card.machine, card.sessions.firstOrNull { it.id == ask.session }, ask)
             }
         }.sortedWith(compareBy({ it.ask.since }, { it.id }))
@@ -196,7 +202,7 @@ class AppModel(
         scope.launch {
             try {
                 core.answer(open.machine.id, open.ask.id, answer)
-                Notifications.answered(context, open.ask.id)
+                Notifications.answered(context, open.machine.id, open.ask.id)
                 answering[open.id] = Answering(open, allows, word, Answering.State.Done)
                 delay(900)
                 withdrawn = withdrawn + open.id

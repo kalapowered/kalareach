@@ -101,7 +101,7 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
         }
         let info = response.notification.request.content.userInfo
         guard case .ready(let model) = launch, let machine = info["machine"] as? String else { return }
-        if let ask = info["ask"] as? String { model.bringBack(ask) }
+        if let ask = info["ask"] as? String { model.bringBack(OpenAsk.key(machine, ask)) }
         if let session = info["session"] as? String, !session.isEmpty {
             model.open(SessionRef(machine: machine, session: session))
         } else {
