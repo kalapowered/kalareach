@@ -32,7 +32,7 @@ pub use shell::Shell;
 pub use typing::{mention, quote, quote_cmd, type_in, typed, with_files};
 
 use crate::hub::{Cx, Done, Hook};
-use crate::system::Program;
+use crate::system::{self, Program};
 use crate::term::{Marked, View};
 use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
 
@@ -202,7 +202,8 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool) -> Option<Fron
     if let Some(group) = opencode::ours(program) {
         return Some(Front::OpenCode(OpenCode::new(cx, group)));
     }
-    let shows = full_screen || app.is_some() || reads_itself(program);
+    let pages = system::is_pager(&program.name);
+    let shows = full_screen || app.is_some() || pages || reads_itself(program);
     // Windows has no Conversation for Codex yet. It says so instead of showing an empty one.
     let note = match app {
         Some(app) if cfg!(windows) && app.id == "codex" => {

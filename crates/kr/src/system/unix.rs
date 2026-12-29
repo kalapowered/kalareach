@@ -27,7 +27,8 @@ pub fn room_for_files() {
 }
 
 /// The program that leads this process group. A coding agent in the group wins over its leader,
-/// so that one that a script or a wrapper runs is found too.
+/// so that one that a script or a wrapper runs is found too, and so does a pager, which is what
+/// the person talks to, as after `git log`.
 pub fn program(front: u32) -> Option<Program> {
     let mut members = os::members(front);
     // The leader first, then the oldest, so that the same one is found each time.
@@ -37,7 +38,7 @@ pub fn program(front: u32) -> Option<Program> {
         let Some(path) = os::exe(pid) else { continue };
         let args = os::args(pid);
         let program = Program { pid, name: names::name(&path, &args), path, args };
-        if apps::known(&program).is_some_and(|app| app.agent) {
+        if apps::known(&program).is_some_and(|app| app.agent) || names::pager(&program.name) {
             return Some(program);
         }
         first.get_or_insert(program);

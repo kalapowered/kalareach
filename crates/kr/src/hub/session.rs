@@ -830,8 +830,10 @@ impl Task {
     /// The state after another program came in front. An agent's module says more itself.
     fn settle(&mut self) {
         let known = self.program.as_ref().and_then(agents::apps::known);
+        let pager = self.program.as_ref().is_some_and(|program| system::is_pager(&program.name));
         let waits_for_person = self.is_agent()
             || known.is_some()
+            || pager
             || self.program.as_ref().is_some_and(agents::somewhere_else)
             || (self.program.is_some() && self.full_screen);
         if waits_for_person {

@@ -43,12 +43,19 @@ pub fn shell(name: &str) -> bool {
     SHELLS.contains(&name)
 }
 
+/// Shows a page of something and waits for the person to leaf on or leave.
+pub fn pager(name: &str) -> bool {
+    matches!(name, "less" | "more" | "most")
+}
+
 /// The command without the folder, also when a runtime runs it.
 pub fn name(path: &Path, args: &[String]) -> String {
     let first = args.first().map(String::as_str).unwrap_or_default();
     // A login shell starts its name with "-". The Python of macOS frameworks calls itself "Python".
     let first = plain(base(first.trim_start_matches('-')));
     let first = if first == "Python" { "python3" } else { first };
+    // Debian's stand-ins for whatever pager or editor is set up say nothing: the file does.
+    let first = if matches!(first, "pager" | "editor") { "" } else { first };
     let exe = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
     let exe = plain(&exe);
     if let Some(known) = package(path.to_string_lossy().as_ref()) {
@@ -126,6 +133,7 @@ mod tests {
             ("/u/.kalareach/bin/kr", &["kr", "codex", "resume"], "codex"),
             ("/u/.kalareach/bin/kr", &["codex"], "codex"),
             ("/usr/bin/nano", &["nano", "notes.md"], "nano"),
+            ("/usr/bin/less", &["/usr/bin/pager"], "less"),
             (r"C:\Users\u\.local\bin\claude.exe", &["claude"], "claude"),
             (
                 r"C:\Program Files\nodejs\node.exe",

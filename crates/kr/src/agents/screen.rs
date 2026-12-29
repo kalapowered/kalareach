@@ -253,8 +253,8 @@ fn quit(program: &str) -> &'static [u8] {
         "emacs" => b"\x18\x03",
         "micro" => b"\x11",
         "mc" => b"\x1b[21~",
-        "less" | "man" | "more" | "top" | "htop" | "btop" | "tig" | "lazygit" | "lazydocker"
-        | "k9s" | "ncdu" | "git" => b"q",
+        "less" | "man" | "more" | "most" | "top" | "htop" | "btop" | "tig" | "lazygit"
+        | "lazydocker" | "k9s" | "ncdu" | "git" => b"q",
         // End of input, which shells and REPLs take as leaving.
         _ => b"\x04",
     }
