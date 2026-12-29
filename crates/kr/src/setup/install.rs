@@ -177,6 +177,18 @@ fn start() {
         Ok(()) => println!("It runs now and starts by itself when you log in."),
         Err(error) => println!("It isn't running yet: {error:#}"),
     }
+    // Where the person may not keep their services after logout, a server drops off the phone.
+    #[cfg(target_os = "linux")]
+    if let Some(user) = kr_hold::user()
+        && !traces::lingers()
+        && std::path::Path::new("/run/systemd/system").exists()
+    {
+        println!(
+            "When you log out, your phone can't reach this computer any more. To change that:\n  \
+             sudo loginctl enable-linger {}",
+            user.name.to_string_lossy()
+        );
+    }
 }
 
 /// The programs that the phone gets a button for.
