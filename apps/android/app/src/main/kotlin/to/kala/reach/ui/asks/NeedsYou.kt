@@ -42,6 +42,7 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.OpenAsk
 import to.kala.reach.model.Words
+import to.kala.reach.model.isOnScreen
 import to.kala.reach.ui.rememberNow
 import uniffi.kr_wire.AskWhat
 
@@ -70,7 +71,8 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
     val asked = (open.ask.what as? AskWhat.Question)?.questions?.singleOrNull()?.text
     val title = when (open.ask.what) {
         is AskWhat.Question -> asked ?: stringResource(R.string.program_has_question, open.ask.appName)
-        else -> stringResource(R.string.program_needs_you, open.ask.appName)
+        else -> stringResource(
+            if (open.ask.what.isOnScreen) R.string.program_waits_for_key else R.string.program_needs_you, open.ask.appName)
     }
     KalaSheet(
         onDismiss = { model.putAside(open.id) },
@@ -110,10 +112,14 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextAction(stringResource(R.string.not_now), { model.putAside(open.id) })
-                TextAction(stringResource(R.string.open_conversation), {
-                    model.putAside(open.id)
-                    model.go(Go.Open(open.ref))
-                })
+                if (open.ask.what.isOnScreen) {
+                    TextAction(stringResource(R.string.open_terminal), { model.openTerminal(open) })
+                } else {
+                    TextAction(stringResource(R.string.open_conversation), {
+                        model.putAside(open.id)
+                        model.go(Go.Open(open.ref))
+                    })
+                }
             }
         }
     }

@@ -221,6 +221,13 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
         delay(600)
         val waiting = cards.firstOrNull { it.machine.id == machine }?.asks?.firstOrNull { it.id == ask }
             ?: throw Trouble.Refused(uniffi.kr_wire.Why.GONE, "That is no longer waiting.")
+        val screen = waiting.what as? uniffi.kr_wire.AskWhat.InTerminal
+        if (answer is Answer.Key && screen != null && answer.key in listOf("up", "down")) {
+            val marked = screen.rows.indexOfFirst { "❯" in it } - 2 + if (answer.key == "up") -1 else 1
+            val next = FakeData.menu(marked.coerceIn(1, 3), screen.seen + 1uL)
+            change(machine) { card -> card.copy(asks = card.asks.map { if (it.id == ask) next else it }) }
+            return
+        }
         change(machine) { card -> card.copy(asks = card.asks.filter { it.id != ask }) }
         val word = when (answer) {
             is Answer.Allow -> "Allowed"

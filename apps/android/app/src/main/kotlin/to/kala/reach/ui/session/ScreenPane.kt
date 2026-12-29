@@ -72,6 +72,7 @@ import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.Words
+import to.kala.reach.model.isOnScreen
 import to.kala.reach.ui.cramped
 import to.kala.reach.ui.ProblemLine
 import to.kala.reach.ui.asks.AskCard
@@ -106,7 +107,7 @@ fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, comm
                 )
             }
             // A card taller than the room scrolls, so that the field below keeps its place.
-            val cards = model.cards(store.ref)
+            val cards = model.cards(store.ref).filterNot { it.ask.what.isOnScreen }
             cards.firstOrNull()?.let {
                 AskCard(model, it, cards.size, Modifier.verticalScroll(key(it.id) { rememberScrollState() }).padding(bottom = Space.xs))
             }

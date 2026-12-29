@@ -69,9 +69,9 @@ import to.kala.reach.design.kala
 import to.kala.reach.design.washBrush
 import to.kala.reach.model.Answering
 import to.kala.reach.model.AppModel
-import to.kala.reach.model.Go
 import to.kala.reach.model.OpenAsk
 import to.kala.reach.model.Words
+import to.kala.reach.model.isOnScreen
 import to.kala.reach.ui.session.DiffView
 import uniffi.kr_wire.Answer
 import uniffi.kr_wire.AskWhat
@@ -105,7 +105,8 @@ fun AskCard(model: AppModel, open: OpenAsk, waiting: Int, modifier: Modifier = M
         val line = when (what) {
             is AskWhat.Permission -> stringResource(R.string.program_wants, open.ask.appName, what.title.replaceFirstChar { it.lowercase() })
             is AskWhat.Question -> stringResource(R.string.program_asks, open.ask.appName)
-            else -> stringResource(R.string.program_needs_you, open.ask.appName)
+            else -> stringResource(
+                if (what.isOnScreen) R.string.program_waits_for_key else R.string.program_needs_you, open.ask.appName)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
             Leaf()
@@ -145,15 +146,10 @@ private fun Asked(model: AppModel, open: OpenAsk, compact: Boolean) {
     when (val what = open.ask.what) {
         is AskWhat.Permission -> Permission(model, open, what, compact)
         is AskWhat.Question -> Questions(model, open, what.questions, compact)
-        is AskWhat.InTerminal -> {
+        is AskWhat.InTerminal -> if (what.isOnScreen) ScreenPiece(model, open, what, compact) else {
             Text(what.text, style = Type.secondary, modifier = Modifier.padding(vertical = Space.xs))
             KalaButton(
-                stringResource(R.string.open_terminal),
-                {
-                    model.wantTerminal = open.ref
-                    model.putAside(open.id)
-                    model.go(Go.Open(open.ref))
-                },
+                stringResource(R.string.open_terminal), { model.openTerminal(open) },
                 Modifier.fillMaxWidth(), height = 48.dp,
             )
         }

@@ -27,6 +27,7 @@ import uniffi.kr_core.Trouble
 import uniffi.kr_wire.Answer
 import uniffi.kr_wire.Ask
 import uniffi.kr_wire.AskOver
+import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Machine
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
@@ -51,6 +52,12 @@ data class OpenAsk(val machine: Machine, val session: Session?, val ask: Ask) {
 data class Answering(val open: OpenAsk, val allows: Boolean, val word: Int, val state: State, val problem: String? = null) {
     enum class State { Sending, Done, Failed }
 }
+
+/** Whether the ask is a piece of the screen with keys, which the session's terminal view shows whole. */
+val AskWhat.isOnScreen get() = this is AskWhat.InTerminal && rows.isNotEmpty()
+
+/** A key on its way to what an ask shows, or why the last one wasn't typed. */
+data class KeyPress(val refused: String? = null)
 
 sealed interface Go {
     data class Open(val ref: SessionRef) : Go
@@ -170,8 +177,10 @@ class AppModel(
         Notifications.answered(context, machine, id)
         // A failure that no longer matters.
         if (answering[ask]?.state == Answering.State.Failed) answering.remove(ask)
+        keys.remove(ask)
         if (over !is AskOver.Answered || answering.containsKey(ask)) return
-        val open = openAsks.firstOrNull { it.id == ask } ?: return
+        // What only showed the screen goes without a word, wherever it was answered.
+        val open = openAsks.firstOrNull { it.id == ask }?.takeIf { it.ask.what !is AskWhat.InTerminal } ?: return
         overtaken[ask] = Overtaken(open, over.`by`, over.reply)
         scope.launch {
             delay(2_500)
@@ -204,7 +213,10 @@ class AppModel(
 
     /** The asks that should come up by themselves. */
     val asksToShow: List<OpenAsk>
-        get() = openAsks.filter { it.id !in putAside && (it.ref != onScreen || it.ref == inTerminal) }
+        get() = openAsks.filter {
+            // A terminal view already shows what an ask would that is only a piece of its screen.
+            it.id !in putAside && (it.ref != onScreen || it.ref == inTerminal && !it.ask.what.isOnScreen)
+        }
 
     fun putAside(ask: String) {
         putAside = putAside + ask
@@ -227,6 +239,31 @@ class AppModel(
     }
 
     // Answers.
+
+    /** A key pressed on what an ask shows, which doesn't end it: one at a time. */
+    val keys = mutableStateMapOf<String, KeyPress>()
+
+    fun press(open: OpenAsk, key: String, seen: ULong) {
+        if (keys[open.id]?.let { it.refused == null } == true) return
+        keys[open.id] = KeyPress()
+        scope.launch {
+            try {
+                core.answer(open.machine.id, open.ask.id, Answer.Key(key, seen))
+                keys.remove(open.id)
+            } catch (e: Trouble) {
+                keys[open.id] = KeyPress(words(e))
+            }
+        }
+    }
+
+    /** Shows the session that asks in its terminal view, where anything can be typed. */
+    fun openTerminal(open: OpenAsk) {
+        wantTerminal = open.ref
+        putAside(open.id)
+        // The session on the screen switches its view by itself. Going there again would start it over,
+        // in its conversation.
+        if (onScreen != open.ref) go(Go.Open(open.ref))
+    }
 
     fun answer(open: OpenAsk, answer: Answer) {
         val (allows, word) = when (answer) {

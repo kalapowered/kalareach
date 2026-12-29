@@ -107,6 +107,20 @@ object FakeData {
         ),
     )
 
+    /** A menu that only the screen explains, with its [marked] line. */
+    fun menu(marked: Int, seen: ULong) = Ask(
+        "ask-menu", "claude", "claude", "Claude Code", "$HOME/work/shop", ago(75),
+        AskWhat.InTerminal(
+            "Select a model",
+            listOf(" Select a model", " Which model should answer from now on?", "") +
+                listOf("Opus", "Sonnet", "Haiku").mapIndexed { n, name ->
+                    "${if (n + 1 == marked) " ❯ " else "   "}${n + 1}. $name"
+                } + listOf("", " Enter to confirm · Esc to cancel · a line that is wider than the phone and scrolls"),
+            listOf("up", "down", "left", "right", "enter", "esc", "1", "2", "3"),
+            seen,
+        ),
+    )
+
     private fun release() = Ask(
         "ask-branch", "release", "claude", "Claude Code", "$HOME/work/app", ago(200),
         AskWhat.Question(
@@ -186,6 +200,7 @@ object FakeData {
                 )
                 card.copy(sessions = listOf(release) + card.sessions.drop(1), asks = listOf(release()))
             }
+            "waits" -> first { card -> card.copy(asks = listOf(menu(1, 1uL))) }
             "new-app" -> first { card ->
                 card.copy(apps = card.apps.map { if (it.id == "opencode") it.copy(new = true) else it })
             }

@@ -136,6 +136,7 @@
     <string name="open_conversation">Open the conversation</string>
     <string name="open_file">Open the file</string>
     <string name="one_of">1 of %1$d</string>
+    <string name="program_waits_for_key">%1$s waits for a key</string>
     <string name="open_settings">Open settings</string>
     <string name="open_terminal">Open the terminal</string>
     <string name="open_window">Open a window on the computer</string>
