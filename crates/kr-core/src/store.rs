@@ -92,9 +92,15 @@ pub(crate) fn random<const N: usize>() -> [u8; N] {
 pub(crate) struct KeptMachine {
     pub id: String,
     pub name: String,
-    /// The key that this machine seals its pushes with, in base64.
+    /// The keys that this machine may seal its pushes with, in base64, the newest first. It goes
+    /// on with an older one until it has the new one.
     #[serde(default)]
-    pub seal: Option<String>,
+    pub seals: Vec<String>,
+}
+
+impl KeptMachine {
+    /// How many keys are kept.
+    pub(crate) const SEALS: usize = 3;
 }
 
 /// Who this phone says it is, for an answer that is sent without the app being open.

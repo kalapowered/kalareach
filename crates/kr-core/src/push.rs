@@ -11,7 +11,7 @@ use crate::core::{SecretStore, running};
 use crate::direct::deliver;
 use crate::remote::Tell;
 use crate::shared::Shared;
-use crate::store::{Folder, Secrets, random};
+use crate::store::{Folder, KeptMachine, Secrets, random};
 use crate::trouble::{Trouble, done};
 use data_encoding::{BASE64, BASE64URL_NOPAD, HEXLOWER};
 use kr_net::iroh::EndpointId;
@@ -20,8 +20,9 @@ use kr_wire::{Answer, Call, Hello, Request};
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::time::{Instant, timeout, timeout_at};
 
@@ -50,6 +51,9 @@ pub struct OpenedNote {
 }
 
 const FILE: &str = "push.json";
+/// Far longer than any pass, and far longer than any reply of our server.
+const MAX_PASS: usize = 4096;
+const MAX_REPLY: usize = 64 * 1024;
 
 /// What has to survive a restart of the app.
 #[derive(Default, Serialize, Deserialize)]
@@ -59,6 +63,8 @@ struct Written {
     on: bool,
     /// Machines that have their pass.
     delivered: Vec<String>,
+    /// Machines that were removed, whose passes the server still has to take back.
+    forget: Vec<String>,
 }
 
 pub(crate) struct Push {
@@ -69,6 +75,8 @@ pub(crate) struct Push {
     one: tokio::sync::Mutex<()>,
     /// How far the server's clock is ahead of ours, in milliseconds.
     ahead: AtomicI64,
+    /// Machines with a pass on its way to them. A second one could overtake it.
+    asked: Mutex<HashSet<String>>,
 }
 
 impl Push {
@@ -78,6 +86,7 @@ impl Push {
             token: Mutex::default(),
             one: tokio::sync::Mutex::new(()),
             ahead: AtomicI64::new(0),
+            asked: Mutex::default(),
         }
     }
 
@@ -91,7 +100,12 @@ impl Push {
         self.token.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
+    fn asked(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.asked.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     pub(crate) fn delivered(&self, shared: &Shared, machine: &str) {
+        self.asked().remove(machine);
         self.change(&shared.folder, |written| {
             written.delivered.retain(|m| m != machine);
             written.delivered.push(machine.to_owned());
@@ -100,6 +114,7 @@ impl Push {
 
     /// The machine has lost its pass, or never had it: it gets one at the next registration.
     pub(crate) fn lost(&self, folder: &Folder, machine: &str) {
+        self.asked().remove(machine);
         self.change(folder, |written| written.delivered.retain(|m| m != machine));
     }
 }
@@ -134,10 +149,13 @@ async fn register(shared: &Arc<Shared>, token: &PushToken) -> Result<(), Trouble
     };
     let answer = request(shared, "POST", "/phones", body).await?;
     shared.push.change(&shared.folder, |written| written.on = true);
-    let passed: Vec<String> = answer
-        .get("machines")
-        .and_then(|m| serde_json::from_value(m.clone()).ok())
-        .unwrap_or_default();
+    // A reply without the list says nothing about any pass.
+    let passed: Option<Vec<String>> =
+        answer.get("machines").and_then(|m| serde_json::from_value(m.clone()).ok());
+    let forget = shared.push.written.lock().unwrap_or_else(|p| p.into_inner()).forget.clone();
+    for machine in forget {
+        take_back(shared, &machine).await;
+    }
     let kept = shared.secrets.machines()?;
     let paired: Vec<String> = {
         let model = shared.model();
@@ -145,24 +163,30 @@ async fn register(shared: &Arc<Shared>, token: &PushToken) -> Result<(), Trouble
         live.map(|r| r.machine.id.clone()).collect()
     };
     for machine in paired {
-        let has_key = kept.iter().any(|k| k.id == machine && k.seal.is_some());
+        let has_key = kept.iter().any(|k| k.id == machine && !k.seals.is_empty());
         let delivered = {
             let written = shared.push.written.lock().unwrap_or_else(|p| p.into_inner());
             written.delivered.contains(&machine)
         };
-        if has_key && delivered && passed.contains(&machine) {
+        let known = passed.as_ref().is_none_or(|passed| passed.contains(&machine));
+        if shared.push.asked().contains(&machine) || (has_key && delivered && known) {
             continue;
         }
         let answer = request(shared, "POST", "/passes", json!({ "machine": machine })).await?;
         let pass = answer.get("pass").and_then(Value::as_str);
-        let pass = pass.ok_or_else(server_trouble)?.to_owned();
+        let pass =
+            pass.filter(|pass| pass.len() <= MAX_PASS).ok_or_else(server_trouble)?.to_owned();
         let key = BASE64.encode(&random::<32>());
         let name = shared.model().name_of(&machine);
         shared.name_machine(&machine, &name);
         shared.secrets.change_machines(|list| {
-            list.iter_mut().filter(|k| k.id == machine).for_each(|k| k.seal = Some(key.clone()));
+            list.iter_mut().filter(|k| k.id == machine).for_each(|k| {
+                k.seals.insert(0, key.clone());
+                k.seals.truncate(KeptMachine::SEALS);
+            });
         })?;
         shared.push.lost(&shared.folder, &machine);
+        shared.push.asked().insert(machine.clone());
         let call = Call::SetPush { pass: Some(PushPass { pass, key }) };
         shared.tell(&machine, Tell::Call(Waiting::new(call, None, Done::Push)));
     }
@@ -176,7 +200,8 @@ async fn unregister(shared: &Arc<Shared>) -> Result<(), Trouble> {
     }
     request(shared, "DELETE", "/phones", json!({})).await?;
     shared.push.change(&shared.folder, |written| *written = Written::default());
-    shared.secrets.change_machines(|list| list.iter_mut().for_each(|k| k.seal = None))?;
+    shared.push.asked().clear();
+    shared.secrets.change_machines(|list| list.iter_mut().for_each(|k| k.seals.clear()))?;
     let machines: Vec<String> =
         shared.model().machines.iter().map(|r| r.machine.id.clone()).collect();
     for machine in machines {
@@ -190,7 +215,17 @@ pub(crate) async fn forget(shared: &Arc<Shared>, machine: &str) {
     let on = shared.push.written.lock().unwrap_or_else(|p| p.into_inner()).on;
     shared.push.lost(&shared.folder, machine);
     if on {
-        let _ = request(shared, "DELETE", "/passes", json!({ "machine": machine })).await;
+        // Kept until it has worked, or the next registration tries again.
+        shared.push.change(&shared.folder, |written| written.forget.push(machine.to_owned()));
+        take_back(shared, machine).await;
+    }
+}
+
+async fn take_back(shared: &Arc<Shared>, machine: &str) {
+    // A machine that was paired again meanwhile gets a new pass in place of the old one.
+    let paired = shared.model().machine(machine).is_some();
+    if paired || request(shared, "DELETE", "/passes", json!({ "machine": machine })).await.is_ok() {
+        shared.push.change(&shared.folder, |written| written.forget.retain(|m| m != machine));
     }
 }
 
@@ -235,7 +270,14 @@ async fn request(
             .await
             .map_err(|_| server_trouble())?;
         let ok = reply.status().is_success();
-        let said = reply.bytes().await.map_err(|_| server_trouble())?;
+        let mut reply = reply;
+        let mut said = Vec::new();
+        while let Some(part) = reply.chunk().await.map_err(|_| server_trouble())? {
+            if said.len() + part.len() > MAX_REPLY {
+                return Err(server_trouble());
+            }
+            said.extend_from_slice(&part);
+        }
         let said: Value = serde_json::from_slice(&said).unwrap_or(Value::Null);
         if ok {
             return Ok(said);
@@ -274,7 +316,7 @@ pub fn open_note(sealed: String, keep: Arc<dyn SecretStore>) -> Result<OpenedNot
     machines
         .into_iter()
         .find_map(|machine| {
-            let note = unsealed(machine.seal.as_deref()?, &sealed)?;
+            let note = machine.seals.iter().find_map(|seal| unsealed(seal, &sealed))?;
             // Each machine can only speak for itself.
             (note.machine == machine.id).then_some(OpenedNote { note, machine: machine.name })
         })
@@ -291,9 +333,7 @@ pub async fn answer_from_push(
     keep: Arc<dyn SecretStore>,
 ) -> Result<(), Trouble> {
     let ask = match &note.what {
-        NoteWhat::Permission { ask }
-        | NoteWhat::Question { ask, .. }
-        | NoteWhat::NeedsYou { ask } => ask.clone(),
+        NoteWhat::Permission { ask } | NoteWhat::Question { ask, .. } => ask.clone(),
         _ => return Err(Trouble::here("There is nothing to answer here.")),
     };
     let limit = Duration::from_secs(seconds.into());

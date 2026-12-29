@@ -406,7 +406,7 @@ impl Shared {
                 None => list.push(KeptMachine {
                     id: machine.to_owned(),
                     name: name.to_owned(),
-                    seal: None,
+                    seals: Vec::new(),
                 }),
             }
         });

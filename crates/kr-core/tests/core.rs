@@ -340,7 +340,7 @@ async fn the_next_start_and_the_notifications() {
     let seal = [7u8; 32];
     let kept = serde_json::json!([{
         "id": fake.id, "name": "Studio Mac",
-        "seal": data_encoding::BASE64.encode(&seal),
+        "seals": [data_encoding::BASE64.encode(&[1u8; 32]), data_encoding::BASE64.encode(&seal)],
     }]);
     keep.save("machines".into(), kept.to_string().into_bytes());
     let note = Note {
