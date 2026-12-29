@@ -16,6 +16,12 @@ On macOS and Linux:
 curl -fsSL https://reach.kala.to/install | sh
 ```
 
+No curl? Use this one:
+
+```sh
+wget -qO- https://reach.kala.to/install | sh
+```
+
 ## What works where
 
 Your computer must run macOS 13 or newer or Linux on x86-64 or ARM, and your phone must be an iPhone running iOS 26 or newer or an Android phone running Android 12 or newer. Claude Code and Codex are displayed as chats and can request permissions on your phone. Other programs are displayed as terminals.
