@@ -42,6 +42,10 @@ pub fn say(fresh: bool, added: &[Shell]) {
                 // On Windows only PowerShell joins: cmd has no start file that is safe to change.
                 let windows = if cfg!(windows) { "PowerShell" } else { "terminal" };
                 println!("New {windows} windows show up on your phone by themselves.");
+                // Said below in full where this window is one of those.
+                if !left_alone() {
+                    println!("Terminals in editors and tmux don't: type kr there.");
+                }
             }
             if has_it {
                 println!();
