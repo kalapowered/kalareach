@@ -38,10 +38,13 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
     let mut told = false;
     loop {
         tokio::select! {
-            () = &mut slow, if !shown && !told => {
+            // No code yet, or none after the last one ran out.
+            () = &mut slow, if !told => {
                 told = true;
-                println!("\n  No connection yet. Check that this computer is online.");
+                until = None;
+                println!("\r\x1b[2K\n  No connection yet. Check that this computer is online.");
                 println!("  Still trying. Press Ctrl+C to stop.");
+                lines += if shown { 3 } else { 0 };
             }
             item = news.recv() => match item {
                 Some(PairNews::Code { code, link, seconds, first }) => {
@@ -55,6 +58,9 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                     shown = true;
                     until = Some(Instant::now() + Duration::from_secs(seconds));
                     left(until);
+                    let next = Duration::from_secs(seconds) + SLOW;
+                    slow.as_mut().reset(tokio::time::Instant::now() + next);
+                    told = false;
                 }
                 Some(PairNews::Wrong { left: tries }) => {
                     let more = if tries == 1 { "try" } else { "tries" };

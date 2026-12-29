@@ -60,6 +60,8 @@ pub struct Hub {
     changes: broadcast::Sender<Event>,
     /// The connection to the phones, once it is there.
     link: OnceLock<Link>,
+    /// Why there will be none, if starting it failed.
+    no_link: OnceLock<String>,
     /// The list of open sessions changed and has to be written.
     list: Notify,
     /// The computer or the service stops. What is open now is what comes back.
@@ -240,6 +242,7 @@ impl Hub {
             state: Mutex::new(state),
             changes,
             link: OnceLock::new(),
+            no_link: OnceLock::new(),
             list: Notify::new(),
             frozen: AtomicBool::new(false),
             dark: AtomicBool::new(false),
@@ -378,6 +381,14 @@ impl Hub {
 
     pub fn link(&self) -> Option<&Link> {
         self.link.get()
+    }
+
+    fn set_no_link(&self, why: String) {
+        let _ = self.no_link.set(why);
+    }
+
+    pub fn no_link(&self) -> Option<&str> {
+        self.no_link.get().map(String::as_str)
     }
 
     /// Everything that `kr status` shows.

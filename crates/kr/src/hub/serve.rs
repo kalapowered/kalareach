@@ -6,6 +6,7 @@ use super::listen::{Listener, Stream};
 use super::proto::{FromMain, ToMain};
 use super::session::{Hook, HookReply, Mail};
 use super::{Hub, Who, attach};
+use crate::link::PairNews;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -122,6 +123,13 @@ async fn answer(
             let link = loop {
                 if let Some(link) = hub.link() {
                     break link;
+                }
+                if let Some(why) = hub.no_link() {
+                    let text = format!("Phones can't reach this computer: {why}. Press Ctrl+C.");
+                    let news = serde_json::to_value(PairNews::Trouble { text }).unwrap_or_default();
+                    say(write, &FromMain::Pair { news }).await?;
+                    gone(read).await;
+                    return Err(io::ErrorKind::UnexpectedEof.into());
                 }
                 tokio::select! {
                     () = sleep(Duration::from_millis(50)) => {}

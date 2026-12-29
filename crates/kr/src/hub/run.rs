@@ -123,6 +123,7 @@ async fn serve() -> anyhow::Result<bool> {
         }
         Err(error) => {
             tracing::error!("no connection for phones: {error:#}");
+            hub.set_no_link(format!("{error:#}"));
             None
         }
     };
