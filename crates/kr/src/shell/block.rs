@@ -51,7 +51,8 @@ pub fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
         let units = String::from_utf8_lossy(&block).encode_utf16().collect::<Vec<_>>();
         block = units.into_iter().flat_map(u16::to_le_bytes).collect();
     }
-    let (from, to) = found.map_or_else(|| (top(&old), top(&old)), |found| (found.from, found.to));
+    let top = top(&old, file.extension().is_some_and(|extension| extension == "ps1"));
+    let (from, to) = found.map_or((top, top), |found| (found.from, found.to));
     let new = [&old[..from], &block, &old[to..]].concat();
     if new == old && !made {
         return Ok(());
@@ -123,12 +124,14 @@ fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
     Ok(None)
 }
 
-/// The place for new lines: the start of the file, after a byte order mark or a `#!` line.
-fn top(content: &[u8]) -> usize {
+/// Where the lines go: after what has to stay first. PowerShell reads a byte order mark, and needs
+/// it to know the encoding. A Unix shell reads it as part of the first word, which would turn our
+/// comment into an error that stops the whole file, so there the lines go in front of it.
+fn top(content: &[u8], powershell: bool) -> usize {
     if content.starts_with(WIDE) {
         return WIDE.len();
     }
-    let mark = if content.starts_with(BOM) { BOM.len() } else { 0 };
+    let mark = if powershell && content.starts_with(BOM) { BOM.len() } else { 0 };
     if content[mark..].starts_with(b"#!")
         && let Some(end) = content.iter().position(|&byte| byte == b'\n')
     {
@@ -319,11 +322,12 @@ mod unix_tests {
         remove(&new).unwrap();
         assert_eq!(fs::read(&new).unwrap(), b"");
 
-        // A byte order mark stays first, and the lines behind it are found again.
+        // A Unix shell can't bear a byte order mark in front of the lines, so they go before it.
         let marked = folder.join("marked");
         fs::write(&marked, b"\xef\xbb\xbfa\n").unwrap();
         add(&marked, b". x").unwrap();
         add(&marked, b". y").unwrap();
+        assert!(fs::read(&marked).unwrap().starts_with(b"# >>> KalaReach:"));
         remove(&marked).unwrap();
         assert_eq!(fs::read(&marked).unwrap(), b"\xef\xbb\xbfa\n");
 
