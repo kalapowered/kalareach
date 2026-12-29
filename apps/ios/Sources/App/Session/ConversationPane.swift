@@ -29,7 +29,8 @@ struct ConversationPane: View {
         Group {
             if let commands {
                 if let screen = store.screen {
-                    let editing = commands.shown.contains { $0.command.id.hasSuffix("/save") }
+                    // Also a hidden Save says that a file is open: a tap then places the cursor.
+                    let editing = commands.entries.contains { $0.command.id.hasSuffix("/save") }
                     ScreenPane(store: store, screen: screen, session: session, editing: editing, acted: acted)
                 } else {
                     ItemList(
@@ -82,7 +83,7 @@ struct ConversationPane: View {
     private var keysElsewhere: Set<String> {
         guard store.screen != nil, let commands else { return [] }
         let ids = commands.shown.map(\.command.id)
-        let editing = ids.contains { $0.hasSuffix("/save") }
+        let editing = commands.entries.contains { $0.command.id.hasSuffix("/save") }
         let elsewhere = ["up", "down", "left", "right"] + (editing ? ["page-up", "page-down"] : [])
         return Set(ids.filter { id in elsewhere.contains { id.hasSuffix("/\($0)") } })
     }
