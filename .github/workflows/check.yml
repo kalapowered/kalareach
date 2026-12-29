@@ -1,4 +1,7 @@
-name: Check
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# The one gate. Its jobs run at the same time, and `check` at the end is the status to require.
+name: check
+
 on:
   push:
     branches: [main]
@@ -8,37 +11,150 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: check-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-
 jobs:
+  # Lint and test are apart, so that neither waits for the other.
   rust:
-    name: Rust on ${{ matrix.os }}
+    name: ${{ matrix.do }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-26, windows-2025]
+        do: [lint, test]
     steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - if: runner.os == 'Linux'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { key: "${{ matrix.do }}" }
+      - if: matrix.do == 'lint' && runner.os == 'Linux'
         run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - if: matrix.do == 'lint'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: matrix.do == 'test'
+        run: cargo test --workspace --locked
 
-  secrets:
-    name: No secrets
-    runs-on: ubuntu-latest
+  iphone:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: rustup target add aarch64-apple-ios-sim
+      - name: Get XcodeGen, checked against its published sum
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$PWD/xcodegen/bin" >>"$GITHUB_PATH"
+      - run: scripts/core-ios.sh check
+      - name: Build the app for the simulator
+        working-directory: apps/ios
+        run: |
+          xcodegen generate
+          xcodebuild -project KalaReach.xcodeproj -scheme KalaReach -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/derived" -quiet CODE_SIGNING_ALLOWED=NO build
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/29.0.14206865
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle/**') }}
+      - run: rustup target add aarch64-linux-android
+      - run: scripts/core-android.sh check
+      - name: Build the app
+        working-directory: apps/android
+        run: ./gradlew :app:assembleDebug --no-daemon --console=plain
+
+  # The shell scripts, and the one-line install in clean containers.
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      # SC1091: what a script sources is linted on its own.
+      - run: shellcheck --exclude=SC1091 install/*.sh release/*.sh release/test/*.sh scripts/*.sh apps/ios/scripts/*.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked -p kr --target x86_64-unknown-linux-musl
+      - run: scripts/ci-install.sh target/x86_64-unknown-linux-musl/debug/kr
+
+  # Keys, words that stay with us, licence lines, and what the programs are built from.
+  rules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: scripts/check-headers.sh
+      - name: No internal words or addresses, in the files and the new commit messages
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          range="$BEFORE..HEAD"
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || range=HEAD
+          scripts/check-words.py "$range"
+      - name: Get the tools, checked against their published sums
+        run: |
+          cd "$RUNNER_TEMP"
+          get() { curl -fsSL -o tool.tar.gz "$1" && echo "$2  tool.tar.gz" | sha256sum -c - && tar -xzf tool.tar.gz; }
+          get https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          get https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz \
+            f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+          get https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          mkdir tools
+          mv gitleaks actionlint cargo-deny-*/cargo-deny tools/
+          echo "$PWD/tools" >>"$GITHUB_PATH"
+      - run: gitleaks git . --redact --no-banner
+      - run: cargo-deny check
+      - run: cargo-deny --manifest-path crates/kr-wire/Cargo.toml --config crates/kr-wire/deny.toml check licenses
+      - run: actionlint
+
+  # People from outside have signed CLA.md. cla.yml asks them and records it.
+  cla:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      # The script as it is on main, not as the pull request has it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, ref: "${{ github.event.pull_request.base.sha }}" }
+      - run: scripts/cla.sh check "$PULL"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ github.event.pull_request.number }}
+
+  check:
+    if: always()
+    needs: [rust, iphone, android, install, rules, cla]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Look for keys in every commit
-        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --no-banner
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
