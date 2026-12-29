@@ -4,7 +4,7 @@
 
 use super::attach::{self, Pending, Window};
 use super::{Hub, list, session};
-use crate::agents::{apps, no, quote};
+use crate::agents::{apps, no, plain, quote};
 use crate::hold;
 use crate::{paths, system};
 use kr_wire::{Got, TermSize, Why};
@@ -43,7 +43,7 @@ pub async fn start(
         None | Some("shell") => None,
         Some(app) => match apps::to_start(app) {
             // On Windows the shell that will read it isn't known yet, so it gets the line as it is.
-            Some(program) if cfg!(unix) && program.contains(['/', ' ']) => Some(quote(&program)),
+            Some(program) if cfg!(unix) && !plain(&program) => Some(quote(&program)),
             Some(program) => Some(program),
             // The shell knows its alias once it asks for the first line.
             None => match app.strip_prefix("alias/").filter(|name| hub.has_alias(name)) {

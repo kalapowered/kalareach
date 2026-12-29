@@ -20,6 +20,11 @@ pub fn typed(text: &str, paste: bool) -> Vec<u8> {
     }
 }
 
+/// Whether every shell reads a path or a word as it stands.
+pub fn plain(text: &str) -> bool {
+    text.chars().all(|c| c.is_alphanumeric() || "/._+-".contains(c))
+}
+
 /// A path or a word as the shell reads it back: a POSIX shell, or PowerShell on Windows.
 pub fn quote(text: &str) -> String {
     if cfg!(not(windows)) {

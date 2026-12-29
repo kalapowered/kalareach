@@ -10,7 +10,7 @@ mod palette;
 mod run;
 
 use crate::agents::aliases::Alias;
-use crate::agents::{self, apps, quote, quote_cmd, screen};
+use crate::agents::{self, apps, plain, quote, quote_cmd, screen};
 use crate::hub::Cx;
 use crate::paths;
 use crate::shell::SET_ASIDE;
@@ -127,7 +127,7 @@ impl Shell {
 
     /// The word that starts a program, which may be a path.
     fn start(&self, program: String) -> String {
-        if !program.contains(['/', '\\', ' ']) {
+        if plain(&program) {
             return program;
         }
         let quoted = self.quoted()(&program);

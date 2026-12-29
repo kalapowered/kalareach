@@ -29,7 +29,7 @@ pub use codex::Codex;
 pub use opencode::OpenCode;
 pub use screen::Screen;
 pub use shell::Shell;
-pub use typing::{mention, quote, quote_cmd, type_in, typed, with_files};
+pub use typing::{mention, plain, quote, quote_cmd, type_in, typed, with_files};
 
 use crate::hub::{Cx, Done, Hook};
 use crate::system::{self, Program};
