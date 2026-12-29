@@ -44,7 +44,7 @@ sh scripts/core-ios.sh
 cd apps/ios && xcodegen generate
 ```
 
-The Android app, with `ANDROID_NDK_HOME` set to NDK 28 or later:
+The Android app, with the Android SDK and `ANDROID_NDK_HOME` set to NDK 29:
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
