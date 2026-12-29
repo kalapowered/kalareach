@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.toArgb
@@ -70,6 +71,7 @@ import org.connectbot.terminal.Terminal
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.TerminalEmulatorFactory
 import to.kala.reach.R
+import to.kala.reach.design.Space
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
@@ -100,6 +102,8 @@ private const val LARGEST = 24f
 private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen {
     var size by mutableStateOf<TermSize?>(null)
     var drawn by mutableStateOf(false)
+    /** The connection that is up now has drawn. Until then what shows may be long out of date. */
+    var live by mutableStateOf(false)
     var gone by mutableStateOf(false)
     var link: RemoteTerminal? = null
     lateinit var emulator: TerminalEmulator
@@ -129,6 +133,7 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
         if (shown.isNotEmpty()) emulator.writeInput(shown)
         shows = true
         if (!drawn) onMain { drawn = true }
+        if (!live) onMain { live = true }
     }
 
     override fun size(size: TermSize) {
@@ -155,8 +160,9 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
 
     override fun ended() = onMain { gone = true }
 
+    /** Nothing is typed into a screen that was not seen. */
     fun type(bytes: ByteArray) {
-        link?.typeIn(bytes)
+        if (live) link?.typeIn(bytes)
     }
 }
 
@@ -219,6 +225,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
         // Only while the screen is in front: a shown session gets no push, and an answer from a
         // notification brings the connection up while the app is away.
         LifecycleStartEffect(remote) {
+            remote.live = false
             remote.link = model.core.terminal(ref.machine, ref.session, fits, remote)
             onStopOrDispose {
                 // The keyboard was for this terminal; it must not stay over the next screen. Asked
@@ -342,24 +349,29 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                         },
                     )
                 }
-                if (!remote.drawn) {
+                if (!remote.live) {
+                    // Over the picture from before, when there is one.
                     Text(
-                        stringResource(R.string.connecting_terminal), style = Type.secondary, color = p.inkThird,
-                        textAlign = TextAlign.Center,
+                        stringResource(R.string.connecting_terminal),
+                        if (remote.drawn) Modifier.background(p.tty).padding(Space.s) else Modifier,
+                        style = Type.secondary, color = p.inkThird, textAlign = TextAlign.Center,
                     )
                 }
             }
             ProblemLine(model)
-            KeyRow(
-                mods,
-                keyboard = keyboard,
-                send = remote::type,
-                key = { bits, code -> emulator.dispatchKey(bits, code) },
-                toggleKeyboard = {
-                    keyboard = !keyboard
-                    if (keyboard) focus.requestFocus()
-                },
-            )
+            // Dim while the keys type nothing.
+            Box(Modifier.alpha(if (remote.live) 1f else 0.4f)) {
+                KeyRow(
+                    mods,
+                    keyboard = keyboard,
+                    send = remote::type,
+                    key = { bits, code -> emulator.dispatchKey(bits, code) },
+                    toggleKeyboard = {
+                        keyboard = !keyboard
+                        if (keyboard) focus.requestFocus()
+                    },
+                )
+            }
         }
     }
 }
