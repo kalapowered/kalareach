@@ -17,7 +17,7 @@ use kr_wire::{Ask, Event, Session, SessionKind, SessionState};
 use send::{Out, Sealed};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::oneshot;
@@ -32,6 +32,10 @@ const DESK_WAIT: Duration = Duration::from_secs(10);
 const LONG_TURN: Duration = Duration::from_secs(30);
 /// While an ask is open: who has stopped looking, or has only now given a pass.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
+/// An agent says that it finished, and writes its last line just after.
+const LAST_LINE: Duration = Duration::from_secs(1);
+/// How many rung phones the record keeps.
+const RANG: usize = 1000;
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 const DAY: u64 = 24 * 60 * 60;
@@ -56,14 +60,14 @@ pub async fn run(hub: Arc<Hub>) {
     let Some(link) = hub.link().cloned() else { return };
     let new_phones = link.new_phones();
     let record = Some(paths::root().join("pushed.json"));
-    watch(Arc::new(Pusher { hub, out: send::Server::new(link), record }), new_phones).await;
+    watch(Arc::new(Pusher::new(hub, send::Server::new(link), record)), new_phones).await;
 }
 
 async fn watch<O: Out>(
     pusher: Arc<Pusher<O>>,
     mut new_phones: broadcast::Receiver<(String, String)>,
 ) {
-    let mut seen = Seen { asked: pusher.remembered(), ..Seen::default() };
+    let mut seen = Seen::default();
     let (now, mut changes) = pusher.hub.watch();
     pusher.catch_up(&mut seen, now);
     let mut pairing = true;
@@ -94,8 +98,6 @@ async fn watch<O: Out>(
 struct Seen {
     /// Asks that a task looks after. Dropping the sender tells it that the ask is over.
     open: HashMap<String, oneshot::Sender<()>>,
-    /// The last asks that were pushed. None rings twice.
-    asked: VecDeque<String>,
     /// Since when each session's turn runs.
     working: HashMap<String, u64>,
 }
@@ -103,7 +105,9 @@ struct Seen {
 struct Pusher<O> {
     hub: Arc<Hub>,
     out: O,
-    /// The file that keeps which asks rang, so that a restart doesn't ring them again.
+    /// Which phone rang for which ask. No phone rings twice for one.
+    rang: Mutex<VecDeque<(String, String)>>,
+    /// The file that keeps that over a restart.
     record: Option<PathBuf>,
 }
 
@@ -117,6 +121,12 @@ enum Done {
 }
 
 impl<O: Out> Pusher<O> {
+    fn new(hub: Arc<Hub>, out: O, record: Option<PathBuf>) -> Self {
+        let bytes = record.as_ref().and_then(|file| std::fs::read(file).ok());
+        let rang = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        Self { hub, out, rang: Mutex::new(rang), record }
+    }
+
     fn event(self: &Arc<Self>, seen: &mut Seen, event: Event) {
         match event {
             Event::Ask { ask } => self.asked(seen, ask),
@@ -146,28 +156,26 @@ impl<O: Out> Pusher<O> {
         if seen.open.contains_key(&ask.id) {
             return;
         }
-        // One that rang before a restart doesn't ring again, but still has to be taken back.
-        let ring = !seen.asked.contains(&ask.id);
-        if ring {
-            seen.asked.push_back(ask.id.clone());
-            if seen.asked.len() > 500 {
-                seen.asked.pop_front();
-            }
-            self.remember(&seen.asked);
-        }
         let (open, over) = oneshot::channel();
         seen.open.insert(ask.id.clone(), open);
-        tokio::spawn(self.clone().ask(ask, ring, over));
+        tokio::spawn(self.clone().ask(ask, over));
     }
 
-    fn remembered(&self) -> VecDeque<String> {
-        let bytes = self.record.as_ref().and_then(|file| std::fs::read(file).ok());
-        bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    fn rung(&self, ask: &str) -> HashSet<String> {
+        let rang = self.rang.lock().unwrap_or_else(PoisonError::into_inner);
+        rang.iter().filter(|(of, _)| of == ask).map(|(_, phone)| phone.clone()).collect()
     }
 
-    fn remember(&self, asked: &VecDeque<String>) {
+    /// Written only once our server has the push, so that one which never got out is tried again
+    /// after a restart.
+    fn remember(&self, ask: &str, phone: String) {
+        let mut rang = self.rang.lock().unwrap_or_else(PoisonError::into_inner);
+        rang.push_back((ask.to_owned(), phone));
+        if rang.len() > RANG {
+            rang.pop_front();
+        }
         let Some(file) = &self.record else { return };
-        let json = serde_json::to_vec(asked).expect("strings always serialise");
+        let json = serde_json::to_vec(&*rang).expect("strings always serialise");
         if let Err(error) = std::fs::write(file, json) {
             tracing::warn!("couldn't write {}: {error}", file.display());
         }
@@ -206,34 +214,34 @@ impl<O: Out> Pusher<O> {
     }
 
     /// Tells the phones, and takes it off them again when the ask is over.
-    async fn ask(self: Arc<Self>, ask: Ask, ring: bool, mut over: oneshot::Receiver<()>) {
-        if ring && self.at_desk(&ask.session) {
+    async fn ask(self: Arc<Self>, ask: Ask, mut over: oneshot::Receiver<()>) {
+        // The phones that have it, or are about to. After a restart some have it already.
+        let mut told = self.rung(&ask.id);
+        if told.is_empty() && self.at_desk(&ask.session) {
             tokio::select! {
                 () = sleep(DESK_WAIT) => {}
                 _ = &mut over => return,
             }
         }
         let shown = Arc::new(note::ask(&self.hub.machine(), &ask));
-        // The phones that have it, or are about to.
-        let mut told: HashSet<String> =
-            if ring { HashSet::new() } else { self.phones().into_iter().collect() };
         let mut ringing = JoinSet::new();
         loop {
-            if ring {
-                let looking = self.hub.lookers(&ask.session);
-                for phone in self.phones() {
-                    if !looking.contains(&phone) && told.insert(phone.clone()) {
-                        let push = self.clone().deliver(phone, shown.clone(), ask.id.clone(), ASK);
-                        ringing.spawn(push);
-                    }
+            let looking = self.hub.lookers(&ask.session);
+            for phone in self.phones() {
+                if !looking.contains(&phone) && told.insert(phone.clone()) {
+                    let push = self.clone().deliver(phone, shown.clone(), ask.id.clone(), ASK);
+                    ringing.spawn(push);
                 }
             }
             tokio::select! {
                 _ = &mut over => break,
                 () = sleep(LOOK_AGAIN) => {}
-                Some(Ok((phone, Done::No))) = ringing.join_next() => {
-                    told.remove(&phone);
-                }
+                Some(Ok((phone, done))) = ringing.join_next() => match done {
+                    Done::Yes => self.remember(&ask.id, phone),
+                    Done::No => {
+                        told.remove(&phone);
+                    }
+                },
             }
         }
         ringing.shutdown().await;
@@ -245,8 +253,10 @@ impl<O: Out> Pusher<O> {
     }
 
     async fn finished(self: Arc<Self>, session: Session, at: u64, failed: bool) {
-        if self.at_desk(&session.id) {
-            sleep(DESK_WAIT).await;
+        sleep(if self.at_desk(&session.id) { DESK_WAIT } else { LAST_LINE }).await;
+        let session = self.hub.session(&session.id).unwrap_or(session);
+        if !matches!(session.state, SessionState::Finished { at: now, .. } if now == at) {
+            return;
         }
         let shown = Arc::new(note::finished(&self.hub.machine(), &session, at, failed));
         let looking = self.hub.lookers(&session.id);
@@ -268,9 +278,10 @@ impl<O: Out> Pusher<O> {
     /// Somebody looked at the finished session, or the agent went on.
     fn superseded(&self, note: &Note) -> bool {
         note.what == NoteWhat::Finished
-            && self.hub.session(&note.session).is_some_and(|session| {
-                !matches!(session.state, SessionState::Finished { at, .. } if at == note.at)
-            })
+            && (self.hub.has_ended(&note.session)
+                || self.hub.session(&note.session).is_some_and(|session| {
+                    !matches!(session.state, SessionState::Finished { at, .. } if at == note.at)
+                }))
     }
 
     /// Hands one note for one phone to our server, again and again if that fails. `name` is what
@@ -306,7 +317,10 @@ impl<O: Out> Pusher<O> {
             };
             let push = Sealed { note: &sealed, id: &id, loud: kind.loud, ttl: kind.ttl };
             match self.out.push(&to.pass.pass, &push).await {
-                Ok(()) => return (phone, Done::Yes),
+                Ok(()) => {
+                    tracing::info!("a notification for {} went out", to.name);
+                    return (phone, Done::Yes);
+                }
                 Err(IntroError::Refused(410)) => {
                     self.out.gone(&to);
                     return (phone, Done::No);

@@ -517,7 +517,7 @@ impl Hub {
         }
     }
 
-    fn has_ended(&self, session: &str) -> bool {
+    pub fn has_ended(&self, session: &str) -> bool {
         self.state().ended.iter().any(|ended| ended == session)
     }
 

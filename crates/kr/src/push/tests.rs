@@ -100,7 +100,7 @@ impl Test {
             gone: Mutex::default(),
             sent: sender,
         });
-        let pusher = Arc::new(Pusher { hub: Hub::new(machine), out: fake.clone(), record });
+        let pusher = Arc::new(Pusher::new(Hub::new(machine), fake.clone(), record));
         let (new_phones, receiver) = broadcast::channel(4);
         tokio::spawn(watch(pusher.clone(), receiver));
         tokio::task::yield_now().await;
@@ -268,6 +268,23 @@ async fn an_ask_does_not_ring_again_after_a_restart_but_is_still_taken_back() {
     let push = after.next().await;
     assert!(!push.loud);
     assert_eq!(push.note.what, NoteWhat::Over { ask: "a1".into() });
+    std::fs::remove_file(record).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ask_whose_push_never_got_out_rings_after_a_restart() {
+    let name = format!("kr-unsent-{}.json", std::process::id());
+    let record = std::env::temp_dir().join(name);
+    let before = Test::with(&["p1"], Some(record.clone())).await;
+    let failures = std::iter::repeat_with(|| IntroError::Unreachable).take(10_000);
+    before.fake.failures.lock().unwrap().extend(failures);
+    let _ticket = before.pusher.hub.ask(ask("a1"));
+    sleep(Duration::from_secs(5)).await;
+
+    let mut after = Test::with(&["p1"], Some(record.clone())).await;
+    let _ticket = after.pusher.hub.ask(ask("a1"));
+    assert!(after.next().await.loud);
+    after.quiet().await;
     std::fs::remove_file(record).unwrap();
 }
 
