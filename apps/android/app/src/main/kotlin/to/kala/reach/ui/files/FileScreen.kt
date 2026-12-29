@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// A file from a machine: brought over, shown if it is a picture, text or a PDF, and handed to the
-// system to open, share or save.
+// A file from a machine: brought over, shown if it is a picture, a web page, text or a PDF, and
+// handed to the system to open, share or save.
 
 package to.kala.reach.ui.files
 
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.rounded.MoreVert
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -89,14 +92,22 @@ import java.io.File
 /** Text beyond this is left to another app. */
 private const val MOST_TEXT = 512 * 1024
 
+/** A page may carry its pictures in itself. */
+private const val MOST_PAGE = 8 * 1024 * 1024
+
 private sealed interface Shown {
     data class Picture(val file: File) : Shown
     data class Lines(val lines: List<String>) : Shown
     data class Pdf(val file: File) : Shown
+    data class Page(val html: String) : Shown
     data object Other : Shown
 }
 
-private fun look(file: File, mime: String): Shown = when {
+private fun isPage(name: String, mime: String) =
+    mime == "text/html" || name.endsWith(".html", ignoreCase = true) || name.endsWith(".htm", ignoreCase = true)
+
+private fun look(file: File, name: String, mime: String): Shown = when {
+    isPage(name, mime) && file.length() <= MOST_PAGE -> Shown.Page(file.readText())
     mime.startsWith("image/") && mime != "image/svg+xml" -> Shown.Picture(file)
     mime == "application/pdf" -> Shown.Pdf(file)
     else -> {
@@ -148,6 +159,10 @@ fun FileScreen(model: AppModel, machine: String, path: String, name: String, mim
         saveTo = null
     }
 
+    val shown by produceState<Shown?>(null, file) {
+        value = file?.let { withContext(Dispatchers.IO) { look(it, name, type) } }
+    }
+    var source by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(p.ground).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = Space.xxs), verticalAlignment = Alignment.CenterVertically) {
             IconAction(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back), { model.go(Go.Back) })
@@ -159,9 +174,30 @@ fun FileScreen(model: AppModel, machine: String, path: String, name: String, mim
                 )
             }
             file?.let { local ->
-                IconAction(Icons.Rounded.Download, stringResource(R.string.save_to_phone), { save.launch(name) })
-                IconAction(Icons.Rounded.OpenInNew, stringResource(R.string.open_with), { openWith(context, model, local, type) })
+                // A page has one thing more to offer, so what is used less goes into its menu.
+                val page = shown as? Shown.Page
+                if (page == null) {
+                    IconAction(Icons.Rounded.Download, stringResource(R.string.save_to_phone), { save.launch(name) })
+                    IconAction(Icons.Rounded.OpenInNew, stringResource(R.string.open_with), { openWith(context, model, local, type) })
+                }
                 IconAction(Icons.Rounded.IosShare, stringResource(R.string.share), { share(context, local, type) })
+                if (page != null) {
+                    Box {
+                        var menu by remember { mutableStateOf(false) }
+                        IconAction(Icons.Rounded.MoreVert, stringResource(R.string.more), { menu = true })
+                        DropdownMenu(menu, { menu = false }) {
+                            fun item(words: Int, act: () -> Unit) = @Composable {
+                                DropdownMenuItem({ Text(stringResource(words)) }, { menu = false; act() })
+                            }
+                            // A source of one endless line would take the phone long to lay out.
+                            if (page.html.length <= MOST_TEXT) {
+                                item(if (source) R.string.show_page else R.string.show_source) { source = !source }()
+                            }
+                            item(R.string.save_to_phone) { save.launch(name) }()
+                            item(R.string.open_with) { openWith(context, model, local, type) }()
+                        }
+                    }
+                }
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -180,9 +216,9 @@ fun FileScreen(model: AppModel, machine: String, path: String, name: String, mim
                     )
                 }
                 else -> {
-                    val shown by produceState<Shown?>(null, local) { value = withContext(Dispatchers.IO) { look(local, type) } }
                     when (val s = shown) {
                         null -> {}
+                        is Shown.Page -> if (source) Lines(remember(s) { s.html.split('\n') }) else PageView(s.html)
                         is Shown.Picture -> Picture(s.file, name)
                         is Shown.Lines -> Lines(s.lines)
                         is Shown.Pdf -> Pages(s.file, name)

@@ -151,6 +151,8 @@
     <string name="open_window">Open a window on the computer</string>
     <string name="window_opens">It opens on %1$s\'s screen</string>
     <string name="window_stays_out">It stays out of sight on %1$s</string>
+    <string name="show_source">Show the source</string>
+    <string name="show_page">Show the page</string>
     <string name="open_with">Open with</string>
     <string name="or_type_it">Or type its 8 characters.</string>
     <string name="page_didnt_load">The page didn’t load. Is the web app still running?</string>
