@@ -108,6 +108,7 @@ fn look(hub: &Hub, path: &[PathBuf], all: &[PathBuf]) {
             name: app.name.to_owned(),
             new: !seen.seen.contains(app.id),
             agent: app.agent,
+            hint: String::new(),
         })
         .collect();
     *lock(&COMMANDS) = commands;

@@ -215,5 +215,7 @@ fn button(id: &str, name: &str, hint: &str, does: Does, order: u32) -> PaletteCo
         icon: String::new(),
         does,
         order,
+        used: 0,
+        start: false,
     }
 }

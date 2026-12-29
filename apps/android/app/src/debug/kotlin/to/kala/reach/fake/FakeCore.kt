@@ -253,6 +253,8 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
             .filter { it.contains(like.removePrefix("~"), ignoreCase = true) }
     }
 
+    override fun openPalette(machine: String, session: String) = palette(machine, session)
+
     override fun palette(machine: String, session: String): List<PaletteEntry> {
         val commands = cards.firstOrNull { it.machine.id == machine }?.sessions?.firstOrNull { it.id == session }?.commands.orEmpty()
         fun entry(c: PaletteCommand) = PaletteEntry(c, c.id in pinned, c.id in hidden)

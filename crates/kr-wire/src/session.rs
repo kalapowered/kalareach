@@ -140,6 +140,10 @@ pub struct InstalledApp {
     /// A coding agent, so it comes before nano.
     #[serde(default)]
     pub agent: bool,
+    /// A few words about it for its button, or empty.
+    #[serde(default)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
+    pub hint: String,
 }
 
 /// Somebody who can control this machine.

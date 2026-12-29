@@ -21,7 +21,8 @@ final class Commands {
     init(model: AppModel, ref: SessionRef) {
         self.model = model
         self.ref = ref
-        reload()
+        // What was used since the last time takes its new place now, and not while this is shown.
+        entries = model.core.openPalette(machine: ref.machine, session: ref.session)
     }
 
     func reload() {

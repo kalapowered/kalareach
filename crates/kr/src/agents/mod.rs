@@ -205,6 +205,8 @@ pub fn button(id: &str, name: &str, hint: &str, icon: &str) -> PaletteCommand {
         icon: icon.to_owned(),
         does: Does::Run,
         order: 0,
+        used: 0,
+        start: false,
     }
 }
 

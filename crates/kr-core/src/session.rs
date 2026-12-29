@@ -171,12 +171,16 @@ pub struct Attachment {
 }
 
 /// A command with its place in this phone's palette. `Core::palette` gives the pinned ones first in
-/// the person's order, then by recent use, and the hidden ones last.
+/// the person's order, then the most used, and the hidden ones last.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct PaletteEntry {
     pub command: PaletteCommand,
     pub pinned: bool,
     pub hidden: bool,
+    /// It has a place in the row of buttons. A shell alias gets one only when it is pinned, was
+    /// used here, or the machine puts it at the start.
+    #[uniffi(default = true)]
+    pub row: bool,
 }
 
 #[uniffi::export(with_foreign)]

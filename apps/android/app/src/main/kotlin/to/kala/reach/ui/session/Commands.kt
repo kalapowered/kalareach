@@ -65,7 +65,8 @@ import uniffi.kr_wire.PaletteCommand
 
 @Stable
 class Commands(private val model: AppModel, val ref: SessionRef) {
-    var entries by mutableStateOf(model.core.palette(ref.machine, ref.session))
+    // What was used since the last time takes its new place now, and not while this is shown.
+    var entries by mutableStateOf(model.core.openPalette(ref.machine, ref.session))
         private set
 
     /** The command waiting for its line of text, or for one of its choices. */

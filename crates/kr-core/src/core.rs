@@ -251,7 +251,7 @@ impl Core {
         window: bool,
     ) -> Result<String, Trouble> {
         if let Some(app) = &app {
-            self.shared.model().order.used(&format!("start/{app}"), now());
+            self.shared.model().order.used(&format!("start/{app}"), 0, now());
         }
         let call = Call::Start { app, folder, window };
         match self.shared.call(&machine, call, Duration::from_secs(30)).await? {
@@ -398,7 +398,13 @@ impl Core {
         command: String,
         value: Option<String>,
     ) -> Result<(), Trouble> {
-        self.shared.model().order.used(&command, now());
+        {
+            let mut model = self.shared.model();
+            let session = model.machine(&machine).and_then(|r| r.session(&session));
+            let known = session.and_then(|s| s.commands.iter().find(|c| c.id == command));
+            let before = known.map_or(0, |known| known.used);
+            model.order.used(&command, before, now());
+        }
         self.shared.save_soon();
         if value.as_ref().is_some_and(|value| value.len() > LONGEST) {
             let text = "That is too long to send.".into();
@@ -436,6 +442,16 @@ impl Core {
 
     // The palette's order. Kept on this phone, by app.
 
+    /// For a screen that now shows the palette of a session: what was used since it was last
+    /// shown takes its new place.
+    pub fn open_palette(&self, machine: String, session: String) -> Vec<PaletteEntry> {
+        self.shared.model().order.open((machine.clone(), session.clone()), now());
+        self.shared.save_soon();
+        self.palette(machine, session)
+    }
+
+    /// The palette while it is on screen. Use doesn't move anything until the next
+    /// `open_palette`.
     pub fn palette(&self, machine: String, session: String) -> Vec<PaletteEntry> {
         let mut model = self.shared.model();
         let commands = model
@@ -443,7 +459,7 @@ impl Core {
             .and_then(|r| r.session(&session))
             .map(|s| s.commands.clone())
             .unwrap_or_default();
-        model.order.entries(&commands)
+        model.order.entries(&(machine, session), &commands)
     }
 
     pub fn pin(&self, command: String, pinned: bool) {

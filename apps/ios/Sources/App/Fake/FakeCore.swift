@@ -100,6 +100,7 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
 
     // MARK: Palette
 
+    func openPalette(machine: String, session: String) -> [PaletteEntry] { main { $0.palette(machine, session) } }
     func palette(machine: String, session: String) -> [PaletteEntry] { main { $0.palette(machine, session) } }
     func pin(command: String, pinned: Bool) { main { $0.pin(command, pinned) } }
     func movePin(command: String, to: UInt32) { main { $0.movePin(command, Int(to)) } }

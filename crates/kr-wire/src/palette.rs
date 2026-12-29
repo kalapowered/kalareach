@@ -21,6 +21,15 @@ pub struct PaletteCommand {
     /// The order before the person has used anything. Lower comes first.
     #[serde(default)]
     pub order: u32,
+    /// How often the person has used it already, as far as the machine knows, from the shell's
+    /// history say. 0 when unknown.
+    #[serde(default)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = 0))]
+    pub used: u32,
+    /// It goes next to the buttons that start a program.
+    #[serde(default)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub start: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
