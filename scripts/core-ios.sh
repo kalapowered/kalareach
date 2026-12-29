@@ -30,6 +30,7 @@ for header in "$work"/gen/*FFI.h; do
 done
 # What the library needs from iOS, so that the app has no linker settings of its own for it.
 sed -i '' 's/^}$/    link "resolv"\
+    link framework "Network"\
     link framework "SystemConfiguration"\
 }/' "$work/headers/kr_coreFFI/module.modulemap"
 
