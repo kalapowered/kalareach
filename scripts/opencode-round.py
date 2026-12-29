@@ -375,6 +375,21 @@ def question(r):
     r.idle()
 
 
+def own_words(r):
+    """A question answered in the person's own words."""
+    r.say(
+        "Use your question tool to ask me what to call the file, without suggesting any names. "
+        "Then reply with just the name that I gave, in capitals."
+    )
+    ask = r.asked("question")
+    asked = ask["what"]["questions"][0]
+    assert asked["free"], asked
+    reply = {"question": asked["id"], "choices": [], "text": "tamarind"}
+    r.answer(ask, {"is": "replies", "replies": [reply]})
+    r.wrote("TAMARIND")
+    r.idle()
+
+
 def files(r):
     """A file that the agent writes is in the conversation with its change."""
     before = len(r.items())
@@ -585,8 +600,8 @@ def killed(r):
 
 
 STEPS = [
-    talk, told, phone_allows, phone_denies, desk_allows, desk_shell, question, files, made, queue, stop, model, dialog,
-    restart_while_asked, new_and_resume, server_dies, quit, plain,
+    talk, told, phone_allows, phone_denies, desk_allows, desk_shell, question, own_words, files, made,
+    queue, stop, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
     left_from_phone, started_from_phone, killed,
 ]
 
