@@ -81,7 +81,9 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
         modifier = Modifier.semantics { paneTitle = title },
     ) {
         Column(Modifier.navigationBarsPadding().padding(horizontal = Space.page).testTag("needs-you")) {
-            Column(Modifier.weight(1f, fill = false).verticalScroll(key(open.id) { rememberScrollState() })) {
+            // A new picture of a screen starts at its top again, where its question is.
+            val picture = (open.ask.what as? AskWhat.InTerminal)?.seen
+            Column(Modifier.weight(1f, fill = false).verticalScroll(key(open.id, picture) { rememberScrollState() })) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                     Leaf()
                     val span = Words.span(res, now - open.ask.since.toLong())

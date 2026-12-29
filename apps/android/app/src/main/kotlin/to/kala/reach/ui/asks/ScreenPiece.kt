@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -43,7 +44,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import to.kala.reach.R
 import to.kala.reach.design.ButtonKind
@@ -58,6 +58,7 @@ import to.kala.reach.design.kala
 import to.kala.reach.design.pressable
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.OpenAsk
+import to.kala.reach.ui.session.addresses
 import to.kala.reach.ui.session.openLink
 import uniffi.kr_core.MenuChoice
 import uniffi.kr_core.menuChoices
@@ -77,6 +78,25 @@ internal fun menuHeadline(what: AskWhat): String? = (what as? AskWhat.InTerminal
     ?.takeIf { it.text.isNotBlank() && menuChoices(it.rows, it.keys).isNotEmpty() }?.text
 
 private val RULE = "─━═╌╭╮╰╯┌┐└┘├┤▔▁ -".toSet()
+
+/** The lines that frames are drawn with. A diff's "-" is not one of them. */
+private val FRAME = RULE - ' ' - '-'
+private const val SIDES = "│┃║"
+
+/** Keys that move about or back out. Every other key may say yes to what is on the screen. */
+private val MOVES = setOf("up", "down", "left", "right", "tab", "esc")
+
+/**
+ * The screen without the frames drawn around it. Its rows break where the card ends, so that nothing
+ * of them is off to the side, and a frame would break with them.
+ */
+private fun unframed(rows: List<String>): List<String> = rows
+    .filterNot { row -> row.any { it in FRAME } && row.all { it in FRAME || it in SIDES || it == ' ' } }
+    .map { row ->
+        val first = row.indexOfFirst { it != ' ' }
+        val inside = if (first >= 0 && row[first] in SIDES) row.replaceRange(first, first + 1, " ") else row
+        inside.trimEnd { it == ' ' || it in SIDES }
+    }
 
 /**
  * What stands above the menu, as words: the frames and rules drawn around them say nothing, and
@@ -137,7 +157,9 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
     var more by remember(open.id) { mutableStateOf(false) }
     val numbered = choices.isNotEmpty()
     val words = remember(what.rows, what.text, numbered) { if (numbered) wordsAbove(what.rows, what.text) else "" }
-    val read = reading(words)
+    val shown = remember(what.rows) { unframed(what.rows) }
+    // What has to be read before anything is taken: the words above a menu, or else the screen.
+    val read = reading(if (numbered) words else shown.joinToString("\n"))
     // The sheet lies over every screen, so it goes out of the way of a page that a link opens.
     val follow = { url: String ->
         if (!compact) model.putAside(open.id)
@@ -150,17 +172,17 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
     Column(Modifier.fillMaxWidth()) {
         // The words of a numbered menu are the headline above this.
         if (!numbered && what.text.isNotEmpty()) {
-            Text(
-                what.text, Modifier.padding(top = Space.xxs), style = Type.bodyStrong, maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(what.text, Modifier.padding(top = Space.xxs), style = Type.bodyStrong)
         }
         val screen = @Composable {
             val room = if (signsIn) 320.dp else if (compact) 176.dp else 240.dp
-            CodeBlock(Modifier.padding(top = Space.xs).fillMaxWidth().heightIn(max = room)) {
+            CodeBlock(Modifier.padding(top = Space.xs).fillMaxWidth().heightIn(max = room), scroll = false) {
                 ScreenRows(
-                    what.rows, Type.monoSmall, kala.blockDim, follow, Modifier.verticalScroll(down),
-                    softWrap = false,
+                    shown, Type.monoSmall, kala.blockDim, follow,
+                    if (numbered) Modifier.verticalScroll(down) else {
+                        Modifier.fadeTop(read.more).fadeBottom(read.scroll.canScrollForward)
+                            .verticalScroll(read.scroll).testTag("ask-rows")
+                    },
                 )
             }
         }
@@ -174,20 +196,24 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
                 color = kala.inkSecond,
             )
         }
-        if (!read.whole && read.long) {
+        val held = !read.whole && (numbered || what.keys.any { it !in MOVES })
+        if (held && read.long) {
             Text(
                 stringResource(R.string.scroll_up_first), Modifier.padding(top = Space.xs).testTag("ask-cut"),
                 style = Type.footnoteStrong, color = kala.amberText,
             )
         }
-        Column(Modifier.fillMaxWidth().padding(top = Space.xs).watched(still), Arrangement.spacedBy(Space.xs)) {
-            val press = { key: String -> if (still.counts()) model.press(open, key, what.seen) }
-            for (choice in choices) Choice(choice, enabled = !sending && read.whole) { press(choice.key) }
-            if (numbered && !more) {
-                TextAction(stringResource(R.string.more), { more = true }, Modifier.testTag("more-keys"), color = kala.inkSecond)
-            } else {
-                if (numbered) screen()
-                Keys(what.keys.filter { key -> choices.none { it.key == key } }, numbered, sending, read.whole, press)
+        // Made anew for a new picture: a finger that is already down on a button presses nothing.
+        key(what.seen, what.keys, what.rows) {
+            Column(Modifier.fillMaxWidth().padding(top = Space.xs).watched(still), Arrangement.spacedBy(Space.xs)) {
+                val press = { key: String -> if (still.counts()) model.press(open, key, what.seen) }
+                for (choice in choices) Choice(choice, !sending && read.whole, follow) { press(choice.key) }
+                if (numbered && !more) {
+                    TextAction(stringResource(R.string.more), { more = true }, Modifier.testTag("more-keys"), color = kala.inkSecond)
+                } else {
+                    if (numbered) screen()
+                    Keys(what.keys.filter { key -> choices.none { it.key == key } }, numbered, sending, read.whole, press)
+                }
             }
         }
         press?.refused?.let {
@@ -225,8 +251,9 @@ private fun Keys(
             // Under a menu's choices none stands out.
             kind = if (key == "enter" && !underMenu) ButtonKind.Primary else ButtonKind.Quiet,
             height = 48.dp,
-            // Enter and Space take the choice that is marked, so they wait as the choices do.
-            enabled = !sending && (read || key != "enter" && key != "space"),
+            // Enter and Space take the choice that is marked, and a digit or a letter is an answer:
+            // they wait as the choices do.
+            enabled = !sending && (read || key in MOVES),
         )
         for (key in keys.filter { key -> key !in ENDS && ARROWS.none { it.first == key } }) Key(key, key)
         val arrows = ARROWS.filter { it.first in keys }
@@ -247,7 +274,9 @@ private fun Keys(
 
 /** A choice of the menu, by its words; it presses the digit that stands before it on the screen. */
 @Composable
-private fun Choice(choice: MenuChoice, enabled: Boolean, choose: () -> Unit) {
+private fun Choice(choice: MenuChoice, enabled: Boolean, follow: (String) -> Unit, choose: () -> Unit) {
+    // An address or a code said about a choice stands beside its button: a tap on it answers nothing.
+    val apart = addresses(choice.detail).isNotEmpty() || oneTimeCode(choice.detail) != null
     Column(
         Modifier
             .fillMaxWidth()
@@ -259,6 +288,12 @@ private fun Choice(choice: MenuChoice, enabled: Boolean, choose: () -> Unit) {
         Arrangement.Center,
     ) {
         Text(choice.label, style = Type.secondaryStrong, color = if (enabled) kala.ink else kala.inkThird)
-        if (choice.detail.isNotEmpty()) Text(choice.detail, style = Type.footnote, color = kala.inkSecond)
+        if (choice.detail.isNotEmpty() && !apart) Text(choice.detail, style = Type.footnote, color = kala.inkSecond)
+    }
+    if (apart) {
+        ScreenRows(
+            listOf(choice.detail), Type.footnote, kala.inkSecond, follow,
+            Modifier.padding(horizontal = Space.s), color = kala.inkSecond,
+        )
     }
 }
