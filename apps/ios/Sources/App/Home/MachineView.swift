@@ -61,6 +61,9 @@ struct MachineView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Space.page - Space.m)
+            // A row's corners are round and cut what stands in them.
+            .padding(.top, Space.xxs)
+            .padding(.bottom, Space.s)
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.ground)
             .listSectionSeparator(.hidden)
