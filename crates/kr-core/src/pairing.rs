@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
+use crate::account;
 use crate::model::Record;
 use crate::push;
 use crate::shared::Shared;
@@ -27,7 +28,7 @@ pub trait PairListener: Send + Sync {
 
 /// Writes down a machine that this phone is about to be paired with, and gives what was there and
 /// whether it is safely written.
-fn keep(shared: &Shared, paired: &Paired) -> (Option<Record>, bool) {
+pub(crate) fn keep(shared: &Shared, paired: &Paired) -> (Option<Record>, bool) {
     let id = paired.machine.to_string();
     // A machine that is paired again drops what it had for the old pairing.
     shared.push.lost(&shared.folder, &id);
@@ -92,6 +93,7 @@ pub(crate) async fn pair(
                 }
             });
             drop(connect);
+            account::let_in_again(&shared, &id);
             listener.step(PairStep::Done { machine: id.clone(), name: paired.name });
             push::retry(&shared);
             Ok(id)
@@ -135,7 +137,7 @@ impl Drop for Connect<'_> {
     }
 }
 
-fn connect(shared: &Arc<Shared>, machine: &str, name: &str) {
+pub(crate) fn connect(shared: &Arc<Shared>, machine: &str, name: &str) {
     shared.not_leaving(machine);
     shared.name_machine(machine, name);
     shared.start_remote(machine);

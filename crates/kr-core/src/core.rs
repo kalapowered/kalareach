@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
+use crate::account;
 use crate::calls::{Done, Waiting};
 use crate::direct;
 use crate::machines::{MachineCard, MachineLink, MachinesListener, MachinesNews, Watch};
@@ -82,7 +83,7 @@ pub(crate) fn running() -> Option<Arc<Shared>> {
 /// One for the whole app.
 #[derive(uniffi::Object)]
 pub struct Core {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     changed_network: Arc<Notify>,
     runtime: Option<Runtime>,
 }
@@ -127,6 +128,7 @@ impl Core {
                 theirs.network_changed().await;
             }
         });
+        shared.handle.spawn(account::keep_fresh(shared.clone()));
         Ok(Arc::new(Core { shared, changed_network, runtime: Some(runtime) }))
     }
 
@@ -198,6 +200,7 @@ impl Core {
     pub async fn remove_machine(&self, machine: String) -> Result<(), Trouble> {
         let shared = self.shared.clone();
         self.on_runtime(async move {
+            account::removed_here(&shared, &machine);
             shared.remove_machine(&machine)?;
             push::forget(&shared, &machine).await;
             Ok(())
@@ -554,7 +557,7 @@ impl Core {
     }
 
     /// Runs on the core's own threads, and stops if the app stops waiting.
-    async fn on_runtime<T: Send + 'static>(
+    pub(crate) async fn on_runtime<T: Send + 'static>(
         &self,
         work: impl Future<Output = Result<T, Trouble>> + Send + 'static,
     ) -> Result<T, Trouble> {

@@ -2,6 +2,7 @@
 
 //! What the core's parts share, and what the machines' messages change.
 
+use crate::account::{self, Account};
 use crate::calls::{Done, Waiting};
 use crate::core::CoreSetup;
 use crate::goodbye;
@@ -81,6 +82,7 @@ pub(crate) struct Shared {
     pub push: Push,
     /// Whether the app draws its terminal dark, once it has said.
     dark: Mutex<Option<bool>>,
+    pub account: Account,
     model: Mutex<Model>,
     remotes: Mutex<HashMap<String, Remote>>,
     leaving: Mutex<Vec<(String, String)>>,
@@ -133,6 +135,7 @@ impl Shared {
         let shared = Arc::new(Shared {
             push: Push::new(&folder),
             dark: Mutex::default(),
+            account: Account::load(&folder, &secrets),
             setup,
             folder,
             secrets,
@@ -413,11 +416,26 @@ impl Shared {
     // What machines say.
 
     pub(crate) fn welcomed(self: &Arc<Self>, machine: &str, welcome: Event) {
-        let Event::Welcome { pairing, machine: mut info, mut sessions, mut asks, apps, .. } =
-            welcome
+        let Event::Welcome {
+            pairing,
+            machine: mut info,
+            mut sessions,
+            mut asks,
+            apps,
+            removals,
+            ..
+        } = welcome
         else {
             return;
         };
+        let shared = self.clone();
+        self.handle.spawn(async move {
+            // What was removed there, and what that computer still has to hear from here.
+            for removal in &removals {
+                account::obey(&shared, removal).await;
+            }
+            account::deliver(&shared).await;
+        });
         info.name = plain_name(&info.name, "Computer");
         once(&mut sessions, |session| &session.id);
         once(&mut asks, |ask| &ask.id);

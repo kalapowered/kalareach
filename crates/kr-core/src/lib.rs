@@ -6,6 +6,7 @@
 //! A screen starts a watch with a listener and gets whole values, on a thread of the core's own. It
 //! keeps the [`Watch`] and drops it when it goes away.
 
+mod account;
 #[cfg(target_os = "android")]
 mod android;
 mod calls;
@@ -32,6 +33,9 @@ mod trouble;
 mod web;
 
 pub use crate::core::{Core, CoreSetup, SecretStore, Unreadable};
+pub use account::{
+    AccountCard, AccountDevice, AccountListener, AccountWatch, JoinListener, JoinStep, Joining,
+};
 pub use machines::{MachineCard, MachineLink, MachinesListener, Watch};
 pub use pairing::{PairListener, PairStep};
 pub use push::{OpenedNote, PushToken, answer_from_push, open_note};

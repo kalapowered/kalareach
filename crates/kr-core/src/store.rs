@@ -3,6 +3,7 @@
 //! What stays between starts: small files in the app's folder, and secrets in the Keychain or the
 //! Keystore. Nothing from a terminal goes into either.
 
+use crate::account::Signed;
 use crate::core::SecretStore;
 use crate::trouble::Trouble;
 use kr_net::iroh::SecretKey;
@@ -134,6 +135,7 @@ pub(crate) struct KeptPhone {
 const KEY: &str = "key";
 const MACHINES: &str = "machines";
 const PHONE: &str = "phone";
+const ACCOUNT: &str = "account";
 
 #[derive(Clone)]
 pub(crate) struct Secrets {
@@ -208,6 +210,21 @@ impl Secrets {
             self.save(MACHINES, serde_json::to_vec(&new).expect("plain data"))?;
         }
         Ok(())
+    }
+
+    /// The sign-in, if there is one.
+    pub(crate) fn account(&self) -> Result<Option<Signed>, Trouble> {
+        Ok(self.load(ACCOUNT)?.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
+    }
+
+    pub(crate) fn set_account(&self, signed: Option<&Signed>) -> Result<(), Trouble> {
+        match signed {
+            Some(signed) => self.save(ACCOUNT, serde_json::to_vec(signed).expect("plain data")),
+            None => {
+                self.keep.delete(ACCOUNT.into());
+                Ok(())
+            }
+        }
     }
 
     pub(crate) fn phone(&self) -> Result<Option<KeptPhone>, Trouble> {
