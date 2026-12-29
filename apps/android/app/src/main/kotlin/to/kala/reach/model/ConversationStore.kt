@@ -19,6 +19,7 @@ import uniffi.kr_core.Trouble
 import uniffi.kr_wire.Item
 import uniffi.kr_wire.ScreenText
 import uniffi.kr_wire.Session
+import uniffi.kr_wire.SessionKind
 import uniffi.kr_wire.When
 import java.io.File
 import java.util.UUID
@@ -248,8 +249,14 @@ class ConversationStore(
     /** How many of the chosen files have no name yet, so that a message can't leave without them. */
     var naming by mutableIntStateOf(0)
 
+    /** What is typed into a full-screen program goes as it is: spaces and new lines count there. */
+    private val asTyped get() = session?.kind == SessionKind.SCREEN
+
     val canSend: Boolean
-        get() = !uploading && naming == 0 && (draft.isNotBlank() || files.any { it.state is PendingFile.State.Ready })
+        get() {
+            val words = if (asTyped) draft.isNotEmpty() else draft.isNotBlank()
+            return !uploading && naming == 0 && (words || files.any { it.state is PendingFile.State.Ready })
+        }
 
     /** For what goes on when the screen is gone. */
     fun launch(work: suspend CoroutineScope.() -> Unit) {
@@ -262,7 +269,7 @@ class ConversationStore(
         if (!canSend) return false
         val gone = files.filter { it.state is PendingFile.State.Ready }
         val attached = gone.map { (it.state as PendingFile.State.Ready).attachment }
-        val text = draft.trim()
+        val text = if (asTyped) draft else draft.trim()
         draft = ""
         files.removeAll(gone)
         core.say(ref.machine, ref.session, front, text, attached, how)
