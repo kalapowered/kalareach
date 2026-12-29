@@ -103,6 +103,7 @@ pub fn restart() -> std::io::Error {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        crate::system::let_sleep();
         std::process::Command::new(paths::bin()).arg("main").exec()
     }
     #[cfg(windows)]

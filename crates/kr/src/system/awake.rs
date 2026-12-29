@@ -4,10 +4,27 @@
 //! ends by itself when the main process does, so a crash never leaves the computer awake for good.
 
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 #[cfg(target_os = "linux")]
 use std::{fs, time::Duration};
 
 const WHY: &str = "So that your phone can reach this computer";
+
+/// The tool that runs, for a restart that doesn't get to drop its `Awake`. 0 when there is none.
+static TOOL: AtomicU32 = AtomicU32::new(0);
+
+/// Ends the tool, just before this process becomes another version of `kr`. A Mac's tool waits for
+/// the number of this process, which stays the same, so it would hold on for ever.
+pub fn let_sleep() {
+    let tool = TOOL.swap(0, Ordering::SeqCst);
+    if tool != 0 {
+        // SAFETY: plain system calls on a child of ours that nothing has waited for.
+        unsafe {
+            libc::kill(tool as libc::pid_t, libc::SIGKILL);
+            libc::waitpid(tool as libc::pid_t, std::ptr::null_mut(), 0);
+        }
+    }
+}
 
 /// Keeps the machine awake while this is alive.
 pub struct Awake {
@@ -25,12 +42,18 @@ impl Awake {
     pub fn holds(&mut self) -> bool {
         #[cfg(target_os = "linux")]
         self.gnome.tell();
-        matches!(self.tool.try_wait(), Ok(None))
+        let holds = matches!(self.tool.try_wait(), Ok(None));
+        if !holds {
+            // It has been waited for, so its number may be another's by now.
+            TOOL.store(0, Ordering::SeqCst);
+        }
+        holds
     }
 }
 
 impl Drop for Awake {
     fn drop(&mut self) {
+        TOOL.store(0, Ordering::SeqCst);
         end(&mut self.tool);
         #[cfg(target_os = "linux")]
         if let Some(windows) = &mut self.windows {
@@ -170,8 +193,10 @@ pub fn keep_awake(on_battery: bool) -> Option<Awake> {
         return None;
     };
     tool.stdout(Stdio::null()).stderr(Stdio::null());
+    let tool = tool.spawn().ok()?;
+    TOOL.store(tool.id(), Ordering::SeqCst);
     Some(Awake {
-        tool: tool.spawn().ok()?,
+        tool,
         #[cfg(target_os = "linux")]
         gnome: Gnome::default(),
         #[cfg(target_os = "linux")]

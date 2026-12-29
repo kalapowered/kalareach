@@ -25,6 +25,8 @@ mod wsl;
 #[cfg(windows)]
 use windows::owned;
 
+#[cfg(unix)]
+pub use awake::let_sleep;
 #[cfg(target_os = "linux")]
 pub use awake::login_screen_sleeps;
 pub use awake::{Awake, keep_awake, on_battery_now};
