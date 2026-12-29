@@ -120,7 +120,8 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
         return stream.refuse(JoinRefused::NotWaiting).await;
     };
     // Nothing of this `kr pair` is spent on a stranger: the account has to be named first.
-    let Join::Start { account, .. } = &first else { return };
+    let Join::Start { account, check: shows, .. } = &first else { return };
+    let shows = *shows;
     if *account != signed.account || connection.remote_id() == link.inner.key.public() {
         return stream.refuse(JoinRefused::NotWaiting).await;
     }
@@ -131,6 +132,14 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
     let Some((news, mut answers)) = link.inner.pairing.take_comparison() else {
         return stream.refuse(JoinRefused::NotWaiting).await;
     };
+    // A bare yes would let in whoever asked first, so an app that shows no digits to type isn't
+    // added this way.
+    if !shows {
+        let text = "That phone's KalaReach is too old to be added this way. Update it, \
+                    or scan the code that kr pair shows.";
+        let _ = news.send(PairNews::Failed { text: text.to_owned() }).await;
+        return stream.refuse(JoinRefused::NotWaiting).await;
+    }
     let machine = link.inner.hub.machine();
     let me = Me {
         account: signed.account,
@@ -144,7 +153,14 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
         let asked = PairNews::Compare { digits: comparison.digits.clone() };
         news.send(asked).await.map_err(|_| JoinError::No)?;
         shown = true;
-        let mine = yes(&mut answers, &news);
+        // The phone says yes when its person tapped the number, and shows the two digits then.
+        tokio::select! {
+            theirs = comparison.theirs() => theirs?,
+            () = news.closed() => return Err(JoinError::No),
+        }
+        news.send(PairNews::Type).await.map_err(|_| JoinError::No)?;
+        let check = comparison.check.clone();
+        let mine = async { typed(&mut answers, &news).await == check };
         comparison.agree(mine).await?;
         Ok::<Comparison, JoinError>(comparison)
     });
@@ -156,7 +172,11 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
                 _ if !shown => {
                     "A phone started to add this computer and stopped before any digits."
                 }
-                JoinError::No => "You said no, so the phone wasn't added.",
+                JoinError::No => {
+                    "Those aren't the two digits on your phone, so nothing was added. If your \
+                     phone showed none, somebody else asked: change the password of your mail \
+                     and type kr sign-out."
+                }
                 JoinError::Declined => "The phone showed other digits, or was told no.",
                 _ => "The phone stopped answering, so it wasn't added.",
             };
@@ -196,10 +216,10 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
     comparison.stream.finish().await;
 }
 
-/// What the person typed. No if `kr pair` closed first.
-async fn yes(answers: &mut mpsc::Receiver<bool>, news: &mpsc::Sender<PairNews>) -> bool {
+/// What the person typed. Nothing if `kr pair` closed first.
+async fn typed(answers: &mut mpsc::Receiver<String>, news: &mpsc::Sender<PairNews>) -> String {
     tokio::select! {
-        yes = answers.recv() => yes.unwrap_or(false),
-        () = news.closed() => false,
+        typed = answers.recv() => typed.unwrap_or_default(),
+        () = news.closed() => String::new(),
     }
 }

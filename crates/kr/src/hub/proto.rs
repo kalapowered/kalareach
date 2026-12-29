@@ -56,9 +56,9 @@ pub enum ToMain {
     },
     /// A code for a new phone, and what happens with it.
     Pair,
-    /// During `Pair`: what the person typed about the digits.
+    /// During `Pair`: the two digits that the person typed from the phone.
     Confirm {
-        yes: bool,
+        digits: String,
     },
     /// Mails a code to this address.
     SignIn {

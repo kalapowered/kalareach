@@ -36,14 +36,14 @@ fn paired() -> anyhow::Result<ExitCode> {
     std::thread::spawn(move || {
         while let Ok(FromMain::Pair { news }) = main.recv() {
             let Ok(news) = serde_json::from_value::<link::PairNews>(news) else { continue };
-            let asks = matches!(news, link::PairNews::Compare { .. });
+            let asks = matches!(news, link::PairNews::Type);
             if send.blocking_send(news).is_err() {
                 break;
             }
             // The person answers first: the connection takes one side at a time.
             if asks {
-                let Some(yes) = said.blocking_recv() else { break };
-                if main.send(&ToMain::Confirm { yes }).is_err() {
+                let Some(digits) = said.blocking_recv() else { break };
+                if main.send(&ToMain::Confirm { digits }).is_err() {
                     break;
                 }
             }

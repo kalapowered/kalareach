@@ -96,7 +96,7 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
     DisposableEffect(request) { onDispose { joining?.stop() } }
     // While numbers show, nothing comes up over them and nothing behind them can be read: a name
     // there, or in a notification, could have a number written into it.
-    val comparing = step is JoinStep.Pick || step is JoinStep.Confirming
+    val comparing = step is JoinStep.Pick || step is JoinStep.Confirming || step is JoinStep.Digits
     DisposableEffect(comparing) {
         Notifications.quiet = comparing
         onDispose { Notifications.quiet = false }
@@ -177,6 +177,12 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
                     Title(stringResource(if (computer) R.string.now_say_yes else R.string.now_tap_it, other))
                     Note(stringResource(if (computer) R.string.type_y_there else R.string.same_number))
                     CircularProgressIndicator(color = kala.sageText)
+                    Cancel(::close)
+                }
+                is JoinStep.Digits -> {
+                    Title(stringResource(R.string.type_this_on, now.computer))
+                    Text(now.digits, Modifier.testTag("digits"), style = Type.mono.copy(fontSize = 64.sp))
+                    Note(stringResource(R.string.asks_for_digits))
                     Cancel(::close)
                 }
                 is JoinStep.Done -> {

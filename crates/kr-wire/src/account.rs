@@ -17,6 +17,8 @@ pub const MAX_JOIN_FRAME: usize = 16 * 1024;
 pub const COMMIT_LABEL: &[u8] = b"kalareach-join-1 commit";
 /// What the six digits are hashed from, before a 0x00 byte and the values.
 pub const NUMBER_LABEL: &[u8] = b"kalareach-join-1 number";
+/// The two digits that a phone shows after its person tapped the number, to type at a computer.
+pub const CHECK_LABEL: &[u8] = b"kalareach-join-1 check";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "join", rename_all = "snake_case")]
@@ -28,6 +30,9 @@ pub enum Join {
         system: String,
         /// SHA-256 over the dialler's nonce and both keys, base64url.
         commit: String,
+        /// It shows the two check digits after the right number.
+        #[serde(default)]
+        check: bool,
     },
     Nonce {
         /// 32 random bytes, base64url.
@@ -37,6 +42,9 @@ pub enum Join {
         /// From a computer: the id that the pairing will have.
         #[serde(default)]
         pairing: String,
+        /// From a computer: it asks for the phone's two check digits.
+        #[serde(default)]
+        check: bool,
     },
     Reveal {
         nonce: String,

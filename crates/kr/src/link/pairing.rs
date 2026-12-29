@@ -44,10 +44,12 @@ pub enum PairNews {
         #[serde(default)]
         account: Option<String>,
     },
-    /// A phone of the account wants in: the person compares digits and says yes or no.
+    /// A phone of the account wants in: the person taps these digits on it.
     Compare {
         digits: String,
     },
+    /// They have, and the phone shows two more for the person to type here.
+    Type,
     /// The comparison ended without the phone.
     Failed {
         text: String,
@@ -90,7 +92,7 @@ enum Heard {
     Wrong { left: u8 },
 }
 
-pub type Comparing = (mpsc::Sender<PairNews>, mpsc::Receiver<bool>);
+pub type Comparing = (mpsc::Sender<PairNews>, mpsc::Receiver<String>);
 
 #[derive(Default)]
 pub struct Pairing {
@@ -123,7 +125,7 @@ impl Pairing {
     }
 
     /// The one comparison of the `kr pair` that waits now, if it hasn't had it. Each has its own
-    /// answers, so that a yes is only ever about the digits of the terminal it was typed in.
+    /// answers, so that what is typed is only ever about the digits of the terminal it was typed in.
     pub fn take_comparison(&self) -> Option<Comparing> {
         lock(&self.comparing).take().filter(|(news, _)| !news.is_closed())
     }
@@ -216,7 +218,7 @@ pub fn code_tried() -> Option<u64> {
 }
 
 /// Shows codes until a phone pairs or nobody listens any more.
-pub async fn show(link: Link, news: mpsc::Sender<PairNews>, answers: mpsc::Receiver<bool>) {
+pub async fn show(link: Link, news: mpsc::Sender<PairNews>, answers: mpsc::Receiver<String>) {
     link.inner.pairing.open.fetch_add(1, Ordering::Relaxed);
     *lock(&link.inner.pairing.comparing) = Some((news.clone(), answers));
     link.inner.net.wake();

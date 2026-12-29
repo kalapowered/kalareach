@@ -7,7 +7,7 @@ use crate::{Frames, plain_name, send};
 use data_encoding::BASE64URL_NOPAD;
 use iroh::EndpointId;
 use iroh::endpoint::{Connection, SendStream};
-use kr_wire::{COMMIT_LABEL, Grant, Join, JoinRefused, MAX_JOIN_FRAME, NUMBER_LABEL};
+use kr_wire::{CHECK_LABEL, COMMIT_LABEL, Grant, Join, JoinRefused, MAX_JOIN_FRAME, NUMBER_LABEL};
 use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::time::Duration;
@@ -88,6 +88,10 @@ impl Stream {
 pub struct Comparison {
     pub stream: Stream,
     pub digits: String,
+    /// Two more digits of the same exchange, which a phone shows and a computer asks for.
+    pub check: String,
+    /// The other side takes part in that: it shows them, or asks for them.
+    pub their_check: bool,
     pub their_key: EndpointId,
     pub their_name: String,
     pub their_system: String,
@@ -97,6 +101,17 @@ pub struct Comparison {
 }
 
 impl Comparison {
+    /// Waits until the other side's person said yes.
+    pub async fn theirs(&mut self) -> Result<(), JoinError> {
+        if !self.their_yes {
+            match self.stream.next().await? {
+                Join::Yes => self.their_yes = true,
+                _ => return Err(JoinError::Broken),
+            }
+        }
+        Ok(())
+    }
+
     /// Waits for my person's answer while the other side can still say no or hang up, says it, and
     /// returns once both sides said yes.
     pub async fn agree(&mut self, mine: impl Future<Output = bool>) -> Result<(), JoinError> {
@@ -117,13 +132,7 @@ impl Comparison {
             return Err(JoinError::No);
         }
         self.stream.send(&Join::Yes).await?;
-        if !self.their_yes {
-            match self.stream.next().await? {
-                Join::Yes => self.their_yes = true,
-                _ => return Err(JoinError::Broken),
-            }
-        }
-        Ok(())
+        self.theirs().await
     }
 }
 
@@ -138,14 +147,17 @@ pub async fn dial(
     let mine = random()?;
     let commit = BASE64URL_NOPAD.encode(&commit(&about.account, me, them, &mine));
     let Me { account, name, system } = about.clone();
-    stream.send(&Join::Start { account, name, system, commit }).await?;
-    let Join::Nonce { nonce, name, system, pairing } = stream.next().await? else {
+    stream.send(&Join::Start { account, name, system, commit, check: true }).await?;
+    let Join::Nonce { nonce, name, system, pairing, check } = stream.next().await? else {
         return Err(JoinError::Broken);
     };
     let theirs = decode(&nonce)?;
     stream.send(&Join::Reveal { nonce: BASE64URL_NOPAD.encode(&mine) }).await?;
+    let (digits, check_digits) = digits(&about.account, me, them, &mine, &theirs);
     Ok(Comparison {
-        digits: digits(&about.account, me, them, &mine, &theirs),
+        digits,
+        check: check_digits,
+        their_check: check,
         stream,
         their_key: them,
         their_name: plain_name(&name, "Computer"),
@@ -164,7 +176,7 @@ pub async fn answer(
     pairing: &str,
 ) -> Result<Comparison, JoinError> {
     let them = stream.connection.remote_id();
-    let Join::Start { account, name, system, commit: committed } = start else {
+    let Join::Start { account, name, system, commit: committed, check } = start else {
         return Err(JoinError::Broken);
     };
     if account != about.account || them == me {
@@ -178,6 +190,8 @@ pub async fn answer(
             name: about.name.clone(),
             system: about.system.clone(),
             pairing: pairing.to_owned(),
+            // Only a computer has a pairing to give, and it asks.
+            check: !pairing.is_empty(),
         })
         .await?;
     let Join::Reveal { nonce } = stream.next().await? else { return Err(JoinError::Broken) };
@@ -186,8 +200,11 @@ pub async fn answer(
         stream.refuse(JoinRefused::Refused).await;
         return Err(JoinError::Broken);
     }
+    let (digits, check_digits) = digits(&account, them, me, &theirs, &mine);
     Ok(Comparison {
-        digits: digits(&account, them, me, &theirs, &mine),
+        digits,
+        check: check_digits,
+        their_check: check,
         stream,
         their_key: them,
         their_name: plain_name(&name, "Phone"),
@@ -249,19 +266,24 @@ fn commit(account: &str, dialled: EndpointId, answered: EndpointId, mine: &[u8; 
     context.finish().as_ref().to_vec()
 }
 
+/// The six digits that are compared, and the two check digits.
 fn digits(
     account: &str,
     dialled: EndpointId,
     answered: EndpointId,
     first: &[u8; 32],
     second: &[u8; 32],
-) -> String {
-    let mut context = hash(NUMBER_LABEL, account, dialled, answered);
-    context.update(first);
-    context.update(second);
-    let digest = context.finish();
-    let start: [u8; 8] = digest.as_ref()[..8].try_into().expect("a digest is longer");
-    format!("{:06}", u64::from_be_bytes(start) % 1_000_000)
+) -> (String, String) {
+    let number = |label: &[u8]| {
+        let mut context = hash(label, account, dialled, answered);
+        context.update(first);
+        context.update(second);
+        let digest = context.finish();
+        let start: [u8; 8] = digest.as_ref()[..8].try_into().expect("a digest is longer");
+        u64::from_be_bytes(start)
+    };
+    let six = format!("{:06}", number(NUMBER_LABEL) % 1_000_000);
+    (six, format!("{:02}", number(CHECK_LABEL) % 100))
 }
 
 #[cfg(test)]
@@ -274,16 +296,18 @@ mod tests {
     fn the_digits_are_what_the_page_says() {
         let key = |seed| SecretKey::from_bytes(&[seed; 32]).public();
         let account = "0123456789abcdef0123456789abcdef";
-        let shown = digits(account, key(1), key(2), &[3; 32], &[4; 32]);
-        let mut bytes = b"kalareach-join-1 number\0".to_vec();
-        bytes.extend_from_slice(account.as_bytes());
-        for part in [key(1).as_bytes(), key(2).as_bytes(), &[3; 32], &[4; 32]] {
-            bytes.extend_from_slice(part);
-        }
-        let digest = digest::digest(&digest::SHA256, &bytes);
-        let number =
-            u64::from_be_bytes(digest.as_ref()[..8].try_into().expect("eight")) % 1_000_000;
-        assert_eq!(shown, format!("{number:06}"));
-        assert_ne!(shown, digits(account, key(2), key(1), &[3; 32], &[4; 32]));
+        let (shown, check) = digits(account, key(1), key(2), &[3; 32], &[4; 32]);
+        let number = |label: &str| {
+            let mut bytes = format!("kalareach-join-1 {label}\0").into_bytes();
+            bytes.extend_from_slice(account.as_bytes());
+            for part in [key(1).as_bytes(), key(2).as_bytes(), &[3; 32], &[4; 32]] {
+                bytes.extend_from_slice(part);
+            }
+            let digest = digest::digest(&digest::SHA256, &bytes);
+            u64::from_be_bytes(digest.as_ref()[..8].try_into().expect("eight"))
+        };
+        assert_eq!(shown, format!("{:06}", number("number") % 1_000_000));
+        assert_eq!(check, format!("{:02}", number("check") % 100));
+        assert_ne!(shown, digits(account, key(2), key(1), &[3; 32], &[4; 32]).0);
     }
 }

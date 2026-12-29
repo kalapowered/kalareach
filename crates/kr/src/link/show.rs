@@ -23,7 +23,10 @@ pub fn can_show() -> bool {
 
 /// Draws the code and waits. `say` takes the person's yes or no when a phone of their account
 /// compares digits.
-pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>, say: mpsc::Sender<bool>) -> ExitCode {
+pub async fn show_pairing(
+    mut news: mpsc::Receiver<PairNews>,
+    say: mpsc::Sender<String>,
+) -> ExitCode {
     if !can_show() {
         eprintln!("Type kr pair in a terminal window.");
         return ExitCode::FAILURE;
@@ -85,8 +88,12 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>, say: mpsc::Sender<
                     // No name here: whoever asks picks it, and could write digits into it.
                     println!("\r\x1b[2K\n  A phone wants to connect to this computer.\n");
                     println!("      {first} {last}\n");
-                    let yes = typed_yes("  If your phone shows the same digits, type y: ").await;
-                    let _ = say.send(yes).await;
+                    println!("  Tap this number on your phone. If your phone asks nothing, somebody");
+                    println!("  else is asking: press Ctrl+C.\n");
+                }
+                Some(PairNews::Type) => {
+                    let digits = typed("  Your phone shows two digits now. Type them here: ").await;
+                    let _ = say.send(digits).await;
                 }
                 Some(PairNews::Failed { text }) => {
                     println!("\r\x1b[2K  {text}");
@@ -144,7 +151,7 @@ fn how_to_remove(name: &str, id: &str) -> String {
 }
 
 /// Asks and reads one line. Only what is typed after the question counts.
-async fn typed_yes(question: &str) -> bool {
+async fn typed(question: &str) -> String {
     crate::system::forget_typed();
     print!("{question}");
     let _ = stdout().flush();
@@ -152,7 +159,10 @@ async fn typed_yes(question: &str) -> bool {
         let mut line = String::new();
         stdin().read_line(&mut line).map(|_| line)
     });
-    matches!(line.await, Ok(Ok(line)) if line.trim().eq_ignore_ascii_case("y"))
+    match line.await {
+        Ok(Ok(line)) => line.trim().to_owned(),
+        _ => String::new(),
+    }
 }
 
 /// The countdown, on the line that the cursor stays on.

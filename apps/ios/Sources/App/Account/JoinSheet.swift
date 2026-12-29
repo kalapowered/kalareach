@@ -54,7 +54,7 @@ struct JoinSheet: View {
     /// could have a number written into it.
     private var detents: Set<PresentationDetent> {
         switch step {
-        case .pick, .confirming: [.large]
+        case .pick, .confirming, .digits: [.large]
         default: [.medium, .large]
         }
     }
@@ -108,11 +108,18 @@ struct JoinSheet: View {
             }
             ProgressView().controlSize(.large)
             Button("Cancel") { dismiss() }.buttonStyle(.plainLink)
+        case .digits(let digits, let computer):
+            title("Type this on \(computer)")
+            Text(digits)
+                .font(.system(size: 64, weight: .semibold, design: .monospaced))
+                .accessibilityIdentifier("digits")
+            note("It asks for these two digits now.")
+            Button("Cancel") { dismiss() }.buttonStyle(.plainLink)
         case .done(let name):
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 56))
                 .foregroundStyle(Color.ok)
-            title(request.kind == .waiting ? "This phone is in" : "\(name) is added")
+            title(request.kind == .waiting ? "This phone can get in now" : "\(name) is added")
         case .failed(let text, let again):
             title("Not added")
             note(text)

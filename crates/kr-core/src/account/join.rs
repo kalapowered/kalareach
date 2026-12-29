@@ -33,6 +33,12 @@ pub enum JoinStep {
     },
     /// This side said yes. The other side has to as well.
     Confirming,
+    /// Adding a computer: the right number was tapped. Show these two digits, for the person to
+    /// type there.
+    Digits {
+        digits: String,
+        computer: String,
+    },
     Done {
         name: String,
     },
@@ -236,6 +242,7 @@ async fn computer(
     };
     steps.say(JoinStep::Pick { numbers: three(&comparison.digits) });
     let right = right(picked, comparison.digits.clone(), steps);
+    let (asks, check) = (comparison.their_check, comparison.check.clone());
     // Written down before the computer hears yes, so that it is never in without this phone
     // knowing. What was there comes back if it says no. If this stops half way, also by Cancel,
     // the computer's first words settle it.
@@ -250,7 +257,10 @@ async fn computer(
         if saved {
             connect.kept = Some((id.to_owned(), paired.name.clone()));
         }
-        steps.say(JoinStep::Confirming);
+        steps.say(match asks {
+            true => JoinStep::Digits { digits: check, computer: paired.name.clone() },
+            false => JoinStep::Confirming,
+        });
         saved
     };
     let agreed = comparison.agree(mine).await;
@@ -289,7 +299,13 @@ async fn computer(
                     model.machines.extend(before);
                 });
             }
-            Err(failed(error, &paired.name))
+            Err(match error {
+                JoinError::Declined if asks => format!(
+                    "The digits typed on {} didn't match. Type kr pair there, then tap Add again.",
+                    paired.name
+                ),
+                error => failed(error, &paired.name),
+            })
         }
     }
 }

@@ -14,7 +14,7 @@ mod machine;
 use kr_core::*;
 use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
 use kr_net::{JoinError, Me, address, answer, dial, show_grant, sign_grant, sign_removal, testing};
-use kr_wire::{Door, Grant, JOIN_ALPN, Removal};
+use kr_wire::{Door, Grant, JOIN_ALPN, Join, MAX_JOIN_FRAME, Removal};
 use machine::{Machine, SOON, Socket, read, write};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -166,6 +166,67 @@ fn showing(machine: &Machine) -> Socket {
     machine.show_code().0
 }
 
+/// Waits for `kr pair` to ask for the phone's two digits.
+fn asked(socket: &mut Socket) {
+    loop {
+        let news = read(socket).expect("news from kr pair")["news"].clone();
+        if news["news"] == "type" {
+            return;
+        }
+    }
+}
+
+/// The two digits that the phone shows once its person tapped the right number.
+async fn two(phone: &Phone) -> String {
+    wait("the two digits", || matches!(phone.step(), Some(JoinStep::Digits { .. }))).await;
+    let Some(JoinStep::Digits { digits, .. }) = phone.step() else { unreachable!() };
+    digits
+}
+
+/// Why `kr pair` ended without the phone.
+fn failed(socket: &mut Socket) -> String {
+    loop {
+        let news = read(socket).expect("news from kr pair")["news"].clone();
+        if news["news"] == "failed" {
+            return news["text"].as_str().expect("words").to_owned();
+        }
+    }
+}
+
+/// The right number on the phone, and then `typed` at the computer in place of its two digits.
+async fn mistyped(phone: &Phone, machine: &Machine, computer: &str, typed: &str) {
+    let mut pair = showing(machine);
+    let joining = phone.core.add_computer(computer.into(), phone.seen.clone());
+    let digits = digits(&mut pair);
+    phone.numbers().await;
+    joining.pick(spaced(&digits));
+    asked(&mut pair);
+    let theirs = two(phone).await;
+    let typed = if typed == theirs { "no" } else { typed };
+    write(&mut pair, &json!({"to": "confirm", "digits": typed}));
+    let why = failed(&mut pair);
+    assert!(why.starts_with("Those aren't the two digits"), "{why}");
+    assert!(matches!(phone.ended().await, JoinStep::Failed { .. }), "{:?}", phone.step());
+}
+
+/// Whether the computer refuses an app that shows no digits of its own, and what `kr pair` says.
+async fn an_old_app(machine: &Machine, computer: &str, account: &str) -> String {
+    let mut pair = showing(machine);
+    let endpoint = endpoint(&SecretKey::generate(), &[]).await;
+    let computer: EndpointId = computer.parse().expect("a key");
+    let connection = endpoint.connect(address(computer), JOIN_ALPN).await.expect("connects");
+    let (mut to, from) = connection.open_bi().await.expect("a stream");
+    let (account, name, system) = (account.to_owned(), "Phone".into(), "Linux".into());
+    let start = Join::Start { account, name, system, commit: String::new(), check: false };
+    kr_net::send(&mut to, &start).await.expect("sent");
+    let mut from = kr_net::Frames::new(from);
+    let answer = from.next_within::<Join>(MAX_JOIN_FRAME).await;
+    assert!(matches!(answer, Ok(Some(Join::No { .. }))), "it went on: {answer:?}");
+    let why = failed(&mut pair);
+    endpoint.close().await;
+    why
+}
+
 /// The digits that the computer's screen shows.
 fn digits(socket: &mut Socket) -> String {
     loop {
@@ -196,11 +257,12 @@ async fn add(phone: &Phone, machine: &Machine, computer: &str) -> Socket {
     assert!(numbers.contains(&spaced(&digits)), "{numbers:?} {digits}");
     let mut other = showing(machine);
     assert!(turned_away(computer, &account).await, "a second comparison at once");
-    // An answer typed in another terminal says nothing about these digits.
-    write(&mut other, &json!({"to": "confirm", "yes": false}));
+    // What is typed in another terminal says nothing about these digits.
+    write(&mut other, &json!({"to": "confirm", "digits": "00"}));
     drop(other);
     joining.pick(spaced(&digits));
-    write(&mut pair, &json!({"to": "confirm", "yes": true}));
+    asked(&mut pair);
+    write(&mut pair, &json!({"to": "confirm", "digits": two(phone).await}));
     assert!(matches!(phone.ended().await, JoinStep::Done { .. }), "{:?}", phone.step());
     pair
 }
@@ -349,8 +411,8 @@ async fn in_the_middle(phone: &Phone, machine: &Machine, computer: &str) -> (Str
     let (_to_phone, _onward) = (to_phone.expect("the phone"), onward.expect("the computer"));
     let digits = digits(&mut pair);
     let numbers = phone.numbers().await;
-    // The person sees neither of the other screen's numbers, so they say no on the computer.
-    write(&mut pair, &json!({"to": "confirm", "yes": false}));
+    // The person sees neither of the other screen's numbers, so they stop kr pair.
+    drop(pair);
     joining.stop();
     theirs.close().await;
     testing::book().account(EMAIL).devices.retain(|d| d.key != fake_id);
@@ -376,6 +438,16 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     assert!(!numbers.contains(&spaced(&digits)), "{numbers:?} {digits}");
     assert_eq!(phones(&machine), 0);
     wait("the failed try to end", || first.account().devices.iter().all(|d| !d.here)).await;
+
+    // A yes typed by habit lets nobody in, and nor do other digits. There is one try.
+    for typed in ["y", "", "100"] {
+        mistyped(&first, &machine, &computer, typed).await;
+        assert_eq!(phones(&machine), 0, "{typed:?} let the phone in");
+    }
+    let account = testing::book().account(EMAIL).id.clone();
+    let why = an_old_app(&machine, &computer, &account).await;
+    assert!(why.contains("too old"), "{why}");
+    assert_eq!(phones(&machine), 0);
 
     add(&first, &machine, &computer).await;
     wait("the computer to connect", || first.connected()).await;

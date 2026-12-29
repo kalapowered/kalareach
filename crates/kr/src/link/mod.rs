@@ -165,7 +165,7 @@ impl Link {
     }
 
     /// Shows a code until a phone pairs with it or the receiver is dropped.
-    pub fn pair(&self) -> (mpsc::Receiver<PairNews>, mpsc::Sender<bool>) {
+    pub fn pair(&self) -> (mpsc::Receiver<PairNews>, mpsc::Sender<String>) {
         let (news, receiver) = mpsc::channel(8);
         let (answer, answers) = mpsc::channel(1);
         tokio::spawn(pairing::show(self.clone(), news, answers));

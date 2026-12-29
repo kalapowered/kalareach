@@ -179,11 +179,11 @@ async fn answer(
                     there = async { read.fill_buf().await.is_ok_and(|bytes| !bytes.is_empty()) } => {
                         let said = if there { hear(read).await } else { None };
                         // Dropping the receiver ends the code.
-                        let Some(ToMain::Confirm { yes }) = said else {
+                        let Some(ToMain::Confirm { digits }) = said else {
                             return Err(io::ErrorKind::UnexpectedEof.into());
                         };
                         // Full means that this terminal has answered already.
-                        let _ = answer.try_send(yes);
+                        let _ = answer.try_send(digits);
                     }
                 }
             }
