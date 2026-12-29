@@ -13,7 +13,7 @@ use crate::hub::{Hub, Now, now};
 use crate::link::Tell;
 use crate::paths;
 use kr_net::IntroError;
-use kr_wire::push::{Note, NoteWhat};
+use kr_wire::push::{Note, NoteWhat, OpenAsks};
 use kr_wire::{Ask, Event, Session, SessionKind, SessionState};
 use send::{Out, Sealed};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -39,6 +39,9 @@ const LOOK_AGAIN: Duration = Duration::from_secs(2);
 const LAST_LINE: Duration = Duration::from_secs(1);
 /// How many rung phones the record keeps.
 const RANG: usize = 1000;
+/// After a start, what asks a question connects again. Until it has had this long, a list of what
+/// waits would be missing some, and phones would take those off their screens.
+const BACK: Duration = Duration::from_secs(10);
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 const DAY: u64 = 24 * 60 * 60;
@@ -110,6 +113,8 @@ struct Pusher<O> {
     rang: Mutex<VecDeque<(String, String)>>,
     /// The file that keeps that over a restart.
     record: Option<PathBuf>,
+    /// From when on pushes say what waits.
+    lists_from: Instant,
 }
 
 /// What became of a push.
@@ -125,7 +130,7 @@ impl<O: Out> Pusher<O> {
     fn new(hub: Arc<Hub>, out: O, record: Option<PathBuf>) -> Self {
         let bytes = record.as_ref().and_then(|file| std::fs::read(file).ok());
         let rang = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        Self { hub, out, rang: Mutex::new(rang), record }
+        Self { hub, out, rang: Mutex::new(rang), record, lists_from: Instant::now() + BACK }
     }
 
     fn event(self: &Arc<Self>, seen: &mut Seen, event: Event) {
@@ -310,7 +315,6 @@ impl<O: Out> Pusher<O> {
     ) -> (String, Done) {
         let end = Instant::now() + kind.tries;
         let mut wait = FIRST_WAIT;
-        let bytes = note::bytes(&note);
         loop {
             // Looked up each time: the phone may be removed, or have a new pass by now.
             let found = self.out.phones().into_iter().find(|other| other.phone == phone);
@@ -321,7 +325,11 @@ impl<O: Out> Pusher<O> {
             if self.superseded(&note) {
                 return (phone, Done::Yes);
             }
-            let Some(sealed) = seal::seal(&to.pass.key, &bytes) else {
+            let mut out = Note::clone(&note);
+            if Instant::now() >= self.lists_from {
+                out.open = Some(OpenAsks { at: now(), asks: self.hub.open_asks() });
+            }
+            let Some(sealed) = seal::seal(&to.pass.key, &note::bytes(&out)) else {
                 tracing::warn!("{} gave a key for notifications that is none", to.name);
                 return (phone, Done::Yes);
             };

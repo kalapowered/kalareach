@@ -183,6 +183,19 @@ async fn an_ask_rings_every_phone_once_and_is_taken_back_when_it_is_over() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_push_says_what_waits_once_what_asked_has_had_time_to_come_back() {
+    let mut test = Test::new(&["p1"]).await;
+    let _first = test.pusher.hub.ask(ask("a1"));
+    assert_eq!(test.next().await.note.open, None);
+    sleep(BACK).await;
+    let _second = test.pusher.hub.ask(ask("a2"));
+    let open = test.next().await.note.open.expect("the list");
+    let mut asks = open.asks;
+    asks.sort();
+    assert_eq!(asks, ["a1", "a2"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_push_that_fails_is_tried_again_until_it_gets_through() {
     let mut test = Test::new(&["p1"]).await;
     test.fake.failures.lock().unwrap().extend([IntroError::Unreachable, IntroError::Refused(503)]);

@@ -36,6 +36,19 @@ pub struct Note {
     pub title: String,
     pub body: String,
     pub what: NoteWhat,
+    /// What waited on this machine when the push went out, if it fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub open: Option<OpenAsks>,
+}
+
+/// The quiet push that takes a notification away can go missing, so every push also says what still
+/// waits. A phone removes the notification of an ask that is older than `at` and not listed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct OpenAsks {
+    pub at: Millis,
+    pub asks: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

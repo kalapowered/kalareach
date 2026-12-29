@@ -53,6 +53,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
         title: format!("{} on {}", ask.app_name, machine.name),
         body,
         what,
+        open: None,
     };
     let whole = serde_json::to_vec(&note).expect("wire types always serialise");
     if cut || whole.len() > MAX_NOTE {
@@ -118,6 +119,7 @@ pub fn finished(machine: &Machine, session: &Session, at: u64, failed: bool) -> 
         title: format!("{} on {}", session.title, machine.name),
         body: body.to_owned(),
         what: NoteWhat::Finished,
+        open: None,
     }
 }
 
@@ -130,6 +132,7 @@ pub fn paired(machine: &Machine, phone: &str, name: &str, at: u64) -> Note {
         title: machine.name.clone(),
         body: format!("{name} was just paired with it. If that wasn't you, remove it."),
         what: NoteWhat::Paired { phone: phone.to_owned(), name: name.to_owned() },
+        open: None,
     }
 }
 
@@ -142,6 +145,8 @@ pub fn code_used(machine: &Machine, at: u64) -> Note {
         title: machine.name.clone(),
         body: "Somebody tried a pairing code that was used already".to_owned(),
         what: NoteWhat::CodeUsed,
+        sent: 0,
+        open: None,
     }
 }
 
@@ -150,7 +155,8 @@ pub fn over(shown: &Note, ask: &str) -> Note {
     Note { body: String::new(), what: NoteWhat::Over { ask: ask.to_owned() }, ..shown.clone() }
 }
 
-/// The note as it is sealed, cut to what a push can carry.
+/// The note as it is sealed, cut to what a push can carry. The list of what waits goes first: the
+/// words matter more.
 pub fn bytes(note: &Note) -> Vec<u8> {
     let mut note = note.clone();
     note.title = clip(&note.title, TITLE);
@@ -161,7 +167,10 @@ pub fn bytes(note: &Note) -> Vec<u8> {
         if json.len() <= MAX_NOTE || room == 0 {
             return json;
         }
-        room /= 2;
+        match note.open.take() {
+            Some(_) => {}
+            None => room /= 2,
+        }
     }
 }
 

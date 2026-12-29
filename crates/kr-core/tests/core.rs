@@ -405,6 +405,7 @@ async fn the_next_start_and_the_notifications() {
         title: "Claude Code on Work Laptop".into(),
         body: "Run: npm install".into(),
         what: NoteWhat::Permission { ask: "a2".into() },
+        open: None,
     };
     let mut sealed = serde_json::to_vec(&note).unwrap();
     let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &seal).unwrap());

@@ -135,6 +135,11 @@ impl Drop for Ending<'_> {
 }
 
 impl Hub {
+    /// The ids of what waits for a person.
+    pub fn open_asks(&self) -> Vec<String> {
+        self.state().asks.open.keys().cloned().collect()
+    }
+
     /// Puts something in front of the person on all their phones.
     pub fn ask(self: &Arc<Self>, mut ask: Ask) -> AskTicket {
         ask.partly_shown = bound(&mut ask.what);
