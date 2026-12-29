@@ -34,6 +34,9 @@ jobs:
         run: cargo fmt --all --check
       - if: matrix.do == 'lint'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # A test follows the account's own shell, which on a person's Mac is zsh.
+      - if: matrix.do == 'test' && runner.os == 'macOS'
+        run: sudo chsh -s /bin/zsh "$USER"
       - if: matrix.do == 'test'
         run: cargo test --workspace --locked
 
