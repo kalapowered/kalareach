@@ -194,21 +194,13 @@ async fn done(link: &Link, caller: &Caller, key: Option<String>, call: Call) -> 
             | Call::Ping
             | Call::Unknown
     );
-    let typing = matches!(
-        call,
-        Call::Say { .. }
-            | Call::Run { .. }
-            | Call::Press { .. }
-            | Call::MoveCursor { .. }
-            | Call::Scroll { .. }
-    );
     match key.filter(|_| changes) {
         Some(key) => {
             let work = {
                 let key = key.clone();
                 async move { hub.call(&who, call, Some(&key)).await }
             };
-            link.inner.once.run(&caller.key, &key, typing, work).await
+            link.inner.once.run(&caller.key, &key, work).await
         }
         None => hub.call(&who, call, None).await,
     }

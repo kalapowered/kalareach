@@ -3,7 +3,7 @@
 //! A request with a key is done once. A phone that lost the connection sends it again and gets the
 //! first reply, also after the main process restarted.
 //!
-//! The file gets one line when something that must not happen twice starts, and one with its reply.
+//! The file gets one line when a request starts, and one with its reply.
 
 use crate::hub::now;
 use crate::system;
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::future::Future;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
@@ -28,7 +28,7 @@ struct Line {
     phone: String,
     key: String,
     at: u64,
-    /// Nothing for a start whose end never got written.
+    /// Nothing while it runs, or when its end never got written.
     #[serde(default)]
     got: Option<Got>,
 }
@@ -53,10 +53,18 @@ pub struct Once {
 
 impl Once {
     pub fn load(path: PathBuf) -> Once {
+        let read = match std::fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == ErrorKind::NotFound => Some(Vec::new()),
+            Err(error) => {
+                tracing::error!("can't read {}: {error}", path.display());
+                None
+            }
+        };
         let mut found: HashMap<Id, (u64, Option<Got>)> = HashMap::new();
-        for line in std::fs::read_to_string(&path).unwrap_or_default().lines() {
+        for line in read.iter().flat_map(|bytes| bytes.split(|byte| *byte == b'\n')) {
             // The last line can be cut short.
-            if let Ok(line) = serde_json::from_str::<Line>(line) {
+            if let Ok(line) = serde_json::from_slice::<Line>(line) {
                 found.insert((line.phone, line.key), (line.at, line.got));
             }
         }
@@ -70,18 +78,20 @@ impl Once {
             state.order.push_back((at, id.clone()));
             state.entries.insert(id, Entry::Done(got.unwrap_or_else(unsure)));
         }
-        state.rewrite();
+        // A file that couldn't be read is not written over.
+        if read.is_some() {
+            state.rewrite();
+        }
         Once { state: Arc::new(Mutex::new(state)) }
     }
 
     /// Runs `work` for the first request with this key, and gives every later one its reply. The
-    /// work goes on when nobody waits for it any more. With `typing`, it is noted before it starts,
-    /// so that a main process that is killed in the middle doesn't do it again.
+    /// work goes on when nobody waits for it any more. It is noted before it starts, so that a main
+    /// process that is killed in the middle doesn't do it again.
     pub async fn run(
         &self,
         phone: &str,
         key: &str,
-        typing: bool,
         work: impl Future<Output = Got> + Send + 'static,
     ) -> Got {
         let mut reply = {
@@ -96,18 +106,16 @@ impl Once {
                     let at = now();
                     state.entries.insert(id.clone(), Entry::Running(reply.clone()));
                     state.order.push_back((at, id.clone()));
-                    if typing {
-                        state.append(&id, at, None);
-                    }
+                    state.append(&id, at, None);
                     let shared = self.state.clone();
                     tokio::spawn(async move {
                         let got = work.await;
                         let mut state = lock(&shared);
-                        state.append(&id, at, Some(got.clone()));
-                        // Unless it was forgotten while it ran.
+                        // Before the line: writing it may rewrite the file from what is here.
                         if let Some(entry) = state.entries.get_mut(&id) {
                             *entry = Entry::Done(got.clone());
                         }
+                        state.append(&id, at, Some(got.clone()));
                         drop(state);
                         done.send_replace(Some(got));
                     });
@@ -132,11 +140,11 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 impl State {
     fn forget_old(&mut self) {
         let now = now();
-        while self
-            .order
-            .front()
-            .is_some_and(|(at, _)| self.order.len() > KEEP || now.saturating_sub(*at) >= KEEP_FOR)
-        {
+        // One that still runs stays, and what came after it waits with it.
+        while self.order.front().is_some_and(|(at, id)| {
+            (self.order.len() > KEEP || now.saturating_sub(*at) >= KEEP_FOR)
+                && !matches!(self.entries.get(id), Some(Entry::Running(_)))
+        }) {
             if let Some((_, id)) = self.order.pop_front() {
                 self.entries.remove(&id);
             }

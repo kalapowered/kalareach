@@ -62,7 +62,7 @@ pub async fn start(hub: Arc<Hub>) -> anyhow::Result<Link> {
         inner: Arc::new(Inner {
             hub,
             key,
-            phones: phones::Phones::load(paths::phones()),
+            phones: phones::Phones::load(paths::phones())?,
             once: once::Once::load(paths::root().join("replies.jsonl")),
             uploads: files::Uploads::default(),
             pairing: pairing::Pairing::default(),

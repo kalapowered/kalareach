@@ -8,6 +8,7 @@
 use super::Pushable;
 use crate::hub::now;
 use crate::system;
+use anyhow::Context;
 use kr_net::iroh::EndpointId;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::{NewPhone, plain_name};
@@ -71,7 +72,9 @@ pub struct Caller {
 }
 
 impl Phones {
-    pub fn load(file: PathBuf) -> Phones {
+    /// Fails if a list is there but can't be read: an empty one in its place would be written over
+    /// it at the next pairing.
+    pub fn load(file: PathBuf) -> anyhow::Result<Phones> {
         let list = match std::fs::read(&file) {
             Ok(json) => match serde_json::from_slice::<Saved>(&json) {
                 Ok(saved) => saved.phones,
@@ -82,14 +85,12 @@ impl Phones {
                     Vec::new()
                 }
             },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(error) => {
-                if error.kind() != io::ErrorKind::NotFound {
-                    tracing::error!("can't read {}: {error}", file.display());
-                }
-                Vec::new()
+                return Err(error).with_context(|| format!("can't read {}", file.display()));
             }
         };
-        Phones { state: Mutex::new(State { list, ..State::default() }), file }
+        Ok(Phones { state: Mutex::new(State { list, ..State::default() }), file })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
