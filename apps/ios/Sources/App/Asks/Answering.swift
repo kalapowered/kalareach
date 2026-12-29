@@ -43,22 +43,24 @@ extension AppModel {
         }
     }
 
-    /// The cards to draw: what waits, and what was just answered and is about to go.
+    /// The cards to draw: what waits, and what is being answered and is about to go.
     func cards(for ref: SessionRef) -> [OpenAsk] {
         var cards = openAsks.filter { $0.ref == ref }
-        for held in answering.values where held.ask.ref == ref && held.state != .sending {
-            if case .done = held.state, !cards.contains(where: { $0.id == held.ask.id }) {
-                cards.insert(held.ask, at: 0)
-            }
-        }
-        for held in answering.values where held.ask.ref == ref && held.state == .sending {
+        for held in answering.values where held.ask.ref == ref {
+            if case .failed = held.state { continue }
             if !cards.contains(where: { $0.id == held.ask.id }) { cards.insert(held.ask, at: 0) }
         }
         return cards
     }
 
-    /// Interrupting makes what waits in that session void, so its cards go at once.
+    /// Interrupting makes what waits in that session void, so its cards go at once. Should the
+    /// machine still wait a moment later, they come back.
     func interrupt(_ ref: SessionRef) {
-        for open in openAsks where open.ref == ref { withdrawn.insert(open.id) }
+        let ids = openAsks.filter { $0.ref == ref }.map(\.id)
+        withdrawn.formUnion(ids)
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            withdrawn.subtract(ids)
+        }
     }
 }

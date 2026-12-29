@@ -16,6 +16,7 @@ struct DiffView: View {
     }
 
     private static let most = 120
+    @State private var width: CGFloat = 0
 
     var body: some View {
         let lines = Self.parse(diff)
@@ -25,9 +26,10 @@ struct DiffView: View {
                     ForEach(lines.prefix(Self.most)) { row($0) }
                 }
                 .padding(.vertical, 6)
-                .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in width }
+                // As wide as the longest line, so that every line's colour reaches the same place.
                 .fixedSize(horizontal: true, vertical: false)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             if lines.count > Self.most {
@@ -55,7 +57,7 @@ struct DiffView: View {
         .font(Type.monoSmall)
         .lineLimit(1)
         .padding(.horizontal, Space.xs)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: width, maxWidth: .infinity, alignment: .leading)
         .background(line.kind == .add ? Color.ok.opacity(0.12) : line.kind == .remove ? Color.danger.opacity(0.12) : .clear)
     }
 

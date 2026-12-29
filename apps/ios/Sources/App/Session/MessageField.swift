@@ -49,7 +49,7 @@ struct MessageField: UIViewRepresentable {
         view.accessibilityLabel = placeholder
         if view.text != text {
             view.text = text
-            view.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+            view.selectedRange = NSRange(location: min(cursor, (text as NSString).length), length: 0)
         }
         view.placeholder.isHidden = !text.isEmpty
         if focused, !view.isFirstResponder, view.window != nil {
