@@ -7,6 +7,7 @@ package to.kala.reach.ui.account
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -46,6 +47,7 @@ import to.kala.reach.model.JoinRelay
 import to.kala.reach.model.JoinRequest
 import to.kala.reach.model.decline
 import to.kala.reach.model.offerIfNew
+import to.kala.reach.push.Notifications
 import uniffi.kr_core.JoinStep
 import uniffi.kr_core.Joining
 
@@ -82,8 +84,22 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
         model.join = request.copy(offered = false)
     }
 
-    LaunchedEffect(request) { if (!request.offered) start() }
+    LaunchedEffect(request) {
+        if (request.offered) return@LaunchedEffect
+        // Made again by the system, the screen has lost its comparison, and the computer gives one
+        // for each `kr pair`. Starting another by itself would only fail.
+        if (model.started === request) return@LaunchedEffect close()
+        model.started = request
+        start()
+    }
     DisposableEffect(request) { onDispose { joining?.stop() } }
+    // While numbers show, nothing comes up over them and nothing behind them can be read: a name
+    // there, or in a notification, could have a number written into it.
+    val comparing = step is JoinStep.Pick || step is JoinStep.Confirming
+    DisposableEffect(comparing) {
+        Notifications.quiet = comparing
+        onDispose { Notifications.quiet = false }
+    }
     LaunchedEffect(step) {
         if (step is JoinStep.Done) {
             delay(1_600)
@@ -100,6 +116,7 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
     KalaSheet(onDismiss = ::close, state = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier.navigationBarsPadding().fillMaxWidth()
+                .then(if (comparing) Modifier.fillMaxHeight() else Modifier)
                 .padding(horizontal = Space.page).padding(bottom = Space.l).testTag("join"),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(Space.m),

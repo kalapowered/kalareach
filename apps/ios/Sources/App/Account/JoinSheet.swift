@@ -26,7 +26,7 @@ struct JoinSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, Space.page)
         .padding(.vertical, Space.l)
-        .presentationDetents([.medium, .large])
+        .presentationDetents(detents)
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(Radius.sheet)
         .background(Color.sheet.ignoresSafeArea())
@@ -43,6 +43,15 @@ struct JoinSheet: View {
             guard case .done = step else { return }
             try? await Task.sleep(for: .seconds(1.6))
             dismiss()
+        }
+    }
+
+    /// Numbers take the whole screen, so that no name behind them can be read beside them: one
+    /// could have a number written into it.
+    private var detents: Set<PresentationDetent> {
+        switch step {
+        case .pick, .confirming: [.large]
+        default: [.medium, .large]
         }
     }
 

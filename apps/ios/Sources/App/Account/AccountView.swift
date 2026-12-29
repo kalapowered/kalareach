@@ -22,6 +22,7 @@ struct AccountView: View {
                 signedIn(address)
             } else {
                 signedOut
+                stillToHear
             }
         }
         .listStyle(.insetGrouped)
@@ -110,16 +111,22 @@ struct AccountView: View {
                 Text("Phones")
             }
         }
+        stillToHear
+        Section {
+            AccountEnd()
+        } footer: {
+            if let problem { Text(problem).font(Type.note).foregroundStyle(.danger) }
+        }
+    }
+
+    /// Signed in or not: a removal that a computer hasn't heard of yet goes on waiting.
+    @ViewBuilder
+    private var stillToHear: some View {
         if !model.account.waiting.isEmpty {
             Section {
                 Text("\(model.account.waiting.formatted(.list(type: .and))) will be told of the removal when next turned on.")
                     .foregroundStyle(.inkSecond)
             }
-        }
-        Section {
-            AccountEnd()
-        } footer: {
-            if let problem { Text(problem).font(Type.note).foregroundStyle(.danger) }
         }
     }
 

@@ -116,6 +116,17 @@ fun AccountScreen(model: AppModel) {
             IconAction(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back), { model.go(Go.Back) })
         }
         LazyColumn(Modifier.weight(1f).testTag("account")) {
+            // Signed in or not: a removal that a computer hasn't heard of yet goes on waiting.
+            fun stillToHear() {
+                if (account.waiting.isEmpty()) return
+                item {
+                    Text(
+                        stringResource(R.string.will_hear, account.waiting.joinToString(", ")),
+                        Modifier.padding(horizontal = Space.page, vertical = Space.s),
+                        style = Type.secondary, color = p.inkSecond,
+                    )
+                }
+            }
             item {
                 Text(
                     stringResource(R.string.account),
@@ -168,6 +179,7 @@ fun AccountScreen(model: AppModel) {
                         problem?.let { Text(it, Modifier.padding(top = Space.s), style = Type.secondary, color = p.danger) }
                     }
                 }
+                stillToHear()
             } else {
                 item { PlainRow { TitleAndNote(address, stringResource(R.string.signed_in_as)) } }
                 val computers = account.devices.filter { it.computer }
@@ -195,15 +207,7 @@ fun AccountScreen(model: AppModel) {
                         }
                     }
                 }
-                if (account.waiting.isNotEmpty()) {
-                    item {
-                        Text(
-                            stringResource(R.string.will_hear, account.waiting.joinToString(", ")),
-                            Modifier.padding(horizontal = Space.page, vertical = Space.s),
-                            style = Type.secondary, color = p.inkSecond,
-                        )
-                    }
-                }
+                stillToHear()
                 item { HorizontalDivider(Modifier.padding(top = Space.m), color = p.lineSoft) }
                 item { AccountEnd(model) }
                 problem?.let { text ->
@@ -228,13 +232,28 @@ fun AccountScreen(model: AppModel) {
 fun AccountEnd(model: AppModel) {
     val p = kala
     var deleting by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+
+    // Said here: the pages that these sit on have no line of their own for it.
+    fun end(work: suspend () -> Unit) {
+        problem = null
+        model.scope.launch {
+            try {
+                work()
+            } catch (e: Trouble) {
+                problem = model.words(e)
+            }
+        }
+    }
+
     Column {
-        PlainRow(Modifier.testTag("sign-out"), onClick = { model.attempt { model.core.signOut() } }) {
+        PlainRow(Modifier.testTag("sign-out"), onClick = { end { model.core.signOut() } }) {
             Text(stringResource(R.string.sign_out), style = Type.body)
         }
         PlainRow(Modifier.testTag("delete-account"), onClick = { deleting = true }) {
             Text(stringResource(R.string.delete_account), style = Type.body, color = p.danger)
         }
+        problem?.let { Text(it, Modifier.padding(horizontal = Space.page), style = Type.secondary, color = p.danger) }
     }
     if (deleting) {
         Confirm(
@@ -242,7 +261,7 @@ fun AccountEnd(model: AppModel) {
             stringResource(R.string.delete_account_note),
             stringResource(R.string.delete_account),
             onDismiss = { deleting = false },
-        ) { model.attempt { model.core.deleteAccount() } }
+        ) { end { model.core.deleteAccount() } }
     }
 }
 

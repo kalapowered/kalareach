@@ -36,6 +36,10 @@ private const val DONE = "done"
 const val REPLY = "reply"
 
 object Notifications {
+    /** Numbers are being compared, so no notification comes up over them. */
+    @Volatile
+    var quiet = false
+
     fun channels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
@@ -86,7 +90,7 @@ object Notifications {
         val opened = runCatching { openNote(sealed, Keys(context)) }.getOrNull()
         if (opened == null) {
             // Nothing is known about it, so nothing more is said, and it has no buttons.
-            if (loud) post(context, id(push), plain(context).build())
+            if (loud) post(context, id(push), plain(context).setSilent(quiet).build())
             return
         }
         shows(context, opened, sealed, push, loud)
@@ -138,7 +142,7 @@ object Notifications {
                 putStringSet(key, memory.getStringSet(key, emptySet())!! + push)
             }
         }
-        post(context, id(push), build(context, opened, sealed, push, loud && !again).build())
+        post(context, id(push), build(context, opened, sealed, push, loud && !again && !quiet).build())
         Log.i("kalareach", "notification shown")
     }
 
@@ -176,6 +180,7 @@ object Notifications {
             .setContentText(context.getString(if (computer) R.string.computer_joined else R.string.phone_joined))
             .setContentIntent(open)
             .setAutoCancel(true)
+            .setSilent(quiet)
             .build()
         post(context, id(push), notification)
     }
