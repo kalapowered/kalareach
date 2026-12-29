@@ -54,6 +54,16 @@ enum News {
     Ports(BTreeSet<u16>),
 }
 
+/// What one turn has written, run and shown, as far as its files go.
+#[derive(Default)]
+struct Files {
+    /// When it was seen to begin, in milliseconds, or 0 where it wasn't.
+    since: u64,
+    reply: String,
+    ran: Vec<(String, PathBuf)>,
+    shown: Vec<PathBuf>,
+}
+
 struct Follow {
     cx: Cx,
     shared: Arc<Shared>,
@@ -73,10 +83,9 @@ struct Follow {
     state: Option<SessionState>,
     /// What Codex said last, for the line of a finished turn.
     words: String,
-    /// What the turn has written, run and shown so far, for the files that it made.
-    reply: String,
-    ran: Vec<(String, PathBuf)>,
-    shown: Vec<PathBuf>,
+    /// What each turn under way has written, run and shown, for the files that it makes. By the
+    /// turn, because the end of one may come after the next one has begun.
+    turns: BTreeMap<String, Files>,
     /// The plan that the turn made, if it made one.
     plan: Option<String>,
     limits: Value,
@@ -118,9 +127,7 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         ended: SessionState::Idle,
         state: None,
         words: String::new(),
-        reply: String::new(),
-        ran: Vec::new(),
-        shown: Vec::new(),
+        turns: BTreeMap::new(),
         plan: None,
         limits: Value::Null,
         going: HashMap::new(),
@@ -269,6 +276,7 @@ impl Follow {
             self.going.clear();
             self.dirty.clear();
             self.words.clear();
+            self.turns.clear();
             self.ended = SessionState::Idle;
             self.plan = None;
             // What was asked in passing was asked there, and an answer would be said here.
@@ -426,6 +434,7 @@ impl Follow {
         match method.as_str() {
             "turn/started" if !self.reviewing => self.started(&params["turn"]["id"]),
             "turn/completed" => {
+                self.offer_files(&params["turn"]);
                 // The end of a turn may come after the next one has started.
                 let now = self.shared.state().thread.as_ref().and_then(|t| t.turn.clone());
                 if now.is_none_or(|now| params["turn"]["id"] == now.as_str()) {
@@ -454,6 +463,8 @@ impl Follow {
                 }
                 self.show(item, true);
                 self.completed(item);
+                let turn = params["turnId"].as_str().unwrap_or_default().to_owned();
+                self.turns.entry(turn).or_default().note(item, &self.folder);
             }
             "item/agentMessage/delta" | "item/plan/delta" => self.grow(&params, "text"),
             "item/commandExecution/outputDelta" => self.grow(&params, "aggregatedOutput"),
@@ -479,9 +490,9 @@ impl Follow {
         self.since = Some(now());
         self.ended = SessionState::Idle;
         self.words.clear();
-        self.reply.clear();
-        self.ran.clear();
-        self.shown.clear();
+        if let Some(turn) = turn.as_str() {
+            self.turns.entry(turn.to_owned()).or_default().since = now();
+        }
         self.plan = None;
         if let Some(thread) = &mut self.shared.state().thread {
             thread.turn = turn.as_str().map(str::to_owned);
@@ -552,24 +563,12 @@ impl Follow {
             "agentMessage" => {
                 let text = item["text"].as_str().unwrap_or_default();
                 self.words = text.lines().next().unwrap_or_default().to_owned();
-                self.reply.push_str(text);
-                self.reply.push('\n');
                 self.links(text);
                 if item["delivery"] == "async" {
                     self.passing(item);
                 }
             }
-            "fileChange" => {
-                let changes = item["changes"].as_array().into_iter().flatten();
-                let paths = changes.filter_map(|change| change["path"].as_str());
-                self.shown.extend(paths.map(PathBuf::from));
-            }
-            "imageView" => self.shown.extend(item["path"].as_str().map(PathBuf::from)),
-            "imageGeneration" => self.shown.extend(item["savedPath"].as_str().map(PathBuf::from)),
             "commandExecution" => {
-                let folder = item["cwd"].as_str().unwrap_or(&self.folder);
-                let command = item["command"].as_str().unwrap_or_default();
-                self.ran.push((command.to_owned(), folder.into()));
                 self.ports.command_ran();
                 self.links(item["aggregatedOutput"].as_str().unwrap_or_default());
             }
@@ -650,19 +649,33 @@ impl Follow {
         self.cx.put(id, What::Todo { entries });
     }
 
-    fn finished(&mut self, turn: &Value) {
-        if let Some(since) = self.since.take() {
-            let made = made::Turn {
-                folder: self.folder.clone().into(),
-                // However soon this turn began after that one.
-                since: (UNIX_EPOCH + Duration::from_millis(since)).max(self.over + made::COARSE),
-                reply: std::mem::take(&mut self.reply),
-                ran: std::mem::take(&mut self.ran),
-                shown: std::mem::take(&mut self.shown),
-            };
-            made::show(&self.cx, turn["id"].as_str().unwrap_or_default(), made);
-            self.over = SystemTime::now();
+    /// Puts the files that a turn made into the conversation, now that it is over.
+    fn offer_files(&mut self, turn: &Value) {
+        let (Some(id), Some(thread)) = (turn["id"].as_str(), self.thread.clone()) else { return };
+        let mut files = self.turns.remove(id).unwrap_or_default();
+        // One that began before this main process did: the server knows what was done in it.
+        let whole = files.since > 0;
+        if !whole {
+            files.since = turn["startedAt"].as_u64().map_or_else(now, |seconds| seconds * 1000);
         }
+        // However soon this turn began after the one before.
+        let since = (UNIX_EPOCH + Duration::from_millis(files.since)).max(self.over + made::COARSE);
+        self.over = SystemTime::now();
+        let (cx, shared, id) = (self.cx.clone(), self.shared.clone(), id.to_owned());
+        let folder = self.folder.clone();
+        self.tasks.spawn(async move {
+            if !whole {
+                let items = timeout(Duration::from_secs(10), items_of(&shared, &thread, &id)).await;
+                files = Files::default();
+                items.unwrap_or_default().iter().for_each(|item| files.note(item, &folder));
+            }
+            let Files { reply, ran, shown, .. } = files;
+            made::show(&cx, &id, made::Turn { folder: folder.into(), since, reply, ran, shown });
+        });
+    }
+
+    fn finished(&mut self, turn: &Value) {
+        self.since = None;
         if let Some(thread) = &mut self.shared.state().thread {
             thread.turn = None;
         }
@@ -833,6 +846,40 @@ impl Follow {
         };
         self.cx.commands(commands);
     }
+}
+
+impl Files {
+    fn note(&mut self, item: &Value, folder: &str) {
+        match item["type"].as_str().unwrap_or_default() {
+            "agentMessage" => {
+                self.reply.push_str(item["text"].as_str().unwrap_or_default());
+                self.reply.push('\n');
+            }
+            // One that failed shows nothing, so a command may still make the file.
+            "fileChange" if item["status"] == "completed" => {
+                let changes = item["changes"].as_array().into_iter().flatten();
+                let paths = changes.filter_map(|change| change["path"].as_str());
+                self.shown.extend(paths.map(PathBuf::from));
+            }
+            "imageView" => self.shown.extend(item["path"].as_str().map(PathBuf::from)),
+            "imageGeneration" => self.shown.extend(item["savedPath"].as_str().map(PathBuf::from)),
+            "commandExecution" => {
+                let folder = item["cwd"].as_str().unwrap_or(folder);
+                let command = item["command"].as_str().unwrap_or_default();
+                self.ran.push((command.to_owned(), folder.into()));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What was done in one turn, oldest first.
+async fn items_of(shared: &Shared, thread: &str, turn: &str) -> Vec<Value> {
+    let params = json!({ "threadId": thread, "turnId": turn, "limit": PAGE });
+    let listed = shared.call("thread/items/list", params).await;
+    let mut listed = listed.unwrap_or_default();
+    let page = listed["data"].as_array_mut().into_iter().flatten();
+    page.map(|entry| entry["item"].take()).collect()
 }
 
 /// The last items of a conversation, oldest first.
