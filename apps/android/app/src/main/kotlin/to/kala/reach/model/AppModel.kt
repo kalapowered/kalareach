@@ -140,6 +140,9 @@ class AppModel(
     /** The comparison sheet. */
     var join by mutableStateOf<JoinRequest?>(null)
 
+    /** What rose or was started since the app opened. It does not rise again until the next time. */
+    val offeredNow = mutableSetOf<String>()
+
     private val accountWatch = core.watchAccount(
         AccountRelay {
             account = it

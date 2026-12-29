@@ -335,6 +335,6 @@
     <string name="type_y_there">Type y there.</string>
     <string name="which_number">Which number does %1$s show?</string>
     <string name="which_number_note">Tap the same one here. If you see none of these, tap Cancel.</string>
-    <string name="will_hear">%1$s will hear of a removal when next on.</string>
+    <string name="will_hear">%1$s will be told of the removal when next turned on.</string>
     <string name="your_other_phone">your other phone</string>
 </resources>

@@ -71,8 +71,8 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
         val mine = attempt
         val relay = JoinRelay { now -> if (mine == attempt) step = now }
         joining = when (val kind = request.kind) {
-            is JoinKind.Computer -> model.core.addComputer(kind.device.id, relay)
-            is JoinKind.NewPhone -> model.core.addPhone(kind.device.id, relay)
+            is JoinKind.Computer -> model.core.addComputer(kind.device.id.also { model.offeredNow += it }, relay)
+            is JoinKind.NewPhone -> model.core.addPhone(kind.device.id.also { model.offeredNow += it }, relay)
             JoinKind.Waiting -> model.core.waitToBeAdded(relay)
         }
     }

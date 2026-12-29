@@ -112,7 +112,7 @@ struct AccountView: View {
         }
         if !model.account.waiting.isEmpty {
             Section {
-                Text("\(model.account.waiting.formatted(.list(type: .and))) will hear of a removal when next on.")
+                Text("\(model.account.waiting.formatted(.list(type: .and))) will be told of the removal when next turned on.")
                     .foregroundStyle(.inkSecond)
             }
         }

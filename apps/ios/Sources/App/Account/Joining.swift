@@ -36,10 +36,11 @@ extension AppModel {
     /// A computer or a newer phone that joined rises by itself, once. What needs an answer comes first.
     func offerIfNew() {
         guard join == nil, !accountShown, pairing == nil, newSession == nil, !offerNotifications,
-              !asksToShow.contains(where: { $0.ref != onScreen }),
+              !typing, !askUp, !asksToShow.contains(where: { !hasCard($0) }),
               let device = account.devices.first(where: {
-            !$0.here && ($0.computer || $0.newer) && !declined.contains($0.id)
+            !$0.here && ($0.computer || $0.newer) && !declined.contains($0.id) && !offeredNow.contains($0.id)
         }) else { return }
+        offeredNow.insert(device.id)
         join = JoinRequest(kind: device.computer ? .computer(device) : .phone(device), offered: true)
     }
 

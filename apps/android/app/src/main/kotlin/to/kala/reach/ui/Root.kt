@@ -116,8 +116,8 @@ fun Root(model: AppModel) {
         }
 
         val route = entry?.destination?.route.orEmpty()
-        // What waits for an answer comes before an offer to add something.
-        val join = model.join?.takeIf { !it.offered || model.asksToShow.isEmpty() }
+        // An offer to add something waits for what needs an answer, and for the typing to be done.
+        val join = model.join?.takeIf { !it.offered || (model.asksToShow.isEmpty() && !WindowInsets.isImeVisible) }
         if (!route.startsWith("pair") && !WindowInsets.isImeVisible && join == null) NeedsYouHost(model)
         join?.let { JoinSheet(model, it) }
         model.newSession?.let { NewSessionSheet(model, it) }

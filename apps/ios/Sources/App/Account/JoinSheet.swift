@@ -32,7 +32,10 @@ struct JoinSheet: View {
         .background(Color.sheet.ignoresSafeArea())
         .animation(Motion.either(Motion.quick, reduce: reduce), value: step)
         .onAppear { if !request.offered { start() } }
-        .onDisappear { joining?.stop() }
+        .onDisappear {
+            joining?.stop()
+            model.comparing = false
+        }
         .sensoryFeedback(.success, trigger: step) { _, now in
             if case .done = now { true } else { false }
         }
@@ -158,14 +161,19 @@ struct JoinSheet: View {
         attempt += 1
         tapped = false
         step = .connecting
+        model.comparing = true
         let mine = attempt
         let relay = JoinRelay { now in
             guard mine == attempt else { return }
             step = now
         }
         switch request.kind {
-        case .computer(let device): joining = model.core.addComputer(device: device.id, listener: relay)
-        case .phone(let device): joining = model.core.addPhone(device: device.id, listener: relay)
+        case .computer(let device):
+            model.offeredNow.insert(device.id)
+            joining = model.core.addComputer(device: device.id, listener: relay)
+        case .phone(let device):
+            model.offeredNow.insert(device.id)
+            joining = model.core.addPhone(device: device.id, listener: relay)
         case .waiting: joining = model.core.waitToBeAdded(listener: relay)
         }
     }

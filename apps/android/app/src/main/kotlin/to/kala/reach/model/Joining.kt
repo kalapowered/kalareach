@@ -32,8 +32,9 @@ val AppModel.hasOlderPhone get() = account.hasOlderPhone
 fun AppModel.offerIfNew() {
     if (join != null || accountShown) return
     val device = account.devices.firstOrNull {
-        !it.here && (it.computer || it.newer) && it.id !in prefs.declined
+        !it.here && (it.computer || it.newer) && it.id !in prefs.declined && it.id !in offeredNow
     } ?: return
+    offeredNow += device.id
     join = JoinRequest(if (device.computer) JoinKind.Computer(device) else JoinKind.NewPhone(device), offered = true)
 }
 

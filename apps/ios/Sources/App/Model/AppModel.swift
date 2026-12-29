@@ -92,6 +92,14 @@ final class AppModel {
     var accountShown = false
     /// The comparison sheet that rose by itself.
     var join: JoinRequest?
+    /// What rose or was started since the app opened. It does not rise again until the next time.
+    @ObservationIgnored var offeredNow: Set<String> = []
+    /// Numbers are being compared, so nothing comes up over them.
+    @ObservationIgnored var comparing = false
+    /// The sheet that asks for an answer is up, and no other sheet can come over it.
+    @ObservationIgnored var askUp = false
+    /// The account page, from the first screen.
+    var accountSheet = false
     /// New things on the account that the person said "Not now" to.
     var declined = Set(UserDefaults.standard.stringArray(forKey: AppModel.declinedKey) ?? [])
 

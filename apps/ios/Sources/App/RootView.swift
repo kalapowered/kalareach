@@ -30,6 +30,13 @@ struct RootView: View {
         .sheet(isPresented: $model.offerNotifications, onDismiss: model.offerIfNew) {
             NotificationsOffer().tint(Color.sageText)
         }
+        // Here, and not on the first screen: that screen goes when the first computer is added.
+        .sheet(isPresented: $model.accountSheet, onDismiss: {
+            model.accountShown = false
+            model.accountClosed()
+        }) {
+            AccountSheet().environment(model).tint(Color.sageText)
+        }
         .sheet(item: $model.join, onDismiss: model.offerIfNew) { request in
             JoinSheet(request: request).environment(model).tint(Color.sageText)
         }
@@ -38,7 +45,7 @@ struct RootView: View {
         .onChange(of: scheme, initial: true) { _, scheme in model.core.appearance(dark: scheme == .dark) }
         .onChange(of: waiting, initial: true) { _, _ in
             showAsks()
-            if !needsYou.isUp { model.offerIfNew() }
+            model.offerIfNew()
         }
         .onChange(of: phase) { old, phase in
             // Opening the app brings up what waits, like a bank asking to confirm a payment.
@@ -58,7 +65,10 @@ struct RootView: View {
         .onChange(of: model.join) { _, _ in showAsks() }
         .onChange(of: model.justPaired) { _, _ in showAsks() }
         .onChange(of: model.offerNotifications) { _, _ in showAsks() }
-        .onChange(of: model.typing) { _, _ in showAsks() }
+        .onChange(of: model.typing) { _, _ in
+            showAsks()
+            model.offerIfNew()
+        }
         .onChange(of: model.onScreen) { _, shown in
             if let shown { PushHooks.seen(shown) }
             showAsks()
