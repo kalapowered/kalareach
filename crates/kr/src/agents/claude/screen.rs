@@ -234,6 +234,20 @@ pub fn top_in_view(rows: &[String]) -> bool {
         || rows.iter().any(|row| rule_across(row))
 }
 
+/// True while Claude Code summarises the conversation, which it says above its prompt, behind the
+/// turning sign.
+pub fn summarising(rows: &[String]) -> bool {
+    let Some((top, _)) = box_of(rows) else { return false };
+    let above = rows[..top].iter().rev().filter(|row| !row.trim().is_empty()).take(3);
+    above.into_iter().any(|row| {
+        let words = packed_each(&[row]);
+        let mut signed = words.chars();
+        signed.next();
+        let after = signed.as_str().strip_prefix("compactingconversation…");
+        after.is_some_and(|rest| rest.is_empty() || rest.starts_with('('))
+    })
+}
+
 /// Claude Code is on its way out: it says how to come back, and waits for nothing.
 pub fn leaving(rows: &[String]) -> bool {
     let drawn: Vec<&String> = rows.iter().filter(|row| !row.trim().is_empty()).collect();
@@ -473,5 +487,9 @@ mod tests {
         assert!(input(&rows(&said)) && input(&rows(&side)));
         assert!(leaving(&rows("Resume this session with:\nclaude --resume 40f2a499\n\n")));
         assert!(!leaving(&rows("Resume this session with:\none\ntwo\nthree")));
+        // Summarising says so above the prompt; an answer that says the words does not.
+        let above = |row: &str| rows(&format!("{row}\n\n{rule}\n❯\n{rule}\n  auto mode on"));
+        assert!(summarising(&above(" ✻   Compacting conversation…  (3s · ↓ 426 tokens)")));
+        assert!(!summarising(&above("● Compacting conversation… is what it says")));
     }
 }

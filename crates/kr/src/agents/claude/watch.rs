@@ -37,6 +37,7 @@ impl Follow {
         let rows = self.screen.rows();
         self.watch_dialog(&rows);
         self.watch_sign_in(&rows);
+        self.watch_summary(&rows);
         self.watch_shown();
         self.watch_rest();
         if let Some(mode) = screen::mode(&rows)
@@ -77,6 +78,19 @@ impl Follow {
                     self.cx.put("claude:connected", note);
                 }
             }
+        }
+    }
+
+    /// Summarising a conversation at rest takes a while, and only the screen says that it goes on.
+    fn watch_summary(&mut self, rows: &[String]) {
+        if screen::summarising(rows) {
+            if self.working.is_none() {
+                self.summarising = true;
+                self.work();
+                self.cx.line("Summarising the conversation");
+            }
+        } else if std::mem::take(&mut self.summarising) {
+            self.turn_over(SessionState::Idle);
         }
     }
 

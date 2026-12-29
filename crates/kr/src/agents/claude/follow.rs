@@ -185,6 +185,8 @@ pub struct Follow {
     pub(super) mode: String,
     /// The mode that the last plan was made from, which a plain yes to it goes back to.
     pub(super) before_plan: String,
+    /// The screen alone says that Claude Code works: it summarises the conversation at rest.
+    pub(super) summarising: bool,
     pub(super) bypass: bool,
     pub(super) catalog: Catalog,
     asked_catalog: bool,
@@ -237,6 +239,7 @@ impl Follow {
             effort: String::new(),
             mode: String::new(),
             before_plan: String::new(),
+            summarising: false,
             bypass: false,
             catalog: Catalog::default(),
             asked_catalog: false,
@@ -391,6 +394,8 @@ impl Follow {
             // Also for a message that waits its turn, so an open ask stays.
             "UserPromptSubmit" => {
                 self.turned = true;
+                // A turn of its own, which its end ends.
+                self.summarising = false;
                 // However soon this turn began after that one.
                 let since = SystemTime::now().max(self.over + made::COARSE);
                 self.made.get_or_insert_with(|| files_of_turn(&event, since));
@@ -509,7 +514,7 @@ impl Follow {
         });
     }
 
-    fn work(&mut self) {
+    pub(super) fn work(&mut self) {
         if self.working.is_none() {
             let since = now();
             self.working = Some(since);
