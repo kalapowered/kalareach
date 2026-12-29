@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+# No debug information: nobody reads it here, and writing and linking it took minutes on the Mac.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 # A newer push to a pull request takes the place of the older run. On main a run that has started
 # finishes, and of the pushes that arrive meanwhile only the newest is checked next, so that main
 # still turns green when pushes come quickly.
@@ -35,7 +39,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { key: "${{ matrix.do }}" }
+        # Saved also when a test fails, or the next run would build everything again.
+        with: { key: "${{ matrix.do }}", cache-on-failure: true }
       - if: matrix.do == 'lint' && runner.os == 'Linux'
         run: cargo fmt --all --check
       - if: matrix.do == 'lint'
