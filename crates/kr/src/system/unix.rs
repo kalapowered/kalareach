@@ -12,6 +12,20 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+/// A service may start with room for 256 open files, which is not enough for every session and
+/// phone at once. This asks for more.
+pub fn room_for_files() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: both calls only read and write this value.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            // More than 10240 is refused by macOS.
+            limit.rlim_cur = limit.rlim_cur.max(limit.rlim_max.min(8192));
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 /// The program that leads this process group. A coding agent in the group wins over its leader,
 /// so that one that a script or a wrapper runs is found too.
 pub fn program(front: u32) -> Option<Program> {

@@ -50,6 +50,8 @@ fn run() -> anyhow::Result<()> {
     // that got the lock counts as a start.
     update::on_start();
     log::start();
+    #[cfg(unix)]
+    system::room_for_files();
     if let Err(error) = agents::claude::prepare() {
         tracing::warn!("Claude Code won't be connected: {error}");
     }

@@ -39,7 +39,9 @@ pub use terminal::{
     can_open_windows, expects_screen, forget_window, open_window, remember_terminal,
 };
 #[cfg(unix)]
-pub use unix::{alive, folder_of, login_shell, make_private, program, random, replace};
+pub use unix::{
+    alive, folder_of, login_shell, make_private, program, random, replace, room_for_files,
+};
 #[cfg(windows)]
 pub use windows::{
     alive, ask, asked, end_with_us, environment, folder_of, login_shell, make_private,
