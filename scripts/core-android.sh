@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# Builds crates/kr-core for the Android app, into apps/android/core/src/main: the libraries for
+# arm64 and x86_64 in jniLibs/, the Kotlin files that UniFFI makes, and Android.kt, in kotlin/.
+# The app's module needs net.java.dev.jna:jna (as aar) and kotlinx-coroutines-android.
+# Needs ANDROID_NDK_HOME, version 28 or later for 16 KB pages.
+set -eu
+cd "$(dirname "$0")/.."
+
+out=apps/android/core/src/main
+target=${CARGO_TARGET_DIR:-$PWD/target}
+: "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to an Android NDK}"
+tools=$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin)
+api=31
+
+# The Kotlin files are read from the library's symbols. The copies for the app are stripped.
+export CARGO_PROFILE_RELEASE_STRIP=false
+
+rm -rf "${out:?}/jniLibs" "${out:?}/kotlin/uniffi" "${out:?}/kotlin/to/kala/reach/core"
+for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
+    triple=${pair%:*}
+    abi=${pair#*:}
+    upper=$(echo "$triple" | tr 'a-z-' 'A-Z_')
+    lower=$(echo "$triple" | tr - _)
+    env "CARGO_TARGET_${upper}_LINKER=$tools/$triple$api-clang" \
+        "CC_$lower=$tools/$triple$api-clang" \
+        "AR_$lower=$tools/llvm-ar" \
+        cargo rustc --locked -p kr-core --lib --release --target "$triple" --crate-type cdylib
+    mkdir -p "$out/jniLibs/$abi"
+    "$tools/llvm-strip" --strip-all -o "$out/jniLibs/$abi/libkr_core.so" \
+        "$target/$triple/release/libkr_core.so"
+done
+
+cargo run --locked -q -p kr-bindgen -- generate --no-format --language kotlin \
+    --out-dir "$out/kotlin" --library "$target/aarch64-linux-android/release/libkr_core.so"
+mkdir -p "$out/kotlin/to/kala/reach/core"
+cp crates/kr-core/android/Android.kt "$out/kotlin/to/kala/reach/core/"
+ls -l "$out"/jniLibs/*/libkr_core.so
