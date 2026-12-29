@@ -44,7 +44,10 @@ pub fn command(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     if let Some(test) = test {
-        if let Err(error) = state::change(|state| state.test = test) {
+        if let Err(error) = state::change(|state| {
+            state.test = test;
+            state.chosen = test;
+        }) {
             say(&format!("Couldn't save the setting: {error}"));
             return ExitCode::FAILURE;
         }

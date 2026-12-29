@@ -22,6 +22,7 @@
 #   KEYCHAIN, KEYCHAIN_PASSWORD_FILE, IDENTITY     the Developer ID certificate
 #   NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER       the App Store Connect API key
 #   BUCKET                the R2 bucket behind the downloads address
+#   DOWNLOADS_URL         that address, for a rehearsal; by default the one built into kr
 #   WRANGLER              how to call wrangler, with its account set in the environment
 #   BUILD_WRAPPER         a command to put before a heavy local build, or empty
 #   MAC_CHECK_HOST        a Mac reached over ssh where the Mac programs check themselves, or empty
@@ -59,7 +60,7 @@ config=${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}
 . "$config"
 : "${WORK:?}" "${SIGNING_KEY:?}" "${BUCKET:?}" "${WRANGLER:?}"
 
-downloads=$(sed -n 's/^pub const DOWNLOADS: &str = "\(.*\)";$/\1/p' "$repo/brand/src/lib.rs")
+downloads=${DOWNLOADS_URL:-$(sed -n 's/^pub const DOWNLOADS: &str = "\(.*\)";$/\1/p' "$repo/brand/src/lib.rs")}
 [ -n "$downloads" ] || die "no downloads address in brand/"
 
 # The public half of the signing key, as the program has it.

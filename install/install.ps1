@@ -33,8 +33,7 @@ function Install-KalaReach {
             Invoke-WebRequest -UseBasicParsing -Uri $address -OutFile (Join-Path $work $file)
         }
 
-        # Where there is no stable list, or it has nothing for Windows yet, take the test one, and
-        # stay with it.
+        # Where there is no stable list yet, or it has nothing for Windows, take the test one.
         $channels = if ($env:KR_CHANNEL) { @($env:KR_CHANNEL) } else { @('stable', 'test') }
         $reached = $false
         foreach ($channel in $channels) {
@@ -65,6 +64,8 @@ function Install-KalaReach {
         $setup = New-Object Diagnostics.ProcessStartInfo $program, $(if ($channel -eq 'test') { 'setup --test' } else { 'setup' })
         # Straight to this console: through PowerShell the code for the phone would not be drawn.
         $setup.UseShellExecute = $false
+        # Test versions that nobody asked for last only until there is a stable one.
+        if ($channel -eq 'test' -and -not $env:KR_CHANNEL) { $setup.EnvironmentVariables['KR_TEST_FOR_NOW'] = '1' }
         $ran = [Diagnostics.Process]::Start($setup)
         $ran.WaitForExit()
         # Setup says itself why it didn't work.

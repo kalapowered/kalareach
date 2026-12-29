@@ -42,12 +42,30 @@ pub async fn install_newest() -> anyhow::Result<Outcome> {
     let Some(lock) = versions::lock_updates()? else { return Ok(Outcome::Busy) };
     installed_here()?;
     versions::remove_unused(&lock);
-    let state = state::change(|state| {
+    let mut state = state::change(|state| {
         state.tried = state::now();
         state.clone()
     })?;
     let client = crate::web::client()?;
-    let found = fetch::manifest(&client, state.channel()).await?;
+    let mut found = None;
+    if state.test && !state.chosen {
+        // On test only for want of a stable version. Once there is one for this computer, that
+        // is over. A list that can't be fetched or trusted changes nothing.
+        let stable = fetch::manifest(&client, "stable").await.ok().flatten();
+        if let Some(stable) =
+            stable.filter(|list| list.files.contains_key(&manifest::this_system()))
+        {
+            // `kr update --test` may have been typed while the list was on its way.
+            state = state::change(|state| {
+                state.test &= state.chosen;
+                state.clone()
+            })?;
+            found = (!state.test).then_some(stable);
+        }
+    }
+    if found.is_none() {
+        found = fetch::manifest(&client, state.channel()).await?;
+    }
     state::change(|state| state.checked = state::now())?;
     let current = versions::installed().unwrap_or_else(|| VERSION.to_owned());
     let Some(found) = found.filter(|found| manifest::is_newer(&found.version, &current)) else {

@@ -58,7 +58,9 @@ pub fn run(args: &[String]) -> ExitCode {
     if let Err(error) = traces::mark() {
         return failed(&format!("Couldn't write to {}: {error}.", shown(&root)));
     }
-    let installed = match place(test) {
+    // The installer says so when it took a test version only because there is no stable one yet.
+    let chosen = test && std::env::var_os("KR_TEST_FOR_NOW").is_none();
+    let installed = match place(test, chosen) {
         Ok(installed) if !interrupt::asked() => installed,
         result => {
             // Nothing half done stays behind. An installation that was there keeps running.
@@ -102,14 +104,20 @@ fn failed(why: &str) -> ExitCode {
 
 /// Copies this program in and points `bin/kr` to it. Returns the version that is installed now,
 /// which is a newer one if there was one.
-fn place(test: bool) -> anyhow::Result<String> {
+fn place(test: bool, chosen: bool) -> anyhow::Result<String> {
     paths_are_private()?;
     let before = versions::installed().filter(|installed| versions::program(installed).exists());
+    // What was asked for counts also where the version that is there stays.
+    let take_channel = |state: &mut state::State| {
+        state.test |= test;
+        state.chosen |= chosen;
+    };
     // A build from source is what somebody wants to have now, whatever its number says.
     if let Some(installed) = &before
         && update::RELEASED
         && manifest::is_newer(installed, VERSION)
     {
+        state::change(take_channel)?;
         return Ok(installed.clone());
     }
     let this = std::env::current_exe()?;
@@ -119,7 +127,7 @@ fn place(test: bool) -> anyhow::Result<String> {
         versions::add(VERSION, &this).context("Couldn't copy the program.")?;
     }
     state::change(|state| {
-        state.test |= test;
+        take_channel(state);
         // Somebody installs it on purpose, so it gets another chance.
         state.failed = None;
         state.bad.retain(|version| version != VERSION);

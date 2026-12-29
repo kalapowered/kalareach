@@ -56,7 +56,8 @@ install_kalareach() {
     trap 'rm -rf "$work"' EXIT
     trap 'exit 130' HUP INT TERM
 
-    # Where there is no stable list, take the test one, and stay with it.
+    # Where there is no stable list yet, take the test one. Remove this once there is a stable
+    # release: from then on a list that can't be fetched is a failure.
     channel=${KR_CHANNEL:-stable}
     if ! fetch "$downloads/$channel.txt" "$work/list" 2>/dev/null; then
         channel='test'
@@ -76,7 +77,14 @@ EOF
     gzip -dc "$work/kr.gz" >"$work/kr" || stop "Couldn't unpack it. Is the disk full?"
     chmod 755 "$work/kr"
 
-    if [ "$channel" = test ]; then set -- --test; else set --; fi
+    if [ "$channel" = test ]; then
+        set -- --test
+        # Test versions that nobody asked for last only until there is a stable one. Said this
+        # way, a version that doesn't know it takes no notice.
+        [ "${KR_CHANNEL:-}" = test ] || export KR_TEST_FOR_NOW=1
+    else
+        set --
+    fi
     # Our parent is the shell that the person is in: setup says what to type in it.
     KR_FROM=$PPID "$work/kr" setup "$@" </dev/null
 }

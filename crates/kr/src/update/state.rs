@@ -13,9 +13,12 @@ use std::io::{self, Write};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
-    /// Test versions too. Set when it is installed, and only `kr update` changes it: what the
-    /// download server says or leaves out never does.
+    /// Test versions too. Set when it is installed, and `kr update` changes it. The download
+    /// server never turns it on; see `chosen` for when a stable list turns it off.
     pub test: bool,
+    /// Somebody asked for the test versions. Without this a computer got them only because there
+    /// was no stable version yet, and moves to the stable ones when there is one.
+    pub chosen: bool,
     pub trial: Option<Trial>,
     /// Versions that didn't start here. They are not tried again.
     pub bad: Vec<String>,
