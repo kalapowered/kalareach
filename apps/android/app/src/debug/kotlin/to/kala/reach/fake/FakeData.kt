@@ -97,7 +97,7 @@ object FakeData {
     )
 
     fun migration() = Ask(
-        "ask-migrate", "claude", "claude", "Claude Code", "$HOME/work/shop", ago(40),
+        "ask-migrate", "claude", "claude", "Claude Code", "$HOME/work/shop", ago(75),
         AskWhat.Permission(
             "Run a command", "npm run migrate -- --env staging",
             "The new discount codes table has to exist before the tests can run.", null,
@@ -123,14 +123,14 @@ object FakeData {
             machine("studio", "Studio Mac"), MachineLink.Connected,
             listOf(
                 session(
-                    "claude", "Claude Code", "claude", "$HOME/work/shop", SessionState.NeedsYou(ago(40)),
+                    "claude", "Claude Code", "claude", "$HOME/work/shop", SessionState.NeedsYou(ago(75)),
                     "Waiting to run a migration", SessionKind.AGENT,
                 ),
                 session(
                     "codex", "Codex", "codex", "$HOME/work/api", SessionState.Working(ago(12 * 60)),
                     "Rewriting the retry logic", SessionKind.AGENT, canQueue = true,
                 ),
-                session("shell", "zsh", null, "$HOME/Downloads", SessionState.Idle, kind = SessionKind.SHELL),
+                session("shell", "zsh", null, "$HOME/work/shop", SessionState.Idle, kind = SessionKind.SHELL),
             ),
             listOf(migration()), apps,
         ),
@@ -300,8 +300,8 @@ object FakeData {
             item(
                 3,
                 ran(
-                    "Ran cargo test retry", "cargo test retry", RunState.FAILED,
-                    "running 3 tests\n$E[31mtest retry_gives_up ... FAILED$E[0m\n", 101, 14_000,
+                    "Ran cargo test retry", "cargo test retry", output =
+                    "running 3 tests\ntest retry_gives_up ... $E[32mok$E[0m\n", took = 14_000,
                 ),
             ),
             item(4, What.Wrote("Rewriting the retry logic.", true)),
