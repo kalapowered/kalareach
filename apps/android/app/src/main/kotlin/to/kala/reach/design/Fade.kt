@@ -5,13 +5,25 @@
 package to.kala.reach.design
 
 import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
@@ -43,3 +55,28 @@ fun Modifier.fadeEnd(state: ScrollableState): Modifier = this
             blendMode = BlendMode.DstIn,
         )
     }
+
+/**
+ * For an item of a row that scrolls sideways: cut by more than a sliver, it is not drawn and takes
+ * no tap, because half a button says nothing. [row] is where the row's window is.
+ */
+@Composable
+fun Modifier.wholeIn(row: () -> LayoutCoordinates?): Modifier {
+    var whole by remember { mutableStateOf(true) }
+    val sliver = with(LocalDensity.current) { 10.dp.toPx() }
+    return onGloballyPositioned { item ->
+        val window = row()?.takeIf { it.isAttached } ?: return@onGloballyPositioned
+        val left = window.localPositionOf(item, Offset.Zero).x
+        whole = maxOf(-left, left + item.size.width - window.size.width) <= sliver
+    }
+        .graphicsLayer { alpha = if (whole) 1f else 0f }
+        .pointerInput(whole) {
+            if (whole) return@pointerInput
+            // Before the button sees it, so that a swipe still scrolls and a tap does nothing.
+            awaitPointerEventScope {
+                while (true) {
+                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { if (it.changedToDown()) it.consume() }
+                }
+            }
+        }
+}

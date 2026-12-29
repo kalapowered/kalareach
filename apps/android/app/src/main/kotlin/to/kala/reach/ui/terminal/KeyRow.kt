@@ -58,6 +58,9 @@ import androidx.compose.ui.unit.dp
 import org.connectbot.terminal.VTermKey
 import to.kala.reach.R
 import to.kala.reach.design.fadeEnd
+import to.kala.reach.design.wholeIn
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.design.pressable
@@ -142,23 +145,28 @@ fun KeyRow(
     }
     Row(Modifier.fillMaxWidth().background(p.fill).padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         val across = rememberScrollState()
-        Row(Modifier.weight(1f).fadeEnd(across).horizontalScroll(across), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            Key("esc", { special(VTermKey.ESCAPE) })
-            Key("tab", { special(VTermKey.TAB) })
+        var window by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        val row = { window }
+        Row(
+            Modifier.weight(1f).onPlaced { window = it }.fadeEnd(across).horizontalScroll(across),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Key("esc", { special(VTermKey.ESCAPE) }, modifier = Modifier.wholeIn(row))
+            Key("tab", { special(VTermKey.TAB) }, modifier = Modifier.wholeIn(row))
             // Shift+Tab changes Claude Code's mode and Enter answers a dialog, with no keyboard up.
-            Key("⇧tab", { special(VTermKey.TAB, 1) }, label = stringResource(R.string.shift_tab))
+            Key("⇧tab", { special(VTermKey.TAB, 1) }, label = stringResource(R.string.shift_tab), modifier = Modifier.wholeIn(row))
             val now = { System.currentTimeMillis() }
-            Key("ctrl", { mods.tapCtrl(now()) }, held = mods.ctrl)
+            Key("ctrl", { mods.tapCtrl(now()) }, held = mods.ctrl, modifier = Modifier.wholeIn(row))
             // Up to Enter fits an ordinary phone; the rest are a swipe away.
-            Arrows { code -> special(code) }
-            Key("⏎", { special(VTermKey.ENTER) }, label = stringResource(R.string.enter_key))
-            Key("alt", { mods.tapAlt(now()) }, held = mods.alt)
-            Key("|", { text("|") })
-            Key("/", { text("/") })
-            Key("~", { text("~") })
-            Key("-", { text("-") })
+            Arrows(row) { code -> special(code) }
+            Key("⏎", { special(VTermKey.ENTER) }, label = stringResource(R.string.enter_key), modifier = Modifier.wholeIn(row))
+            Key("alt", { mods.tapAlt(now()) }, held = mods.alt, modifier = Modifier.wholeIn(row))
+            Key("|", { text("|") }, modifier = Modifier.wholeIn(row))
+            Key("/", { text("/") }, modifier = Modifier.wholeIn(row))
+            Key("~", { text("~") }, modifier = Modifier.wholeIn(row))
+            Key("-", { text("-") }, modifier = Modifier.wholeIn(row))
             Box {
-                Key("⋯", { more = true }, label = stringResource(R.string.more_keys))
+                Key("⋯", { more = true }, label = stringResource(R.string.more_keys), modifier = Modifier.wholeIn(row))
                 DropdownMenu(more, { more = false }) {
                     val extra = listOf(
                         "Home" to VTermKey.HOME, "End" to VTermKey.END,
@@ -189,12 +197,19 @@ fun KeyRow(
 }
 
 @Composable
-private fun Key(text: String, onClick: () -> Unit, label: String? = null, held: Sticky = Sticky.Off) {
+private fun Key(
+    text: String,
+    onClick: () -> Unit,
+    label: String? = null,
+    held: Sticky = Sticky.Off,
+    modifier: Modifier = Modifier,
+) {
     val haptics = LocalHapticFeedback.current
-    Cap(text, label, held, Modifier.pressable({
+    val touch = Modifier.pressable({
         haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
         onClick()
-    }))
+    })
+    Cap(text, label, held, touch, modifier = modifier)
 }
 
 /** How a key looks; [touch] is what it does. */
@@ -238,11 +253,11 @@ private fun Cap(
 
 /** The four arrows. */
 @Composable
-private fun Arrows(move: (Int) -> Unit) {
-    Arrow("←", VTermKey.LEFT, stringResource(R.string.left), move)
-    Arrow("↑", VTermKey.UP, stringResource(R.string.up), move)
-    Arrow("↓", VTermKey.DOWN, stringResource(R.string.down), move)
-    Arrow("→", VTermKey.RIGHT, stringResource(R.string.right), move)
+private fun Arrows(row: () -> LayoutCoordinates?, move: (Int) -> Unit) {
+    Arrow("←", VTermKey.LEFT, stringResource(R.string.left), move, Modifier.wholeIn(row))
+    Arrow("↑", VTermKey.UP, stringResource(R.string.up), move, Modifier.wholeIn(row))
+    Arrow("↓", VTermKey.DOWN, stringResource(R.string.down), move, Modifier.wholeIn(row))
+    Arrow("→", VTermKey.RIGHT, stringResource(R.string.right), move, Modifier.wholeIn(row))
 }
 
 /** One arrow: a tap is one step; held, it repeats or, if the finger moves, drags the cursor. */

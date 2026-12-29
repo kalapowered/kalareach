@@ -62,6 +62,9 @@ import to.kala.reach.design.Space
 import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
 import to.kala.reach.design.fadeEnd
+import to.kala.reach.design.wholeIn
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.SessionRef
@@ -209,6 +212,9 @@ fun CommandRow(
             )
         }
         val across = rememberLazyListState()
+        var window by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        // Buttons that arrive in front of those already there are not left out of sight.
+        LaunchedEffect(chips.firstOrNull()?.id) { across.scrollToItem(0) }
         // What is on its way is brought into the row, clear of the fade at its end.
         val fade = with(LocalDensity.current) { 24.dp.toPx() }
         LaunchedEffect(sent) {
@@ -221,10 +227,13 @@ fun CommandRow(
             val over = chip.offset + chip.size - row.viewportEndOffset
             if (over > -fade) across.scrollBy(over + fade)
         }
-        LazyRow(Modifier.weight(1f).fadeEnd(across), across, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyRow(
+            Modifier.weight(1f).onPlaced { window = it }.fadeEnd(across), across,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             items(chips, key = { it.id }) { command ->
                 Chip(
-                    command.name, { tap(command, null) }, Modifier.testTag("command-${command.id}"),
+                    command.name, { tap(command, null) }, Modifier.wholeIn { window }.testTag("command-${command.id}"),
                     enabled = commands.sending == null, busy = commands.sending == command.id, mono = command.alias,
                 )
             }
