@@ -269,6 +269,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "kr-brand",
+ "kr-hold",
  "kr-net",
  "kr-wire",
  "serde",
@@ -291,6 +292,15 @@ dependencies = [
  "thiserror",
  "tokio",
  "uniffi",
+]
+
+[[package]]
+name = "kr-hold"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

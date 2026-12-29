@@ -18,31 +18,14 @@ use tokio::time::{Instant, sleep_until};
 
 /// How long after new output it looks which program is in front, and saves what it knows.
 const LOOK: Duration = Duration::from_millis(80);
-const SAVE: Duration = Duration::from_secs(5);
+const SAVE: Duration = Duration::from_secs(30);
 
 /// What reaches a session's task.
 pub enum Mail {
-    Say {
-        text: String,
-        files: Vec<String>,
-        when: When,
-        done: Done,
-    },
-    Run {
-        command: String,
-        value: Option<String>,
-        done: Done,
-    },
-    Press {
-        keys: Vec<String>,
-        done: Done,
-    },
-    MoveCursor {
-        to: Spot,
-        done: Done,
-    },
-    Scroll {
-        rows: i32,
+    /// For the program that was in front when the person did this. Another one never gets it.
+    ToFront {
+        front: u64,
+        act: Act,
         done: Done,
     },
     /// The whole output of a run.
@@ -59,6 +42,15 @@ pub enum Mail {
 }
 
 pub type Done = oneshot::Sender<Got>;
+
+/// What a person does with the program in front.
+pub enum Act {
+    Say { text: String, files: Vec<String>, when: When },
+    Run { command: String, value: Option<String> },
+    Press { keys: Vec<String> },
+    MoveCursor { to: Spot },
+    Scroll { rows: i32 },
+}
 
 /// An agent's hook command (`kr hook <agent>`) passed this on and waits.
 pub struct Hook {
@@ -148,6 +140,8 @@ pub struct Task {
     shell: Front,
     over: Option<Front>,
     program: Option<Program>,
+    /// Goes up with every change of the program in front.
+    number: u64,
     look: Option<Instant>,
     save: Option<Instant>,
 }
@@ -171,6 +165,7 @@ impl Task {
             shell: Front::Shell(shell),
             over: None,
             program: None,
+            number: 1,
             look: Some(Instant::now()),
             save: None,
         }
@@ -257,8 +252,13 @@ impl Task {
         }
         self.over = program.as_ref().and_then(|program| agents::for_program(&self.cx, program));
         self.program = program;
+        self.number += 1;
+        let number = self.number;
         let app = self.program.as_ref().and_then(agents::apps::known).map(|app| app.id.to_owned());
-        self.cx.hub.update(&self.cx.session, |session| session.app = app);
+        self.cx.hub.update(&self.cx.session, |session| {
+            session.app = app;
+            session.front = number;
+        });
     }
 
     /// Leaves what the next main process needs with the session.
@@ -276,22 +276,8 @@ impl Task {
         let cx = self.cx.clone();
         // Whoever asked may be gone, and that is fine.
         match mail {
-            Mail::Say { text, files, when, done } => {
-                let _ = done.send(self.front().say(&cx, &text, &files, when).await);
-            }
-            Mail::Run { command, value, done } => {
-                let _ = done.send(self.front().run(&cx, &command, value.as_deref()).await);
-            }
-            Mail::Press { keys, done } => {
-                let _ = done.send(self.press(&keys).await);
-            }
-            Mail::MoveCursor { to, done } => {
-                let front = self.over.as_mut().unwrap_or(&mut self.shell);
-                let _ = done.send(front.move_cursor(&cx, &self.view, to).await);
-            }
-            Mail::Scroll { rows, done } => {
-                let front = self.over.as_mut().unwrap_or(&mut self.shell);
-                let _ = done.send(front.scroll(&cx, &self.view, rows).await);
+            Mail::ToFront { front, act, done } => {
+                let _ = done.send(self.act(front, act).await);
             }
             Mail::Output { item, done } => {
                 let _ = done.send(self.front().full_output(&cx, &item).await);
@@ -310,6 +296,21 @@ impl Task {
                 };
                 let _ = done.send(got);
             }
+        }
+    }
+
+    async fn act(&mut self, front: u64, act: Act) -> Got {
+        if front != self.number {
+            return agents::no(Why::NotNow, "Another program is in front now.");
+        }
+        let cx = self.cx.clone();
+        let module = self.over.as_mut().unwrap_or(&mut self.shell);
+        match act {
+            Act::Say { text, files, when } => module.say(&cx, &text, &files, when).await,
+            Act::Run { command, value } => module.run(&cx, &command, value.as_deref()).await,
+            Act::MoveCursor { to } => module.move_cursor(&cx, &self.view, to).await,
+            Act::Scroll { rows } => module.scroll(&cx, &self.view, rows).await,
+            Act::Press { keys } => self.press(&keys).await,
         }
     }
 

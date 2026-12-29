@@ -13,7 +13,7 @@ mod session;
 mod talk;
 
 pub use asks::{AskTicket, Reply};
-pub use session::{Cx, Hook, Mail};
+pub use session::{Act, Cx, Hook, Mail};
 
 use kr_wire::{Ask, Call, Event, Got, InstalledApp, Item, Machine, Session};
 use std::collections::BTreeMap;

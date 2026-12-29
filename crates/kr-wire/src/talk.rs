@@ -125,8 +125,13 @@ pub enum Call {
         session: String,
     },
     /// Type this into the program in front and submit it.
+    ///
+    /// `front` is [`Session::front`](crate::Session) as the phone saw it. If another program is in
+    /// front by now, the machine refuses with [`Why::NotNow`], so that a sentence for an agent never
+    /// runs as a command in the shell behind it. The same goes for the next four.
     Say {
         session: String,
+        front: u64,
         text: String,
         /// Paths that uploads gave back.
         #[serde(default)]
@@ -137,6 +142,7 @@ pub enum Call {
     /// A button of the palette.
     Run {
         session: String,
+        front: u64,
         command: String,
         #[serde(default)]
         value: Option<String>,
@@ -144,14 +150,17 @@ pub enum Call {
     /// Keys for a full-screen program: "up", "ctrl+o", "alt+right", "enter", or a character.
     Press {
         session: String,
+        front: u64,
         keys: Vec<String>,
     },
     MoveCursor {
         session: String,
+        front: u64,
         to: Spot,
     },
     Scroll {
         session: String,
+        front: u64,
         rows: i32,
     },
     Answer {
@@ -171,8 +180,11 @@ pub enum Call {
     RemovePhone {
         phone: String,
     },
-    /// Forget me.
-    Leave,
+    /// Forget me. `pairing` is my id in the list of phones, so that a removal that comes late can't
+    /// undo a pairing that came after it.
+    Leave {
+        pairing: String,
+    },
     SetPush {
         #[serde(default)]
         pass: Option<PushPass>,
@@ -209,6 +221,8 @@ pub enum When {
 pub enum Event {
     Welcome {
         wire: u32,
+        /// My id in the machine's list of phones.
+        pairing: String,
         machine: Machine,
         sessions: Vec<Session>,
         asks: Vec<Ask>,

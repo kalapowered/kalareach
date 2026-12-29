@@ -12,6 +12,7 @@ homepage = "https://reach.kala.to"
 
 [workspace.dependencies]
 kr-brand = { path = "brand" }
+kr-hold = { path = "crates/kr-hold" }
 kr-net = { path = "crates/kr-net" }
 kr-wire = { path = "crates/kr-wire" }
 serde = { version = "1", features = ["derive"] }

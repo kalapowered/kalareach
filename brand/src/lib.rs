@@ -15,7 +15,8 @@ pub const API: &str = "https://reach.kala.to/api/v1";
 /// Signed updates.
 pub const DOWNLOADS: &str = "https://reach.kala.to/dl";
 
-/// What a pairing QR code opens, with the code after the `#`, which browsers never send.
-pub const PAIR_LINK: &str = "https://reach.kala.to/p#";
+/// What a pairing QR code holds, with the code after it. Only our app opens it. A web address would
+/// show the code to our web server when somebody scans it without the app.
+pub const PAIR_LINK: &str = "kalareach:";
 
 pub const INSTALL: &str = "curl -fsSL https://reach.kala.to/install | sh";

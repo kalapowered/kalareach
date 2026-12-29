@@ -60,6 +60,11 @@ pub enum NoteWhat {
         ask: String,
     },
     Finished,
+    /// Another phone was paired with this machine. The buttons are Remove and nothing else.
+    Paired {
+        phone: String,
+        name: String,
+    },
     /// The ask was answered somewhere else, so take its notification away.
     Over {
         ask: String,

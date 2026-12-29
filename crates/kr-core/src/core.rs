@@ -143,12 +143,16 @@ impl Core {
         Arc::new(RemoteTerminal {})
     }
 
+    // `front` in the next five is `Session.front` from the session that the screen showed when the
+    // person tapped. If another program is in front by then, the machine refuses.
+
     /// Sends what the person wrote. It is in the conversation at once, as "sending", and comes back
     /// from the machine as an item. Files are paths on the machine, from `upload`.
     pub fn say(
         &self,
         _machine: String,
         _session: String,
+        _front: u64,
         _text: String,
         _files: Vec<Attachment>,
         _when: When,
@@ -160,6 +164,7 @@ impl Core {
         &self,
         _machine: String,
         _session: String,
+        _front: u64,
         _command: String,
         _value: Option<String>,
     ) -> Result<(), Trouble> {
@@ -167,11 +172,19 @@ impl Core {
     }
 
     /// Keys for a full-screen program: "up", "ctrl+o", "enter", "x".
-    pub fn press(&self, _machine: String, _session: String, _keys: Vec<String>) {}
+    pub fn press(&self, _machine: String, _session: String, _front: u64, _keys: Vec<String>) {}
 
-    pub fn move_cursor(&self, _machine: String, _session: String, _row: u32, _col: u32) {}
+    pub fn move_cursor(
+        &self,
+        _machine: String,
+        _session: String,
+        _front: u64,
+        _row: u32,
+        _col: u32,
+    ) {
+    }
 
-    pub fn scroll(&self, _machine: String, _session: String, _rows: i32) {}
+    pub fn scroll(&self, _machine: String, _session: String, _front: u64, _rows: i32) {}
 
     // Asks.
 

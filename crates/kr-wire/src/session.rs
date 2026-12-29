@@ -63,6 +63,9 @@ pub struct Session {
     /// The program in front, if we know it: "claude", "codex", "nano", "shell".
     #[serde(default)]
     pub app: Option<String>,
+    /// Goes up when another program comes in front. What a phone sends names the one it meant.
+    #[serde(default)]
+    pub front: u64,
     /// The folder it is in, as a full path.
     pub folder: String,
     pub state: SessionState,
@@ -143,6 +146,7 @@ pub struct InstalledApp {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Phone {
+    /// The id of its pairing. Pairing again gives a new one.
     pub id: String,
     /// "Riley's iPhone".
     pub name: String,

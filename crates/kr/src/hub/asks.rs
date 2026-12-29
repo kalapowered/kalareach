@@ -1,22 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! What waits for a person. The first answer wins, and an answer always names its ask.
+//!
+//! The process that asks owns the ask: an agent's hook, or the module that talks to its API. It
+//! makes the random id and keeps it when it has to connect again. This is only the list.
 
 use super::{Hub, Who};
-use kr_wire::{Answer, Ask, AskOver, Event, Failure, Got, Why};
+use crate::agents::no;
+use kr_wire::{Answer, Ask, AskOver, Event, Got, Why};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::time::timeout;
 
-/// An answer and who gave it.
+/// How long the agent has to take an answer before the phone hears that it didn't work.
+const TAKE: Duration = Duration::from_secs(8);
+
+/// An answer and who gave it. Call [`Reply::taken`] when the agent really has it.
 pub struct Reply {
     pub answer: Answer,
     pub who: Who,
+    taken: oneshot::Sender<()>,
+}
+
+impl Reply {
+    /// Tells the phone that it worked. Dropping the reply tells it that it didn't.
+    pub fn taken(self) {
+        let _ = self.taken.send(());
+    }
 }
 
 #[derive(Default)]
 pub struct Asks {
-    open: BTreeMap<String, (Ask, oneshot::Sender<Reply>)>,
+    /// The sender is gone while an answer is on its way to the agent.
+    open: BTreeMap<String, (Ask, Option<oneshot::Sender<Reply>>)>,
     /// How the last ones ended, for an answer that comes too late.
     over: Vec<(String, AskOver)>,
 }
@@ -26,15 +44,6 @@ impl Asks {
         let mut asks: Vec<Ask> = self.open.values().map(|(ask, _)| ask.clone()).collect();
         asks.sort_by_key(|ask| ask.since);
         asks
-    }
-
-    fn close(&mut self, id: &str, over: AskOver) -> Option<oneshot::Sender<Reply>> {
-        let (_, reply) = self.open.remove(id)?;
-        self.over.push((id.to_owned(), over));
-        if self.over.len() > 200 {
-            self.over.remove(0);
-        }
-        Some(reply)
     }
 }
 
@@ -70,32 +79,49 @@ impl Hub {
     pub fn ask(self: &Arc<Self>, ask: Ask) -> AskTicket {
         let (send, receive) = oneshot::channel();
         let id = ask.id.clone();
-        self.state().asks.open.insert(id.clone(), (ask.clone(), send));
+        self.state().asks.open.insert(id.clone(), (ask.clone(), Some(send)));
         self.send(Event::Ask { ask });
         AskTicket { hub: self.clone(), id, reply: Some(receive) }
     }
 
+    /// Only the first call for an ask counts.
     fn ask_over(&self, id: &str, over: AskOver) {
-        if self.state().asks.close(id, over.clone()).is_some() {
-            self.send(Event::AskOver { ask: id.to_owned(), over });
+        let mut state = self.state();
+        if state.asks.open.remove(id).is_none() {
+            return;
         }
+        state.asks.over.push((id.to_owned(), over.clone()));
+        if state.asks.over.len() > 200 {
+            state.asks.over.remove(0);
+        }
+        self.send(Event::AskOver { ask: id.to_owned(), over });
     }
 
-    pub(super) fn answer(&self, who: &Who, id: &str, answer: Answer) -> Got {
+    pub(super) async fn answer(&self, who: &Who, id: &str, answer: Answer) -> Got {
         let by = match who {
             Who::Phone { name, .. } => Some(name.clone()),
             Who::Here => None,
         };
         let over = AskOver::Answered { by, reply: in_words(&answer) };
-        let mut state = self.state();
-        if let Some(reply) = state.asks.close(id, over.clone()) {
-            drop(state);
-            let taken = reply.send(Reply { answer, who: who.clone() }).is_ok();
-            self.send(Event::AskOver { ask: id.to_owned(), over });
-            if taken {
-                return Got::Done;
-            }
-            return no(Why::Gone, "It doesn't wait for an answer any more.");
+        let Some(asker) = self.state().asks.open.get_mut(id).and_then(|(_, asker)| asker.take())
+        else {
+            return self.too_late(id);
+        };
+        let (taken, wait) = oneshot::channel();
+        if asker.send(Reply { answer, who: who.clone(), taken }).is_ok()
+            && matches!(timeout(TAKE, wait).await, Ok(Ok(())))
+        {
+            self.ask_over(id, over);
+            return Got::Done;
+        }
+        self.ask_over(id, AskOver::Gone);
+        no(Why::Gone, "It doesn't wait for an answer any more.")
+    }
+
+    fn too_late(&self, id: &str) -> Got {
+        let state = self.state();
+        if state.asks.open.contains_key(id) {
+            return no(Why::AlreadyAnswered, "Somebody else is answering this right now.");
         }
         match state.asks.over.iter().rev().find(|(old, _)| old == id) {
             Some((_, AskOver::Answered { by, reply })) => {
@@ -105,10 +131,6 @@ impl Hub {
             _ => no(Why::Gone, "It doesn't wait for an answer any more."),
         }
     }
-}
-
-fn no(why: Why, text: &str) -> Got {
-    Got::No { failure: Failure { why, text: text.to_owned() } }
 }
 
 fn in_words(answer: &Answer) -> String {
