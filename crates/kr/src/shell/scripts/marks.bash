@@ -184,9 +184,17 @@ __kr_boot() {
 __kr_debug() {
   ((${#FUNCNAME[@]} == 1)) || return 0
   if [[ -z $__kr_installed ]]; then
+    local replaced=
+    [[ ${PROMPT_COMMAND[*]-} == *__kr_boot* ]] || replaced=1
     __kr_install
     if [[ -n $__kr_new ]]; then
       eval "${__kr_prior:-trap - DEBUG}"
+    fi
+    # A start file that set PROMPT_COMMAND anew took __kr_boot out of it, and what runs now is the
+    # first of what it set: the last moment for the marks of the first prompt.
+    if [[ -n $replaced && ${PROMPT_COMMAND[*]-} == *"$BASH_COMMAND"* ]]; then
+      __kr_booted=1
+      __kr_last
     fi
   fi
   if [[ -z $__kr_new ]]; then

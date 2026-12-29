@@ -42,6 +42,8 @@ __kr_line_ready() {
 
 # kr's own claude and codex come first, so that they are connected however they are started.
 __kr_path() {
+  # Whatever the options are, a folder with a space in its name stays one folder.
+  emulate -L zsh
   local shims=@ROOT@/shims
   [[ $path[1] == "$shims" || ! -d $shims ]] || path=("$shims" ${path:#"$shims"})
 }

@@ -5,8 +5,8 @@
 if [[ -x @ROOT@/bin/kr ]]; then
   [[ :$PATH: == *:@ROOT@/bin:* ]] || path=(@ROOT@/bin $path)
   # A shell that was given a command or a script runs that, in the terminal it was opened in.
-  if [[ -o interactive && -t 0 && -t 1 && -z $ZSH_EXECUTION_STRING$ZSH_SCRIPT ]]; then
-    if [[ -n $KR_SESSION && $KR_TTY == $TTY ]]; then
+  if [[ -o interactive && -t 0 && -t 1 && -z ${ZSH_EXECUTION_STRING-}${ZSH_SCRIPT-} ]]; then
+    if [[ -n ${KR_SESSION-} && ${KR_TTY-} == $TTY ]]; then
       source @ROOT@/shell/marks.zsh
     else
       source @ROOT@/shell/join.zsh

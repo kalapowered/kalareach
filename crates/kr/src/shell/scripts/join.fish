@@ -3,7 +3,8 @@
 # inside tmux or screen, an editor or IDE, a terminal that can't draw, or with KR_OFF set.
 
 function __kr_elsewhere
-    for name in KR_OFF TMUX STY ZELLIJ INSIDE_EMACS VIM_TERMINAL NVIM ZED_TERM __kr_asked
+    set -q KR_OFF; and return 0
+    for name in TMUX STY ZELLIJ INSIDE_EMACS VIM_TERMINAL NVIM ZED_TERM __kr_asked
         set -q $name; and test -n "$$name"; and return 0
     end
     test -z "$TERM" -o "$TERM" = dumb; and return 0

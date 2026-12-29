@@ -2,18 +2,22 @@
 # Asks kr for a session and moves this terminal into it, unless it is somewhere that shouldn't:
 # inside tmux or screen, an editor or IDE, a terminal that can't draw, or with KR_OFF set.
 
-if [[ -z $KR_OFF$TMUX$STY$ZELLIJ$INSIDE_EMACS$VIM_TERMINAL$NVIM$ZED_TERM$__kr_asked
-    && $TERM != (dumb|) && $TERM_PROGRAM != (vscode|zed)
-    && $TERMINAL_EMULATOR != JetBrains* && $__CFBundleIdentifier != (com.apple.dt.Xcode|com.jetbrains.*) ]]; then
+if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${NVIM-}${ZED_TERM-}${__kr_asked-}
+    && ${TERM-} != (dumb|) && ${TERM_PROGRAM-} != (vscode|zed)
+    && ${TERMINAL_EMULATOR-} != JetBrains*
+    && ${__CFBundleIdentifier-} != (com.apple.dt.Xcode|com.jetbrains.*) ]]; then
   __kr_asked=1
   () {
     local kr=@ROOT@/bin/kr session= fd
     local -a login
     [[ -o login ]] && login=(--login)
+    # This zsh. A Mac's zsh doesn't say where it is, and the login shell may be another one.
+    local zsh=${ZSH_EXEPATH:-${SHELL-}}
+    [[ ${zsh:t} == zsh* ]] || zsh=${commands[zsh]:-$zsh}
     # The shell keeps the time: a program that hangs can't.
     setopt localoptions localtraps
     trap '' INT
-    exec {fd}< <("$kr" new --shell "${ZSH_EXEPATH:-$SHELL}" $login 2>/dev/null)
+    exec {fd}< <("$kr" new --shell "$zsh" $login 2>/dev/null)
     # `read -t` only times the first byte, so a line that stops half way would hold the prompt.
     if zmodload zsh/system 2>/dev/null; then
       sysread -i $fd -t 2 session
@@ -35,7 +39,7 @@ if [[ -z $KR_OFF$TMUX$STY$ZELLIJ$INSIDE_EMACS$VIM_TERMINAL$NVIM$ZED_TERM$__kr_as
     # On a Mac kr writes the running program's name over the shell's, and the spaces make room.
     local room=
     [[ $OSTYPE == darwin* ]] && room=${(l:48:: :):-}
-    KR_WINDOW=$session KR_BACK=${ZSH_EXEPATH:-$SHELL} KR_LOGIN=${login:+1} \
+    KR_WINDOW=$session KR_BACK=$zsh KR_LOGIN=${login:+1} \
       exec -a "${login:+-}zsh$room" "$kr"
   }
 fi

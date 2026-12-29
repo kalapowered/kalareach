@@ -2,7 +2,7 @@
 # Asks kr for a session and moves this terminal into it, unless it is somewhere that shouldn't:
 # inside tmux or screen, an editor or IDE, a terminal that can't draw, or with KR_OFF set.
 
-if [[ -z ${KR_OFF-}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${NVIM-}${ZED_TERM-}${__kr_asked-} &&
+if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${NVIM-}${ZED_TERM-}${__kr_asked-} &&
   -n ${TERM-} && ${TERM-} != dumb && ${TERM_PROGRAM-} != vscode && ${TERM_PROGRAM-} != zed &&
   ${TERMINAL_EMULATOR-} != JetBrains* && ${__CFBundleIdentifier-} != com.apple.dt.Xcode &&
   ${__CFBundleIdentifier-} != com.jetbrains.* ]]; then
