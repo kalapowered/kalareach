@@ -1,96 +1,94 @@
 # How KalaReach works
 
-If the code and this page disagree, fix one of them.
+If there is a conflict between this and the code, change the code or the docs.
 
 ## The parts
 
-**`kr`** is one Rust program on each machine. It runs in four roles:
+**`kr`** is a single Rust binary on every computer. It acts as:
 
-- **The command** a person types: `kr`, `kr status`, `kr pair`, `kr remove`, `kr close`, `kr open`, `kr update`, `kr uninstall`.
-- **A holder** for every session (`crates/kr-hold`). It owns the terminal with the person's shell in it, keeps the last megabytes of raw output, and passes bytes. It knows nothing about agents, keys or the network. It can never be updated while it runs, so it has its own crate with threads, `std` and `libc`, and a short list of messages that only ever gets additions. It also keeps a few blobs for the main process (its "stash"), so what KalaReach knows about a session lives and dies with the session and never touches the disk.
-- **A window**: a session shown in a terminal at the desk. It talks to the holder directly over a local socket, so typing never waits for anything else, and it works while the main process is down.
-- **The main process**, one per user. It has the network, the paired phones, the agents, pushes and updates. It can be killed or replaced at any time: it finds the holders again and goes on from their stashes.
+- **A CLI tool**: `kr`, `kr status`, `kr pair`, `kr remove`, `kr close`, `kr open`, `kr update`, `kr uninstall`.
+- **A session holder**, one for every session (`crates/kr-hold`). It holds the terminal that contains the user's shell, stores recent raw output (a few megabytes), and relays data. It is not aware of agents, keys or the internet. It cannot be updated in-place, and is therefore a separate crate that uses threads, `std` and `libc`, and has a small and append-only set of commands. It stores some data for the main process ("stash"), such that KalaReach's knowledge of the session exists only as long as the session, and is never persisted to disk.
+- **A window**, a session in a terminal on the desktop. The window communicates with the session holder directly via a local socket, so input is never delayed and it works even if the main process is not running.
+- **A main process** for each user. The main process handles the internet, paired phones, agents, pushes and updates. It may be stopped or updated at any moment; it will rediscover session holders and resume based on their stashes.
 
-**The apps** are native (SwiftUI, Compose) over one Rust core, `crates/kr-core`. The core has the connection, the keys and the state. The apps have the screens, the notifications and an existing terminal view.
+**Apps** that are native (SwiftUI, Compose) on top of a shared Rust core, `crates/kr-core`. The core manages the connection, keys and state. The apps manage UI, notifications and an existing terminal view.
 
-**Our server** has three small jobs and stores as little as it can: it introduces a phone to a machine during pairing, it passes sealed pushes on to Apple and Google, and it serves signed updates. The relay is a separate server that runs a released `iroh-relay`.
+**Our server** performs a few limited functions and retains minimal data: helping a phone and computer find each other for pairing, forwarding encrypted pushes via Apple and Google, and providing signed updates. Our server can see what phone a push is being sent to, from what computer and at what time, and Apple or Google can see that the phone received a push. They cannot see its contents. We use a separate server running a release of `iroh-relay` as the relay.
 
-Local sockets are Unix sockets in a folder that only this user can open, and on Windows named pipes that only this user can open. Never TCP, because every user and every web page on the machine could reach it.
+Local sockets are Unix sockets in a user-readable-only directory, or on Windows user-readable-only named pipes. We do not use TCP, since that would be accessible to all users and web pages open on the computer. Note that admins on a computer can access anything on the computer, including KalaReach.
 
 ## Starting a session
 
-Setup adds a few lines to the start file that the person's shell really reads. They act only in an interactive terminal that isn't a session yet, isn't an editor's built-in terminal and isn't a script.
+Installation modifies the actual startup file used by the user's shell by adding a few lines. These lines have an effect only in an interactive shell that is not already a session, not inside an IDE and not a script.
 
-1. The lines ask `kr` for a session. The shell itself waits at most two seconds for the answer, because a stuck program can't time itself. No answer means a normal prompt, and the rest of the start file runs as always.
-2. `kr` starts the holder and gives its name back. Then the window opens on it.
-3. When the session ends, the window's terminal closes too. If the session failed right after its start, the person gets their normal prompt and one line that says why.
+1. These lines query `kr` for a session. The shell enforces a maximum delay of two seconds for this query, since a hung process cannot enforce its own timeout. If there is no response, the user will get a regular prompt, and the remainder of the startup file will execute as usual.
+2. `kr` will spawn the session holder and return its identifier. The window then opens on that session.
+3. The terminal in the window will exit when the session finishes. In case the session terminates with an error shortly after starting, the user will see their normal shell prompt and an error message.
 
-A session with a window always starts from that window, also when a phone asked for it: the main process opens a terminal window that runs `kr`. So its programs get the terminal app's environment and, on macOS, its permission to open files. Only a session without a window is started by the main process, as the person's own shell in the chosen folder. Both ways give the holder the same start record: environment, folder, shell and size. A request from a phone has an id, the session's name is made from it, and so a request that is sent twice starts one session.
+A session in a window is always started by the window, even when initiated from a phone: the main process will launch a terminal that executes `kr`. Thus, any processes started will inherit the terminal app's environment and file access permissions (on macOS). Only a session without a window is launched by the main process, running the user's shell in the selected directory. In both cases, the session holder is provided with the same startup information: environment, directory, shell and dimensions. If a session is requested from a phone, it has an id which is used in the session name, so a duplicate request will only create a single session.
 
-On a Mac, what a session without a window opens counts as `kr`'s. So macOS asks about the person's folders right after a phone is paired, and Conversation says when a command waits for an answer or was refused.
+On macOS, processes started in a session without a window are considered to belong to `kr`. Therefore, shortly after pairing a phone, macOS will request access to the user's directories, and Conversation will report when a command is waiting for that permission or was denied it.
 
-Holders don't belong to whoever started them. On macOS they have their own process session. On Linux they have their own systemd scope, the main process's unit never kills more than itself, and setup turns lingering on. Where there is no systemd, `kr` starts the main process itself.
+Holders are independent of their creators. They run in a separate process session (macOS) or systemd scope (Linux), where killing the main process unit kills only that, and lingering is enabled. Where systemd is not available, the main process is launched by `kr`.
 
 ## In a session
 
-Everything the program prints goes into the holder's ring, and every byte has an offset. Each reader has its own place in the ring, and one that falls out of it is told where the ring starts now. A phone is never waited for. A window at the desk is, as a terminal would be: the program is held back while the window is more than 1 MB behind, so no line is lost there, and a window whose terminal takes nothing for two seconds no longer holds anybody back. The size is part of the same stream, so everybody knows which bytes belong to which size.
+Program output is recorded in a ring buffer by the holder, with an offset for every byte. Readers track their own position in the buffer and are informed of the current start of the buffer if they fall out. The program is never held back for a phone. It is for a desktop window that is more than 1 MB behind, like in a terminal, which prevents dropping lines there, but no longer once that window's terminal does not read for two seconds. Sizes are sent on the same stream so all readers can tell what they apply to.
 
-- **Coming back**: whoever attaches says the offset it has and gets the rest. If that is gone, it gets a snapshot (escape sequences that draw the scrollback and the screen) and what came after it. The main process makes snapshots with a terminal emulator that follows every session. Old output never makes a terminal answer a query again. A phone also says how far it has drawn, and one that falls far behind gets a fresh snapshot instead of everything in between.
-- **Typing**: every screen has an id of its own and numbers its input. The holder remembers the last number of each, so input that is sent again after a lost connection is typed once.
-- **Size**: the terminal takes the size of the screen that was typed on last. Looking doesn't change it, and neither does Conversation, with one exception: a phone that opens Terminal while no window at the desk and no other phone shows the session gives it its size at once, and again when it turns or its keyboard opens. Nobody else sees the session change, and the phone doesn't get a session that is cut off at the side. A screen that gets the size back draws itself again from a snapshot.
-- **Queries**: when a window is there, its terminal answers what programs ask the terminal. When there is none, the main process does.
-- **Closing**: closing a session from anywhere ends its programs and closes its window. Closing only the window ends the session if the shell is alone in it. If anything else still runs there, background jobs included, it goes on.
-- **After a reboot**, the sessions that were open start again in their folders, as new ones, once the person has logged in. A window that opens in the same folder replaces one that nobody has used yet.
+- **Reconnecting**: a reader provides its current offset and receives any missing data. If the data is no longer available, the reader is sent a snapshot (rendering escape sequences for the scrollback and screen) plus any subsequent output. Snapshots are generated by the main process using a terminal emulator that tracks all sessions. Queries to the terminal are not re-sent for historical output. Phones additionally report how much they have rendered, and are sent a new snapshot if they are too far behind.
+- **Input**: each screen has its own id, and input is sequenced per screen. The holder tracks the latest sequence number per screen so that retransmission after connection loss does not result in duplicate input.
+- **Screen size**: the terminal uses the size from the most recently typed-on screen. This is unaffected by viewers or by Conversation, except that if a phone opens Terminal for a session that has no desktop window or other phone viewers, it immediately sets the size and updates it when rotating or opening the keyboard. This is invisible to other viewers of the session and does not result in the phone being sent a clipped session. A screen that gets the size back is redrawn from a snapshot.
+- **Terminal queries**: if there is a desktop window, the desktop terminal responds to terminal queries from programs. If not, the main process does.
+- **Closing**: a session can be closed from any client, which terminates the programs in the session and closes the desktop window. If a desktop window alone is closed, then if the shell is the only thing running in the session it is closed, but otherwise (including if there are background jobs) it is left running.
+- **Reboot**: when the user logs in after a reboot, any sessions that were open are restarted, as new sessions, in their directories. If a desktop window is opened in the same directory, it replaces any session that has not been used.
 
 ## Conversation
 
-The phone follows a list of items per session (said, wrote, ran, edited, file, link, plan, asked, note). Every change gets the next number of that conversation, so a phone says the last number it has and gets what changed. Who makes the items depends on the program in front:
+The phone displays a per-session feed of items (said, wrote, ran, edited, file, link, plan, asked, note), where updates are sequenced per conversation, and the phone reports its latest sequence number and receives updates. Items are generated depending on the foreground program:
 
-- **A shell**: from the marks that our shell lines print around each command. An item starts only when a command starts. Prompts are never read, so a clock in a prompt adds nothing.
-- **An agent**: from its own hooks, API or transcript, never from the screen. Each agent is one Rust module. `kr` adds its hooks and one instruction when the agent starts inside a session, through the agent's own launch options, and never edits the person's settings.
-  `codex` in a session is `kr codex`, which runs a private app server and stands between it and the Codex screen. The main process joins over a local socket. If that can't start, plain Codex runs.
-- **Anything else** (nano, vim, a remote shell): a live copy of the text on screen with its cursor.
+- **Shell**: based on markers printed by our shell lines around commands. Items are only begun when commands are begun. Prompts are not parsed, so clocks in prompts have no effect.
+- **Agent**: based on the agent's own hooks, API or transcript, and not on the screen. There is a Rust module per agent. When an agent is run in a session, `kr` configures its hooks, and adds a single instruction, using the agent's own launch configuration, and does not modify the user's configuration.
+  When `codex` is run in a session, this runs `kr codex`, which runs its own app server and proxies the Codex UI. The main process connects using a local socket. If this is not possible, it runs regular Codex.
+- **Other apps** (nano, vim, an SSH session): a live copy of the visible text and the cursor.
 
-The machine sends the palette for the program in front, and the app orders it by use and keeps the pins. What a phone sends names the program that it was meant for. If that program has ended, the machine refuses, so a sentence for Claude Code can never run as a command in the shell behind it.
+The host provides the command palette for the program in front, which the app sorts by frequency, with pinned commands kept in place. Whatever the phone sends names the program it is for; if that program is no longer running the host rejects it, preventing a Claude Code prompt being interpreted by the surrounding shell.
 
 ## Asks and pushes
 
-A permission or a question is an *ask* with a random id. The process that asks (the agent's hook, or its API) owns it and waits, and the main process only carries it. If the main process restarts, the hook connects again with the same ask. If the main process isn't there when the ask starts, the hook gives up at once and the agent shows its normal prompt. The first answer wins, everybody else is told, and the phone hears "done" only after the agent has taken the answer. An answer names its ask, so an old notification can't answer a new one.
+A permission or a question is an *ask* with a random id, owned by the requesting process (the agent's hook or API), which waits for a response; the main process just relays it. The hook can reconnect with the same ask if the main process restarts. If the main process is not available when the ask is created, the hook exits immediately and the agent displays its normal prompt. The first response is used and everyone else is notified; the phone is only notified that the response was accepted once the agent has processed it. Responses refer to the ask's id, so an outdated notification cannot respond to a newer ask.
 
-A phone registers its push token with our server and gives each machine a pass that can push to that phone only. The phone can take it back. The machine seals everything that a notification says and does (text, machine, session, ask, choices) with a key that only it and the phone have. The phone's extension opens it and builds the buttons from that and nothing else. Every answer but Deny needs Face ID or an unlocked phone. The answer goes straight to the machine over iroh, and if the machine doesn't confirm it, the phone says so. If somebody typed in that session's window in the last half minute, the push waits ten seconds first.
+The phone registers its push token with our server and provisions each host with a token that can only send pushes to that phone, and can be revoked by the phone. Notifications and their actions (content, host, session, ask, options) are encrypted by the host using a shared secret with the phone. The phone extension decrypts notifications and only uses decrypted content to construct actions. All responses except Deny require Face ID or the phone to be unlocked. There is no app lock, so anyone with an unlocked phone can respond and enter text. Face ID can be required to open any app on iOS. Responses are sent directly to the host via iroh and the phone reports if the host does not acknowledge them. If there was keyboard input in the session's desktop window within the last 30 seconds, the push is delayed by 10 seconds.
 
 ## Pairing and trust
 
-Every machine and every phone has an Ed25519 key, which is its iroh identity. A machine speaks the main protocol only with the keys in its list of phones. Until a phone is paired or `kr pair` runs, it opens no connection for phones at all. Being paired means full control of that user's terminals, and nothing else gives it: not our server, not the relay, not an account.
+All hosts and phones have an Ed25519 key used as their iroh identity. Hosts only communicate using the main protocol with keys on their list of phones. A host opens no connection for phones at all until a phone is paired or `kr pair` is used. Pairing grants complete control over the user's terminals which cannot be obtained through any other means, such as our server, the relay, or an account.
 
-`kr pair` shows a code of eight base58 characters, as text and as a QR code that only our app understands, so the code never reaches a web page. The first three characters are a public label: the machine leaves its public key on our server under it. The other five go to nobody. The phone looks the label up, connects to that key with a separate protocol that can do nothing but pair, and both sides run SPAKE2 with the whole code as the password. The protocol's name, the label, both keys and both roles are in the transcript, and both sides confirm, the phone first.
+`kr pair` displays an eight character base58 pairing code, both as text and as a QR code that is not a web link, preventing the code from being sent to a web page. The QR code should be scanned using the app, since another app on the phone could handle `kalareach:` links and receive a code scanned by the phone's camera. The first three characters are a public identifier: the host publishes its public key to our server using it. The remaining five characters are not shared with anyone. The phone uses the identifier to retrieve the host key and establish a connection using a separate pairing-only protocol. Both parties perform SPAKE2 using the entire code as the password, with the protocol name, identifier, both keys and both roles in the transcript, and then both confirm, the phone first.
 
-A code lives five minutes, allows three tries, one at a time and counted when they start, and works once. So our server, or anybody who guesses, has three chances in 656 million. When a code dies, `kr pair` shows the next one by itself, after ten seconds if wrong tries used it up, and after three codes used up that way it stops. The phone sends its proof to one machine for each attempt, so one attempt is one guess. `kr pair` ends as soon as a phone is paired and says how to remove it. The code stays watched until it would have expired: a phone that brings it and knows it is told that it was used, the paired phones get a notification, and `kr status` says so for a day. A new pairing has a random id, both sides store it in the same step that uses the code up, and removing names the id, so an old removal can't undo a new pairing. The phones that were already paired get a notification about the new one.
+Pairing codes are valid for five minutes, can be used once and support three sequential attempts, each counted when it starts. This gives our server or a guesser three attempts out of 656 million. `kr pair` automatically displays the next code after one expires, with a 10 second delay if failed attempts used it up, and exits after three codes used up that way. Each attempt communicates a proof to only one host, so each attempt is one guess. `kr pair` exits once a phone is paired and displays instructions to remove it. The code continues to be monitored until it would have expired: a phone that presents it and knows all of it is told that it was used, paired phones are notified and `kr status` reports it for a day. New pairings have a random id which is persisted by both parties when the code is consumed, and removing references the id, so an outdated removal cannot revert a newer pairing. Existing paired phones are notified about the new pairing.
 
-Removing a phone closes its connections at once. Removing a machine on the phone tells the machine to forget the phone and takes back its push pass.
-
-Signing in (later) only makes machines and phones show up for each other. Trust still needs the person: both screens show the same short number, and they confirm it on both.
+Removing a phone immediately disconnects it. Removing a computer on the phone instructs it to remove the phone and revokes its push token.
 
 ## The connection
 
-iroh 1.x with one relay name of ours built in, no public relays, no published addresses, no discovery. A phone reaches a machine by key and relay name, and iroh moves to a direct path when it can. Everything is encrypted end to end, so the relay sees keys, addresses and sizes.
+We use iroh 1.x with a single relay name of our own built in, but no public relays or advertised addresses or discovery. Phones can contact computers using their key and relay name, with iroh upgrading to direct connections where possible. All traffic is end-to-end encrypted, including from the relay (although it can see keys, addresses and sizes).
 
-One connection per machine, one stream per purpose: control (JSON messages), a terminal, an upload, a download, a forwarded port. `crates/kr-wire` has the types. Fields are only added, and unknown ones are ignored. A new `kr` works with the app that is in the stores and the one before it, however many updates of `kr` came in between.
+Each computer has a single connection to the phone, with a stream for each type of traffic: control (JSON messages), a terminal, an upload, a download, a forwarded port. Types live in `crates/kr-wire`. Messages only gain fields; unrecognized fields are ignored. A new `kr` can talk to both the store version of the app and the previous one, regardless of how many versions of `kr` have been released in the meantime.
 
-A link to `localhost:5173` in a session opens inside the app, which listens on that port on the phone and carries each connection to the machine.
+A `localhost:5173` link inside a session is opened in the app, which listens on the phone for that port and proxies connections to the computer.
 
 ## Updates
 
-The main process looks for an update as the first thing it does and every few hours. If it can't start, a new window looks. An update is taken only if its manifest is signed by one of two release keys (the second is a spare that stays offline) and it is newer. The public halves are built in, the private halves are never on a server.
+The main process checks for an update on startup and periodically every few hours. If the main process cannot launch, a fresh window checks for an update. Updates are only accepted if their manifest is signed by one of two release keys (the latter being an offline backup) and are more recent. Public keys are compiled in; private keys never touch a server.
 
-A first install has no key to check with: it trusts our website. The script it runs comes from there, and it checks the program only against a list from the same place. Every update after that needs a release key. Whether a machine also gets test versions is set when it is installed, and only `kr update` changes that.
+When initially installing, there is no key to verify against, so we rely on our website: both the script that is executed and the list that the binary is verified against are fetched from our website. All subsequent updates require a release key. Whether a computer receives test releases is configured at install time and can only be modified via `kr update`.
 
-The new version goes into its own folder beside the old one. The old version checks its hash and lets it test itself: a holder, a window and a shell in a scratch terminal, then a main process. Only then does `bin/kr` point to it. If the new main process fails three times in a row, the old version comes back and the new one isn't tried again. During that time nothing on disk changes in a way that the old version can't read, and a removed phone stays removed. Holders and windows keep running the version they started with, and that version stays on disk as long as they do.
+When updating, the new version is installed to a separate directory. The previous version verifies its hash and allows it to perform some sanity checks (dummy holder, window and shell in a scratch terminal, then main process) before `bin/kr` points to it. If the new main process fails three times in a row, we roll back and don't try that version again. In the meantime, no on-disk state is modified incompatibly and removed phones remain removed. Holders and windows continue running the version they were launched with, which is retained on disk until they exit.
 
 ## On disk
 
-`~/.kalareach` (user only): `bin/kr`, `versions/`, the machine's key, the list of phones, a few settings, the list of open sessions with their folders, sockets, a short log. No terminal content.
+`~/.kalareach` (only for the user): `bin/kr`, `versions/`, the computer's key, registered phones, some configuration, active sessions and their directories, sockets, a limited log. No terminal content.
 
 ## Licences
 
-`crates/kr`, `crates/kr-hold`, `crates/kr-net`, `crates/kr-core` and the apps are GPL-3.0-or-later with the plugin exception. `crates/kr-wire` is Apache-2.0 and depends on nothing of ours. The name and logo live in `brand/` only.
+`crates/kr`, `crates/kr-hold`, `crates/kr-net`, `crates/kr-core`, apps: GPL-3.0-or-later with the plugin exception. `crates/kr-wire`: Apache-2.0, which depends on none of our other crates. Branding (name, logo) is confined to `brand/`.
