@@ -90,6 +90,9 @@ fn a_window_for_a_phone(home: &Home, shell: &str) {
     let mut first = Window::open(home, shell);
     first.expect("PS> ");
     let session = home.sessions().pop().unwrap();
+    // What the lines told kr is not the session's to see.
+    first.line("echo before=\"$KR_BEFORE\".");
+    first.expect("before=.");
 
     // A fresh folder of the session's: its window, which closes with it.
     let folder = open.join(&session);
@@ -125,8 +128,48 @@ fn a_window_for_a_phone(home: &Home, shell: &str) {
     window.closed();
     first.closed();
     fs::remove_dir(&old).unwrap();
-    // The holder of a session that ended still knows the name of its terminal, which the next
-    // window may get, and would take that window for one of its own.
+    no_session_stays(home, shell);
+
+    // While a phone's window is on its way, another window keeps its prompt.
+    let mut first = Window::open(home, shell);
+    first.expect("PS> ");
+    let session = home.sessions().pop().unwrap();
+    let folder = open.join(&session);
+    fs::create_dir_all(&folder).unwrap();
+    // (Quoted, because fish leaves out a whole word that has an unset name in it.)
+    let mut other = Window::open(home, shell);
+    other.expect("PS> ");
+    other.line("echo out=\"$KR_SESSION\".");
+    other.expect("out=.");
+    other.line("exit");
+    other.closed();
+    assert_eq!(home.sessions().len(), 1, "{shell}");
+
+    // A start file that goes somewhere else before our lines: still the phone's window. (fish runs
+    // our lines before the person's own start file.)
+    if !shell.ends_with("fish") {
+        let rc = home.0.join(if shell.ends_with("zsh") { ".zshrc" } else { ".bashrc" });
+        let was = fs::read_to_string(&rc).unwrap();
+        fs::write(&rc, format!("cd /usr/share\n{was}")).unwrap();
+        let mut window = Window::at(home, shell, &["-i"], &folder);
+        window.expect("PS>");
+        window.line("echo in=$KR_SESSION.");
+        window.expect(&format!("in={session}."));
+        fs::write(&rc, was).unwrap();
+        assert_eq!(home.sessions().len(), 1, "{shell}");
+        window.line("exit");
+        window.closed();
+    } else {
+        first.line("exit");
+    }
+    first.closed();
+    let _ = fs::remove_dir(&folder);
+    no_session_stays(home, shell);
+}
+
+/// The holder of a session that ended still knows the name of its terminal, which the next window
+/// may get, and would take that window for one of its own.
+fn no_session_stays(home: &Home, shell: &str) {
     let until = Instant::now() + SOON;
     while !home.sessions().is_empty() {
         assert!(Instant::now() < until, "{shell}: a session stayed");

@@ -20,7 +20,7 @@ if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${N
     # The shell keeps the time: a program that hangs can't.
     setopt localoptions localtraps
     trap '' INT
-    exec {fd}< <("$kr" new --shell "$zsh" $login 2>/dev/null)
+    exec {fd}< <(KR_BEFORE=${OLDPWD-} "$kr" new --shell "$zsh" $login 2>/dev/null)
     # `read -t` only times the first byte, so a line that stops half way would hold the prompt.
     if zmodload zsh/system 2>/dev/null; then
       sysread -i $fd -t 2 session

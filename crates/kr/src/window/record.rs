@@ -23,7 +23,7 @@ pub struct Wanted {
 pub fn record(wanted: &Wanted) -> Start {
     // Windows takes no account of the case of a name.
     let ours = |name: &OsString| {
-        name.eq_ignore_ascii_case("KR_SESSION") || name.eq_ignore_ascii_case("KR_TTY")
+        ["KR_SESSION", "KR_TTY", "KR_BEFORE"].iter().any(|ours| name.eq_ignore_ascii_case(ours))
     };
     let mut env: Vec<(OsString, OsString)> =
         std::env::vars_os().filter(|(name, _)| !ours(name)).collect();

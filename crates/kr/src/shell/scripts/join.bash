@@ -17,7 +17,8 @@ if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${N
     # The shell keeps the time: a program that hangs can't.
     trap '' INT
     # A line that stops half way counts as no answer.
-    read -t 2 -r session < <("$kr" new --shell "$BASH" $login 2>/dev/null) || session=
+    read -t 2 -r session < <(KR_BEFORE=${OLDPWD-} "$kr" new --shell "$BASH" $login 2>/dev/null) ||
+      session=
     eval "${int:-trap - INT}"
     [[ $session == - ]] && return
     # On a Mac kr writes the running program's name over the shell's, and the spaces make room.

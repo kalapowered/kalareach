@@ -33,16 +33,18 @@ const APPS: [(&str, &[&str]); 16] = [
     ("xterm", &["-e"]),
 ];
 
-/// How long a window that `kr` is opening with a file may take to start.
+/// How long a window that `kr` is opening may take to start.
 const OPENING: Duration = Duration::from_secs(15);
 
-/// A terminal app that opens a file runs the person's start files first and only then types the
-/// file's name, so the lines in them must leave such a window alone.
+/// A window for a phone is on its way, so the lines in the start files must leave another window
+/// alone: it would get a session that nobody asked for. A terminal app that opens a file runs those
+/// files first and only then types the file's name. One that opens a folder may have left it again
+/// by the time the lines run, and then nothing tells its window apart.
 pub fn opening_a_window() -> bool {
-    let files = std::fs::read_dir(paths::run().join("open")).into_iter().flatten().flatten();
-    files.filter(|file| file.path().extension().is_some_and(|is| is == "command")).any(|file| {
-        let written = file.metadata().and_then(|file| file.modified());
-        written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age < OPENING))
+    let mut entries = std::fs::read_dir(paths::run().join("open")).into_iter().flatten().flatten();
+    entries.any(|entry| {
+        let made = entry.metadata().and_then(|entry| entry.modified());
+        made.is_ok_and(|at| at.elapsed().is_ok_and(|age| age < OPENING))
     })
 }
 
@@ -283,18 +285,20 @@ const FRESH: Duration = Duration::from_secs(60);
 /// moment ago. Taking it removes the folder, so that one terminal gets it and no other. A folder
 /// that was left behind is a folder like any other.
 pub fn claim_window() -> Option<String> {
-    // Both as the system names them, without the links on the way.
-    let here = std::env::current_dir().ok()?;
-    if here.parent()? != paths::run().join("open").canonicalize().ok()? {
-        return None;
-    }
-    let made = here.metadata().ok()?.modified().ok()?;
-    if made.elapsed().is_ok_and(|age| age > FRESH) {
-        return None;
-    }
-    let session = here.file_name()?.to_str()?.to_owned();
-    std::fs::remove_dir(&here).ok()?;
-    Some(session)
+    // All as the system names them, without the links on the way.
+    let open = paths::run().join("open").canonicalize().ok()?;
+    // A start file may go somewhere before our lines run. The shell then says where it was.
+    let before = std::env::var_os("KR_BEFORE").map(PathBuf::from);
+    std::env::current_dir().ok().into_iter().chain(before).find_map(|folder| {
+        let folder = folder.canonicalize().ok().filter(|folder| folder.parent() == Some(&open))?;
+        let made = folder.metadata().ok()?.modified().ok()?;
+        if made.elapsed().is_ok_and(|age| age > FRESH) {
+            return None;
+        }
+        let session = folder.file_name()?.to_str()?.to_owned();
+        std::fs::remove_dir(&folder).ok()?;
+        Some(session)
+    })
 }
 
 /// The window has come, or won't any more.
