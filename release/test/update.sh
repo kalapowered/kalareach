@@ -89,7 +89,7 @@ in_box "cd /root && gzip -dc /old.gz >kr && chmod 755 kr && ./kr setup --test >/
 wait_main $v1
 
 id=\$(in_box "cd /root && \$kr new --shell /bin/sh")
-job='for i in \$(seq 1200); do echo line-\$i; sleep 0.1; done; echo job-is-over\r'
+job='for i in \$(seq 1200); do echo line-\$i; sleep 0.1; done; echo job-is-"over"\r'
 in_box "(sleep 1; printf '\$job'; sleep 3) | timeout 3 script -qfec '\$kr window \$id' /dev/null >/dev/null 2>&1" || true
 started=\$SECONDS
 echo "  a job of two minutes runs in session \$id, and its window is closed"
@@ -107,14 +107,14 @@ for version in $v2 $v3; do
 done
 
 screen=\$(look 2)
-grep -q '^line-' <<<"\$screen" || fail "the window shows no output"
-grep -q '^job-is-over' <<<"\$screen" && fail "the job ended before the updates did"
+grep -q 'line-[0-9]' <<<"\$screen" || fail "the window shows no output"
+grep -q 'job-is-over' <<<"\$screen" && fail "the job ended before the updates did"
 echo "  the job still runs after \$((SECONDS - started)) seconds"
 sleep \$((135 - (SECONDS - started)))
 screen=\$(look 3)
-missing=\$(grep -ao '^line-[0-9]*' <<<"\$screen" | cut -d- -f2 | awk '\$1 != NR {print NR; exit} END {if (NR != 1200) print NR " lines"}')
+missing=\$(grep -ao 'line-[0-9][0-9]*' <<<"\$screen" | cut -d- -f2 | awk '\$1 != NR {print NR; exit} END {if (NR != 1200) print NR " lines"}')
 [ -z "\$missing" ] || fail "output is missing at \$missing"
-grep -q '^job-is-over' <<<"\$screen" || fail "the job didn't finish"
+grep -q 'job-is-over' <<<"\$screen" || fail "the job didn't finish"
 echo "  the job finished and all 1200 lines are there"
 
 offer $broken
@@ -135,7 +135,7 @@ out=\$(in_box "\$kr update") || fail "kr update: \$out"
 [ "\$(installed)" = "kr $v3" ] || fail "the broken version came back"
 echo "  back on $v3 after \$attempt commands, and it stays: \$out"
 screen=\$(look 3)
-grep -q '^job-is-over' <<<"\$screen" || fail "the session is gone"
+grep -q 'job-is-over' <<<"\$screen" || fail "the session is gone"
 echo "  the session is still there"
 echo "ok"
 EOF
