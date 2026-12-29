@@ -130,6 +130,7 @@ class Walk:
         self.pictures = pictures
         self.times = []
         self.picture = 0
+        self.plasma_ready = False
         self.kept = tempfile.TemporaryDirectory(prefix="walk-phone-")
 
     # ------------------------------------------------------------ small things
@@ -185,6 +186,22 @@ class Walk:
         vmk.type_text(self.vm, line)
         self.keys("ret")
 
+    def open_terminal(self):
+        """As a person does it: GNOME has its shortcut, on Fedora's KDE it is typed in the menu."""
+        if self.vm != "fedora":
+            self.keys("ctrl-alt-t")
+            return
+        # Plasma takes keys a while after its session is there.
+        self.until_guest("pgrep -x plasmashell", 120)
+        if not self.plasma_ready:
+            time.sleep(15)
+            self.plasma_ready = True
+        self.keys("meta_l")
+        time.sleep(2)
+        vmk.type_text(self.vm, "konsole")
+        time.sleep(1)
+        self.keys("ret")
+
     # ------------------------------------------------------------ the phone
 
     def phone(self, *args, ok=False):
@@ -231,7 +248,7 @@ class Walk:
         else:
             line = INSTALL if self.guest("command -v curl", ok=True) else INSTALL_WGET
         if self.desktop:
-            self.keys("ctrl-alt-t")
+            self.open_terminal()
             time.sleep(4)
             vmk.type_text(self.vm, line)
             self.keys("ret")
@@ -322,7 +339,7 @@ class Walk:
     def new_window(self):
         """Opens a terminal window at the desk and returns its session."""
         before = self.sessions()
-        self.keys("ctrl-alt-t")
+        self.open_terminal()
         now, took = self.until_sessions("a new window", lambda now: len(now) == len(before) + 1)
         time.sleep(2)
         return next(iter(set(now) - set(before))), took
