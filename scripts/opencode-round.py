@@ -412,6 +412,8 @@ def stop(r):
     r.no_asks(20)
     r.idle(20)
     assert not r.there("stopped.txt")
+    # And off the screen, where it would answer nothing.
+    wait("the dialog to close", lambda: "Permission required" not in screen(), 10)
 
 
 def model(r):

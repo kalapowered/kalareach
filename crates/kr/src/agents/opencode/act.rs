@@ -116,6 +116,38 @@ async fn show(cx: &Cx, shared: &Shared, session: &str) {
     }
 }
 
+/// Stops what a conversation does. OpenCode leaves the dialog of a stopped turn standing on the
+/// screen, where it answers nothing, so what waits there is turned down first, which closes it.
+async fn stop(api: &Api, session: &str) -> Result<Value, Refused> {
+    let (permissions, forms) =
+        tokio::join!(api.list("/api/permission/request"), api.list("/api/form"));
+    for (waiting, permission) in [(permissions, true), (forms, false)] {
+        for request in waiting.unwrap_or_default() {
+            let (Some(id), Some(of)) = (request["id"].as_str(), request["sessionID"].as_str())
+            else {
+                continue;
+            };
+            // A helper of this conversation stops with it.
+            if of != session {
+                let helper = api.get(&format!("/api/session/{of}")).await;
+                if !helper.is_ok_and(|helper| helper["parentID"] == session) {
+                    continue;
+                }
+            }
+            // If the desk was first, there is nothing left to turn down.
+            let path = format!("/api/session/{of}");
+            let _ = match permission {
+                true => {
+                    let path = format!("{path}/permission/{id}/reply");
+                    api.post(&path, &json!({ "decision": "reject" })).await
+                }
+                false => api.delete(&format!("{path}/form/{id}")).await,
+            };
+        }
+    }
+    api.post(&format!("/api/session/{session}/interrupt"), &json!({})).await
+}
+
 /// Sends a prompt. While the agent works it waits in the queue, or stops what it does now.
 async fn send(cx: &Cx, shared: &Shared, mut body: Value, when: When) -> Got {
     let api = match api(shared) {
@@ -129,8 +161,7 @@ async fn send(cx: &Cx, shared: &Shared, mut body: Value, when: When) -> Got {
     // Whether it works right now is for OpenCode to say: what we heard may be a moment behind. A
     // queued prompt runs at once when it is idle, and there is nothing to interrupt then.
     if when == When::Now
-        && let Err(refused) =
-            api.post(&format!("/api/session/{session}/interrupt"), &json!({})).await
+        && let Err(refused) = stop(&api, &session).await
     {
         return no(Why::Other, &refused.words);
     }
@@ -189,7 +220,7 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
             };
             let path = format!("/api/session/{session}");
             match command {
-                "stop" => got(api.post(&format!("{path}/interrupt"), &json!({})).await),
+                "stop" => got(stop(&api, &session).await),
                 "compact" => got(api.post(&format!("{path}/compact"), &json!({})).await),
                 "model" => {
                     let Some((provider, id)) = value.and_then(|value| value.split_once('/')) else {
