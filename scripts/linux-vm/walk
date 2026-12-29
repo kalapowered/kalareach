@@ -202,6 +202,18 @@ class Walk:
         time.sleep(1)
         self.keys("ret")
 
+    def first_terminal(self):
+        """A desktop takes keys a while after its session is there, so ask until one runs."""
+        running = "pgrep -f '[p]tyxis|[g]nome-terminal-server|[k]onsole' || :"
+        end = time.time() + 120
+        while time.time() < end:
+            self.open_terminal()
+            for _ in range(10):
+                time.sleep(1)
+                if self.guest(running):
+                    return
+        raise Failed("no terminal window opens")
+
     # ------------------------------------------------------------ the phone
 
     def phone(self, *args, ok=False):
@@ -248,7 +260,7 @@ class Walk:
         else:
             line = INSTALL if self.guest("command -v curl", ok=True) else INSTALL_WGET
         if self.desktop:
-            self.open_terminal()
+            self.first_terminal()
             time.sleep(4)
             vmk.type_text(self.vm, line)
             self.keys("ret")
