@@ -219,7 +219,12 @@ final class FakeWorld {
         }
     }
 
-    func run(_ machine: String, _ session: String, _ command: String, _ value: String?) {
+    func run(_ machine: String, _ session: String, _ command: String, _ value: String?) async throws {
+        if scenario == "errors" {
+            try await Task.sleep(for: .seconds(2))
+            let name = card(machine).map { cards[$0].machine.name } ?? "The computer"
+            throw Trouble.NoAnswer(text: "\(name) didn't answer. Try again.")
+        }
         if command.hasPrefix("start/") {
             let app = String(command.dropFirst(6))
             change(machine, session) {

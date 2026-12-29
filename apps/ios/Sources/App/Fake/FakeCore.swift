@@ -84,7 +84,7 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
     }
 
     func run(machine: String, session: String, front: UInt64, command: String, value: String?) async throws {
-        await world.run(machine, session, command, value)
+        try await world.run(machine, session, command, value)
     }
 
     func press(machine: String, session: String, front: UInt64, keys: [String]) {
