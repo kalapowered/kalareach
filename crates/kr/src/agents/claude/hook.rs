@@ -3,6 +3,7 @@
 //! What `kr hook claude` does before it asks the main process. It runs in the hook's own process.
 
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 /// Claude Code is told this when it starts in a session.
 const INSTRUCTION: &str = "This session runs inside KalaReach. The person may be at this computer \
@@ -36,6 +37,11 @@ pub fn before(event: &mut Value) -> Step {
     // Which Claude Code this is, to tell one from another that runs below it.
     if let Ok(pid) = std::env::var("CLAUDE_PID") {
         event["kr_pid"] = pid.into();
+    }
+    // Where it keeps its files, for what a conversation that moved leaves there.
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    if let Some(config) = config.or_else(|| Some(std::env::home_dir()?.join(".claude"))) {
+        event["kr_config"] = config.to_string_lossy().into_owned().into();
     }
     let tool = event["tool_name"].as_str().unwrap_or_default();
     match event["hook_event_name"].as_str() {

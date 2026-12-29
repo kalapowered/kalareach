@@ -90,7 +90,9 @@ class Round:
         with open(os.path.join(self.folder, ".claude", "settings.json"), "w") as settings:
             json.dump({"hooks": hooks}, settings)
         user = os.path.expanduser("~")
-        keep = ("HOME", "USER", "LOGNAME", "SHELL", "LANG")
+        # The last three are for a machine of its own, where Claude Code signs in through a proxy.
+        keep = ("HOME", "USER", "LOGNAME", "SHELL", "LANG", "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_AUTH_TOKEN", "DISABLE_AUTOUPDATER")
         self.env = {name: os.environ[name] for name in keep if name in os.environ}
         self.env |= {
             "PATH": f"{user}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
@@ -792,6 +794,88 @@ def hooks_off(r):
     r.claude(" --continue")
 
 
+def left_arrow(r):
+    """One left arrow moves the conversation into Claude Code's background service, which runs it in
+    another process. Conversation goes on as before, also after a restart of the main process."""
+    if not (os.path.exists("/run/.containerenv") or os.path.exists("/.dockerenv")):
+        # On a person's own machine it would leave conversations in their list.
+        print("      skipped: only in a container")
+        return
+
+    def shows(words):
+        return lambda: words in "".join(r.screen().split()).lower()
+
+    def asked_and_run(word, ask):
+        check(r.state() == "needs_you", f"needs you, not {r.state()}")
+        mark = r.place()
+        r.answer(ask, **{"is": "allow"})
+        r.wait("reply", lambda: word.upper() in r.said_by_claude(mark), 90)
+        r.finished()
+        check(r.exists(f"{word}.txt"), f"{word}.txt")
+
+    def run(word):
+        return (f"Run exactly this with Bash: touch {word}.txt . "
+                f"Then reply with the word {word.upper()}.")
+
+    r.say("Reply with exactly the word BEFORE.")
+    r.finished()
+    r.desk("left")
+    r.wait("the list", shows("describeataskforanewsession"), 30)
+    got = r.try_say("This must not start another conversation.")
+    check(got["got"] == "no" and "list" in got["failure"]["text"], got)
+    r.desk("enter")
+    r.wait("the conversation again", shows("manualmodeon"), 30)
+    time.sleep(2)
+    asked_and_run("moved", r.ask_for(run("moved")))
+
+    r.stop_main()
+    r.start_main()
+    time.sleep(2)
+    asked_and_run("again", r.ask_for(run("again")))
+
+    r.say(run("listed"))
+    r.desk("left")
+    ask = r.wait("an ask while the list is shown", r.asks, 90)[0]
+    r.wait("the list", shows("describeataskforanewsession"), 60)
+    asked_and_run("listed", ask)
+    r.desk("enter")
+    r.wait("the conversation again", shows("manualmodeon"), 30)
+    other = [i["what"]["text"] for i in r.items() if i["what"]["is"] == "note"
+             and "Another conversation" in i["what"]["text"]]
+    check(not other, other)
+
+    # Another conversation, started from the list and opened: nothing of the phone's goes into it.
+    mark = r.place()
+    r.desk("left")
+    r.wait("the list", shows("describeataskforanewsession"), 30)
+    for key in "Reply with exactly the word OTHER.":
+        r.desk("space" if key == " " else key)
+    r.desk("enter")
+    time.sleep(12)
+    r.desk("enter")
+    refused = lambda: r.try_say("This is not for the other conversation.")
+    r.wait("the other conversation", shows("manualmodeon"), 30)
+    time.sleep(3)
+    got = refused()
+    check(got["got"] == "no" and "another" in got["failure"]["text"], got)
+    notes = [i["what"]["text"] for i in r.items() if i["place"] > mark and i["what"]["is"] == "note"]
+    check(any("another conversation" in text for text in notes), notes)
+    check("OTHER" not in r.said_by_claude(mark), "its reply is not ours")
+    r.desk("left")
+    r.wait("the list", shows("describeataskforanewsession"), 30)
+    r.desk("esc")
+    time.sleep(3)
+    asked_and_run("back", r.ask_for(run("back")))
+
+    r.desk("left")
+    r.wait("the list", shows("describeataskforanewsession"), 30)
+    r.desk("ctrl+c")
+    r.desk("ctrl+c")
+    r.wait("shell", lambda: r.info().get("app") == "shell", 20)
+    time.sleep(1)
+    r.claude()
+
+
 def quit(r):
     r.say("/exit")
     r.wait("shell", lambda: r.info().get("app") == "shell", 20)
@@ -802,7 +886,7 @@ def quit(r):
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
          question, edits, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
-         own_command, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, quit]
+         own_command, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, quit]
 
 
 def main():

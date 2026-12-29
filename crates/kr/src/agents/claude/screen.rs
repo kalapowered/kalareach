@@ -85,13 +85,37 @@ pub fn dialog(rows: &[String]) -> Option<&'static Dialog> {
     })
 }
 
-/// What stands in the prompt, as words only and with its sign, if the prompt is on the screen: it
-/// lies between the last two rules.
-pub fn prompt(rows: &[String]) -> Option<String> {
+/// The rows of the two rules that the prompt lies between: the last two.
+fn box_of(rows: &[String]) -> Option<(usize, usize)> {
     let rule = |row: &String| row.trim_start().starts_with("────");
     let bottom = rows.iter().rposition(rule)?;
-    let top = rows[..bottom].iter().rposition(rule)?;
+    Some((rows[..bottom].iter().rposition(rule)?, bottom))
+}
+
+/// What stands in the prompt, as words only and with its sign, if the prompt is on the screen.
+pub fn prompt(rows: &[String]) -> Option<String> {
+    let (top, bottom) = box_of(rows)?;
     Some(packed(&rows[top + 1..bottom])).filter(|held| held.starts_with('❯'))
+}
+
+/// The name in the rule above the prompt, "──── my work ─", which Claude Code puts there once a
+/// conversation has moved into the background.
+pub fn named(rows: &[String]) -> Option<&str> {
+    let (top, _) = box_of(rows)?;
+    let name = rows[top].trim_matches(|c: char| c == '─' || c.is_whitespace());
+    Some(name).filter(|name| !name.is_empty())
+}
+
+/// True while Claude Code shows its list of the conversations in the background. What is typed
+/// there starts a new one.
+pub fn list(rows: &[String]) -> bool {
+    if mode(rows).is_some() {
+        return false;
+    }
+    let end = rows.iter().rposition(|row| !row.trim().is_empty()).map_or(0, |at| at + 1);
+    let hints = packed(&rows[end.saturating_sub(2)..end]);
+    prompt(rows).is_some_and(|held| held.starts_with("❯describeataskfor"))
+        || hints.contains("spacetoreply")
 }
 
 /// The row that a dialog's cursor is on, as words only.
@@ -209,6 +233,20 @@ mod tests {
         assert_eq!(prompt(&typed).as_deref(), Some("❯askmewhichofthetwoiwant,thenanswer."));
         let dialog = rows("────────\n Do you want to proceed?\n ❯ 1. Yes\n────────\n  2. No");
         assert_eq!(prompt(&dialog), None);
+    }
+
+    #[test]
+    fn tells_the_list_and_whose_conversation_is_shown() {
+        let listed = rows(
+            "  Needs input\n❯ ✻ reply-with-one  ONE\n────────\n❯ describe a task for a new session\n\
+             ────────\n  enter to open · space to reply · ctrl+x to remove · ? for shortcuts",
+        );
+        assert!(list(&listed));
+        let other =
+            rows("● TWO\n─────── reply with two ─\n❯ \n────────\n  ⏸ manual mode on · ← 1 agent");
+        assert!(!list(&other));
+        assert_eq!(named(&other), Some("reply with two"));
+        assert_eq!(named(&rows("────────\n❯ \n────────\n  ⏸ manual mode on")), None);
     }
 
     #[test]

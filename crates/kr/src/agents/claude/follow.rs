@@ -7,6 +7,7 @@ use super::asking::Open;
 use super::catalog::{self, Catalog};
 use super::links::Links;
 use super::live::Live;
+use super::moved::Moved;
 use super::text::{end_of, short};
 use super::transcript::{Entry, Reading};
 use super::watch::Shown;
@@ -90,6 +91,11 @@ pub struct Kept {
     /// When a message was last submitted.
     submitted: u64,
     owner: Option<u32>,
+    /// With `config`, what tells a conversation that moved into the background.
+    #[serde(default)]
+    viewer: Option<u32>,
+    #[serde(default)]
+    config: PathBuf,
     model: String,
     effort: String,
     mode: String,
@@ -113,8 +119,9 @@ pub struct Follow {
     kept: Arc<Mutex<Kept>>,
     pub(super) born: Instant,
     /// The process whose hooks count. A Claude Code that runs below this one is another matter.
-    owner: Option<u32>,
-    path: Option<PathBuf>,
+    pub(super) owner: Option<u32>,
+    pub(super) moved: Moved,
+    pub(super) path: Option<PathBuf>,
     read: u64,
     pub(super) reading: Reading,
     /// Where the whole output of a run is in the transcript.
@@ -159,6 +166,7 @@ impl Follow {
             kept,
             born: Instant::now(),
             owner: None,
+            moved: Moved::default(),
             path: None,
             read: 0,
             reading: Reading::default(),
@@ -242,10 +250,10 @@ impl Follow {
         let Hook { id, event, reply, .. } = hook;
         let name = event["hook_event_name"].as_str().unwrap_or_default();
         if let Some(pid) = event["kr_pid"].as_str().and_then(|pid| pid.parse().ok()) {
-            match self.owner {
-                // One that runs below ours. Dropping the reply leaves it alone.
-                Some(owner) if owner != pid && system::alive(owner) => return,
-                _ => self.owner = Some(pid),
+            let config = PathBuf::from(event["kr_config"].as_str().unwrap_or_default());
+            // Dropping the reply leaves it alone.
+            if !self.takes(pid, config) {
+                return;
             }
         }
         let agent = event["agent_id"].as_str().map(str::to_owned);
@@ -408,7 +416,10 @@ impl Follow {
     /// Why a message can't be typed now, if something stands in its way. Text and Enter would
     /// answer a dialog: at the question about the folder's trust, that closes Claude Code and the
     /// message is gone.
-    pub(super) fn held(&self) -> Option<&'static str> {
+    pub(super) fn held(&mut self) -> Option<&'static str> {
+        if let Some(why) = self.elsewhere() {
+            return Some(why);
+        }
         let rows = self.screen.rows();
         let connected = self.connected.is_some();
         if screen::dialog(&rows).is_some_and(|dialog| dialog.later || !connected) {
@@ -589,6 +600,8 @@ impl Follow {
             read: self.read,
             submitted: self.submitted,
             owner: self.owner,
+            viewer: self.moved.viewer,
+            config: self.moved.config.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
             mode: self.mode.clone(),
@@ -602,6 +615,8 @@ impl Follow {
         self.connected = kept.transcript.is_some().then(Instant::now);
         self.submitted = kept.submitted;
         self.owner = kept.owner;
+        self.moved.viewer = kept.viewer;
+        self.moved.config = kept.config;
         self.model = kept.model;
         self.effort = kept.effort;
         self.mode = kept.mode;

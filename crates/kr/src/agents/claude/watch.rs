@@ -44,6 +44,7 @@ impl Follow {
     /// Returns false once Claude Code is gone.
     pub(super) fn watch(&mut self) -> bool {
         if !system::alive(self.program.pid) {
+            self.left_behind();
             self.close_asks();
             self.drop_waiting();
             // What it started goes with it.
@@ -57,6 +58,7 @@ impl Follow {
         }
         let rows = self.screen.rows();
         self.watch_dialog(&rows);
+        self.watch_shown();
         if let Some(mode) = screen::mode(&rows)
             && mode != self.mode
         {
@@ -105,8 +107,13 @@ impl Follow {
     /// Lists the ports away from this task, and sends them back as `what` says.
     pub(super) fn look_at_ports(&self, what: fn(std::collections::BTreeSet<u16>) -> Msg) {
         let (me, pid) = (self.me.clone(), self.program.pid);
+        // A conversation in the background runs what it starts below its own process.
+        let other = self.moved.viewer.and(self.owner);
         tokio::task::spawn_blocking(move || {
-            let ports = links::listening(pid);
+            let mut ports = links::listening(pid);
+            if let Some(other) = other {
+                ports.extend(links::listening(other));
+            }
             if let Some(me) = me.upgrade() {
                 let _ = me.send(what(ports));
             }

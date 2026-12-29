@@ -77,6 +77,10 @@ impl Follow {
 
     pub(super) fn command(&mut self, command: &str, value: Option<&str>) -> Got {
         let value = value.unwrap_or_default();
+        // Also for Stop: its key would reach another conversation, or close the list.
+        if let Some(why) = self.elsewhere() {
+            return no(Why::NotNow, why);
+        }
         if command == "claude/stop" {
             let cx = self.cx.clone();
             tokio::spawn(async move { cx.type_in(b"\x1b").await });
