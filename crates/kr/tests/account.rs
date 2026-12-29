@@ -188,8 +188,10 @@ async fn add(phone: &Phone, machine: &Machine, computer: &str) {
     let digits = digits(&mut pair);
     let numbers = phone.numbers().await;
     assert!(numbers.contains(&spaced(&digits)), "{numbers:?} {digits}");
-    let other = showing(machine);
+    let mut other = showing(machine);
     assert!(turned_away(computer, &account).await, "a second comparison at once");
+    // An answer typed in another terminal says nothing about these digits.
+    write(&mut other, &json!({"to": "confirm", "yes": false}));
     drop(other);
     joining.pick(spaced(&digits));
     write(&mut pair, &json!({"to": "confirm", "yes": true}));
@@ -327,6 +329,14 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     let old: Vec<Grant> = testing::book().account(EMAIL).grants.clone();
     let for_second = old.iter().find(|g| g.phone == second.id()).expect("a grant").clone();
 
+    // Signing out and in again keeps the phones that it compared digits with.
+    second.core.sign_out().await.expect("signed out");
+    second.sign_in().await;
+    wait("the old phone again", || {
+        second.account().devices.iter().any(|d| d.id == first.id() && d.here)
+    })
+    .await;
+
     // Removing the new phone takes it off the account and off the computer.
     first.core.remove_device(second.id()).await.expect("removed");
     wait("the computer to forget the phone", || phones(&machine) == 1).await;
@@ -404,6 +414,30 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     assert!(!shows(&thief_key, &computer, own).await, "after it asked for removals");
     assert_eq!(phones(&machine), 1, "only the first phone is in");
     assert_ne!(thief_id, first.id());
+
+    // Signing in takes only the mail, so a removal still holds for a phone that our server says
+    // signed in again after it. The computer hears of this one from the phone.
+    for device in &mut testing::book().account(EMAIL).devices {
+        if device.key == thief_id {
+            device.added = now() + 20 * 60_000;
+        }
+    }
+    first.core.refresh_account().await.expect("refreshed");
+    let removal = Removal {
+        account: testing::book().account(EMAIL).id.clone(),
+        removed: thief_id.clone(),
+        made: now(),
+        signer: String::new(),
+        sig: String::new(),
+    };
+    let removal = sign_removal(&first.key(), removal).expect("signed");
+    testing::book().account(EMAIL).removals.push(removal);
+    first.core.refresh_account().await.expect("refreshed");
+    let kept = machine.home.join(".kalareach").join("phones.json");
+    wait("the computer to hear of it", || {
+        std::fs::read_to_string(&kept).unwrap_or_default().contains(&thief_id)
+    })
+    .await;
 
     // Deleting the account leaves nothing on the server, and the computer stays usable.
     first.core.delete_account().await.expect("deleted");
