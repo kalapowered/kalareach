@@ -12,6 +12,27 @@ final class StreamedReply: XCTestCase {
     /// Below more than a screen of conversation.
     func testFirstReplyFurtherDown() { reply("stream-long") }
 
+    /// The end reached by hand counts as the end. In the pause, where nothing moves: during the
+    /// stream a test's slow gestures never catch up with it.
+    func testEndReachedByHandIsFollowed() {
+        let app = reply("stream-pause", settle: 0)
+        let text = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "The totals are kept")).firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 10), "no reply")
+        let said = text.label.count
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        func drag(_ points: CGFloat) {
+            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: points)),
+                         withVelocity: 300, thenHoldForDuration: 0.2)
+        }
+        drag(100)
+        drag(-200)
+        let there = settled(text)
+        XCTAssertEqual(text.label.count, said, "the pause ended before the drags")
+        XCTAssertTrue(arrives(text, 500), "the reply stopped")
+        XCTAssertLessThan(text.frame.minY, there - 50, "the end is not followed after a scroll back")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "to-end").firstMatch.exists)
+    }
+
     /// A scroll up, however small, ends the following; the button starts it again.
     func testScrollUpIsKept() {
         let app = reply("stream-pause", settle: 0)
@@ -51,18 +72,6 @@ final class StreamedReply: XCTestCase {
         XCTAssertTrue(arrives(text, 500), "the reply stopped")
         XCTAssertEqual(text.frame.minY, kept, accuracy: 1, "the words that arrived moved the page")
         XCTAssertTrue(end.exists, "no way back to the end")
-
-        // The end reached by hand counts as the end. The keyboard is up, so the swipes stay above it.
-        let low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
-        let high = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
-        for _ in 0..<8 where end.exists {
-            low.press(forDuration: 0.02, thenDragTo: high, withVelocity: .fast, thenHoldForDuration: 0)
-            Thread.sleep(forTimeInterval: 0.6)
-        }
-        XCTAssertTrue(end.waitForNonExistence(timeout: 5), "the end by hand does not count")
-        let there = text.frame.minY
-        XCTAssertTrue(arrives(text, 500), "the reply stopped")
-        XCTAssertLessThan(text.frame.minY, there - 50, "the end is not followed after a scroll back")
     }
 
     /// Waits for words, not for time.
