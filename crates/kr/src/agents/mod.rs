@@ -210,8 +210,15 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool) -> Option<Fron
     if let Some(group) = opencode::ours(program) {
         return Some(Front::OpenCode(OpenCode::new(cx, group)));
     }
-    let pages = system::is_pager(&program.name);
-    let shows = full_screen || app.is_some() || pages || reads_itself(program);
+    from_screen(program, full_screen)
+}
+
+/// The module of a program that is read from its screen alone, if a phone can use it.
+pub fn from_screen(program: &Program, full_screen: bool) -> Option<Front> {
+    let shows = full_screen
+        || apps::known(program).is_some()
+        || system::is_pager(&program.name)
+        || reads_itself(program);
     shows.then(|| Front::Screen(Screen::new(&program.name)))
 }
 

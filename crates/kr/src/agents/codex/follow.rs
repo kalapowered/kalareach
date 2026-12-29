@@ -193,6 +193,8 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         follow.desk.clear();
         follow.loading = None;
     }
+    // Where plain Codex runs, `kr codex` can stay as the program in front, as it does on Windows.
+    follow.cx.unconnected(group).await;
 }
 
 async fn at(when: Option<Instant>) {

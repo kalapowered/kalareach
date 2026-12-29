@@ -66,6 +66,11 @@ pub enum Mail {
     Hook(Hook),
     /// The list of installed programs changed.
     Apps,
+    /// The module of the program with this number can't reach it: a `kr codex` that runs plain
+    /// Codex, which Windows can't put in its place.
+    Unconnected {
+        program: u32,
+    },
     /// What the session's shell calls its aliases, when it has just started.
     Aliases(Vec<Alias>),
     Close {
@@ -137,6 +142,13 @@ impl Cx {
 
     pub fn session(&self) -> &str {
         &self.session
+    }
+
+    /// The module of the program with this number can't reach it, though it runs.
+    pub async fn unconnected(&self, program: u32) {
+        if let Some(mail) = self.hub.mail_of(&self.session) {
+            let _ = mail.send(Mail::Unconnected { program }).await;
+        }
     }
 
     /// A phone shows the session now.
@@ -320,6 +332,8 @@ pub(super) struct Task {
     program: Option<Program>,
     /// Which program was in front before the main process restarted, until it has looked.
     kept: Option<u32>,
+    /// The program that is read from its screen, because its own module couldn't reach it.
+    unconnected: u32,
     /// Goes up with every change of the program in front.
     number: u64,
     full_screen: bool,
@@ -410,6 +424,7 @@ impl Task {
             over: None,
             program: None,
             kept,
+            unconnected: 0,
             number: task_number,
             full_screen: false,
             command,
@@ -857,9 +872,10 @@ impl Task {
         }
         self.full_screen = full_screen;
         let had = self.over.is_some();
-        self.over = program
-            .as_ref()
-            .and_then(|program| agents::for_program(&self.cx, program, full_screen));
+        self.over = program.as_ref().and_then(|program| match program.pid == self.unconnected {
+            true => agents::from_screen(program, full_screen),
+            false => agents::for_program(&self.cx, program, full_screen),
+        });
         if !same {
             self.program = program;
             if !as_before {
@@ -1005,6 +1021,14 @@ impl Task {
         // Whoever asked may be gone, and that is fine.
         match mail {
             Mail::ToFront { front, act, done } => self.act(front, act, done).await,
+            Mail::Unconnected { program } => {
+                if self.program.as_ref().is_some_and(|front| front.pid == program) {
+                    self.unconnected = program;
+                    // Looked at as if it had just come, so that the module's place is taken.
+                    self.program = None;
+                    self.look_in_front().await;
+                }
+            }
             Mail::Output { item, done } => {
                 // The shell's own commands stay readable while another program is in front.
                 let got = match self.front().full_output(&cx, &item).await {
