@@ -99,7 +99,13 @@ impl Follower {
     async fn types(&self, what: &Type, bytes: &[u8], wanted: &(dyn Fn() -> bool + Sync)) -> Typed {
         let within = what.within.map_or(WITHIN, |ms| Duration::from_millis(ms.into()));
         let until = Instant::now() + within;
-        if what.on == On::Stop && !self.is_stop_key(bytes) {
+        let allowed = match &what.on {
+            On::Stop => self.is_stop_key(bytes),
+            // The key that sends a message follows its words.
+            On::Message { item } => what.words || self.has_begun(item),
+            _ => true,
+        };
+        if !allowed {
             return Typed::No { why: Not::Stopped };
         }
         // One writer at a time, also where the plugin didn't ask for the keyboard first.

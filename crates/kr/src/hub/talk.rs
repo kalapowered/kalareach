@@ -35,6 +35,10 @@ pub struct Talk {
     /// What it takes to send each message that waits, by the id of its row.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     queued: BTreeMap<String, Queued>,
+    /// The messages that were on their way and wait no more. What the holder has of the session may
+    /// still say that they wait, so they count as sent until it has something newer.
+    #[serde(skip)]
+    taken: Vec<String>,
 }
 
 /// A message from a phone that waits its turn, or that a stop held back. It is kept with the
@@ -55,7 +59,7 @@ pub struct Queued {
     /// It has no row yet, because the agent may take it at once. This is the time that its row says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shows: Option<u64>,
-    /// Whose instance put it there. None: a line for the shell, or from before plugins.
+    /// Whose instance put it there. None for a line for the shell.
     #[serde(default)]
     pub of: Option<Owner>,
 }
@@ -95,7 +99,7 @@ impl Talk {
     /// and couldn't read the old ones back.
     pub fn new(epoch: String) -> Talk {
         let (items, queued) = (Vec::new(), BTreeMap::new());
-        Talk { epoch, rev: 0, place: 0, items, gone: 0, queued }
+        Talk { epoch, rev: 0, place: 0, items, gone: 0, queued, taken: Vec::new() }
     }
 
     /// Goes on after the main process restarted. A phone may have revisions and places that were not
@@ -206,7 +210,7 @@ impl Talk {
         item.rev = self.rev;
         // Taken by the agent, or turned into something else: there is nothing left to send.
         if !matches!(item.what, What::Said { queued: true, .. }) {
-            self.queued.remove(&item.id);
+            self.forget(&item.id);
         }
         if matches!(item.what, What::Said { queued: false, .. }) {
             self.items.retain(|old| {
@@ -260,16 +264,49 @@ impl Talk {
         self.queued.get_mut(id).map(|message| message.sent = sent).is_some()
     }
 
-    /// This message is this process's from now on. False if it was already.
-    pub fn owned(&mut self, id: &str, by: &Owner) -> bool {
-        let message = self.queued.get_mut(id).filter(|message| message.of.as_ref() != Some(by));
+    /// This message is this process's from now on. `was`: whose it was at the last look, as two
+    /// may want it at the same time.
+    pub fn owned(&mut self, id: &str, was: Option<&Owner>, by: &Owner) -> bool {
+        let message = self.queued.get_mut(id).filter(|message| message.of.as_ref() == was);
         message.map(|message| message.of = Some(by.clone())).is_some()
     }
 
-    /// The messages that are on their way.
+    /// The process that it belongs to begins to send it. False if that has begun before, and where a
+    /// stop holds it: only one may send it.
+    pub fn begins(&mut self, id: &str, by: &Owner) -> bool {
+        let held = self.item(id).is_some_and(is_held);
+        let ours = |message: &&mut Queued| message.of.as_ref() == Some(by) && !message.sent;
+        let message = self.queued.get_mut(id).filter(|_| !held).filter(ours);
+        message.map(|message| message.sent = true).is_some()
+    }
+
+    /// Those from before plugins are this process's, which was in front then, and it may have them:
+    /// that version didn't say so. The shell's lines are its own.
+    // Remove this once no version from before plugins is updated any more.
+    pub fn all_owned(&mut self, by: &Owner) {
+        let held: Vec<String> =
+            self.items.iter().filter(|item| is_held(item)).map(|item| item.id.clone()).collect();
+        for (id, one) in &mut self.queued {
+            if one.of.is_none() && one.conversation != SHELL_LINES {
+                (one.of, one.sent) = (Some(by.clone()), !held.contains(id));
+            }
+        }
+    }
+
+    /// The messages that are on their way, or were.
     pub fn sent(&self) -> Vec<String> {
         let sent = self.queued.iter().filter(|(_, message)| message.sent);
-        sent.map(|(id, _)| id.clone()).collect()
+        sent.map(|(id, _)| id).chain(&self.taken).cloned().collect()
+    }
+
+    /// So many have been taken.
+    pub fn taken(&self) -> usize {
+        self.taken.len()
+    }
+
+    /// The holder knows that the first of those don't wait any more.
+    pub fn taken_kept(&mut self, so_many: usize) {
+        self.taken.drain(..so_many.min(self.taken.len()));
     }
 
     /// Every message that waits, with whether a stop held it back.
@@ -290,7 +327,9 @@ impl Talk {
     }
 
     pub fn forget(&mut self, id: &str) {
-        self.queued.remove(id);
+        if self.queued.remove(id).is_some_and(|message| message.sent) {
+            self.taken.push(id.to_owned());
+        }
     }
 
     pub fn is_held(&self, id: &str) -> bool {
@@ -331,13 +370,15 @@ impl Talk {
 
     /// A stop holds the message back: its row says so.
     pub fn hold(&mut self, session: &str, id: &str) -> Option<Event> {
-        let message = self.queued.get(id)?;
+        let message = self.queued.get_mut(id)?;
+        // This is its row, so none is to come.
+        let since = message.shows.take();
         let what = match message.send.is_null() {
             // A save gave up its files: what is left of it is not what was said.
             true => What::Note { text: TOO_LARGE.to_owned(), bad: true },
             false => message.row(true, true),
         };
-        Some(self.set_row(session, id, what, None))
+        Some(self.set_row(session, id, what, since))
     }
 
     /// "Send" on a held message. Its row waits again, so a second tap finds nothing to claim.

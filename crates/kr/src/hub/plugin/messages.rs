@@ -5,7 +5,6 @@
 
 use super::wants::yes;
 use super::{Follower, lock, talk};
-use crate::agents::SHELL_LINES;
 use crate::hub::session::now;
 use crate::hub::{Owner, Queued, stash};
 use kr_engine::Asked;
@@ -53,14 +52,17 @@ impl Follower {
 
     /// Takes this message up, so that no other instance does. False if it is another's.
     pub(super) fn takes_up(&self, item: &str) -> bool {
-        if self.cx.waiting(item).is_some_and(|message| !self.may_have(&message)) {
-            return false;
+        let Some(message) = self.cx.waiting(item) else { return true };
+        let (cx, me, was) = (&self.cx, self.me(), message.of.as_ref());
+        if was == Some(&me) {
+            return true;
         }
-        let (cx, me) = (&self.cx, self.me());
-        if cx.hub.live(&cx.session, |live| live.talk.owned(item, &me)) == Some(true) {
+        let owned = self.may_have(&message)
+            && cx.hub.live(&cx.session, |live| live.talk.owned(item, was, &me)) == Some(true);
+        if owned {
             cx.hub.plugins.waits_but(&cx.session, self);
         }
-        true
+        owned
     }
 
     pub(super) fn message(self: &Arc<Self>, asked: Asked, want: Want) {
@@ -131,12 +133,13 @@ impl Follower {
     /// The program may have it from now on. True once that is kept where it outlives the main
     /// process, which is before anything of it goes out.
     pub(super) async fn sends(&self, item: &str) -> bool {
-        let waits = self.cx.waiting(item).is_some_and(|message| !message.sent);
-        if !waits || self.cx.is_held(item) || !self.takes_up(item) {
+        let (cx, me) = (&self.cx, self.me());
+        if !self.takes_up(item)
+            || cx.hub.live(&cx.session, |live| live.talk.begins(item, &me)) != Some(true)
+        {
             return false;
         }
         self.state().sending.insert(item.to_owned(), Instant::now());
-        self.cx.hub.live(&self.cx.session, |live| live.talk.sending(item, true));
         let kept = stash::keep_sent(&self.cx).await;
         if !kept {
             self.waits_again(item).await;
@@ -153,6 +156,12 @@ impl Follower {
         if since.is_some_and(|since| self.cx.stopped_since(since)) {
             self.holds_waiting();
         }
+    }
+
+    /// Whether it is on its way to this program, so that a key that sends it may follow.
+    pub(super) fn has_begun(&self, item: &str) -> bool {
+        let me = self.me();
+        self.cx.waiting(item).is_some_and(|message| message.sent && message.of == Some(me))
     }
 
     /// Whether this message still may go to the program: nobody has held or deleted it, and no Stop

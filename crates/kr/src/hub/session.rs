@@ -2239,10 +2239,15 @@ impl Task {
             left_full: self.left_full,
             plugins: self.cx.hub.plugins.stash(&self.cx.session),
         };
-        let kept = match self.cx.hub.pack(&self.cx.session, parts) {
+        let (hub, session) = (&self.cx.hub, &self.cx.session);
+        let taken = hub.live(session, |live| live.talk.taken()).unwrap_or_default();
+        let kept = match hub.pack(session, parts) {
             Some(blob) => stash::keep(&self.cx.hold, blob).await,
             None => false,
         };
+        if kept {
+            hub.live(session, |live| live.talk.taken_kept(taken));
+        }
         for asked in std::mem::take(&mut self.asked_to_save) {
             let _ = asked.send(kept);
         }

@@ -4,11 +4,11 @@
 //! process did.
 
 use super::session::{Cx, Mail, Start, Task, now};
-use super::{Hub, Live, stash, talk};
+use super::{Hub, Live, Owner, stash, talk};
 use crate::hold::{Client, From, Screen};
 use crate::shells::Shell;
 use crate::term::View;
-use crate::{paths, system};
+use crate::{paths, plugins, system};
 use kr_wire::{Session, SessionKind, SessionState, What};
 use std::sync::Arc;
 use std::time::Duration;
@@ -155,6 +155,9 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     let (view, mut conversation, kept, resumed, lost) = match left {
         Some(mut left) => {
             left.kept.talk.resume();
+            if let Some(owner) = was_in_front(&left.resumed) {
+                left.kept.talk.all_owned(&owner);
+            }
             hub.plugins.restore(id, &mut left.resumed);
             for item in stash::sent(&client).await {
                 left.kept.talk.sending(&item, true);
