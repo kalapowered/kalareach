@@ -1372,6 +1372,10 @@ impl Follow {
                 if let What::Wrote { text, .. } = &entry.what {
                     self.wrote(text);
                     if let Some(id) = self.live.taken(text) {
+                        // This is all of it, so what is held of it has less.
+                        if let Some(early) = &mut self.early {
+                            early.pieces.retain(|(piece, _)| *piece != id);
+                        }
                         entry.id = id;
                     }
                 }

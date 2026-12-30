@@ -1556,6 +1556,21 @@ fn an_answer_stands_below_its_message_however_quick_it_is() {
     answers("m3", "A3");
     claude.write(&[asked("u3", "Q3")]);
     until("the third is there", || texts() == ["Q1", "A1", "A2", "Q3", "A3"]);
+    // The person interrupts a reply with the next message, and the transcript has more of it than
+    // the hooks have told.
+    let piece = |index: u64, text: &str| {
+        claude.hook(json!({ "hook_event_name": "MessageDisplay", "message_id": "m4",
+                            "index": index, "delta": text, "final": false }));
+    };
+    piece(0, "A");
+    until("the fourth begins", || texts() == ["Q1", "A1", "A2", "Q3", "A3", "A"]);
+    claude.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Hi" }));
+    piece(1, "");
+    claude.write(&[wrote("a4", "A4"), asked("u5", "Q5")]);
+    let all = ["Q1", "A1", "A2", "Q3", "A3", "A4", "Q5"];
+    until("the fourth is whole", || texts() == all);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(texts(), all);
 }
 
 /// Where Claude Code was started and by which words can both differ from what the shell says.
