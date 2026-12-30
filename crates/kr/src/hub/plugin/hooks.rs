@@ -72,7 +72,7 @@ pub fn arrives(
     let mut told = about.unwrap_or_else(|| before(module, &id, &event));
     // One that waits: dropping this lets the program go on without us. The others have their word
     // back by it.
-    let reply = Some(reply).filter(|_| told.waits);
+    let reply = told.waits.then_some(reply);
     if told.pid == 0 {
         if let Some(front) = front {
             told.pid = front.process.pid;
