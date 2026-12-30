@@ -278,9 +278,8 @@ fn load(list: Option<&List>) -> Vec<Arc<Plugin>> {
         let files = list.plugins.iter();
         let read =
             read(files.filter_map(|(name, text)| Some((name.strip_suffix(".toml")?, &**text))));
-        let fits = |(id, one): &(String, Plugin)| {
-            one.interface.is_none() || list.module(id).is_some() || list.has_no_code_for(id)
-        };
+        let fits =
+            |(id, one): &(String, Plugin)| one.interface.is_none() || list.module(id).is_some();
         let newer = read.into_iter().filter(fits).map(|(id, one)| (id, over(&all, one)));
         let newer: Vec<_> = newer.collect();
         all.extend(newer);

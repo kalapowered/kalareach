@@ -78,11 +78,6 @@ impl List {
         self.modules.get(id).filter(|listed| suits(id, listed) && counts(&listed.sha256))
     }
 
-    /// Its file says something also without a module.
-    pub fn has_no_code_for(&self, id: &str) -> bool {
-        !self.modules.contains_key(id)
-    }
-
     /// Those of its modules that gave way, and why.
     pub fn left_out(&self) -> Vec<String> {
         let why = |listed: &Listed| std::fs::read_to_string(note(&listed.sha256, LEFT_OUT)).ok();
