@@ -134,7 +134,7 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
         if old == 0
             && let Some((window, _)) = tty::size()
         {
-            tty::write(&out_of_the_way(window.rows))?;
+            tty::write(&out_of_the_way(window.rows, tty::rows_used()))?;
         }
         let skip = picture.is_none() && attached.first > 0;
         let mut drawing = Drawing { old, cut: Cutter::default(), skip };
@@ -307,11 +307,12 @@ impl Tab {
     }
 }
 
-/// Scrolls all of the screen into the terminal's history and goes to the top.
+/// Scrolls what is on the screen into the terminal's history and goes to the top. Only the rows
+/// that are used, so that no screenful of empty lines goes with them.
 #[cfg(windows)]
-fn out_of_the_way(rows: u16) -> Vec<u8> {
+fn out_of_the_way(rows: u16, used: u16) -> Vec<u8> {
     let mut up = format!("\x1b[{rows};1H").into_bytes();
-    up.extend(std::iter::repeat_n(b'\n', rows.into()));
+    up.extend(std::iter::repeat_n(b'\n', used.min(rows).into()));
     up.extend(b"\x1b[H");
     up
 }

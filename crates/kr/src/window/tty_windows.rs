@@ -60,6 +60,19 @@ pub fn size() -> Option<(TermSize, (u16, u16))> {
     }
 }
 
+/// The rows of the window from its top to the cursor's, which may have something in them: after a
+/// carriage return there is text on the cursor's own.
+pub fn rows_used() -> u16 {
+    // SAFETY: plain data that the call fills in.
+    unsafe {
+        let mut about: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
+        if GetConsoleScreenBufferInfo(handle(STD_OUTPUT_HANDLE), &mut about) == 0 {
+            return 0;
+        }
+        u16::try_from(about.dwCursorPosition.Y - about.srWindow.Top + 1).unwrap_or(0)
+    }
+}
+
 /// A Windows console has no settings that a new one should take over.
 pub fn settings() -> Option<Vec<u8>> {
     None
