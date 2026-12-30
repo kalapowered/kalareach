@@ -1710,12 +1710,13 @@ impl Task {
         asks.then(|| Asker { front, prompt: password::prompt(&self.view) })
     }
 
-    /// Whether a program asks for a secret in a terminal of its own, as `sudo psql -W` does. Only its
-    /// words say so here, because this terminal shows nothing of what is typed all the time.
+    /// Whether a program asks for a secret in a terminal of its own, as `sudo psql -W` does, and a
+    /// `sudo` on another computer. Only its words say so here, because this terminal shows nothing of
+    /// what is typed all the time.
     fn asks_out_of_sight(&self) -> bool {
         let name = self.program.as_ref().map_or("", |program| &program.name);
         let row = usize::from(self.view.cursor().0);
-        plugins::terminal_of(name) == Some(Where::Here)
+        plugins::terminal_of(name).is_some()
             && !self.view.full_screen()
             && self.view.text_rows().get(row).is_some_and(|row| asks_secret(row))
     }
