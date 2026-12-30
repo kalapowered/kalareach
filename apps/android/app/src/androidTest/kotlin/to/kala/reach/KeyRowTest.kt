@@ -58,6 +58,8 @@ class KeyRowTest {
         screen.onNodeWithTag("typed").performClick()
         screen.onNodeWithText("⋯").performScrollTo().performClick()
         screen.onNodeWithText("Page Up").assertExists()
+        // It takes the keyboard a moment after it shows. Closed before that, it would still take it.
+        screen.waitUntil("the menu has the keyboard", 10_000) { !page.hasWindowFocus() }
 
         live = false
         screen.onNodeWithText("Page Up").assertDoesNotExist()
