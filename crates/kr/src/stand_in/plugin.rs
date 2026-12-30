@@ -15,6 +15,7 @@ use kr_plugin_api::{self as api, Error, Event, On, Role, Start, Want};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -67,8 +68,11 @@ async fn stand_in(
     let runtime = Handle::current();
     let instance = Instance::new(&module.id, Arc::clone(&module.code), limits, may, runtime, host)
         .map_err(|why| why.to_string())?;
-    let tell = move |happened, tail: &[u8]| instance.tell(&Event::StandIn(happened), tail);
-    let driven = Driven { tell: Box::new(tell), asks: asked };
+    let instance = Rc::new(instance);
+    let told = Rc::clone(&instance);
+    let tell = move |happened, tail: &[u8]| told.tell(&Event::StandIn(happened), tail);
+    let keeps_up = Box::new(move || instance.keeps_up());
+    let driven = Driven { tell: Box::new(tell), keeps_up, asks: asked };
     drive(&place, &folder, proxy, driven).await.map(ExitCode::from)
 }
 

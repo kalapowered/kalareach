@@ -17,7 +17,7 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::mpsc;
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 /// How long the plugin may take to say that it works on it. The person waits for their program.
 const GO: Duration = Duration::from_secs(10);
@@ -28,6 +28,11 @@ const LAST: Duration = Duration::from_secs(3);
 const REST: Duration = Duration::from_millis(200);
 /// A message that is longer comes shortened.
 const WHOLE: usize = 256 << 10;
+
+/// So many messages wait here for the plugin at most. Then whoever sends them waits.
+const WAIT: usize = 64;
+/// How soon we look again whether it can be told more.
+const AGAIN: Duration = Duration::from_millis(2);
 
 /// The answer to one act. The words are for the log.
 pub type Answer = Box<dyn FnOnce(Result<(), (Error, String)>) + Send>;
@@ -46,6 +51,8 @@ pub type Tell = dyn Fn(Happened, &[u8]);
 /// The plugin, whatever runs it.
 pub struct Module {
     pub tell: Box<Tell>,
+    /// It can be told more. If not, the server and the screen wait.
+    pub keeps_up: Box<dyn Fn() -> bool>,
     pub asks: mpsc::UnboundedReceiver<Asks>,
 }
 
@@ -64,7 +71,8 @@ struct Server {
     process: Piped,
     frames: Frames,
     input: Option<Out>,
-    reads: Task,
+    /// Reads what it prints.
+    reads: Option<Task>,
 }
 
 struct Drive<'a> {
@@ -79,7 +87,7 @@ struct Drive<'a> {
     server: Option<Server>,
     main: Option<(u64, Main)>,
     kept: Kept,
-    came: mpsc::UnboundedSender<Came>,
+    came: mpsc::Sender<Came>,
     /// "I am working on it."
     goes: bool,
     /// How to go on by hand. Something here says that the person's words may have been said, so the
@@ -100,7 +108,7 @@ pub async fn drive(
     proxy: Option<(Proxy, mpsc::UnboundedReceiver<Head>)>,
     module: Module,
 ) -> Result<u8, String> {
-    let (came, mut inbox) = mpsc::unbounded_channel();
+    let (came, mut inbox) = mpsc::channel(WAIT);
     let main = place.listen(&place.main).ok_or("a socket can't be made")?;
     let mut stops = Stops::new().ok_or("it can't hear signals")?;
     let (proxy, mut heads) = proxy.unzip();
@@ -126,8 +134,10 @@ pub async fn drive(
     // Once we were asked to go: with which code, and how long the plugin has for it.
     let mut going: Option<(u8, Instant)> = None;
     let over = loop {
+        let keeps_up = (drive.module.keeps_up)();
         tokio::select! {
-            // What came first is first.
+            // What the plugin wants comes first, or a server that says much would hold it up. Then
+            // what was said, because that comes before an end.
             biased;
             how = stops.next(drive.screen.runs()), if going.is_none() => {
                 drive.screen.leave(&how).await;
@@ -135,7 +145,6 @@ pub async fn drive(
                 going = Some((how.code, Instant::now() + LAST));
                 drive.tell(Happened::Signal { code: how.code.into(), gone: !how.restore });
             }
-            Some(came) = inbox.recv() => drive.came(came),
             Some(head) = head(&mut heads) => {
                 let Head { number: head, method, path, headers } = head;
                 drive.tell(Happened::Head { head, method, path, headers });
@@ -148,6 +157,8 @@ pub async fn drive(
                 }
                 Asks::Failed(why) => break drive.failed(why).await,
             },
+            Some(came) = inbox.recv(), if keeps_up => drive.came(came),
+            () = sleep(AGAIN), if !keeps_up => {}
             ended = drive.screen.ended() => {
                 let code = match ended {
                     Some(Ended::Left(code) | Ended::Killed(code)) => code,
@@ -175,9 +186,16 @@ pub async fn drive(
             }
             code = ended(&mut drive.server) => {
                 drive.let_go();
-                if let Some(server) = &mut drive.server {
-                    let _ = timeout(REST, &mut server.reads.0).await;
-                }
+                let mut reads = drive.server.as_mut().and_then(|server| server.reads.take());
+                let rest = async {
+                    while let Some(reads) = &mut reads {
+                        tokio::select! {
+                            Some(came) = inbox.recv() => drive.came(came),
+                            _ = &mut reads.0 => break,
+                        }
+                    }
+                };
+                let _ = timeout(REST, rest).await;
                 while let Ok(came) = inbox.try_recv() {
                     drive.came(came);
                 }
@@ -414,7 +432,7 @@ impl Drive<'_> {
             input: process.input().map(links::to_server),
             process,
             frames,
-            reads: Task::run(links::from_server(number, said, self.came.clone())),
+            reads: Some(Task::run(links::from_server(number, said, self.came.clone()))),
         });
         true
     }

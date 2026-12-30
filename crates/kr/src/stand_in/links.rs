@@ -119,15 +119,15 @@ pub fn to_server(mut input: ChildStdin) -> Out {
 }
 
 /// Reads all that the server prints, also what nobody wants, or it would wait for a reader.
-pub async fn from_server(number: u64, mut said: Said, came: mpsc::UnboundedSender<Came>) {
+pub async fn from_server(number: u64, mut said: Said, came: mpsc::Sender<Came>) {
     while let Ok(Some(line)) = said.next_line().await {
-        if came.send(Came::FromServer(number, line.into_bytes())).is_err() {
+        if came.send(Came::FromServer(number, line.into_bytes())).await.is_err() {
             break;
         }
     }
 }
 
-pub async fn screens(mut listener: Listener, frames: Frames, came: mpsc::UnboundedSender<Came>) {
+pub async fn screens(mut listener: Listener, frames: Frames, came: mpsc::Sender<Came>) {
     while let Ok((stream, process)) = listener.accept().await {
         let (conn, came) = (number(), came.clone());
         tokio::spawn(async move {
@@ -135,22 +135,17 @@ pub async fn screens(mut listener: Listener, frames: Frames, came: mpsc::Unbound
                 Frames::WebSocket => web_socket(conn, stream, process, &came).await,
                 Frames::Lines | Frames::Text => lines(conn, stream, process, &came).await,
             }
-            let _ = came.send(Came::ScreenGone(conn));
+            let _ = came.send(Came::ScreenGone(conn)).await;
         });
     }
 }
 
-async fn web_socket(
-    conn: u64,
-    stream: Stream,
-    process: Option<u32>,
-    came: &mpsc::UnboundedSender<Came>,
-) {
+async fn web_socket(conn: u64, stream: Stream, process: Option<u32>, came: &mpsc::Sender<Came>) {
     let server = ServerBuilder::new().limits(Limits::unlimited());
     let Ok((_, socket)) = server.accept(stream).await else { return };
     let (mut send, mut receive) = socket.split();
     let (shown, mut outbox) = Shown::new(conn, process);
-    if came.send(Came::Screen(shown)).is_err() {
+    if came.send(Came::Screen(shown)).await.is_err() {
         return;
     }
     let writing = async {
@@ -165,7 +160,7 @@ async fn web_socket(
     let reading = async {
         while let Some(Ok(message)) = receive.next().await {
             if let Some(text) = message.as_text()
-                && came.send(Came::FromScreen(conn, text.into())).is_err()
+                && came.send(Came::FromScreen(conn, text.into())).await.is_err()
             {
                 break;
             }
@@ -174,15 +169,10 @@ async fn web_socket(
     either(writing, reading, outbox.open).await;
 }
 
-async fn lines(
-    conn: u64,
-    stream: Stream,
-    process: Option<u32>,
-    came: &mpsc::UnboundedSender<Came>,
-) {
+async fn lines(conn: u64, stream: Stream, process: Option<u32>, came: &mpsc::Sender<Came>) {
     let (read, mut write) = stream.into_split();
     let (shown, mut outbox) = Shown::new(conn, process);
-    if came.send(Came::Screen(shown)).is_err() {
+    if came.send(Came::Screen(shown)).await.is_err() {
         return;
     }
     let writing = async {
@@ -197,7 +187,7 @@ async fn lines(
     let mut lines = BufReader::new(read).lines();
     let reading = async {
         while let Ok(Some(line)) = lines.next_line().await {
-            if came.send(Came::FromScreen(conn, line.into_bytes())).is_err() {
+            if came.send(Came::FromScreen(conn, line.into_bytes())).await.is_err() {
                 break;
             }
         }
@@ -224,7 +214,7 @@ async fn either(
 }
 
 /// Takes the main process, which may come and go.
-pub async fn mains(mut listener: Listener, came: mpsc::UnboundedSender<Came>) {
+pub async fn mains(mut listener: Listener, came: mpsc::Sender<Came>) {
     loop {
         let (stream, _) = match listener.accept().await {
             Ok(next) => next,
@@ -235,10 +225,10 @@ pub async fn mains(mut listener: Listener, came: mpsc::UnboundedSender<Came>) {
             }
         };
         let (conn, (out, outbox)) = (number(), mpsc::channel(BEHIND));
+        // With a place for it first, or a line of it could come before it.
+        let Ok(place) = came.reserve().await else { break };
         let task = tokio::spawn(main(conn, stream, outbox, came.clone()));
-        if came.send(Came::Main(conn, Main { out, task })).is_err() {
-            break;
-        }
+        place.send(Came::Main(conn, Main { out, task }));
     }
 }
 
@@ -246,7 +236,7 @@ async fn main(
     conn: u64,
     stream: Stream,
     mut outbox: mpsc::Receiver<Vec<u8>>,
-    came: mpsc::UnboundedSender<Came>,
+    came: mpsc::Sender<Came>,
 ) {
     let (read, mut write) = stream.into_split();
     let writing = async move {
@@ -260,7 +250,7 @@ async fn main(
     let mut lines = BufReader::new(read).lines();
     let reading = async {
         while let Ok(Some(line)) = lines.next_line().await {
-            if came.send(Came::FromMain(conn, line.into_bytes())).is_err() {
+            if came.send(Came::FromMain(conn, line.into_bytes())).await.is_err() {
                 break;
             }
         }
@@ -270,5 +260,5 @@ async fn main(
         () = writing => {}
         () = reading => {}
     }
-    let _ = came.send(Came::MainGone(conn));
+    let _ = came.send(Came::MainGone(conn)).await;
 }

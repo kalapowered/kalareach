@@ -109,6 +109,12 @@ impl Instance {
         let _ = self.post.mail.send(Mail::Renew);
     }
 
+    /// Whether it can be told much more. Who tells it all that a program says looks here first, and
+    /// lets the program wait, because one that falls behind is ended.
+    pub fn keeps_up(&self) -> bool {
+        self.post.shared.has_room()
+    }
+
     /// Bytes of memory that it holds.
     pub fn memory(&self) -> usize {
         self.post.shared.memory.load(Relaxed)

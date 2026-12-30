@@ -18,6 +18,7 @@ case $1 in
 serve) exec cat ;;
 draw) exec sleep 60 ;;
 fails) echo last; exit 3 ;;
+floods) seq 100000 ;;
 esac
 "#;
 
@@ -27,6 +28,7 @@ struct Test {
     asks: mpsc::UnboundedSender<Asks>,
     ran: Option<tokio::task::JoinHandle<Result<u8, String>>>,
     count: std::cell::Cell<u64>,
+    keeps_up: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 type Line = (Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf);
@@ -43,6 +45,8 @@ impl Test {
         let (tell, told) = mpsc::unbounded_channel();
         let (asks, asked) = mpsc::unbounded_channel();
         let at = folder.clone();
+        let keeps_up = std::rc::Rc::new(std::cell::Cell::new(true));
+        let does = keeps_up.clone();
         let ran = tokio::task::spawn_local(async move {
             let place = Place {
                 wraps: Wraps::new("p", &[]),
@@ -54,9 +58,10 @@ impl Test {
             let tell = move |happened: H, tail: &[u8]| {
                 let _ = tell.send((happened, tail.to_vec()));
             };
-            drive(&place, &at, None, Module { tell: Box::new(tell), asks: asked }).await
+            let keeps_up = Box::new(move || does.get());
+            drive(&place, &at, None, Module { tell: Box::new(tell), keeps_up, asks: asked }).await
         });
-        Test { folder, told, asks, ran: Some(ran), count: Default::default() }
+        Test { folder, told, asks, ran: Some(ran), count: Default::default(), keeps_up }
     }
 
     async fn act_with(&self, act: Act, tail: &str) -> Result<(), Error> {
@@ -277,6 +282,28 @@ fn tells_only_of_what_ended_by_itself() {
         );
         // The person has said nothing yet, so the program can still run plainly.
         test.serve("serve").await;
+        test.act(Act::Plain).await.unwrap();
+        assert!(test.over().await.is_err());
+    });
+}
+
+#[test]
+fn a_server_that_says_too_much_waits_for_the_plugin() {
+    local(async {
+        let mut test = Test::new("floods");
+        test.act(Act::Go).await.unwrap();
+        test.keeps_up.set(false);
+        let args = vec!["floods".to_owned()];
+        let (set, unset) = Default::default();
+        test.act(Act::Serve { args, set, unset, frames: Frames::Text }).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(test.told.try_recv().is_err());
+        assert!(test.pids().iter().all(|pid| group_runs(*pid)), "it should wait");
+        test.keeps_up.set(true);
+        for line in 1..=100_000 {
+            assert_eq!(test.message().await.3, line.to_string());
+        }
+        assert!(matches!(test.next().await.0, H::Ended { side: Side::Server, code: 0, .. }));
         test.act(Act::Plain).await.unwrap();
         assert!(test.over().await.is_err());
     });

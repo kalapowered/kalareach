@@ -106,6 +106,11 @@ impl Shared {
         Shared { most, ..Shared::default() }
     }
 
+    /// Whether far less waits than would end it.
+    pub fn has_room(&self) -> bool {
+        self.messages.load(Relaxed) < MESSAGES / 4 && self.bytes.load(Relaxed) < self.most / 4
+    }
+
     pub fn took(&self, message: &[u8]) {
         self.messages.fetch_sub(1, Relaxed);
         self.bytes.fetch_sub(message.len(), Relaxed);
