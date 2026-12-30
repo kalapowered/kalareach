@@ -40,11 +40,17 @@ struct CommandRow: View {
                                 .id(entry.command.id)
                         }
                     }
+                    // The row scrolls, so no button gives up any of its name. Without this the first
+                    // one can come out as "Q…" when the row changes under an open keyboard.
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.leading, working ? 0 : Space.s)
                     .padding(.trailing, Space.xs)
+                    .id("chips")
                 }
                 .scrollIndicators(.hidden)
                 .fadingEdges()
+                // Buttons that arrive in front of those already there are not left out of sight.
+                .onChange(of: chips.first?.command.id) { _, _ in row.scrollTo("chips", anchor: .leading) }
                 // One picked from the sheet may be further along the row.
                 .onChange(of: commands.onItsWay) { _, sent in
                     if let sent { row.scrollTo(sent) }
