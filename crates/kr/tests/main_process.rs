@@ -1076,6 +1076,146 @@ fn a_session_leaves_with_its_window_when_nothing_runs_in_it() {
     assert_eq!(left[0]["session"]["id"], "busy01", "a background job keeps its session");
 }
 
+/// A window in which somebody types `kr open` shows another session, which has its own row. The
+/// window's own session has none until the other one ends, also not after an update of `kr`, and
+/// comes back as it was.
+#[test]
+fn a_window_that_shows_another_session_is_no_second_one() {
+    let home = Home::new("second");
+    let mut main = Main::start(&home);
+    for id in ["first1", "second"] {
+        home.window_session(id);
+        Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
+    }
+    let window = home.holder_as_window("second");
+    let row = |id: &str| {
+        let row = status(&home).into_iter().find(|one| one["session"]["id"] == id)?;
+        let session = &row["session"];
+        let keys = ["title", "app", "folder", "window"];
+        Some((row["number"].clone(), keys.map(|key| session[key].clone())))
+    };
+    let only = |id: &str| {
+        let rows = status(&home);
+        rows.len() == 1 && rows[0]["session"]["id"] == id
+    };
+    let open = |id: &str| {
+        let number = row(id).unwrap().0;
+        home.type_into("second", &format!("KR_HOME='{}' '{KR}' open {number}\r", home.0.display()));
+        until("one row is left, and it has a window", || {
+            only(id) && row(id).is_some_and(|(_, [.., window])| window == true)
+        });
+    };
+    until("both are there", || row("first1").is_some() && row("second").is_some());
+    // A shell without our lines is seen to move once its first prompt has been seen.
+    std::thread::sleep(Duration::from_secs(2));
+    home.type_into("second", "cd /usr/share\r");
+    until("it has moved", || {
+        row("second").is_some_and(|(_, [_, _, folder, _])| folder == "/usr/share")
+    });
+    let before = row("second");
+    let is_as_before = || {
+        let began = Instant::now();
+        while row("second") != before {
+            let now = row("second");
+            assert!(began.elapsed() < Duration::from_secs(10), "{now:?} and not {before:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    open("first1");
+
+    // The other session's folder is not this one's.
+    home.type_into("first1", "printf '\\033]7;file:///usr\\007'\r");
+    until("the other one has moved", || {
+        row("first1").is_some_and(|(_, [_, _, folder, _])| folder == "/usr")
+    });
+
+    // As an update does it, and killed.
+    for asked in [true, false] {
+        if asked {
+            main.stop();
+        } else {
+            drop(main);
+        }
+        main = Main::start(&home);
+        let again = Instant::now();
+        let mut found = false;
+        while again.elapsed() < Duration::from_secs(4) {
+            assert_eq!(row("second"), None, "it came into the list");
+            found |= only("first1");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(found, "the other session isn't there");
+    }
+
+    // What is typed in the window goes to the session that it shows.
+    home.type_into("second", "exit\r");
+    until("the window has its own session again", || only("second"));
+    is_as_before();
+
+    // The other one ends while no main process is there.
+    home.window_session("third1");
+    Socket::open(&home).ask(json!({ "to": "announce", "session": "third1" }));
+    until("another one is there", || row("third1").is_some());
+    open("third1");
+    main.stop();
+    home.type_into("second", "exit\r");
+    until("the other one is gone", || !home.socket("third1").exists());
+    let _main = Main::start(&home);
+    until("the window has its own session again", || only("second"));
+    is_as_before();
+
+    // Its prompt gets a mark, so that it is known to rest there once nothing runs in it.
+    home.type_into("second", "PS1=\"$(printf '\\033]133;A;aid=second\\007')$ \"\r");
+    std::thread::sleep(Duration::from_secs(1));
+    // The window closes, and takes its session along.
+    home.window_session("fourth");
+    Socket::open(&home).ask(json!({ "to": "announce", "session": "fourth" }));
+    until("another one is there", || row("fourth").is_some());
+    open("fourth");
+    drop(window);
+    let closed = Instant::now();
+    while home.socket("second").exists() {
+        assert!(closed.elapsed() < Duration::from_secs(60), "the session of the window stayed");
+        assert_eq!(row("second"), None, "it came back into the list");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    until("the other one has no window either", || {
+        row("fourth").is_some_and(|(_, [.., window])| window == false)
+    });
+}
+
+/// A session that no window started shows another one, and nobody sees that: `kr open` ends, the
+/// other one has no window any more, and the session itself is there again.
+#[test]
+fn a_kr_open_that_nobody_sees_ends_and_its_session_stays() {
+    let home = Home::new("unseen");
+    let _main = Main::start(&home);
+    let own = start(&home, "own");
+    home.window_session("other1");
+    Socket::open(&home).ask(json!({ "to": "announce", "session": "other1" }));
+    let rows = || {
+        let row = |one: &Value| {
+            let session = &one["session"];
+            (session["id"].as_str().unwrap().to_owned(), session["window"] == true)
+        };
+        status(&home).iter().map(row).collect::<Vec<_>>()
+    };
+    until("both are there", || rows().len() == 2);
+    home.type_into(&own, &format!("KR_HOME='{}' '{KR}' open 2\r", home.0.display()));
+    until("one row is left", || rows() == [("other1".to_owned(), true)]);
+    // It ends while `kr open` still runs, and nobody sees that either.
+    let marked = "printf '\\033]133;C;aid=other1\\007'; sleep 8; \
+                  printf '\\033]133;D;0;aid=other1\\007\\033]133;A;aid=other1\\007'";
+    home.type_into("other1", &format!("{marked}\r"));
+    let began = Instant::now();
+    while rows() != [(own.clone(), false), ("other1".to_owned(), false)] {
+        assert!(began.elapsed() < Duration::from_secs(90), "{:?}", rows());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(status(&home)[1]["session"]["state"]["is"], "finished", "{:?}", status(&home));
+}
+
 /// A command that finished while somebody had the window open is no news when they close it.
 #[test]
 fn closing_a_window_ends_its_session_after_a_long_command_too() {

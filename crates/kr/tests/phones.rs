@@ -125,6 +125,12 @@ impl Control {
         }
     }
 
+    /// Waits until the machine says this.
+    #[cfg(unix)]
+    async fn hear(&mut self, wanted: impl Fn(&Event) -> bool) {
+        while !wanted(&timeout(SOON, self.from.next()).await.unwrap().unwrap().unwrap()) {}
+    }
+
     async fn start_session(&mut self, machine: &mut Machine) -> String {
         let folder = Some(machine.home.to_string_lossy().into_owned());
         let call = Call::Start { app: None, folder, window: false };
@@ -514,6 +520,74 @@ async fn a_shell_without_marks_that_a_phone_typed_into_outlives_its_window() {
     let sessions = machine.status()["sessions"].clone();
     let left = sessions.as_array().unwrap().iter().map(|one| &one["session"]["id"]);
     assert_eq!(left.collect::<Vec<_>>(), ["desk01"], "{sessions}");
+}
+
+/// Two windows show one session, the second with `kr open`: a phone has one row for it. Who has the
+/// second window's own session open on a phone keeps that.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_two_windows_show_is_one_row_on_a_phone() {
+    let mut machine = Machine::start();
+    let _windows = ["first1", "second"].map(|id| window_at_the_desk(&mut machine, id));
+    let phone = Phone::pair(Phone::endpoint().await, &machine).await;
+    let mut control = phone.control().await;
+    let type_into = |machine: &Machine, session: &str, text: &str| {
+        let socket = machine.home.join(".kalareach/run/s").join(session);
+        let holder = kr_hold::Conn::connect(&socket, "typing", false).unwrap();
+        holder.sender().unwrap().input(0, text.as_bytes()).unwrap();
+    };
+    let open = |machine: &Machine, id: &str| {
+        let sessions = machine.status()["sessions"].as_array().unwrap().clone();
+        let one = sessions.iter().find(|one| one["session"]["id"] == id).unwrap();
+        let home = machine.home.join(".kalareach");
+        let kr = env!("CARGO_BIN_EXE_kr");
+        let line = format!("KR_HOME='{}' '{kr}' open {}\r", home.display(), one["number"]);
+        type_into(machine, "second", &line);
+    };
+    let follow = || {
+        let session = "second".to_owned();
+        Call::Follow { session, epoch: String::new(), after: 0 }
+    };
+    let unfollow = || Call::Unfollow { session: "second".to_owned() };
+    let gone = |event: &Event| matches!(event, Event::Ended { session } if session == "second");
+    let shows = |event: &Event, another: bool| {
+        assert!(!gone(event), "it left the list");
+        matches!(event, Event::Session { session }
+            if session.id == "second" && (session.app.as_deref() != Some("shell")) == another)
+    };
+
+    open(&machine, "first1");
+    control.hear(gone).await;
+    // As after a tap on something that it said earlier. From then on it stays.
+    control.ask(None, None, follow()).await;
+    control.hear(|event| shows(event, true)).await;
+    control.ask(None, None, unfollow()).await;
+    type_into(&machine, "first1", "exit\r");
+    control.hear(|event| shows(event, false)).await;
+
+    // The phone has it open when somebody types `kr open` in its window.
+    control.ask(None, None, follow()).await;
+    let _third = window_at_the_desk(&mut machine, "third1");
+    control
+        .hear(|event| matches!(event, Event::Session { session } if session.id == "third1"))
+        .await;
+    open(&machine, "third1");
+    control.hear(|event| shows(event, true)).await;
+    // Also over a restart, and once the phone has left it.
+    drop(control);
+    machine.restart();
+    let ids = |machine: &Machine| {
+        let sessions = machine.status()["sessions"].as_array().unwrap().clone();
+        sessions.iter().filter(|one| one["session"]["id"] == "second").count()
+    };
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(ids(&machine), 1);
+    let mut control = phone.control().await;
+    type_into(&machine, "third1", "exit\r");
+    control.hear(|event| shows(event, false)).await;
 }
 
 /// A holder such as a window at the desk starts, and that window on it.

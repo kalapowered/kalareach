@@ -27,6 +27,14 @@ pub fn room_for_files() {
     }
 }
 
+/// Ends a program of the person's own, as a terminal does whose window closes.
+pub fn end(program: &Program) -> bool {
+    // Its number may be another's by now.
+    // SAFETY: no pointers.
+    os::args(program.pid) == program.args
+        && unsafe { libc::kill(program.pid as libc::pid_t, libc::SIGHUP) } == 0
+}
+
 /// The program that leads this process group. A coding agent in the group wins over its leader,
 /// so that one that a script or a wrapper runs is found too, and so does a pager or a picker, which
 /// is what the person talks to, as after `git log` or `ls | fzf`.

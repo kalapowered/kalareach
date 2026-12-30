@@ -51,6 +51,8 @@ pub struct Kept {
     pub restored: Option<bool>,
     /// When a phone last typed into it, in milliseconds since 1970.
     pub phone_typed: u64,
+    /// In no list, because its window shows another session.
+    pub hidden: bool,
 }
 
 /// What the next task goes on with.
@@ -95,6 +97,8 @@ struct Head {
     #[serde(default)]
     phone_typed: u64,
     #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
     prompt_in: Option<String>,
     talk: Talk,
     /// The lengths of what follows the head.
@@ -124,6 +128,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         startup: parts.startup.clone(),
         restored: kept.restored,
         phone_typed: kept.phone_typed,
+        hidden: kept.hidden,
         prompt_in: parts.prompt_in.clone(),
         talk: kept.talk,
         snapshot: parts.snapshot.len(),
@@ -196,6 +201,7 @@ pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
             number: head.number,
             restored: head.restored,
             phone_typed: head.phone_typed,
+            hidden: head.hidden,
         },
         resumed: Resumed {
             front: head.front,

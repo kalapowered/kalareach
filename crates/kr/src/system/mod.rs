@@ -37,7 +37,9 @@ pub use folders::{aside, ask_for_folders, why_no_folder};
 pub use linux::{listening, name_process, new_groups, parents};
 #[cfg(target_os = "macos")]
 pub use mac::{in_front, name_window, rename, window_name};
-pub use names::{pager as is_pager, picker as is_picker, plain as plain_name, shell as is_shell};
+pub use names::{
+    pager as is_pager, picker as is_picker, plain as plain_name, shell as is_shell, shows_another,
+};
 #[cfg(windows)]
 pub use service::replace_main;
 #[cfg(target_os = "linux")]
@@ -53,15 +55,15 @@ pub use terminal::{
 };
 #[cfg(unix)]
 pub use unix::{
-    Unshown, alive, append_private, folder_of, forget_typed, is_main, is_on_its_own, line_mode,
-    login_shell, make_private, member, modes, on_its_own, picking, private_folder, process,
-    program, random, replace, room_for_files, same_terminal, sudo_asks, unshown,
+    Unshown, alive, append_private, end, folder_of, forget_typed, is_main, is_on_its_own,
+    line_mode, login_shell, make_private, member, modes, on_its_own, picking, private_folder,
+    process, program, random, replace, room_for_files, same_terminal, sudo_asks, unshown,
 };
 #[cfg(windows)]
 pub use windows::{
-    alive, append_private, ask, asked, end_with_us, environment, folder_of, forget_typed, kill,
-    let_go, listeners, login_shell, make_private, parent_shell, private_folder, process, program,
-    random, read_codes, replace, same_file, same_terminal,
+    alive, append_private, ask, asked, end, end_with_us, environment, folder_of, forget_typed,
+    kill, let_go, listeners, login_shell, make_private, parent_shell, private_folder, process,
+    program, random, read_codes, replace, same_file, same_terminal,
 };
 #[cfg(target_os = "linux")]
 pub use wsl::{

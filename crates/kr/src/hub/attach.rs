@@ -132,6 +132,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     // The list may be a moment older than this, when the person logged out right after a use.
     let used = left.as_ref().is_some_and(|left| left.kept.restored == Some(false));
     let phone_typed = left.as_ref().map_or(0, |left| left.kept.phone_typed);
+    let hidden = left.as_ref().is_some_and(|left| left.kept.hidden);
     let untouched = !pending.restored
         && pending.startup.is_none()
         && phone_typed == 0
@@ -221,7 +222,9 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         wake: wake.clone(),
         arrived: Arc::default(),
         dirty: false,
+        unseen: false,
         lookers: Vec::new(),
+        hidden,
         hold: Some(client.clone()),
         program: None,
         phone_stopped: false,

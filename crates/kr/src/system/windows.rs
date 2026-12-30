@@ -94,6 +94,16 @@ pub fn process(pid: u32) -> Option<Program> {
     Some(Program { pid, name: names::name(&path, &args), path, args })
 }
 
+/// Ends a program of the person's own.
+pub fn end(program: &Program) -> bool {
+    // Its number may be another's by now.
+    let there = process(program.pid).as_ref() == Some(program);
+    if there {
+        kill(program.pid);
+    }
+    there
+}
+
 fn exe(pid: u32) -> Option<PathBuf> {
     // SAFETY: no pointers.
     let process = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })?;

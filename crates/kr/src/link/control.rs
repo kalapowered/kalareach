@@ -331,6 +331,13 @@ async fn feed(
                         Event::Items { session, .. } | Event::Screen { session, .. } => {
                             followed.contains_key(session)
                         }
+                        // From when `kr open` ran in it, and since then this phone has opened it.
+                        Event::Ended { session }
+                            if followed.contains_key(session)
+                                && hub.session(session).is_some() =>
+                        {
+                            false
+                        }
                         Event::Ended { session } => {
                             followed.remove(session);
                             true

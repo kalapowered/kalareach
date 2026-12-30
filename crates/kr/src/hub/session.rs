@@ -46,6 +46,8 @@ const LEAVE: Duration = Duration::from_secs(30);
 const UNOPENED: Duration = Duration::from_secs(60);
 /// And again after this long, if something else still ran in it.
 const LEAVE_AGAIN: Duration = Duration::from_secs(600);
+/// And after this long, once its `kr open` was ended: the prompt behind it is not new by then.
+const LEAVE_BEHIND: Duration = Duration::from_secs(12);
 /// How long a prompt of a shell that says nothing of its commands is too new to tell that it rests,
 /// in milliseconds: what follows it may still be on its way.
 const NEW_PROMPT: u64 = 10_000;
@@ -695,6 +697,8 @@ pub(super) struct Task {
     unsaved: Option<Instant>,
     saved: Option<Instant>,
     leave: Option<Instant>,
+    /// Its `kr open` was ended because nobody saw it, and the session is to follow.
+    goes: bool,
     takes_place_in: Option<String>,
     /// A window was asked for and none has been at the desk yet.
     window_wanted: bool,
@@ -730,6 +734,7 @@ impl Task {
         let mut left_over = None;
         // So that a move while no main process looked is still seen.
         let mut prompt_in = None;
+        let hidden = cx.hub.live(&cx.session, |live| live.hidden).unwrap_or_default();
         if let Some(resumed) = start.resumed {
             kept = Some(resumed.program);
             if let Some(blob) = resumed.shell {
@@ -743,7 +748,8 @@ impl Task {
                 since: now
                     .checked_sub(Duration::from_millis(self::now().saturating_sub(since)))
                     .unwrap_or(now),
-                interactive: false,
+                // What `kr open` shows is the person's own doing.
+                interactive: hidden,
                 front: resumed.front,
             });
             resume = resumed.over;
@@ -798,6 +804,7 @@ impl Task {
             unsaved: None,
             saved: None,
             leave: None,
+            goes: hidden && kept == Some(0),
             takes_place_in: start.takes_place_in,
             window_wanted: start.window_late,
             late,
@@ -913,6 +920,13 @@ impl Task {
     fn is_agent(&self) -> bool {
         self.over.is_some()
             && self.program.as_ref().and_then(agents::apps::known).is_some_and(|app| app.agent)
+    }
+
+    /// `kr open` is in front.
+    fn shows_another(&self) -> bool {
+        self.program
+            .as_ref()
+            .is_some_and(|program| system::shows_another(&program.name, &program.args))
     }
 
     async fn output(&mut self, offset: u64, bytes: &[u8]) {
@@ -1092,6 +1106,9 @@ impl Task {
                         self.startup_at = Some(Instant::now() + Duration::from_millis(50));
                     }
                 }
+                // With `kr open` in front, the folder is the other session's. A shell with our lines
+                // has its command's marks to tell that by.
+                Mark::Folder(_) if !self.marked && self.shows_another() => {}
                 Mark::Folder(folder) => {
                     self.cx
                         .hub
@@ -1197,7 +1214,10 @@ impl Task {
             live.untouched &= desk.typed == 0;
             // Somebody has a restored session in front of them.
             live.restored &= !desk.window;
-            if closed && matches!(live.state, SessionState::Finished { .. }) {
+            if closed
+                && !std::mem::take(&mut live.unseen)
+                && matches!(live.state, SessionState::Finished { .. })
+            {
                 live.state = SessionState::Idle;
             }
         });
@@ -1303,6 +1323,8 @@ impl Task {
         let opencode = matches!(&self.over, Some(Front::Screen(screen)) if screen.is_opencode());
         let may = runs
             && (unfollowed || !self.is_agent() && !self.view.full_screen())
+            // What is asked there has its card from the session that asks it.
+            && !self.shows_another()
             && self.question.open().is_none();
         let shell = self.own_shell();
         let (pid, name) = match &self.program {
@@ -1430,15 +1452,31 @@ impl Task {
 
     fn consider_leaving(&mut self) {
         // Also the windows that were opened for a phone: closing one is closing a window.
-        let unwatched = self.ends_when_left
+        // And where the session stays, a `kr open` that nobody sees doesn't.
+        let unwatched = (self.ends_when_left || self.shows_another())
             && !self.desk.window
             && self.cx.hub.lookers(&self.cx.session).is_empty();
         match unwatched {
             true => {
-                let after = if self.desk.opened == Some(false) { UNOPENED } else { LEAVE };
+                let after = self.unwatched_for();
                 self.leave.get_or_insert(Instant::now() + after);
             }
-            false => self.leave = None,
+            false => {
+                self.leave = None;
+                self.stays();
+            }
+        }
+    }
+
+    /// How long nobody has looked at it by the time that it leaves.
+    fn unwatched_for(&self) -> Duration {
+        if self.desk.opened == Some(false) { UNOPENED } else { LEAVE }
+    }
+
+    /// It isn't about to go, so its row may come back.
+    fn stays(&mut self) {
+        if std::mem::take(&mut self.goes) {
+            self.cx.hub.update(&self.cx.session, |live| live.hidden = false);
         }
     }
 
@@ -1457,9 +1495,31 @@ impl Task {
         });
         // As the holder has it now: a window may have come, typed and gone since the task heard.
         let desk_typed = info.as_ref().map_or(self.desk.typed, |info| info.desk.typed);
-        let watched = info.is_ok_and(|info| info.desk.window)
+        let watched = info.as_ref().is_ok_and(|info| info.desk.window)
             || !self.cx.hub.lookers(&self.cx.session).is_empty();
         if watched {
+            self.stays();
+            return;
+        }
+        // Nobody looks through it at the other session any more, which has a window for as long as
+        // `kr open` runs. The shell behind it goes on, and then it is looked at like any other. No
+        // row comes back for that moment.
+        if self.shows_another()
+            && info.is_ok()
+            && let Some(viewer) = &self.program
+        {
+            if let Some(named) = viewer.args.get(2) {
+                let closed = now().saturating_sub(self.unwatched_for().as_millis() as u64);
+                self.cx.hub.unseen_since(named, closed);
+            }
+            if system::end(viewer) {
+                self.goes = self.ends_when_left;
+                self.leave = Some(Instant::now() + LEAVE_BEHIND);
+                return;
+            }
+        }
+        // Here only `kr open` was to end, and it has ended by itself.
+        if !self.ends_when_left {
             return;
         }
         // In doubt it stays, and it is looked at again: what runs in it may end, and what is unseen
@@ -1483,6 +1543,7 @@ impl Task {
         let busy = self.command.is_some() || (!says && at_work);
         if !alone || unseen || busy || self.cx.hold.close().await.is_err() {
             self.leave = Some(Instant::now() + LEAVE_AGAIN);
+            self.stays();
         }
     }
 
@@ -1680,6 +1741,14 @@ impl Task {
             if moved {
                 self.number += 1;
             }
+            if !as_before {
+                // What the shell goes on with has a row, whoever closed the window.
+                self.goes &= self.program.is_none();
+                let (another, goes) = (self.shows_another(), self.goes);
+                self.cx.hub.update(&self.cx.session, |live| {
+                    live.hidden = another && live.lookers.is_empty() || goes && live.hidden;
+                });
+            }
             // The shell's palette stays while the shell runs a command, but not under a program that
             // brings its own: a phone would offer "Start Claude Code" in a session that says Claude Code.
             if had || self.over.is_some() {
@@ -1689,6 +1758,9 @@ impl Task {
         }
         if !as_before {
             self.settle();
+        } else if self.shows_another() {
+            // Its command came back without that: what `kr open` shows is the person's own doing.
+            self.opened();
         }
         // What was started right after a `cd` runs where the shell is now, and the shell says so
         // only at its next prompt. PowerShell moves without its process, so only a move of the
@@ -1735,6 +1807,7 @@ impl Task {
         let waits_for_person = self.is_agent()
             || known.is_some()
             || reads
+            || self.shows_another()
             || self.program.as_ref().is_some_and(|program| {
                 let line = self.command.as_ref().map(|command| command.line.as_str());
                 agents::waits_on_the_person(program, line)

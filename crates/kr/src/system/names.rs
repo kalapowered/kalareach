@@ -48,6 +48,11 @@ pub fn pager(name: &str) -> bool {
     matches!(name, "less" | "more" | "most")
 }
 
+/// `kr open`: the terminal that it runs in shows another session, and has nothing of its own.
+pub fn shows_another(name: &str, args: &[String]) -> bool {
+    name.eq_ignore_ascii_case("kr") && args.get(1).is_some_and(|word| word == "open")
+}
+
 /// Has the person pick a line from a list, as fzf does.
 pub fn picker(name: &str, args: &[String]) -> bool {
     let has = |wanted: &[&str]| args.iter().any(|arg| wanted.contains(&arg.as_str()));

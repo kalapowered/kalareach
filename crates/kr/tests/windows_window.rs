@@ -16,7 +16,7 @@ mod console;
 use console::{Terminal, cmd, sessions};
 use kr_wire::TermSize;
 use machine::{Machine, SOON};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[test]
 fn kr_typed_in_a_console_shows_a_session_and_gives_the_console_back() {
@@ -111,4 +111,45 @@ fn a_session_outlives_its_window_and_opens_in_another() {
         assert!(start.elapsed() < SOON, "the session didn't end");
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+}
+
+/// A window in which somebody types `kr open` shows another session, which has its own row. When
+/// it closes, the window's own session goes with it, and the other one stays.
+#[test]
+fn a_window_that_shows_another_session_is_no_second_one() {
+    let machine = Machine::start();
+    let kr = env!("CARGO_BIN_EXE_kr");
+    let until = |what: &str, wanted: &dyn Fn(&[String]) -> bool| {
+        let start = Instant::now();
+        while !wanted(&sessions(&machine)) {
+            assert!(start.elapsed() < SOON, "{what}: {:?}", sessions(&machine));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let mut first = Terminal::open(&machine.home, &cmd(), &["/d"]);
+    first.until(">");
+    first.type_in(&format!("\"{kr}\"\r"));
+    until("the first session", &|now| now.len() == 1);
+    let shown = sessions(&machine);
+    let mut second = Terminal::open(&machine.home, &cmd(), &["/d"]);
+    second.until(">");
+    second.type_in(&format!("\"{kr}\"\r"));
+    until("the second session", &|now| now.len() == 2);
+    let own = sessions(&machine).into_iter().find(|id| *id != shown[0]).unwrap();
+
+    second.type_in(&format!("\"{kr}\" open 1\r"));
+    until("one row is left", &|now| now == shown);
+    second.type_in("set /a 6*1000+4\r");
+    first.until("6004");
+
+    drop(second);
+    let socket = machine.home.join(".kalareach/run/s").join(own);
+    let closed = Instant::now();
+    while socket.exists() {
+        assert!(closed.elapsed() < Duration::from_secs(90), "the window's session stayed");
+        assert_eq!(sessions(&machine), shown);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    first.type_in("set /a 7*1000+5\r");
+    first.until("7005");
 }

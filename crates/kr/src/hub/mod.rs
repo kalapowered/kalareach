@@ -120,6 +120,11 @@ const SETTLED: Duration = Duration::from_millis(1500);
 const SETTLE_AT_MOST: Duration = Duration::from_secs(3);
 
 impl State {
+    /// The sessions that a person is shown.
+    fn shown(&self) -> impl Iterator<Item = &Live> {
+        self.sessions.values().filter(|live| !live.hidden)
+    }
+
     /// The sessions from before a restart that had a window and have none yet: id, folder and
     /// number of each.
     fn waiting(&self) -> Vec<(String, String, u32)> {
@@ -181,6 +186,12 @@ struct Live {
     lookers: Vec<String>,
     /// When a phone last typed into it, in milliseconds since 1970.
     phone_typed: u64,
+    /// In no list: `kr open` came in front, so its window shows another session, which has a row
+    /// of its own. That is decided once. Who has this session open on a phone then keeps it, and it
+    /// is back for good when somebody asks for it or it asks something.
+    hidden: bool,
+    /// What finished in it came after the window that showed it with `kr open` had closed.
+    unseen: bool,
     /// To its holder. None in a test.
     hold: Option<Client>,
     /// The program that has the number in `info.front`, or None for the shell.
@@ -216,6 +227,7 @@ impl Live {
     fn refresh(&mut self, asks: &asks::Asks) {
         match asks.waiting(&self.info.id) {
             Some(ask) => {
+                self.hidden = false;
                 self.info.state = SessionState::NeedsYou { since: ask.since };
                 self.info.line = waits_for(ask);
             }
@@ -420,7 +432,7 @@ impl Hub {
         let state = self.state();
         let now = Now {
             machine: state.machine.clone(),
-            sessions: state.sessions.values().map(|live| live.info.clone()).collect(),
+            sessions: state.shown().map(|live| live.info.clone()).collect(),
             asks: state.asks.open(),
             apps: offered(&state.apps),
         };
@@ -481,6 +493,8 @@ impl Hub {
         crate::agents::apps::look_again();
         self.update(session, |live| {
             live.lookers.push(phone.to_owned());
+            live.hidden = false;
+            live.unseen = false;
             live.restored = false;
             // What finished has been looked at now.
             if matches!(live.state, SessionState::Finished { .. }) {
@@ -490,6 +504,20 @@ impl Hub {
             live.arrived.notify_waiters();
         });
         Looking { hub: self.clone(), session: session.to_owned(), phone: phone.to_owned() }
+    }
+
+    /// A `kr open` ends whose window closed some time ago: what has finished since then in the
+    /// session that it showed, nobody has seen. `named` is what was typed, a number or an id.
+    fn unseen_since(&self, named: &str, closed: u64) {
+        let number = named.parse::<u32>().ok();
+        for live in self.state().sessions.values_mut() {
+            let shown = match number {
+                Some(number) => live.number == number,
+                None => live.info.id.starts_with(named),
+            };
+            live.unseen |=
+                shown && matches!(live.state, SessionState::Finished { at, .. } if at >= closed);
+        }
     }
 
     /// The phones that look at a session now.
@@ -628,8 +656,7 @@ impl Hub {
         let unsaved = self.link().is_some_and(Link::unsaved);
         let state = self.state();
         let mut sessions: Vec<Listed> = state
-            .sessions
-            .values()
+            .shown()
             .map(|live| Listed { number: live.number, session: live.info.clone() })
             .collect();
         sessions.sort_by_key(|listed| listed.number);
@@ -962,6 +989,7 @@ impl Hub {
                 number: live.number,
                 restored: Some(live.restored),
                 phone_typed: live.phone_typed,
+                hidden: live.hidden,
             }
         };
         stash::pack(&parts, kept)
@@ -1011,7 +1039,7 @@ impl Hub {
         let mut state = self.state();
         let State { sessions, asks, .. } = &mut *state;
         let Some(live) = sessions.get_mut(session) else { return };
-        let before = live.info.clone();
+        let (before, was_hidden) = (live.info.clone(), live.hidden);
         let kept = (live.had_window, live.untouched, live.restored);
         let agent = live.agent.clone();
         change(live);
@@ -1019,7 +1047,8 @@ impl Hub {
         if (live.had_window, live.untouched, live.restored) != kept || live.agent != agent {
             self.list.notify_one();
         }
-        if live.info != before {
+        let hidden = live.hidden;
+        if live.info != before || hidden != was_hidden {
             // A phone drops the screen with this, so the same one is news to it again.
             if live.info.kind != SessionKind::Screen {
                 live.screen = None;
@@ -1029,8 +1058,12 @@ impl Hub {
             if live.info.folder != before.folder {
                 self.list.notify_one();
             }
-            let session = live.info.clone();
-            self.send(Event::Session { session });
+            match (was_hidden, hidden) {
+                (true, true) => {}
+                // The phones know no other word for a row that goes.
+                (false, true) => self.send(Event::Ended { session: session.to_owned() }),
+                (_, false) => self.send(Event::Session { session: live.info.clone() }),
+            }
         }
     }
 
@@ -1134,10 +1167,12 @@ impl Hub {
             live.number = (1..).find(|number| !taken(*number)).unwrap_or(1);
         }
         live.refresh(&state.asks);
-        let session = live.info.clone();
+        let (session, hidden) = (live.info.clone(), live.hidden);
         state.lost.retain(|entry| entry.id != session.id);
         state.sessions.insert(session.id.clone(), live);
-        self.send(Event::Session { session });
+        if !hidden {
+            self.send(Event::Session { session });
+        }
         drop(state);
         self.list.notify_one();
     }
@@ -1164,6 +1199,8 @@ impl Hub {
             dirty: false,
             lookers: Vec::new(),
             phone_typed: 0,
+            hidden: false,
+            unseen: false,
             hold: None,
             program: None,
             phone_stopped: false,
