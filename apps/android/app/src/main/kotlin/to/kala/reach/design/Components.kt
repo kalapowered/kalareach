@@ -32,6 +32,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.modifiers.TextAutoSizeLayoutScope
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ModalBottomSheet
@@ -60,11 +62,15 @@ import to.kala.reach.R
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /** Press feedback at once: the thing gives a little under the finger. */
 @Composable
@@ -99,6 +105,27 @@ fun Modifier.pressable(
 }
 
 enum class ButtonKind { Primary, Quiet, Plain, Danger }
+
+/**
+ * A label as large as the person's text setting asks for, made smaller only as far as it takes to
+ * break no word in the middle.
+ */
+private data class WholeWords(val most: TextUnit, val least: TextUnit = 10.sp) : TextAutoSize {
+    override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit {
+        var size = most
+        while (size.value > least.value) {
+            val laid = performLayout(constraints, text, size)
+            val broken = (0 until laid.lineCount - 1).any { line ->
+                val end = laid.getLineEnd(line)
+                end in 1..<text.length && text[end - 1].isLetterOrDigit() && text[end].isLetterOrDigit()
+            }
+            if (!broken && !laid.hasVisualOverflow) return size
+            size = (size.value - 1).sp
+        }
+        // No size keeps every word whole, so small letters would help nobody, unless it doesn't fit.
+        return if (performLayout(constraints, text, most).hasVisualOverflow) least else most
+    }
+}
 
 @Composable
 fun KalaButton(
@@ -141,10 +168,10 @@ fun KalaButton(
             Spacer(Modifier.width(Space.xs))
         }
         if (note == null) {
-            Text(text, style = style, color = ink, textAlign = TextAlign.Center)
+            Text(text, style = style, color = ink, textAlign = TextAlign.Center, autoSize = WholeWords(style.fontSize))
         } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(text, style = style, color = ink, textAlign = TextAlign.Center)
+                Text(text, style = style, color = ink, textAlign = TextAlign.Center, autoSize = WholeWords(style.fontSize))
                 Text(note, style = Type.monoSmall, color = p.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -180,7 +207,7 @@ fun TextAction(
             Icon(icon, null, Modifier.size(18.dp), tint = color)
             Spacer(Modifier.width(Space.xxs))
         }
-        Text(text, style = style, color = color)
+        Text(text, style = style, color = color, autoSize = WholeWords(style.fontSize))
     }
 }
 
@@ -261,6 +288,8 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
             val on = i == selected
             Box(
                 Modifier
+                    // The names share the width by their length when they are too wide for it.
+                    .weight(name.length.toFloat(), fill = false)
                     .clip(CircleShape)
                     .background(if (on) p.segmentOn else Color.Transparent)
                     .selectable(on, role = Role.Tab) { onSelect(i) }
@@ -269,7 +298,10 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
                     .padding(horizontal = Space.s),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(name, style = Type.footnoteStrong, color = if (on) p.ink else p.inkSecond, maxLines = 1)
+                Text(
+                    name, style = Type.footnoteStrong, color = if (on) p.ink else p.inkSecond, maxLines = 1,
+                    autoSize = WholeWords(Type.footnoteStrong.fontSize),
+                )
             }
         }
     }
