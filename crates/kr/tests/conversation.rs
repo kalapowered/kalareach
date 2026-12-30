@@ -3337,6 +3337,54 @@ async fn a_stop_leaves_the_half_line_of_the_desk() {
     assert_eq!(shell.done("echo desk-half-end").await.output.trim(), "desk-half-end");
 }
 
+/// bash 3.2 goes on counting a function that a Ctrl+C has ended, as if all that comes next were in
+/// it. What runs next has its start, its end and its folder all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_runs_after_a_stopped_function_is_followed() {
+    let mut machine = Machine::start();
+    let busy = "busy() { while :; do :; done; }";
+    start_with(&machine.home, busy, busy, "function busy; while true; end; end");
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    for (round, key) in [("one", true), ("two", false)] {
+        let line = format!("busy {round}");
+        shell.begin(&line).await;
+        let running = || {
+            let runs = |what| {
+                matches!(what, What::Ran { title, state, .. }
+                    if title == line && matches!(state, RunState::Running | RunState::Open))
+            };
+            shell.items().into_iter().any(|item| runs(item.what))
+        };
+        // bash can miss a Ctrl-C between two commands of its own that take no time.
+        for _ in 0..10 {
+            if !running() {
+                break;
+            }
+            let (machine, session) = (shell.machine.clone(), shell.session.clone());
+            let front = shell.now().front;
+            match key {
+                true => shell.press("ctrl+c"),
+                false => {
+                    let _ =
+                        shell.core.run(machine, session, front, "shell/stop".into(), None).await;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        assert!(!running(), "{line} still runs");
+        shell.back().await;
+        let after = format!("echo after-{round}");
+        assert_eq!(shell.run(&after).await.output.trim(), format!("after-{round}"));
+        let failed = shell.run(&format!("sh -c 'exit 3' {round}")).await;
+        assert_eq!((failed.state, failed.exit), (RunState::Failed, Some(3)));
+        for (folder, ends) in [("/usr/lib", "/usr/lib"), ("~/work", "/work")] {
+            shell.run(&format!("cd {folder}")).await;
+            wait("the folder", || shell.now().folder.ends_with(ends).then_some(())).await;
+        }
+    }
+}
+
 /// The shell waits for the rest of a line. Stop on its card drops the line, and what waited behind
 /// it can still be sent.
 #[tokio::test(flavor = "multi_thread")]
@@ -3597,7 +3645,8 @@ async fn a_line_that_waits_is_no_answer_in_a_line_editor() {
     let (shell, _talk, _watch) = start(&mut machine).await;
     shell.say("echo fi''rst", Vec::new());
     let (first, ..) = wait("held", || shell.waits("echo fi''rst").filter(|row| row.2)).await;
-    assert!(shell.screen().contains("Project name:"), "{}", shell.screen());
+    // The line editor has the terminal a moment before its question shows.
+    shell.shows("Project name:").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     shell.say("kala", Vec::new());
     let told = machine.home.join("told");
