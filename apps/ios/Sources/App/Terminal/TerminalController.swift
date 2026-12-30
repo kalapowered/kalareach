@@ -138,6 +138,11 @@ final class TerminalController {
         // answered.
         guard !feeding, reachable() else { return }
         var bytes = [UInt8](data)
+        // Text that a keyboard puts in as one piece, as dictation does, goes as a paste does: typed as
+        // it stands, each of its lines would run. Option with Return is the one key of this shape.
+        if bytes.count > 1, bytes != [0x1B, 0x0D], bytes.contains(where: { $0 == 0x0A || $0 == 0x0D }) {
+            return paste(String(decoding: bytes, as: UTF8.self))
+        }
         if ctrl != .off, bytes.count == 1 { bytes = [Self.control(bytes[0])] }
         if alt != .off { bytes.insert(0x1B, at: 0) }
         release()
@@ -205,8 +210,12 @@ final class TerminalController {
     }
 
     func paste() {
-        // A control character in pasted text could end the paste and type a command of its own.
         guard reachable(), let pasted = UIPasteboard.general.string else { return }
+        paste(pasted)
+    }
+
+    private func paste(_ pasted: String) {
+        // A control character in pasted text could end the paste and type a command of its own.
         let text = safePaste(text: pasted)
         guard !text.isEmpty else { return }
         let bracketed = view.getTerminal().bracketedPasteMode
