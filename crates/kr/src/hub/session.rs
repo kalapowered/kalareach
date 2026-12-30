@@ -6,13 +6,15 @@
 use super::list::Agent;
 use super::password::{self, Asker, Question};
 use super::waits::{self, Waits};
-use super::{AskTicket, Hub, Queued, Times, attach, ran, stash};
+use super::{AskTicket, Hub, Queued, Times, attach, plugin, ran, stash};
 use crate::agents::aliases::Alias;
 use crate::agents::screen::reopen::{Arrival, Reopen};
+use crate::agents::screen::text;
 use crate::agents::{self, Front};
 use crate::change::Files;
 use crate::hold::{self, Client, Desk, News};
 use crate::paths;
+use crate::plugins::{self, module};
 use crate::shells::{Marks, Shell};
 use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
@@ -1651,7 +1653,7 @@ impl Task {
         let shell = info.as_ref().ok().and_then(|info| system::program(info.shell));
         let alone = info.as_ref().is_ok_and(|info| {
             // With anything else in it, or a program that took the shell's place, it stays.
-            info.alone && shell.as_ref().and_then(Shell::of).is_some()
+            info.alone && shell.as_ref().is_some_and(|shell| plugins::is_shell(&shell.name))
         });
         // As the holder has it now: a window may have come, typed and gone since the task heard.
         let desk_typed = info.as_ref().map_or(self.desk.typed, |info| info.desk.typed);
@@ -1688,10 +1690,7 @@ impl Task {
         // marks don't say that is in doubt once somebody has typed since its last prompt, in a
         // window or on a phone. The marks of a shell that ran inside another are not its own.
         let says = self.marked
-            && shell
-                .as_ref()
-                .and_then(Shell::of)
-                .is_some_and(|it| it.facts().marks == Marks::Commands);
+            && shell.as_ref().and_then(Shell::of).is_some_and(|it| it.marks() == Marks::Commands);
         let typed = desk_typed.max(self.cx.hub.phone_typed(&self.cx.session));
         // Where cmd's screen can tell, it says more than when something was typed last: a terminal
         // sends bytes of its own just after a prompt is drawn, and cmd shows each line of a batch
@@ -1765,7 +1764,8 @@ impl Task {
         }
         // What the question led to runs before the prompt: an update, an editor.
         let modes = system::modes(&self.tty);
-        let prompts = |name: &str| Shell::called(name).is_some() || name == "tmux";
+        let panes = |name: &str| plugins::for_command(name).is_some_and(|one| one.program.panes);
+        let prompts = |name: &str| plugins::is_shell(name) || panes(name);
         let runs = self.program.as_ref().is_some_and(|program| !prompts(&program.name))
             || modes.is_some_and(|now| now.lines) && self.own_shell().facts().edits;
         if self.view.full_screen() {
@@ -2064,17 +2064,7 @@ impl Task {
             (None, _) => Some("shell".to_owned()),
             (Some(_), app) => app.as_ref().map(|app| app.id.clone()),
         };
-        let title = match (&known, &self.command, &self.program) {
-            (Some(app), ..) => app.name.clone(),
-            (None, Some(command), _) if !command.line.is_empty() => short(&command.line),
-            (None, _, Some(program)) => program.name.clone(),
-            // The apps say "Terminal" for a shell by its name only while it shows its commands,
-            // which one without our lines, as Git Bash and Command Prompt, never does.
-            _ if !self.marked && self.shell.shows_screen() => "Terminal".to_owned(),
-            // The session's own shell, which needn't be the person's: Git Bash's on Windows.
-            _ => self.own_shell().kind().to_owned(),
-        };
-        let kind = match known {
+        let kind = match &known {
             Some(app) if app.program.agent => SessionKind::Agent,
             _ if let Some(Front::Plugin(plugin)) = &self.over => plugin.kind(),
             _ if self.view.full_screen() => SessionKind::Screen,
@@ -2086,6 +2076,14 @@ impl Task {
             // The shell's screen shows, as it does without marks and while a program reads lines.
             _ if self.over.is_none() && self.shell.shows_screen() => SessionKind::Screen,
             _ => SessionKind::Shell,
+        };
+        let title = match (known, &self.command, &self.program) {
+            (Some(app), ..) => app.name.clone(),
+            (None, Some(command), _) if !command.line.is_empty() => short(&command.line),
+            (None, _, Some(program)) => program.name.clone(),
+            // The apps have a word of their own for a shell that has nothing more to say.
+            _ if kind == SessionKind::Shell => String::new(),
+            _ => "Terminal".to_owned(),
         };
         let takes_files = match &self.over {
             Some(Front::Screen(screen)) => screen.takes_files(),

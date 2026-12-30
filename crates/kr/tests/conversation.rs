@@ -311,7 +311,7 @@ impl Shell {
     /// Until nothing is in front of the shell any more, which the phone hears a moment after the
     /// command's end.
     async fn back(&self) {
-        wait("the shell", || (self.now().title == self.name).then_some(())).await;
+        wait("the shell", || self.now().title.is_empty().then_some(())).await;
     }
 
     /// Says a line that starts a program, and waits until the phone hears that it is in front. An
@@ -521,9 +521,14 @@ async fn start_app(
     let session = core.start(id.clone(), app, folder, false).await.expect("started");
     machine.sessions.push(session.clone());
     let talk = core.watch_conversation(id.clone(), session.clone(), phone.clone());
-    let mut shell = Shell { core, phone, machine: id, session, name: String::new() };
-    let called = || shell.phone.session.lock().unwrap().as_ref().map(|s| s.title.clone());
-    shell.name = wait("the shell's name", || called().filter(|title| !title.is_empty())).await;
+    let name = kr_hold::user().expect("an account").shell;
+    let name = name.file_name().unwrap().to_string_lossy().into_owned();
+    let shell = Shell { core, phone, machine: id, session, name };
+    let knows = |now: &Session| !now.commands.is_empty();
+    wait("the shell", || {
+        shell.phone.session.lock().unwrap().as_ref().filter(|s| knows(s)).map(drop)
+    })
+    .await;
     (shell, talk, Box::new(watch))
 }
 
