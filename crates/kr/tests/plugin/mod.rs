@@ -841,6 +841,9 @@ async fn a_hook_that_ends_two_instances_is_let_go() {
     *shell.phone.refused.lock().unwrap() = Some(Vec::new());
     shell.say("run poison", Vec::new());
     shell.wrote("nobody said").await;
+    // One of its own that the module passes on is nobody else's.
+    shell.say("run not mine", Vec::new());
+    wait("the end of it", || (shell.wrote_count("nobody said") == 2).then_some(())).await;
     shell.say("run make", Vec::new());
     let ask = shell.asked("make").await;
     shell.core.answer(shell.machine.clone(), ask, Answer::Allow { always: None }).await.unwrap();
