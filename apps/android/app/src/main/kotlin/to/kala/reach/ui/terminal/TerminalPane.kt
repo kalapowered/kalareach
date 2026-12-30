@@ -121,6 +121,7 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
     var link: RemoteTerminal? = null
     lateinit var emulator: TerminalEmulator
     private val filter = Osc8Filter()
+    private val repeats = Repeats()
 
     // The core calls these on one thread. What a fresh screen brings is held until its bytes are
     // here and goes in at once: the view cuts its rows when it gets narrower, and may lose some
@@ -133,11 +134,12 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
 
     override fun clear() {
         filter.reset()
+        repeats.reset()
         reset = true
     }
 
     override fun draw(bytes: ByteArray) {
-        var shown = filter.filter(bytes)
+        var shown = repeats.filter(filter.filter(bytes))
         // A full reset (RIS): screen, scrollback and modes.
         if (reset) shown = "\u001bc\u001b[3J".toByteArray() + shown
         reset = false
