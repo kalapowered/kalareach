@@ -21,7 +21,7 @@ const SHOWS: Duration = Duration::from_secs(2);
 /// The lines that fit on a phone's card, and how much of a row goes on one of them. A card with more
 /// holds its buttons back until the person has scrolled to the top.
 const LINES: usize = 7;
-const WIDE: usize = 44;
+const WIDE: usize = 36;
 
 /// Words of screens where a key buys something or agrees to terms, as they read without spaces. A
 /// phone may only back out of one: what it costs or says is answered in the terminal.
@@ -66,6 +66,8 @@ fn buys(rows: &[String], plain: bool) -> bool {
 
 #[derive(Default)]
 pub struct TerminalCard {
+    /// A phone pressed Stop on the card, and it went in.
+    stopped: bool,
     since: Option<Instant>,
     up: Option<Up>,
     /// The picture and the id of the card that the main process before this one had up. The same
@@ -91,6 +93,8 @@ pub struct Offer {
     pub stamp: u64,
     /// The row where what asks begins.
     pub from: usize,
+    /// The card says it in our words, about the shell's line: no key on it buys anything.
+    pub own: bool,
 }
 
 struct Up {
@@ -211,7 +215,8 @@ impl TerminalCard {
             Some(offer) => of_command(&rows, offer.stamp),
             None => picture(&rows),
         };
-        let back_only = cut || buys(&rows, offer.is_some());
+        let back_only =
+            cut || !offer.is_some_and(|offer| offer.own) && buys(&rows, offer.is_some());
         let shown = |rows: Vec<String>| {
             let text = match headline {
                 "" if back_only => "Answer this one in the terminal.",
@@ -287,6 +292,7 @@ impl TerminalCard {
                             if self.confirms.is_some_and(|digit| tap.key == digit.to_string()) {
                                 bytes.push(b'\r');
                             }
+                            self.stopped |= tap.key == "ctrl+c";
                             let enter = tap.key == "enter" || tap.key == "esc";
                             up.pressed = Some(Pressed {
                                 on: seen,
@@ -309,6 +315,11 @@ impl TerminalCard {
                 }
             }
         }
+    }
+
+    /// Whether Stop went in since this was last asked.
+    pub fn take_stopped(&mut self) -> bool {
+        std::mem::take(&mut self.stopped)
     }
 
     /// Takes it off the phone without an answer: the program is gone, or something else tells the

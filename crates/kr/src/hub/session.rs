@@ -103,9 +103,8 @@ pub enum Mail {
     /// What became of a line that is typed into the program in front while a command runs. `read`
     /// is nothing while that has neither read it nor left it.
     Tried {
-        front: u64,
-        taken_back: u64,
-        read: Option<bool>,
+        id: String,
+        told: agents::Told,
     },
     /// Save now, the main process is about to end.
     Save(oneshot::Sender<()>),
@@ -712,10 +711,7 @@ impl Task {
                     Some(News::Size(size)) => self.resized(size),
                     Some(News::Desk(desk)) => self.at_the_desk(desk),
                     // What a phone typed by its keyboard.
-                    Some(News::Typed(_)) => {
-                        self.shell.taken_over();
-                        self.waits.overtaken();
-                    }
+                    Some(News::Typed(_)) => self.waits.overtaken(),
                     Some(News::Ended) => break self.cx.hub.ended(&self.cx.session),
                     // The holder is gone without a word, for example because the computer stops.
                     None => break self.cx.hub.lost(&self.cx.session),
@@ -1148,6 +1144,10 @@ impl Task {
         };
         let front = may.then(|| waits::Front { pid, name, tty: &self.tty, codex, unrun });
         self.waits.look(&self.cx, &self.view, front, answer);
+        // Stop on the card means Stop: what waits for the command's end doesn't run by itself.
+        if self.waits.take_stopped() {
+            self.shell.hold_waiting(&self.cx);
+        }
         self.shell.waits(&self.cx, self.waits.up(), self.over.is_none());
     }
 
@@ -1217,6 +1217,17 @@ impl Task {
 
     /// Something changed that was not in the output: an item, a state, who looks.
     fn woken(&mut self) {
+        // The same for Stop on a phone's Terminal, which types without asking here.
+        let stopped = self
+            .cx
+            .hub
+            .live(&self.cx.session, |live| std::mem::take(&mut live.phone_stopped))
+            .unwrap_or_default();
+        if stopped {
+            self.shell.hold_waiting(&self.cx);
+            self.shell.taken_over();
+            self.waits.overtaken();
+        }
         // Somebody may have come to look, and the question may be over.
         if self.question.open().is_some() {
             self.question.soon();
@@ -1586,9 +1597,10 @@ impl Task {
         let cx = self.cx.clone();
         // Whoever asked may be gone, and that is fine.
         match mail {
-            Mail::Tried { front, taken_back, read } => {
+            Mail::Tried { id, told } => {
+                let front = self.reader(false).map(|reader| reader.front);
                 if let Front::Shell(shell) = &mut self.shell {
-                    shell.tried(&cx, front, taken_back, read);
+                    shell.tried(&cx, &id, told, front);
                 }
             }
             Mail::ToFront { front, by, act, done } => self.act(front, by, act, done).await,
@@ -1667,6 +1679,10 @@ impl Task {
                 let _ = done.send(got);
             }
             Mail::Save(done) => {
+                // A line that is being offered to a program has no row yet, and would be lost.
+                if let Front::Shell(shell) = &mut self.shell {
+                    shell.show_offered(&cx);
+                }
                 self.save().await;
                 let _ = done.send(());
             }
@@ -1682,13 +1698,21 @@ impl Task {
         // A line that waits for the shell reaches no program now: it goes back to waiting.
         if let Act::Run { command, value: Some(id) } = &act
             && command == "held/send"
-            && self.cx.waiting(id).is_some_and(|line| line.conversation == agents::SHELL_LINES)
+            && id.starts_with("line-")
         {
             let got = match self.cx.claim(id, agents::SHELL_LINES) {
                 Ok(_) => Got::Done,
                 Err(why) => why,
             };
             let _ = done.send(got);
+            return;
+        }
+        if let Act::Run { command, value: Some(id) } = &act
+            && command == "held/delete"
+            && matches!(&self.shell, Front::Shell(shell) if shell.offering() == Some(id))
+        {
+            let text = "It is being typed into the program right now. Try again in a moment.";
+            let _ = done.send(agents::no(Why::NotNow, text));
             return;
         }
         // Deleting a held message reaches no program, whatever is in front by now.
@@ -1749,6 +1773,11 @@ impl Task {
         let for_line = matches!(act, Act::Say { .. })
             && line.is_some_and(|line| (line.front..=self.number).contains(&front));
         let current = front == number && !gone && !taken;
+        // Or behind lines that wait for the prompt, which it must not jump.
+        let behind = matches!(act, Act::Say { .. })
+            && self.over.is_none()
+            && self.command.is_none()
+            && matches!(&self.shell, Front::Shell(shell) if shell.waits_for_prompt(&self.cx));
         if !stops_line && !for_line && !current {
             let _ = done.send(agents::no(
                 Why::NotNow,
@@ -1773,11 +1802,20 @@ impl Task {
             let _ = done.send(agents::no(Why::NotNow, text));
             return;
         }
+        // Said before anything counts as typed, so that the card of that line can still be used.
+        if matches!(act, Act::Say { .. })
+            && self.over.is_none()
+            && self.command.is_none()
+            && matches!(&self.shell, Front::Shell(shell) if shell.stuck())
+        {
+            let _ = done.send(agents::no(Why::NotNow, agents::STUCK));
+            return;
+        }
         // A line while a question is up may answer it.
         let asked = self.waits.up();
         if matches!(act, Act::Say { .. } | Act::Run { .. } | Act::Press { .. }) {
             self.waits.overtaken();
-            self.cx.hub.typed_on_a_phone(&self.cx.session);
+            self.cx.hub.typed_on_a_phone(&self.cx.session, false);
         }
         // Whoever stops the command doesn't mean what waits for its end to run.
         if ctrl_c {
@@ -1816,13 +1854,12 @@ impl Task {
             return;
         }
         let mut cx = self.cx.clone();
-        if for_line
+        let reader = self.reader(asked).filter(|_| current);
+        if (for_line || behind)
             && let Act::Say { text, files, .. } = &act
             && let Front::Shell(shell) = &mut self.shell
         {
-            let program = self.program.as_ref().map_or(self.shell_pid, |program| program.pid);
-            let to = (current && program != 0).then_some(program);
-            shell.say_later(&cx, self.number, to, asked, text, files, done);
+            shell.say_later(&cx, reader, text, files, done);
             return;
         }
         cx.to = self.program.as_ref().filter(|_| !stops_line).map(|program| program.pid);
@@ -1850,6 +1887,13 @@ impl Task {
         let _ = done.send(got);
     }
 
+    /// The program of the command that runs, as one that a line can be offered to.
+    fn reader(&self, asks: bool) -> Option<agents::Reader> {
+        self.command.as_ref().filter(|line| self.over.is_none() && !line.interactive)?;
+        let program = self.program.as_ref().map_or(self.shell_pid, |program| program.pid);
+        (program != 0).then_some(agents::Reader { program, front: self.number, asks })
+    }
+
     /// Types a line that waits, once the shell is at its prompt with nothing in front of it.
     fn type_waiting(&mut self) {
         if self.command.is_none()
@@ -1858,7 +1902,7 @@ impl Task {
             && !self.view.full_screen()
             && let Front::Shell(shell) = &mut self.shell
         {
-            shell.type_waiting(&self.cx, self.shell_pid);
+            shell.type_waiting(&self.cx);
         }
     }
 

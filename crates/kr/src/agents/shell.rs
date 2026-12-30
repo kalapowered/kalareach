@@ -9,7 +9,7 @@ pub(super) mod links;
 mod palette;
 mod run;
 mod waiting;
-pub use waiting::SHELL_LINES;
+pub use waiting::{Reader, SHELL_LINES, Told};
 
 use crate::agents::aliases::Alias;
 use crate::agents::{self, NAME_THE_FILE, apps, quoter, screen, to_run, unnamed};
@@ -83,6 +83,8 @@ pub struct Shell {
 #[serde(default)]
 struct Stash {
     marked: bool,
+    at_prompt: bool,
+    ready: bool,
     folder: String,
     told: String,
     seen: u64,
@@ -109,12 +111,32 @@ struct Saved {
     raw: String,
 }
 
-/// What zsh or bash said about a line that it didn't run, as in "bash: syntax error near unexpected
-/// token `)'". A login shell signs with a "-" before its name.
+/// How long a line typed at the prompt may neither start a command nor bring a new prompt before
+/// the shell is taken to hold it.
+pub const UNRUN: Duration = Duration::from_millis(2500);
+/// What bash and zsh say of a line that they refuse, unlike what a line that ran may report.
+pub const STUCK: &str = "Nothing was sent, because the shell still has the line before this one. Tap \
+                     Stop on its card to drop that line.";
+const REFUSES: [&str; 5] =
+    ["syntax error", "parse error", "event not found", "unexpected", "unmatched"];
+
+/// What the shell said about a line that it didn't run, as in "bash: syntax error near unexpected
+/// token `)'". A login shell signs with a "-" before its name. fish has nothing else to say there.
 fn refusal(said: &str, shell: &str) -> Option<String> {
     let says = format!("{shell}: ");
     let why = said.lines().rev().find_map(|row| row.trim_start_matches('-').strip_prefix(&says))?;
-    Some(why.trim().to_owned()).filter(|why| !why.is_empty())
+    let why = why.trim();
+    let refused = shell == "fish" || REFUSES.iter().any(|words| why.contains(words));
+    Some(why.to_owned()).filter(|why| refused && !why.is_empty())
+}
+
+/// A line that goes on by design: what is sent after it is the rest of it.
+fn asks_for_more(line: &str) -> bool {
+    let line = line.trim_end();
+    let last = line.split_whitespace().next_back().unwrap_or_default();
+    line.contains("<<")
+        || ["&&", "||", "|", "\\", "{", "("].iter().any(|end| line.ends_with(end))
+        || ["do", "then", "else"].contains(&last)
 }
 
 /// A line that a phone typed at the prompt and that hasn't run.
@@ -122,6 +144,8 @@ struct Unrun {
     since: Instant,
     /// It was typed before the prompt was drawn, which is then no answer to it.
     early: bool,
+    /// It goes on by design, so what is sent next belongs to it.
+    more: bool,
     /// What the shell has printed since.
     said: run::Output,
 }
@@ -187,6 +211,7 @@ impl Shell {
             match &marked.mark {
                 Mark::Started { line } => {
                     (self.unrun, self.at_prompt, self.ready) = (None, false, false);
+                    self.waiting.prompted = None;
                     self.add(cx, before, cols);
                     self.end(cx, None);
                     self.begin(cx, marked.at, line.as_deref(), cols);
@@ -199,6 +224,7 @@ impl Shell {
                 }
                 Mark::Ended { exit } => {
                     (self.unrun, self.at_prompt, self.ready) = (None, false, false);
+                    self.waiting.prompted = None;
                     self.add(cx, before, cols);
                     self.marked = true;
                     self.end(cx, *exit);
@@ -231,6 +257,12 @@ impl Shell {
                     self.marked = true;
                     self.ready = false;
                     self.waiting.typed = None;
+                    self.waiting.prompted = Some(Instant::now());
+                    // A prompt while a command is open: another shell has taken this one's place,
+                    // and what waits was not written for it.
+                    if self.run.is_some() {
+                        self.hold_waiting(cx);
+                    }
                     self.end(cx, None);
                     cx.commands(self.palette(cx));
                 }
@@ -360,6 +392,16 @@ impl Shell {
         Some((line.since, refusal(&line.said.text(), &self.name)))
     }
 
+    /// The shell holds a line that a phone typed and that never ran, so whatever is typed next
+    /// becomes a part of it.
+    pub fn stuck(&self) -> bool {
+        self.run.is_none()
+            && self
+                .unrun
+                .as_ref()
+                .is_some_and(|line| !line.early && !line.more && line.since.elapsed() >= UNRUN)
+    }
+
     /// Somebody else types at the prompt now, and what stands there is theirs.
     pub fn taken_over(&mut self) {
         self.unrun = None;
@@ -401,6 +443,9 @@ impl Shell {
     fn add(&mut self, cx: &Cx, bytes: &[u8], cols: u16) {
         if let Some(line) = &mut self.unrun {
             line.said.add(bytes);
+        }
+        if !bytes.is_empty() {
+            self.waiting.printed();
         }
         if let Some(run) = &self.run
             && !bytes.is_empty()
@@ -525,7 +570,11 @@ impl Shell {
             let early = !self.at_prompt;
             // Wide enough that nothing the shell says about a line is broken in two.
             let said = || run::Output::new(200);
-            self.unrun.get_or_insert_with(|| Unrun { since: Instant::now(), early, said: said() });
+            let line = self.unrun.get_or_insert_with(|| {
+                let since = Instant::now();
+                Unrun { since, early, more: false, said: said() }
+            });
+            line.more = asks_for_more(text);
         }
         let write = quoter(&self.reads());
         bytes.extend(agents::typed(&agents::with_files(text, files, write), self.paste));
@@ -539,6 +588,9 @@ impl Shell {
             return agents::no(Why::NotNow, "A command is still running.");
         }
         // A button's command is a line of its own.
+        if self.stuck() {
+            return agents::no(Why::NotNow, STUCK);
+        }
         self.unrun = None;
         self.say(cx, line, &[], When::Queue).await
     }
@@ -619,6 +671,8 @@ impl Shell {
         });
         serde_json::to_vec(&Stash {
             marked: self.marked,
+            at_prompt: self.at_prompt,
+            ready: self.ready,
             folder: self.folder.clone(),
             told: self.told.clone(),
             seen: self.seen,
@@ -634,6 +688,7 @@ impl Shell {
     pub fn restore(&mut self, cx: &Cx, blob: &[u8]) {
         let Ok(stash) = serde_json::from_slice::<Stash>(blob) else { return };
         self.marked = stash.marked;
+        (self.at_prompt, self.ready) = (stash.at_prompt, stash.ready);
         self.folder = stash.folder;
         self.told = stash.told;
         self.seen = stash.seen;

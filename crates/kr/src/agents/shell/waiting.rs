@@ -4,12 +4,13 @@
 //! that doesn't never gets it: the line waits in the conversation and is typed at the shell's next
 //! prompt, unless the person has taken the terminal back first.
 
-use super::{Shell, Unrun, run};
+use super::{Shell, Unrun, asks_for_more, run};
 use crate::agents::{self, NAME_THE_FILE, quoter, unnamed};
+use crate::hold;
 use crate::hub::{Cx, Done, Mail, Queued, now};
 use crate::link::file_ref;
 use crate::shell::SET_ASIDE;
-use kr_wire::{Got, Why};
+use kr_wire::{Got, What, Why};
 use serde_json::json;
 use std::pin::pin;
 use std::time::Duration;
@@ -19,38 +20,80 @@ use tokio::time::{Instant, timeout};
 pub const SHELL_LINES: &str = "shell";
 /// A program that reads has a line by then: one that hasn't gets a row, which says that it waits.
 const READS_AT_ONCE: Duration = Duration::from_millis(700);
+/// A prompt whose editor never says that it reads, as where a start file writes over the mark, is
+/// taken to read by then.
+const LATE_EDITOR: Duration = Duration::from_millis(1500);
 
-pub struct Line {
+struct Line {
     id: String,
     text: String,
     files: Vec<String>,
 }
 
+/// The program in front that a line can be offered to.
+#[derive(Clone, Copy)]
+pub struct Reader {
+    pub program: u32,
+    /// Its number, which changes with the program in front.
+    pub front: u64,
+    /// It has a question up, which the line answers.
+    pub asks: bool,
+}
+
+/// What came of a line that was offered to the program in front.
+pub enum Told {
+    /// It has neither read it nor left it yet.
+    Slow,
+    Read,
+    Left,
+    /// The holder didn't say, so it may have read it.
+    Unsure,
+}
+
+struct Offered {
+    line: Line,
+    reader: Reader,
+    taken_back: u64,
+    shown: bool,
+}
+
 #[derive(Default)]
 pub struct Waiting {
-    /// The line that is being typed into the program in front, until that has read it or not, and
-    /// whether its row shows.
-    trying: Option<(Line, bool)>,
-    /// The number of the program that let a line lie: the next one isn't tried on it.
-    deaf: u64,
-    /// Goes up when the person takes the terminal back: no line from before that is typed later.
+    /// The line that the program in front is being offered, one at a time.
+    offered: Option<Offered>,
+    /// The number of the program that let a line lie, and whether it has printed since: until it
+    /// has, it isn't offered another.
+    deaf: Option<(u64, bool)>,
+    /// Goes up when the person takes the terminal back: no line from before that is typed by itself.
     taken_back: u64,
     /// The row and the words of a line that waited and is typed at the prompt now. The command that
     /// it starts takes the row's place.
     pub typed: Option<(String, String)>,
+    /// When the prompt was drawn, until a line is typed there or a command runs.
+    pub prompted: Option<Instant>,
     count: u32,
 }
 
+impl Waiting {
+    /// Something was printed, so a program that was busy may read by now.
+    pub fn printed(&mut self) {
+        if let Some((_, printed)) = &mut self.deaf {
+            *printed = true;
+        }
+    }
+
+    fn listens(&self, reader: Reader) -> bool {
+        reader.asks || !matches!(self.deaf, Some((front, false)) if front == reader.front)
+    }
+}
+
 impl Shell {
-    /// A line that came while a command runs. `to`: the program that the person saw, if it is still
-    /// the one in front. `asked`: it has a question up, which the line may answer.
-    #[allow(clippy::too_many_arguments)]
+    /// A line that came while a command runs, or behind lines that wait. `reader`: the program that
+    /// the person saw, if it is still the one in front.
     pub fn say_later(
         &mut self,
         cx: &Cx,
-        front: u64,
-        to: Option<u32>,
-        asked: bool,
+        reader: Option<Reader>,
         text: &str,
         files: &[String],
         done: Done,
@@ -67,96 +110,151 @@ impl Shell {
         };
         // Whoever sent it need not wait for the program: Stop must not queue up behind this.
         let _ = done.send(Got::Done);
-        let free = self.waiting.trying.is_none() && (asked || self.waiting.deaf != front);
-        let Some(program) = to.filter(|_| free) else {
-            // One that is still being typed came first, so it shows first.
-            self.show_trying(cx);
-            show(cx, &line);
-            return;
-        };
+        let free = self.waiting.offered.is_none();
+        match reader.filter(|reader| free && self.waiting.listens(*reader)) {
+            Some(reader) => self.offer(cx, line, reader, false),
+            None => {
+                // One that is still being offered came first, so it shows first.
+                self.show_offered(cx);
+                show(cx, &line);
+            }
+        }
+    }
+
+    /// Types a line for `reader` and nobody else, and says what came of it.
+    fn offer(&mut self, cx: &Cx, line: Line, reader: Reader, shown: bool) {
         let bytes = self.bytes(&line);
-        self.waiting.trying = Some((line, false));
-        let taken_back = self.waiting.taken_back;
+        let (id, taken_back) = (line.id.clone(), self.waiting.taken_back);
+        self.waiting.offered = Some(Offered { line, reader, taken_back, shown });
         let cx = cx.clone();
         tokio::spawn(async move {
-            let tried = |read| Mail::Tried { front, taken_back, read };
+            let tried = |told| Mail::Tried { id: id.clone(), told };
             // Nothing is left of it for what comes after a program that doesn't read it.
-            let mut typing = pin!(cx.type_to(program, &bytes));
+            let mut typing = pin!(cx.type_to(reader.program, &bytes));
             let read = match timeout(READS_AT_ONCE, &mut typing).await {
                 Ok(read) => read,
                 Err(_) => {
-                    cx.mail(tried(None)).await;
+                    cx.mail(tried(Told::Slow)).await;
                     typing.await
                 }
             };
-            // A session that has ended has nobody to tell.
-            if let Ok(read) = read {
-                cx.mail(tried(Some(read))).await;
-            }
+            let told = match read {
+                Ok(true) => Told::Read,
+                Ok(false) => Told::Left,
+                Err(hold::Closed) => Told::Unsure,
+            };
+            cx.mail(tried(told)).await;
         });
     }
 
-    /// The program in front has read the line that was typed for it, or has not, or not yet.
-    pub fn tried(&mut self, cx: &Cx, front: u64, taken_back: u64, read: Option<bool>) {
-        let Some(read) = read else { return self.show_trying(cx) };
-        let Some((line, shown)) = self.waiting.trying.take() else { return };
-        if read {
-            if shown && let Some(message) = cx.waiting(&line.id) {
-                cx.put(line.id, message.row(false, false));
+    /// The program in front has read the line that was offered to it, or has not, or not yet.
+    /// `front`: the number of the program that is in front now, where a command still runs.
+    pub fn tried(&mut self, cx: &Cx, id: &str, told: Told, front: Option<u64>) {
+        if self.waiting.offered.as_ref().is_none_or(|offered| offered.line.id != id) {
+            return;
+        }
+        if matches!(told, Told::Slow) {
+            return self.show_offered(cx);
+        }
+        let Some(offered) = self.waiting.offered.take() else { return };
+        let same = front == Some(offered.reader.front);
+        let taken_back = offered.taken_back != self.waiting.taken_back;
+        if matches!(told, Told::Read) {
+            self.waiting.deaf = None;
+            if offered.shown
+                && let Some(message) = cx.waiting(id)
+            {
+                cx.put(id.to_owned(), message.row(false, false));
+            }
+            // What was sent while this one was offered is for the same reader. What waited before
+            // it was left by a program already, and is for the shell.
+            let next = cx.queued(SHELL_LINES).into_iter().find(|next| next.as_str() > id);
+            if same
+                && !taken_back
+                && let Some(next) = next
+                && let Some(message) = cx.waiting(&next)
+            {
+                let reader = Reader { asks: false, ..offered.reader };
+                self.offer(cx, line(next, &message), reader, true);
             }
             return;
         }
-        self.waiting.deaf = front;
-        if !shown {
-            show(cx, &line);
-            if taken_back != self.waiting.taken_back {
-                cx.hold(&line.id);
-            }
+        self.waiting.deaf = Some((offered.reader.front, false));
+        if !offered.shown {
+            show(cx, &offered.line);
         }
+        // An answer is no command for the shell. And Windows throws away what a program that ends
+        // has not read, so there nobody knows whether such a one had read it.
+        let gone = cfg!(windows) && !same;
+        if matches!(told, Told::Unsure) || offered.reader.asks || gone || taken_back {
+            cx.hold(id);
+        }
+    }
+
+    /// The line that a program is being offered right now.
+    pub fn offering(&self) -> Option<&str> {
+        self.waiting.offered.as_ref().map(|offered| offered.line.id.as_str())
+    }
+
+    /// Lines wait for the prompt, so one that is sent now comes behind them.
+    pub fn waits_for_prompt(&self, cx: &Cx) -> bool {
+        self.waiting.offered.is_some() || !cx.queued(SHELL_LINES).is_empty()
     }
 
     /// The person stops the command or types at the desk, or a program takes the keyboard: what waits
     /// was written for the prompt as it was, and now only the person sends it.
     pub fn hold_waiting(&mut self, cx: &Cx) {
+        self.show_offered(cx);
         self.waiting.taken_back += 1;
         for id in cx.queued(SHELL_LINES) {
-            cx.hold(&id);
+            // An app from before held messages would show it as waiting for good.
+            if cx.shows_held() {
+                cx.hold(&id);
+            } else if let Some(message) = cx.waiting(&id) {
+                let text = format!("Not run. Send it again if you still want it: {}", message.text);
+                cx.put(id, What::Note { text, bad: true });
+            }
         }
     }
 
-    /// Types the first line that waits, if `shell` is at its prompt and reads.
-    pub fn type_waiting(&mut self, cx: &Cx, shell: u32) {
-        let busy = self.run.is_some() || self.unrun.is_some() || self.waiting.trying.is_some();
-        if !self.ready || busy || shell == 0 {
+    /// Types the first line that waits, if the shell is at its prompt and reads.
+    pub fn type_waiting(&mut self, cx: &Cx) {
+        let busy = self.run.is_some() || self.unrun.is_some() || self.waiting.offered.is_some();
+        let late = self.waiting.prompted.is_some_and(|at| at.elapsed() >= LATE_EDITOR);
+        if !(self.ready || late) || busy {
             return;
         }
         let Some(id) = cx.queued(SHELL_LINES).into_iter().next() else { return };
         let Some(message) = cx.waiting(&id) else { return };
-        let files: Vec<String> = serde_json::from_value(message.send.clone()).unwrap_or_default();
-        let line = Line { id, text: message.text.clone(), files };
         // Sent from here on, so it is never typed twice.
-        cx.put(line.id.clone(), message.row(false, false));
+        cx.put(id.clone(), message.row(false, false));
+        let line = line(id, &message);
         let mut bytes = SET_ASIDE.to_vec();
         bytes.extend(self.bytes(&line));
         let typed = agents::with_files(&line.text, &line.files, quoter(&self.reads()));
-        self.waiting.typed = Some((line.id.clone(), typed.trim().to_owned()));
+        let typed = typed.trim().to_owned();
+        let more = asks_for_more(&typed);
+        self.waiting.typed = Some((line.id.clone(), typed));
         let said = run::Output::new(200);
-        self.unrun = Some(Unrun { since: Instant::now(), early: false, said });
-        self.ready = false;
+        self.unrun = Some(Unrun { since: Instant::now(), early: false, more, said });
+        (self.ready, self.waiting.prompted) = (false, None);
         let cx = cx.clone();
         tokio::spawn(async move {
-            if !matches!(cx.type_to(shell, &bytes).await, Ok(true)) {
+            // As any line at the prompt: what reads there is the shell that drew it.
+            if cx.type_in(&bytes).await.is_err() {
                 cx.queue(&line.id, message);
                 cx.hold(&line.id);
             }
         });
     }
 
-    /// Gives the line that is being typed its row, if it has none yet.
-    fn show_trying(&mut self, cx: &Cx) {
-        if let Some((line, shown @ false)) = &mut self.waiting.trying {
-            show(cx, line);
-            *shown = true;
+    /// Gives the line that is being offered its row, if it has none yet.
+    pub fn show_offered(&mut self, cx: &Cx) {
+        if let Some(offered) = &mut self.waiting.offered
+            && !offered.shown
+        {
+            show(cx, &offered.line);
+            offered.shown = true;
         }
     }
 
@@ -168,6 +266,11 @@ impl Shell {
         bytes.push(b'\r');
         bytes
     }
+}
+
+fn line(id: String, message: &Queued) -> Line {
+    let files = serde_json::from_value(message.send.clone()).unwrap_or_default();
+    Line { id, text: message.text.clone(), files }
 }
 
 /// Its row in the conversation, which says that it waits.

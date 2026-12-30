@@ -56,6 +56,8 @@ pub struct Asked {
     pub unsure: bool,
     /// The row where what asks begins, which a card shows at least from.
     pub from: usize,
+    /// It is in our words, about the shell's line, and not a program's question.
+    pub own: bool,
 }
 
 pub fn asked(seen: &Seen) -> Option<Asked> {
@@ -154,7 +156,12 @@ fn line(seen: &Seen) -> Option<Asked> {
     // A list above gives the answers unless the question is a yes or no: a script may print its
     // plan as a list and then ask "Continue?".
     let listed = named.is_empty() && (!takes_yes(text) || picks(text));
-    let numbers = if listed { numbers(&seen.rows[..start]) } else { Vec::new() };
+    let (numbers, first) = match listed {
+        true => numbers(&seen.rows[..start]),
+        false => (Vec::new(), start),
+    };
+    // Whoever picks from a list has to see all of it.
+    let from = if numbers.is_empty() { from } else { from.min(first) };
     let mut choices = [named, numbers.clone()].concat();
     if choices.is_empty() && takes_yes(text) {
         choices = vec!["y".to_owned(), "n".to_owned()];
@@ -170,7 +177,7 @@ fn line(seen: &Seen) -> Option<Asked> {
     let mut keys = choices.clone();
     keys.push("enter".to_owned());
     let whole = seen.modes.is_some_and(|modes| modes.lines && modes.echo);
-    Some(Asked { text, keys, typed: choices, enter: whole, above: false, unsure, from })
+    Some(Asked { text, keys, typed: choices, enter: whole, above: false, unsure, from, own: false })
 }
 
 /// The text of the rows of one line.
@@ -215,7 +222,7 @@ fn above(seen: &Seen, at: usize) -> Option<Asked> {
     (whole && yes && text.ends_with(['?', ':', ']', ')'])).then(|| {
         let keys = [named.as_slice(), &["enter".to_owned()]].concat();
         let (text, typed) = (headline(text), named);
-        Asked { text, keys, typed, enter: true, above: true, unsure: false, from: row }
+        Asked { text, keys, typed, enter: true, above: true, unsure: false, from: row, own: false }
     })
 }
 
@@ -351,23 +358,22 @@ fn choices(text: &str) -> Vec<String> {
 }
 
 /// The numbers of a list that stands right above the question, as `select` prints one.
-fn numbers(above: &[String]) -> Vec<String> {
+fn numbers(above: &[String]) -> (Vec<String>, usize) {
     let number = |word: &str| {
         let digit = word.strip_suffix([')', '.'])?;
         (digit.len() == 1 && digit != "0" && digit.chars().all(|c| c.is_ascii_digit()))
             .then(|| digit.to_owned())
     };
-    let mut found: Vec<String> = above
-        .iter()
-        .rev()
-        .skip_while(|row| row.trim().is_empty())
-        .take_while(|row| row.split_whitespace().next().and_then(number).is_some())
-        .flat_map(|row| row.split_whitespace().filter_map(number))
-        .collect();
+    let listed = |row: &String| row.split_whitespace().next().and_then(number).is_some();
+    let end = above.iter().rposition(|row| !row.trim().is_empty()).map_or(0, |at| at + 1);
+    let first = above[..end].iter().rposition(|row| !listed(row)).map_or(0, |at| at + 1);
+    let rows = above[first..end].iter();
+    let mut found: Vec<String> =
+        rows.flat_map(|row| row.split_whitespace().filter_map(number)).collect();
     found.sort();
     found.dedup();
     let list = found.len() > 1 && found[0] == "1";
-    if list { found } else { Vec::new() }
+    if list { (found, first) } else { (Vec::new(), above.len()) }
 }
 
 /// A question that a program draws itself: it takes every key and has hidden the cursor, and

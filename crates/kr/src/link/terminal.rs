@@ -17,6 +17,7 @@ use super::phones::Caller;
 use super::stream::failure;
 use crate::hold::{Client, From, News, Screen};
 use crate::hub::Hub;
+use kr_hold::holder::stops;
 use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::{Frames, send, send_term};
 use kr_wire::term::{self, Term};
@@ -122,7 +123,7 @@ pub async fn run(
     let (seen, drawn) = watch::channel(None);
     let typed = {
         let (hub, session) = (hub.clone(), session.clone());
-        move || hub.typed_on_a_phone(&session)
+        move |bytes: &[u8]| hub.typed_on_a_phone(&session, stops(bytes))
     };
     let typing = tokio::spawn(type_in(from, client, seen, typed));
     // A phone that goes away is noticed even while its input waits for a program to read it.
@@ -185,13 +186,13 @@ async fn type_in(
     mut from: Frames,
     client: Client,
     seen: watch::Sender<Option<u64>>,
-    typed: impl Fn(),
+    typed: impl Fn(&[u8]),
 ) {
     while let Ok(Some(frame)) = from.term().await {
         // A session that has ended takes no more input. Its end comes with the output.
         let _ = match frame {
             Term::Input { number, bytes } => {
-                typed();
+                typed(&bytes);
                 client.input(number, &bytes).await
             }
             Term::Fits(size) => client.fits(size).await,

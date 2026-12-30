@@ -3,6 +3,7 @@
 //! Whether the program in front waits for an answer, and the card that a phone gets for it: the
 //! question, the screen, and what to press.
 
+use crate::agents::UNRUN;
 use crate::agents::codex::menus;
 use crate::agents::terminal_card::{Offer, TerminalCard};
 use crate::hub::Cx;
@@ -15,9 +16,6 @@ use tokio::time::Instant;
 const STILL: Duration = Duration::from_millis(1200);
 /// Longer where only a ":" says so: a line of a log or a script stops like that for a moment too.
 const UNSURE: Duration = Duration::from_secs(5);
-/// A line that a shell has taken neither as a command nor back to its prompt for this long waits for
-/// more of it.
-const UNRUN: Duration = Duration::from_millis(2500);
 /// While the card is up, how soon the screen is looked at after new output.
 const AGAIN: Duration = Duration::from_millis(300);
 
@@ -67,6 +65,11 @@ pub struct Front<'a> {
 
 impl Waits {
     /// Something was printed, or there is another reason to look again.
+    /// Whether a phone has pressed Stop on the card since this was last asked.
+    pub fn take_stopped(&mut self) -> bool {
+        self.card.take_stopped()
+    }
+
     pub fn printed(&mut self) {
         self.printed = Instant::now();
         if self.card.up() || self.restless {
@@ -173,6 +176,7 @@ impl Waits {
                     answer,
                     stamp: self.stamp,
                     from: asked.from,
+                    own: asked.own,
                 };
                 // Another question gets another card, so that a phone hears of it, and only once
                 // it has stood still: it must not appear under a finger.
@@ -199,5 +203,5 @@ fn not_run(from: usize, why: Option<String>) -> Asked {
     let more = || "Not run yet: the shell waits for more".to_owned();
     let text = why.map_or_else(more, |why| format!("Not run: {why}"));
     let keys = vec!["enter".to_owned(), "ctrl+c".to_owned()];
-    Asked { text, keys, from, ..Asked::default() }
+    Asked { text, keys, from, own: true, ..Asked::default() }
 }

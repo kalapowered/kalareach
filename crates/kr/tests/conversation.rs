@@ -1451,7 +1451,7 @@ impl Shell {
 async fn a_question_in_the_line_is_put_in_front_of_the_person() {
     let mut machine = Machine::start();
     start_files(&machine.home);
-    let (shell, _talk, _watch) = start(&mut machine).await;
+    let (shell, talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
 
     // A question in a line: the card says it, with what to press, and the session needs the person.
@@ -1517,24 +1517,38 @@ async fn a_question_in_the_line_is_put_in_front_of_the_person() {
     assert!(done.output.contains("got 79."), "{}", done.output);
     shell.over("python3 quiet.py").await;
 
-    // A line that the shell doesn't run, as with a quote left open: the card says so, and what is
-    // said next is the rest of it.
-    shell.say("echo \"on", Vec::new());
-    let card = shell.carded("Not run yet: the shell waits for more").await;
-    assert_eq!(card.keys, ["enter", "ctrl+c"]);
-    shell.say("ce\"", Vec::new());
-    let done = shell.done("echo \"on\nce\"").await;
-    let printed: Vec<&str> = done.output.split_whitespace().collect();
-    assert_eq!(printed, ["on", "ce"], "{}", done.output);
-    shell.over("echo \"on").await;
-    // Or the line is given up, and the next one stands alone.
+    // A line that the shell doesn't run, as with a quote left open: the card says so, and nothing
+    // said next is added to it unseen.
     shell.say("echo 'half", Vec::new());
     let card = shell.carded("Not run yet: the shell waits for more").await;
+    assert_eq!(card.keys, ["enter", "ctrl+c"]);
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("echo lost", Vec::new());
+    let refusal = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
+    let (said, why) = wait("the refusal", refusal).await;
+    assert!(why.starts_with("Nothing was sent"), "{why}");
+    talk.cancel(said);
+    wait("the refusal to go", || (*shell.phone.failed.lock().unwrap() == 0).then_some(())).await;
+    *shell.phone.refused.lock().unwrap() = None;
+    // The line is given up, and the next one stands alone.
     shell.tap(&card, "ctrl+c").await;
     wait("no card", || shell.card().is_none().then_some(())).await;
     shell.say("echo whole", Vec::new());
     let done = shell.done("echo whole").await;
     assert_eq!(done.output.trim(), "whole");
+    shell.over("echo whole").await;
+    // A line that goes on by design takes the next one as its rest.
+    shell.say("echo on-and-on |", Vec::new());
+    shell.carded("Not run yet: the shell waits for more").await;
+    shell.say("cat", Vec::new());
+    wait("both ran as one", || {
+        let ran = shell.items().into_iter().any(
+            |item| matches!(item.what, What::Ran { output, .. } if output.trim() == "on-and-on"),
+        );
+        ran.then_some(())
+    })
+    .await;
+    shell.over("echo on-and-on").await;
     // A line that the shell can't read runs nothing, and what the shell said is shown.
     shell.say("echo )(", Vec::new());
     wait("why it wasn't run", || {
@@ -1886,4 +1900,35 @@ async fn a_line_waits_for_the_command_that_runs() {
     let done = shell.done("echo held-$((2+2))").await;
     assert_eq!(done.output.trim(), "held-4");
     shell.over("echo held-$((2+2))").await;
+
+    // A program that was busy and reads later gets what is sent once it has printed again.
+    let line = r#"bash -c 'sleep 7; echo ready; read x; echo got-$x'"#;
+    shell.say(line, Vec::new());
+    wait("it runs", || working(line)).await;
+    shell.say("echo early", Vec::new());
+    wait("early waits", || said("echo early").filter(|row| row.1)).await;
+    let printed = || {
+        shell
+            .items()
+            .into_iter()
+            .any(|item| matches!(item.what, What::Ran { output, .. } if output.contains("ready")))
+    };
+    wait("it has printed", || printed().then_some(())).await;
+    shell.say("late", Vec::new());
+    let done = shell.done(line).await;
+    assert!(done.output.contains("got-late"), "{}", done.output);
+    let done = shell.done("echo early").await;
+    assert_eq!(done.output.trim(), "early");
+    shell.over("echo early").await;
+
+    // Stop on the card of an unfinished line holds what waits behind it.
+    shell.say("sleep 6", Vec::new());
+    wait("sleep runs", || working("sleep 6")).await;
+    shell.say("echo 'open", Vec::new());
+    shell.say("echo behind", Vec::new());
+    let card = shell.carded("Not run yet: the shell waits for more").await;
+    shell.tap(&card, "ctrl+c").await;
+    wait("held", || said("echo behind").filter(|row| row.2)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!ran("echo behind"), "a held line ran");
 }

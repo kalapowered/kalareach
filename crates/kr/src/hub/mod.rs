@@ -168,6 +168,8 @@ struct Live {
     lookers: Vec<String>,
     /// When a phone last typed into it, in milliseconds since 1970.
     phone_typed: u64,
+    /// A phone's Terminal typed Ctrl-C, and the session's task has not heard of it yet.
+    phone_stopped: bool,
     desk: Desk,
     /// Its short number in `kr status`.
     number: u32,
@@ -888,9 +890,11 @@ impl Hub {
     }
 
     /// A phone typed into this session.
-    pub fn typed_on_a_phone(&self, session: &str) {
+    /// `stops`: it was Ctrl-C or its like.
+    pub fn typed_on_a_phone(&self, session: &str, stops: bool) {
         self.live(session, |live| {
             live.phone_typed = now();
+            live.phone_stopped |= stops;
             live.dirty = true;
             live.wake.notify_one();
         });
@@ -1055,6 +1059,7 @@ impl Hub {
             dirty: false,
             lookers: Vec::new(),
             phone_typed: 0,
+            phone_stopped: false,
             desk: Desk { window: true, typed, opened: Some(true) },
             number: 0,
             from_window: true,

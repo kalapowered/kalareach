@@ -29,7 +29,7 @@ pub use claude::Claude;
 pub use codex::Codex;
 pub use opencode::OpenCode;
 pub use screen::Screen;
-pub use shell::{SHELL_LINES, Shell};
+pub use shell::{Reader, SHELL_LINES, STUCK, Shell, Told, UNRUN};
 pub use typing::{
     NAME_THE_FILE, mention, plain, quoter, to_run, type_in, type_to, typed, unnamed, with_files,
 };

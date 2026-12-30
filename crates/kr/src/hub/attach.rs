@@ -208,6 +208,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         arrived: Arc::default(),
         dirty: false,
         lookers: Vec::new(),
+        phone_stopped: false,
         phone_typed,
         desk: info.desk,
         number,
