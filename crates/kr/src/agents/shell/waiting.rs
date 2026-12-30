@@ -216,8 +216,15 @@ impl Shell {
         }
         let Some(offered) = self.waiting.offered.take() else { return };
         let same = now.is_some_and(|now| now.front == offered.reader.front);
-        let told = if offered.ran { Told::Read { late: false } } else { told };
         let taken_back = offered.taken_back != self.waiting.taken_back;
+        // Windows can't say whether a program had read the line before it ended. One that asked for
+        // it and then ended by itself had.
+        let answered = cfg!(windows) && !same && !taken_back && offered.reader.may_ask;
+        let told = match told {
+            Told::Left if answered => Told::Read { late: false },
+            _ if offered.ran => Told::Read { late: false },
+            told => told,
+        };
         // It was offered to the shell itself as the command began, and a program has taken the
         // shell's place since: that one may read it.
         if matches!(told, Told::Left)

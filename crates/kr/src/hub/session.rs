@@ -17,6 +17,7 @@ use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
 use crate::web;
 use kr_hold::holder::{WINDOW_DUE, stops};
+use kr_vt::names_secret;
 use kr_wire::{
     Ask, AskWhat, Got, InstalledApp, Item, PaletteCommand, ScreenText, Secret, Session,
     SessionKind, SessionState, Spot, TermSize, What, When, Why,
@@ -2174,7 +2175,10 @@ impl Task {
         let name = self.program.as_ref().map_or("", |program| program.name.as_str());
         // The card of a question may take some seconds.
         let question = waits::asked_on(&self.view, &self.tty);
-        let may_ask = asks || question.is_some();
+        // On Windows nothing but its words says that a secret is asked for.
+        let row = usize::from(self.view.cursor().0);
+        let secret = || self.view.text_rows().get(row).is_some_and(|row| names_secret(row));
+        let may_ask = asks || question.is_some() || cfg!(windows) && secret();
         let sure = asks || question.is_some_and(|asked| !asked.unsure);
         let blind = LOCAL_RELAYS.contains(&name) && !sure;
         let (front, shell) = (self.number, program == self.shell_pid);
