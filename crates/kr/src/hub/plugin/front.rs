@@ -89,8 +89,9 @@ impl InFront {
         self.follower.is_plain()
     }
 
-    pub fn is_agent(&self) -> bool {
-        self.follower.module.is_agent()
+    /// Its module does more than show its screen.
+    pub fn speaks(&self) -> bool {
+        !self.is_plain() && (self.follower.module.is_agent() || self.kind() == SessionKind::Agent)
     }
 
     /// It draws in another program's process.

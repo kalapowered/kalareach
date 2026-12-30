@@ -1120,8 +1120,8 @@ impl Task {
         }
     }
 
-    /// What is in front is an agent whose module says itself what it does and asks. An editor has a
-    /// module too, but what `git commit` prints after it is the output of a command.
+    /// What is in front has a module that says itself what it does and asks. An editor's module only
+    /// shows it: what `git commit` prints after its editor is the output of a command.
     fn is_agent(&self) -> bool {
         let agent = || {
             let known = self.program.as_ref().and_then(agents::apps::known);
@@ -1129,7 +1129,7 @@ impl Task {
         };
         match &self.over {
             None => false,
-            Some(Front::Plugin(plugin)) => plugin.is_agent() && !plugin.is_plain(),
+            Some(Front::Plugin(plugin)) => plugin.speaks(),
             Some(_) => agent(),
         }
     }
