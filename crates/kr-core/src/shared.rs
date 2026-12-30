@@ -23,11 +23,12 @@ use kr_net::plain_name;
 use kr_wire::{AskOver, Call, Event, Failure, Got, Machine, SessionKind, Why};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, oneshot, watch};
-use tokio::time::{Instant, sleep, sleep_until, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 /// How long something that the machine accepted waits for its item before it goes anyway.
 const ITEM: Duration = Duration::from_secs(5);
@@ -319,7 +320,8 @@ impl Shared {
         }
     }
 
-    /// The connection to a machine, waiting for one if need be. `stop` is asked while it waits.
+    /// The connection to a machine, waiting for one if need be: `within` this long, or for as
+    /// long as its first message is arriving. `stop` is asked while it waits.
     pub(crate) async fn connection(
         &self,
         machine: &str,
@@ -332,14 +334,18 @@ impl Shared {
         let until = Instant::now() + within;
         let gone = || Trouble::unreachable(&self.model().name_of(machine));
         loop {
+            // In this order: a try gives up its count only once its connection is there to see.
+            let late = Instant::now() >= until && remote.answering.load(Ordering::SeqCst) == 0;
             // One that has closed stays here until its machine's task has seen it.
             let now = connection.borrow_and_update().clone();
             if let Some(connection) = now.filter(|now| now.close_reason().is_none()) {
                 return Ok(connection);
             }
+            if late {
+                return Err(gone());
+            }
             tokio::select! {
                 changed = connection.changed() => changed.map_err(|_| gone())?,
-                () = sleep_until(until) => return Err(gone()),
                 () = sleep(Duration::from_millis(250)) => if stop() {
                     return Err(Trouble::stopped());
                 },

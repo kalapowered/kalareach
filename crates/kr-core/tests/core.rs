@@ -848,6 +848,20 @@ async fn a_computer_that_is_off_does_not_move_the_connection_to_the_other() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_first_message_that_is_long_in_coming_still_arrives() {
+    let fake = Fake::start().await;
+    let phone = paired("trickle", &fake).await;
+    phone.away().await;
+    // Longer than a step of connecting, a piece at a time.
+    fake.trickle.store(12_000, Ordering::SeqCst);
+    // A button on a notification, while the app isn't in front: the reply comes after all of it.
+    phone.core.remove_phone(fake.id.clone(), "p9".into()).await.expect("removed");
+    // And the app, as it comes back to the front.
+    phone.core.active(true);
+    wait("the machine", || phone.core.machines()[0].link == MachineLink::Connected).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_button_that_starts_the_app_gets_through() {
     let fake = Fake::start().await;
     let phone = restart(paired("launch", &fake).await).await;

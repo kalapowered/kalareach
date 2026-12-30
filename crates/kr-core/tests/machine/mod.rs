@@ -53,6 +53,8 @@ pub struct Fake {
     connections: Mutex<Vec<Connection>>,
     events: broadcast::Sender<Event>,
     output: broadcast::Sender<()>,
+    /// Send the first message of a connection in pieces over this long, as a slow line would.
+    pub trickle: AtomicU64,
     /// Drop the connection once the next message or answer has been done, before the reply.
     pub drop_before_reply: AtomicBool,
     /// A port the phone asks for, and the one that is served for it: both ends of a test are one
@@ -94,6 +96,7 @@ impl Fake {
             events: broadcast::channel(256).0,
             output: broadcast::channel(256).0,
             drop_before_reply: AtomicBool::new(false),
+            trickle: AtomicU64::new(0),
             drop_upload_at: AtomicUsize::new(0),
             drop_upload_reply: AtomicBool::new(false),
             drop_download_at: AtomicUsize::new(0),
@@ -315,8 +318,13 @@ impl Fake {
         pairing: String,
     ) {
         let mut events = self.events.subscribe();
-        if send(&mut to, &self.welcome(pairing)).await.is_err() {
-            return;
+        let welcome = kr_wire::frame(&self.welcome(pairing));
+        let pause = Duration::from_millis(self.trickle.load(Ordering::SeqCst) / 8);
+        for piece in welcome.chunks(welcome.len().div_ceil(8)) {
+            tokio::time::sleep(pause).await;
+            if to.write_all(piece).await.is_err() {
+                return;
+            }
         }
         loop {
             let deaf = self.deaf.lock().unwrap().contains(&connection.stable_id());

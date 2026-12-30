@@ -6,7 +6,7 @@
 use crate::calls::{Calls, Done, Waiting};
 use crate::machines::MachineLink;
 use crate::model::now;
-use crate::net::{Bound, GROWN};
+use crate::net::{Bound, Connected, GROWN};
 use crate::shared::Shared;
 use crate::trouble::Trouble;
 use kr_net::iroh::endpoint::{Connection, SendStream};
@@ -15,12 +15,13 @@ use kr_net::{FrameError, Frames, send};
 use kr_wire::{Call, Event, Failure, Hello, Open, Why, closed};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, interval, sleep_until, timeout};
 
 /// For each step of connecting.
-const STEP: Duration = Duration::from_secs(8);
+pub(crate) const STEP: Duration = Duration::from_secs(8);
 /// A try sends its first packets further and further apart, so one that began while the computer
 /// slept can be slow to see that it woke. This long into a try, a second one starts beside it.
 const SECOND: Duration = Duration::from_secs(4);
@@ -64,6 +65,8 @@ pub(crate) struct Remote {
     /// The connection, while there is one, for terminals, files and ports.
     pub connection: watch::Receiver<Option<Connection>>,
     pub link: watch::Receiver<MachineLink>,
+    /// How many tries have reached the computer and are reading its first message.
+    pub answering: Arc<AtomicUsize>,
 }
 
 pub(crate) fn start(shared: Arc<Shared>, id: String) -> Option<Remote> {
@@ -82,9 +85,11 @@ pub(crate) fn start(shared: Arc<Shared>, id: String) -> Option<Remote> {
         calls: Calls::default(),
         hurried: false,
         changed: Instant::now(),
+        answering: Arc::default(),
     };
+    let answering = actor.answering.clone();
     shared.handle.spawn(actor.run());
-    Some(Remote { tell, connection: connections, link: links })
+    Some(Remote { tell, connection: connections, link: links, answering })
 }
 
 struct Actor {
@@ -100,6 +105,7 @@ struct Actor {
     hurried: bool,
     /// When the network last changed.
     changed: Instant,
+    answering: Arc<AtomicUsize>,
 }
 
 /// Why a connection, or a try at one, ended.
@@ -141,6 +147,8 @@ struct Line {
     dialled: Instant,
     /// The connection that this one takes over from.
     replaces: Option<(Arc<Bound>, Connection)>,
+    /// Kept until the connection is where those who wait for it look.
+    answering: Answering,
 }
 
 impl Actor {
@@ -249,7 +257,7 @@ impl Actor {
         let began = Instant::now();
         // Set by a change of the network that this try outlives.
         let mut doubtful = None;
-        let attempt = connect(self.shared.clone(), self.machine);
+        let attempt = connect(self.shared.clone(), self.machine, self.answering.clone());
         tokio::pin!(attempt);
         loop {
             let deadline = self.calls.next_deadline();
@@ -262,10 +270,11 @@ impl Actor {
                 // Another computer didn't reply, and the relay knows only the new endpoint now.
                 Ok(()) = renewals.changed() => return Err(End::Restart),
                 tell = self.inbox.recv() => match tell {
-                    // What is being tried may be on a network that is gone.
+                    // What is being tried may be on a network that is gone. A try that has reached
+                    // the computer is left to show that: it ends by itself once nothing arrives.
                     Some(Tell::Moved) => {
                         self.changed = Instant::now();
-                        if self.shared.net.is_old() {
+                        if self.shared.net.is_old() && self.answering.load(Ordering::SeqCst) == 0 {
                             return Err(End::Restart);
                         }
                         doubtful = Some(self.changed + GROWN);
@@ -273,7 +282,12 @@ impl Actor {
                     tell => match self.offline(tell) {
                         Told::Gone => return Err(End::Forget),
                         // Once: on a slow link the next try needs all the time it takes.
-                        Told::Hurry if !self.hurried && began.elapsed() > OLD_TRY => {
+                        // Not one that reached the computer: what has arrived would be lost.
+                        Told::Hurry
+                            if !self.hurried
+                                && began.elapsed() > OLD_TRY
+                                && self.answering.load(Ordering::SeqCst) == 0 =>
+                        {
                             self.hurried = true;
                             return Err(End::Restart);
                         }
@@ -282,7 +296,10 @@ impl Actor {
                 },
                 () = until(doubtful) => {
                     doubtful = None;
-                    if self.shared.net.is_old() && self.shared.net.off_relay() {
+                    if self.shared.net.is_old()
+                        && self.shared.net.off_relay()
+                        && self.answering.load(Ordering::SeqCst) == 0
+                    {
                         return Err(End::Restart);
                     }
                 }
@@ -292,7 +309,16 @@ impl Actor {
     }
 
     async fn serve(&mut self, open: Line) -> End {
-        let Line { endpoint, connection, mut to, mut events, welcome, dialled, replaces } = open;
+        let Line {
+            endpoint,
+            connection,
+            mut to,
+            mut events,
+            welcome,
+            dialled,
+            replaces,
+            answering,
+        } = open;
         self.calls.lost();
         if let Event::Welcome { wire, .. } = &welcome {
             self.calls.welcomed(*wire);
@@ -301,6 +327,7 @@ impl Actor {
         let _counted = self.shared.net.connected();
         self.set_link(MachineLink::Connected);
         self.connection.send_replace(Some(connection.clone()));
+        drop(answering);
         // Only now, so that what reads the old one finds the new one, with its welcome applied.
         if let Some((_endpoint, old)) = replaces {
             old.close(0u32.into(), b"");
@@ -435,13 +462,21 @@ impl Actor {
                         self.shared.net.silent();
                     }
                     self.shared.net.renew().await;
-                    beside = Some(Box::pin(connect(self.shared.clone(), self.machine)));
+                    beside = Some(Box::pin(connect(
+                            self.shared.clone(),
+                            self.machine,
+                            self.answering.clone(),
+                        )));
                 }
                 // The endpoint was replaced, here or for another machine. The relay knows only the
                 // newest one, so this connection goes over to it too.
                 renewed = renewals.changed(), if *self.active.borrow() => {
                     if renewed.is_ok() && *renewals.borrow_and_update() != endpoint.number() {
-                        beside = Some(Box::pin(connect(self.shared.clone(), self.machine)));
+                        beside = Some(Box::pin(connect(
+                            self.shared.clone(),
+                            self.machine,
+                            self.answering.clone(),
+                        )));
                     }
                 }
                 open = async { beside.as_mut().expect("being dialled").await },
@@ -656,6 +691,20 @@ async fn until(at: Option<Instant>) {
     }
 }
 
+/// The next message, waited for as long as more of it arrives, or nothing once no more does. The
+/// first one holds all that the computer has: on a slow line it takes longer than any step, and a
+/// line on which bytes still arrive isn't a dead one.
+pub(crate) async fn arriving(events: &mut Frames) -> Option<Event> {
+    loop {
+        let arrived = events.arrived();
+        match timeout(STEP, events.next::<Event>()).await {
+            Ok(next) => return next.ok().flatten(),
+            Err(_) if events.arrived() > arrived => {}
+            Err(_) => return None,
+        }
+    }
+}
+
 /// A connection to the machine. The first try keeps its full time for a slow network.
 async fn reach(endpoint: &Endpoint, machine: EndpointId) -> Option<Connection> {
     let knock = || endpoint.connect(kr_net::address(machine), kr_wire::ALPN);
@@ -674,10 +723,35 @@ async fn reach(endpoint: &Endpoint, machine: EndpointId) -> Option<Connection> {
     timeout(STEP - SECOND, both).await.ok().flatten()
 }
 
-async fn connect(shared: Arc<Shared>, machine: EndpointId) -> Result<Line, End> {
+/// One more try that has reached the computer, for as long as this lives. It counts as a
+/// connection in use too, so that the dial of another computer doesn't throw its endpoint away.
+struct Answering {
+    count: Arc<AtomicUsize>,
+    _line: Connected,
+}
+
+impl Answering {
+    fn new(count: Arc<AtomicUsize>, line: Connected) -> Answering {
+        count.fetch_add(1, Ordering::SeqCst);
+        Answering { count, _line: line }
+    }
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.count.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+async fn connect(
+    shared: Arc<Shared>,
+    machine: EndpointId,
+    answering: Arc<AtomicUsize>,
+) -> Result<Line, End> {
     let dialled = Instant::now();
     let endpoint = shared.net.endpoint().await.map_err(|_| End::Lost)?;
     let connection = reach(&endpoint, machine).await.ok_or(End::Lost)?;
+    let answering = Answering::new(answering, shared.net.connected());
     let hello = Hello {
         wire: kr_wire::WIRE,
         app: shared.setup.version.clone(),
@@ -685,17 +759,21 @@ async fn connect(shared: Arc<Shared>, machine: EndpointId) -> Result<Line, End> 
         system: shared.setup.system.clone(),
     };
     let control = async {
-        let (mut to, from) = connection.open_bi().await.ok()?;
-        send(&mut to, &Open::Control { hello }).await.ok()?;
-        let mut events = Frames::new(from);
-        let welcome = events.next::<Event>().await.ok()??;
+        let opened = async {
+            let (mut to, from) = connection.open_bi().await.ok()?;
+            send(&mut to, &Open::Control { hello }).await.ok()?;
+            Some((to, Frames::new(from)))
+        };
+        let (to, mut events) = timeout(STEP, opened).await.ok()??;
+        let welcome = arriving(&mut events).await?;
         matches!(welcome, Event::Welcome { .. }).then_some((to, events, welcome))
     };
-    match timeout(STEP, control).await {
-        Ok(Some((to, events, welcome))) => {
-            Ok(Line { endpoint, connection, to, events, welcome, dialled, replaces: None })
+    match control.await {
+        Some((to, events, welcome)) => {
+            let replaces = None;
+            Ok(Line { endpoint, connection, to, events, welcome, dialled, replaces, answering })
         }
-        _ => {
+        None => {
             // A machine that won't have this phone closes with a reason.
             let reason = timeout(Duration::from_secs(1), connection.closed()).await.ok();
             let code = reason.as_ref().and_then(kr_net::closed_with);

@@ -5,6 +5,7 @@
 
 use crate::calls::BACK;
 use crate::push;
+use crate::remote::{STEP, arriving};
 use crate::shared::Shared;
 use crate::store::random_name;
 use crate::trouble::{Trouble, done};
@@ -65,11 +66,15 @@ pub(crate) async fn deliver(
             return Err(Trouble::no_answer(name, false));
         }
         let attempt = async {
-            let connection =
-                endpoint.connect(kr_net::address(machine), kr_wire::ALPN).await.ok()?;
+            let dial = endpoint.connect(kr_net::address(machine), kr_wire::ALPN);
+            let connection = timeout(STEP, dial).await.ok()?.ok()?;
             let talk = async {
-                let (mut to, from) = connection.open_bi().await.ok()?;
-                send(&mut to, &Open::Control { hello: hello.clone() }).await.ok()?;
+                let opening = async {
+                    let (mut to, from) = connection.open_bi().await.ok()?;
+                    send(&mut to, &Open::Control { hello: hello.clone() }).await.ok()?;
+                    Some((to, from))
+                };
+                let (mut to, from) = timeout(STEP, opening).await.ok()??;
                 request.within = begin.map(|begin| {
                     let left = begin.saturating_duration_since(Instant::now());
                     u32::try_from(left.as_millis()).unwrap_or(u32::MAX)
@@ -80,10 +85,11 @@ pub(crate) async fn deliver(
                     return None;
                 }
                 sent = true;
-                send(&mut to, &request).await.ok()?;
+                timeout(STEP, send(&mut to, &request)).await.ok()?.ok()?;
+                // The computer sends all it has before the reply (see `arriving`).
                 let mut events = Frames::new(from);
                 loop {
-                    if let Event::Reply { id, got } = events.next::<Event>().await.ok()??
+                    if let Event::Reply { id, got } = arriving(&mut events).await?
                         && id == request.id
                     {
                         return Some(got);
@@ -103,8 +109,7 @@ pub(crate) async fn deliver(
                 _ => None,
             }
         };
-        let step = (Instant::now() + Duration::from_secs(8)).min(deadline);
-        if let Ok(Some(result)) = timeout_at(step, attempt).await {
+        if let Ok(Some(result)) = timeout_at(deadline, attempt).await {
             return result;
         }
         if Instant::now() + Duration::from_secs(1) >= deadline {
