@@ -86,6 +86,7 @@ struct AccountView: View {
                     .keyboardType(.numberPad)
                     .textContentType(.oneTimeCode)
                     .font(Type.mono)
+                    .codeSize()
                     .focused($typing)
                     .accessibilityIdentifier("account-code")
                 wrong
@@ -113,7 +114,7 @@ struct AccountView: View {
                     .accessibilityIdentifier("send-code")
             }
         } header: {
-            SectionTitle(mailed.map { "We sent a code to \($0)" } ?? "Sign in")
+            SectionTitle(mailed.map { "We sent a code to \($0)" } ?? "Sign in").asWritten()
         } footer: {
             Text("On your computer, type \(Words.typed("kr sign-in")) and use the same address. The computer then shows up here.")
                 .font(Type.note)
@@ -130,7 +131,7 @@ struct AccountView: View {
     @ViewBuilder
     private func signedIn(_ address: String) -> some View {
         Section {
-            Text(address)
+            Text(address).asWritten()
         } header: {
             SectionTitle("Signed in as")
         }

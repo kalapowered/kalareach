@@ -103,6 +103,8 @@ struct JoinSheet: View {
     /// could have a number written into it.
     private var detents: Set<PresentationDetent> {
         if case .phone = request.kind { return [.large] }
+        // Half a screen holds hardly more than the title then.
+        if type.isAccessibilitySize { return [.large] }
         switch step {
         case .pick, .show, .confirming, .digits: return [.large]
         default: return [.medium, .large]

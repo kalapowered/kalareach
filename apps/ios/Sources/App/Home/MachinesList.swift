@@ -89,10 +89,14 @@ struct MachinesList: View {
             Button {
                 model.pairing = PairingRequest(start: .camera)
             } label: {
-                Label("Add a machine", systemImage: "plus.viewfinder")
-                    .font(Type.secondStrong)
-                    .foregroundStyle(.sageText)
-                    .frame(minHeight: 44)
+                // Not a Label: in a list, its second line goes under the picture.
+                HStack(spacing: Space.xs) {
+                    Image(systemName: "plus.viewfinder")
+                    Text("Add a machine").multilineTextAlignment(.leading)
+                }
+                .font(Type.secondStrong)
+                .foregroundStyle(.sageText)
+                .frame(minHeight: 44)
             }
             .buttonStyle(PressStyle())
             .padding(.horizontal, Space.page)
@@ -199,7 +203,10 @@ private struct MachineHeader: View {
     @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
-        HStack(spacing: Space.s) {
+        // A button beside a name in very large text would leave it too little to stay whole.
+        let layout = type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xs)) : AnyLayout(HStackLayout(spacing: Space.s))
+        layout {
             Button {
                 model.path.append(.machine(card.machine.id))
             } label: {
@@ -262,7 +269,7 @@ struct LinkLine: View {
                     Text("Connecting")
                 }
             case .away(let since):
-                HStack(spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Image(systemName: "moon").font(.caption2)
                     Text("Offline, last seen \(Words.ago(since))")
                 }

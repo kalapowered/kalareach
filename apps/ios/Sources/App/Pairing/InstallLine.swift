@@ -15,11 +15,11 @@ struct InstallLine: View {
         windows ? Brand.installWindows : wget ? Brand.installUnixWget : Brand.installUnix
     }
 
-    /// Broken before the address and nowhere else, so that the pipe stays with its command. Very large
-    /// text needs more lines than that: a line that is cut off can't be typed.
+    /// Broken before the address and nowhere else, so that the pipe stays with its command. With very
+    /// large text the address is broken too, after its name.
     private var shown: String {
-        guard let address = line.range(of: " https://") else { return line }
-        return line[..<address.lowerBound] + "\n" + line[line.index(after: address.lowerBound)...]
+        let rows = line.replacing(" https://", with: "\nhttps://", maxReplacements: 1)
+        return type.isAccessibilitySize ? rows.replacing("/install", with: "\n/install", maxReplacements: 1) : rows
     }
 
     var body: some View {
@@ -34,8 +34,9 @@ struct InstallLine: View {
             Text(shown)
                 .font(Type.monoNote)
                 .foregroundStyle(Color.blockText)
-                .lineLimit(type.isAccessibilitySize ? nil : 2)
+                .lineLimit(type.isAccessibilitySize ? 3 : 2)
                 .minimumScaleFactor(0.5)
+                .barSize()
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Space.m)
@@ -48,6 +49,8 @@ struct InstallLine: View {
                 HStack(spacing: Space.l) { carry }
                 VStack(alignment: .leading, spacing: 0) { carry }
             }
+            // Larger, "computer" breaks in two on a small phone.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility3)
 
             // Side by side, or one above the other when they don't fit.
             ViewThatFits(in: .horizontal) {

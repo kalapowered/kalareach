@@ -34,6 +34,7 @@ struct PairView: View {
     /// Whether there is anything to paste, which can be asked without iOS asking the person.
     @State private var canPaste = UIPasteboard.general.hasStrings
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var type
 
     private var busy: Bool { step != nil && failure == nil }
     private var typing: Bool { focused || byHand || link != nil }
@@ -86,6 +87,11 @@ struct PairView: View {
                         if !typing { viewfinder.transition(.opacity) }
                         CodeSlots(typed: letters, focused: focused)
                             .overlay { field }
+                        if notesBelow {
+                            // Over the keyboard there is room for one of them: what went wrong comes first.
+                            status
+                            note
+                        }
                         if typing, canPaste {
                             PasteButton(payloadType: String.self) { strings in
                                 if let first = strings.first { onMain { typed = first } }
@@ -103,7 +109,7 @@ struct PairView: View {
                                 .buttonStyle(.plainLink)
                         }
                     }
-                    status
+                    if !notesBelow { status }
                     // Another computer may have no kr yet, and then `kr pair` means nothing there.
                     if !model.machines.isEmpty, !typing, step == nil {
                         VStack(alignment: .leading, spacing: 0) {
@@ -145,15 +151,23 @@ struct PairView: View {
             Text(link != nil ? "Pair this computer?" : typing || !Scanner.hasCamera ? "Type the code" : "Point the camera at the code")
                 .font(Type.askTitle)
                 .accessibilityAddTraits(.isHeader)
-            Text(link != nil
+            if !notesBelow { note }
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    /// With very large text and the keyboard up, the code that is typed has to stay in sight.
+    private var notesBelow: Bool { type.isAccessibilitySize && typing && link == nil }
+
+    private var note: some View {
+        Text(link != nil
                 ? "Only go on if this code is from your own computer."
                 : typing || !Scanner.hasCamera
                     ? "The 8 characters on your computer's screen.\nIt connects by itself after the eighth."
-                    : "To show a code, type kr pair on your computer.")
-                .font(Type.second)
-                .foregroundStyle(.inkSecond)
-        }
-        .multilineTextAlignment(.center)
+                    : "To show a code, type \(Words.typed("kr pair")) on your computer.")
+            .font(Type.second)
+            .foregroundStyle(.inkSecond)
+            .multilineTextAlignment(.center)
     }
 
     @ViewBuilder
@@ -185,6 +199,7 @@ struct PairView: View {
                 .padding(Space.l)
                 .allowsHitTesting(false)
         }
+        .barSize()
         .aspectRatio(1, contentMode: .fit)
         .frame(maxWidth: 320, maxHeight: 320)
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
@@ -196,6 +211,7 @@ struct PairView: View {
                     .padding(.horizontal, Space.s)
                     .padding(.vertical, 6)
                     .background(.black.opacity(0.6), in: Capsule())
+                    .barSize()
                     .padding(Space.s)
             }
         }
@@ -253,7 +269,7 @@ struct PairView: View {
             }
         }
         .disabled(busy)
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .barSize()
         .padding(.horizontal, 6)
         .padding(.vertical, 8)
         // One tray with the keyboard, and behind its rounded corners.

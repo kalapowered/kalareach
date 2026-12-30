@@ -9,6 +9,11 @@ struct SessionRow: View {
     /// Off inside a card, where the list draws the dividers.
     var divided = true
     @Environment(\.dynamicTypeSize) private var type
+    /// How high a line of the name is.
+    @ScaledMetric(relativeTo: .body) private var line: CGFloat = 22
+
+    /// Where the light starts: just inside the leaf's lower end.
+    private var leafEnd: CGFloat { line / 2 + 9.5 * min(line / 22, 1.6) - 1.5 }
 
     private var ask: Ask? { card.asks.first { $0.session == session.id } }
     private var needs: Bool { ask != nil || session.signal == .needsYou }
@@ -17,10 +22,12 @@ struct SessionRow: View {
         TimelineView(.periodic(from: .now, by: 10)) { context in
             HStack(alignment: .top, spacing: 0) {
                 SignalView(signal: needs ? .needsYou : session.signal)
+                    // On the middle of the name's first line, whatever size the person reads.
+                    .frame(height: line)
                     .padding(.leading, Space.xs)
                     .frame(width: Space.gutter)
                     .background(alignment: .top) {
-                        if needs { Beam().padding(.top, 19).padding(.leading, Space.xs).frame(height: 56) }
+                        if needs { Beam().padding(.top, leafEnd).padding(.leading, Space.xs).frame(height: leafEnd + 37) }
                     }
                 VStack(alignment: .leading, spacing: 2) {
                     title(now: context.date)
@@ -46,7 +53,9 @@ struct SessionRow: View {
         let name = Text(session.displayName).font(Type.name).foregroundStyle(.ink)
             .lineLimit(type.isAccessibilitySize ? 3 : 2)
             .fixedSize(horizontal: false, vertical: true)
-        let place = Text(folder).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1).truncationMode(.head)
+        let place = Text(folder).font(Type.monoSmall).foregroundStyle(.inkThird)
+            .lineLimit(type.isAccessibilitySize ? 2 : 1).truncationMode(.head)
+            .codeSize()
         let state = Text(needs ? "Needs you" : session.stateWords(now: now))
             .font(needs ? Type.secondStrong : Type.second)
             .foregroundStyle(needs ? Color.amberText : Color.inkSecond)
@@ -82,7 +91,7 @@ struct SessionRow: View {
                     chevron
                 }
                 place
-                state
+                state.fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -100,7 +109,9 @@ struct SessionRow: View {
                     Text(detail.split(whereSeparator: \.isNewline).first?.drop { "# ".contains($0) } ?? "")
                         .font(Type.second).foregroundStyle(.ink).lineLimit(1)
                 } else {
-                    Text(detail).font(Type.monoNote).foregroundStyle(.ink).lineLimit(1)
+                    Text(detail).font(Type.monoNote).foregroundStyle(.ink)
+                        .lineLimit(type.isAccessibilitySize ? 3 : 1)
+                        .codeSize()
                 }
             case .question(let questions):
                 second(questions.first?.text ?? "Has a question")
@@ -123,7 +134,9 @@ struct SessionRow: View {
 
     private var lastLine: some View {
         // The end of a command's line says how it went, so a long command loses its middle.
-        Text(lastWords).font(session.kind == .shell ? Type.monoNote : Type.second).lineLimit(1)
+        Text(lastWords).font(session.kind == .shell ? Type.monoNote : Type.second)
+            .asWritten()
+            .lineLimit(type.isAccessibilitySize ? 3 : 1)
             .truncationMode(session.kind == .shell ? .middle : .tail)
     }
 

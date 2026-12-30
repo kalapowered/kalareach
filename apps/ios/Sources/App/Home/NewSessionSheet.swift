@@ -66,26 +66,33 @@ struct NewSessionSheet: View {
     private var machines: some View {
         VStack(spacing: Space.xs) {
             SectionTitle("Machine")
-            ScrollView(.horizontal) {
-                HStack(spacing: Space.xs) {
-                    ForEach(model.machines) { card in
-                        let away = !card.link.isConnected
-                        Pick(on: card.machine.id == machine) {
-                            VStack(spacing: 1) {
-                                Text(card.machine.name).font(Type.secondStrong).lineLimit(1)
-                                Text(away ? "Offline" : Words.os(card.machine.os))
-                                    .font(.caption2)
-                                    .foregroundStyle(.inkThird)
-                            }
-                            .padding(.horizontal, Space.s)
-                        } action: {
-                            machine = card.machine.id
-                        }
-                        .disabled(card.gone || card.link == .updateApp)
-                    }
+            // One below the other where a name fills the phone: the one that is chosen has to be seen.
+            if type.isAccessibilitySize {
+                VStack(spacing: Space.xs) { picks }
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(spacing: Space.xs) { picks }
                 }
+                .scrollIndicators(.hidden)
             }
-            .scrollIndicators(.hidden)
+        }
+    }
+
+    private var picks: some View {
+        ForEach(model.machines) { card in
+            let away = !card.link.isConnected
+            Pick(on: card.machine.id == machine) {
+                VStack(spacing: 1) {
+                    Text(card.machine.name).font(Type.secondStrong).lineLimit(type.isAccessibilitySize ? nil : 1)
+                    Text(away ? "Offline" : Words.os(card.machine.os))
+                        .font(.caption2)
+                        .foregroundStyle(.inkThird)
+                }
+                .padding(.horizontal, Space.s)
+            } action: {
+                machine = card.machine.id
+            }
+            .disabled(card.gone || card.link == .updateApp)
         }
     }
 
@@ -98,6 +105,7 @@ struct NewSessionSheet: View {
             if choosingOther {
                 TextField("Folder, for example ~/work", text: $other)
                     .font(Type.mono)
+                    .codeSize()
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($otherFocused)
@@ -133,12 +141,13 @@ struct NewSessionSheet: View {
             other = Words.folder(path, home: home) + "/"
         } label: {
             HStack(spacing: Space.s) {
-                Image(systemName: "folder").font(.footnote).foregroundStyle(.inkThird).frame(width: 20)
+                Image(systemName: "folder").font(.footnote).foregroundStyle(.inkThird).iconColumn(20)
                 Text(Words.folder(path, home: home))
                     .font(Type.mono)
                     .foregroundStyle(.ink)
-                    .lineLimit(1)
+                    .lineLimit(type.isAccessibilitySize ? nil : 1)
                     .truncationMode(.head)
+                    .codeSize()
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.inkThird)
             }
@@ -158,12 +167,13 @@ struct NewSessionSheet: View {
                     .font(.footnote.weight(.bold))
                     .foregroundStyle(.sageText)
                     .opacity(folder == path ? 1 : 0)
-                    .frame(width: 20)
+                    .iconColumn(20)
                 Text(Words.folder(path, home: home))
                     .font(folder == path ? Type.mono.weight(.bold) : Type.mono)
                     .foregroundStyle(.ink)
-                    .lineLimit(1)
+                    .lineLimit(type.isAccessibilitySize ? nil : 1)
                     .truncationMode(.head)
+                    .codeSize()
                 Spacer(minLength: 0)
             }
             .frame(minHeight: 44)
@@ -205,7 +215,9 @@ struct NewSessionSheet: View {
                             }
                             // What an alias stands for.
                             if !installed.hint.isEmpty {
-                                Text(installed.hint).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1)
+                                Text(installed.hint).font(Type.monoSmall).foregroundStyle(.inkThird)
+                                    .lineLimit(type.isAccessibilitySize ? nil : 1)
+                                    .codeSize()
                             }
                         }
                     } action: {

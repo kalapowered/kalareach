@@ -9,18 +9,21 @@ struct NewAppOffer: View {
     let app: InstalledApp
 
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             Text("\(app.name) is now on \(card.machine.name)")
                 .font(Type.name)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: Space.xs) {
+            let layout = type.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: Space.xxs)) : AnyLayout(HStackLayout(spacing: Space.xs))
+            layout {
                 StartButton(machine: card.machine.id, app: app, started: seen)
                     .buttonStyle(CapsuleStyle(kind: .primary, height: 44))
                     .accessibilityIdentifier("start-new")
                 Button("Not now", action: seen)
-                    .buttonStyle(CapsuleStyle(kind: .plain, height: 44, wide: false))
+                    .buttonStyle(CapsuleStyle(kind: .plain, height: 44, wide: type.isAccessibilitySize))
                     .accessibilityIdentifier("dismiss-new")
             }
         }
