@@ -193,8 +193,11 @@ impl Shell {
         }
     }
 
-    /// How a session starts it.
+    /// How a session starts it, where it isn't started as any program is.
     pub fn launch(&self, start: &Start) -> Option<Launch> {
+        if !self.facts().launch.contains(&plugins::here()) {
+            return None;
+        }
         let variable = |name: &String| {
             let (_, value) = start.env.iter().find(|(had, _)| same_variable(had, name))?;
             Some((name.clone(), value.to_str()?.to_owned()))
