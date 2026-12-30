@@ -338,7 +338,7 @@ enum FakeData {
                 + "\n--- C:\\shop\\codes.ts\n+++ C:\\shop\\codes.ts\n@@ -0,0 +1,1 @@\n+export const codes = [\"SPRING\"];\r\n"
                 + "\n--- C:\\shop\\old.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-export {};\r\n"
             ask.what = .permission(
-                title: "Edit files", detail: "C:\\shop\\total.ts\nC:\\shop\\codes.ts\nC:\\shop\\old.ts", why: nil,
+                title: "Edit files", detail: "C:\\shop\\total.ts\nC:\\shop\\codes.ts\nC:\\shop\\old.ts", detailIs: .paths, why: nil,
                 diff: diff, always: [])
             ask.changed = "2 lines added, 2 removed, 1 file deleted"
             cards[0].asks = [ask]
@@ -596,9 +596,10 @@ enum FakeData {
                              more: false, exit: 0, took: 14_000, folder: nil, icon: "command")),
                 item(4, .wrote(text: "Rewriting the retry logic.", writing: true)),
                 item(5, .said(text: "Keep the public API as it is.", files: [], queued: true, held: false)),
+            ] + (scenario == "held" ? [
                 item(6, .said(text: "Then update the changelog.", files: [], queued: true, held: true)),
                 item(7, .said(text: "Then tag the release.", files: [], queued: true, held: true)),
-            ]
+            ] : [])
         case "shell":
             [
                 item(1, .ran(title: "git status", detail: "", state: .good,

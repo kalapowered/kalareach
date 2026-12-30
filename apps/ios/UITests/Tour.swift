@@ -435,7 +435,7 @@ class Screens: XCTestCase {
     }
 
     func testHeldMessage() {
-        open("demo")
+        open("held")
         notNow()
         tap("session-codex")
         let unsent = app.staticTexts.matching(identifier: "Not sent")
