@@ -657,6 +657,8 @@ pub(super) struct Task {
     marked: bool,
     /// When its prompt was last there, in milliseconds since 1970.
     prompted_at: u64,
+    /// A command left the full screen on, and the prompt is drawn on that.
+    left_full: bool,
     old: u64,
     by_kr: bool,
     ends_when_left: bool,
@@ -732,6 +734,7 @@ impl Task {
         let mut left_over = None;
         // So that a move while no main process looked is still seen.
         let mut prompt_in = None;
+        let mut left_full = false;
         let hidden = cx.hub.live(&cx.session, |live| live.hidden).unwrap_or_default();
         if let Some(resumed) = start.resumed {
             kept = Some(resumed.program);
@@ -753,6 +756,7 @@ impl Task {
             resume = resumed.over;
             left_over = resumed.startup;
             prompt_in = resumed.prompt_in.map(PathBuf::from);
+            left_full = resumed.left_full;
         }
         shell.shown(&cx, &start.view);
         let startup = start.startup.or(left_over);
@@ -776,6 +780,7 @@ impl Task {
             command,
             marked,
             prompted_at,
+            left_full,
             old: start.old,
             by_kr: start.by_kr,
             ends_when_left: start.ends_when_left,
@@ -944,6 +949,7 @@ impl Task {
         self.view.skip_to(offset);
         self.view.dark(self.cx.hub.dark());
         let marks = self.view.output(bytes);
+        self.left_full &= self.view.full_screen();
         self.question.printed(bytes);
         self.waits.printed();
         // The shell needs the marks and the output also when a program is in front of it: the
@@ -1100,6 +1106,7 @@ impl Task {
                         self.prompted_at = now();
                     }
                     self.command = None;
+                    self.left_full = self.view.full_screen();
                     if self.shell_pid != 0 {
                         self.prompt_in = system::folder_of(self.shell_pid);
                     }
@@ -1945,6 +1952,7 @@ impl Task {
             startup: self.startup.clone(),
             // A folder whose name isn't text can't be written down as it is.
             prompt_in: self.prompt_in.as_ref().map(|at| at.to_string_lossy().into_owned()),
+            left_full: self.left_full,
         };
         if let Some(blob) = self.cx.hub.pack(&self.cx.session, parts) {
             let _ = self.cx.hold.stash(stash::NAME, blob).await;
@@ -2327,7 +2335,7 @@ impl Task {
         if self.command.is_none()
             && self.over.is_none()
             && self.question.open().is_none()
-            && !self.view.full_screen()
+            && (!self.view.full_screen() || self.left_full)
             && let Front::Shell(shell) = &mut self.shell
         {
             shell.type_waiting(&self.cx).await;

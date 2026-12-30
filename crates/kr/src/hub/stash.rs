@@ -34,6 +34,8 @@ pub struct Parts {
     pub startup: Option<String>,
     /// Where the shell's process was at its last prompt.
     pub prompt_in: Option<String>,
+    /// The prompt is on a full screen that a command left on.
+    pub left_full: bool,
 }
 
 /// What the hub knows about it.
@@ -66,6 +68,7 @@ pub struct Resumed {
     pub over: Option<(String, Vec<u8>)>,
     pub startup: Option<String>,
     pub prompt_in: Option<String>,
+    pub left_full: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,6 +103,8 @@ struct Head {
     hidden: bool,
     #[serde(default)]
     prompt_in: Option<String>,
+    #[serde(default)]
+    left_full: bool,
     talk: Talk,
     /// The lengths of what follows the head.
     snapshot: usize,
@@ -130,6 +135,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         phone_typed: kept.phone_typed,
         hidden: kept.hidden,
         prompt_in: parts.prompt_in.clone(),
+        left_full: parts.left_full,
         talk: kept.talk,
         snapshot: parts.snapshot.len(),
         shell: parts.shell.as_ref().map(Vec::len),
@@ -213,6 +219,7 @@ pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
             over,
             startup: head.startup,
             prompt_in: head.prompt_in,
+            left_full: head.left_full,
         },
     })
 }

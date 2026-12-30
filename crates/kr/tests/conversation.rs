@@ -3159,6 +3159,26 @@ async fn a_line_that_meets_a_new_question_is_no_command() {
     assert!(!machine.home.join("work/wrong").exists(), "it ran");
 }
 
+/// A command leaves the full screen on, and a line is sent before the next prompt is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_is_typed_on_a_full_screen_that_a_command_left() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let slow = match shell.name.as_str() {
+        "fish" => "function fish_prompt; sleep 2; echo '$ '; end",
+        "zsh" => "setopt promptsubst; PS1='$(sleep 2)$ '",
+        _ => "PS1='$(sleep 2)$ '",
+    };
+    shell.run(slow).await;
+    let leaves = r"printf '\033[?1049h'";
+    shell.say(leaves, Vec::new());
+    shell.done(leaves).await;
+    shell.say("echo typed", Vec::new());
+    assert_eq!(shell.done("echo typed").await.output.trim(), "typed");
+}
+
 /// Stop is tapped as a command ends by itself and the first line that waited begins. It is too late
 /// for the one and not meant for the other, but nothing more starts by itself.
 #[tokio::test(flavor = "multi_thread")]
