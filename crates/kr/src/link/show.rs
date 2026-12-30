@@ -198,10 +198,9 @@ fn block(code: &str, link: &str, account: Option<&str>, again: bool, first: bool
         "Open KalaReach on your phone, then scan this or type the code."
     };
     let _ = writeln!(block, "\n  {intro}");
-    if first {
-        let _ = writeln!(block, "  {}", get_the_app());
-    }
-    block.push('\n');
+    // One line either way: with "Signed in." above it, all of this just fits into 24 lines.
+    let app = if first { format!("  {}", get_the_app()) } else { String::new() };
+    let _ = writeln!(block, "{app}");
     block.push_str(&qr(link).unwrap_or_default());
     let _ = write!(block, "\n  Code: {code}\n");
     if let Some(email) = account {
