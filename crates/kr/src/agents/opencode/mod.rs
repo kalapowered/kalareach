@@ -3,7 +3,7 @@
 //! OpenCode, through a private server of its own.
 //!
 //! `opencode` in a session runs `kr opencode` (`run`), which stands in ([`crate::stand_in`]). It
-//! starts `opencode serve` (`server`) and the OpenCode screen, and stands between them (`proxy`).
+//! starts `opencode serve` (`server`) and the OpenCode screen, and stands between them (`requests`).
 //! The main process joins it over a local socket (`link`), may come and go, talks to the same
 //! server and turns what it says into the session's conversation (`follow`). What a person does on
 //! a phone goes to the server's API (`act`), and the screen at the desk follows.
@@ -19,7 +19,7 @@ mod items;
 mod link;
 mod palette;
 mod prepare;
-mod proxy;
+mod requests;
 mod run;
 mod runs;
 pub mod screen;

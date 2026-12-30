@@ -13,6 +13,7 @@
 #[cfg(any(windows, test))]
 mod npm;
 mod piped;
+mod proxy;
 mod screen;
 #[cfg_attr(windows, path = "sock_windows.rs")]
 #[cfg_attr(unix, path = "sock_unix.rs")]
@@ -27,6 +28,7 @@ mod which;
 #[allow(unused_imports)]
 pub use drive::{Answer, Asks, Module, drive};
 pub use piped::{Apart, Piped, Said};
+pub use proxy::{Head, Proxy, Target};
 pub use screen::{Ended, Screen};
 pub use sock::{Listener, Stream};
 pub use sys::{Stops, group_runs};

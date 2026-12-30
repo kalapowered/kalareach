@@ -8,10 +8,10 @@ use super::args::{self, Plan};
 use super::host::{Host, Stage};
 use super::link::{self, Down};
 use super::prepare::{self, Prepare};
-use super::proxy::{self, Proxy};
+use super::requests::{self, Requests};
 use super::server::Server;
 use super::version;
-use crate::stand_in::{self, Ended, Place, Screen, Stops, Wraps};
+use crate::stand_in::{self, Ended, Place, Proxy, Screen, Stops, Wraps};
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::Path;
@@ -20,7 +20,6 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
 
@@ -91,16 +90,13 @@ async fn stand_in(place: Place, plan: Plan, blind: bool) -> Result<ExitCode, &'s
     record.push(format!("-{instance}.told"));
     let run = place.main.parent().map(Path::to_path_buf).unwrap_or_default();
 
-    let front = TcpListener::bind("127.0.0.1:0").await.map_err(|_| "it can't listen")?;
-    let address = front.local_addr().map_err(|_| "it can't listen")?;
-    // Nothing goes to the server until it has proved to be one that answers.
-    let (at, server_at) = watch::channel(None);
+    let (proxy, heads) = Proxy::listen().await.ok_or("it can't listen")?;
     let (screen, shown) = watch::channel(None);
     let screen = Arc::new(screen);
     let (ask, mut asked) = mpsc::unbounded_channel();
     let (stage, staged) = watch::channel(Stage::Quick);
     let (told, mut heard) = mpsc::channel(1);
-    let url = format!("http://{address}");
+    let url = proxy.url();
     let other = Arc::new(OnceLock::new());
     let host = Host {
         other: other.clone(),
@@ -118,18 +114,9 @@ async fn stand_in(place: Place, plan: Plan, blind: bool) -> Result<ExitCode, &'s
     let through = Api::new(&url, password.clone(), folder.clone()).ok_or("it can't listen")?;
     let prepare = Arc::new(Prepare::new(through.clone(), record.into()));
     let seen = Arc::new(AtomicBool::new(false));
-    let ours = proxy::keys(&password);
-    let basic = data_encoding::BASE64.encode(format!("opencode:{password}").as_bytes());
-    let proxy = Proxy {
-        server: server_at,
-        ours,
-        prepare: prepare.clone(),
-        screen: screen.clone(),
-        seen: seen.clone(),
-        authorization: format!("Basic {basic}").into(),
-        events: Default::default(),
-    };
-    tokio::spawn(proxy.run(front));
+    let requests =
+        Requests::new(proxy.clone(), &password, prepare.clone(), screen.clone(), seen.clone());
+    tokio::spawn(requests.run(heads));
 
     // The person can leave while it starts, at the desk or from a phone.
     let mut stops = Stops::new().ok_or("it can't hear signals")?;
@@ -171,7 +158,8 @@ async fn stand_in(place: Place, plan: Plan, blind: bool) -> Result<ExitCode, &'s
         }
     };
     stage.send_replace(Stage::Up);
-    at.send_replace(Some((server.address, proxy::keys(&server.password))));
+    // Nothing goes to a server before it has proved to be one that answers.
+    proxy.aim(Some(requests::target(server.address, &password, &server.password)));
     tokio::spawn(async move { prepare::clean_up(through, &run).await });
 
     let mut run = Run {
@@ -180,10 +168,9 @@ async fn stand_in(place: Place, plan: Plan, blind: bool) -> Result<ExitCode, &'s
         password: &password,
         here: &here,
         folder: &folder,
-        address,
+        proxy,
         shows: screen,
         server: Some(server),
-        at,
         prepare: prepare.clone(),
         restarted: Vec::new(),
         signalled: false,
@@ -223,13 +210,10 @@ struct Run<'a> {
     here: &'a Path,
     /// Where OpenCode works.
     folder: &'a str,
-    /// The proxy.
-    address: std::net::SocketAddr,
-    /// The conversation that the proxy takes to be on the screen.
+    proxy: Proxy,
+    /// The conversation that is taken to be on the screen.
     shows: Arc<watch::Sender<Option<String>>>,
     server: Option<Server>,
-    /// Tells the proxy where the server is.
-    at: watch::Sender<Option<proxy::At>>,
     prepare: Arc<Prepare>,
     /// When the server was started again.
     restarted: Vec<Instant>,
@@ -332,7 +316,7 @@ impl<'a> Run<'a> {
             command
                 .args(&words)
                 .arg("--server")
-                .arg(format!("http://{}", self.address))
+                .arg(self.proxy.url())
                 .env("OPENCODE_PASSWORD", self.password)
                 .env_remove("OPENCODE_SERVER_PASSWORD");
             screen.start(command).ok()?;
@@ -358,8 +342,9 @@ impl<'a> Run<'a> {
                                 didn't start again. Type opencode to go on.");
                             return Some(1);
                         };
-                        let keys = proxy::keys(&server.password);
-                        let _ = self.at.send(Some((server.address, keys)));
+                        let theirs = &server.password;
+                        let target = requests::target(server.address, self.password, theirs);
+                        self.proxy.aim(Some(target));
                         self.prepare.restarted().await;
                         self.server = Some(server);
                     }
@@ -391,7 +376,7 @@ impl<'a> Run<'a> {
     /// is heard while it comes.
     fn again(&mut self) -> Coming<'a> {
         // Nothing with the password goes to the old port, which is free for anybody now.
-        let _ = self.at.send(None);
+        self.proxy.aim(None);
         self.server = None;
         self.restarted.retain(|at| at.elapsed() < Duration::from_secs(60));
         let often = self.restarted.len() >= 3;
