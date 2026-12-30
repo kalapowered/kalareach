@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! A plugin that does a little of everything, for a program that doesn't exist: `small` writes a
-//! line of JSON for everything that is said, asks before it does something, and draws "> " where it
-//! takes words. `tests/session.rs` runs it.
+//! A plugin that does a little of everything, for the program `small.py`. It follows the book that
+//! the program writes, types where that takes words, and puts its questions on the phone.
 
 use kr_plugin::api::stand_in::Act;
 use kr_plugin::api::talk::{Answer, Ask, AskWhat, Kind, Said, SessionState, What, Why};
@@ -73,6 +72,7 @@ fn read(cx: &Cx, batch: &Batch) {
 
 fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
     match wish {
+        Wish::Say { text, .. } if text == "break" => panic!("as the test wants it"),
         Wish::Say { text, .. } => drop(spawn(say(cx.clone(), id, text, done))),
         Wish::Stop => {
             let cx = cx.clone();

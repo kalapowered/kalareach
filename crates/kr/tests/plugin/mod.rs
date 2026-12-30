@@ -40,6 +40,12 @@ impl Shell {
         .await;
     }
 
+    fn wrote_count(&self, text: &str) -> usize {
+        let is =
+            |item: &Item| matches!(&item.what, What::Wrote { text: wrote, .. } if wrote == text);
+        self.items().iter().filter(|item| is(item)).count()
+    }
+
     /// The question that waits on the phone, by its command.
     async fn asked(&self, command: &str) -> String {
         wait(command, || {
@@ -85,6 +91,21 @@ async fn a_module_follows_its_program() {
         shell.core.answer(shell.machine.clone(), ask, answer).await.expect("answered");
         shell.wrote(wrote).await;
     }
+
+    // The module fails while a question waits. That stays on the phone, and its answer counts.
+    shell.say("run more", Vec::new());
+    let ask = shell.asked("more").await;
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("break", Vec::new());
+    wait("the end of the module", || {
+        let refused = shell.phone.refused.lock().unwrap();
+        refused.as_ref().is_some_and(|refused| !refused.is_empty()).then_some(())
+    })
+    .await;
+    assert_eq!(shell.asked("more").await, ask);
+    let before = shell.wrote_count("ran it");
+    shell.core.answer(shell.machine.clone(), ask, Answer::Allow { always: None }).await.unwrap();
+    wait("ran it again", || (shell.wrote_count("ran it") > before).then_some(())).await;
 
     // Stop is Esc here, and the program goes on.
     shell.say("wait", Vec::new());
