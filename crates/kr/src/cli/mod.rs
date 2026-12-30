@@ -42,6 +42,36 @@ A session is a terminal. Close its window and what runs in it goes on.
 kr status shows the number of each session and phone.
 ";
 
+/// The commands of `kr` itself.
+pub const OWN: &[&str] = &[
+    "--help",
+    "--version",
+    "-V",
+    "-h",
+    "aliases",
+    "close",
+    "help",
+    "hold",
+    "hook",
+    "main",
+    "new",
+    "open",
+    "pair",
+    "plugins",
+    "remove",
+    "selftest",
+    "setup",
+    "sign-in",
+    "sign-out",
+    "start",
+    "status",
+    "stop",
+    "uninstall",
+    "update",
+    "version",
+    "window",
+];
+
 pub fn run() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let command = args.next();
@@ -154,5 +184,23 @@ fn prepare() {
         std::thread::spawn(|| {
             let _ = system::ensure_main();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OWN;
+
+    /// One that is missing there could be taken by a plugin.
+    #[test]
+    fn every_command_is_known_as_ours() {
+        let arms =
+            include_str!("mod.rs").lines().filter_map(|line| line.trim().strip_prefix("Some(\""));
+        let words = arms
+            .filter_map(|arm| arm.split_once("\") =>"))
+            .flat_map(|(words, _)| words.split("\" | \""));
+        let words: Vec<&str> = words.collect();
+        assert!(words.len() > 20 && words.contains(&"--version"), "{words:?}");
+        assert_eq!(words.iter().find(|word| !OWN.contains(word)), None);
     }
 }

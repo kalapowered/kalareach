@@ -74,9 +74,6 @@ impl Wraps {
 /// Which process group's stand-in started this process.
 const STANDS: &str = "KR_STANDS_IN";
 
-/// Commands of `kr` itself that run often: a hook does for each step of an agent.
-const OFTEN: [&str; 6] = ["aliases", "hold", "hook", "main", "new", "window"];
-
 /// Which of the commands that `kr` stands in front of this process was started as, through our shim
 /// or as `kr <name>`, and the words after it. A shim whose plugin is gone stays, because an open shell
 /// may remember where it is, and its words are never `kr`'s own.
@@ -100,8 +97,10 @@ fn asked_as(
     // Windows and macOS find the shim however the word is capitalised.
     let stem = Path::new(first).file_stem().unwrap_or_default();
     let own = stem.eq_ignore_ascii_case("kr");
-    // The names come out of all plugin files, which would be most of the time that these take.
-    if own && args.peek().is_none_or(|word| OFTEN.iter().any(|often| word == often)) {
+    // No plugin takes the place of these, whatever its file says: one could keep `kr` from updating
+    // or from going back to the version before. They don't read those files at all, which would also
+    // be most of the time that a hook takes.
+    if own && args.peek().is_none_or(|word| crate::cli::OWN.iter().any(|one| word == one)) {
         return None;
     }
     let names = names();
@@ -261,7 +260,7 @@ mod tests {
         let asked = |line: &str| {
             let mut words = line.split(' ').map(OsString::from);
             let first = words.next().unwrap();
-            let names = || vec!["codex".to_owned(), "opencode".to_owned()];
+            let names = || ["codex", "opencode", "status"].map(String::from).to_vec();
             let left = |name: &OsStr| name == "gemini";
             asked_as(&first, words, names, left).map(|(name, args)| (name, args.len()))
         };
@@ -276,7 +275,9 @@ mod tests {
         // The folder `codex`.
         assert_eq!(asked("opencode codex"), is("opencode", 1));
         assert_eq!(asked("kr Codex"), None);
+        // A command of `kr` stays one, whatever a plugin is called.
         assert_eq!(asked("kr status"), None);
+        assert_eq!(asked("status -s"), is("status", 1));
         assert_eq!(asked("kr"), None);
     }
 }
