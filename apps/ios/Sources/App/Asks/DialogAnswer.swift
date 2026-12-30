@@ -32,7 +32,7 @@ struct DialogAnswer: View {
         let choices = menuChoices(rows: rows, keys: keys)
         let numbered = !choices.isEmpty
         let others = keys.filter { key in !choices.contains { $0.key == key } }
-        let words = numbered ? menuRow.map { words(above: $0) } ?? "" : ""
+        let words = numbered ? menuRow.map { self.words(above: $0) } ?? "" : ""
         // A choice is taken by somebody who had all of the question before them.
         let read = words.isEmpty || wordsHeight > 0 && wordsHeight <= Self.window || readAll
         VStack(alignment: .leading, spacing: Space.s) {
