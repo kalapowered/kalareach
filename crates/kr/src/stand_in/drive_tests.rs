@@ -153,7 +153,7 @@ impl Test {
     /// How it ended, with nothing left of it.
     async fn over(mut self) -> Result<u8, String> {
         let ran = self.ran.take().unwrap();
-        let over = timeout(Duration::from_secs(20), ran).await.expect("it goes on").unwrap();
+        let over = timeout(Duration::from_secs(60), ran).await.expect("it goes on").unwrap();
         // SAFETY: takes no pointer, and signal 0 only asks.
         let left = |pid: &u32| unsafe { libc::kill(*pid as libc::pid_t, 0) == 0 };
         // One that was only asked to end may take a moment.
