@@ -563,7 +563,11 @@ impl Follow {
                     }
                     same
                 };
+                self.close_words();
                 if params["turn"]["status"] == "interrupted" && !replaced {
+                    let id =
+                        format!("stopped-{}", params["turn"]["id"].as_str().unwrap_or_default());
+                    self.cx.put(id, What::Note { text: "Stopped.".to_owned(), bad: false });
                     self.stopped();
                 }
                 self.offer_files(&params["turn"]);
@@ -714,6 +718,20 @@ impl Follow {
                 self.shared.keep_output(&id, output.to_owned());
             }
             self.cx.put(id, what);
+        }
+    }
+
+    /// Words that a turn was cut off in the middle of never end by themselves, and would look as
+    /// if they were still being written. A command that runs on is another matter.
+    fn close_words(&mut self) {
+        let words = |item: &&Value| matches!(item["type"].as_str(), Some("agentMessage" | "plan"));
+        let cut: Vec<Value> = self.going.values().filter(words).cloned().collect();
+        for item in cut {
+            if let Some(id) = item["id"].as_str() {
+                self.going.remove(id);
+                self.dirty.remove(id);
+            }
+            self.show(&item, true);
         }
     }
 
