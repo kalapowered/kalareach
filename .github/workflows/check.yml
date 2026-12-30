@@ -63,7 +63,6 @@ jobs:
         run: cargo fmt --all --check
       - if: matrix.do == 'lint'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # A test that hangs ends its step, not only the job's time, so that the log stays and names it.
       # A test follows the account's own shell, which on a person's Mac is zsh.
       - if: runner.os == 'macOS'
         run: sudo chsh -s /bin/zsh "$USER"
@@ -71,9 +70,13 @@ jobs:
       # Linux only: on the Intel Mac, Homebrew builds both from source, which takes many minutes.
       - if: matrix.tests && runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf tmux
-      # Without `tests`, all of them.
+      # Without `tests`, all of them. They are compiled in a step of their own, which on a slow Mac
+      # takes longer than they do. A test that hangs ends its step, not only the job's time, so that
+      # the log stays and names it.
       - if: matrix.do != 'lint'
-        timeout-minutes: 15
+        run: cargo test --workspace --locked --no-run ${{ matrix.tests }}
+      - if: matrix.do != 'lint'
+        timeout-minutes: 8
         run: cargo test --workspace --locked --no-fail-fast ${{ matrix.tests }}
       - if: contains(matrix.tests, '--lib')
         run: cargo test --workspace --locked --no-fail-fast --doc
