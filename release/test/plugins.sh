@@ -27,13 +27,13 @@ remote=$BUILD_DIR/plugins-test
 # shellcheck disable=SC2029
 git -C "$repo" archive "$commit" |
     ssh "$BUILD_HOST" "rm -rf '${remote:?}' && mkdir -p '$remote/src' '$remote/plugins' && tar -xm -C '$remote/src'"
+# shellcheck disable=SC2029
 if [ -n "$plugins" ]; then
     COPYFILE_DISABLE=1 tar --no-xattrs --exclude ./target -C "$plugins" -cf - .
 else
     # shellcheck source=release/plugins-pinned.sh
     . "$repo/release/plugins-pinned.sh"
     git -C "$plugins" archive "$plugins_commit"
-    # shellcheck disable=SC2029
 fi | ssh "$BUILD_HOST" "tar -xm -C '$remote/plugins'"
 scp -q "$repo/release/test/serve.py" "$BUILD_HOST:$remote/"
 
