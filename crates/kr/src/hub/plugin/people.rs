@@ -117,7 +117,7 @@ impl Follower {
         self.runtime.spawn(async move {
             sleep_until(by).await;
             let text = format!("{} didn't answer. Look at the terminal.", follower.module.name());
-            follower.answer(id, no(Why::Other, &text));
+            follower.answer(id, no(Why::Unsure, &text));
         });
     }
 
@@ -197,7 +197,7 @@ impl Follower {
             let got = match over {
                 true => no(Why::Gone, &format!("{name} isn't there any more.")),
                 false => {
-                    no(Why::NotNow, "Nobody knows whether that arrived. Look at the terminal.")
+                    no(Why::Unsure, "Nobody knows whether that arrived. Look at the terminal.")
                 }
             };
             let _ = person.done.send(got);

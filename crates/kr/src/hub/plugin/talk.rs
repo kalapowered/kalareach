@@ -180,7 +180,7 @@ pub fn got(did: Did) -> Got {
     let (why, text) = match did {
         Did::Done | Did::Plain => return Got::Done,
         Did::Text { text } => return Got::Text { text },
-        Did::Unsure { text } => (Why::Other, text),
+        Did::Unsure { text } => (Why::Unsure, text),
         Did::No { why, text } => (
             match why {
                 api::Why::Gone => Why::Gone,
