@@ -205,9 +205,11 @@ fun ItemView(
             }
             is What.Ran -> {
                 val folder = what.folder
+                // The steps of an agent that has ended stand in the shell's conversation as they were.
+                val command = shell && what.icon.isEmpty() && what.detail.isEmpty()
                 Column {
-                    if (shell && folder != null && before != null && folder != before) FolderDivider(Words.folder(folder, home))
-                    if (shell) Command(model, store, item, what, asked)
+                    if (command && folder != null && before != null && folder != before) FolderDivider(Words.folder(folder, home))
+                    if (command) Command(model, store, item, what, asked)
                     else Tool(store, item, what, folder?.let { Words.folder(it, home) }, asked)
                     Instead(asked)
                 }
