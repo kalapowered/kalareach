@@ -132,7 +132,7 @@ fun ConversationPane(
     // An agent says it works, unless something waits or a card still says "Allowed": never both.
     val since = (session.state as? SessionState.Working)?.since?.takeIf { session.isAgent && cards.isEmpty() }
     // Newest first, so that the end stays put when the keyboard or a card takes room.
-    val items = rows.asReversed()
+    val entries = remember(rows, store.sending, past) { withSending(rows, store.sending - setOfNotNull(past)).asReversed() }
     val folders = remember(store.items) {
         // For each command, the folder the one before it ran in.
         var last: String? = null
@@ -152,22 +152,24 @@ fun ConversationPane(
         derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > far }
     }
     var seenChange by remember { mutableIntStateOf(store.changes) }
-    var sent by remember { mutableIntStateOf(store.sending.size) }
+    // What failed and is sent again goes to the end, and there are no more of them than before.
+    val saying = store.sending.size + store.sending.count { it.after == null }
+    var sent by remember { mutableIntStateOf(saying) }
     LaunchedEffect(store.changes) {
         if (!following && store.changes != seenChange) unread = true
         seenChange = store.changes
     }
     LaunchedEffect(following) { if (following) unread = false }
     // What the person just sent is always brought into view.
-    LaunchedEffect(store.sending.size) {
-        if (store.sending.size > sent) {
+    LaunchedEffect(saying) {
+        if (saying > sent) {
             following = true
             list.scrollToItem(0)
         }
-        sent = store.sending.size
+        sent = saying
     }
     // Asked for before the list is measured, so that a new line is never shown a frame late.
-    DisposableEffect(store.changes, store.sending.size, announced != null, since != null) {
+    DisposableEffect(store.changes, saying, announced != null, since != null) {
         if (following && !list.isScrollInProgress) list.requestScrollToItem(0)
         onDispose {}
     }
@@ -212,10 +214,15 @@ fun ConversationPane(
                                 item("line-starting") { StartingLine(name, late) { model.wantTerminal = store.ref } }
                             }
                             since?.let { item("line-working") { WorkingLine(Words.name(res, session), it) } }
-                            items(store.sending.asReversed() - setOfNotNull(past), key = { "sending-${it.id}" }) { SendingView(store, it) }
-                            items(items, key = { it.id }, contentType = { it.what::class }) { item ->
-                                Box(if (item.what is What.Wrote) Modifier.steady(list, item.id, following) else Modifier) {
-                                    ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
+                            items(entries, key = { it.key }, contentType = { (it as? Entry.Of)?.item?.what?.let { what -> what::class } }) { entry ->
+                                when (entry) {
+                                    is Entry.Own -> SendingView(store, entry.sending)
+                                    is Entry.Of -> {
+                                        val item = entry.item
+                                        Box(if (item.what is What.Wrote) Modifier.steady(list, item.id, following) else Modifier) {
+                                            ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
+                                        }
+                                    }
                                 }
                             }
                             if (store.older) {

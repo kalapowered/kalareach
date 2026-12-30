@@ -16,6 +16,8 @@ final class FakeWorld {
     private let scenario: String
     private var conversations: [String: any ConversationListener] = [:]
     private var items: [String: [Item]] = [:]
+    /// The last message of each conversation that failed.
+    private var refused: [String: Sending] = [:]
     private var pinned: [String] = []
     private var hidden: Set<String> = []
     private var screen = FakeData.screen
@@ -285,6 +287,14 @@ final class FakeWorld {
         }
     }
 
+    func sayAgain(_ machine: String, _ session: String) {
+        let key = "\(machine)/\(session)"
+        guard var again = refused.removeValue(forKey: key) else { return }
+        (again.failed, again.after) = (nil, nil)
+        conversations[key]?.sending(sending: [again])
+        after(500) { [self] in say(machine, session, again.text, again.files, .queue) }
+    }
+
     func say(_ machine: String, _ session: String, _ text: String, _ files: [Attachment], _ when: When) {
         let key = "\(machine)/\(session)"
         if scenario == "long-talk" {
@@ -292,17 +302,19 @@ final class FakeWorld {
             add(machine, session, .said(text: text, files: [], queued: false))
             return after(700) { [self] in add(machine, session, .wrote(text: "Done: \(text).", writing: false)) }
         }
-        let failed: Failure? = scenario == "errors" || scenario == "left"
+        let failed: Failure? = scenario == "errors" || scenario == "left" || text.hasPrefix("refuse")
             ? Failure(why: .other, text: "Studio Mac didn't answer. It is kept here.") : nil
-        conversations[key]?.sending(sending: [
-            Sending(id: "sending", text: text, files: files, failed: failed, waiting: false, again: scenario != "left")
-        ])
+        let sending = Sending(
+            id: failed == nil ? "sending" : "failed", text: text, files: files, failed: failed, waiting: false,
+            again: scenario != "left", after: failed == nil ? nil : items[key]?.map(\.place).max() ?? 0)
+        if failed != nil { refused[key] = sending }
+        conversations[key]?.sending(sending: failed == nil ? [refused[key], sending].compactMap(\.self) : [sending])
         if scenario == "slow" {
             return unconfirmed.append(Unconfirmed(id: "sending", machine: machine, session: session, sent: false, failed: nil))
         }
         guard failed == nil else { return }
         after(600) { [self] in
-            conversations[key]?.sending(sending: [])
+            conversations[key]?.sending(sending: [refused[key]].compactMap(\.self))
             let shell = self.session(machine, session)?.kind == .shell
             if shell {
                 add(machine, session, .ran(

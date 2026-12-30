@@ -313,7 +313,7 @@ private struct ItemList: View {
     @State private var unread = false
     @State private var loadingOlder = false
     @State private var hand = ScrollHand()
-    /// How many of the last rows are drawn. They are all drawn at once: a lazy stack guesses at the
+    /// How many of the last items are drawn. They are all drawn at once: a lazy stack guesses at the
     /// heights of the rows it hasn't drawn, and with long answers its guesses moved the page to where
     /// nothing was drawn.
     @State private var drawn = 60
@@ -323,19 +323,20 @@ private struct ItemList: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                let all = rows
-                let rows = all.suffix(drawn)
-                if all.count > drawn || store.older {
+                let (rows, more) = tail
+                if more || store.older {
                     QuietLine(text: "Earlier messages", busy: loadingOlder)
                         .frame(maxWidth: .infinity)
                 }
-                ForEach(rows, id: \.item.id) { row in
-                    ItemView(item: row.item, store: store, session: session, asked: row.asked)
-                        // Tool lines belong together.
-                        .padding(.top, row.tight ? -10 : 0)
-                }
-                ForEach(store.sending) { sending in
-                    SendingView(sending: sending, store: store)
+                ForEach(rows) { row in
+                    switch row {
+                    case .item(let item, let tight, let asked):
+                        ItemView(item: item, store: store, session: session, asked: asked)
+                            // Tool lines belong together.
+                            .padding(.top, tight ? -10 : 0)
+                    case .sending(let sending):
+                        SendingView(sending: sending, store: store)
+                    }
                 }
                 if let since = workingSince {
                     WorkingLine(name: session?.displayName ?? "", since: since)
@@ -346,7 +347,7 @@ private struct ItemList: View {
                 } else if !store.loaded, store.items.isEmpty {
                     QuietLine(text: "Getting the conversation", busy: true)
                         .frame(maxWidth: .infinity)
-                } else if rows.isEmpty, store.sending.isEmpty {
+                } else if rows.isEmpty {
                     EmptyConversation(session: session, commands: commands)
                 }
             }
@@ -385,14 +386,14 @@ private struct ItemList: View {
             }
             // Within a screen of the first row that is drawn, what came before it comes in. This is
             // asked on every move: that the line about it came into view is only told once.
-            if new.visibleRect.minY < new.containerSize.height, rows.count > drawn || store.older { loadOlder() }
+            if new.visibleRect.minY < new.containerSize.height, tail.more || store.older { loadOlder() }
             reached(new.below)
             // The commands fold away only well above the end, because folding changes this distance,
             // and only under the hand, so that they don't go by themselves.
             if !following, hand.scrolling, new.below > 120 { atEnd = false }
         }
         // One handler for all three, so that no second scroll cuts a glide short.
-        .onChange(of: [store.sending.count, store.items.count, store.changes]) { old, new in
+        .onChange(of: [saying, store.items.count, store.changes]) { old, new in
             // Somebody who reads further up keeps what is above them.
             if !following, new[1] > old[1] { drawn += new[1] - old[1] }
             if new[0] > old[0] {
@@ -471,7 +472,36 @@ private struct ItemList: View {
         unread = false
     }
 
-    private var rows: [(item: Item, tight: Bool, asked: RunAsk?)] {
+    private enum Row: Identifiable {
+        case item(Item, tight: Bool, asked: RunAsk?)
+        case sending(Sending)
+
+        var id: String {
+            switch self {
+            case .item(let item, _, _): item.id
+            case .sending(let sending): "sending/\(sending.id)"
+            }
+        }
+    }
+
+    /// Goes up with everything the person says. What failed and is sent again goes to the end, and there are no
+    /// more of them than before.
+    private var saying: Int { store.sending.count + store.sending.count { $0.after == nil } }
+
+    /// The rows that are drawn, and whether there are more above them. Only items count, so that a failed message
+    /// that is deleted brings in nothing at the top.
+    private var tail: (rows: ArraySlice<Row>, more: Bool) {
+        let all = rows
+        var left = drawn
+        let start = all.lastIndex { row in
+            if case .item = row { left -= 1 }
+            return left == 0
+        } ?? 0
+        return (all[start...], start > 0)
+    }
+
+    /// The conversation, with each message that failed where it did, and what is on its way at the end.
+    private var rows: [Row] {
         // Allowing a run and the run itself are one action, so they are one row.
         let runs = Set(store.items.lazy.filter(\.isRun).map(\.id))
         var asks: [String: RunAsk] = [:]
@@ -497,11 +527,18 @@ private struct ItemList: View {
         // The command that started the agent in front says only that it is open.
         let agent = session?.isAgent == true
         var previous = false
-        return store.items.filter { !merged.contains($0.id) && !(agent && $0.isOpenRun) }.map { item in
+        var rows: [Row] = []
+        var sending = store.sending[...]
+        for item in store.items where !merged.contains(item.id) && !(agent && item.isOpenRun) {
+            while let after = sending.first?.after, after < item.place, let failed = sending.popFirst() {
+                rows.append(.sending(failed))
+                previous = false
+            }
             let tool = session?.kind != .shell && item.isToolLine
-            defer { previous = tool }
-            return (item, tool && previous, asks[item.id])
+            rows.append(.item(item, tight: tool && previous, asked: asks[item.id]))
+            previous = tool
         }
+        return rows + sending.map(Row.sending)
     }
 
     /// An agent says it works, unless something waits or a card still says "Allowed": never both.
@@ -517,7 +554,7 @@ private struct ItemList: View {
         guard !loadingOlder, !revealing else { return }
         loadingOlder = true
         revealing = true
-        let ask = rows.count <= drawn
+        let ask = !tail.more
         drawn += 60
         Task {
             if ask { await store.loadOlder() }

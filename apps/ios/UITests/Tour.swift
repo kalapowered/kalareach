@@ -857,6 +857,30 @@ class Screens: XCTestCase {
         shot("23-copy-not-send-again")
     }
 
+    /// A message that failed stays where it did, and what comes later goes below it.
+    func testWhatComesLaterGoesBelowAFailedMessage() {
+        open("demo")
+        notNow()
+        tap("session-shell")
+        tap("message-field")
+        app.typeText("refuse this")
+        tap("send")
+        let delete = app.buttons["Delete"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 6))
+        app.typeText("date")
+        tap("send")
+        let answer = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'date: done'")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 6))
+        XCTAssertGreaterThan(answer.frame.minY, delete.frame.maxY)
+        shot("24-failed-above-the-answer")
+        // Sent again, it is the newest.
+        app.buttons["Send again"].tap()
+        let below = NSPredicate { [self] _, _ in delete.exists && delete.frame.minY > answer.frame.maxY && app.buttons["Send again"].isHittable }
+        expectation(for: below, evaluatedWith: nil)
+        waitForExpectations(timeout: 6)
+        shot("25-failed-again-below-the-answer")
+    }
+
     func testCards() {
         open("demo")
         notNow()

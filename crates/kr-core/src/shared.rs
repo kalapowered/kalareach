@@ -425,6 +425,9 @@ impl Shared {
             return;
         }
         record.link = Some(link.clone());
+        for (_, talk) in model.talks.iter_mut().filter(|(key, _)| key.0 == machine) {
+            talk.behind();
+        }
         for (key, talk) in model.talks.iter().filter(|(key, _)| key.0 == machine) {
             talk.tell(|| TalkNews::Link(link.clone()));
             // What waits can be taken back while there is no connection.
@@ -701,7 +704,7 @@ impl Shared {
                     for text in said {
                         gave_way |= model.outbox.came(&key.0, &key.1, &text);
                     }
-                    if gave_way {
+                    if model.settle(&key.0, &key.1) || gave_way {
                         model.tell_sending(&key.0, &key.1);
                     }
                     came = gave_way;
@@ -819,6 +822,7 @@ impl Shared {
         let Some(out) = model.outbox.get(said) else { return };
         change(out);
         let (machine, session) = (out.machine.clone(), out.session.clone());
+        model.settle(&machine, &session);
         model.tell_sending(&machine, &session);
         drop(model);
         self.save_soon();

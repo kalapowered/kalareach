@@ -117,7 +117,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         later { for (listener in conversations["$machine/$session"].orEmpty()) listener.items(now, true, false) }
     }
 
-    private fun add(machine: String, session: String, what: What) {
+    fun add(machine: String, session: String, what: What) {
         val list = itemsOf(machine, session)
         val n = (list.maxOfOrNull { it.place.toInt() } ?: 0) + 1
         val item = FakeData.item(n, what, 0).copy(id = "new-${++made}")
@@ -305,7 +305,11 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
                 delay(300)
                 return (1..120).joinToString("\n") { "   Compiling crate-$it v0.1.0" }
             }
-            override fun retry(sending: String, front: ULong) {}
+            override fun retry(sending: String, front: ULong) {
+                val again = refused?.copy(failed = null, after = null) ?: return
+                listener.sending(listOf(again))
+                refuse(key, again)
+            }
             override fun seen() {}
             override fun stop() {
                 conversations[key]?.remove(listener)
@@ -338,6 +342,16 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         session(machine, waiting.session) { it.copy(state = SessionState.Working(FakeData.ago(0)), line = "Carrying on") }
     }
 
+    private var refused: Sending? = null
+
+    private fun refuse(key: String, sending: Sending) = later(500) {
+        val no = uniffi.kr_wire.Failure(Why.NOT_NOW, "Nothing was sent, because the shell still has the line before this one.")
+        val last = itemsOf(key.substringBefore('/'), key.substringAfter('/')).maxOfOrNull { it.place } ?: 0uL
+        val stays = sending.copy(failed = no, waiting = false, after = last)
+        refused = stays
+        for (l in conversations[key].orEmpty()) l.sending(listOf(stays))
+    }
+
     val waiting = mutableListOf<Unconfirmed>()
 
     override fun unconfirmed(): List<Unconfirmed> = waiting.toList()
@@ -352,10 +366,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         val sending = Sending("s-${++made}", text, files, null, waits)
         later { for (l in listeners()) l.sending(listOf(sending)) }
         if (text.startsWith("refuse")) {
-            val no = uniffi.kr_wire.Failure(Why.NOT_NOW, "Nothing was sent, because the shell still has the line before this one.")
-            refuses.invokeOnCompletion {
-                later(500) { for (l in listeners()) l.sending(listOf(sending.copy(failed = no, waiting = false))) }
-            }
+            refuses.invokeOnCompletion { refuse("$machine/$session", sending) }
             return
         }
         later(500) {

@@ -32,6 +32,9 @@ pub(crate) struct Outgoing {
     pub when: When,
     #[serde(default)]
     pub failed: Option<Failure>,
+    /// The place of the last item above it, once it has failed: what comes later goes below it.
+    #[serde(default)]
+    pub after: Option<u64>,
     /// When it first went out, by the clock on the wall.
     #[serde(default)]
     pub sent: Option<u64>,
@@ -123,6 +126,10 @@ impl Outbox {
         self.0.retain(|out| out.id != id);
     }
 
+    pub(crate) fn put_last(&mut self, id: &str) {
+        self.0.sort_by_key(|out| out.id == id);
+    }
+
     pub(crate) fn unconfirmed(&self) -> Vec<Unconfirmed> {
         self.0
             .iter()
@@ -137,7 +144,7 @@ impl Outbox {
             .collect()
     }
 
-    /// What shows as "sending" in a conversation, or as failed.
+    /// What shows as "sending" in a conversation, or as failed, from the top down.
     pub(crate) fn sending(
         &self,
         machine: &str,
@@ -145,7 +152,8 @@ impl Outbox {
         connected: bool,
         now: Option<&Session>,
     ) -> Vec<Sending> {
-        self.0
+        let mut sending: Vec<Sending> = self
+            .0
             .iter()
             .filter(|out| out.machine == machine && out.session == session && !out.shown)
             .map(|out| Sending {
@@ -155,8 +163,28 @@ impl Outbox {
                 failed: out.failed.clone(),
                 waiting: !connected && out.sent.is_none(),
                 again: out.fits(now),
+                after: out.after,
             })
-            .collect()
+            .collect();
+        sending.sort_by_key(|sending| sending.after.unwrap_or(u64::MAX));
+        sending
+    }
+
+    /// What has failed keeps its place from now on: below the item at `last`, the newest one. True
+    /// if something got another place.
+    pub(crate) fn settle(&mut self, machine: &str, session: &str, last: u64) -> bool {
+        let mut settled = false;
+        for out in self
+            .0
+            .iter_mut()
+            .filter(|out| out.failed.is_some() && out.machine == machine && out.session == session)
+        {
+            // A conversation that was lost at the computer counts its places from the start again.
+            let after = Some(out.after.map_or(last, |after| after.min(last)));
+            settled |= out.after != after;
+            out.after = after;
+        }
+        settled
     }
 
     /// The machine's item for something said has come. True if something here gave way to it.
@@ -205,6 +233,7 @@ mod tests {
             files: vec![file("a.txt", "a-2.txt"), file("a-2.txt", "a-2-2.txt")],
             when: When::Queue,
             failed: None,
+            after: None,
             sent: None,
             shown: false,
             taken: false,

@@ -409,6 +409,7 @@ impl Core {
             files,
             when,
             failed,
+            after: None,
             sent: None,
             shown: false,
             taken: false,
@@ -423,6 +424,7 @@ impl Core {
                 out.failed = Some(Failure { why: Why::Gone, text });
             }
         }
+        model.settle(&machine, &session);
         model.tell_sending(&machine, &session);
         if model.outbox.get(&id).is_some_and(|out| out.failed.is_none()) {
             self.shared.say(&model, &id);

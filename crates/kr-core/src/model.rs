@@ -178,6 +178,14 @@ impl Model {
         self.outbox.sending(machine, session, connected, now)
     }
 
+    /// Gives what has failed its place among the items. Not before those have come that this phone
+    /// missed, or it would stand above what the person hasn't seen.
+    pub(crate) fn settle(&mut self, machine: &str, session: &str) -> bool {
+        let talk = self.talks.get_mut(&(machine.to_owned(), session.to_owned()));
+        let Some(last) = talk.and_then(Talk::last) else { return false };
+        self.outbox.settle(machine, session, last)
+    }
+
     /// Tells the screens of a conversation what of it is still on its way.
     pub(crate) fn tell_sending(&self, machine: &str, session: &str) {
         if let Some(talk) = self.talks.get(&(machine.to_owned(), session.to_owned())) {

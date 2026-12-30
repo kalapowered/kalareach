@@ -110,7 +110,9 @@ impl Conversation {
         if out.fits(now.as_ref()) {
             out.front = front;
         }
-        (out.sent, out.shown, out.taken) = (None, false, false);
+        (out.after, out.sent, out.shown, out.taken) = (None, None, false, false);
+        // It goes out behind what was said since, also when it is sent again after a restart.
+        model.outbox.put_last(&sending);
         model.tell_sending(&self.machine, &self.session);
         self.shared.say(&model, &sending);
         drop(model);
@@ -181,6 +183,10 @@ pub struct Sending {
     /// prompt. Another one would take the words for something else: a shell would run them.
     #[uniffi(default = true)]
     pub again: bool,
+    /// Where it stands once it has failed: below the last item that has this `place` or one before
+    /// it. Nothing: below all of them.
+    #[uniffi(default = None)]
+    pub after: Option<u64>,
 }
 
 /// A file from this phone that is on the machine now.

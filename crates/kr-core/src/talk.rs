@@ -66,6 +66,8 @@ pub(crate) struct Talk {
     /// There are items before the first one.
     pub older: bool,
     pub screen: Option<ScreenText>,
+    /// Everything up to now is here, and what is new comes as it happens.
+    current: bool,
     watchers: Vec<Weak<Mailbox<TalkNews>>>,
 }
 
@@ -85,7 +87,19 @@ impl Talk {
         }
     }
 
+    /// The newest place, where that is known.
+    pub(crate) fn last(&mut self) -> Option<u64> {
+        let known = self.current && self.watched();
+        known.then(|| self.items.last().map_or(0, |item| item.place))
+    }
+
+    /// The connection is a new one, or gone.
+    pub(crate) fn behind(&mut self) {
+        self.current = false;
+    }
+
     pub(crate) fn watch(&mut self, watcher: Weak<Mailbox<TalkNews>>) {
+        self.current &= self.watched();
         self.watchers.push(watcher);
     }
 
@@ -114,6 +128,7 @@ impl Talk {
         items: Vec<Item>,
     ) -> Vec<String> {
         let had: HashSet<String> = self.items.iter().map(|item| item.id.clone()).collect();
+        self.current = true;
         fresh |= epoch != self.epoch;
         if fresh {
             self.items.clear();

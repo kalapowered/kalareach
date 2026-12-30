@@ -607,6 +607,56 @@ async fn a_message_can_be_sent_again_only_while_its_program_is_there() {
     wait("refused again", || failed(&phone) == Some(false)).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_failed_stays_where_it_failed() {
+    let fake = Fake::start().await;
+    fake.put(What::Note { text: "before".into(), bad: false });
+    let phone = paired("stays", &fake).await;
+    let talk = phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    let sending = |phone: &Phone| phone.screen.sending.lock().unwrap().clone();
+    let count = |phone: &Phone| phone.screen.items.lock().unwrap().len();
+    let after = |phone: &Phone| sending(phone).first().and_then(|s| s.after);
+    wait("the first row", || count(&phone) == 1).await;
+    fake.another_program_quietly();
+    phone.say(&fake, "for the agent");
+    wait("its place", || after(&phone) == Some(1)).await;
+    fake.put(What::Note { text: "later".into(), bad: false });
+    wait("the next row", || count(&phone) == 2).await;
+    assert_eq!(after(&phone), Some(1));
+    // Also at the next start of the app.
+    drop(talk);
+    let phone = restart(phone).await;
+    let talk = phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    phone.core.active(true);
+    fake.put(What::Note { text: "last".into(), bad: false });
+    wait("all rows", || count(&phone) == 3).await;
+    assert_eq!(after(&phone), Some(1));
+    // Sent again, and refused again: that is news, and stands below what is there now.
+    talk.retry(sending(&phone)[0].id.clone(), 1);
+    wait("its new place", || after(&phone) == Some(3)).await;
+    talk.cancel(sending(&phone)[0].id.clone());
+    wait("deleted", || sending(&phone).is_empty()).await;
+
+    // Refused as the computer is back in reach: below everything that this phone has missed.
+    phone.away().await;
+    for text in ["one", "two", "three"] {
+        fake.put(What::Note { text: text.into(), bad: false });
+    }
+    phone.say(&fake, "first");
+    phone.say(&fake, "second");
+    phone.core.active(true);
+    wait("both refused", || sending(&phone).iter().filter(|s| s.after == Some(6)).count() == 2)
+        .await;
+    // The one that is sent again goes out behind what was said since.
+    let texts = |phone: &Phone| sending(phone).into_iter().map(|s| s.text).collect::<Vec<_>>();
+    assert_eq!(texts(&phone), ["first", "second"]);
+    talk.retry(sending(&phone)[0].id.clone(), 1);
+    wait("refused again", || {
+        texts(&phone) == ["second", "first"] && sending(&phone).iter().all(|s| s.failed.is_some())
+    })
+    .await;
+}
+
 /// Ends the app as the system does, and starts it again with what it kept.
 async fn restart(phone: Phone) -> Phone {
     let Phone { core, keep, folder, _watch, .. } = phone;

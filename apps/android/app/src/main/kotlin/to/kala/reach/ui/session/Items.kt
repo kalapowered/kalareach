@@ -152,6 +152,29 @@ fun oneRowEach(items: List<Item>, carded: Set<String>, agent: Boolean): Pair<Lis
     return rows to asks
 }
 
+/** A row of the conversation: what the computer has of it, or a message that is still this phone's own. */
+sealed interface Entry {
+    val key: String
+
+    data class Of(val item: Item) : Entry {
+        override val key get() = item.id
+    }
+
+    data class Own(val sending: Sending) : Entry {
+        override val key get() = "sending-${sending.id}"
+    }
+}
+
+/** The conversation with each message that failed where it did, and what is on its way at the end. */
+fun withSending(items: List<Item>, sending: List<Sending>): List<Entry> = buildList {
+    val own = ArrayDeque(sending)
+    for (item in items) {
+        while (own.firstOrNull()?.after?.let { it < item.place } == true) add(Entry.Own(own.removeFirst()))
+        add(Entry.Of(item))
+    }
+    own.mapTo(this) { Entry.Own(it) }
+}
+
 @Composable
 fun ItemView(
     model: AppModel,

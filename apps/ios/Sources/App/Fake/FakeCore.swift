@@ -79,6 +79,7 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
         conversation.stopped = { [world] in
             MainActor.assumeIsolated { world.unwatch(machine, session, listener) }
         }
+        conversation.again = { [world] in MainActor.assumeIsolated { world.sayAgain(machine, session) } }
         return conversation
     }
 
@@ -243,7 +244,8 @@ private final class FakeConversation: Conversation, @unchecked Sendable {
         (1...400).map { "line \($0) of the whole output" }.joined(separator: "\n")
     }
     override func seen() {}
-    override func retry(sending: String, front: UInt64) {}
+    var again: () -> Void = {}
+    override func retry(sending: String, front: UInt64) { again() }
     override func cancel(sending: String) {}
     var stopped: () -> Void = {}
     override func stop() { stopped() }

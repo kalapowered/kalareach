@@ -29,6 +29,7 @@ import to.kala.reach.model.Go
 import to.kala.reach.model.Prefs
 import to.kala.reach.model.SessionRef
 import uniffi.kr_wire.Ask
+import uniffi.kr_wire.What
 
 /** A message that is refused while a question is open, on a made-up computer of the debug build. */
 @OptIn(ExperimentalTestApi::class)
@@ -101,6 +102,26 @@ class RefusedTest {
         screen.waitForIdle()
         fun top(node: SemanticsMatcher) = screen.onNode(node).fetchSemanticsNode().positionInRoot.y
         assertTrue("the message is above the card", top(why) > top(card))
+    }
+
+    @Test
+    fun whatComesLaterGoesBelowARefusedMessage() = typing(emptyList()) { it, core ->
+        send("refuse this")
+        refusalIsInView()
+        it.onActivity { core.add("studio", "claude", What.Wrote("The next answer.", false)) }
+        val answer = hasText("The next answer.")
+        screen.waitUntilAtLeastOneExists(answer, 10_000)
+        screen.waitForIdle()
+        fun top(node: SemanticsMatcher) = screen.onNode(node).fetchSemanticsNode().positionInRoot.y
+        assertTrue("the answer is above the message", top(answer) > top(why))
+
+        // Sent again, it is the newest.
+        screen.onNode(hasText("Send again")).assertIsDisplayed().performClick()
+        screen.waitUntilDoesNotExist(why, 10_000)
+        refusalIsInView()
+        assertTrue("the message is above the answer", top(why) > top(answer))
+        screen.onNode(hasText("Delete")).performClick()
+        screen.waitUntilDoesNotExist(why, 10_000)
     }
 
     @Test
