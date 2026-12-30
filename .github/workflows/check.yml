@@ -99,8 +99,10 @@ jobs:
       # Whole sessions with each agent, played by programs of ours that behave as it does and need no
       # account.
       - if: matrix.do == 'main-process-tests' && runner.os == 'Linux'
-        timeout-minutes: 5
-        run: scripts/ci-rounds.sh target/debug/kr
+        timeout-minutes: 8
+        run: |
+          scripts/ci-opencode.sh "$RUNNER_TEMP/opencode"
+          scripts/ci-rounds.sh target/debug/kr "$RUNNER_TEMP/opencode/opencode"
 
   # The iPhone app is built here, on the Intel Mac, which GitHub has to give at once. `iphone` builds
   # it on an Apple silicon Mac and starts it, for a release.
