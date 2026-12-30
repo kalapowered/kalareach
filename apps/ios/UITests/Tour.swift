@@ -748,6 +748,21 @@ class Screens: XCTestCase {
         XCTAssertTrue(line.waitForNonExistence(timeout: 10), "it stayed")
     }
 
+    /// What was for a program that has left can be copied, not sent to whatever is there now.
+    func testCopyWhereItsProgramHasLeft() {
+        open("left")
+        notNow()
+        tap("session-shell")
+        tap("message-field")
+        app.typeText("date")
+        tap("send")
+        XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["Send again"].exists)
+        app.buttons["Copy"].tap()
+        XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 4))
+        shot("23-copy-not-send-again")
+    }
+
     func testCards() {
         open("demo")
         notNow()

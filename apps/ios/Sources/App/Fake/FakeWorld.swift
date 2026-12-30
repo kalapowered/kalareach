@@ -259,9 +259,11 @@ final class FakeWorld {
             add(machine, session, .said(text: text, files: [], queued: false))
             return after(700) { [self] in add(machine, session, .wrote(text: "Done: \(text).", writing: false)) }
         }
-        let failed: Failure? = scenario == "errors"
+        let failed: Failure? = scenario == "errors" || scenario == "left"
             ? Failure(why: .other, text: "Studio Mac didn't answer. It is kept here.") : nil
-        conversations[key]?.sending(sending: [Sending(id: "sending", text: text, files: files, failed: failed, waiting: false)])
+        conversations[key]?.sending(sending: [
+            Sending(id: "sending", text: text, files: files, failed: failed, waiting: false, again: scenario != "left")
+        ])
         guard failed == nil else { return }
         after(600) { [self] in
             conversations[key]?.sending(sending: [])

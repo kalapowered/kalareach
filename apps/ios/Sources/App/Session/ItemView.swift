@@ -174,6 +174,7 @@ struct SaidBubble: View {
 struct SendingView: View {
     let sending: Sending
     let store: ConversationStore
+    @State private var copied = false
 
     var body: some View {
         VStack(alignment: .trailing, spacing: Space.xxs) {
@@ -187,7 +188,18 @@ struct SendingView: View {
                     .foregroundStyle(.danger)
                     .multilineTextAlignment(.trailing)
                 UnderMessage {
-                    Button { store.retry(sending.id) } label: { Text("Send again").frame(minHeight: 44) }
+                    // Another program in front would take the words for something else. What may be a
+                    // password isn't put on the clipboard.
+                    if sending.again {
+                        Button { store.retry(sending.id) } label: { Text("Send again").frame(minHeight: 44) }
+                    } else if !store.concealed.contains(sending.text) {
+                        Button {
+                            UIPasteboard.general.string = sending.text
+                            copied = true
+                        } label: {
+                            Text(copied ? "Copied" : "Copy").frame(minHeight: 44)
+                        }
+                    }
                     Button { store.cancel(sending.id) } label: { Text("Delete").frame(minHeight: 44) }
                 }
                 .underMessage()
