@@ -164,7 +164,16 @@ final class FakeWorld {
             throw Trouble.BadCode(text: "That code isn't right. Check it on your computer and try again.")
         }
         let new = FakeData.machine("new", "Riley's Mac mini")
-        cards.append(MachineCard(machine: new, link: .connected, sessions: [], asks: [], apps: FakeData.apps))
+        var card = MachineCard(machine: new, link: .connected, sessions: [], asks: [], apps: FakeData.apps)
+        if scenario == "first-ask" { (card.sessions, card.asks) = (FakeData.demo()[0].sessions, [FakeData.migration]) }
+        if scenario == "broken" {
+            after(1_500) {
+                self.cards.append(card)
+                self.publish()
+            }
+            throw Trouble.NoAnswer(text: "The connection broke. Check your computer list.")
+        }
+        cards.append(card)
         listener.step(step: .done(machine: "new", name: new.name))
         publish()
         return "new"

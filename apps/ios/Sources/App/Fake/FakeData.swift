@@ -299,7 +299,9 @@ enum FakeData {
     static func scenario(_ name: String) -> [MachineCard] {
         var cards = demo()
         switch name {
-        case "empty":
+        // The computer that is paired in "first-ask" has a question waiting. In "broken" the connection
+        // breaks at the last step, and the computer has kept the phone all the same.
+        case "empty", "first-ask", "broken":
             return []
         case "aliases":
             // Shell aliases of the person's: one that starts an agent, and a plain one.
@@ -414,6 +416,14 @@ enum FakeData {
             cards[0].sessions[0].title =
                 "Rewrite the whole checkout flow so that discount codes, gift cards and tax all agree"
             cards[0].sessions[1].folder = home + "/work/clients/a-very-long-client-name/monorepo/packages/api-gateway"
+            cards[0].asks[0].what = .permission(
+                title: "Run a command",
+                detail: "docker run --rm -v \"$PWD/packages/api-gateway:/src\" -w /src -e DATABASE_URL -e STRIPE_KEY "
+                    + "node:24-bookworm sh -c 'npm ci && npm run migrate -- --env staging --only discount-codes && "
+                    + "npm test -- --reporter=dot checkout discounts gift-cards && rm -rf coverage/tmp && "
+                    + "git add -A && git commit -m \"Add discount codes\" && git push origin discount-codes'",
+                why: "The new discount codes table has to exist before the tests can run, and the branch has to be pushed for the review.",
+                diff: nil, always: [Choice(id: "docker", name: "Don't ask again for docker run", detail: "")])
         default:
             break
         }

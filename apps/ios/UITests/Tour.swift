@@ -88,6 +88,37 @@ class Screens: XCTestCase {
         shot("06-paired")
     }
 
+    /// Where iOS has never asked, the offer of notifications is the last page of pairing, and a
+    /// question that waits rises once it is answered.
+    func testOfferThenQuestion() {
+        open("first-ask")
+        tap("scan")
+        tap("code-field")
+        app.typeText("abcdefgh")
+        XCTAssertTrue(app.staticTexts["Paired with Riley's Mac mini"].waitForExistence(timeout: 10))
+        if exists("allow-notifications", timeout: 5) {
+            XCTAssertFalse(exists("ask-card", timeout: 2), "a question over the offer")
+            tap("not-now")
+        }
+        XCTAssertTrue(exists("ask-card", timeout: 6), "the question never rose")
+        shot("07-question-after-pairing")
+    }
+
+    /// The computer kept the phone though the last word of the pairing got lost, so notifications are
+    /// offered once the screen that said so is closed.
+    func testOfferAfterABrokenPairing() {
+        open("broken")
+        tap("scan")
+        tap("code-field")
+        app.typeText("abcdefgh")
+        XCTAssertTrue(exists("pair-error", timeout: 10))
+        tap("close-pairing")
+        XCTAssertTrue(exists("machine-Riley's Mac mini", timeout: 6))
+        // A phone that was asked before isn't asked again.
+        if exists("allow-notifications", timeout: 5) { tap("not-now") }
+        XCTAssertTrue(app.buttons["machine-Riley's Mac mini"].wait(for: \.isHittable, toEqual: true, timeout: 6))
+    }
+
     func testNeedsYouAndMachines() {
         open("demo")
         XCTAssertTrue(exists("ask-card"))

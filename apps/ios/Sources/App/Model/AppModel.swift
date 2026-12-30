@@ -51,10 +51,12 @@ final class AppModel {
     var tab: HomeTab = .machines
     var pairing: PairingRequest?
     var newSession: NewSessionRequest?
-    /// Set after the first machine is paired, if the system has never been asked.
-    var offerNotifications = false
-    /// From a pairing that worked until this screen has been looked after.
-    var justPaired = false
+    /// The person has answered the offer of notifications, or iOS has asked. Kept, because the system
+    /// may end the app before that, and nobody may be left without the question.
+    private var offered = UserDefaults.standard.bool(forKey: AppModel.offeredKey)
+    private static let offeredKey = "notifications.offered"
+    /// iOS says that it has never asked.
+    private var canOffer = false
     /// A line that tells what went wrong with the last action.
     var problem: String?
 
@@ -114,6 +116,15 @@ final class AppModel {
     @ObservationIgnored var askUp = false
     /// The account page, from the first screen.
     var accountSheet = false
+    /// The app's own sheets that are on the screen, by what asked for them.
+    var sheetsUp: Set<UUID> = []
+    let accountPage = UUID()
+    /// The one that is asked for.
+    var sheetAsked: UUID? { pairing?.id ?? newSession?.id ?? (accountSheet ? accountPage : nil) ?? join?.id }
+    /// One is on its way out. What came up over it would go with it, and count as answered.
+    var sheetLeaves: Bool {
+        !sheetsUp.isSubset(of: [pairing?.id, newSession?.id, accountSheet ? accountPage : nil, join?.id].compactMap(\.self))
+    }
     /// The account's warning has brought its page up, since the app opened.
     @ObservationIgnored var warned = false
     /// New things on the account that the person said "Not now" to.
@@ -133,7 +144,14 @@ final class AppModel {
         self.core = core
         self.keeps = keeps
         machines = core.machines()
+        #if DEBUG
+        // The stand-in computers have been there for a while.
+        if core is FakeCore { offered = !machines.isEmpty }
+        #endif
         if keeps { restore(Kept.read()) }
+        Task {
+            if await Notifications.status() == .notDetermined { canOffer = true } else { offerAnswered() }
+        }
         let known = machines.map(\.machine.id)
         Task { await WebStores.keep(only: known) }
         watch = core.watchMachines(listener: MachinesRelay(
@@ -267,8 +285,9 @@ final class AppModel {
         tab = kept.tab
         accountSheet = kept.account
         accountShown = kept.account
-        // For typing: a code was being typed, and this asks for no camera.
-        if kept.pairing { pairing = PairingRequest(start: .typing) }
+        // For typing: a code was being typed, and this asks for no camera. Not for the first computer
+        // once it is there: that pairing went through before the app was ended.
+        if kept.pairing, offered || machines.isEmpty { pairing = PairingRequest(start: .typing) }
         drafts = kept.answers
         unwritten = kept.messages
     }
@@ -397,11 +416,14 @@ final class AppModel {
         }
     }
 
-    /// Once, and only after a computer is paired.
-    func offerNotificationsIfNeverAsked() async {
-        guard justPaired else { return }
-        if await Notifications.status() == .notDetermined { offerNotifications = true }
-        justPaired = false
+    /// Notifications are offered at the end of pairing, on that screen. This is for everybody who got
+    /// past it: the app was ended first, the screen was closed before the computer had answered, or the
+    /// computers come from the account.
+    var owesOffer: Bool { canOffer && !offered && (hasMachines || signedIn) }
+
+    func offerAnswered() {
+        offered = true
+        UserDefaults.standard.set(true, forKey: Self.offeredKey)
     }
 
     /// Opened from a `kalareach:` link. The person confirms before anything happens.

@@ -22,6 +22,9 @@ struct PairView: View {
     @State private var byHand = false
     /// Closed while it was still pairing: the computer is listed, and nothing else moves.
     @State private var closed = false
+    /// Paired, and iOS has never asked: the last page offers notifications. Here, and not as a sheet
+    /// after this screen, which SwiftUI drops without a word while a screen is leaving.
+    @State private var offering = false
     @FocusState private var focused: Bool
     /// Whether there is anything to paste, which can be asked without iOS asking the person.
     @State private var canPaste = UIPasteboard.general.hasStrings
@@ -40,6 +43,24 @@ struct PairView: View {
     }
 
     var body: some View {
+        if offering {
+            let offer = NotificationsOffer {
+                model.offerAnswered()
+                dismiss()
+            }
+            ViewThatFits(in: .vertical) {
+                offer
+                ScrollView { offer }
+            }
+            .frame(maxWidth: 520)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.ground.ignoresSafeArea())
+        } else {
+            pages
+        }
+    }
+
+    private var pages: some View {
         VStack(spacing: 0) {
             HStack {
                 RoundButton(symbol: "xmark", label: "Close") {
@@ -313,7 +334,7 @@ struct PairView: View {
                     AccessibilityNotification.Announcement(Self.spoken(new)).post()
                 })
                 try? await Task.sleep(for: .milliseconds(900))
-                finish(machine)
+                await finish(machine)
             } catch {
                 failure = Trouble.words(error)
             }
@@ -330,18 +351,14 @@ struct PairView: View {
     }
 
     /// The new computer's page comes up, where something can be started on it.
-    private func finish(_ machine: String) {
-        model.justPaired = true
+    private func finish(_ machine: String) async {
         // Closed while it still paired, or taken away by a tapped notification: nothing moves under
-        // the person, and notifications are offered all the same, or no question would reach the lock
-        // screen.
-        guard !closed, model.pairing?.id == request.id else {
-            Task { await model.offerNotificationsIfNeverAsked() }
-            return
-        }
+        // the person.
+        guard !closed, model.pairing?.id == request.id else { return }
         model.tab = .machines
         model.path = [.machine(machine)]
-        dismiss()
+        guard await Notifications.status() == .notDetermined else { return dismiss() }
+        withAnimation(Motion.either(Motion.quick, reduce: reduce)) { offering = true }
     }
 }
 
@@ -392,45 +409,38 @@ private struct Corners: Shape {
 
 /// Asked once, after the first computer: why, then the system's own question.
 struct NotificationsOffer: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var height: CGFloat = 320
+    /// Answered, whatever it was.
+    let done: () -> Void
 
     var body: some View {
-        // It scrolls when large text makes it taller than the screen.
-        ScrollView {
-            VStack(spacing: Space.m) {
-                Image(systemName: "bell.badge")
-                    .font(.system(size: 34, weight: .medium))
-                    .foregroundStyle(.amberText)
-                    .padding(.top, Space.l)
-                Text("Answer from your lock screen")
-                    .font(Type.machineName)
-                    .multilineTextAlignment(.center)
-                Text("KalaReach can tell you when something on your computer waits for you, so you can allow or deny it there.")
-                    .font(Type.second)
-                    .foregroundStyle(.inkSecond)
-                    .multilineTextAlignment(.center)
-                VStack(spacing: 0) {
-                    Button("Turn on notifications") {
-                        Task {
-                            await Notifications.ask()
-                            dismiss()
-                        }
+        VStack(spacing: Space.m) {
+            Image(systemName: "bell.badge")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(.amberText)
+                .padding(.top, Space.l)
+            Text("Answer from your lock screen")
+                .font(Type.machineName)
+                .multilineTextAlignment(.center)
+            Text("KalaReach can tell you when something on your computer waits for you, so you can allow or deny it there.")
+                .font(Type.second)
+                .foregroundStyle(.inkSecond)
+                .multilineTextAlignment(.center)
+            VStack(spacing: 0) {
+                Button("Turn on notifications") {
+                    Task {
+                        await Notifications.ask()
+                        done()
                     }
-                    .buttonStyle(.primary)
-                    .accessibilityIdentifier("allow-notifications")
-                    Button("Not now") { dismiss() }
-                        .buttonStyle(.plainLink)
-                        .accessibilityIdentifier("not-now")
                 }
+                .buttonStyle(.primary)
+                .accessibilityIdentifier("allow-notifications")
+                Button("Not now", action: done)
+                    .buttonStyle(.plainLink)
+                    .accessibilityIdentifier("not-now")
             }
-            .padding(.horizontal, Space.page)
-            .padding(.bottom, Space.s)
-            .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .presentationDetents([.height(height)])
-        .presentationBackground(Color.sheet)
+        .padding(.horizontal, Space.page)
+        .padding(.bottom, Space.s)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

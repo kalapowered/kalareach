@@ -14,11 +14,9 @@ struct RootView: View {
             .onChange(of: model.join) { _, _ in showAsks() }
             .onChange(of: model.joinUp) { _, _ in showAsks() }
             .onChange(of: model.comparing) { _, _ in showAsks() }
-            .onChange(of: model.justPaired) { _, _ in
-                showAsks()
-                model.offerIfNew()
-            }
-            .onChange(of: model.offerNotifications) { _, _ in showAsks() }
+            .onChange(of: model.owesOffer) { _, _ in next() }
+            .onChange(of: model.accountShown) { _, _ in showAsks() }
+            .onChange(of: model.sheetsUp) { _, _ in showAsks() }
             .onChange(of: model.typing) { _, _ in
                 showAsks()
                 model.offerIfNew()
@@ -43,26 +41,65 @@ struct RootView: View {
         }
         .environment(model)
         // The next sheet can only come up once this one has gone.
-        .fullScreenCover(item: $model.pairing, onDismiss: {
-            Task { await model.offerNotificationsIfNeverAsked() }
-        }) { request in
-            PairView(request: request).environment(model).tint(Color.sageText)
+        .fullScreenCover(item: $model.pairing, onDismiss: next) { request in
+            standing(request.id, PairView(request: request))
         }
-        .sheet(item: $model.newSession, onDismiss: model.offerIfNew) { request in
-            NewSessionSheet(request: request).environment(model).tint(Color.sageText)
-        }
-        .sheet(isPresented: $model.offerNotifications, onDismiss: model.offerIfNew) {
-            NotificationsOffer().tint(Color.sageText)
+        .sheet(item: $model.newSession, onDismiss: next) { request in
+            standing(request.id, NewSessionSheet(request: request))
         }
         // Here, and not on the first screen: that screen goes when the first computer is added.
         .sheet(isPresented: $model.accountSheet, onDismiss: {
             model.accountShown = false
-            model.accountClosed()
+            next()
         }) {
-            AccountSheet().environment(model).tint(Color.sageText)
+            standing(model.accountPage, AccountSheet())
         }
-        .sheet(item: $model.join, onDismiss: model.offerIfNew) { request in
-            JoinSheet(request: request).environment(model).tint(Color.sageText)
+        .sheet(item: $model.join, onDismiss: next) { request in
+            standing(request.id, JoinSheet(request: request))
+        }
+        .task(id: "\(model.sheetAsked?.uuidString ?? "") \(phase == .active)") { await bringUp() }
+    }
+
+    private func next() {
+        showAsks()
+        model.offerIfNew()
+    }
+
+    private func standing(_ id: UUID, _ sheet: some View) -> some View {
+        sheet
+            .environment(model)
+            .tint(Color.sageText)
+            .onAppear { model.sheetsUp.insert(id) }
+            .onDisappear { model.sheetsUp.remove(id) }
+    }
+
+    /// SwiftUI drops a sheet without a word when it is asked for while another one is leaving. What
+    /// asked for it stays set then, and holds back everything else, so it is asked for once more.
+    private func bringUp() async {
+        guard let asked = model.sheetAsked, phase == .active, (try? await Task.sleep(for: .seconds(1.5))) != nil,
+              !model.sheetsUp.contains(asked) else { return }
+        if model.pairing != nil {
+            again(\.pairing)
+        } else if model.newSession != nil {
+            again(\.newSession)
+        } else if model.accountSheet {
+            model.accountSheet = false
+            Task {
+                try? await Task.sleep(for: .milliseconds(100))
+                model.accountSheet = true
+            }
+        } else {
+            again(\.join)
+        }
+    }
+
+    private func again<Request>(_ sheet: ReferenceWritableKeyPath<AppModel, Request?>) {
+        let request = model[keyPath: sheet]
+        model[keyPath: sheet] = nil
+        // Not in the task that this ends. SwiftUI has to see that it was gone.
+        Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            if model[keyPath: sheet] == nil { model[keyPath: sheet] = request }
         }
     }
 
@@ -94,11 +131,8 @@ struct RootView: View {
                 Task {
                     try? await Task.sleep(for: .milliseconds(600))
                     showAsks()
+                    model.offerIfNew()
                 }
-            }
-            .onChange(of: model.pairing) { _, _ in
-                showAsks()
-                model.offerIfNew()
             }
     }
 

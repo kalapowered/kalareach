@@ -57,7 +57,7 @@ extension AppModel {
             self.join = nil
             return
         }
-        guard join == nil, !accountShown, pairing == nil, newSession == nil, !offerNotifications, !askUp else { return }
+        guard join == nil, !accountShown, pairing == nil, newSession == nil, !askUp else { return }
         // Before anything else: nothing that came with it is used until this is answered.
         if account.letIn != nil {
             join = JoinRequest(kind: .letIn)
@@ -69,8 +69,8 @@ extension AppModel {
             accountSheet = true
             return
         }
-        // Not right after pairing either: the offer of notifications comes first then.
-        guard !justPaired, !typing, !asksToShow.contains(where: { !hasCard($0) }) else { return }
+        // The offer of notifications comes first: that is how a new computer says it is there.
+        guard !owesOffer, !typing, !asksToShow.contains(where: { !hasCard($0) }) else { return }
         let new = account.devices.filter {
             !$0.here && ($0.computer || ($0.newer && $0.getsInto.isEmpty)) && !$0.heldBack
                 && !declined.contains($0.id) && !offeredNow.contains($0.id)
@@ -92,12 +92,6 @@ extension AppModel {
     func decline(_ device: String) {
         declined.insert(device)
         UserDefaults.standard.set(Array(declined), forKey: Self.declinedKey)
-    }
-
-    /// Notifications are offered after signing in too: that is how a new computer says it is there.
-    func accountClosed() {
-        justPaired = signedIn
-        Task { await offerNotificationsIfNeverAsked() }
     }
 
     static let declinedKey = "account.declined"

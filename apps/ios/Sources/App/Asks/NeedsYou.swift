@@ -5,37 +5,70 @@
 
 import SwiftUI
 
-/// Presents the sheet over whatever is on screen, also over another sheet.
+/// Presents the sheet over whatever is on screen, also over another sheet. The offer of notifications,
+/// where somebody got past it, comes the same way once nothing else is up.
 @MainActor
 final class NeedsYouPresenter {
     private weak var sheet: UIViewController?
     private var height: CGFloat = 420
+    private var looking: Task<Void, Never>?
+
+    private var stands: Bool { sheet?.presentingViewController != nil }
 
     func update(model: AppModel, active: Bool) {
         // Never in front of pairing or typing, and not for what the session on screen already shows.
-        guard active, sheet == nil, model.pairing == nil, !model.typing,
-              !model.justPaired, !model.offerNotifications, !model.comparing,
-              // A sheet that is asked for and not up yet would never come: this one is in its way.
-              model.join == nil || model.joinUp,
-              model.asksToShow.contains(where: { !model.hasCard($0) }), let top = Self.top(),
-              // With nothing presented there is nothing left to cover.
-              model.covers.isEmpty || top.presentingViewController == nil
+        guard active, !stands, model.pairing == nil, !model.typing, !model.comparing,
+              // One that is asked for and not up yet would never come: this one is in its way.
+              (model.join != nil) == model.joinUp
         else { return }
+        let asks = model.asksToShow.contains { !model.hasCard($0) }
+        guard asks || model.owesOffer else { return }
+        if model.sheetLeaves {
+            guard Self.root()?.presentedViewController == nil else { return lookAgain(model) }
+            // It has gone without saying so.
+            model.sheetsUp = []
+        }
+        guard let top = Self.top() else { return lookAgain(model) }
+        let free = top.presentingViewController == nil
+        if asks {
+            // With nothing presented there is nothing left to cover.
+            guard model.covers.isEmpty || free else { return }
+            rise(over: top, model: model) { close, measured in NeedsYouView(close: close, measured: measured) }
+        } else if free, !model.accountShown {
+            rise(over: top, model: model) { close, measured in
+                ScrollView {
+                    NotificationsOffer(done: close)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0) }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                // Swiped away is an answer too.
+                .onDisappear { model.offerAnswered() }
+            }
+        } else {
+            lookAgain(model)
+        }
+    }
+
+    private func rise(
+        over top: UIViewController, model: AppModel,
+        content: (_ close: @escaping () -> Void, _ measured: @escaping (CGFloat) -> Void) -> some View
+    ) {
         let host = UIHostingController(rootView: AnyView(EmptyView()))
         host.rootView = AnyView(
-            NeedsYouView(
+            content(
                 // From below, so that a sheet of this one's own goes with it.
-                close: { [weak host] in host?.presentingViewController?.dismiss(animated: true) },
-                measured: { [weak self, weak host] height in
+                { [weak host] in host?.presentingViewController?.dismiss(animated: true) },
+                { [weak self, weak host] height in
                     self?.height = height
                     host?.sheetPresentationController?.animateChanges {
                         host?.sheetPresentationController?.invalidateDetents()
                     }
                 })
                 // What waited for this sheet to go comes up now.
-                .onDisappear {
+                .onDisappear { [weak self] in
                     model.askUp = false
                     model.offerIfNew()
+                    self?.lookAgain(model)
                 }
                 .environment(model)
                 .tint(Color.sageText))
@@ -50,15 +83,31 @@ final class NeedsYouPresenter {
             presentation.preferredCornerRadius = Radius.sheet
         }
         top.present(host, animated: true)
+        lookAgain(model)
         // Nothing comes up over an alert, and then nothing else is waiting for this sheet to go.
         guard host.presentingViewController != nil else { return }
         sheet = host
         model.askUp = true
     }
 
-    private static func top() -> UIViewController? {
+    /// The system says nothing when it doesn't bring a sheet up, or takes it down with a screen that was
+    /// leaving. So a second later this looks whether it stands, and tries again if not.
+    private func lookAgain(_ model: AppModel) {
+        looking?.cancel()
+        looking = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(1))) != nil, let self, !stands else { return }
+            model.askUp = false
+            update(model: model, active: UIApplication.shared.applicationState == .active)
+        }
+    }
+
+    private static func root() -> UIViewController? {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        var top = scene?.keyWindow?.rootViewController
+        return scene?.keyWindow?.rootViewController
+    }
+
+    private static func top() -> UIViewController? {
+        var top = root()
         while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
         return top
     }
