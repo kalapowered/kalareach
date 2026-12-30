@@ -2666,6 +2666,51 @@ fn the_cards_of_a_turn_stand_above_the_message_that_waited() {
     assert_eq!(shown(), wanted);
 }
 
+/// A busy computer can hold up the main process for a second, and an update puts another one in its
+/// place. What Claude Code asks just then still comes to the phones.
+#[test]
+fn a_question_waits_for_a_main_process_that_is_slow_or_away() {
+    let (claude, main) = StandIn::start("slow", &[asked("u1", "Make two files")]);
+    claude.until_shown("the message is shown", "Make two files");
+    let ask = |command: &str| {
+        let event = json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+                            "tool_input": { "command": command }, "cwd": claude.home.work(),
+                            "session_id": "s", "transcript_path": claude.transcript });
+        let mut hook = claude.home.kr(&["hook", "claude"]);
+        hook.env("KR_SESSION", &claude.id).env("CLAUDE_PID", claude.pid.to_string());
+        hook.env_remove("CLAUDE_CODE_ENTRYPOINT").env("CLAUDE_CONFIG_DIR", &claude.home.0);
+        let mut hook = hook.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        hook.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+        hook
+    };
+    let is_asked = |command: &str| {
+        let status = Socket::open(&claude.home).ask(json!({ "to": "status" }))["status"].take();
+        // Why it is asked may stand below the command.
+        let is =
+            |ask: &Value| ask["what"]["detail"].as_str().unwrap_or_default().starts_with(command);
+        status["asks"].as_array().unwrap().iter().any(is)
+    };
+    let signal = |signal: &str| {
+        let sent = Command::new("kill").args([signal, &main.0.id().to_string()]).status();
+        assert!(sent.unwrap().success());
+    };
+    signal("-STOP");
+    let mut first = ask("touch one");
+    std::thread::sleep(Duration::from_secs(1));
+    signal("-CONT");
+    until("the first question is on the phones", || is_asked("touch one"));
+    first.kill().unwrap();
+    first.wait().unwrap();
+
+    main.stop();
+    let mut second = ask("touch two");
+    std::thread::sleep(Duration::from_secs(1));
+    let _main = Main::start(&claude.home);
+    until("the second question is on the phones", || is_asked("touch two"));
+    second.kill().unwrap();
+    second.wait().unwrap();
+}
+
 /// Claude Code links each picture that the person attached, in a folder of its own.
 #[test]
 fn a_picture_that_the_person_gave_gets_no_card_of_claudes() {

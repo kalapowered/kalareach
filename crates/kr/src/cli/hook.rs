@@ -15,10 +15,15 @@ use std::time::{Duration, Instant};
 /// How long it tries to reach a main process that went away while it waited, for an update for
 /// example. A question that was asked must not get lost.
 const AGAIN: Duration = Duration::from_secs(60);
+/// How long it tries that for a question that no main process has yet. One may start anew just now,
+/// or not come to greet on a busy computer.
+const FIRST: Duration = Duration::from_secs(10);
 /// How long it waits for the main process when nobody has to decide anything.
 const QUICK: Duration = Duration::from_secs(3);
 /// No agent gives a hook more than this. It fits into one frame.
 const MOST: u64 = 4 * 1024 * 1024;
+/// Between two tries.
+const PAUSE: Duration = Duration::from_millis(300);
 /// A main process that hangs up this often right after the question won't answer it.
 const HUNG_UP: u32 = 5;
 
@@ -44,8 +49,12 @@ fn pass_on(args: &[String]) -> Option<()> {
         }
         None => (Step::Pass { wait: true, then: None }, None),
     };
-    // Without a main process, the agent goes on as if KalaReach weren't there.
-    let mut main = Main::connect().ok()?;
+    // Without a main process, the agent goes on as if KalaReach weren't there. A question that got
+    // lost here would never come to a phone, so for that it tries longer.
+    let mut main = match about.as_ref().is_some_and(|about| about.waits) {
+        true => reach(FIRST)?,
+        false => Main::connect().ok()?,
+    };
     let panes_of = plugins::panes_of();
     if let Some(about) = about.as_ref().filter(|about| about.waits) {
         hook_rules::say_as_before(&mut event, about, panes_of.as_deref());
@@ -83,7 +92,8 @@ fn pass_on(args: &[String]) -> Option<()> {
         if asked.elapsed() < Duration::from_secs(1) {
             hung_up += 1;
         }
-        main = again()?;
+        std::thread::sleep(PAUSE);
+        main = reach(AGAIN)?;
     }
     None
 }
@@ -93,14 +103,18 @@ fn print(value: &Value) -> Option<()> {
     writeln!(out, "{value}").and_then(|()| out.flush()).ok()
 }
 
-fn again() -> Option<Main> {
+/// Connects to the main process, which may be away for a moment or slow to greet.
+fn reach(within: Duration) -> Option<Main> {
     let start = Instant::now();
-    // After `kr stop` it won't come back, and the agent asks at the desk at once.
-    while start.elapsed() < AGAIN && !system::switched_off() {
-        std::thread::sleep(Duration::from_millis(300));
-        if let Ok(main) = Main::connect() {
+    loop {
+        let left = within.checked_sub(start.elapsed()).filter(|left| !left.is_zero())?;
+        if let Ok(main) = Main::greeted(left) {
             return Some(main);
         }
+        // After `kr stop` it won't come back, and the agent asks at the desk at once.
+        if system::switched_off() {
+            return None;
+        }
+        std::thread::sleep(PAUSE);
     }
-    None
 }
