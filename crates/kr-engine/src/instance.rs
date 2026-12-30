@@ -46,7 +46,7 @@ pub trait Host: Send + Sync + 'static {
 /// How an instance ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Down {
-    /// It went wrong. What it was told and didn't get to is forgotten.
+    /// It went wrong. What it was told before this and didn't get to is forgotten.
     ///
     /// None and `again`: the host wanted a new one, see [`Instance::renew`]. That gets what this
     /// one didn't get to, and nobody waited for anything from this one. None and not `again`: its
@@ -165,9 +165,13 @@ enum Finish {
 
 impl Keeper {
     fn run(mut self) {
-        let (mut fails, mut wait, mut fresh, mut renewed) = (0, Duration::ZERO, false, false);
+        let (mut fails, mut wait, mut fresh) = (0, Duration::ZERO, false);
         for number in 1.. {
-            if !self.pause(wait) || !renewed && !self.forget() {
+            if self.last.is_some() || !self.pause(wait) {
+                break;
+            }
+            // Too much can come also in a pause.
+            if self.post.shared.behind.load(Relaxed) && !self.forget() {
                 break;
             }
             self.renew = false;
@@ -177,7 +181,6 @@ impl Keeper {
             let mut started = false;
             let finish = self.live(number, &start, &mut started);
             self.post.shared.memory.store(0, Relaxed);
-            renewed = matches!(finish, Ok(Finish::Renew));
             let behind = self.post.shared.behind.load(Relaxed);
             let why = match finish {
                 Ok(Finish::Over) => break,
@@ -199,6 +202,10 @@ impl Keeper {
             let again = self.limits.again.get(fails).copied();
             fails += 1;
             (wait, fresh) = (again.unwrap_or_default(), !started);
+            // What the host tells it after this is for the next life.
+            if !self.forget() {
+                break;
+            }
             self.host.down(Down { why: Some(why), again: again.is_some() });
             if again.is_none() {
                 return;
@@ -209,7 +216,7 @@ impl Keeper {
         }
     }
 
-    /// Forgets what came before a start: the first message has it all. False: it is to stop.
+    /// Forgets what it was told and didn't get to. False: it is to stop.
     fn forget(&mut self) -> bool {
         while let Ok(mail) = self.mail.try_recv() {
             match mail {
@@ -219,9 +226,6 @@ impl Keeper {
                 Mail::End => self.last = Some(Instant::now()),
                 Mail::Stop => return false,
             }
-        }
-        if self.last.is_some() {
-            return false;
         }
         if self.post.shared.behind.swap(false, Relaxed) {
             // A stop that came meanwhile is in the mail too.
