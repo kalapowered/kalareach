@@ -20,6 +20,21 @@ gate=${BUILD_DIR:-$(mktemp -d)}/gate
 # shellcheck disable=SC2029,SC2087
 on_host() { if [ -n "$host" ]; then ssh "$host" "$1"; else bash -c "$1"; fi; }
 
+# What runs on the build machine is what a release key signed.
+signed=$(mktemp -d)
+curl -sS -f "$downloads/$published/manifest" -o "$signed/manifest"
+head -n 1 "$signed/manifest" | openssl base64 -d -A >"$signed/signature"
+tail -n +2 "$signed/manifest" >"$signed/body"
+ok=
+while read -r key; do
+    printf '302a300506032b6570032100%s' "$key" | xxd -r -p >"$signed/key"
+    ! openssl pkeyutl -verify -pubin -keyform DER -inkey "$signed/key" -rawin -in "$signed/body" \
+        -sigfile "$signed/signature" >/dev/null 2>&1 || ok=1
+done < <(sed -n '/RELEASE_KEYS/,/];/s/^ *"\([0-9a-f]\{64\}\)",$/\1/p' "$(dirname "$0")/../../brand/src/lib.rs")
+[ -n "$ok" ] || { echo "the list of $published isn't signed by a release key" >&2; exit 1; }
+sum=$(jq -r --arg v "$published" 'select(.version == $v) | .files["linux-x86_64"].sha256' "$signed/body")
+rm -rf "${signed:?}"
+
 on_host "rm -rf '${gate:?}' && mkdir -p '$gate/dl'"
 COPYFILE_DISABLE=1 tar --no-xattrs -C "$folder" -cf - . | on_host "tar -C '$gate/dl' -xf -"
 
@@ -28,6 +43,7 @@ on_host "bash -s" <<EOF
 set -euo pipefail
 cd '$gate'
 curl -sS -f '$downloads/$published/kr-linux-x86_64.gz' -o old.gz
+echo '$sum  old.gz' | sha256sum -c --quiet -
 python3 - <<'PY' >port 2>server.log &
 import functools, http.server
 handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="dl")
