@@ -242,7 +242,14 @@ impl Follow {
                 let same = |(of, name, with, _): &&(Option<String>, String, Value, String)| {
                     of == agent && name == tool && with == input
                 };
-                calls.find(same).map(|(.., call)| call.clone()).filter(|call| !asked(call))
+                let known = calls.find(same).map(|(.., call)| call.clone());
+                // Of two that are the same, the other may be the one that waits.
+                let runs = || {
+                    let call = self.reading.open_call(tool, input, asked)?;
+                    let other = self.reading.open_call(tool, input, |other| other == call);
+                    other.is_none().then_some(call)
+                };
+                known.filter(|call| !asked(call)).or_else(|| runs().filter(|_| agent.is_none()))
             }
         }
     }
@@ -286,7 +293,9 @@ impl Follow {
         // These two run while the person is asked.
         let asks = |tool: &str| matches!(tool, "AskUserQuestion" | "ExitPlanMode");
         for call in calls {
-            if !self.calls.iter().any(|(_, tool, _, id)| id == call && asks(tool)) {
+            let known = self.calls.iter().find(|(.., id)| id == call);
+            let tool = known.map(|(_, tool, ..)| tool.as_str());
+            if !tool.or_else(|| self.reading.tool_of(call)).is_some_and(asks) {
                 self.decided(call);
             }
         }

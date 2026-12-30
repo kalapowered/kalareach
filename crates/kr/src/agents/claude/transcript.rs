@@ -245,6 +245,11 @@ impl Reading {
         found.map(|(id, _)| id.clone())
     }
 
+    /// The tool of a call without a result.
+    pub fn tool_of(&self, call: &str) -> Option<&str> {
+        self.open.get(call).map(|call| call.name.as_str())
+    }
+
     /// The question of this tool call is asked under this id.
     pub fn asked(&mut self, call: &str, ask: &str) {
         self.asks.insert(call.to_owned(), ask.to_owned());

@@ -5,8 +5,8 @@
 //! follow what is said there. What it asks reaches a phone all the same: its hook is enough to show
 //! a question and to answer it.
 
-use super::follow::{Follow, Kept, Msg, how_it_ended};
-use super::{Screen, lock};
+use super::follow::{Follow, Kept, Msg, TAIL, how_it_ended};
+use super::{Screen, lines, lock};
 use crate::hub::{Cx, Hook};
 use crate::system;
 use kr_wire::What;
@@ -116,6 +116,16 @@ impl Follow {
                 self.settle_call(call, &agent, &tool, &event["tool_input"], &how);
             }
             "PermissionRequest" => {
+                // Asked again after a restart of the main process: the call was made before, and may
+                // run by now.
+                if self.path.is_none() {
+                    self.path = event["transcript_path"].as_str().map(PathBuf::from);
+                    let length = |path: &PathBuf| path.metadata().map_or(0, |file| file.len());
+                    self.read = self
+                        .path
+                        .as_ref()
+                        .map_or(0, |path| lines::start_of(path, length(path).saturating_sub(TAIL)));
+                }
                 self.follow_calls();
                 self.ask(id, &event, reply);
             }

@@ -57,7 +57,7 @@ const SETTLING: Duration = Duration::from_secs(20);
 /// A mode that stayed this long was chosen. Shift+Tab goes through others on its way round.
 const CHOSEN: Duration = Duration::from_secs(2);
 /// How much of the end of a long transcript is read when it is opened.
-const TAIL: u64 = 4 * 1024 * 1024;
+pub(super) const TAIL: u64 = 4 * 1024 * 1024;
 /// How far back a conversation that is opened anew is read, at most.
 const FURTHEST: u64 = 16 * TAIL;
 /// How many items of an earlier conversation are shown.
@@ -1195,7 +1195,8 @@ impl Follow {
             self.put(entry);
         }
         self.left_the_queue();
-        self.reading.started.clear();
+        // The desk may have said yes while the main process was away, and then the hook asks again.
+        self.look_for_started();
         self.read = end;
         self.keep();
     }
