@@ -15,14 +15,19 @@ function Start-Setup($program, $words, $forNow) {
     # Straight to this console: through PowerShell the code for the phone would not be drawn.
     $setup.UseShellExecute = $false
     if ($forNow) { $setup.EnvironmentVariables['KR_TEST_FOR_NOW'] = '1' }
-    $ran = [Diagnostics.Process]::Start($setup)
-    $ran.WaitForExit()
-    # Setup says itself why it didn't work.
-    if ($ran.ExitCode -eq 0) {
+    try {
+        $ran = [Diagnostics.Process]::Start($setup)
+        # Setup says itself why it didn't work.
+        $ran.WaitForExit()
+    } finally {
+        # Also after Ctrl+C on the code for the phone, which stops this script too: `kr` has to be
+        # a command in this window.
         $bin = Join-Path $env:LOCALAPPDATA 'Programs\KalaReach\bin'
         # Installs of earlier versions stay where they are.
         if (-not (Test-Path (Join-Path $bin 'kr.exe'))) { $bin = Join-Path $HOME '.kalareach\bin' }
-        if ($env:Path.Split(';') -notcontains $bin) { $env:Path = "$env:Path;$bin" }
+        if ((Test-Path (Join-Path $bin 'kr.exe')) -and $env:Path.Split(';') -notcontains $bin) {
+            $env:Path = "$env:Path;$bin"
+        }
     }
 }
 
