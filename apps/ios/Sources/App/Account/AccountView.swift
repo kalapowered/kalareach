@@ -299,7 +299,7 @@ struct AccountEnd: View {
             .disabled(busy)
             .accessibilityIdentifier("delete-account")
             .confirmationDialog(
-                "Delete your account? Our server forgets your address and your devices. What you added keeps working.",
+                "Delete your account? Our server forgets your address and the list of your devices. What you added keeps working.",
                 isPresented: $deleting, titleVisibility: .visible
             ) {
                 Button("Delete account", role: .destructive) { run { try await model.core.deleteAccount() } }
