@@ -51,7 +51,12 @@ pub fn say(fresh: bool, added: &[Shell]) {
                 println!("New {windows} windows show up on your phone by themselves.");
                 // Said below in full where this window is one of those.
                 if !left_alone() {
-                    println!("Terminals in editors and tmux don't: type kr there.");
+                    let others = if cfg!(windows) {
+                        "Command Prompt and terminals in editors"
+                    } else {
+                        "Terminals in editors and tmux"
+                    };
+                    println!("{others} don't: type kr there.");
                 }
             }
             if has_it {
