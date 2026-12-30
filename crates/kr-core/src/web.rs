@@ -63,7 +63,8 @@ pub struct WebApp {
     serving: AbortHandle,
     shared: Arc<Shared>,
     machine: String,
-    /// The last connection that broke under something carried here.
+    /// The last connection that broke under something carried here. Kept, because its
+    /// `stable_id` is an address that a newer one could otherwise get.
     cuts: Mutex<watch::Receiver<Option<Connection>>>,
 }
 
@@ -305,6 +306,12 @@ struct View {
     form: bool,
 }
 
+/// Whether these bytes begin a request, and not for instance a WebSocket's next message.
+fn is_request(bytes: &[u8]) -> bool {
+    let methods: [&[u8]; 3] = [b"GET ", b"HEAD ", b"OPTIONS "];
+    sends_a_form(bytes) || methods.iter().any(|method| bytes.starts_with(method))
+}
+
 /// Whether a request that begins like this changes something where it arrives.
 fn sends_a_form(request: &[u8]) -> bool {
     let methods: [&[u8]; 4] = [b"POST ", b"PUT ", b"PATCH ", b"DELETE "];
@@ -345,7 +352,16 @@ impl AsyncWrite for View {
 }
 
 /// The machine's connection broke under what `view` was carrying.
-async fn broke(shared: &Shared, door: &Door, connection: Connection, mut view: View) {
+async fn broke(
+    shared: &Shared,
+    door: &Door,
+    connection: Connection,
+    mut view: View,
+) -> Option<TcpStream> {
+    // The app closed it itself by going to the back: nothing broke.
+    if !*shared.active.borrow() {
+        return None;
+    }
     // Once for each connection, however many requests it carried.
     door.cut.send_if_modified(|last| {
         let new = last.as_ref().is_none_or(|last| last.stable_id() != connection.stable_id());
@@ -358,7 +374,8 @@ async fn broke(shared: &Shared, door: &Door, connection: Connection, mut view: V
         // Closed without a word, the web view would send the form again by itself.
         let words = "The connection broke while this was sent. \
                      Check whether it arrived before you send it again.";
-        return reply(&mut view.tcp, "502 Bad Gateway", "", words).await;
+        reply(&mut view.tcp, "502 Bad Gateway", "", words).await;
+        return None;
     }
     // The app loads the page anew once the machine is back. Closed before that, the socket would
     // read as a page that ended, or one that failed.
@@ -366,11 +383,13 @@ async fn broke(shared: &Shared, door: &Door, connection: Connection, mut view: V
         let _ = shared.connection(&door.machine, BACK, || false).await;
         sleep(HOLD).await;
     };
-    let mut next = [0];
+    let mut next = [0; 8];
     tokio::select! {
-        // A new request on it, or the web view letting go: closed at once, and it asks elsewhere.
-        _ = view.tcp.read(&mut next) => {}
-        () = back => {}
+        // Nothing of a new request has left the phone yet, so the next stream takes it.
+        read = view.tcp.peek(&mut next) => {
+            read.is_ok_and(|read| is_request(&next[..read])).then_some(view.tcp)
+        }
+        () = back => None,
     }
 }
 
@@ -389,21 +408,32 @@ async fn forward(connection: &Connection, port: u16) -> Result<Pipe, Option<Trou
 }
 
 async fn carry(shared: Arc<Shared>, door: Arc<Door>, mut tcp: TcpStream) {
-    let Ok(Some(start)) = timeout(FIRST_WORD, head(&mut tcp)).await else { return };
+    // A request that comes on a socket held through a break is carried anew.
+    while let Some(again) = stream(&shared, &door, tcp).await {
+        tcp = again;
+    }
+}
+
+/// Carries what the web view's socket says over one stream to the machine. Gives the socket back
+/// when another request waits on it that the stream couldn't take any more.
+async fn stream(shared: &Shared, door: &Door, mut tcp: TcpStream) -> Option<TcpStream> {
+    let Ok(Some(start)) = timeout(FIRST_WORD, head(&mut tcp)).await else { return None };
     let text = String::from_utf8_lossy(&start);
     let end = text.find("\r\n\r\n").unwrap_or_default();
     // Each app's connections are its own, so the first request speaks for the ones that follow.
-    match visit(&text[..end], &door) {
+    match visit(&text[..end], door) {
         Visit::Known => {}
         Visit::Knock(page) => {
             let headers = format!(
                 "location: {page}\r\nset-cookie: kalareach-{}={}; Path=/; HttpOnly; SameSite=Lax\r\n",
                 door.local, door.secret
             );
-            return reply(&mut tcp, "303 See Other", &headers, "").await;
+            reply(&mut tcp, "303 See Other", &headers, "").await;
+            return None;
         }
         Visit::Stranger => {
-            return reply(&mut tcp, "403 Forbidden", "", "Open this in KalaReach.").await;
+            reply(&mut tcp, "403 Forbidden", "", "Open this in KalaReach.").await;
+            return None;
         }
     }
     let reached = async {
@@ -418,14 +448,14 @@ async fn carry(shared: Arc<Shared>, door: Arc<Door>, mut tcp: TcpStream) {
             }
         }
     };
-    match reached.await {
+    match timeout(BACK, reached).await.unwrap_or(Err(None)) {
         Ok((connection, mut pipe)) => {
             let mut view = View { form: sends_a_form(&start), tcp };
             if pipe.write_all(&start).await.is_ok() {
                 let _ = tokio::io::copy_bidirectional(&mut view, &mut pipe).await;
             }
             if connection.close_reason().is_some() {
-                broke(&shared, &door, connection, view).await;
+                return broke(shared, door, connection, view).await;
             }
         }
         Err(trouble) => {
@@ -433,4 +463,5 @@ async fn carry(shared: Arc<Shared>, door: Arc<Door>, mut tcp: TcpStream) {
             reply(&mut tcp, "502 Bad Gateway", "", &text).await;
         }
     }
+    None
 }

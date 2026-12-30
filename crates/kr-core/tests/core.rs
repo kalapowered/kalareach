@@ -870,12 +870,18 @@ async fn a_page_cut_off_by_its_connection_is_told_to_the_app() {
     let waits = tokio::time::timeout(Duration::from_millis(500), open[0].read(&mut got));
     assert!(waits.await.is_err(), "closed at once");
     assert!(web.back().await);
-    // Another request on it closes it at once.
+    // Another request on it goes over the new connection: a form sent now isn't lost.
     open[0].write_all(get.as_bytes()).await.expect("sent");
-    let closed = tokio::time::timeout(Duration::from_millis(500), open[0].read(&mut got)).await;
-    assert!(matches!(closed, Ok(Ok(0) | Err(_))), "{closed:?}");
+    let mut read = 0;
+    while !got[..read].ends_with(b"half") {
+        let more = tokio::time::timeout(at_once(), open[0].read(&mut got[read..]));
+        let more = more.await.expect("carried").expect("read");
+        assert!(more > 0, "closed instead");
+        read += more;
+    }
     // One left alone closes a little after the computer is back.
-    let closed = tokio::time::timeout(at_once(), open[1].read(&mut got)).await;
+    let soon = at_once() + Duration::from_secs(3);
+    let closed = tokio::time::timeout(soon, open[1].read(&mut got)).await;
     assert!(matches!(closed, Ok(Ok(0))), "{closed:?}");
     // One connection broke, so it is told once.
     let again = tokio::time::timeout(Duration::from_millis(500), web.cut());
