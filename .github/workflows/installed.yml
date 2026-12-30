@@ -3,11 +3,14 @@
 # again. Started by hand after a release, and no part of `check`: that one runs a kr that it builds
 # itself, and release.sh has no Intel Mac to try its program on.
 #
-#   gh workflow run installed.yml
+#   gh workflow run installed.yml -f from=0.1.1283
 name: installed
 
 on:
   workflow_dispatch:
+    inputs:
+      from:
+        description: An older published version, to see it update itself. Empty for none.
 
 # One Mac at a time: GitHub gives us five at once, and `check` takes four of them.
 concurrency:
@@ -29,4 +32,5 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, sparse-checkout: release/test }
-      - run: release/test/install-mac.sh
+      - run: release/test/install-mac.sh "$FROM"
+        env: { FROM: "${{ inputs.from }}" }

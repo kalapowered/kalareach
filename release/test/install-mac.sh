@@ -4,9 +4,10 @@
 # Runs the one-line install on a Mac, timed up to the code for the phone, and checks what it
 # installed: that Apple knows the program, that it passes its own test, that launchd brings its main
 # process back, that new shells have `kr`, and that a broken or deleted `kr` still leaves a prompt.
-# Then that `kr uninstall` leaves everything as it was.
+# Then that `kr uninstall` leaves everything as it was. With an older published version it also sets
+# that one up, and times how long it takes to update itself with nobody there.
 #
-#   release/test/install-mac.sh
+#   release/test/install-mac.sh [<older version>]
 #
 # It installs and removes KalaReach for the person who runs it, and ends its processes. So it only
 # starts on GitHub or in a virtual machine, and somebody has to be logged in at the screen there.
@@ -45,6 +46,9 @@ snapshot() {
         [ ! -e "$file" ] || find "$file" -type f -exec stat -f '%Sp %N' {} \; -exec shasum -a 256 {} \; | sort
     done
 }
+known() { # program
+    codesign --verify --strict --check-notarization -R=notarized "$1" || fail "Apple doesn't know $1"
+}
 same() { # one other what
     diff "$1" "$2" >"$work/diff" || { cat "$work/diff"; fail "$3"; }
 }
@@ -52,8 +56,13 @@ same() { # one other what
 { sleep 2; printf 'exit\r'; sleep 1; } | script -q /dev/null zsh -i >/dev/null 2>&1 || :
 snapshot >"$work/before"
 
+# As long as there is no stable version, the line installs the test version.
+setup=(setup)
 version=$(curl -fsSL "$downloads/stable.txt" 2>/dev/null | head -n 1) || :
-[ -n "$version" ] || version=$(curl -fsSL "$downloads/test.txt" | head -n 1)
+if [ -z "$version" ]; then
+    setup+=(--test)
+    version=$(curl -fsSL "$downloads/test.txt" | head -n 1)
+fi
 echo "$(sw_vers -productVersion) on $(uname -m), and the published version is $version"
 
 # What the person types there: Enter, when setup asks for an email address.
@@ -75,13 +84,13 @@ until grep -q 'Code: ' "$work/install.log" 2>/dev/null; do
 done
 echo "the code shows after $((SECONDS - started)) s"
 # The person closes the window.
-kill $terminal
 touch "$work/closed"
+{ kill $terminal; wait $terminal; } 2>/dev/null || :
 
 [ "$("$kr" --version)" = "kr $version" ] || fail "it installed $("$kr" --version)"
 program=$(readlink -f "$kr")
 file -b "$program" | grep -q "$(uname -m)" || fail "the program is a $(file -b "$program")"
-codesign --verify --strict --check-notarization -R=notarized "$program" || fail "Apple doesn't know the program"
+known "$program"
 echo "$version is installed, made for $(uname -m), signed and notarised"
 said=$(KR_HOME=$work/selftest "$kr" selftest | tail -n 1)
 [ "$said" = "ok $version" ] || fail "its own test says: $said"
@@ -133,3 +142,22 @@ same "$work/before" "$work/removed" "uninstall left a difference"
 ! launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || fail "launchd still has it"
 ! pgrep -fl "$HOME/.kalareach/" || fail "that still runs"
 echo "after uninstall everything is as before"
+
+[ -n "${1:-}" ] || exit 0
+case $(uname -m) in arm64) cpu=aarch64 ;; *) cpu=x86_64 ;; esac
+curl -fsSL "$downloads/$1/kr-macos-$cpu.gz" | gzip -dc >"$work/older"
+chmod 755 "$work/older"
+known "$work/older"
+[ "$("$work/older" --version)" = "kr $1" ] || fail "$1 says it is $("$work/older" --version)"
+"$work/older" "${setup[@]}" </dev/null >/dev/null
+since=$SECONDS
+# What the main process itself runs, not only what `kr` is.
+until lsof -a -p "$(main)" -d txt -Fn 2>/dev/null | grep -q "/versions/$version/kr$"; do
+    [ $((SECONDS - since)) -lt 60 ] || fail "after a minute it is still $("$kr" --version)"
+    sleep 0.2
+done
+"$kr" status >/dev/null || fail "kr status after the update"
+echo "$1 updated itself to $version $((SECONDS - since)) s after its setup"
+"$kr" uninstall --yes
+snapshot >"$work/removed"
+same "$work/before" "$work/removed" "uninstall after the update left a difference"
