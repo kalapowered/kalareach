@@ -5,7 +5,7 @@
 
 use super::api::Api;
 use super::args::{self, Plan};
-use super::host::Host;
+use super::host::{Host, Stage};
 use super::link::{self, Down};
 use super::prepare::{self, Prepare};
 use super::proxy::Proxy;
@@ -14,7 +14,9 @@ use crate::agents::codex::sock::Listener;
 use crate::agents::codex::sys::{self, Stops, Terminal, Tree, Watch};
 use crate::agents::which::real_program;
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -22,9 +24,17 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
+use tokio::time::{sleep, timeout};
 
 /// How long the screen may take to end when asked.
 const LEAVE: Duration = Duration::from_secs(2);
+/// A start that takes longer than this is said to take its time.
+const SLOW: Duration = Duration::from_secs(2);
+/// A server that answers nothing at all for this long has stopped for good. A busy one still
+/// answers a small question within a second.
+const SILENT: Duration = Duration::from_secs(10);
+/// However it answers, its first work doesn't take longer than this.
+const LONGEST: Duration = Duration::from_secs(90);
 /// Undoes what the OpenCode screen switches on in the terminal, for a screen that we ended.
 const UNDO: &str = "\x1b[?1049l\x1b[<u\x1b[>4;0m\x1b[?2004l\x1b[?1004l\x1b[?1000l\x1b[?1002l\
 \x1b[?1003l\x1b[?1006l\x1b[?1007l\x1b[r\x1b[0 q\x1b[?25h";
@@ -45,13 +55,11 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
         let socket = link::socket(sys::group());
         // Before the runtime, which may start threads.
         let watch = sys::watch(UNDO.as_bytes(), &[&socket]);
+        crate::hub::log::start();
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
             match runtime.block_on(stand_in(&opencode, &plan, socket, watch.as_ref())) {
                 Ok(code) => return code,
-                Err(why) => {
-                    crate::hub::log::start();
-                    tracing::warn!("opencode runs without KalaReach: {why}");
-                }
+                Err(why) => tracing::warn!("opencode runs without KalaReach: {why}"),
             }
             // On Windows a read of a pipe that a slow server still holds would be waited for.
             runtime.shutdown_background();
@@ -103,28 +111,30 @@ async fn stand_in(
     let run = socket.parent().map(Path::to_path_buf).unwrap_or_default();
     let _socket = Socket(socket);
 
-    let server =
-        Server::start(opencode, &password, &here).await.ok_or("its server didn't start")?;
-    let api = |url: &str| Api::new(url, password.clone(), folder.clone());
-    let first = api(&server.url).ok_or("its server can't be reached")?;
-    if !first.guarded().await {
-        return Err("its server doesn't turn away a request without the password");
-    }
-    let info = first.get("/api/info").await.map_err(|_| "its server can't be reached")?;
-    if !info["version"].as_str().is_some_and(|version| version.starts_with("2.")) {
-        return Err("this version of OpenCode isn't one that we know");
-    }
-
     let front = TcpListener::bind("127.0.0.1:0").await.map_err(|_| "it can't listen")?;
     let address = front.local_addr().map_err(|_| "it can't listen")?;
-    let (at, server_at) = watch::channel(Some(server.address));
+    // Nothing goes to the server until it has proved to be one that answers.
+    let (at, server_at) = watch::channel(None);
     let (screen, shown) = watch::channel(None);
     let screen = Arc::new(screen);
-    let (ask, asked) = mpsc::unbounded_channel();
+    let (ask, mut asked) = mpsc::unbounded_channel();
+    let (stage, staged) = watch::channel(Stage::Quick);
+    let (told, mut heard) = mpsc::channel(1);
+    let url = format!("http://{address}");
+    let host = Host {
+        instance,
+        url: url.clone(),
+        password: password.clone(),
+        folder: folder.clone(),
+        screen: shown,
+        asked: ask,
+        stage: staged,
+        told,
+    };
+    tokio::spawn(host.run(main));
     // With the password, so never to the server's own port, which may be anybody's later.
-    let through = api(&format!("http://{address}")).ok_or("its server can't be reached")?;
+    let through = Api::new(&url, password.clone(), folder.clone()).ok_or("it can't listen")?;
     let prepare = Arc::new(Prepare::new(through.clone(), record.into()));
-    tokio::spawn(async move { prepare::clean_up(through, &run).await });
     let seen = Arc::new(AtomicBool::new(false));
     let basic = data_encoding::BASE64.encode(format!("opencode:{password}").as_bytes());
     let proxy = Proxy {
@@ -136,16 +146,44 @@ async fn stand_in(
         events: Default::default(),
     };
     tokio::spawn(proxy.run(front));
-    let url = format!("http://{address}");
-    let host = Host {
-        instance,
-        url,
-        password: password.clone(),
-        folder: folder.clone(),
-        screen: shown,
-        asked: ask,
+
+    // The person can leave while it starts, at the desk or from a phone.
+    let mut stops = Stops::new().ok_or("it can't hear signals")?;
+    let interrupted = tokio::signal::ctrl_c();
+    let server = awake(opencode, &password, &here, &folder);
+    tokio::pin!(interrupted, server);
+    let server = loop {
+        tokio::select! {
+            // Leaving counts, also when the server came up just then.
+            biased;
+            how = stops.next() => return Ok(ExitCode::from(how.code)),
+            _ = &mut interrupted => return Ok(ExitCode::from(130)),
+            Some(down) = asked.recv() => {
+                if matches!(down, Down::Quit) {
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
+            server = &mut server => break server,
+            () = sleep(SLOW), if *stage.borrow() == Stage::Quick => {
+                // Not eprintln!, which ends the process when the terminal is gone.
+                let said = "OpenCode is starting. Press Ctrl+C to stop.";
+                let _ = writeln!(std::io::stderr(), "{said}");
+                stage.send_replace(Stage::Slow);
+            }
+        }
     };
-    tokio::spawn(host.run(main));
+    let server = match server {
+        Ok(server) => server,
+        Err(why) => {
+            // The phone hears what runs here instead before our end of the link is gone.
+            stage.send_replace(Stage::Plain);
+            let _ = timeout(Duration::from_secs(2), heard.recv()).await;
+            return Err(why);
+        }
+    };
+    stage.send_replace(Stage::Up);
+    at.send_replace(Some(server.address));
+    tokio::spawn(async move { prepare::clean_up(through, &run).await });
 
     sys::end_on_panic(&SCREEN);
     let mut run = Run {
@@ -153,6 +191,7 @@ async fn stand_in(
         plan,
         password: &password,
         here: &here,
+        folder: &folder,
         address,
         shows: screen,
         server: Some(server),
@@ -162,7 +201,7 @@ async fn stand_in(
         watch,
         signalled: false,
     };
-    let code = run.screen(asked).await;
+    let code = run.screen(asked, stops).await;
     prepare.take_back().await;
     if let Some(server) = run.server {
         server.stop().await;
@@ -181,6 +220,8 @@ struct Run<'a> {
     password: &'a str,
     /// Where this was started from.
     here: &'a Path,
+    /// Where OpenCode works.
+    folder: &'a str,
     /// The proxy.
     address: std::net::SocketAddr,
     /// The conversation that the proxy takes to be on the screen.
@@ -197,6 +238,75 @@ struct Run<'a> {
     signalled: bool,
 }
 
+/// A server of ours that has done its first work. OpenCode's may stop for good while it does it
+/// and answer nothing from then on: such a one is ended and another started, twice at most.
+async fn awake(
+    opencode: &Path,
+    password: &str,
+    here: &Path,
+    folder: &str,
+) -> Result<Server, &'static str> {
+    for _ in 0..3 {
+        let server = Server::start(opencode, password, here).await;
+        // Every return from here on drops it, which ends all of it.
+        let mut server = server.ok_or("its server didn't start")?;
+        let api = Api::new(&server.url, password.to_owned(), folder.to_owned());
+        let api = api.ok_or("its server can't be reached")?;
+        if !api.guarded().await {
+            return Err("its server doesn't turn away a request without the password");
+        }
+        let info = api.get("/api/info").await.map_err(|_| "its server can't be reached")?;
+        if !info["version"].as_str().is_some_and(|version| version.starts_with("2.")) {
+            return Err("this version of OpenCode isn't one that we know");
+        }
+        let began = Instant::now();
+        if wakes(&api).await {
+            tracing::info!("OpenCode's server was ready after {:.1?}", began.elapsed());
+            return Ok(server);
+        }
+        tracing::warn!("OpenCode's server stopped answering as it started");
+        server.end();
+        server.ended().await;
+    }
+    Err("its server stops answering as it starts")
+}
+
+/// Asks for the folder's models, which is what a server does its first work for. A slow one still
+/// answers other questions meanwhile, one that has stopped answers none.
+async fn wakes(api: &Api) -> bool {
+    let began = Instant::now();
+    let models = async {
+        // Asked again if the connection broke: what counts is whether it still answers at all.
+        while !api.answers("/api/model", true, LONGEST.saturating_sub(began.elapsed())).await {
+            sleep(Duration::from_secs(1)).await;
+        }
+    };
+    let silent = async {
+        let mut heard = Instant::now();
+        while heard.elapsed() < SILENT && began.elapsed() < LONGEST {
+            sleep(Duration::from_secs(1)).await;
+            let left = SILENT.saturating_sub(heard.elapsed());
+            if api.answers("/api/info", false, left).await {
+                heard = Instant::now();
+            }
+        }
+    };
+    tokio::select! {
+        () = models => true,
+        () = silent => false,
+    }
+}
+
+/// A server that is on its way.
+type Coming<'a> = Option<Pin<Box<dyn Future<Output = Result<Server, &'static str>> + 'a>>>;
+
+async fn arrived(coming: &mut Coming<'_>) -> Result<Server, &'static str> {
+    match coming {
+        Some(coming) => coming.await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn ended(server: &mut Option<Server>) {
     match server {
         Some(server) => server.ended().await,
@@ -204,12 +314,16 @@ async fn ended(server: &mut Option<Server>) {
     }
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
     /// Runs the OpenCode screen until the person leaves it. Gives its exit code, or nothing if it
     /// couldn't be started at all.
-    async fn screen(&mut self, mut asked: mpsc::UnboundedReceiver<Down>) -> Option<u8> {
+    async fn screen(
+        &mut self,
+        mut asked: mpsc::UnboundedReceiver<Down>,
+        mut stops: Stops,
+    ) -> Option<u8> {
         let saved = Terminal::save();
-        let mut stops = Stops::new()?;
+        let mut coming: Coming<'a> = None;
         let mut words = self.plan.first.clone();
         let watch = self.watch;
         let running = |process| {
@@ -240,15 +354,20 @@ impl Run<'_> {
                         return code.or_else(|| sys::killed_by(&status)).or(Some(1));
                     }
                     // The screen waits for a server at the same place and goes on.
-                    () = ended(&mut self.server) => {
-                        if !self.again().await {
+                    () = ended(&mut self.server) => coming = self.again(),
+                    server = arrived(&mut coming) => {
+                        coming = None;
+                        let Ok(server) = server else {
                             sys::stop(&mut screen, process, &mut tree, LEAVE).await;
                             running(0);
                             saved.undo(UNDO);
-                            eprintln!("OpenCode's server stopped and didn't start again. Type \
-                                opencode to go on.");
+                            let _ = writeln!(std::io::stderr(), "OpenCode's server stopped and \
+                                didn't start again. Type opencode to go on.");
                             return Some(1);
-                        }
+                        };
+                        let _ = self.at.send(Some(server.address));
+                        self.prepare.restarted().await;
+                        self.server = Some(server);
                     }
                     Some(down) = asked.recv() => match down {
                         Down::Show { session } => break session,
@@ -282,27 +401,22 @@ impl Run<'_> {
         }
     }
 
-    /// Starts the server again after it ended by itself, a few times a minute at most. False when
-    /// there is none to go on with.
-    async fn again(&mut self) -> bool {
+    /// Starts the server again after it ended by itself, a few times a minute at most. The person
+    /// is heard while it comes.
+    fn again(&mut self) -> Coming<'a> {
         // Nothing with the password goes to the old port, which is free for anybody now.
         let _ = self.at.send(None);
         self.server = None;
         self.restarted.retain(|at| at.elapsed() < Duration::from_secs(60));
-        if self.restarted.len() >= 3 {
-            return false;
-        }
+        let often = self.restarted.len() >= 3;
         self.restarted.push(Instant::now());
-        let Some(server) = Server::start(self.opencode, self.password, self.here).await else {
-            return false;
-        };
-        let api = Api::new(&server.url, self.password.to_owned(), String::new());
-        if !matches!(api, Some(api) if api.guarded().await) {
-            return false;
-        }
-        let _ = self.at.send(Some(server.address));
-        self.prepare.restarted().await;
-        self.server = Some(server);
-        true
+        let (opencode, password, here, folder) =
+            (self.opencode, self.password, self.here, self.folder);
+        Some(Box::pin(async move {
+            if often {
+                return Err("its server keeps stopping");
+            }
+            awake(opencode, password, here, folder).await
+        }))
     }
 }

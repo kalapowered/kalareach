@@ -1183,7 +1183,8 @@ impl Task {
             self.unconnected = 0;
         }
         // A Codex that turns out not to answer gives its place to its screen.
-        let unreached = self.unconnected != 0 && matches!(self.over, Some(Front::Codex(_)));
+        let unreached = self.unconnected != 0
+            && matches!(self.over, Some(Front::Codex(_) | Front::OpenCode(_)));
         let same = !unreached && program == self.program && kept.is_none_or(|kept| kept == pid);
         if same && (full_screen == self.full_screen || self.is_agent()) {
             self.full_screen = full_screen;

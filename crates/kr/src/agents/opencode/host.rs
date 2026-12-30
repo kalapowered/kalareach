@@ -19,6 +19,20 @@ pub struct Host {
     pub screen: watch::Receiver<Option<String>>,
     /// What the main process asks for the screen.
     pub asked: mpsc::UnboundedSender<Down>,
+    pub stage: watch::Receiver<Stage>,
+    /// Told once the main process has been told that plain OpenCode runs.
+    pub told: mpsc::Sender<()>,
+}
+
+/// Where the start stands.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stage {
+    Quick,
+    /// It takes its time.
+    Slow,
+    Up,
+    /// Given up: plain OpenCode takes over.
+    Plain,
 }
 
 impl Host {
@@ -45,6 +59,11 @@ impl Host {
             quits: true,
         });
         self.screen.mark_changed();
+        // A main process that connects late still hears where the start stands.
+        let stage = *self.stage.borrow();
+        if matches!(stage, Stage::Slow | Stage::Plain) {
+            self.stage.mark_changed();
+        }
         loop {
             if let Some(up) = up.take() {
                 let Ok(mut line) = serde_json::to_string(&up) else { continue };
@@ -52,8 +71,19 @@ impl Host {
                 if write.write_all(line.as_bytes()).await.is_err() {
                     return;
                 }
+                if matches!(up, Up::Plain) {
+                    let _ = self.told.try_send(());
+                }
             }
             tokio::select! {
+                Ok(()) = self.stage.changed() => {
+                    up = match *self.stage.borrow_and_update() {
+                        Stage::Quick => None,
+                        Stage::Slow => Some(Up::Starting),
+                        Stage::Up => Some(Up::Ready),
+                        Stage::Plain => Some(Up::Plain),
+                    };
+                }
                 changed = self.screen.changed() => {
                     if changed.is_err() {
                         return;

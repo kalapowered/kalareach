@@ -27,6 +27,8 @@ pub struct State {
     pub came: u64,
     /// The server, once `kr opencode` has said where it is.
     pub api: Option<Api>,
+    /// It is not up yet: all there is to do is to stop.
+    pub starting: bool,
     /// To that `kr opencode`.
     pub out: Option<mpsc::Sender<Down>>,
     /// It takes `Down::Quit`.

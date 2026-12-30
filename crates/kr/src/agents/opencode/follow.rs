@@ -79,6 +79,8 @@ struct Follow {
     cx: Cx,
     shared: Arc<Shared>,
     api: Option<Api>,
+    /// `kr opencode` gave up, and there is nothing more to follow here.
+    plain: bool,
     /// The conversation on the screen, or the one that is about to be.
     wanted: Option<String>,
     /// Another conversation was shown before, so the next one starts with a note.
@@ -129,6 +131,7 @@ pub async fn follow(
         cx,
         shared,
         api: None,
+        plain: false,
         wanted: None,
         switched: 0,
         note: false,
@@ -171,7 +174,12 @@ pub async fn follow(
         loop {
             tokio::select! {
                 line = lines.next_line() => match line {
-                    Ok(Some(line)) => follow.up(&line),
+                    Ok(Some(line)) => {
+                        follow.up(&line);
+                        if follow.plain {
+                            break;
+                        }
+                    }
                     _ => break,
                 },
                 Some(news) = inbox.recv() => follow.news(news),
@@ -185,7 +193,12 @@ pub async fn follow(
         }
         follow.disconnected();
         follow.card.withdraw();
+        if follow.plain {
+            break;
+        }
     }
+    // Where plain OpenCode runs, `kr opencode` can stay as the program in front, as on Windows.
+    follow.cx.unconnected(group).await;
 }
 
 async fn at(when: Option<Instant>) {
@@ -240,11 +253,52 @@ impl Follow {
                 self.listening = Some(self.tasks.spawn(listen(api, self.news.clone())));
             }
             Ok(Up::Screen { session }) => self.screen(session),
+            Ok(Up::Starting) => self.starting(),
+            Ok(Up::Ready) => self.started(),
+            Ok(Up::Plain) => self.gave_up(),
             Ok(Up::Unknown) | Err(_) => {}
         }
     }
 
+    /// The server takes its time: the phone says so, with a button that stops it.
+    fn starting(&mut self) {
+        self.shared.state().starting = true;
+        self.cx.line("OpenCode is starting");
+        self.cx.commands(palette::starting());
+        self.note_start("OpenCode is starting.");
+    }
+
+    fn note_start(&mut self, words: &str) {
+        let what = What::Note { text: words.to_owned(), bad: false };
+        self.cx.put(format!("start-{}", self.turns.instance), what);
+    }
+
+    /// A start that was said to take its time is over.
+    fn started(&mut self) {
+        if std::mem::take(&mut self.shared.state().starting) {
+            self.cx.line("");
+            self.publish();
+            self.note_start("OpenCode took a while to start.");
+        }
+    }
+
+    /// Our part gave up, and plain OpenCode runs in its place.
+    fn gave_up(&mut self) {
+        self.plain = true;
+        self.shared.state().starting = false;
+        self.cx.line("");
+        self.cx.commands(Vec::new());
+        self.note_start(
+            "OpenCode runs without KalaReach's view this time. Starting it again may help.",
+        );
+    }
+
     fn disconnected(&mut self) {
+        if std::mem::take(&mut self.shared.state().starting) {
+            self.cx.line("");
+            self.cx.commands(Vec::new());
+            self.note_start("OpenCode was stopped before it started.");
+        }
         let mut state = self.shared.state();
         state.api = None;
         state.out = None;
@@ -324,6 +378,7 @@ impl Follow {
 
     /// The events start again here, so what they would have told us is read once.
     fn open(&mut self) {
+        self.started();
         if let Some(api) = self.api.clone() {
             self.turns.folder = self.folder();
             self.turns.reload(api);
@@ -842,6 +897,10 @@ impl Follow {
 
     /// Sends the palette and whether words can wait in a queue.
     fn publish(&mut self) {
+        // While it starts, what starting() put there stays.
+        if self.shared.state().starting {
+            return;
+        }
         // Stop and the queue are about the conversation on the screen, not one in another tab.
         let (session, agent, model, working, quits) = {
             let state = self.shared.state();

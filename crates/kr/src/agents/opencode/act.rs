@@ -35,7 +35,11 @@ fn failed(refused: Refused) -> Got {
 }
 
 fn api(shared: &Shared) -> Result<Api, Got> {
-    shared.state().api.clone().ok_or_else(gone)
+    let state = shared.state();
+    if state.starting {
+        return Err(no(Why::NotNow, "OpenCode is still starting."));
+    }
+    state.api.clone().ok_or_else(gone)
 }
 
 /// Has `kr opencode` end its screen. Nothing is typed, because a half-written line or an open box at

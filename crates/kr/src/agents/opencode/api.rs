@@ -94,6 +94,12 @@ impl Api {
         answer.is_ok_and(|answer| matches!(answer.status().as_u16(), 401 | 403))
     }
 
+    /// Whether any answer comes within this long. `here` asks for the folder.
+    pub async fn answers(&self, path: &str, here: bool, within: Duration) -> bool {
+        let request = self.request(Method::GET, self.url(path, here)).timeout(within);
+        request.send().await.is_ok()
+    }
+
     /// The same server, asked about another folder.
     pub fn in_folder(&self, folder: &str) -> Api {
         Api { folder: folder.to_owned(), ..self.clone() }

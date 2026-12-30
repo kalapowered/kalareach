@@ -18,11 +18,40 @@ const READY: Duration = Duration::from_secs(30);
 /// How long it may take to end once its input is closed.
 const LEAVE: Duration = Duration::from_secs(2);
 
-pub struct Server {
+/// The server's process, and with it all that it started. One that is dropped while it still runs
+/// is given up on, and all of it ends.
+struct Process {
     child: Child,
     /// The job that it and all it starts are in, so that they end together.
     #[cfg(windows)]
     tree: sys::Tree,
+}
+
+impl Process {
+    fn end(&mut self) {
+        #[cfg(unix)]
+        if let Some(group) = self.child.id() {
+            // SAFETY: the server leads a process group of its own.
+            unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
+        }
+        #[cfg(windows)]
+        self.tree.end();
+        // Also where there is no job to end it with.
+        let _ = self.child.start_kill();
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // One that ended when it was asked to leaves what it started running.
+        if self.child.id().is_some() {
+            self.end();
+        }
+    }
+}
+
+pub struct Server {
+    process: Process,
     input: Option<ChildStdin>,
     /// "http://127.0.0.1:4096".
     pub url: String,
@@ -54,11 +83,14 @@ impl Server {
         }
         #[cfg(windows)]
         sys::apart(&mut command);
-        let mut child = command.spawn().ok()?;
-        #[cfg(windows)]
-        let tree = sys::Tree::of(&child);
-        let input = child.stdin.take();
-        let mut output = BufReader::new(child.stdout.take()?).lines();
+        let child = command.spawn().ok()?;
+        let mut process = Process {
+            #[cfg(windows)]
+            tree: sys::Tree::of(&child),
+            child,
+        };
+        let input = process.child.stdin.take();
+        let mut output = BufReader::new(process.child.stdout.take()?).lines();
         let said = async {
             loop {
                 let line = output.next_line().await.ok()??;
@@ -72,41 +104,33 @@ impl Server {
         let Ok(Some(url)) = timeout(READY, said).await else {
             // Asked to end before it is made to: it may be in the middle of moving its data.
             drop(input);
-            let _ = timeout(LEAVE, child.wait()).await;
+            let _ = timeout(LEAVE, process.child.wait()).await;
             return None;
         };
         let address = url.strip_prefix("http://")?.trim_end_matches('/').to_socket_addrs();
         let address = address.ok()?.find(|address| address.ip().is_loopback())?;
         // So that it never waits for somebody to read what else it says.
         tokio::spawn(async move { while let Ok(Some(_)) = output.next_line().await {} });
-        Some(Server {
-            child,
-            #[cfg(windows)]
-            tree,
-            input,
-            url,
-            address,
-        })
+        Some(Server { process, input, url, address })
     }
 
     /// Ends when the server has.
     pub async fn ended(&mut self) {
-        let _ = self.child.wait().await;
+        let _ = self.process.child.wait().await;
+    }
+
+    /// Ends it at once and with all that it started, for one that is given up on.
+    pub fn end(&mut self) {
+        self.process.end();
     }
 
     pub async fn stop(mut self) {
         drop(self.input.take());
-        if timeout(LEAVE, self.child.wait()).await.is_err() {
-            #[cfg(unix)]
-            if let Some(group) = self.child.id() {
-                // SAFETY: the server leads a process group of its own.
-                unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
-            }
-            #[cfg(windows)]
-            self.tree.end();
+        if timeout(LEAVE, self.process.child.wait()).await.is_err() {
+            self.process.end();
         }
         // It ended when it was asked to, so what it left running stays.
         #[cfg(windows)]
-        self.tree.leave();
+        self.process.tree.leave();
     }
 }

@@ -33,6 +33,12 @@ pub enum Up {
     },
     /// Another conversation is on the screen.
     Screen { session: String },
+    /// The server is taking its time, so nothing can be done with it yet but to stop.
+    Starting,
+    /// The server is up.
+    Ready,
+    /// Our part gave up: plain OpenCode runs here from now on.
+    Plain,
     #[serde(other)]
     Unknown,
 }
