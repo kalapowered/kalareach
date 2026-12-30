@@ -63,10 +63,9 @@ jobs:
       - if: runner.os == 'macOS'
         run: sudo chsh -s /bin/zsh "$USER"
       # Tests of a list that the shell opens and of tmux panes do nothing where fzf or tmux is missing.
+      # Linux only: on the Intel Mac, Homebrew builds both from source, which takes many minutes.
       - if: matrix.do == 'test' && runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf tmux
-      - if: matrix.do == 'integration-tests'
-        run: for t in fzf tmux; do command -v $t || brew install $t; done
       - if: matrix.do == 'test'
         timeout-minutes: 15
         run: cargo test --workspace --locked --no-fail-fast
