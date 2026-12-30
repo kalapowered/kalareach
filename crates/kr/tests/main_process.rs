@@ -2320,9 +2320,15 @@ fn what_waited_for_a_claude_code_that_has_ended_may_have_arrived() {
     let _main = Main::start(&claude.home);
     let note = "This message may not have arrived. Look before you send it again.";
     claude.until_shown("a note", note);
+    std::thread::sleep(Duration::from_secs(1));
     let shown = claude.shown();
-    let row = shown.iter().find(|item| item["what"]["text"] == "and the docs").unwrap();
-    assert_eq!((&row["what"]["queued"], &row["what"]["held"]), (&json!(false), &json!(false)));
+    let says = |text: &str| -> Vec<_> {
+        shown.iter().map(|item| &item["what"]).filter(|what| what["text"] == text).collect()
+    };
+    assert_eq!(says(note).len(), 1, "{shown:?}");
+    let rows = says("and the docs");
+    assert_eq!(rows.len(), 1, "{shown:?}");
+    assert_eq!((&rows[0]["queued"], &rows[0]["held"]), (&json!(false), &json!(false)));
 }
 
 /// It is only suspended meanwhile. What it took is still in it, so nobody is asked to send that
