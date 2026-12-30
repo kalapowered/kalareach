@@ -14,6 +14,16 @@ const LINE: usize = 16 * 1024;
 /// A plan can be approved with edits going through from then on.
 const EDITS: &str = "edits";
 
+/// What a plain Allow on a plan leads to, from the mode that was on before it. Auto can't be set
+/// by a hook: Claude Code then takes a yes for "accept edits".
+pub fn after_plan(back: &str) -> &'static str {
+    match back {
+        "acceptEdits" | "auto" => "Allow: then it changes files without asking.",
+        "bypassPermissions" => "Allow: then it does everything without asking.",
+        _ => "Allow: then it asks before each change.",
+    }
+}
+
 pub fn what(tool: &str, input: &Value, suggestions: &Value) -> AskWhat {
     if tool == "AskUserQuestion" {
         return AskWhat::Question { questions: questions(input) };
@@ -290,6 +300,8 @@ mod tests {
             out["hookSpecificOutput"]["decision"]["updatedPermissions"][0]["mode"].clone()
         };
         assert_eq!(mode(None, "auto"), Value::Null);
+        assert!(after_plan("auto").contains("without asking"));
+        assert!(after_plan("").contains("asks before"));
         assert_eq!(mode(None, ""), "default");
         assert_eq!(mode(None, "default"), "default");
         assert_eq!(mode(Some("edits"), "default"), "acceptEdits");

@@ -28,6 +28,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::sleep_until;
 
+/// The one of the two modes that asks more. An empty one is not known.
+fn stricter<'a>(one: &'a str, other: &'a str) -> &'a str {
+    let loose = |mode: &str| match mode {
+        "bypassPermissions" => 3,
+        "auto" => 2,
+        "acceptEdits" => 1,
+        _ => 0,
+    };
+    if one.is_empty() || loose(other) < loose(one) { other } else { one }
+}
+
 /// How often it looks for new lines in the transcript, and every how many of those looks at all the
 /// rest.
 const LOOK: Duration = Duration::from_millis(150);
@@ -42,6 +53,8 @@ const BUSY: Duration = Duration::from_secs(3);
 const REST: Duration = Duration::from_millis(5100);
 /// A Claude Code that has just started is timed: it may wait for a key, or never say anything.
 const SETTLING: Duration = Duration::from_secs(20);
+/// A mode that stayed this long was chosen. Shift+Tab goes through others on its way round.
+const CHOSEN: Duration = Duration::from_secs(2);
 /// How much of the end of a long transcript is read when it is opened.
 const TAIL: u64 = 4 * 1024 * 1024;
 /// How many items of an earlier conversation are shown.
@@ -91,7 +104,11 @@ pub enum Msg {
 }
 
 pub enum Changed {
-    Mode(String),
+    /// A phone picked `to` while `from` was on.
+    Mode {
+        from: &'static str,
+        to: String,
+    },
     Model {
         full: String,
         name: String,
@@ -185,6 +202,9 @@ pub struct Follow {
     pub(super) mode: String,
     /// The mode that the last plan was made from, which a plain yes to it goes back to.
     pub(super) before_plan: String,
+    /// The last mode other than plan that was chosen, and since when `mode` is on.
+    chosen_mode: String,
+    mode_since: Instant,
     /// The screen alone says that Claude Code works: it summarises the conversation at rest.
     pub(super) summarising: bool,
     pub(super) bypass: bool,
@@ -239,6 +259,8 @@ impl Follow {
             effort: String::new(),
             mode: String::new(),
             before_plan: String::new(),
+            chosen_mode: String::new(),
+            mode_since: Instant::now(),
             summarising: false,
             bypass: false,
             catalog: Catalog::default(),
@@ -488,12 +510,32 @@ impl Follow {
         if mode == self.mode {
             return false;
         }
+        if self.mode != "plan" && self.mode_since.elapsed() >= CHOSEN {
+            self.chosen_mode.clone_from(&self.mode);
+        }
+        // Where two could be the mode that was on, a plan goes back to the one that asks more.
         if mode == "plan" {
-            self.before_plan = std::mem::take(&mut self.mode);
+            self.before_plan = stricter(&self.chosen_mode, &self.mode).to_owned();
         }
         mode.clone_into(&mut self.mode);
+        self.mode_since = Instant::now();
         self.bypass |= mode == "bypassPermissions";
         true
+    }
+
+    /// A picker of the phone left `from` for `to`. What the footer showed on the way counts for
+    /// nothing, and nor does what the hooks and the screen said of `to` before this.
+    pub(super) fn picked_mode(&mut self, from: &str, to: String) {
+        if from != "plan" {
+            let chosen = if to == "plan" { from } else { &to };
+            chosen.clone_into(&mut self.chosen_mode);
+            if to == "plan" {
+                from.clone_into(&mut self.before_plan);
+            }
+        }
+        self.bypass |= to == "bypassPermissions";
+        self.mode = to;
+        self.mode_since = Instant::now();
     }
 
     fn ask_catalog(&self, folder: PathBuf) {

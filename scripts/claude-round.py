@@ -628,6 +628,44 @@ def plan(r):
     check(any(i["what"]["is"] == "plan" for i in r.items()), "the plan in the conversation")
 
 
+def plan_back(r):
+    """A plain yes to a plan goes back to the mode that was on when Plan was picked, and never to one
+    that asks less."""
+    def on(words):
+        r.wait(words, lambda: words in "".join(r.footer().split()), 15)
+        time.sleep(1)
+
+    def pick(mode, words):
+        r.run("claude/mode", mode)
+        on(words)
+
+    def plan_then_write(name):
+        ask = r.ask_for(f"Plan to create {name} holding the word hi. Keep the plan to one line and "
+                        "present it at once, without exploring.")
+        check("asks before each change" in ask["what"]["detail"], ask["what"])
+        check(r.answer(ask, **{"is": "allow"})["got"] == "done", "approve")
+        again = r.wait("the change asks", lambda: [a for a in r.asks() if a["id"] != ask["id"]], 60)[0]
+        check(again["what"]["is"] == "permission", again["what"])
+        r.answer(again, **{"is": "allow"})
+        r.finished()
+
+    r.say("Reply with the word HELLO.")
+    r.finished()
+    # An earlier plan, out of "accept edits", leaves nothing for a later one.
+    pick("acceptEdits", "accepteditson")
+    pick("plan", "planmodeon")
+    pick("default", "manualmodeon")
+    pick("plan", "planmodeon")
+    plan_then_write("back-one.txt")
+    # Shift+Tab at the desk goes through "accept edits" on its way to the plan.
+    on("manualmodeon")
+    time.sleep(3)
+    r.desk("shift+tab")
+    r.desk("shift+tab")
+    on("planmodeon")
+    plan_then_write("back-two.txt")
+
+
 def edits(r):
     """A new file and a change of it, each with its lines."""
     mark = r.place()
@@ -1500,7 +1538,7 @@ def quit(r):
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
-         question, edits, background_ask, made_files, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
+         question, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
          own_command, printed, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
          autocompact_notice, killed_midway, quit]
 

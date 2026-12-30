@@ -45,7 +45,9 @@ impl Follow {
         self.watch_summary(&rows);
         self.watch_shown();
         self.watch_rest();
-        if let Some(mode) = screen::mode(&rows)
+        // While a picker goes round the modes, the footer shows those on the way.
+        if self.keyboard.try_lock().is_ok()
+            && let Some(mode) = screen::mode(&rows)
             && self.set_mode(mode)
         {
             self.palette();

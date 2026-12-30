@@ -194,8 +194,8 @@ impl Follow {
         }
         let (screen, mode) = (self.screen.clone(), mode.to_owned());
         self.pick("mode", done, move |cx, _| async move {
-            drive::mode(&cx, &screen, &mode).await?;
-            Some(Changed::Mode(mode))
+            let from = drive::mode(&cx, &screen, &mode).await?;
+            Some(Changed::Mode { from, to: mode })
         })
     }
 
@@ -264,7 +264,7 @@ impl Follow {
 
     pub(super) fn changed(&mut self, changed: Changed) {
         match changed {
-            Changed::Mode(mode) => self.mode = mode,
+            Changed::Mode { from, to } => self.picked_mode(from, to),
             Changed::Model { full, name } => {
                 self.model = full;
                 self.note(format!("Model: {name}"));

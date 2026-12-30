@@ -6,7 +6,7 @@
 use super::ask;
 use super::follow::{Follow, Msg};
 use crate::hub::{AskTicket, Cx, HookReply, Reply, now};
-use kr_wire::What;
+use kr_wire::{AskWhat, What};
 use serde_json::Value;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -66,7 +66,12 @@ impl Follow {
         // In full, from where Claude Code is now: a `cd` moves it away from the session's folder.
         let mut files = ask::files(&tool, &input, event["cwd"].as_str().unwrap_or_default());
         let shown = ask::shown(&tool, &input, &mut files);
-        let what = ask::what(&tool, &shown, &suggestions);
+        let mut what = ask::what(&tool, &shown, &suggestions);
+        if tool == "ExitPlanMode"
+            && let AskWhat::Permission { detail, .. } = &mut what
+        {
+            *detail = format!("{}\n\n{detail}", ask::after_plan(&self.before_plan));
+        }
         let (title, detail) = ask::headline(&what);
         // Claude Code can write the plan before this one into its transcript's line for the call.
         if tool == "ExitPlanMode"

@@ -39,12 +39,13 @@ async fn press(cx: &Cx, screen: &Screen, key: &[u8]) -> Option<()> {
     Some(())
 }
 
-/// Goes round the modes until the footer shows the one that is wanted.
-pub async fn mode(cx: &Cx, screen: &Screen, want: &str) -> Option<()> {
-    let mut now = seen(screen, screen::mode).await?;
+/// Goes round the modes until the footer shows the one that is wanted. Gives the one that was on.
+pub async fn mode(cx: &Cx, screen: &Screen, want: &str) -> Option<&'static str> {
+    let from = seen(screen, screen::mode).await?;
+    let mut now = from;
     for _ in 0..screen::MODES.len() {
         if now == want {
-            return Some(());
+            return Some(from);
         }
         press(cx, screen, SHIFT_TAB).await?;
         now = seen(screen, |rows| screen::mode(rows).filter(|mode| *mode != now)).await?;
