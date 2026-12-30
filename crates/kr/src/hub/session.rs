@@ -1319,13 +1319,12 @@ impl Task {
                         live.untouched = false;
                     });
                     self.await_slow(&split);
-                    let command_line = line.clone();
                     let front = self.number;
                     self.command =
                         Some(Running { line, since: Instant::now(), interactive: false, front });
                     self.tries = 3;
                     self.asked_no_more();
-                    self.explain_folders(command_line, false);
+                    self.explain_folders(&split, false);
                     self.covered = self.over.is_some() && !self.early;
                     // A retry that waits for the command before this one is too late for this one.
                     self.look = None;
@@ -1360,7 +1359,7 @@ impl Task {
                         let failed = !stopped && exit.is_some_and(|exit| exit != 0);
                         self.command_ended(&command, failed, stopped);
                         if failed {
-                            self.explain_folders(command.line, true);
+                            self.explain_folders(&self.reads().split(&command.line), true);
                         }
                     }
                     // Its program is gone, and a phone that acts now has to mean the shell.
@@ -1422,11 +1421,11 @@ impl Task {
 
     /// A command in a session that `kr` started can wait for, or be refused by, a question that
     /// macOS puts to `kr`. Then the conversation says so.
-    fn explain_folders(&self, line: String, failed: bool) {
+    fn explain_folders(&self, line: &Split, failed: bool) {
         let Some(info) = self.by_kr.then(|| self.cx.info()).flatten() else { return };
-        let cx = self.cx.clone();
+        let (cx, words) = (self.cx.clone(), line.names());
         tokio::spawn(async move {
-            if let Some(text) = system::why_no_folder(info.folder.as_ref(), &line, failed).await {
+            if let Some(text) = system::why_no_folder(info.folder.as_ref(), words, failed).await {
                 cx.put(format!("folder-{}", now()), What::Note { text, bad: false });
             }
         });

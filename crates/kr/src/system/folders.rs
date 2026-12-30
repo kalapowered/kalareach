@@ -38,15 +38,15 @@ pub async fn ask_for_folders() -> bool {
         && access(USUAL.map(|name| paths::home().join(name)).to_vec()).await == Access::Asking
 }
 
-/// Why a command waits or failed: it runs in, or names, a place that `kr` may not open. `failed`
-/// says which of the two it is.
-pub async fn why_no_folder(folder: &Path, line: &str, failed: bool) -> Option<String> {
+/// Why a command waits or failed: it runs in, or one of its words names, a place that `kr` may not
+/// open. `failed` says which of the two it is.
+pub async fn why_no_folder(folder: &Path, words: Vec<String>, failed: bool) -> Option<String> {
     if !cfg!(target_os = "macos") {
         return None;
     }
     // Looking for them reads the disk, and a disk on a server may not answer.
-    let (folder, line) = (folder.to_path_buf(), line.to_owned());
-    let places = aside(move || places(&paths::home(), &folder, &line)).await?;
+    let folder = folder.to_path_buf();
+    let places = aside(move || places(&paths::home(), &folder, &words)).await?;
     for (place, name) in places {
         match access(vec![place]).await {
             Access::Asking if !failed => {
@@ -103,10 +103,10 @@ async fn access(folders: Vec<PathBuf>) -> Access {
 }
 
 /// The places that macOS asks about which a command reaches for, each with what to call it.
-fn places(home: &Path, folder: &Path, line: &str) -> Vec<(PathBuf, String)> {
-    let words = line.split([' ', '\t', ';', '|', '&', '<', '>', '(', ')', '=']);
+fn places(home: &Path, folder: &Path, words: &[String]) -> Vec<(PathBuf, String)> {
+    // `--file=~/a`.
+    let words = words.iter().flat_map(|word| word.split('='));
     let named = words.filter_map(|word| {
-        let word = word.trim_matches(['"', '\'']);
         let under_home = ["~", "$HOME", "${HOME}"].iter().find_map(|start| {
             let rest = word.strip_prefix(start)?;
             (rest.is_empty() || rest.starts_with('/'))
@@ -173,12 +173,14 @@ fn resolved(path: &Path) -> PathBuf {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::shells::Shell;
 
     #[test]
     fn finds_the_places_that_a_command_reaches_for() {
         let home = Path::new("/Users/riley");
         let named = |folder: &str, line: &str| {
-            places(home, Path::new(folder), line).into_iter().map(|p| p.1).collect::<Vec<_>>()
+            let words = Shell::reading("sh").split(line).names();
+            places(home, Path::new(folder), &words).into_iter().map(|p| p.1).collect::<Vec<_>>()
         };
         assert_eq!(
             named("/Users/riley", "ls ~/Desktop 'Documents/a'"),
@@ -186,6 +188,10 @@ mod tests {
         );
         assert_eq!(named("/Users/riley/Downloads/x", "make"), ["your Downloads folder"]);
         assert_eq!(named("/Users/riley/Documents", "cd .."), ["your Documents folder"]);
+        assert_eq!(
+            named("/Users/riley", r#"sort --output=~/Desktop/a\ b <"$HOME/Downloads/c d" 2>&1"#),
+            ["your Desktop folder", "your Downloads folder"]
+        );
         assert!(named("/Users/riley", "git status -s").is_empty());
         assert!(named("/tmp", "cat ../Users/nobody/Desktop").is_empty());
     }

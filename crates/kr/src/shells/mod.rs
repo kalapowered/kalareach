@@ -33,12 +33,19 @@ pub struct Split {
     /// False where only the shell can tell what a word becomes, as with `$NAME`. What stands
     /// before a program doesn't count.
     pub sure: bool,
+    /// What `<` and `>` read from and write to.
+    pub files: Vec<String>,
 }
 
 impl Split {
     /// The names of its programs, with a space between them.
     pub fn programs(&self) -> String {
         self.commands.iter().filter_map(Words::name).collect::<Vec<_>>().join(" ")
+    }
+
+    /// Everything in it that can name a file.
+    pub fn names(&self) -> Vec<String> {
+        self.commands.iter().flat_map(|it| &it.words).chain(&self.files).cloned().collect()
     }
 }
 
@@ -238,11 +245,12 @@ impl Shell {
     pub fn split(&self, line: &str) -> Split {
         let call = Call::Split { shell: self.kind.clone(), line: line.to_owned() };
         match self.ask(call) {
-            Some(Answer::Split { commands, sure }) => Split { commands, sure },
+            Some(Answer::Split { commands, sure, files }) => Split { commands, sure, files },
             // The program that it starts is still told by its first word.
             _ => {
                 let words = line.split_whitespace().map(str::to_owned).collect();
-                Split { commands: vec![Words { words, program: Some(0) }], sure: false }
+                let commands = vec![Words { words, program: Some(0) }];
+                Split { commands, ..Split::default() }
             }
         }
     }
