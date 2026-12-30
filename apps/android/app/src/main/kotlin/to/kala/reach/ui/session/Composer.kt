@@ -36,7 +36,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -50,9 +49,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,14 +61,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.withContext
 import to.kala.reach.R
 import to.kala.reach.design.ButtonKind
@@ -158,8 +152,7 @@ fun Composer(
     val choice = canQueue && content && open
     val p = kala
     val context = LocalContext.current
-    val field = rememberSaveable(store.ref, saver = cursor(store)) { TextFieldState(store.draft) }
-    Sync(store, field)
+    val field = store.words
     val session = store.session
     LaunchedEffect(store, store.draft.isEmpty(), store.files.isEmpty(), ready, coming, session?.app, session?.isAgent) {
         store.noteDraft(ready, coming)
@@ -246,23 +239,6 @@ fun Composer(
                 )
             }
         }
-    }
-}
-
-/** Keeps where the cursor stands. The words are the store's, which outlives the screen. */
-private fun cursor(store: ConversationStore) = Saver<TextFieldState, Int>(
-    save = { it.selection.end },
-    restore = { TextFieldState(store.draft, TextRange(it.coerceAtMost(store.draft.length))) },
-)
-
-/** Keeps the field and the draft the same: the draft outlives the screen. */
-@Composable
-private fun Sync(store: ConversationStore, field: TextFieldState) {
-    LaunchedEffect(store, field) {
-        snapshotFlow { field.text.toString() }.drop(1).collect { if (it != store.draft) store.draft = it }
-    }
-    LaunchedEffect(store, field) {
-        snapshotFlow { store.draft }.collect { if (it != field.text.toString()) field.setTextAndPlaceCursorAtEnd(it) }
     }
 }
 

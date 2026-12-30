@@ -4,6 +4,8 @@
 
 package to.kala.reach.model
 
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -90,8 +92,16 @@ class ConversationStore(
         }
     }
 
-    /** What the person is writing. It stays when they leave and come back. */
-    var draft by mutableStateOf("")
+    /**
+     * What the person is writing, as the field has it. It stays when they leave and come back. There is no
+     * second copy: on a busy phone that would be some letters behind when Send is tapped.
+     */
+    val words = TextFieldState()
+    var draft: String
+        get() = words.text.toString()
+        private set(text) {
+            if (text != draft) words.setTextAndPlaceCursorAtEnd(text)
+        }
     val files = mutableStateListOf<PendingFile>()
     private val transfers = HashMap<String, TransferRelay>()
 
