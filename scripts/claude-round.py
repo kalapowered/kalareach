@@ -1253,7 +1253,9 @@ def dialogs(r):
         def found():
             for ask in r.asks():
                 if ask["what"]["is"] == "in_terminal" and ask["what"].get("rows"):
-                    shown = "".join("".join(ask["what"]["rows"]).split()).lower()
+                    # What a card asks may stand in its title and no longer in its rows.
+                    said = [ask["what"].get("text", ""), *ask["what"]["rows"]]
+                    shown = "".join("".join(said).split()).lower()
                     if words in shown:
                         return ask
         try:
