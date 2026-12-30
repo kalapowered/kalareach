@@ -50,7 +50,7 @@ struct CommandRow: View {
             .disabled(commands.onItsWay != nil)
             Button {
                 commands.reload()
-                commands.listOpen = true
+                commands.openList()
             } label: {
                 Image(systemName: "square.grid.2x2")
                     .font(.system(size: 16, weight: .semibold))

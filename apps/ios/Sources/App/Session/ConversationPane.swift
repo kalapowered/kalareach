@@ -69,11 +69,6 @@ struct ConversationPane: View {
         .onChange(of: store.sending.count) { old, new in if new > old { acted += 1 } }
         .onChange(of: commands?.pressed) { _, _ in acted += 1 }
         .onChange(of: visible) { _, visible in if !visible { typing = false } }
-        // The bar keeps the keyboard otherwise: it would cover the list of commands, and what is typed
-        // for a box that asks for a line would go into the bar behind it.
-        .onChange(of: commands.map { $0.listOpen || $0.filling != nil }) { _, over in
-            if over == true { typing = false }
-        }
         .task(id: drawingNothing) {
             stayedEmpty = false
             guard drawingNothing != nil else { return }

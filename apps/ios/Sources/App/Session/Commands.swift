@@ -37,6 +37,21 @@ final class Commands {
     /// The whole list is open over the session.
     var listOpen = false
 
+    func openList() {
+        Self.putKeyboardAway()
+        listOpen = true
+    }
+
+    /// The message field gives up the keyboard before the list or a box comes over it: the list needs
+    /// the room, and what is typed for a box would go into the field. It has to be gone before they
+    /// come. iOS hands it back to a field that still had it then, unseen, and an ask that waits for
+    /// the person to stop typing would never come up. Not from an observer of what opens them: SwiftUI
+    /// may draw while the field lets go, sees nothing changed yet, and never brings up the box.
+    private static func putKeyboardAway() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     func reload() {
         entries = model.core.palette(machine: ref.machine, session: ref.session)
     }
@@ -74,6 +89,7 @@ final class Commands {
         var front = model.session(ref)?.front ?? model.conversation(ref).session?.front
         if case .fill = command.does {
             guard value != nil else {
+                Self.putKeyboardAway()
                 fill = refused?.command == command.id ? refused?.line ?? "" : ""
                 fillingFor = front
                 filling = command

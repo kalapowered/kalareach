@@ -708,6 +708,31 @@ class Screens: XCTestCase {
         shot("17-under-a-file")
     }
 
+    /// A question that comes while a box asks for a line waits for the box, and comes once that is
+    /// gone: sent or not, and also when the keyboard was up before it.
+    func testQuestionComesAfterABox() {
+        open("asks-later")
+        tap("session-shell")
+        for button in ["Cancel", "Open nano"] {
+            tap("message-field")
+            app.typeText("ls")
+            tap("send")
+            tap("message-field")
+            tap("command-start/nano")
+            let box = app.alerts.firstMatch
+            XCTAssertTrue(box.waitForExistence(timeout: 4), "no box")
+            app.typeText("notes")
+            XCTAssertFalse(exists("allow", timeout: 9), "the question came over the box")
+            XCTAssertEqual(box.textFields.firstMatch.value as? String, "notes")
+            box.buttons[button].tap()
+            XCTAssertTrue(exists("allow"), "the question was lost behind the box: \(button)")
+            shot("18-after-the-box")
+            tap("deny")
+            XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "allow").firstMatch
+                .waitForNonExistence(timeout: 6))
+        }
+    }
+
     /// What a web page or a rich text app copies comes with more than its words. The words are what
     /// is pasted, and a picture and a file still attach.
     func testPasteKeepsWords() {
