@@ -192,6 +192,13 @@ async fn serve() -> anyhow::Result<bool> {
         () = stop => false,
         installed = &mut installed => installed.is_ok(),
     };
+    // After `kr stop` nobody notes who types, and the computer may restart before `kr start`.
+    if !new_version && system::switched_off() {
+        hub.count_as_used();
+        if let Err(error) = list::save(&hub) {
+            tracing::warn!("couldn't write the list of sessions: {error}");
+        }
+    }
     // From here on the list of sessions stays as it is, whatever ends now.
     if !new_version {
         hub.freeze();

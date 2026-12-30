@@ -1145,6 +1145,13 @@ impl Hub {
         self.state().ended.iter().any(|ended| ended == session)
     }
 
+    /// Every session that is open counts as used from now on.
+    fn count_as_used(&self) {
+        let mut state = self.state();
+        state.sessions.values_mut().for_each(|live| live.untouched = false);
+        state.lost.iter_mut().for_each(|entry| entry.untouched = false);
+    }
+
     fn freeze(&self) {
         self.frozen.store(true, Ordering::SeqCst);
     }

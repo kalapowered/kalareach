@@ -2002,6 +2002,24 @@ fn kr_stop_keeps_it_off_until_kr_start() {
     assert!(said(&home, &["start"]).1.contains("on already"));
 }
 
+/// While KalaReach is off nothing notes who types. So a session that was open then comes back after
+/// a restart of the computer, whether anybody had used it before or not.
+#[test]
+fn a_session_used_while_it_is_off_comes_back_after_a_restart_of_the_computer() {
+    let home = Home::new("off-used");
+    let _main = Main::start(&home);
+    let id = start(&home, "one");
+    until("it is listed as unused", || home.list()["sessions"][0]["untouched"] == true);
+    assert!(said(&home, &["stop"]).0);
+    home.type_into(&id, "true\r");
+    home.restarts("two");
+
+    let _stopped = Stopped(&home);
+    assert!(said(&home, &["start"]).0);
+    until("it is back", || status(&home).len() == 1);
+    assert_eq!(status(&home)[0]["session"]["folder"], home.work());
+}
+
 /// Kills a holder without a word, and waits until its lock is free.
 fn kill_holder(home: &Home, session: &str, holder: u32) {
     // SAFETY: a plain system call, with the number of a process that the test started.
