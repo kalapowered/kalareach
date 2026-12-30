@@ -94,7 +94,8 @@ struct SessionRow: View {
             switch ask.what {
             case .permission(let title, let detail, let detailIs, _, _, _):
                 second("\(Words.wants(title, "Wants to")), waiting \(waited)")
-                if detailIs == .text {
+                // One line stays as it came, as on the card.
+                if detailIs == .text, detail.contains("\n") {
                     // The first line, without the sign of a heading.
                     Text(detail.split(whereSeparator: \.isNewline).first?.drop { "# ".contains($0) } ?? "")
                         .font(Type.second).foregroundStyle(.ink).lineLimit(1)
