@@ -97,7 +97,7 @@ fn with_args(what: Does, name: &str, args: &[String]) -> bool {
         && program.leads
         && let Some(command) = args.command()
     {
-        return runs(what, command);
+        return runs(what, command, program.as_somebody);
     }
     let stays = || program.stays && !program.leaves.iter().any(|rule| holds(rule, &args));
     let or = |when: &Option<When>, other: bool| when.as_ref().map_or(other, |it| hold(it, &args));
@@ -150,14 +150,15 @@ pub fn script_of(name: &str, args: &[String]) -> Option<(Arc<Plugin>, Option<usi
     Some((plugin, at))
 }
 
-/// The same for a command that another program runs.
-fn runs(what: Does, command: &[String]) -> bool {
+/// The same for a command that another program runs, perhaps as somebody else.
+fn runs(what: Does, command: &[String], as_somebody: bool) -> bool {
     let path = Path::new(&command[0]);
     let name = program_name(path, command);
-    // A shell of the session's own person has our lines, or says nothing. This one is somebody
-    // else's, and with nothing to run it is the person that it waits for.
-    if what == Does::Wait && is_shell(plain_name(&name)) {
-        return command[1..].iter().all(|arg| arg.starts_with('-'));
+    // A shell of the session's own person has our lines, or says nothing. One that is somebody
+    // else's, and has nothing to run, waits for the person. One behind `sudo env` can't be told
+    // from a program that may ask for a password.
+    if is_shell(plain_name(&name)) {
+        return as_somebody && command[1..].iter().all(|arg| arg.starts_with('-'));
     }
     with_args(what, &name, own_args(path, command))
 }
@@ -205,6 +206,8 @@ mod tests {
         let commands = [
             "sudo make",
             "sudo -u root sh deploy.sh",
+            "sudo env PS1=x sh",
+            "timeout 9 bash",
             "su --command=sleep",
             "su -c id bob",
             "docker exec web find /data -name sh",
