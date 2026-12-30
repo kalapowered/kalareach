@@ -80,12 +80,20 @@ object Notifications {
     private fun old(note: Note, now: Long): Boolean {
         val sent = note.sent.toLong()
         if (sent <= 0) return now - note.at.toLong() > OLDEST
-        val days = when (note.what) {
-            is NoteWhat.Paired, NoteWhat.CodeUsed, is NoteWhat.Removed -> 8
-            else -> 2
-        }
-        return now - sent > days * DAY
+        return now - sent > kept(note)
     }
+
+    private fun kept(note: Note) = DAY * when (note.what) {
+        is NoteWhat.Paired, NoteWhat.CodeUsed, is NoteWhat.Removed -> 8
+        else -> 2
+    }
+
+    /**
+     * A `kr` stamps a note anew at each try. One that was already too old when Google took it, at
+     * [handed], comes from a computer whose clock is behind: what it sends can't be told from a
+     * push that is sent again, and would vanish here without a word.
+     */
+    internal fun stampedBehind(sent: Long, handed: Long, kept: Long) = sent > 0 && handed - sent > kept
 
     /** The name a note is remembered by, whatever way its bytes are written down. */
     private fun once(sealed: String): String {
@@ -94,7 +102,7 @@ object Notifications {
     }
 
     /** A push has arrived: [sealed] is the note, [push] names the notification it belongs to. */
-    fun show(context: Context, sealed: String, push: String, loud: Boolean) {
+    fun show(context: Context, sealed: String, push: String, loud: Boolean, handed: Long) {
         channels(context)
         val opened = runCatching { openNote(sealed, Keys(context)) }.getOrNull()
         if (opened == null) {
@@ -102,12 +110,12 @@ object Notifications {
             if (loud) post(context, id(push), plain(context).setSilent(quiet).build())
             return
         }
-        shows(context, opened, sealed, push, loud)
+        shows(context, opened, sealed, push, loud, handed)
     }
 
     /** The note has been opened; [sealed] goes on with its buttons, to be opened again when one is used. */
     @Synchronized
-    fun shows(context: Context, opened: OpenedNote, sealed: String, push: String, loud: Boolean) {
+    fun shows(context: Context, opened: OpenedNote, sealed: String, push: String, loud: Boolean, handed: Long) {
         channels(context)
         val note = opened.note
         val memory = memory(context)
@@ -117,7 +125,10 @@ object Notifications {
         // Whoever keeps an old push can send it again: it is too old, or it has been here before
         // and its notification is gone.
         val now = System.currentTimeMillis()
-        if (old(note, now)) return
+        if (old(note, now)) {
+            if (loud && stampedBehind(note.sent.toLong(), handed, kept(note))) wrongClock(context, note.machine, opened.machine)
+            return
+        }
         val once = once(sealed)
         // Google hands a push over twice now and then: while the first one shows, it stays, quietly.
         val again = memory.contains(once)
@@ -263,6 +274,13 @@ object Notifications {
             putStringSet(session, memory.getStringSet(session, emptySet())!! + push)
         }
         post(context, id(push), lost(context, title, words, open(context, ask.machine.id, ask.ask.session.ifEmpty { null }, ask.id)))
+    }
+
+    private fun wrongClock(context: Context, machine: String, name: String) {
+        val words = context.getString(R.string.clock_words)
+        val tap = open(context, machine, null)
+        // Under the computer's own name, so that each further note from it replaces this one quietly.
+        post(context, id("clock.$machine"), lost(context, context.getString(R.string.clock_title, name), words, tap))
     }
 
     /** Whether the phone has said already that this message hasn't got through. */

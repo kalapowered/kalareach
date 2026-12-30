@@ -57,6 +57,7 @@ class PushReceiver : BroadcastReceiver() {
         val sealed = data.getString("kr") ?: return
         Log.i("kalareach", "push received")
         val push = data.getString("id") ?: sealed.takeLast(24)
-        Notifications.show(context, sealed, push, loud = data.getString("loud") != "0")
+        val handed = data.getLong("google.sent_time")
+        Notifications.show(context, sealed, push, loud = data.getString("loud") != "0", handed)
     }
 }

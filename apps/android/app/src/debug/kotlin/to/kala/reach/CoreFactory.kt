@@ -55,6 +55,6 @@ object CoreFactory {
             else NoteWhat.Question(ask, "which", choices.map { NoteChoice(it, it) }, false),
         )
         val id = "demo ${System.currentTimeMillis()}"
-        Notifications.shows(context, OpenedNote(note, "Studio Mac"), sealed = id, push = id, loud = true)
+        Notifications.shows(context, OpenedNote(note, "Studio Mac"), sealed = id, push = id, loud = true, handed = 0)
     }
 }
