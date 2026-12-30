@@ -14,6 +14,8 @@ use kr_wire::{AskWhat, Got, Why};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::slice;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
@@ -103,6 +105,8 @@ struct Up {
 }
 
 struct Pressed {
+    /// It didn't go in after all.
+    refused: Arc<AtomicBool>,
     /// The picture that it went in on.
     on: u64,
     at: Instant,
@@ -117,6 +121,7 @@ struct Pressed {
 pub struct Key {
     pub bytes: Vec<u8>,
     done: oneshot::Sender<Got>,
+    refused: Arc<AtomicBool>,
 }
 
 impl Key {
@@ -130,7 +135,7 @@ impl Key {
     pub fn types(self, cx: &Cx, program: u32, printed: u64) {
         let cx = cx.clone();
         tokio::spawn(async move {
-            let got = press(&cx, program, printed, &self.bytes).await;
+            let got = press(&cx, program, printed, &self.bytes, &self.refused).await;
             self.done(got);
         });
     }
@@ -311,6 +316,7 @@ impl TerminalCard {
                         Some(_)
                             if up.pressed.as_ref().is_some_and(|pressed| {
                                 pressed.on == seen
+                                    && !pressed.refused.load(Ordering::Relaxed)
                                     && (pressed.answers || pressed.at.elapsed() < SHOWS)
                             }) =>
                         {
@@ -328,7 +334,9 @@ impl TerminalCard {
                             let pressed = stands_for.map_or(slice::from_ref(&tap.key), |keys| keys);
                             let enter = pressed.iter().any(|key| key == "enter" || key == "esc");
                             let moves = pressed.iter().all(|key| MOVES.contains(&key.as_str()));
+                            let refused = Arc::<AtomicBool>::default();
                             up.pressed = Some(Pressed {
+                                refused: Arc::clone(&refused),
                                 on: seen,
                                 at: Instant::now(),
                                 // An agent's dialog may stay on the same picture for its next step.
@@ -340,7 +348,7 @@ impl TerminalCard {
                                 sends: enter || typed.is_some_and(|offer| offer.enter),
                             });
                             // Whatever else was pressed on this picture is refused above.
-                            key = Some(Key { bytes, done: tap.done });
+                            key = Some(Key { bytes, done: tap.done, refused });
                         }
                     }
                 }
@@ -371,8 +379,11 @@ impl TerminalCard {
 }
 
 /// Types what a phone pressed, for this program only.
-async fn press(cx: &Cx, program: u32, printed: u64, bytes: &[u8]) -> Got {
-    match cx.type_answer(program, printed, bytes).await {
+async fn press(cx: &Cx, program: u32, printed: u64, bytes: &[u8], refused: &AtomicBool) -> Got {
+    let typed = cx.type_answer(program, printed, bytes).await;
+    // Then another key may go in.
+    refused.store(matches!(typed, Ok(TypedIf::Refused { .. })), Ordering::Relaxed);
+    match typed {
         Ok(TypedIf::Done) => Got::Done,
         Ok(TypedIf::Refused { failed }) if failed == "printed" => {
             no(Why::NotNow, "The screen changed. Look again.")
