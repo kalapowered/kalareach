@@ -3,6 +3,7 @@
 //! The pseudo-terminal and the shell in it.
 
 use crate::Start;
+use crate::proto::Reads;
 use kr_wire::TermSize;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -102,13 +103,19 @@ fn line(tty: &Path) -> io::Result<File> {
     OpenOptions::new().read(true).write(true).custom_flags(flags).open(tty)
 }
 
+/// How the terminal is set.
+fn modes(tty: &Path) -> Option<libc::termios> {
+    let line = line(tty).ok()?;
+    // SAFETY: termios is plain data, and the call gets a pointer to one.
+    unsafe {
+        let mut now: libc::termios = std::mem::zeroed();
+        (libc::tcgetattr(line.as_raw_fd(), &mut now) == 0).then_some(now)
+    }
+}
+
 /// Whether the terminal shows what is typed.
 pub fn shows(tty: &Path) -> bool {
-    let Ok(line) = line(tty) else { return false };
-    // SAFETY: termios is plain data, and the call gets a pointer to one.
-    let mut now: libc::termios = unsafe { std::mem::zeroed() };
-    let asked = unsafe { libc::tcgetattr(line.as_raw_fd(), &mut now) };
-    asked == 0 && now.c_lflag & libc::ECHO != 0
+    modes(tty).is_some_and(|now| now.c_lflag & libc::ECHO != 0)
 }
 
 /// Linux passes on what was written to a terminal a moment later, so until then it would count as
@@ -140,12 +147,18 @@ pub fn unread(tty: &Path) -> usize {
 
 /// Whether the terminal keeps typing until a line ends. A look that fails counts as yes.
 pub fn line_mode(tty: &Path) -> bool {
-    let Ok(line) = line(tty) else { return true };
-    // SAFETY: all zero is a value of this struct, which is then filled in.
-    let mut modes: libc::termios = unsafe { std::mem::zeroed() };
-    // SAFETY: a pointer to the struct that this call fills in.
-    let asked = unsafe { libc::tcgetattr(line.as_raw_fd(), &mut modes) };
-    asked != 0 || modes.c_lflag & libc::ICANON != 0
+    modes(tty).is_none_or(|now| now.c_lflag & libc::ICANON != 0)
+}
+
+/// Whether the terminal reads like this. A look that fails says no.
+pub fn reads(tty: &Path, how: Reads) -> bool {
+    let Some(now) = modes(tty) else { return false };
+    let (lines, shows) = (now.c_lflag & libc::ICANON != 0, now.c_lflag & libc::ECHO != 0);
+    match how {
+        Reads::Lines => lines && shows,
+        Reads::Keys => !lines,
+        Reads::Unshown => !shows,
+    }
 }
 
 /// Lets a moment pass, and less once `program` ends: what it left has to be thrown away before the

@@ -3,7 +3,7 @@
 //! A small client without an async runtime, for windows and commands. The main process has its own
 //! over the same messages.
 
-use crate::proto::{self, From, Hello, Info, Msg, Reply, Request, Welcome};
+use crate::proto::{self, From, Hello, If, Info, Msg, Reply, Request, Welcome};
 #[cfg(windows)]
 use crate::windows::pipe::Stream;
 use kr_wire::TermSize;
@@ -102,18 +102,22 @@ impl Conn {
         Ok(Sender { stream: self.stream.try_clone()?, instance: self.welcome.instance })
     }
 
-    fn request(&mut self, mut request: Request, blob: &[u8]) -> io::Result<(Box<Reply>, Vec<u8>)> {
+    fn request(&mut self, request: Request, blob: &[u8]) -> io::Result<(Box<Reply>, Vec<u8>)> {
+        let (reply, blob) = self.ask(request, blob)?;
+        match &reply.error {
+            Some(why) => Err(io::Error::other(why.clone())),
+            None => Ok((reply, blob)),
+        }
+    }
+
+    /// Asks, and gives the answer also if that is a no.
+    pub fn ask(&mut self, mut request: Request, blob: &[u8]) -> io::Result<(Box<Reply>, Vec<u8>)> {
         self.last += 1;
         request.id = self.last;
         self.stream.write_all(&proto::with_blob(proto::REQUEST, &request, blob))?;
         loop {
             match self.receive()?.ok_or(io::ErrorKind::UnexpectedEof)? {
-                Msg::Reply(reply, blob) if reply.id == request.id => {
-                    return match &reply.error {
-                        Some(why) => Err(io::Error::other(why.clone())),
-                        None => Ok((reply, blob)),
-                    };
-                }
+                Msg::Reply(reply, blob) if reply.id == request.id => return Ok((reply, blob)),
                 _ => continue,
             }
         }
@@ -149,6 +153,17 @@ impl Conn {
         let within = Some(within.as_millis() as u64);
         let request = Request { program: Some(program), within, lines, ..Request::op(0, "type") };
         self.request(request, bytes).map(drop)
+    }
+
+    /// Types these bytes if what `only_if` asks for holds in the moment that they go in. The reply
+    /// says what didn't.
+    pub fn type_if(&mut self, only_if: &If, bytes: &[u8]) -> io::Result<Box<Reply>> {
+        self.ask(Request::type_if(only_if), bytes).map(|(reply, _)| reply)
+    }
+
+    /// What waits to be typed for a program isn't any more, and what it hasn't read is taken back.
+    pub fn stop(&mut self) -> io::Result<()> {
+        self.request(Request::op(0, "stop"), &[]).map(drop)
     }
 
     /// Drops what this phone typed and no program has taken yet.

@@ -9,7 +9,7 @@ mod run;
 mod socket;
 mod start;
 
-pub use procs::{parent, program};
+pub use procs::{parent, program, started};
 pub use run::run;
 pub use socket::forget_dead;
 pub use start::start;

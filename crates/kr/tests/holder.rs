@@ -4,8 +4,8 @@
 
 #![cfg(unix)]
 
-use kr_hold::proto::Msg;
-use kr_hold::{Conn, From, Sender, Start};
+use kr_hold::proto::{If, Msg, Program, Reads, Request};
+use kr_hold::{Conn, From, Sender, Start, started};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -27,12 +27,16 @@ impl Session {
     }
 
     fn start_as(name: &str, change: impl FnOnce(&mut Start)) -> Session {
+        Session::held_by(KR, name, change)
+    }
+
+    fn held_by(kr: &str, name: &str, change: impl FnOnce(&mut Start)) -> Session {
         // Short, because a socket's path has about 100 characters at most.
         let folder = PathBuf::from(format!("/tmp/krh-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         // A copy, so that the test can replace it under the holder's feet.
-        std::fs::copy(KR, folder.join("kr")).unwrap();
+        std::fs::copy(kr, folder.join("kr")).unwrap();
         // Two private folders deep, as `run/s` is.
         let socket = folder.join("run/s").join(name);
         let env = [("PATH", "/usr/bin:/bin"), ("PS1", "$ "), ("ENV", "/dev/null")]
@@ -40,6 +44,8 @@ impl Session {
             .to_vec();
         let mut start = Start::new(name, socket.clone(), "/bin/sh".into(), folder.clone(), env);
         start.login = false;
+        // On macOS `sh` puts `bash` in its place.
+        start.shells = ["sh", "bash", "dash", "zsh"].map(String::from).to_vec();
         change(&mut start);
         let session = Session { folder, socket, record: serde_json::to_vec(&start).unwrap() };
         assert_eq!(session.hold(), "ok");
@@ -436,6 +442,224 @@ fn a_question_after_a_stop_gets_its_answer_although_half_a_line_stood_there() {
     desk.until("^C");
     main.type_to(program, b"yes\r").unwrap();
     desk.until("got-yes");
+}
+
+/// What a `type_if` came to: "done", or its `error` and `failed`.
+fn typed_if(main: &mut Conn, only_if: &If, bytes: &[u8]) -> String {
+    let reply = main.type_if(only_if, bytes).unwrap();
+    let words = [reply.error, reply.failed].into_iter().flatten().collect::<Vec<_>>();
+    if words.is_empty() { "done".to_owned() } else { words.join(" ") }
+}
+
+#[test]
+fn what_asks_for_something_is_typed_only_while_that_holds() {
+    let session = Session::start("only-if");
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let pid = in_front(&mut desk, &mut main, "cat >got; echo do''ne\n");
+    let program = Some(Program { pid, started: started(pid).unwrap() });
+    std::thread::sleep(Duration::from_millis(200));
+    let info = main.info().unwrap();
+    let (printed, keys, stops) = (Some(info.next), Some(info.desk.keys), Some(info.desk.stops));
+    assert_eq!((keys, stops), (Some(1), Some(0)));
+    let all = If { program, printed, keys, stops, reads: Some(Reads::Lines) };
+    let later = started(pid).map(|started| Program { pid, started: started + 1 });
+    let shell = started(info.shell).map(|started| Program { pid: info.shell, started });
+    for (only_if, failed) in [
+        (If { program: later, ..all.clone() }, "program"),
+        (If { program: shell, ..all.clone() }, "program"),
+        (If { printed: Some(info.next - 1), ..all.clone() }, "printed"),
+        (If { keys: Some(0), ..all.clone() }, "keys"),
+        (If { stops: Some(1), ..all.clone() }, "stops"),
+        (If { reads: Some(Reads::Keys), ..all.clone() }, "reads"),
+        (If { reads: Some(Reads::Unshown), ..all.clone() }, "reads"),
+        // Whoever reads: each alone.
+        (If { printed: Some(info.next - 1), ..If::default() }, "printed"),
+        (If { keys: Some(0), ..If::default() }, "keys"),
+        (If { stops: Some(1), ..If::default() }, "stops"),
+        (If { reads: Some(Reads::Keys), ..If::default() }, "reads"),
+    ] {
+        let said = typed_if(&mut main, &only_if, b"never\r");
+        assert_eq!(said, format!("refused {failed}"), "{only_if:?}");
+    }
+    assert_eq!(typed_if(&mut main, &all, b"one\r"), "done");
+    // Its echo counts as printed.
+    desk.until("one\r\n");
+    assert_eq!(typed_if(&mut main, &all, b"never\r"), "refused printed");
+    // A phone's Terminal counts like the desk, and the replies of a terminal don't.
+    session.attach("phone/1").type_in(1, "theirs\n");
+    desk.until("theirs\r\n");
+    desk.sender.input(0, b"\n").unwrap();
+    desk.until("theirs\r\n\r\n");
+    let all = If { printed: None, ..all };
+    assert_eq!(typed_if(&mut main, &all, b"never\r"), "refused keys");
+    let all = If { keys: Some(2), ..all };
+    until("what came before it", || typed_if(&mut main, &all, b"two\r") == "done");
+    // Half a line of somebody's keeps its end.
+    desk.type_in(2, "half ");
+    desk.until("half ");
+    let all = If { keys: None, ..all };
+    assert_eq!(typed_if(&mut main, &all, b"never\r"), "refused half");
+    desk.type_in(3, "\n\x04");
+    desk.until("done\r\n");
+    let got = std::fs::read_to_string(session.folder.join("got")).unwrap();
+    assert_eq!(got, "one\ntheirs\n\ntwo\nhalf \n");
+    // It has ended.
+    assert_eq!(typed_if(&mut main, &all, b"echo ne''ver\r"), "refused program");
+    // Ctrl-C is counted before the terminal has it, whoever types it.
+    desk.sender.input(0, b"\x03").unwrap();
+    until("the stop", || main.info().unwrap().desk.stops == 1);
+}
+
+#[test]
+fn what_is_cut_short_says_how_much_was_read() {
+    let session = Session::start("cut-short");
+    let script = "stty raw -echo\necho as''ks\ndd bs=1 count=700 2>/dev/null >keys\necho ne''xt\n\
+                  while [ ! -e go ]; do sleep 0.1; done\ndd bs=1 count=1 2>/dev/null >key\n\
+                  stty sane\necho do''ne\n";
+    std::fs::write(session.folder.join("takes"), script).unwrap();
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let pid = in_front(&mut desk, &mut main, "sh ./takes\n");
+    desk.until("asks");
+    let program = Some(Program { pid, started: started(pid).unwrap() });
+    let keys = Some(main.info().unwrap().desk.keys);
+    // Somebody presses Ctrl-C while the program doesn't read the rest.
+    let typed = std::thread::spawn(move || {
+        main.type_if(&If { program, keys, ..If::default() }, &[b'x'; 1500]).unwrap()
+    });
+    desk.until("next");
+    std::thread::sleep(Duration::from_millis(100));
+    desk.sender.input(0, b"\x03").unwrap();
+    let reply = typed.join().unwrap();
+    let said = (reply.error.as_deref(), reply.failed.as_deref(), reply.read);
+    assert_eq!(said, (Some("part"), Some("stops"), Some(700)));
+    std::fs::write(session.folder.join("go"), "").unwrap();
+    desk.until("done\r\n");
+    let read = |name| std::fs::read(session.folder.join(name)).unwrap();
+    assert_eq!(read("keys"), [b'x'; 700]);
+    // Nothing of the rest is left before the key itself.
+    assert_eq!(read("key"), b"\x03");
+}
+
+#[test]
+fn a_stop_without_a_key_takes_back_what_waits() {
+    let session = Session::start("stop");
+    let script = "stty -echo\nsleep 3\nstty raw\necho as''ks\ndd bs=1 count=1 2>/dev/null >got\n\
+                  stty sane\necho do''ne\n";
+    std::fs::write(session.folder.join("late"), script).unwrap();
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let pid = in_front(&mut desk, &mut main, "sh ./late\n");
+    let program = Some(Program { pid, started: started(pid).unwrap() });
+    let stops = main.info().unwrap().desk.stops;
+    // The first is in the terminal and not read, the others wait behind it.
+    let only_if = If { program, ..If::default() };
+    let older = |op: &str| Request { op: op.into(), program: Some(pid), ..Request::default() };
+    let waiting = [
+        (Request::type_if(&only_if), "no\r", "part stops"),
+        (Request::type_if(&only_if), "no\r", "refused stops"),
+        (Request::type_if(&If::default()), "no\r", "refused stops"),
+        // Without a line's end they would count as read once they are written.
+        (older("type"), "n", "gone"),
+        (older("type_unshown"), "n", "gone"),
+    ];
+    let waiting = waiting.map(|(request, bytes, said)| {
+        let mut conn = Conn::connect(&session.socket, "test", false).unwrap();
+        let asked = std::thread::spawn(move || conn.ask(request, bytes.as_bytes()).unwrap().0);
+        std::thread::sleep(Duration::from_millis(100));
+        (asked, said)
+    });
+    let asked = Instant::now();
+    main.stop().unwrap();
+    for (reply, said) in waiting {
+        let reply = reply.join().unwrap();
+        let words = [reply.error, reply.failed].into_iter().flatten().collect::<Vec<_>>();
+        assert_eq!(words.join(" "), said);
+    }
+    assert!(asked.elapsed() < Duration::from_millis(500), "{:?}", asked.elapsed());
+    assert_eq!(main.info().unwrap().desk.stops, stops + 1);
+    let keys = If { program, reads: Some(Reads::Keys), ..If::default() };
+    until("its own key", || typed_if(&mut main, &keys, b"\x1b") == "done");
+    desk.until("done\r\n");
+    assert_eq!(std::fs::read(session.folder.join("got")).unwrap(), b"\x1b");
+}
+
+#[test]
+fn of_lines_that_nobody_reads_only_the_first_is_gone() {
+    let session = Session::start("lines-left");
+    std::fs::write(session.folder.join("reads"), "read x\necho go''t-$x.\nsleep 5\n").unwrap();
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let pid = in_front(&mut desk, &mut main, "sh ./reads\n");
+    let program = Some(Program { pid, started: started(pid).unwrap() });
+    let request = Request {
+        limit: Some(700),
+        ..Request::type_if(&If { program, reads: Some(Reads::Lines), ..If::default() })
+    };
+    let reply = main.ask(request, b"one\rtwo\rhalf").unwrap().0;
+    let said = (reply.error.as_deref(), reply.failed.as_deref(), reply.read);
+    assert_eq!(said, (Some("part"), Some("late"), Some(4)));
+    desk.type_in(2, "\x03");
+    desk.type_in(3, "echo la''st\n");
+    let seen = desk.until("last\r\n");
+    assert!(seen.contains("got-one.") && !seen.contains("two: "), "{seen}");
+}
+
+#[test]
+fn what_is_for_whatever_reads_stays_until_it_does() {
+    let session = Session::start("whoever");
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    in_front(&mut desk, &mut main, "sleep 1\n");
+    let keys = Some(main.info().unwrap().desk.keys);
+    let asked = Instant::now();
+    let only_if = If { keys, ..If::default() };
+    assert_eq!(typed_if(&mut main, &only_if, b"echo la''ter\r"), "done");
+    assert!(asked.elapsed() < Duration::from_millis(500), "{:?}", asked.elapsed());
+    desk.until("later\r\n");
+}
+
+#[test]
+fn a_condition_that_a_holder_does_not_know_is_not_left_out() {
+    let session = Session::start("unknown-if");
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let shell = main.info().unwrap().shell;
+    let started = started(shell).unwrap();
+    for only_if in [
+        serde_json::json!({ "keys": 0, "moon": "full" }),
+        serde_json::json!({ "reads": "poems" }),
+        serde_json::json!({ "program": { "pid": shell, "started": started, "moon": "full" } }),
+        // No program has this number, and it doesn't stand for any of them.
+        serde_json::json!({ "program": { "pid": 0, "started": started } }),
+    ] {
+        let request = Request { only_if: Some(only_if), ..Request::type_if(&If::default()) };
+        let reply = main.ask(request, b"echo ne''ver\n").unwrap().0;
+        assert_eq!(reply.error.as_deref(), Some("unsupported"));
+    }
+    desk.type_in(1, "echo la''st\n");
+    assert!(!desk.until("last\r\n").contains("never"));
+}
+
+/// `KR_OLD` is a released `kr` from before `type_if`. Nothing of it is built here, so the test runs
+/// where somebody gives one.
+#[test]
+fn a_holder_from_before_types_nothing_that_asks_for_something() {
+    let Ok(old) = std::env::var("KR_OLD") else { return };
+    let session = Session::held_by(&old, "older", |_| {});
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let pid = in_front(&mut desk, &mut main, "cat >got; echo do''ne\n");
+    let program = Some(Program { pid, started: started(pid).unwrap() });
+    for only_if in [If::default(), If { program, ..If::default() }] {
+        assert_eq!(typed_if(&mut main, &only_if, b"never\r"), "unsupported");
+    }
+    assert_eq!(main.info().unwrap().desk.keys, 0);
+    main.type_to(pid, b"as before\r").unwrap();
+    desk.type_in(2, "\x04");
+    desk.until("done\r\n");
+    assert_eq!(std::fs::read_to_string(session.folder.join("got")).unwrap(), "as before\n");
 }
 
 #[test]

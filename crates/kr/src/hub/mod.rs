@@ -1194,7 +1194,7 @@ impl Hub {
             phone_stopped: false,
             phone_keys: false,
             stopped: None,
-            desk: Desk { window: true, typed, opened: Some(true) },
+            desk: Desk { window: true, typed, opened: Some(true), ..Desk::default() },
             number: 0,
             from_window: true,
             had_window: true,

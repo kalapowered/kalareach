@@ -6,7 +6,7 @@
 use super::{close, pty, socket};
 use crate::Start;
 use crate::holder::{self, Facts, Holder, State, WINDOW_DUE};
-use crate::proto::Ended;
+use crate::proto::{Ended, Reads};
 use kr_wire::TermSize;
 use std::any::Any;
 use std::fs::{File, OpenOptions};
@@ -186,6 +186,17 @@ impl holder::Pty for System {
         pty::line_mode(&self.tty)
     }
 
+    fn reads(&self, how: Reads) -> bool {
+        pty::reads(&self.tty, how)
+    }
+
+    fn printing(&self) -> bool {
+        let mut ready =
+            libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: a pointer to one of them. A look that fails counts as yes.
+        unsafe { libc::poll(&mut ready, 1, 0) != 0 }
+    }
+
     fn hold_back(&self, program: u32) -> Option<Box<dyn Any>> {
         // Only the session's own shell, and only when it started the program itself. A shell in
         // between is a job of the one before it, which takes the terminal back when it stops.
@@ -212,8 +223,8 @@ impl holder::Pty for System {
     }
 }
 
-/// A process that doesn't run until this is dropped, for the few seconds that a phone's text may
-/// wait. Linux also wakes it when the holder is gone and the terminal hangs up with it.
+/// A process that doesn't run until this is dropped, for as long as a phone's text may wait. Linux
+/// also wakes it when the holder is gone and the terminal hangs up with it.
 struct Stopped(i32);
 
 impl Stopped {
@@ -290,11 +301,13 @@ fn read(holder: &Arc<Holder>, mut master: File, mut told: File) -> io::Result<()
                 continue;
             }
             if output {
+                holder.taking(true);
                 match master.read(&mut buffer) {
                     Ok(n) if n > 0 => holder.output(&buffer[..n]),
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     _ => open = false,
                 }
+                holder.taking(false);
             } else if tail.is_some() {
                 break;
             }

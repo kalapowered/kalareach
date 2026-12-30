@@ -5,8 +5,9 @@
 #![cfg(windows)]
 
 use kr_hold::proto::Msg;
+use kr_hold::proto::Reads;
 use kr_hold::windows::{console, spawn};
-use kr_hold::{Conn, Ended, From, Info, Sender, Start};
+use kr_hold::{Conn, Ended, From, If, Info, Program, Sender, Start, started};
 use kr_wire::TermSize;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -34,12 +35,17 @@ impl Session {
 
     /// Starts its holder as `kr` does, and says what the holder said.
     fn start(&self) -> String {
+        self.start_as(|_| {})
+    }
+
+    fn start_as(&self, change: impl FnOnce(&mut Start)) -> String {
         let mut env: Vec<_> = std::env::vars_os().collect();
         // A `kr` that is run in the session looks for its holder here.
         env.push(("KR_HOME".into(), self.home.clone().into()));
         let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap());
         let mut start = Start::new("test", self.socket.clone(), cmd, self.home.clone(), env);
         start.size = TermSize { cols: 80, rows: 25 };
+        change(&mut start);
         let (record_out, mut record_in) = std::io::pipe().unwrap();
         let (answer_out, answer_in) = std::io::pipe().unwrap();
         let stdio =
@@ -288,6 +294,91 @@ fn what_a_program_leaves_unread_never_reaches_the_shell() {
     screen.type_in("set /a 50*1000+9\r");
     screen.until("50009");
     assert!(!screen.text().contains("astray"), "{}", screen.text());
+}
+
+/// What says when it may be typed is typed only then.
+#[test]
+fn what_asks_for_something_is_typed_only_while_that_holds() {
+    let session = Session::new();
+    assert_eq!(session.start(), "ok");
+    let mut screen = Screen::attach(&session, "one");
+    let longer = Duration::from_secs(10);
+    let mut main = Conn::connect_within(&session.socket, "main", false, longer).unwrap();
+    let mut typed_if = |only_if: &If, bytes: &[u8]| {
+        let reply = main.type_if(only_if, bytes).unwrap();
+        (reply.error.unwrap_or_default(), reply.failed.unwrap_or_default(), reply.read)
+    };
+    let refused = |failed: &str| ("refused".to_owned(), failed.to_owned(), None);
+    let done = (String::new(), String::new(), None);
+
+    screen.type_in("findstr word\r");
+    let pid = session.wait_for("findstr in front", |info| info.front != info.shell).front;
+    let program = Some(Program { pid, started: started(pid).unwrap() });
+    thread::sleep(Duration::from_millis(500));
+    let info = session.info();
+    let (printed, keys, stops) = (Some(info.next), Some(info.desk.keys), Some(info.desk.stops));
+    assert_eq!((keys, stops), (Some(1), Some(0)));
+    let all = If { program, printed, keys, stops, reads: None };
+    let later = started(pid).map(|started| Program { pid, started: started + 1 });
+    let shell = started(info.shell).map(|started| Program { pid: info.shell, started });
+    for (only_if, failed) in [
+        (If { program: later, ..all.clone() }, "program"),
+        (If { program: shell, ..all.clone() }, "program"),
+        (If { printed: Some(info.next - 1), ..all.clone() }, "printed"),
+        (If { keys: Some(0), ..all.clone() }, "keys"),
+        (If { stops: Some(1), ..all.clone() }, "stops"),
+        (If { reads: Some(Reads::Lines), ..all.clone() }, "reads"),
+        (If { keys: Some(0), ..If::default() }, "keys"),
+    ] {
+        assert_eq!(typed_if(&only_if, b"a word astray\r"), refused(failed), "{only_if:?}");
+    }
+    assert_eq!(typed_if(&all, b"a word for it\r"), done);
+    // For whatever reads.
+    assert_eq!(typed_if(&If { keys, ..If::default() }, b"\x1a\r"), done);
+    session.wait_for("findstr at its end", |info| info.front == info.shell && info.alone);
+    let all = If { printed: None, ..all };
+    assert_eq!(typed_if(&all, b"echo ASTR^AY\r"), refused("program"));
+
+    // Somebody stops what doesn't read it.
+    screen.type_in("ping -n 100 127.0.0.1 >nul\r");
+    let pid = session.wait_for("ping in front", |info| info.front != info.shell).front;
+    let program = Some(Program { pid, started: started(pid).unwrap() });
+    let socket = session.socket.clone();
+    let stop = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(1));
+        Conn::connect(&socket, "stop", false).unwrap().stop().unwrap();
+    });
+    let only_if = If { program, ..If::default() };
+    let part = ("part".to_owned(), "stops".to_owned(), None);
+    assert_eq!(typed_if(&only_if, b"echo ASTR^AY\r"), part);
+    stop.join().unwrap();
+    screen.type_in("\x03");
+    session.wait_for("Ctrl-C ending ping", |info| info.front == info.shell);
+    screen.type_in("set /a 40*1000+7\r");
+    screen.until("40007");
+    let text = screen.text();
+    assert_eq!(text.matches("awordforit").count(), 2, "{text}");
+    assert!(!text.contains("astray") && !text.contains("ASTR"), "{text}");
+}
+
+/// The shell gets the words that the record has for it, and its title says the name from there.
+#[test]
+fn a_shell_starts_as_its_record_says() {
+    let session = Session::new();
+    let said = session.start_as(|start| {
+        start.args = ["/k", "set /a 7*1000+7"].map(Into::into).to_vec();
+        start.title = Some("My shell".into());
+    });
+    assert_eq!(said, "ok");
+    let mut screen = Screen::attach(&session, "one");
+    screen.until("7007");
+    screen.type_in("ping -n 2 127.0.0.1 >nul\r");
+    session.wait_for("ping in front", |info| info.front != info.shell);
+    session.wait_for("ping at its end", |info| info.front == info.shell && info.alone);
+    screen.type_in("set /a 40*1000+7\r");
+    screen.until("40007");
+    let printed = String::from_utf8_lossy(&screen.output).to_lowercase();
+    assert!(!printed.contains("cmd.exe\u{7}"), "{printed}");
 }
 
 /// A Ctrl-C at the desk doesn't wait until a program has read what a phone typed for it.

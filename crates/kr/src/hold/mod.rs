@@ -13,10 +13,10 @@ mod shell;
 #[cfg_attr(unix, path = "unix.rs")]
 mod transport;
 
-pub use client::{Client, Closed, Desk, From, News, Screen, Typed, forget};
+pub use client::{Client, Closed, Desk, From, News, Screen, Typed, TypedIf, forget};
 #[cfg(unix)]
 pub use kr_hold::user;
-pub use kr_hold::{Start, Started, new_id, run};
+pub use kr_hold::{If, Program, Start, Started, new_id, run, started};
 
 use std::ffi::OsString;
 use std::io;

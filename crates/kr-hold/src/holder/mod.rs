@@ -8,13 +8,14 @@
 
 mod state;
 
-use crate::proto::{self, Ended, Hello, Info, Reply, Request, Welcome};
+use crate::proto::{self, Ended, Hello, If, Info, Reads, Reply, Request, Welcome};
 use kr_wire::TermSize;
 pub use state::State;
-use state::{ANYBODY, Conn, Input, Only, QUEUE, Resize, phone_of};
+use state::{ANYBODY, Conn, Input, Only, QUEUE, Resize, When, phone_of};
 use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -35,6 +36,8 @@ const READS: Duration = Duration::from_secs(5);
 /// Less than a terminal takes unread, so that writing it never waits: a write that waits goes on
 /// into whatever reads next.
 const CHUNK: usize = 512;
+/// The longest that `type_if` may take. Everybody else's typing waits for it.
+const LIMIT: Duration = Duration::from_secs(30);
 
 /// Ctrl-C and its like, pressed alone: a terminal acts on them at once, whatever waits to be read.
 pub fn stops(bytes: &[u8]) -> bool {
@@ -73,6 +76,10 @@ const PASTE: &[u8] = b"\x1b[200~";
 fn ends_line(bytes: &[u8]) -> bool {
     // Ctrl-C, Ctrl-D, Ctrl-U, Ctrl-Z and Ctrl-\.
     matches!(bytes.last(), Some(b'\r' | b'\n' | 0x03 | 0x04 | 0x15 | 0x1a | 0x1c))
+}
+
+fn key(byte: u8) -> bool {
+    byte < b' ' || byte == 0x7f
 }
 
 /// How much to write in one go, without stopping inside an escape sequence: an Esc on its own is a
@@ -116,6 +123,15 @@ pub trait Pty: Send + Sync {
     fn line_mode(&self) -> bool {
         false
     }
+    /// The terminal reads like this now. False where the system doesn't say.
+    fn reads(&self, _how: Reads) -> bool {
+        false
+    }
+    /// Something was printed that nobody has taken out of the terminal yet. False where the system
+    /// doesn't say.
+    fn printing(&self) -> bool {
+        false
+    }
     /// No process but the shell has this terminal, and the shell is still a shell.
     fn alone(&self) -> bool;
     /// Hangs up the way a closed window does and makes sure of it. Returns at once, with the
@@ -155,6 +171,8 @@ pub struct Holder {
     room: Condvar,
     /// Somebody came or went, or the shell ended.
     life: Condvar,
+    /// Output is on its way from the terminal into the ring.
+    taking: AtomicBool,
     pty: Box<dyn Pty>,
     instance: u64,
     facts: Facts,
@@ -168,6 +186,7 @@ impl Holder {
             typing: Condvar::new(),
             room: Condvar::new(),
             life: Condvar::new(),
+            taking: AtomicBool::new(false),
             pty,
             instance,
             facts,
@@ -178,9 +197,16 @@ impl Holder {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// To be said before output is read, where that is known: a look that finds none waiting in the
+    /// terminal has to know that some is neither there nor in the ring.
+    pub fn taking(&self, now: bool) {
+        self.taking.store(now, Ordering::SeqCst);
+    }
+
     pub fn output(&self, bytes: &[u8]) {
         let mut state = self.state();
         state.ring.push(bytes);
+        self.taking(false);
         self.news.notify_all();
         // The program is held back by not reading what it prints next.
         while let Some(wait) = state.held_back() {
@@ -331,15 +357,40 @@ impl Holder {
                 }
             }
             "close" | "forget" => {}
+            // Whoever writes into the terminal sees it.
+            "stop" => state.stops += 1,
             "type" | "type_unshown" => {
                 if let Some(program) = request.program {
                     let unshown = request.op == "type_unshown";
                     let within = request.within.map(Duration::from_millis);
-                    let lines = request.lines;
-                    let only = Only { program, unshown, within, lines, conn, id: request.id };
+                    let (lines, when) = (request.lines, None);
+                    let (stops, id) = (state.stops, request.id);
+                    let only = Only { program, unshown, within, lines, when, stops, conn, id };
                     state.input_for(only, blob);
                     self.typing.notify_all();
                     // Whoever writes into the terminal answers.
+                    return;
+                }
+                reply.error = Some("unsupported".into());
+            }
+            "type_if" => {
+                let only_if = request.only_if.map(serde_json::from_value::<If>);
+                // A number that no program has would mean whatever reads.
+                let nobody = |only_if: &If| only_if.program.is_some_and(|it| it.pid == ANYBODY);
+                if let Some(Ok(only_if)) = only_if.filter(|it| !it.as_ref().is_ok_and(nobody)) {
+                    let limit = request.limit.map_or(READS, Duration::from_millis).min(LIMIT);
+                    let only = Only {
+                        program: only_if.program.map_or(ANYBODY, |program| program.pid),
+                        unshown: only_if.reads == Some(Reads::Unshown),
+                        within: request.within.map(Duration::from_millis),
+                        lines: false,
+                        when: Some(When { only_if, until: Instant::now() + limit }),
+                        stops: state.stops,
+                        conn,
+                        id: request.id,
+                    };
+                    state.input_for(only, blob);
+                    self.typing.notify_all();
                     return;
                 }
                 reply.error = Some("unsupported".into());
@@ -464,7 +515,21 @@ impl Holder {
                 };
                 let number = match only {
                     Some(only) => {
-                        holder.hand(&mut terminal, &only, &bytes);
+                        let done = match &only.when {
+                            Some(when) if only.program == ANYBODY => {
+                                holder.put(&mut terminal, &only, when, &bytes)
+                            }
+                            _ => holder.hand(&mut terminal, &only, &bytes),
+                        };
+                        let mut reply = Reply { id: only.id, ..Reply::default() };
+                        if let Err(no) = done {
+                            reply.error = Some(no.error.to_owned());
+                            if only.when.is_some() {
+                                (reply.failed, reply.read) = (Some(no.failed.to_owned()), no.read);
+                            }
+                        }
+                        let reply = proto::with_blob(proto::REPLY, &reply, &[]);
+                        holder.state().tell(only.conn, reply);
                         0
                     }
                     None if holder.pass(&mut terminal, &client, &bytes) => number,
@@ -522,6 +587,70 @@ impl Holder {
         }
     }
 
+    /// Writes for whatever reads, if what it asks for holds. All of it, because what somebody types
+    /// from then on comes behind it.
+    fn put(
+        &self,
+        terminal: &mut impl Write,
+        only: &Only,
+        when: &When,
+        bytes: &[u8],
+    ) -> Result<(), No> {
+        let refused = |failed| No { error: "refused", failed, read: None };
+        loop {
+            if let Some(failed) = self.fails(only, when) {
+                return Err(refused(failed));
+            }
+            if self.may_write(only) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let half = self.half(bytes, ANYBODY);
+        terminal.write_all(bytes).map_err(|_| refused("program"))?;
+        self.state().wrote(bytes, half);
+        Ok(())
+    }
+
+    /// What `type_if` asks for and doesn't hold now, right before the first byte goes in. Whatever
+    /// is typed from here on comes behind it: one thread writes, and takes the next input only when
+    /// it is done.
+    fn fails(&self, only: &Only, when: &When) -> Option<&'static str> {
+        let only_if = &when.only_if;
+        if Instant::now() > when.until {
+            return Some("late");
+        }
+        if only_if.reads.is_some_and(|how| !self.pty.reads(how)) {
+            return Some("reads");
+        }
+        // In this order: what was just typed is shown a moment later, and what isn't in the terminal
+        // any more is on its way or in the ring.
+        let printing = only_if.printed.is_some() && {
+            self.pty.unread();
+            self.pty.printing()
+        };
+        let state = self.state();
+        let more = printing || self.taking.load(Ordering::SeqCst);
+        if only.stops != state.stops || only_if.stops.is_some_and(|stops| stops != state.stops) {
+            return Some("stops");
+        }
+        if only_if.keys.is_some_and(|keys| keys != state.keys) {
+            return Some("keys");
+        }
+        only_if.printed.is_some_and(|at| more || state.ring.next() > at).then_some("printed")
+    }
+
+    /// Nothing goes in while the terminal is emptied. And from the first byte on, whoever typed last
+    /// is not the last any more.
+    fn may_write(&self, only: &Only) -> bool {
+        let mut state = self.state();
+        let may = !state.flushing && state.stops == only.stops;
+        if may {
+            state.writing.clear();
+        }
+        may
+    }
+
     /// These bytes would be half a line. To be asked before they go in: a program that takes keys
     /// one by one may have them, and go over to whole lines, a moment later.
     fn half(&self, bytes: &[u8], program: u32) -> Option<u32> {
@@ -532,8 +661,7 @@ impl Holder {
     /// another key is meant for what stands there, and so are more words for the same program: one
     /// that takes single keys may not have said so yet, as vim when it has just started.
     fn joins(&self, only: &Only, bytes: &[u8]) -> bool {
-        let words = bytes.first().is_some_and(|&byte| byte >= b' ' && byte != 0x7f)
-            || bytes.starts_with(PASTE);
+        let words = bytes.first().is_some_and(|&byte| !key(byte)) || bytes.starts_with(PASTE);
         let half = self.state().half;
         let others = half.is_some_and(|program| only.unshown || program != only.program);
         words && others && self.pty.line_mode()
@@ -554,8 +682,15 @@ impl Holder {
     }
 
     /// Types for one program and nobody else: what it leaves unread, a shell behind it would run.
-    fn hand(&self, terminal: &mut impl Write, only: &Only, bytes: &[u8]) {
-        let since = Instant::now();
+    fn hand(&self, terminal: &mut impl Write, only: &Only, bytes: &[u8]) -> Result<(), No> {
+        let when = only.when.as_ref();
+        let until = when.map_or_else(|| Instant::now() + READS, |when| when.until);
+        // A number that was used again is another program.
+        let started = when.and_then(|when| when.only_if.program).map(|program| program.started);
+        let takes = || {
+            self.pty.takes(only.program)
+                && started.is_none_or(|at| crate::started(only.program) == Some(at))
+        };
         let mut rest = bytes;
         // When the line that is to be read now went in, and how much of it has by now.
         let mut wrote: Option<(Instant, usize)> = None;
@@ -564,71 +699,76 @@ impl Holder {
         // Until the answer is known: before the first byte goes in and until the last is gone.
         let behind = self.pty.hold_back(only.program);
         // Somebody who presses Ctrl-C at the desk doesn't wait for a program to read.
-        let stopped =
-            || self.state().input.iter().any(|next| next.only.is_none() && stops(&next.bytes));
+        let stopped = || self.state().stops != only.stops;
+        let over = || stopped() || Instant::now() > until;
         // Whoever takes a paste reads all of it, and is left inside it without its end.
         let by_line = only.within.is_some() && !bytes.starts_with(PASTE);
         let late = |at: Instant| only.within.is_some_and(|within| at.elapsed() > within);
-        let mut part = false;
-        let read = loop {
+        // Some of it was read, and how much.
+        let (mut part, mut read) = (false, None);
+        let failed = loop {
             // In this order: a program that reads no more never does again.
             let unread = self.pty.unread();
-            // Also between two lines, where nothing is unread.
-            let begun = !rest.is_empty() && rest.len() < bytes.len();
-            let stop = (unread > 0 || begun) && stopped();
+            // Also before the first byte and between two lines, where nothing is unread.
+            let stop = (unread > 0 || !rest.is_empty()) && stopped();
             // A program that has begun to read gets its time for the rest.
             let ignored = wrote.is_some_and(|(at, all)| unread >= all && late(at));
-            if !self.pty.takes(only.program) || stop || ignored || since.elapsed() > READS {
+            let gone = !takes();
+            if gone || stop || ignored || Instant::now() > until {
                 // It may have read everything and then ended, as a pager does on "q". Windows throws
                 // the rest away by itself, so there nothing left says nothing.
                 let unread = self.pty.unread();
                 let all = cfg!(unix) && rest.is_empty() && unread == 0;
                 part = lines || cfg!(unix) && wrote.is_some_and(|(_, all)| unread < all);
+                read = when.and_then(|_| self.was_read(&bytes[..bytes.len() - rest.len()], unread));
                 // Before the first write, what is there is the person's and stays.
                 if rest.len() < bytes.len() {
                     self.pty.drop_unread();
                     self.state().half = None;
                 }
-                break all;
+                break (!all).then_some(match (gone, stop) {
+                    (true, _) => "program",
+                    (_, true) => "stops",
+                    _ => "late",
+                });
             }
             if unread > 0 && rest.len() < bytes.len() {
-                self.pty.wait(only.program, &stopped);
+                self.pty.wait(only.program, &over);
             } else if unread > 0 {
                 // Typed by the person before this: Windows would throw it away with ours if we
                 // followed the program and it ended.
+                if let Some(why) = when.and_then(|when| self.fails(only, when)) {
+                    break Some(why);
+                }
                 thread::sleep(Duration::from_millis(1));
             } else if rest.is_empty() {
-                break true;
+                break None;
             } else if let before = &bytes[..bytes.len() - rest.len()]
-                && self.refuses(only, before)
+                && let Some(why) = when
+                    .filter(|_| before.is_empty())
+                    // The program last: the terminal may be set for another one that has it by now.
+                    .and_then(|when| self.fails(only, when).or((!takes()).then_some("program")))
+                    .or_else(|| self.refuses(only, before).then_some("reads"))
             {
                 // Nothing is unread, so what ends a line has been read.
                 part = lines || before.last() == Some(&b'\r');
+                read = when.and_then(|_| self.was_read(before, 0));
                 // The start of a long line would become the start of the secret.
                 if !before.is_empty() && !ends_line(before) {
                     self.pty.drop_unread();
                     self.state().half = None;
                 }
-                break false;
+                break Some(why);
             } else if rest.len() == bytes.len() && self.joins(only, bytes) {
                 // A secret is typed blind, and what stood there before its question is no part of
                 // it. Most programs have thrown that away without a word, so it goes.
                 if !only.unshown || terminal.write_all(CLEAR).is_err() {
-                    break false;
+                    break Some("half");
                 }
                 self.state().wrote(CLEAR, None);
+            } else if !self.may_write(only) {
+                thread::sleep(Duration::from_millis(1));
             } else {
-                {
-                    let mut state = self.state();
-                    // Nothing goes in while the terminal is emptied.
-                    if state.flushing {
-                        drop(state);
-                        thread::sleep(Duration::from_millis(1));
-                        continue;
-                    }
-                    // From the first byte on, whoever typed last is not the last any more.
-                    state.writing.clear();
-                }
                 let mut length = cut(rest);
                 // A line at a time for a program that may read one and no more.
                 if by_line && let Some(end) = rest[..length].iter().position(|&byte| byte == b'\r')
@@ -641,7 +781,7 @@ impl Holder {
                 let (chunk, after) = rest.split_at(length);
                 let half = self.half(chunk, only.program);
                 if terminal.write_all(chunk).is_err() {
-                    break false;
+                    break Some("program");
                 }
                 self.state().wrote(chunk, half);
                 let (at, all) = wrote.unwrap_or_else(|| (Instant::now(), 0));
@@ -649,7 +789,7 @@ impl Holder {
                 let most = Cell::new(1);
                 self.pty.arrived(only.program, &|left| {
                     most.set(most.get().max(left));
-                    stopped() || left >= most.get() && late(at)
+                    over() || left >= most.get() && late(at)
                 });
                 let count = if cfg!(unix) { chunk.len() } else { most.get() };
                 wrote = Some((at, all + count));
@@ -657,9 +797,26 @@ impl Holder {
             }
         };
         drop(behind);
-        let error = (!read).then(|| if part { "part" } else { "gone" }.to_owned());
-        let reply = Reply { id: only.id, error, ..Reply::default() };
-        self.state().tell(only.conn, proto::with_blob(proto::REPLY, &reply, &[]));
+        let error = match when {
+            Some(_) if rest.len() == bytes.len() => "refused",
+            Some(_) => "part",
+            None if part => "part",
+            None => "gone",
+        };
+        failed.map_or(Ok(()), |failed| Err(No { error, failed, read }))
+    }
+
+    /// How many of the bytes that went in were read, where the system can tell. Half a line that the
+    /// terminal keeps was not, and doesn't count as unread either.
+    fn was_read(&self, went: &[u8], unread: usize) -> Option<u64> {
+        let enter = |byte: &u8| matches!(byte, b'\r' | b'\n');
+        let whole = match self.pty.line_mode() {
+            // A key that edits the line takes bytes away.
+            true if went.iter().any(|byte| key(*byte) && !enter(byte)) => return None,
+            true => went.iter().rposition(enter).map_or(0, |at| at + 1),
+            false => went.len(),
+        };
+        (cfg!(unix) && !went.is_empty()).then_some(whole.saturating_sub(unread) as u64)
     }
 
     fn next_input(&self) -> Option<Input> {
@@ -769,6 +926,13 @@ impl Holder {
         };
         self.facts.socket.as_ref().is_some_and(gone)
     }
+}
+
+/// Why typing wasn't done, as the reply has it.
+struct No {
+    error: &'static str,
+    failed: &'static str,
+    read: Option<u64>,
 }
 
 /// Milliseconds since 1970.

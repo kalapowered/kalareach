@@ -68,8 +68,12 @@ pub struct Welcome {
     pub session: String,
 }
 
-/// `op` is "attach", "info", "stash", "stashed", "close", "type", "type_unshown" or "forget". Later
-/// versions add more.
+/// `op` is "attach", "info", "stash", "stashed", "close", "type", "type_unshown", "type_if", "stop"
+/// or "forget". Later versions add more.
+///
+/// `stop` does what Ctrl-C does to a `type` and a `type_if`, without a key: one that waits isn't
+/// typed any more, and what the program hasn't read of the one that is being typed is taken back.
+/// For a program that another key stops.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Request {
@@ -93,25 +97,96 @@ pub struct Request {
     /// operation of its own so that a holder from before it types nothing: it says "unsupported".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<u32>,
-    /// `type`: only for a program that reads now. The blob goes in line by line, and a line of which
-    /// it has read nothing for this many milliseconds is taken back. The reply says "gone" if it has
-    /// read nothing at all and "part" if it has read some. A holder from before this gives it as
-    /// long as any other.
+    /// `type` and `type_if`: only for a program that reads now. The blob goes in line by line, and a
+    /// line of which it has read nothing for this many milliseconds is taken back. The reply to a
+    /// `type` says "gone" if it has read nothing at all and "part" if it has read some. A holder
+    /// from before this gives it as long as any other.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub within: Option<u64>,
     /// `type`: only while the terminal keeps typing until a line ends, as it does for what a shell
     /// runs by itself, but not at its prompt. The reply says "gone" there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub lines: bool,
+    /// `type_if`: an [`If`], which says when the blob is typed. JSON here, because the reply is
+    /// "unsupported" if there is a condition in it that this holder doesn't know: leaving it out
+    /// would type what must not be typed.
+    #[serde(rename = "if", skip_serializing_if = "Option::is_none")]
+    pub only_if: Option<serde_json::Value>,
+    /// `type_if`: how many milliseconds all of it may take from now on, 30,000 at most. Without it
+    /// 5,000.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+}
+
+/// What has to hold when the blob of a `type_if` goes in. All of it is looked at right before the
+/// first byte is written: whatever somebody types from then on comes behind the whole blob. What is
+/// left out doesn't matter.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct If {
+    /// This program is what reads the terminal. Then the blob is for it alone, as with `type`: the
+    /// reply comes once it has read all of it, and what it hasn't read when it ends, when somebody
+    /// presses Ctrl-C or when the time is over is taken back. Without a program the reply comes once
+    /// all is written, and it stays there for whatever reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<Program>,
+    /// Nothing was printed at this offset or after it. Windows doesn't tell what is printed and still
+    /// on its way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub printed: Option<u64>,
+    /// [`Desk::keys`] is still this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keys: Option<u64>,
+    /// [`Desk::stops`] is still this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stops: Option<u64>,
+    /// Windows doesn't say, so there it never holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reads: Option<Reads>,
+}
+
+/// A process that can't be taken for a later one with its number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Program {
+    pub pid: u32,
+    /// As [`crate::started`] gives it: when it started, in a unit of the system's own. Linux: clock
+    /// ticks since the computer started. macOS: microseconds since 1970. Windows: 100 nanoseconds
+    /// since 1601.
+    pub started: u64,
+}
+
+/// How the terminal is set to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reads {
+    /// It keeps what is typed until a line ends, and shows it.
+    Lines,
+    /// It hands over each key.
+    Keys,
+    /// It doesn't show what is typed, as for a password. A program that takes keys and draws them
+    /// itself looks the same.
+    Unshown,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Reply {
     pub id: u64,
-    /// Why it wasn't done: "unsupported", "full", "gone", "part".
+    /// Why it wasn't done: "unsupported", "full", "gone", "part", and for `type_if` "refused":
+    /// nothing went in. There "part" says that the rest after `read` was taken back or not typed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// `type_if`: what didn't hold: "program", "printed", "keys", "stops" or "reads". Or "half":
+    /// somebody has typed half a line, and these words would become the rest of it. Or "late": it
+    /// took longer than it may.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// `type_if` with "part": how many bytes the program had read, which may be none. What it read
+    /// while the rest was taken back is not counted. Nothing if nobody can tell: on Windows, and
+    /// where a key among them edits the line that the terminal keeps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub info: Option<Info>,
     /// `attach`: the bytes that the holder has now.
@@ -135,6 +210,13 @@ pub struct Desk {
     /// one is on its way, and one whose shell has stopped waiting never comes. A holder that was
     /// started by an earlier version doesn't say.
     pub opened: Option<bool>,
+    /// How often somebody has typed, in that window or in a phone's Terminal. A holder that doesn't
+    /// know `type_if` says zero here and below.
+    pub keys: u64,
+    /// How often Ctrl-C or its like was typed alone, by anybody or by `kr` for whatever reads, but
+    /// not one in a `type` or a `type_if`. It is counted before the terminal gets it. A `stop` counts
+    /// too.
+    pub stops: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -246,6 +328,12 @@ impl Request {
 
     pub fn op(id: u64, op: &str) -> Request {
         Request { id, op: op.into(), ..Request::default() }
+    }
+
+    pub fn type_if(only_if: &If) -> Request {
+        // This type always serializes.
+        let only_if = serde_json::to_value(only_if).ok();
+        Request { op: "type_if".into(), only_if, ..Request::default() }
     }
 
     pub fn named(id: u64, op: &str, name: &str) -> Request {

@@ -36,6 +36,11 @@ pub fn user() -> Option<User> {
     })
 }
 
+/// When a process started, as [`crate::proto::Program`] has it. Nothing for one that isn't there.
+pub fn started(pid: u32) -> Option<u64> {
+    Some(console::started(pid)).filter(|&at| at != 0)
+}
+
 /// PowerShell 7 where it is installed, otherwise the one that is part of Windows.
 pub fn powershell() -> PathBuf {
     let seven = std::env::var_os("ProgramFiles")

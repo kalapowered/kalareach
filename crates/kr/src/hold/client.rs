@@ -5,7 +5,7 @@
 
 use super::transport::{self, Stream};
 use kr_hold::proto::{self, Hello, Msg, Reply, Request};
-pub use kr_hold::{Desk, From, Info};
+pub use kr_hold::{Desk, From, If, Info};
 use kr_wire::TermSize;
 use std::io;
 use std::sync::Arc;
@@ -70,7 +70,22 @@ pub enum Typed {
     /// The same, and it had read some of it.
     Part,
     /// The holder is from before it could tell: nothing is typed.
-    Unknown,
+    Unsupported,
+}
+
+/// What became of typing that asks for something. With each `failed`: what didn't hold, as the
+/// holder names it in `failed` of its reply.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TypedIf {
+    /// The program has read all of it. Without a program: all of it is in the terminal.
+    Done,
+    /// Nothing went in.
+    Refused { failed: String },
+    /// It had read this many bytes, or none, and the rest is taken back or wasn't typed. On Windows
+    /// nobody can say how many.
+    Part { failed: String, read: Option<u64> },
+    /// The holder is from before it could ask for that: nothing is typed.
+    Unsupported,
 }
 
 /// A connection to one holder. Clones share it.
@@ -164,6 +179,27 @@ impl Client {
         self.typed_for(Request::op(0, "type_unshown"), program, bytes).await
     }
 
+    /// Types these bytes if what `only_if` asks for holds in the moment that they go in, and for no
+    /// longer than `limit`, 30 seconds at most.
+    pub async fn type_if(
+        &self,
+        only_if: &If,
+        bytes: &[u8],
+        limit: Duration,
+    ) -> Result<TypedIf, Closed> {
+        let limit = Some(limit.as_millis() as u64);
+        let request = Request { limit, ..Request::type_if(only_if) };
+        let drops = Some(self.drops.load(Ordering::Relaxed));
+        let (reply, _) = Self::over(&self.reads, request, bytes.to_vec(), drops).await?;
+        let failed = reply.failed.unwrap_or_default();
+        Ok(match reply.error.as_deref() {
+            None => TypedIf::Done,
+            Some("unsupported") => TypedIf::Unsupported,
+            Some("part") => TypedIf::Part { failed, read: reply.read },
+            Some(_) => TypedIf::Refused { failed },
+        })
+    }
+
     async fn typed_for(
         &self,
         request: Request,
@@ -175,7 +211,7 @@ impl Client {
         let (reply, _) = Self::over(&self.reads, request, bytes.to_vec(), drops).await?;
         Ok(match reply.error.as_deref() {
             None => Typed::Read,
-            Some("unsupported") => Typed::Unknown,
+            Some("unsupported") => Typed::Unsupported,
             Some("part") => Typed::Part,
             Some(_) => Typed::Gone,
         })
@@ -185,6 +221,15 @@ impl Client {
     /// what it has got already by itself, for Ctrl-C.
     pub fn drop_waiting(&self) {
         self.drops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The same for a Stop that isn't Ctrl-C, at the holder too, and what a program hasn't read of
+    /// what is being typed for it is taken back. A holder from before this still types what it has
+    /// got. What is on its way there at this moment may come behind this: `If::stops` says so.
+    #[expect(dead_code, reason = "for the plugins, whose programs may have a Stop of their own")]
+    pub async fn stop(&self) -> Result<(), Closed> {
+        self.drop_waiting();
+        self.call(Request::op(0, "stop"), Vec::new()).await.map(drop)
     }
 
     /// Like `type_in`, for the answer to what a program asked. It is dropped, not waited for, while
@@ -330,19 +375,23 @@ async fn answer(
     let mut stream = None;
     let mut last = 0;
     while let Some(mut call) = calls.recv().await {
-        if call.drops.is_some_and(|then| then != drops.load(Ordering::Relaxed)) {
-            let dropped = Reply { error: Some("dropped".to_owned()), ..Reply::default() };
-            let _ = call.answer.send((Box::new(dropped), Vec::new()));
-            continue;
-        }
         if stream.is_none() {
             stream = connect(&session, &screen).await.ok().map(|(stream, _)| stream);
+        }
+        // Behind the connection, which can take a moment.
+        if call.drops.is_some_and(|then| then != drops.load(Ordering::Relaxed)) {
+            let (error, failed) = (Some("dropped".to_owned()), Some("stops".to_owned()));
+            let dropped = Reply { error, failed, ..Reply::default() };
+            let _ = call.answer.send((Box::new(dropped), Vec::new()));
+            continue;
         }
         let Some(open) = stream.as_mut() else { continue };
         last += 1;
         call.request.id = last;
         let frame = proto::with_blob(proto::REQUEST, &call.request, &call.blob);
-        match timeout(ANSWER, ask(open, &frame, last)).await {
+        // The holder itself ends what takes longer than it may.
+        let limit = ANSWER + Duration::from_millis(call.request.limit.unwrap_or_default());
+        match timeout(limit, ask(open, &frame, last)).await {
             Ok(Ok(reply)) => {
                 let _ = call.answer.send(reply);
             }

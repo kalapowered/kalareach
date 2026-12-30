@@ -72,6 +72,30 @@ pub fn group(pid: u32) -> Option<u32> {
     u32::try_from(group).ok()
 }
 
+/// When a process started, as [`crate::proto::Program`] has it. Nothing for one that isn't there.
+#[cfg(target_os = "linux")]
+pub fn started(pid: u32) -> Option<u64> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let after = stat.iter().rposition(|&byte| byte == b')')? + 1;
+    let fields = std::str::from_utf8(&stat[after..]).ok()?;
+    // The 22nd, and the third is the first after the name.
+    fields.split_ascii_whitespace().nth(19)?.parse().ok()
+}
+
+#[cfg(target_os = "macos")]
+pub fn started(pid: u32) -> Option<u64> {
+    let info = kinfo(i32::try_from(pid).ok()?)?;
+    // `kp_proc.p_starttime`, a `timeval`, comes first.
+    let seconds = i64::from_ne_bytes(info[..8].try_into().ok()?);
+    let micros = i32::from_ne_bytes(info[8..12].try_into().ok()?);
+    Some(seconds as u64 * 1_000_000 + micros as u64)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn started(_pid: u32) -> Option<u64> {
+    None
+}
+
 /// The name of the program that a process runs. BusyBox is many programs in one, so there it is the
 /// one that was asked for.
 #[cfg(target_os = "linux")]
@@ -161,9 +185,16 @@ fn short_info(pid: i32) -> Option<ShortInfo> {
 
 #[cfg(target_os = "macos")]
 pub fn ignores_hangup(pid: i32) -> bool {
-    // `struct kinfo_proc` of <sys/sysctl.h>, which `libc` doesn't have: 648 bytes, with
-    // `kp_proc.p_sigignore` at 232. It is the same on both kinds of Mac and part of the system's
-    // stable interface.
+    let Some(info) = kinfo(pid) else { return false };
+    // `kp_proc.p_sigignore`.
+    let mask = u32::from_ne_bytes([info[232], info[233], info[234], info[235]]);
+    mask & (1 << (libc::SIGHUP - 1)) != 0
+}
+
+/// `struct kinfo_proc` of <sys/sysctl.h>, which `libc` doesn't have: 648 bytes. It is the same on
+/// both kinds of Mac and part of the system's stable interface.
+#[cfg(target_os = "macos")]
+fn kinfo(pid: i32) -> Option<[u8; 648]> {
     let mut info = [0u8; 648];
     let mut len = info.len();
     let mut name = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
@@ -178,11 +209,7 @@ pub fn ignores_hangup(pid: i32) -> bool {
             0,
         )
     };
-    if got != 0 || len != info.len() {
-        return false;
-    }
-    let mask = u32::from_ne_bytes([info[232], info[233], info[234], info[235]]);
-    mask & (1 << (libc::SIGHUP - 1)) != 0
+    (got == 0 && len == info.len()).then_some(info)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]

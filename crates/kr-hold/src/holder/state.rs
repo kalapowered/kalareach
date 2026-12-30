@@ -2,8 +2,8 @@
 
 //! What a holder knows. One lock, held for moments only: never while anything is read or written.
 
-use super::now;
-use crate::proto::{self, Desk, Ended};
+use super::{now, stops};
+use crate::proto::{self, Desk, Ended, If};
 use crate::ring::{self, Ring};
 use kr_wire::TermSize;
 use std::collections::{BTreeMap, VecDeque};
@@ -49,6 +49,9 @@ pub struct State {
     pub flushing: bool,
     stash: BTreeMap<String, Vec<u8>>,
     desk_typed: u64,
+    /// How often somebody has typed, and how often Ctrl-C or its like was typed.
+    pub keys: u64,
+    pub stops: u64,
     /// A window has attached at some time.
     pub window_seen: bool,
     /// The window that starts this session has had no time to attach yet.
@@ -116,6 +119,7 @@ pub struct Input {
 
 /// The program that has to read it, and the question that asked for it.
 pub struct Only {
+    /// `ANYBODY` only with `when`.
     pub program: u32,
     /// Only while the terminal doesn't show what is typed.
     pub unshown: bool,
@@ -123,8 +127,17 @@ pub struct Only {
     pub within: Option<Duration>,
     /// Only while the terminal keeps typing until a line ends.
     pub lines: bool,
+    /// What `type_if` asks for.
+    pub when: Option<When>,
+    /// How often Ctrl-C or its like had been typed when this came.
+    pub stops: u64,
     pub conn: u64,
     pub id: u64,
+}
+
+pub struct When {
+    pub only_if: If,
+    pub until: Instant,
 }
 
 /// The terminal has to take another size.
@@ -152,6 +165,8 @@ impl State {
             flushing: false,
             stash: BTreeMap::new(),
             desk_typed: 0,
+            keys: 0,
+            stops: 0,
             window_seen: false,
             window_due,
             typed_any: false,
@@ -189,7 +204,8 @@ impl State {
         // While the window that starts the session is on its way, the main process mustn't answer
         // what the shell asks the terminal.
         let window = shown || self.window_is_due();
-        Desk { window, typed: self.desk_typed, opened: Some(self.window_seen) }
+        let (typed, opened) = (self.desk_typed, Some(self.window_seen));
+        Desk { window, typed, opened, keys: self.keys, stops: self.stops }
     }
 
     fn window_is_due(&self) -> bool {
@@ -217,6 +233,7 @@ impl State {
             }
             screen.accepted = number;
             self.typed_any = true;
+            self.keys += 1;
             if window {
                 self.desk_typed = now();
             }
@@ -225,6 +242,7 @@ impl State {
                 resize = self.resize(fits);
             }
         }
+        self.stops += u64::from(stops(bytes));
         self.input_bytes += bytes.len();
         self.input.push_back(Input { client, number, bytes: bytes.to_vec(), only: None });
         resize

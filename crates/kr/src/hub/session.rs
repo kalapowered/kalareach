@@ -569,7 +569,7 @@ impl Cx {
                 hold::Typed::Read => return Ok(true),
                 hold::Typed::Gone | hold::Typed::Part => return Ok(false),
                 // A session that an earlier version holds: it can't look, so we do, below.
-                hold::Typed::Unknown => {}
+                hold::Typed::Unsupported => {}
             }
         }
         // A moment before. A program that runs may still be behind the shell, after Ctrl+Z for one.
@@ -1225,6 +1225,9 @@ impl Task {
         // Somebody at the desk answers what was asked. A phone's answer that is on its way must
         // not reach what reads after it.
         let typed = desk.typed > self.desk.typed;
+        // These only ever go up.
+        desk.keys = desk.keys.max(self.desk.keys);
+        desk.stops = desk.stops.max(self.desk.stops);
         self.desk = desk;
         if typed {
             self.answered_here();
@@ -1424,7 +1427,7 @@ impl Task {
                 );
             }
             // A session that an earlier version holds: it can't make sure that nothing else reads it.
-            Ok(hold::Typed::Unknown) => {
+            Ok(hold::Typed::Unsupported) => {
                 return agents::no(
                     Why::Unsupported,
                     "Nothing was sent: this session started before KalaReach was updated. Type the \

@@ -17,12 +17,12 @@ mod unix;
 pub mod windows;
 
 pub use client::{Conn, Sender};
-pub use proto::{Desk, Ended, From, Info};
+pub use proto::{Desk, Ended, From, If, Info, Program};
 pub use start::{Start, Started};
 #[cfg(unix)]
-pub use unix::{User, forget_dead, parent, program, run, start, user};
+pub use unix::{User, forget_dead, parent, program, run, start, started, user};
 #[cfg(windows)]
-pub use windows::{User, run, start, user};
+pub use windows::{User, run, start, started, user};
 
 /// The version of `kr`, as a release names it.
 pub const VERSION: &str = match option_env!("KR_VERSION") {
