@@ -294,6 +294,7 @@ pub fn remove(own: &Path, name: &str) -> Result<(), Failed> {
 /// Makes a plugin's folder, and the one with all of them around it, for this person alone. Nothing
 /// above: a program that outlives an uninstall must not bring our folder back.
 fn private(own: &Path) -> io::Result<()> {
+    #[cfg_attr(windows, expect(unused_mut))]
     let mut make = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
