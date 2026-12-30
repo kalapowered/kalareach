@@ -166,7 +166,17 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
         onMain { this.size = size }
     }
 
-    override fun link(link: MachineLink) {}
+    /** The computer is being reached again. */
+    var away by mutableStateOf(false)
+
+    /**
+     * Without the computer the picture is old, so the keys of the row rest until it is back. What
+     * is typed meanwhile still goes to the core, which sends all of it or none: a line with a part
+     * left out would be another command.
+     */
+    override fun link(link: MachineLink) = onMain { away = link != MachineLink.Connected }
+
+    val keys get() = live && !away
 
     override fun problem(text: String) = onMain { model.problem = text }
 
@@ -307,6 +317,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
         // notification brings the connection up while the app is away.
         LifecycleStartEffect(remote) {
             remote.live = false
+            remote.away = false
             remote.link = model.core.terminal(ref.machine, ref.session, fits, remote)
             onStopOrDispose {
                 // The keyboard was for this terminal; it must not stay over the next screen. Asked
@@ -458,10 +469,11 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
             }
             ProblemLine(model)
             // Dim while the keys type nothing.
-            Box(Modifier.alpha(if (remote.live) 1f else 0.4f)) {
+            Box(Modifier.alpha(if (remote.keys) 1f else 0.4f)) {
                 KeyRow(
                     mods,
                     keyboard = keyboard,
+                    live = remote.keys,
                     send = { bytes -> afterWord { remote.type(bytes) } },
                     key = { bits, code -> afterWord { emulator.dispatchKey(bits, code) } },
                     hold = { take -> afterWord(take) },

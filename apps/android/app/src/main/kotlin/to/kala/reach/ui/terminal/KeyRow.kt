@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -140,6 +141,8 @@ class Modifiers {
 fun KeyRow(
     mods: Modifiers,
     keyboard: Boolean,
+    /** False while what is pressed would not be typed: a press begun then counts for nothing. */
+    live: Boolean,
     send: (ByteArray) -> Unit,
     key: (Int, Int) -> Unit,
     // Ctrl and Alt are for a key, so they take hold only once a word still being built has gone.
@@ -167,26 +170,26 @@ fun KeyRow(
             Modifier.weight(1f).onPlaced { window = it }.fadeEnd(across).horizontalScroll(across),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Key("esc", { special(VTermKey.ESCAPE) }, modifier = Modifier.wholeIn(row))
-            Key("tab", { special(VTermKey.TAB) }, modifier = Modifier.wholeIn(row))
+            Key("esc", { special(VTermKey.ESCAPE) }, modifier = Modifier.wholeIn(row), enabled = live)
+            Key("tab", { special(VTermKey.TAB) }, modifier = Modifier.wholeIn(row), enabled = live)
             // Shift+Tab changes Claude Code's mode and Enter answers a dialog, with no keyboard up.
-            Key("⇧tab", { special(VTermKey.TAB, 1) }, label = stringResource(R.string.shift_tab), modifier = Modifier.wholeIn(row))
+            Key("⇧tab", { special(VTermKey.TAB, 1) }, label = stringResource(R.string.shift_tab), modifier = Modifier.wholeIn(row), enabled = live)
             val now = { System.currentTimeMillis() }
-            Key("ctrl", { hold { mods.tapCtrl(now()) } }, held = mods.ctrl, modifier = Modifier.wholeIn(row))
+            Key("ctrl", { hold { mods.tapCtrl(now()) } }, held = mods.ctrl, modifier = Modifier.wholeIn(row), enabled = live)
             // Up to Enter fits an ordinary phone; the rest are a swipe away.
-            Arrows(row) { code -> special(code) }
-            Key("⏎", { special(VTermKey.ENTER) }, label = stringResource(R.string.enter_key), modifier = Modifier.wholeIn(row))
-            Key("alt", { hold { mods.tapAlt(now()) } }, held = mods.alt, modifier = Modifier.wholeIn(row))
-            Key("|", { text("|") }, modifier = Modifier.wholeIn(row))
-            Key("/", { text("/") }, modifier = Modifier.wholeIn(row))
-            Key("~", { text("~") }, modifier = Modifier.wholeIn(row))
-            Key("-", { text("-") }, modifier = Modifier.wholeIn(row))
+            Arrows(row, live) { code -> special(code) }
+            Key("⏎", { special(VTermKey.ENTER) }, label = stringResource(R.string.enter_key), modifier = Modifier.wholeIn(row), enabled = live)
+            Key("alt", { hold { mods.tapAlt(now()) } }, held = mods.alt, modifier = Modifier.wholeIn(row), enabled = live)
+            Key("|", { text("|") }, modifier = Modifier.wholeIn(row), enabled = live)
+            Key("/", { text("/") }, modifier = Modifier.wholeIn(row), enabled = live)
+            Key("~", { text("~") }, modifier = Modifier.wholeIn(row), enabled = live)
+            Key("-", { text("-") }, modifier = Modifier.wholeIn(row), enabled = live)
             Box {
                 // The function keys are a list of their own, which takes the menu's place.
                 var functions by remember { mutableStateOf(false) }
                 Key(
                     "⋯", { functions = false; more = true }, label = stringResource(R.string.more_keys),
-                    modifier = Modifier.wholeIn(row),
+                    modifier = Modifier.wholeIn(row), enabled = live,
                 )
                 DropdownMenu(more, { more = false }) {
                     if (functions) {
@@ -239,12 +242,13 @@ private fun Key(
     label: String? = null,
     held: Sticky = Sticky.Off,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val haptics = LocalHapticFeedback.current
     val touch = Modifier.pressable({
         haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
         onClick()
-    })
+    }, enabled)
     Cap(text, label, held, touch, modifier = modifier)
 }
 
@@ -290,16 +294,24 @@ private fun Cap(
 
 /** The four arrows. */
 @Composable
-private fun Arrows(row: () -> LayoutCoordinates?, move: (Int) -> Unit) {
-    Arrow("←", VTermKey.LEFT, stringResource(R.string.left), move, Modifier.wholeIn(row))
-    Arrow("↑", VTermKey.UP, stringResource(R.string.up), move, Modifier.wholeIn(row))
-    Arrow("↓", VTermKey.DOWN, stringResource(R.string.down), move, Modifier.wholeIn(row))
-    Arrow("→", VTermKey.RIGHT, stringResource(R.string.right), move, Modifier.wholeIn(row))
+private fun Arrows(row: () -> LayoutCoordinates?, live: Boolean, move: (Int) -> Unit) {
+    Arrow("←", VTermKey.LEFT, stringResource(R.string.left), move, Modifier.wholeIn(row), live)
+    Arrow("↑", VTermKey.UP, stringResource(R.string.up), move, Modifier.wholeIn(row), live)
+    Arrow("↓", VTermKey.DOWN, stringResource(R.string.down), move, Modifier.wholeIn(row), live)
+    Arrow("→", VTermKey.RIGHT, stringResource(R.string.right), move, Modifier.wholeIn(row), live)
 }
 
 /** One arrow: a tap is one step; held, it repeats or, if the finger moves, drags the cursor. */
 @Composable
-internal fun Arrow(text: String, code: Int, label: String, move: (Int) -> Unit, modifier: Modifier = Modifier) {
+internal fun Arrow(
+    text: String,
+    code: Int,
+    label: String,
+    move: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    /** A change of this ends a finger's hold, so that what began before doesn't count after. */
+    enabled: Boolean = true,
+) {
     val reduced = LocalReducedMotion.current
     val haptics = LocalHapticFeedback.current
     // The gesture outlives the composition that started it, so it reads what is current.
@@ -310,7 +322,8 @@ internal fun Arrow(text: String, code: Int, label: String, move: (Int) -> Unit, 
             scaleX = if (down && !reduced) 0.97f else 1f
             scaleY = scaleX
         }
-        .pointerInput(code) {
+        .pointerInput(code, enabled) {
+            if (!enabled) return@pointerInput
             awaitEachGesture {
                 val first = awaitFirstDown()
                 down = true
@@ -318,21 +331,25 @@ internal fun Arrow(text: String, code: Int, label: String, move: (Int) -> Unit, 
                     haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
                     send(code)
                 }
-                when (early(first, HOLD_MS)) {
-                    Early.Up -> tap()
-                    // A swipe: the row takes it and scrolls.
-                    Early.Moved -> {}
-                    Early.Still -> {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        hold(first, send, code)
+                try {
+                    when (early(first, HOLD_MS)) {
+                        Early.Up -> tap()
+                        // A swipe: the row takes it and scrolls.
+                        Early.Moved -> {}
+                        Early.Still -> {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            hold(first, send, code)
+                        }
                     }
+                } finally {
+                    down = false
                 }
-                down = false
             }
         }
         // Merged, so that TalkBack stops once: at a button with the arrow's name.
         .semantics(mergeDescendants = true) {
             role = Role.Button
+            if (!enabled) disabled()
             onClick { send(code); true }
         }
     Cap(text, label, Sticky.Off, touch, down, modifier)

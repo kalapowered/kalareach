@@ -44,6 +44,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -173,18 +174,22 @@ fun ScreenPane(
                 keyElsewhere(it, editing) || unseen && it.substringAfter('/') == "enter"
             }
         }
-        Row(
-            Modifier.fillMaxWidth().background(if (p.dark) p.ground else p.fill).padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            val move = { code: Int ->
-                press(when (code) { VTermKey.LEFT -> "left"; VTermKey.RIGHT -> "right"; VTermKey.UP -> "up"; else -> "down" })
+        // By the program in front: a finger that rests on an arrow is for that one.
+        key(front) {
+            Row(
+                Modifier.fillMaxWidth().background(if (p.dark) p.ground else p.fill).padding(4.dp)
+                    .alpha(if (unseen) 0.4f else 1f),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val move = { code: Int ->
+                    press(when (code) { VTermKey.LEFT -> "left"; VTermKey.RIGHT -> "right"; VTermKey.UP -> "up"; else -> "down" })
+                }
+                val each = Modifier.weight(1f)
+                Arrow("←", VTermKey.LEFT, stringResource(R.string.left), move, each, !unseen)
+                Arrow("↑", VTermKey.UP, stringResource(R.string.up), move, each, !unseen)
+                Arrow("↓", VTermKey.DOWN, stringResource(R.string.down), move, each, !unseen)
+                Arrow("→", VTermKey.RIGHT, stringResource(R.string.right), move, each, !unseen)
             }
-            val each = Modifier.weight(1f)
-            Arrow("←", VTermKey.LEFT, stringResource(R.string.left), move, each)
-            Arrow("↑", VTermKey.UP, stringResource(R.string.up), move, each)
-            Arrow("↓", VTermKey.DOWN, stringResource(R.string.down), move, each)
-            Arrow("→", VTermKey.RIGHT, stringResource(R.string.right), move, each)
         }
         val name = screen?.title?.takeIf { it.isNotBlank() } ?: Words.name(LocalContext.current.resources, session)
         // Nothing typed here would reach a computer that has removed this phone.
