@@ -232,7 +232,7 @@ impl Hub {
             Act::Run { command, .. } => self.plugins.stopped_by(session, front, command),
             _ => None,
         };
-        let (hold, program, app) = self.live(session, |live| {
+        let (hold, program) = self.live(session, |live| {
             // The apps have a Stop of their own for these, which the list leaves out.
             let works = live.info.kind == SessionKind::Shell && live.program.is_some();
             let offered = |id: &str| live.info.commands.iter().any(|command| command.id == id);
@@ -246,17 +246,19 @@ impl Hub {
             let agent = live.info.kind == SessionKind::Agent;
             let stops = plugin.is_some() || stops && !agent;
             let there = stops && in_time && live.info.front == front;
-            Some((live.hold.clone().filter(|_| there)?, live.program, live.info.app.clone()))
+            Some((live.hold.clone().filter(|_| there)?, live.program))
         })??;
         // Another program may have come to the front since the task looked.
         let info = hold.info().await.ok()?;
+        let now = program.and_then(|_| system::program(info.front));
         let is_it = match program {
             None => info.front == 0 || info.front == info.shell,
-            Some(pid) => {
-                info.front == pid || system::program(info.front).is_some_and(|now| now.pid == pid)
-            }
+            Some(pid) => info.front == pid || now.as_ref().is_some_and(|now| now.pid == pid),
         };
-        if !is_it {
+        // Also without its module an agent reads, and its task knows which keys may go in then.
+        let agent =
+            now.as_ref().and_then(agents::apps::known).is_some_and(|known| known.program.agent);
+        if !is_it || plugin.is_none() && agent {
             return None;
         }
         self.update(session, |live| live.restored = false);
@@ -269,8 +271,9 @@ impl Hub {
         // A person who presses Ctrl-C means that key. The button means whatever stops the program.
         let key = match act {
             Act::Run { command, .. } if command == "screen/stop" => {
-                let plugin = app.and_then(|app| plugins::with_id(&app));
-                plugins::stop_key(plugin.as_ref().map(|plugin| &plugin.manifest))?.to_owned()
+                // The file that the button came from.
+                let own = now.and_then(|now| plugins::for_command(&now.name));
+                plugins::stop_key(own.as_ref().map(|own| &own.manifest))?.to_owned()
             }
             _ => "ctrl+c".to_owned(),
         };
