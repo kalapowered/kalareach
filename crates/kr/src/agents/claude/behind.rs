@@ -59,7 +59,8 @@ impl Follow {
                 Ok(None) => return,
                 Err(_) => {}
             }
-            if !system::alive(self.program.pid) {
+            // The session may be over while the pane goes on: then the desk asks.
+            if !system::alive(self.program.pid) || self.cx.info().is_none() {
                 self.close_asks();
                 return;
             }

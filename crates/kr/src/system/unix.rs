@@ -84,6 +84,14 @@ pub fn process(pid: u32) -> Option<Program> {
     Some(Program { pid, name: names::name(&path, &args), path, args })
 }
 
+/// Whether two programs belong to the same terminal, as a wrapper and what it starts do. What runs
+/// in a pane has one of its own.
+pub fn same_terminal(one: u32, other: u32) -> bool {
+    // SAFETY: no pointers.
+    let of = |pid: u32| unsafe { libc::getsid(pid as libc::pid_t) };
+    of(one) > 0 && of(one) == of(other)
+}
+
 /// True while the process runs or is suspended.
 pub fn alive(pid: u32) -> bool {
     // Another person's program hides its file, but not its command line.

@@ -10,7 +10,7 @@ use crate::hub::now;
 use crate::system;
 use kr_wire::What;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// A process that turned out not to be ours is asked about again after this.
@@ -77,6 +77,13 @@ impl Follow {
             self.moved.strangers.insert(pid, Instant::now());
         }
         ours
+    }
+
+    /// Whether this Claude Code runs in a pane, away from ours. A conversation in the background
+    /// has another terminal too.
+    pub(super) fn in_a_pane(&self, pid: u32, config: &Path) -> bool {
+        !system::same_terminal(pid, self.program.pid)
+            && sessions::of(config, pid).unwrap_or_default().job_id.is_none()
     }
 
     /// Why what is typed wouldn't reach our conversation, as far as the screen says. While it

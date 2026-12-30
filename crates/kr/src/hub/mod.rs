@@ -698,14 +698,16 @@ impl Hub {
         Some(self.state().sessions.get(session)?.mail.clone())
     }
 
-    /// The session that shows this program, such as tmux. Of several, the one used last.
+    /// The session that shows this program, such as tmux. None where there are several, as nothing
+    /// says which of them has the pane that is asked for.
     pub(super) fn that_shows(&self, program: &str) -> Option<String> {
         let state = self.state();
-        let infos = state.sessions.values().map(|live| &live.info);
-        let shows = infos.filter(|info| {
-            info.app.as_deref() == Some(program) || info.app.is_none() && info.title == program
+        // Its name, or the command that started it.
+        let named = |title: &str| title.split_whitespace().next() == Some(program);
+        let mut shows = state.sessions.values().map(|live| &live.info).filter(|info| {
+            info.app.as_deref() == Some(program) || info.app.is_none() && named(&info.title)
         });
-        shows.max_by_key(|info| info.active).map(|info| info.id.clone())
+        shows.next().filter(|_| shows.next().is_none()).map(|info| info.id.clone())
     }
 
     /// A window's session in this folder that doesn't stand for a restored one yet. Only one that

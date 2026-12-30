@@ -70,6 +70,8 @@ impl Follow {
         // may be there gets a moment to press a key.
         let desk = self.cx.desk();
         if event["agent_id"].is_string()
+            // The keys may be for another pane.
+            && self.behind.is_none()
             && desk.window
             && now().saturating_sub(desk.typed) < AT_DESK
         {
@@ -372,8 +374,11 @@ fn card(cx: &Cx, from: &str, event: &Value, back: &str) -> Ask {
         _ => "Claude Code".to_owned(),
     };
     let mut card = cx.change_ask(&name, what, &files);
-    // Which isn't the program in front, if this one has a terminal of its own.
-    "claude".clone_into(&mut card.app);
+    if event[PLACE].is_string() {
+        // Neither the program in front nor its folder: this one has a terminal of its own.
+        "claude".clone_into(&mut card.app);
+        event["cwd"].as_str().unwrap_or_default().clone_into(&mut card.folder);
+    }
     // A file that is written whole may be another one by now, or one that wasn't there when the
     // card came, and Claude Code writes over that too. The card can't show it, so its number does.
     let stands = files.paths.first().filter(|_| tool == "Write").map(|path| change::stands(path));

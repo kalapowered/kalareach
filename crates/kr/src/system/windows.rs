@@ -106,6 +106,11 @@ fn exe(pid: u32) -> Option<PathBuf> {
     (got != 0).then(|| PathBuf::from(OsString::from_wide(&path[..length as usize])))
 }
 
+/// Nothing here has panes that outlive a session.
+pub fn same_terminal(_one: u32, _other: u32) -> bool {
+    true
+}
+
 /// Whether a process still runs.
 pub fn alive(pid: u32) -> bool {
     const ACCESS: u32 = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;

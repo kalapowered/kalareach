@@ -54,8 +54,9 @@ fn pass_on(args: &[String]) -> Option<()> {
         // It waits for the word back, so that what hooks tell arrives in their order.
         main.wait_for(Some(QUICK)).ok()?;
         main.send(&question).ok()?;
-        // Whoever looks for its questions on a phone won't find them, so it isn't told that.
-        if matches!(main.recv(), Ok(FromMain::NotHere)) {
+        // Whoever looks for its questions on a phone won't find them if the session isn't there or
+        // nothing answers, so it isn't told that.
+        if !matches!(main.recv(), Ok(FromMain::Nothing | FromMain::Print { .. })) {
             return Some(());
         }
         return then.map_or(Some(()), |value| print(&value));
