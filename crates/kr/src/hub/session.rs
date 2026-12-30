@@ -8,7 +8,6 @@ use super::password::{self, Asker, Question};
 use super::waits::{self, Waits};
 use super::{AskTicket, Hub, Queued, Times, attach, plugin, ran, stash};
 use crate::agents::aliases::Alias;
-use crate::agents::screen::reopen::{Arrival, Reopen};
 use crate::agents::screen::text;
 use crate::agents::{self, Front};
 use crate::change::Files;
@@ -222,8 +221,8 @@ pub struct Cx {
     screens: Arc<text::Sender>,
     /// Held while the holder is told which messages are on their way.
     pub(super) keeps: Arc<tokio::sync::Mutex<()>>,
-    /// pico was left to be started again with a file, once the shell is back.
-    reopen: Arc<Mutex<Option<Reopen>>>,
+    /// A program was left to be started again, once the shell is back.
+    reopen: Arc<Mutex<Option<plugin::Reopen>>>,
 }
 
 impl Cx {
@@ -270,19 +269,19 @@ impl Cx {
         }
     }
 
-    pub fn reopen_at_prompt(&self, reopen: Reopen) {
+    pub(super) fn reopen_at_prompt(&self, reopen: plugin::Reopen) {
         *self.reopens() = Some(reopen);
     }
 
-    pub fn forget_reopen(&self) {
+    pub(super) fn forget_reopen(&self) {
         *self.reopens() = None;
     }
 
-    fn take_reopen(&self) -> Option<Reopen> {
+    fn take_reopen(&self) -> Option<plugin::Reopen> {
         self.reopens().take().filter(|reopen| !reopen.late())
     }
 
-    fn reopens(&self) -> MutexGuard<'_, Option<Reopen>> {
+    fn reopens(&self) -> MutexGuard<'_, Option<plugin::Reopen>> {
         self.reopen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -771,8 +770,8 @@ pub(super) struct Task {
     number: u64,
     full_screen: bool,
     command: Option<Running>,
-    /// The line that starts a new pico for a file, and what that pico is to get.
-    arriving: Option<(String, Arrival)>,
+    /// The line that starts a program again, and what the last one left for it.
+    arriving: Option<(String, plugin::Parcel)>,
     /// The shell prints our marks. One that only says where its prompt is doesn't count.
     marked: bool,
     /// When its prompt was last there, in milliseconds since 1970.
@@ -1118,19 +1117,26 @@ impl Task {
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.
         self.shell.under(self.is_agent());
+        let another = self.draws_another();
         if let Some(over) = &mut self.over {
-            over.output(&self.cx, &self.view, offset, bytes, &marks);
+            match another {
+                true => over.shown(&self.cx, &self.view),
+                false => over.output(&self.cx, &self.view, offset, bytes, &marks),
+            }
+        }
+        if another {
+            self.describe();
         }
         self.shell.output(&self.cx, &self.view, offset, bytes, &marks);
         self.marks(&marks);
-        // The shell reads again, so pico is gone and the next one can be started.
+        // The shell reads again, so the program is gone and the next one can be started.
         if marks.iter().any(|marked| matches!(marked.mark, Mark::Ready { .. }))
             && let Some(reopen) = self.cx.take_reopen()
             && let Front::Shell(shell) = &mut self.shell
         {
             let file = reopen.file.as_deref();
             let line = shell.reopen(&self.cx, &reopen.command, file).await;
-            self.arriving = line.map(|line| (line, reopen.arrival));
+            self.arriving = line.map(|line| (line, reopen.parcel));
         }
         if self.view.full_screen() || self.view.reads_lines() {
             self.opened();
@@ -1240,7 +1246,7 @@ impl Task {
                 }
                 Mark::Ended { exit } => {
                     self.due = None;
-                    // Words that no pico took go with their line.
+                    // What nobody took goes with its line.
                     self.arriving = None;
                     self.asked_no_more();
                     self.early = false;
@@ -1931,9 +1937,7 @@ impl Task {
         if moved || kept == Some(0) {
             self.cx.agent_left();
         }
-        let plugin = matches!(self.over, Some(Front::Plugin(_)));
-        let covered = std::mem::take(&mut self.covered);
-        if same && (full_screen == self.full_screen || self.is_agent() || plugin) {
+        if same && (full_screen == self.full_screen || self.is_agent()) {
             self.full_screen = full_screen;
             if covered && let Some(over) = &mut self.over {
                 over.shown(&self.cx, &self.view);
@@ -1945,21 +1949,20 @@ impl Task {
         self.question.soon();
         self.waits.printed();
         let had = self.over.is_some();
-        // The same program may get a new module, as when it takes the whole screen.
-        let untyped = match &mut self.over {
-            Some(Front::Screen(screen)) if same => screen.untyped(),
-            _ => None,
-        };
-        // What waited for the program that was started for a file.
-        let line = self.command.as_ref().map(|command| command.line.clone());
-        let ours = self.arriving.take_if(|(ours, _)| line.as_ref() == Some(ours));
-        let mut arrival = ours.map(|(_, arrival)| arrival);
+        // What the last one left for the program that was started again.
+        let line = self.command.as_ref().map(|command| &command.line);
+        let arrives = self.arriving.take_if(|(ours, _)| line == Some(ours));
+        let (ours, parcel) = arrives.unzip();
         let plugins = &self.cx.hub.plugins;
-        plugins.brings(&self.cx.session, arrival.as_mut().and_then(|one| one.parcel.take()));
-        self.over = program
-            .as_ref()
-            .and_then(|program| agents::for_program(&self.cx, program, full_screen, info.shell));
-        plugins.brings(&self.cx.session, None);
+        plugins.brings(&self.cx.session, parcel);
+        // The same program may get a new module, as when it takes the whole screen.
+        self.over = None;
+        self.over = program.as_ref().and_then(|program| match program.pid == self.unconnected {
+            true => agents::from_screen(program, full_screen),
+            false => agents::for_program(&self.cx, program, full_screen, info.shell),
+        });
+        // Nobody took it as long as nothing shows.
+        self.arriving = ours.zip(plugins.brings(&self.cx.session, None));
         let shown = self.over.as_ref().and(program.as_ref()).map_or(0, |program| program.pid);
         self.cx.screen_is_of(shown);
         let known = program.as_ref().and_then(agents::apps::known);
@@ -1971,11 +1974,18 @@ impl Task {
             self.due = None;
         }
         self.waits.restless = self.over.as_ref().is_some_and(Front::unfollowed);
-        if let Some(Front::Screen(screen)) = &mut self.over {
-            screen.started_by(line.as_deref());
-            if let Some(arrival) = untyped.or(arrival) {
-                screen.then_type(arrival);
-            }
+        // It says nothing of this itself, and a phone would take its silence for idleness.
+        if !same
+            && let Some(Front::Screen(screen)) = &self.over
+            && screen.is_codex()
+            && let Some(program) = &program
+            && let Some(option) = agents::codex::alone_for(&program.args)
+        {
+            let text = format!(
+                "With {option}, Codex runs without KalaReach's view. When it asks something, its \
+                 screen comes up here."
+            );
+            self.cx.put(format!("codex-alone-{}", program.pid), What::Note { text, bad: false });
         }
         if !same {
             // A list that the line editor opens is in front before any command is. What the line
@@ -2003,6 +2013,7 @@ impl Task {
                 self.cx.can_queue(false);
             }
         }
+        self.draws_another();
         if !as_before {
             self.settle();
         } else if self.shows_another() {
@@ -2054,6 +2065,17 @@ impl Task {
         if !same && !as_before {
             self.save().await;
         }
+    }
+
+    /// Another program draws in the process in front, as an editor does under git, and gets its
+    /// module.
+    fn draws_another(&mut self) -> bool {
+        let (Some(Front::Screen(screen)), Some(program)) = (&self.over, &self.program) else {
+            return false;
+        };
+        let Some(module) = screen.drawn_by(&self.view) else { return false };
+        self.over = Some(Front::Plugin(self.cx.in_front(&module, program, self.shell_pid, true)));
+        true
     }
 
     /// The state after another program came in front. An agent's module says more itself.

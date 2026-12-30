@@ -32,6 +32,13 @@ pub fn called(name: &str) -> Option<String> {
     one.program.commands.first().cloned()
 }
 
+/// The program that draws this as the first row of its screen.
+pub fn drawn_by(row: &str) -> Option<Arc<Plugin>> {
+    let row = row.trim_start();
+    let draws = |one: &&Arc<Plugin>| one.screen.draws.iter().any(|start| row.starts_with(start));
+    all().iter().find(draws).cloned()
+}
+
 /// A shell, by the name of what runs. A program that took a shell's place with `exec` is none.
 pub fn is_shell(name: &str) -> bool {
     for_shell(name).is_some()

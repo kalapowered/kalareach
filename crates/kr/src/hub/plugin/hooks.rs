@@ -121,7 +121,7 @@ fn to_its_own(
     let Some(program) = system::process(pid) else { return };
     let mut process = process(module, &program);
     process.elsewhere = in_another_terminal(pid, shell);
-    let follower = cx.follower(module, process, None, shell);
+    let follower = cx.follower(module, process, None, shell, false);
     for (told, event, reply) in hooks {
         follower.hook(told, event, reply);
     }

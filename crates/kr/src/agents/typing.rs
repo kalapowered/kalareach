@@ -29,7 +29,7 @@ fn file_name(path: &str) -> String {
 
 /// The name in brackets that stands for an attached file in what a person wrote. A file whose name
 /// was taken got a number, as in `notes-2.txt`, and the text still says `notes.txt`.
-pub fn mention(text: &str, file: &str) -> Option<String> {
+fn mention(text: &str, file: &str) -> Option<String> {
     let name = file_name(file);
     let exact = format!("[{name}]");
     if text.contains(&exact) {

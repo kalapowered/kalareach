@@ -592,7 +592,7 @@ impl Shell {
             Some(file) => format!("{command} {}", self.reads().quote(file)?),
             None => command.to_owned(),
         };
-        // Nobody waits to hear of it: nano is there to be seen.
+        // Nobody waits to hear of it: the program is there to be seen.
         self.say(cx, &line, &[], oneshot::channel().0).await;
         Some(line)
     }

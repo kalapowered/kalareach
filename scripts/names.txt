@@ -3,9 +3,7 @@
 # may stand there, or "*" for any.
 
 # How editors are read and typed into, which belongs in their plugins.
-crates/kr/src/agents/screen.rs nano pico vim
-crates/kr/src/agents/screen/nano.rs nano pico
-crates/kr/src/agents/screen/reopen.rs nano
+crates/kr/src/agents/screen.rs vim
 
 # What the apps know of a program: that a session is a shell, the keys and pictures for it, and which
 # agent they offer first. The computer has to tell them.

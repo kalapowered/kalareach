@@ -4,7 +4,7 @@
 //! for the program in front, gives it a [`Cx`], and calls it when something happens.
 //!
 //! - `shell`: commands and output, from the marks that our shell lines print.
-//! - `screen`: any full-screen program, and nano with its own palette.
+//! - `screen`: any full-screen program.
 //! - `apps`: the programs that can be started, and which of them are installed.
 //! - `aliases`: the shortcuts that the person's own shell knows.
 //!
@@ -25,7 +25,7 @@ use shell::Shell;
 pub use shell::links::look as look_for_web_apps;
 pub use shell::{Reader, SHELL_LINES, STUCK, Told, UNRUN};
 pub use typing::{
-    NAME_THE_FILE, NOT_WRITTEN, mention, type_in, type_to, typed, unnamed, unread, with_files,
+    NAME_THE_FILE, NOT_WRITTEN, type_in, type_to, typed, unnamed, unread, with_files,
 };
 
 use crate::hub::{Cx, Done, InFront};
@@ -256,8 +256,7 @@ impl Front {
     pub fn restore(&mut self, cx: &Cx, blob: &[u8]) {
         match self {
             Front::Shell(shell) => shell.restore(cx, blob),
-            Front::Screen(screen) => screen.restore(cx, blob),
-            Front::Plugin(_) => {}
+            Front::Screen(_) | Front::Plugin(_) => {}
         }
     }
 
@@ -283,17 +282,25 @@ impl Front {
 /// The module for a program that has just come in front, or nothing for a command that only prints.
 pub fn for_program(cx: &Cx, program: &Program, full_screen: bool, shell: u32) -> Option<Front> {
     let app = apps::known(program);
-    let coded = app.as_ref().filter(|app| app.interface.is_some());
+    // An agent has a conversation, whatever its terminal shows.
+    let coded = app.as_ref().filter(|app| {
+        app.interface.is_some() && (app.program.agent || shows(program, full_screen))
+    });
     if let Some(module) = coded.and_then(|app| module::follows(&app.id)) {
-        return Some(Front::Plugin(cx.in_front(&module, program, shell)));
+        return Some(Front::Plugin(cx.in_front(&module, program, shell, false)));
     }
     from_screen(program, full_screen)
 }
 
 /// The module of a program that is read from its screen alone, if a phone can use it.
 pub fn from_screen(program: &Program, full_screen: bool) -> Option<Front> {
-    let shows = full_screen || plugins::shows(program);
-    shows.then(|| Front::Screen(Box::new(Screen::new(program.pid, &program.name))))
+    let screen = || Front::Screen(Box::new(Screen::new(program.pid, &program.name)));
+    shows(program, full_screen).then(screen)
+}
+
+/// Whether there is something on its screen that a phone can use.
+fn shows(program: &Program, full_screen: bool) -> bool {
+    full_screen || plugins::shows(program)
 }
 
 /// A button that runs when it is tapped.

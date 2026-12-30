@@ -578,6 +578,14 @@ impl View {
         self.each_row(draw::plain)
     }
 
+    /// One of them. Empty where the screen has no such row.
+    pub fn text_row(&self, row: u16) -> String {
+        let grid = self.emulator.term.grid();
+        let there = row < self.size.rows;
+        let text = || there.then(|| draw::plain(draw::row(grid, row.into())));
+        contained(text).flatten().unwrap_or_default()
+    }
+
     fn each_row(&self, show: fn(&[Cell]) -> String) -> Vec<String> {
         let grid = self.emulator.term.grid();
         let rows =

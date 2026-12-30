@@ -2124,6 +2124,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kr-nano"
+version = "0.1.0"
+dependencies = [
+ "kr-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kr-net"
 version = "0.1.0"
 dependencies = [
@@ -2184,6 +2193,7 @@ dependencies = [
  "kr-cmd",
  "kr-codex",
  "kr-fish",
+ "kr-nano",
  "kr-opencode",
  "kr-plugin",
  "kr-powershell",

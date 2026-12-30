@@ -31,7 +31,7 @@ mod wants;
 
 pub use front::InFront;
 pub use hooks::arrives;
-pub use prompt::Parcel;
+pub use prompt::{Parcel, Reopen};
 
 use super::{Cx, stash};
 use crate::hold;
@@ -61,6 +61,8 @@ pub struct Follower {
     cx: Cx,
     module: Arc<Module>,
     pub process: api::Process,
+    /// The process is another program's, and this one draws in it.
+    drawn: bool,
     /// The process of the session's own shell.
     shell: u32,
     runtime: Handle,
@@ -98,6 +100,8 @@ struct State {
     was_front: bool,
     /// The last of everything that it wants to be shown.
     show: Show,
+    /// It is to say in a moment what is shown of the screen.
+    quiet: bool,
     picture: Picture,
     /// The whole screen as phones see it, with the number of the picture that it is.
     drawn: Option<(u64, kr_wire::ScreenText)>,
@@ -251,6 +255,7 @@ impl Cx {
         process: api::Process,
         front: Option<u64>,
         shell: u32,
+        drawn: bool,
     ) -> Arc<Follower> {
         let plugins = &self.hub.plugins;
         let mut all = lock(&plugins.all);
@@ -279,6 +284,7 @@ impl Cx {
             cx: self.for_nobody(),
             module: Arc::clone(module),
             process,
+            drawn,
             shell,
             runtime: Handle::current(),
             state: Mutex::new(state),

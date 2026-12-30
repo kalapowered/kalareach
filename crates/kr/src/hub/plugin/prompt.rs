@@ -5,11 +5,31 @@
 //! one, and the person who waits.
 
 use super::{Follower, lock};
-use crate::agents::screen::reopen::{Arrival, Reopen};
 use crate::{shells, system};
 use kr_engine::Asked;
 use kr_plugin_api::{AtPrompt, Error};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// How long the program and the shell have to get there.
+const LEAVES: Duration = Duration::from_secs(10);
+
+/// What the shell is to start at its next prompt.
+pub struct Reopen {
+    /// As the person typed it.
+    pub command: String,
+    pub file: Option<String>,
+    pub parcel: Parcel,
+    since: Instant,
+}
+
+impl Reopen {
+    /// The prompt that comes now is another one than the one that was waited for.
+    pub fn late(&self) -> bool {
+        self.since.elapsed() > LEAVES
+    }
+}
 
 /// What an instance leaves for the next one.
 pub struct Parcel {
@@ -19,14 +39,14 @@ pub struct Parcel {
 }
 
 impl super::Plugins {
-    /// This is for the program that comes to the front of this session now. None: nothing is, or
+    /// This is for the program that comes to the front of this session now. None takes it back if
     /// nobody took it.
-    pub fn brings(&self, session: &str, parcel: Option<Parcel>) {
+    pub fn brings(&self, session: &str, parcel: Option<Parcel>) -> Option<Parcel> {
         let mut parcels = lock(&self.parcels);
         match parcel {
             Some(parcel) => parcels.insert(session.to_owned(), parcel),
             None => parcels.remove(session),
-        };
+        }
     }
 }
 
@@ -39,9 +59,8 @@ impl Follower {
         let Some(command) = self.alone_as() else {
             return asked.failed(Error::Failed, "it wasn't started by a command of its own");
         };
-        let parcel = Some(Parcel { text: parcel, person, from: Arc::clone(self) });
-        let arrival = Arrival { parcel, ..Arrival::default() };
-        self.cx.reopen_at_prompt(Reopen::new(&command, file, arrival));
+        let parcel = Parcel { text: parcel, person, from: Arc::clone(self) };
+        self.cx.reopen_at_prompt(Reopen { command, file, parcel, since: Instant::now() });
         asked.done();
     }
 

@@ -19,6 +19,9 @@ use tokio::time::Instant;
 /// The shortest time between two pictures of the screen, and the one when nobody looks.
 const PICTURE: Duration = Duration::from_millis(30);
 const UNSEEN: Duration = Duration::from_millis(250);
+/// How long a module that sees the screen has to say what is to be shown of it. The host shows
+/// nothing until then: a program's whole screen would be there for a moment.
+const FIRST: Duration = Duration::from_millis(300);
 
 /// Dropping it says that the program isn't in front any more.
 pub struct InFront {
@@ -28,6 +31,8 @@ pub struct InFront {
     /// When the module last saw the screen, and when it is to see it next.
     sent: Option<Instant>,
     due: Option<Instant>,
+    /// Until when it is waited for the module's first word on the screen.
+    first: Option<Instant>,
     /// How the terminal read at the last look.
     reads: Option<Reads>,
 }
@@ -39,11 +44,24 @@ impl Drop for InFront {
 }
 
 impl Cx {
-    /// The instance for the program that is in front now.
-    pub fn in_front(&self, module: &Arc<Module>, program: &Program, shell: u32) -> InFront {
+    /// The instance for the program that is in front now. `drawn`: it draws in this one.
+    pub fn in_front(
+        &self,
+        module: &Arc<Module>,
+        program: &Program,
+        shell: u32,
+        drawn: bool,
+    ) -> InFront {
         let front = self.info().map(|info| info.front).unwrap_or_default();
+        let follower = self.follower(module, process(module, program), Some(front), shell, drawn);
+        let mut state = follower.state();
+        let quiet =
+            !module.is_agent() && module.manifest.screen.events && state.show.screen.is_none();
+        state.quiet = quiet;
+        drop(state);
         InFront {
-            follower: self.follower(module, process(module, program), Some(front), shell),
+            follower,
+            first: quiet.then(|| Instant::now() + FIRST),
             plain: Box::new(Screen::new(program.pid, &program.name)),
             sent: None,
             due: None,
@@ -62,35 +80,27 @@ impl InFront {
         &self.follower
     }
 
-    /// An agent whose module leaves everything to the host.
-    pub fn unfollowed(&self) -> bool {
-        self.follower.module.is_agent() && self.is_plain()
-    }
-
-    /// The host shows the screen, as it does for any program.
-    pub fn is_plain(&self) -> bool {
-        let state = self.follower.state();
-        match &state.show.screen {
-            _ if state.down => true,
-            Some(Shown::Plain) => true,
-            Some(_) => false,
-            None => !self.follower.module.is_agent(),
-        }
+    fn is_plain(&self) -> bool {
+        self.follower.is_plain()
     }
 
     /// How Conversation shows the session.
     pub fn kind(&self) -> SessionKind {
         let rows = matches!(self.follower.state().show.screen, Some(Shown::Rows { .. }));
-        match (self.is_plain(), rows) {
+        match self.is_plain() {
             // A shell with our lines inside it shows its commands.
-            (true, _) if !self.plain.shows() => SessionKind::Shell,
-            (true, _) | (_, true) => SessionKind::Screen,
-            _ => SessionKind::Agent,
+            true if !self.plain.shows() => SessionKind::Shell,
+            false if self.follower.module.is_agent() && !rows => SessionKind::Agent,
+            _ => SessionKind::Screen,
         }
     }
 
     pub fn takes_files(&self) -> bool {
-        self.follower.module.is_agent() || self.plain.takes_files()
+        match self.is_plain() {
+            _ if self.follower.module.is_agent() => true,
+            true => self.plain.takes_files(),
+            false => self.follower.state().show.takes_files.unwrap_or(false),
+        }
     }
 
     /// Its program is in front now, or what it shows has to be said again.
@@ -163,13 +173,18 @@ impl InFront {
 
     /// When it is to look at the screen once more.
     pub fn due(&self) -> Option<Instant> {
-        self.due
+        [self.due, self.first].into_iter().flatten().min()
     }
 
     /// `reads`: how the terminal reads now, or did when that was last looked at.
     pub fn look(&mut self, view: &View, reads: Option<Reads>) {
         (self.sent, self.due, self.reads) = (Some(Instant::now()), None, reads);
         let mut state = self.follower.state();
+        if self.first.take_if(|first| *first <= Instant::now()).is_some()
+            && std::mem::take(&mut state.quiet)
+        {
+            self.follower.shows_another_way();
+        }
         let news = state.picture.of(view, reads);
         if matches!(state.show.screen, Some(Shown::Rows { .. })) {
             let picture = state.picture.now().picture;
@@ -239,8 +254,15 @@ impl InFront {
     }
 
     pub fn move_cursor(&self, cx: &Cx, to: Spot, done: Done) {
-        let picture = self.follower.state().picture.now().picture;
-        let (row, col) = (to.row as u16, to.col as u16);
+        let state = self.follower.state();
+        // The person sees only the part of the screen that the module shows.
+        let (picture, first, margin) = match &state.show.screen {
+            Some(Shown::Rows { picture, first, margin, .. }) => (*picture, *first, *margin),
+            _ => (state.picture.now().picture, 0, 0),
+        };
+        drop(state);
+        let at = |at: u32, from: u16| u16::try_from(at).unwrap_or(u16::MAX).saturating_add(from);
+        let (row, col) = (at(to.row, first), at(to.col, margin));
         self.follower.wish(Wish::MoveTo { picture, row, col }, read(cx), done);
     }
 
@@ -322,6 +344,17 @@ impl Follower {
         self.stirred.notify_one();
     }
 
+    /// The host shows the screen, as it does for any program.
+    fn is_plain(&self) -> bool {
+        let state = self.state();
+        match &state.show.screen {
+            _ if state.down => true,
+            Some(Shown::Plain) => true,
+            Some(_) => false,
+            None => !self.module.is_agent() && !state.quiet,
+        }
+    }
+
     /// Somebody looks at the session, or the instance types.
     fn is_watched(&self) -> bool {
         let state = self.state();
@@ -341,6 +374,7 @@ impl Follower {
         let before = way(&state.show.screen);
         note(&mut state.show, show.clone());
         let another = way(&state.show.screen) != before;
+        state.quiet &= state.show.screen.is_none();
         let (front, was_front) = (state.front.is_some(), state.was_front);
         drop(state);
         if show.ready == Some(true) {
@@ -364,16 +398,15 @@ impl Follower {
         if let Some(line) = &show.line {
             cx.line(line.clone());
         }
-        if let Some(state) = show.state {
-            cx.state(talk::state(state));
-        }
-        if let Some(commands) = &show.commands {
+        // Those of another program are for its own screen. The host has some for any other.
+        let own = self.module.is_agent() || !self.is_plain();
+        if let Some(commands) = show.commands.as_ref().filter(|_| own) {
             cx.commands(talk::commands(&self.module.id, commands));
         }
         if let Some(can_queue) = show.can_queue {
             cx.can_queue(can_queue);
         }
-        if let Some(takes) = show.takes_files {
+        if let Some(takes) = show.takes_files.filter(|_| own) {
             cx.takes_files(takes);
         }
         if let Some(Shown::Rows { picture, .. }) = &show.screen {

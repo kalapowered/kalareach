@@ -1552,6 +1552,74 @@ async fn pico_is_started_again_for_a_second_file() {
     }
 }
 
+/// Under git, crontab or ssh another program's process is in front, and only what nano draws says that
+/// it is there. It has its text, its buttons and its files like anywhere, and what comes after it in
+/// the same process is that program's again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_editor_inside_another_program_is_known_by_what_it_draws() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let work = machine.home.join("work");
+    std::fs::write(work.join("notes.txt"), "first line\nsecond line\n").unwrap();
+    std::fs::write(work.join("more.txt"), "third line\n").unwrap();
+    // It reads the keys itself, before and after, as a shell on another computer does.
+    let there = "import subprocess\n\
+        for wanted in ('Edit? ', 'Again? '):\n    \
+            input(wanted)\n    \
+            subprocess.run(['nano', 'notes.txt'])\n\
+        input('Leave? ')\n";
+    std::fs::write(work.join("ssh"), there).unwrap();
+    shell.start_program("python3 ./ssh").await;
+    for wanted in ["Edit?", "Again?"] {
+        shell.shows(wanted).await;
+        shell.say("yes", Vec::new());
+        shell.offers("nano/save").await;
+        let screen = shell.shows("second line").await;
+        assert_eq!((screen.title.as_str(), screen.rows.len()), ("notes.txt", 2), "{wanted}");
+        // A second file opens beside the first one. pico, which macOS calls nano, can't do that.
+        if cfg!(target_os = "linux") {
+            let more = shell.upload(&work.join("more.txt"), "more.txt").await;
+            let more_at = more.file.path.clone();
+            shell.say("", vec![more]);
+            shell.shows("third line").await;
+            shell.button("nano/exit", None).await;
+            shell.shows("second line").await;
+            let _ = std::fs::remove_file(more_at);
+        }
+        shell.button("nano/exit", None).await;
+        // Its buttons go with it.
+        shell.offers("screen/enter").await;
+    }
+    shell.shows("Leave?").await;
+    assert!(!shell.now().commands.iter().any(|command| command.id.starts_with("nano/")));
+    shell.say("yes", Vec::new());
+    shell.done("python3 ./ssh").await;
+    shell.prompt().await;
+
+    let commit =
+        "git -c user.name=a -c user.email=a@b.c -c core.editor=nano commit --allow-empty -q";
+    shell.run("git init -q .").await;
+    shell.start_program(commit).await;
+    shell.offers("nano/save").await;
+    shell.shows("# Please enter the commit message").await;
+    shell.say("from the phone", Vec::new());
+    shell.shows("from the phone").await;
+    shell.button("nano/save", None).await;
+    // The name to save it under, which this nano asks for each time.
+    wait("the file", || {
+        let screen = shell.phone.screen.lock().unwrap().clone()?;
+        screen.status.contains("Wrote").then_some(())
+    })
+    .await;
+    shell.button("nano/exit", None).await;
+    shell.done(commit).await;
+    shell.prompt().await;
+    let done = shell.run("git log --format=%s").await;
+    assert_eq!(done.output.trim(), "from the phone");
+}
+
 /// A list that is moved in with the cursor out of sight, as `gh` and `npm create` draw one.
 const PICK: &str = r#"
 import os, termios, tty

@@ -112,7 +112,7 @@ impl Follower {
             saved,
             known: known.unwrap_or_default(),
             waits: self.waits(),
-            drawn: false,
+            drawn: self.drawn,
             away: false,
             parcel,
         };
