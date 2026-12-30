@@ -285,7 +285,7 @@ struct JoinSheet: View {
     private var offer: some View {
         if case .computer(let device) = request.kind {
             title("\(device.name) signed in")
-            note("If \(device.name) shows no code, type kr pair there.")
+            note("If \(device.name) shows no code, type \(Words.typed("kr pair")) there.")
             Button("Add \(device.name)", action: accept).buttonStyle(.primary)
                 .accessibilityIdentifier("offer-add")
             Button("Not now") {
@@ -320,7 +320,7 @@ struct JoinSheet: View {
         .settled()
     }
 
-    private static let gone = "Lost that phone? Type kr pair on your computer and scan the code here."
+    private static let gone = "Lost that phone? Type \(Words.typed("kr pair")) on your computer and scan the code here."
     private static let strange =
         "Nothing was let in. If you didn't just sign in on another phone, somebody can read your email: change its password."
 

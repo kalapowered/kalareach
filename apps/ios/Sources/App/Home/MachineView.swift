@@ -186,7 +186,7 @@ struct MachineView: View {
         .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await loadPhones() } } }
         .alert("Add a phone", isPresented: $adding) {
         } message: {
-            Text("On \(card.machine.name), type kr pair and point the other phone at the code.")
+            Text("On \(card.machine.name), type \(Words.typed("kr pair")) and point the other phone at the code.")
         }
         .alert("Rename this machine", isPresented: $renaming) {
             TextField("Name", text: $name)

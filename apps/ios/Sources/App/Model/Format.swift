@@ -34,12 +34,18 @@ enum Words {
         return "\(lead) \(first.lowercased())\(title.dropFirst())"
     }
 
-    /// "40 s", "12 min", "3 h", "2 days".
+    /// A command inside a sentence, such as "kr pair". It stays on one line: broken in two, its first
+    /// word reads as part of the sentence.
+    static func typed(_ command: String) -> String {
+        command.replacing(" ", with: "\u{A0}").replacing("-", with: "\u{2011}")
+    }
+
+    /// "40 s", "12 min", "3 h", "2 days". A number and its unit stay on one line.
     static func span(_ seconds: TimeInterval) -> String {
         let s = Int(max(0, seconds))
-        if s < 60 { return "\(max(1, s)) s" }
-        if s < 3600 { return "\(s / 60) min" }
-        if s < 86_400 { return "\(s / 3600) h" }
+        if s < 60 { return "\(max(1, s))\u{A0}s" }
+        if s < 3600 { return "\(s / 60)\u{A0}min" }
+        if s < 86_400 { return "\(s / 3600)\u{A0}h" }
         let days = s / 86_400
         return days == 1 ? "1 day" : "\(days) days"
     }
@@ -59,7 +65,7 @@ enum Words {
 
     /// "0.1 s", "12 s", "4 min".
     static func took(_ millis: UInt64) -> String {
-        if millis < 10_000 { return String(format: "%.1f s", Double(millis) / 1000) }
+        if millis < 10_000 { return String(format: "%.1f\u{A0}s", Double(millis) / 1000) }
         return span(Double(millis) / 1000)
     }
 

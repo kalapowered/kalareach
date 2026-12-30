@@ -115,7 +115,7 @@ struct AccountView: View {
         } header: {
             SectionTitle(mailed.map { "We sent a code to \($0)" } ?? "Sign in")
         } footer: {
-            Text("On your computer, type kr sign-in and use the same address. The computer then shows up here.")
+            Text("On your computer, type \(Words.typed("kr sign-in")) and use the same address. The computer then shows up here.")
                 .font(Type.note)
                 .foregroundStyle(.inkSecond)
         }
@@ -151,7 +151,7 @@ struct AccountView: View {
         let computers = model.account.devices.filter(\.computer)
         Section {
             if computers.isEmpty {
-                Text(model.account.looking ? "Looking for your computer" : "None yet. Type kr sign-in on your computer.")
+                Text(model.account.looking ? "Looking for your computer" : "None yet. Type \(Words.typed("kr sign-in")) on your computer.")
                     .foregroundStyle(.inkSecond)
             }
             ForEach(computers) { device in row(device) }
@@ -197,10 +197,10 @@ struct AccountView: View {
                             .foregroundStyle(.inkSecond)
                     case .byHand:
                         Label(
-                            "To remove \(left.phone) from \(left.computer), type kr remove there.",
+                            "To remove \(left.phone) from \(left.computer), type \(Words.typed("kr remove")) there.",
                             systemImage: "exclamationmark.triangle")
                     case .again:
-                        Text("\(left.computer) still lets \(left.phone) in. Type kr remove there if it should go.")
+                        Text("\(left.computer) still lets \(left.phone) in. Type \(Words.typed("kr remove")) there if it should go.")
                         Button("Hide this") { model.core.hideWaiting(line: left) }
                     }
                 }
