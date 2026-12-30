@@ -297,8 +297,15 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
             stringResource(hint),
             {
                 scope.launch {
-                    if (!detail.reachedEnd) detail.animateScrollBy(detail.viewportSize * 0.8f)
-                    else changes.animateScrollBy(changes.layoutInfo.viewportSize.height * 0.8f)
+                    // A step keeps the last rows in view, and the last one goes to the very end.
+                    if (!detail.reachedEnd) {
+                        val left = detail.maxValue - detail.value
+                        detail.animateScrollBy(if (left <= detail.viewportSize) left.toFloat() else detail.viewportSize * 0.8f)
+                    } else {
+                        val room = changes.layoutInfo
+                        val last = room.visibleItemsInfo.lastOrNull()?.index == room.totalItemsCount - 1
+                        changes.animateScrollBy(room.viewportSize.height * if (last) 1f else 0.8f)
+                    }
                 }
             },
             icon = Icons.Rounded.ArrowDownward,
