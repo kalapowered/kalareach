@@ -65,17 +65,18 @@ fn scripts(shell: &Shell, root: &str, kr: &str) -> Option<Vec<(String, String)>>
 /// the name of one, so what was put in isn't looked at again.
 fn filled(shell: &Shell, script: &str, root: &str, kr: &str) -> Option<String> {
     let mut words = Vec::new();
-    for name in ["{root}", "{kr}", "{bin}", "{hides}"].into_iter().filter(|&it| script.contains(it))
-    {
+    let list = |all: Vec<String>| {
+        let words: Option<Vec<_>> = all.iter().map(|it| shell.quote_in_script(it)).collect();
+        Some(words?.join(" "))
+    };
+    let names = ["{root}", "{kr}", "{bin}", "{hides}", "{inside}"];
+    for name in names.into_iter().filter(|&it| script.contains(it)) {
         let word = match name {
             "{root}" => shell.quote_in_script(root)?,
             "{kr}" => shell.quote_in_script(kr)?,
             "{bin}" => shell.quote_in_script(Path::new(kr).parent()?.to_str()?)?,
-            _ => {
-                let words: Option<Vec<_>> =
-                    plugins::hides().iter().map(|it| shell.quote_in_script(it)).collect();
-                words?.join(" ")
-            }
+            "{hides}" => list(plugins::hides())?,
+            _ => list(plugins::left_alone())?,
         };
         words.push((name, word));
     }

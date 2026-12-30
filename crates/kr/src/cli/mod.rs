@@ -98,11 +98,7 @@ pub fn run() -> ExitCode {
             prepare();
             window::run(&rest)
         }
-        Some("new") => {
-            system::remember_terminal();
-            update::nudge();
-            window::new(&rest)
-        }
+        Some("new") => window::new(&rest),
         Some("hook") => hook::run(&rest),
         Some("aliases") => aliases::run(&rest),
         Some("status") => status::run(&rest),

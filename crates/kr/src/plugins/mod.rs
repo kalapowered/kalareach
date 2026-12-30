@@ -29,8 +29,9 @@ pub use known::is_parent;
 #[cfg(unix)]
 pub use known::is_picker;
 pub use known::{
-    around, called, command_name, drawn_by, for_shell, in_package, is_pager, is_shell, led,
-    named_after, named_after_agent, panes_of, runs_shell, script_of, shows, slow, stays, waits,
+    Script, around, called, command_name, drawn_by, for_shell, has_panes, in_package, is_pager,
+    is_shell, led, led_to, named_after, named_after_agent, panes_of, runs_shell, script_of, shows,
+    slow, started_as, stays, stop_key, waits,
 };
 pub use module::Module;
 
@@ -128,6 +129,21 @@ pub fn hides() -> Vec<String> {
         }
     }
     said
+}
+
+/// For the shells' scripts: how a window is told that is left alone. The few rules that a shell could
+/// read as more than text stay with `kr`, which looks once more.
+pub fn left_alone() -> Vec<String> {
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let value = |c: char| name(c) || " .,:/-".contains(c);
+    let simple = |rule: &&String| {
+        let (named, is) = rule.split_once('=').unwrap_or((rule, "-"));
+        named.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && named.chars().all(name)
+            && !is.is_empty()
+            && is.strip_suffix('*').unwrap_or(is).chars().all(value)
+    };
+    all().iter().flat_map(|one| &one.program.inside).filter(simple).cloned().collect()
 }
 
 /// `kr <word>` runs this program with `kr` in its place.

@@ -235,6 +235,8 @@ pub fn new(args: &[String]) -> ExitCode {
         println!("-");
         return ExitCode::SUCCESS;
     }
+    crate::system::remember_terminal();
+    crate::update::nudge();
     // The shell prints it and goes on as a normal terminal.
     if crate::system::switched_off() {
         println!("{}", crate::system::OFF);

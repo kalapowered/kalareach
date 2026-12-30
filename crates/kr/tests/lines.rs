@@ -681,6 +681,21 @@ fn without_kr(home: &Home, shell: &str) {
     assert!(began.elapsed() < Duration::from_secs(10), "{shell}");
     plain(&mut window);
 
+    // A window that is left alone doesn't ask it.
+    script(&home.kr(), "touch ~/asked");
+    for (name, value) in [
+        ("TMUX", "/tmp/tmux-0/default,1,0"),
+        ("TERM_PROGRAM", "VSCode"),
+        ("TERMINAL_EMULATOR", "JetBrains-JediTerm"),
+    ] {
+        let mut command = home.command(shell, shell);
+        command.env(name, value).arg("-i");
+        plain(&mut Window::spawn(command));
+        assert!(!home.0.join("asked").exists(), "{shell}: {name}");
+    }
+    plain(&mut Window::open(home, shell));
+    fs::remove_file(home.0.join("asked")).unwrap();
+
     fs::remove_file(home.kr()).unwrap();
     symlink(kr, home.kr()).unwrap();
     // Fresh, it would still stand for a window that is on its way.
