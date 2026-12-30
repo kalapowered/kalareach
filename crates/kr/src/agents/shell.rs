@@ -184,6 +184,11 @@ impl Shell {
         line.reads.refused(&line.said.text())
     }
 
+    /// The command that runs has taken the keyboard, so what a phone sends is for it.
+    pub fn is_open(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| run.command().interactive)
+    }
+
     /// Said before the output that an agent in front of the shell prints.
     pub fn under(&mut self, agent: bool) {
         self.agent = agent;

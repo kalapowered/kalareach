@@ -885,6 +885,7 @@ impl Task {
             if let Some(blob) = resumed.shell {
                 shell.restore(&cx, &blob);
             }
+            let reads = matches!(&shell, Front::Shell(shell) if shell.is_open());
             task_number = resumed.front;
             marked = resumed.marked;
             prompted_at = resumed.prompted_at;
@@ -894,7 +895,7 @@ impl Task {
                     .checked_sub(Duration::from_millis(self::now().saturating_sub(since)))
                     .unwrap_or(now),
                 // What `kr open` shows is the person's own doing.
-                interactive: hidden,
+                interactive: hidden || reads,
                 front: resumed.front,
             });
             resume = resumed.over;
@@ -1119,7 +1120,8 @@ impl Task {
         }
     }
 
-    /// What is in front has a module that says itself what it does and asks.
+    /// What is in front is an agent whose module says itself what it does and asks. An editor has a
+    /// module too, but what `git commit` prints after it is the output of a command.
     fn is_agent(&self) -> bool {
         let agent = || {
             let known = self.program.as_ref().and_then(agents::apps::known);
@@ -1127,7 +1129,7 @@ impl Task {
         };
         match &self.over {
             None => false,
-            Some(Front::Plugin(plugin)) => !plugin.is_plain(),
+            Some(Front::Plugin(plugin)) => plugin.is_agent() && !plugin.is_plain(),
             Some(_) => agent(),
         }
     }
@@ -1156,7 +1158,7 @@ impl Task {
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.
         self.shell.under(self.is_agent());
-        let another = self.draws_another();
+        let another = self.draws_another(false);
         if let Some(over) = &mut self.over {
             match another {
                 true => over.shown(&self.cx, &self.view),
@@ -1164,7 +1166,9 @@ impl Task {
             }
         }
         if another {
+            self.settle();
             self.describe();
+            self.save().await;
         }
         self.shell.output(&self.cx, &self.view, offset, bytes, &marks);
         self.marks(&marks);
@@ -2001,6 +2005,7 @@ impl Task {
             return;
         }
         self.full_screen = full_screen;
+        let drew = self.another_draws();
         self.question.soon();
         self.waits.printed();
         let had = self.over.is_some();
@@ -2056,8 +2061,10 @@ impl Task {
                 self.cx.commands(Vec::new());
                 self.cx.can_queue(false);
             }
+        } else if drew {
+            self.number += 1;
         }
-        self.draws_another();
+        self.draws_another(as_before);
         if !as_before {
             self.settle();
         } else if self.shows_another() {
@@ -2106,18 +2113,30 @@ impl Task {
         self.consider_leaving();
         self.changed();
         // A phone names the program it means by its number, so the number is kept at once.
-        if !same && !as_before {
+        if (!same || drew) && !as_before {
             self.save().await;
         }
     }
 
+    /// An editor on another computer, or under git, has this process to draw in.
+    fn another_draws(&self) -> bool {
+        matches!(&self.over, Some(Front::Plugin(plugin)) if plugin.draws_in_another())
+    }
+
     /// Another program draws in the process in front, as an editor does under git, and gets its
-    /// module.
-    fn draws_another(&mut self) -> bool {
+    /// module. It also gets a number of its own: words that come late for the one mustn't reach the
+    /// other, such as a shell on another computer, which would run them.
+    fn draws_another(&mut self, as_before: bool) -> bool {
         let (Some(Front::Screen(screen)), Some(program)) = (&self.over, &self.program) else {
             return false;
         };
         let Some(module) = screen.drawn_by(&self.view) else { return false };
+        self.full_screen = true;
+        if !as_before {
+            self.number += 1;
+            let number = self.number;
+            self.cx.hub.update(&self.cx.session, |live| live.info.front = number);
+        }
         self.over = Some(Front::Plugin(self.cx.in_front(&module, program, self.shell_pid, true)));
         true
     }
@@ -2467,8 +2486,10 @@ impl Task {
             self.look_for_our_lines().await;
         }
         let (number, program, over) = (self.number, self.program.clone(), self.over.is_some());
+        let drew = self.another_draws();
         self.look_in_front().await;
-        let gone = program.is_some() && !one_program(&program, &self.program);
+        let gone = program.is_some() && !one_program(&program, &self.program)
+            || drew != self.another_draws();
         // One that somebody at the desk has just started isn't what a phone's words for the prompt
         // are for. One that a phone's own words started is.
         let desks = program.is_none()

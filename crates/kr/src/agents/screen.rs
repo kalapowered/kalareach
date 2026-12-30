@@ -92,9 +92,12 @@ impl Screen {
     /// The module of a program that draws here in another one's process, as an editor does under git
     /// or over ssh.
     pub fn drawn_by(&self, view: &View) -> Option<Arc<Module>> {
-        // Not where a person writes or reads any text, which may begin with those words.
+        // Not where a person writes or reads any text, which may begin with those words, nor where it
+        // is one of several panes: the keys may be another one's.
         let shows_text = plugins::is_pager(&self.program)
-            || self.plugin().is_some_and(|plugin| plugin.program.agent || plugin.screen.edits);
+            || self.plugin().is_some_and(|plugin| {
+                plugin.program.agent || plugin.screen.edits || plugin.program.panes
+            });
         if shows_text || !view.full_screen() {
             return None;
         }

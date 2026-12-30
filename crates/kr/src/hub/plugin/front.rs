@@ -89,6 +89,15 @@ impl InFront {
         self.follower.is_plain()
     }
 
+    pub fn is_agent(&self) -> bool {
+        self.follower.module.is_agent()
+    }
+
+    /// It draws in another program's process.
+    pub fn draws_in_another(&self) -> bool {
+        self.follower.drawn
+    }
+
     /// How Conversation shows the session.
     pub fn kind(&self) -> SessionKind {
         let shown = self.follower.state().show.screen.clone();

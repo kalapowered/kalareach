@@ -257,6 +257,25 @@ impl Shell {
         self.core.say(machine, session, front, text.to_owned(), files, When::Queue);
     }
 
+    /// What the computer says to words that it doesn't take. The message is deleted then.
+    async fn refused(
+        &self,
+        talk: &Arc<Conversation>,
+        front: u64,
+        text: &str,
+        files: Vec<Attachment>,
+    ) -> String {
+        *self.phone.refused.lock().unwrap() = Some(Vec::new());
+        let (machine, session) = (self.machine.clone(), self.session.clone());
+        self.core.say(machine, session, front, text.to_owned(), files, When::Queue);
+        let refusal = || self.phone.refused.lock().unwrap().as_ref()?.first().cloned();
+        let (said, why) = wait("the refusal", refusal).await;
+        talk.cancel(said);
+        wait("no message", || (*self.phone.failed.lock().unwrap() == 0).then_some(())).await;
+        *self.phone.refused.lock().unwrap() = None;
+        why
+    }
+
     async fn button(&self, command: &str, value: Option<&str>) {
         // As a person can only tap what is there, and by then the phone knows what is in front.
         self.offers(command).await;
@@ -1559,7 +1578,7 @@ async fn pico_is_started_again_for_a_second_file() {
 async fn an_editor_inside_another_program_is_known_by_what_it_draws() {
     let mut machine = Machine::start();
     start_files(&machine.home);
-    let (shell, _talk, _watch) = start(&mut machine).await;
+    let (shell, talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
     let work = machine.home.join("work");
     std::fs::write(work.join("notes.txt"), "first line\nsecond line\n").unwrap();
@@ -1567,9 +1586,9 @@ async fn an_editor_inside_another_program_is_known_by_what_it_draws() {
     // It reads the keys itself, before and after, as a shell on another computer does.
     let there = "import subprocess\n\
         for wanted in ('Edit? ', 'Again? '):\n    \
-            input(wanted)\n    \
+            print('ran', input(wanted))\n    \
             subprocess.run(['nano', 'notes.txt'])\n\
-        input('Leave? ')\n";
+        print('ran', input('Leave? '))\n";
     std::fs::write(work.join("ssh"), there).unwrap();
     shell.start_program("python3 ./ssh").await;
     for wanted in ["Edit?", "Again?"] {
@@ -1578,32 +1597,44 @@ async fn an_editor_inside_another_program_is_known_by_what_it_draws() {
         shell.offers("nano/save").await;
         let screen = shell.shows("second line").await;
         assert_eq!((screen.title.as_str(), screen.rows.len()), ("notes.txt", 2), "{wanted}");
-        // A second file opens beside the first one. pico, which macOS calls nano, can't do that.
-        if cfg!(target_os = "linux") {
-            let more = shell.upload(&work.join("more.txt"), "more.txt").await;
-            let more_at = more.file.path.clone();
-            shell.say("", vec![more]);
-            shell.shows("third line").await;
-            shell.button("nano/exit", None).await;
-            shell.shows("second line").await;
-            let _ = std::fs::remove_file(more_at);
-        }
+        // On another computer it has no file of this one.
+        let more = shell.upload(&work.join("more.txt"), "more.txt").await;
+        let more_at = more.file.path.clone();
+        let why = shell.refused(&talk, shell.now().front, "", vec![more]).await;
+        assert_eq!(why, "This nano runs on another computer, without the file.");
+        let _ = std::fs::remove_file(more_at);
+        let editor = shell.now().front;
         shell.button("nano/exit", None).await;
         // Its buttons go with it.
         shell.offers("screen/enter").await;
+        // Words for it that come late go nowhere: a shell on another computer would run them.
+        wait("another in front", || (shell.now().front > editor).then_some(())).await;
+        let why = shell.refused(&talk, editor, "late", Vec::new()).await;
+        assert_eq!(why, "The program changed before this arrived, so nothing was done.");
     }
     shell.shows("Leave?").await;
     assert!(!shell.now().commands.iter().any(|command| command.id.starts_with("nano/")));
     shell.say("yes", Vec::new());
-    shell.done("python3 ./ssh").await;
+    let done = shell.done("python3 ./ssh").await;
+    assert!(!done.output.contains("late"), "{}", done.output);
     shell.prompt().await;
 
-    let commit =
-        "git -c user.name=a -c user.email=a@b.c -c core.editor=nano commit --allow-empty -q";
+    let commit = "git -c user.name=a -c user.email=a@b.c -c core.editor=nano commit --allow-empty";
     shell.run("git init -q .").await;
     shell.start_program(commit).await;
+    let started = Instant::now();
     shell.offers("nano/save").await;
     shell.shows("# Please enter the commit message").await;
+    // A second file opens beside the first one. pico, which macOS calls nano, can't do that.
+    if cfg!(target_os = "linux") {
+        let more = shell.upload(&work.join("more.txt"), "more.txt").await;
+        let more_at = more.file.path.clone();
+        shell.say("", vec![more]);
+        shell.shows("third line").await;
+        shell.button("nano/exit", None).await;
+        shell.shows("# Please enter the commit message").await;
+        let _ = std::fs::remove_file(more_at);
+    }
     shell.say("from the phone", Vec::new());
     shell.shows("from the phone").await;
     shell.button("nano/save", None).await;
@@ -1613,11 +1644,57 @@ async fn an_editor_inside_another_program_is_known_by_what_it_draws() {
         screen.status.contains("Wrote").then_some(())
     })
     .await;
+    // What an agent leaves on the shell's screen after this long isn't shown. This is git's.
+    tokio::time::sleep(Duration::from_secs(6).saturating_sub(started.elapsed())).await;
     shell.button("nano/exit", None).await;
-    shell.done(commit).await;
+    let done = shell.done(commit).await;
+    assert!(done.output.contains("from the phone"), "{}", done.output);
     shell.prompt().await;
     let done = shell.run("git log --format=%s").await;
     assert_eq!(done.output.trim(), "from the phone");
+}
+
+/// A nano that shows no keys asks in its last row. In every nano one letter answers whether to save,
+/// so only a yes or a no goes in there.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nano_without_its_keys_opens_files_and_keeps_changes() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let work = machine.home.join("work");
+    std::fs::write(work.join("notes.txt"), "first line\n").unwrap();
+    std::fs::write(work.join("more.txt"), "third line\n").unwrap();
+    for line in ["nano --nohelp notes.txt", "nano notes.txt"] {
+        shell.start_program(line).await;
+        shell.offers("nano/save").await;
+        shell.shows("first line").await;
+        let more = shell.upload(&work.join("more.txt"), "more.txt").await;
+        let more_at = more.file.path.clone();
+        shell.say("", vec![more]);
+        shell.shows("third line").await;
+        shell.button("nano/exit", None).await;
+        shell.shows("first line").await;
+        let _ = std::fs::remove_file(more_at);
+
+        shell.say("new and ", Vec::new());
+        shell.shows("new and first line").await;
+        shell.button("nano/exit", None).await;
+        shell.offers("nano/yes").await;
+        let why = shell.refused(&talk, shell.now().front, "no, wait", Vec::new()).await;
+        assert_eq!(why, "nano asks for yes or no. Answer that first.");
+        shell.say("Yes", Vec::new());
+        shell.offers("nano/ok").await;
+        // Another name takes the place of the one that is there.
+        shell.say("other.txt", Vec::new());
+        // Then nano asks whether that is meant.
+        shell.button("nano/yes", None).await;
+        shell.done(line).await;
+        shell.prompt().await;
+        let done = shell.run("cat other.txt; rm other.txt; cat notes.txt").await;
+        assert_eq!(done.output.trim(), "new and first line\nfirst line", "{line}");
+    }
 }
 
 /// A list that is moved in with the cursor out of sight, as `gh` and `npm create` draw one.
