@@ -173,7 +173,7 @@ WORKDIR /home/tester"
     local options="--platform $platform"
     printf '%s\n' "$build" | on_host "$engine; \$engine build -q $options -t $tag - >/dev/null"
     # shellcheck disable=SC2016
-    printf '%s' "$inside" | on_host "$engine; \$engine run --rm -i $options --network host -e KR_INSTALL='$install' -e PIPE_TO=$pipe_to -e KR_OFFLINE='${KR_OFFLINE:-}' ${downloads:+-e KR_DOWNLOADS='$downloads'} $tag sh"
+    printf '%s' "$inside" | on_host "$engine; \$engine run --rm -i $options --network host -e TERM=xterm -e KR_INSTALL='$install' -e PIPE_TO=$pipe_to -e KR_OFFLINE='${KR_OFFLINE:-}' ${downloads:+-e KR_DOWNLOADS='$downloads'} $tag sh"
 }
 
 # shellcheck disable=SC2029
