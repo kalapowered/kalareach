@@ -9,6 +9,7 @@ use super::waits::{self, Waits};
 use super::{AskTicket, Hub, Queued, Times, attach, plugin, ran, stash};
 use crate::agents::aliases::Alias;
 use crate::agents::screen::text;
+use crate::agents::terminal_card::Keys;
 use crate::agents::{self, Front};
 use crate::change::Files;
 use crate::hold::{self, Client, Desk, News};
@@ -703,6 +704,11 @@ impl Cx {
         self.hold.type_in(bytes).await.map(|()| true)
     }
 
+    /// How often somebody has pressed one of the keys that a phone has below a conversation.
+    pub fn pressed(&self) -> u64 {
+        self.hub.live(&self.session, |live| live.pressed).unwrap_or_default()
+    }
+
     /// The same for the answer to a question, but only if nothing has been printed since this offset,
     /// which may be another question, and nobody has typed since they had typed so often, which may
     /// be its answer.
@@ -710,7 +716,7 @@ impl Cx {
         &self,
         pid: u32,
         printed: u64,
-        typed: u64,
+        typed: Keys,
         bytes: &[u8],
     ) -> Result<hold::TypedIf, hold::Closed> {
         let Some(started) = hold::started(pid) else {
@@ -721,8 +727,11 @@ impl Cx {
             && let Some(stops) = self.stops_so_far().await?
         {
             let (program, printed) = (Some(program), Some(printed));
-            let (keys, stops) = (Some(typed), Some(stops));
+            let (keys, stops) = (Some(typed.terminal), Some(stops));
             let only_if = hold::If { program, printed, keys, stops, reads: None };
+            if self.pressed() != typed.pressed {
+                return Ok(hold::TypedIf::Refused { failed: "keys".into() });
+            }
             let typed = self.hold.type_if(&only_if, bytes, Instant::now() + TAKES).await?;
             // Unsupported: a session that an earlier version holds.
             if typed != hold::TypedIf::Unsupported {
@@ -1090,7 +1099,7 @@ impl Task {
             self.question.over();
             self.question.soon();
             // As may another question, with nothing new printed.
-            self.waits.printed(self.desk.keys);
+            self.waits.printed(self.typed());
         }
         self.describe();
         // Nobody else knows what the session is to start with.
@@ -1264,7 +1273,7 @@ impl Task {
         let marks = self.view.output(bytes);
         self.left_full &= self.view.full_screen();
         self.question.printed(bytes);
-        self.waits.printed(self.desk.keys);
+        self.waits.printed(self.typed());
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.
         let followed = self.over.is_some().then(|| self.is_followed());
@@ -1557,6 +1566,11 @@ impl Task {
             plugin.resized(&self.view);
         }
         self.changed();
+    }
+
+    /// How often somebody has typed by now, beside the cards and the messages.
+    fn typed(&self) -> Keys {
+        Keys { terminal: self.desk.keys, pressed: self.cx.pressed() }
     }
 
     fn at_the_desk(&mut self, mut desk: Desk) {
@@ -2242,7 +2256,7 @@ impl Task {
         self.full_screen = full_screen;
         let drew = self.another_draws();
         self.question.soon();
-        self.waits.printed(self.desk.keys);
+        self.waits.printed(self.typed());
         let had = self.over.is_some();
         // What the last one left for the program that was started again. On a busy computer that is
         // seen in front before the shell's word that its line has started is read.
@@ -2834,6 +2848,9 @@ impl Task {
             }
             let stops = ctrl_c.then_some(times.read);
             self.cx.hub.typed_on_a_phone(&self.cx.session, stops);
+            if matches!(act, Act::Press { .. }) {
+                self.cx.hub.live(&self.cx.session, |live| live.pressed += 1);
+            }
         }
         self.stopped();
         // Words for the conversation are kept there, and these might be the password: an app from

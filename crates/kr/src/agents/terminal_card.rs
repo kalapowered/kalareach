@@ -71,11 +71,29 @@ pub struct TerminalCard {
     pub says: Vec<String>,
     /// The keys that go in for one of `given`, where that isn't the key itself.
     pub types: BTreeMap<String, Vec<String>>,
-    /// How often somebody had typed at the computer when the screen came to read as it does. A key
-    /// after that may have answered it.
-    pub typed: u64,
+    /// How often somebody had typed when the screen came to read as it does. A key after that may
+    /// have answered it.
+    pub typed: Keys,
     /// What a command asks that no plugin knows, in place of all of `given`.
     pub offer: Option<Offer>,
+}
+
+/// How often somebody had typed.
+#[derive(Clone, Copy, Default)]
+pub struct Keys {
+    /// In the terminal, at the computer or on a phone, as the holder counts it.
+    pub terminal: u64,
+    /// With the keys that a phone has below a conversation, since this main process started.
+    pub pressed: u64,
+}
+
+impl Keys {
+    fn min(self, other: Keys) -> Keys {
+        Keys {
+            terminal: self.terminal.min(other.terminal),
+            pressed: self.pressed.min(other.pressed),
+        }
+    }
 }
 
 /// What a later main process needs, to tell that its card is this one and may be answered.
@@ -85,7 +103,7 @@ pub struct Known {
     pub seen: u64,
     pub id: String,
     /// See [`TerminalCard::typed`].
-    pub typed: u64,
+    pub typed: Keys,
     /// By a phone, on that picture.
     pub answered: bool,
 }
@@ -112,7 +130,7 @@ struct Up {
     /// Which picture of the screen the phone has.
     seen: u64,
     /// What `TerminalCard::typed` was for that one.
-    typed: u64,
+    typed: Keys,
     /// Only Esc is offered and taken: the rest is for the terminal.
     back_only: bool,
     /// The last key of a phone that went in.
@@ -140,7 +158,7 @@ pub struct Key {
     /// It doesn't only move, so the card takes no other one.
     pub answers: bool,
     /// See [`TerminalCard::typed`].
-    pub typed: u64,
+    pub typed: Keys,
     done: oneshot::Sender<Got>,
     refused: Arc<AtomicBool>,
 }
@@ -431,9 +449,9 @@ impl TerminalCard {
     }
 }
 
-/// What a phone hears where a key at the computer may have answered it.
+/// What a phone hears where a key beside the card may have answered it.
 pub fn typed_there() -> Got {
-    no(Why::NotNow, "Somebody typed at the computer. If it still asks, use Terminal.")
+    no(Why::NotNow, "Something was typed in the terminal. If it still asks, use Terminal.")
 }
 
 /// Every drawn row. A key is pressed on what a person has read, so nothing is left out.

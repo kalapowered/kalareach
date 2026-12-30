@@ -304,7 +304,7 @@ fn dialog(cx: &Cx) {
                 rows: vec![0, 1, 2],
                 says: vec!["Which tea?".to_owned(), "1 black".to_owned(), "2 green".to_owned()],
                 text: "Which tea?".to_owned(),
-                keys: vec!["1".to_owned(), "2".to_owned()],
+                keys: ["1", "2", "down"].map(str::to_owned).to_vec(),
                 types: [
                     ("1".to_owned(), vec!["enter".to_owned()]),
                     ("2".to_owned(), vec!["down".to_owned(), "enter".to_owned()]),

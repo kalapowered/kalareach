@@ -121,25 +121,30 @@ struct Seen {
 
 impl Follower {
     /// Presses the key of a card, only while these rows read as the person has read them and nobody
-    /// has typed at the computer since they did.
+    /// has typed since they did.
     pub(super) async fn presses(&self, rows: BTreeMap<u16, String>, key: &Key) -> Typed {
         let (since, until) = (Instant::now(), Instant::now() + PRESSES);
         // Also where the instance has the keyboard: it is another writer.
         let Ok(_keyboard) = timeout_at(until, self.keyboard.lock()).await else {
             return Typed::No { why: Not::Late };
         };
-        // What was typed at the computer right before may be the answer as well.
+        // What was typed right before, at the computer or on a phone, may be the answer as well.
         let last = self.state().desk.last;
-        if last.is_some_and(|last| within(SHOWS, last)) {
+        let first = || self.cx.pressed() == key.typed.pressed;
+        if last.is_some_and(|last| within(SHOWS, last)) || !first() {
             return Typed::No { why: Not::Desk };
         }
         // Its answer is noted before it goes in: the main process after this one would take another.
         if key.answers && timeout_at(until, self.keeps()).await != Ok(true) {
             return Typed::No { why: Not::Late };
         }
-        let only = Only { rows, desk: Some(key.typed), ..Only::default() };
+        let only = Only { rows, desk: Some(key.typed.terminal), ..Only::default() };
         let what = Type { only, ..Type::default() };
-        self.types_pieces(&what, &key.bytes, until, &|| !self.cx.stopped_since(since)).await
+        let lasts = || !self.cx.stopped_since(since) && first();
+        match self.types_pieces(&what, &key.bytes, until, &lasts).await {
+            Typed::No { .. } if !first() => Typed::No { why: Not::Desk },
+            typed => typed,
+        }
     }
 
     /// `lasts`: whether anybody still wants it.

@@ -34,7 +34,7 @@ pub use hooks::arrives;
 pub use prompt::{Parcel, Reopen};
 
 use super::{Cx, stash};
-use crate::agents::terminal_card::Known;
+use crate::agents::terminal_card::{Keys, Known};
 use crate::change;
 use crate::hold;
 use crate::plugins::{Module, module};
@@ -313,7 +313,8 @@ impl Cx {
             was_front: front.is_some(),
             card: left.as_ref().and_then(|left| {
                 let (seen, id) = left.card.clone()?;
-                let (typed, answered) = left.answers.unwrap_or((u64::MAX, false));
+                let (terminal, answered) = left.answers.unwrap_or((u64::MAX, false));
+                let typed = Keys { terminal, pressed: 0 };
                 Some(Known { seen, id, typed, answered })
             }),
             saved: left.map(|left| (left.format, left.blob)).filter(|(_, blob)| !blob.is_empty()),
@@ -432,7 +433,7 @@ impl Follower {
             pid: self.process.pid,
             started: self.process.started,
             card: state.card.as_ref().map(|card| (card.seen, card.id.clone())),
-            answers: state.card.as_ref().map(|card| (card.typed, card.answered)),
+            answers: state.card.as_ref().map(|card| (card.typed.terminal, card.answered)),
             format,
             config: lock(&self.config).clone(),
             blob,

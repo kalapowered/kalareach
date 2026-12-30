@@ -3,6 +3,7 @@
 //! The screen as a plugin gets it: a picture with a number, and of each next one the rows that
 //! changed. What a plugin says about a picture is looked up here, also when others came after it.
 
+use crate::agents::terminal_card::Keys;
 use crate::term::View;
 use kr_plugin_api::{Only, Reads, Row, Screen};
 use std::collections::{BTreeMap, VecDeque};
@@ -26,7 +27,7 @@ struct Change {
     /// The rows that it changed, as they had been.
     rows: BTreeMap<u16, String>,
     /// How often somebody had typed by then.
-    typed: u64,
+    typed: Keys,
 }
 
 impl Picture {
@@ -37,7 +38,7 @@ impl Picture {
 
     /// Takes the screen as it is, when somebody has typed so often. What is new of it, if anything
     /// is.
-    pub fn of(&mut self, view: &View, reads: Option<Reads>, typed: u64) -> Option<Screen> {
+    pub fn of(&mut self, view: &View, reads: Option<Reads>, typed: Keys) -> Option<Screen> {
         let size = view.dimensions();
         let rows: BTreeMap<u16, Row> = (0..).zip(view.plugin_rows()).collect();
         let next = Screen {
@@ -104,10 +105,10 @@ impl Picture {
     }
 
     /// How often somebody had typed when these rows came to read as they do now.
-    pub fn typed_before(&self, lines: &[u16]) -> u64 {
+    pub fn typed_before(&self, lines: &[u16]) -> Keys {
         let changed = |change: &&Change| lines.iter().any(|line| change.rows.contains_key(line));
         let came = self.before.iter().rev().find(changed).or(self.before.front());
-        came.map_or(0, |change| change.typed)
+        came.map(|change| change.typed).unwrap_or_default()
     }
 
     /// Whether it is as somebody took it to be.

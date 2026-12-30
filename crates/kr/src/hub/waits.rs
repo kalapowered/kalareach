@@ -4,7 +4,7 @@
 //! question, the screen, and what to press.
 
 use crate::agents::UNRUN;
-use crate::agents::terminal_card::{self, Offer, TerminalCard};
+use crate::agents::terminal_card::{self, Keys, Offer, TerminalCard};
 use crate::hub::Cx;
 use crate::plugins;
 use crate::shells::Shell;
@@ -73,7 +73,7 @@ impl Waits {
 
     /// Something was printed, or there is another reason to look again. `typed`: how often somebody
     /// has typed by now.
-    pub fn printed(&mut self, typed: u64) {
+    pub fn printed(&mut self, typed: Keys) {
         self.printed = Instant::now();
         self.card.typed = typed;
         if self.card.up() || self.restless {

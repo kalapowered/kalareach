@@ -256,6 +256,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         program: None,
         phone_stopped: false,
         phone_keys: false,
+        pressed: 0,
         stopped: None,
         phone_typed,
         desk: info.desk,

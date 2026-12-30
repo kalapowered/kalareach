@@ -1935,6 +1935,32 @@ async fn a_question_in_the_line_is_put_in_front_of_the_person() {
     assert!(done.output.contains("got 79."), "{}", done.output);
     shell.over("python3 quiet.py").await;
 
+    // And where it was given on a phone, in the Terminal or with the keys below the conversation:
+    // on the card that was up then, and on the one that is there while the program says nothing.
+    let terminal = shell.terminal();
+    for in_terminal in [true, false] {
+        shell.say("python3 quiet.py", Vec::new());
+        let old = shell.carded("Go on? [y/N]").await;
+        match in_terminal {
+            true => terminal.type_in(b"y".to_vec()),
+            false => shell.press("y"),
+        }
+        for after in [300, 3000] {
+            tokio::time::sleep(Duration::from_millis(after)).await;
+            let card = if after == 300 { None } else { shell.card() };
+            let (ask, seen) =
+                card.map_or((old.ask.clone(), old.seen), |card| (card.ask, card.seen));
+            let again = Answer::Key { key: "y".to_owned(), seen };
+            let again = shell.core.answer(shell.machine.clone(), ask, again).await;
+            assert!(again.is_err(), "a second key went in, {in_terminal}, {after}");
+        }
+        shell.button("shell/stop", None).await;
+        let done = shell.done("python3 quiet.py").await;
+        assert!(done.output.contains("got 79."), "{}", done.output);
+        shell.over("python3 quiet.py").await;
+    }
+    terminal.stop();
+
     // A line that the shell doesn't run, as with a quote left open: the card says so, and nothing
     // said next is added to it unseen.
     shell.say("echo 'half", Vec::new());

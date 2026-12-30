@@ -5,7 +5,7 @@
 //! done as for any program on the screen.
 
 use super::{Follower, process, talk, typing};
-use crate::agents::{self, Screen, screen::text};
+use crate::agents::{self, Screen, screen::text, terminal_card::Keys};
 use crate::hold;
 use crate::hub::{Cx, Done, Mail};
 use crate::plugins::{self, Module};
@@ -213,13 +213,14 @@ impl InFront {
     /// `reads`: how the terminal reads now, or did when that was last looked at.
     pub fn look(&mut self, view: &View, reads: Option<Reads>) {
         (self.sent, self.due, self.reads) = (Some(Instant::now()), None, reads);
+        let pressed = self.follower.cx.pressed();
         let mut state = self.follower.state();
         if self.first.take_if(|first| *first <= Instant::now()).is_some()
             && std::mem::take(&mut state.quiet)
         {
             self.follower.shows_another_way();
         }
-        let typed = state.desk.keys;
+        let typed = Keys { terminal: state.desk.keys, pressed };
         let news = state.picture.of(view, reads, typed);
         if matches!(state.show.screen, Some(Shown::Rows { .. })) {
             let picture = state.picture.now().picture;

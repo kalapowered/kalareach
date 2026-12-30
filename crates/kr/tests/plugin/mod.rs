@@ -501,9 +501,14 @@ async fn a_wait_for_the_keyboard_that_is_given_up_leaves_it_free() {
         })
     })
     .await;
-    let key = Answer::Key { key: "1".to_owned(), seen };
-    shell.core.answer(shell.machine.clone(), card, key).await.expect("typed");
-    shell.wrote("chose with b'\\r'").await;
+    // One that only moves shows nothing here, and the next still goes in: a card's own keys are not
+    // what somebody typed beside it.
+    for key in ["down", "down", "1"] {
+        let key = Answer::Key { key: key.to_owned(), seen };
+        shell.core.answer(shell.machine.clone(), card.clone(), key).await.expect("typed");
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+    }
+    shell.wrote("chose with b'\\x1b[B\\x1b[B\\r'").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -734,8 +739,17 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     desk.sender().unwrap().input(1, b"\r").unwrap();
     tokio::time::sleep(Duration::from_millis(2300)).await;
     let answered = press_again(&id, seen, 3).await;
-    assert!(answered.starts_with("Somebody typed at the computer"), "{answered}");
+    assert!(answered.starts_with("Something was typed in the terminal"), "{answered}");
     drop(desk);
+
+    // And where a phone gives it in the terminal itself.
+    shell.say("slowly", Vec::new());
+    let (new, seen) = card(id).await;
+    id = new;
+    shell.press("enter");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let answered = press_again(&id, seen, 4).await;
+    assert!(answered.starts_with("Something was typed in the terminal"), "{answered}");
 
     // Nobody has the session open, as with an answer from a notification, so it is drawn rarely.
     drop(talk);
