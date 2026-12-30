@@ -76,8 +76,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     }
 
     /// What the computer allows from here, unless this phone shows less of it than that takes:
-    /// there is no Allow for what is cut off. iOS shows only the start of the words, and larger text
-    /// than usual, which the computer didn't count on, shows fewer still.
+    /// nobody allows or answers what is cut off. iOS shows only the start of the words, and larger
+    /// text than usual, which the computer didn't count on, shows fewer still.
     private static func buttons(for note: Note) -> NoteWhat {
         // 17 points is the usual size of body text. About 200 letters show at any size near it, and
         // fewer by the square of how much larger the text is.
@@ -85,11 +85,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         // All of it has to show, or for a change that may be cut: its files and how much changes.
         let told = note.cutOk ? note.body.split(separator: "\n").prefix(3).joined(separator: "\n") : note.body
         // iOS shows 256, as UTF-16 counts them, also when the notification is held down.
-        if case .permission(let ask) = note.what,
-           told.utf16.count > 256 || size > 17 && CGFloat(told.count) > 200 * 289 / (size * size) {
-            return .needsYou(ask: ask)
+        let cut = told.utf16.count > 256 || size > 17 && CGFloat(told.count) > 200 * 289 / (size * size)
+        switch note.what {
+        case .permission(let ask), .question(let ask, _, _, _):
+            return cut ? .needsYou(ask: ask) : note.what
+        default: return note.what
         }
-        return note.what
     }
 
     private static func shows(_ sealed: String, as identifier: String) async -> Bool {
