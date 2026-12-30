@@ -107,16 +107,21 @@ impl Follower {
         let newer = if module.is_newer() { "a newer one" } else { "the one in this kr" };
         tracing::info!("the plugin {} goes on as {newer}", module.id);
         *lock(&self.module) = module;
-        let was_lost = !std::mem::replace(&mut self.state().hears, true);
-        let instance = lock(&self.instance);
-        // Whoever waits for the end of its process takes the instance away once, and that may be over.
-        if !self.is_there() {
-            return;
-        }
-        if was_lost {
+        // What the one before it could read isn't all for this one, nor is what it saved.
+        self.reads.clear();
+        let was_lost = {
+            let mut state = self.state();
+            state.saved = None;
+            !std::mem::replace(&mut state.hears, true)
+        };
+        if was_lost && self.is_there() {
             self.notes_loss("KalaReach shows this conversation again.".to_owned(), false);
         }
-        self.begins(instance);
+        let instance = lock(&self.instance);
+        // Whoever waits for the end of its process takes the instance away once, and that may be over.
+        if self.is_there() {
+            self.begins(instance);
+        }
     }
 
     /// Starts its module. Until that is done, whoever has news for it waits for `instance`.

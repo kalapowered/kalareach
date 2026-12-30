@@ -52,6 +52,10 @@ pub fn failed(why: &io::Error) -> Failed {
 pub struct Readable(Arc<RwLock<Vec<PathBuf>>>);
 
 impl Readable {
+    pub fn clear(&self) {
+        self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+    }
+
     pub fn add(&self, more: Vec<PathBuf>) {
         let mut all = self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner());
         for one in more {
