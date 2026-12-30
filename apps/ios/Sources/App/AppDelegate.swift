@@ -30,7 +30,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func start() {
         #if DEBUG
         if let fake = FakeCore.fromArguments() {
-            launch = .ready(AppModel(core: fake, keeps: false))
+            let keeps = ProcessInfo.processInfo.arguments.contains("-keeps")
+            launch = .ready(AppModel(core: fake, keeps: keeps))
             return
         }
         #endif

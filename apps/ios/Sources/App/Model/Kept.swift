@@ -40,6 +40,9 @@ struct Kept: Codable {
 
     func write() {
         guard let data = try? JSONEncoder().encode(self) else { return }
+        // The core makes its folder. The stand-in makes none.
+        try? FileManager.default.createDirectory(
+            at: Kept.file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: Kept.file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 }

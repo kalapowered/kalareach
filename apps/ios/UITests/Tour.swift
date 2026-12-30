@@ -711,6 +711,26 @@ class Screens: XCTestCase {
         shot("21-one-back")
     }
 
+    /// The system ends the app behind the person's back: what was half written is still there.
+    func testHalfWrittenMessageOutlivesTheApp() {
+        open("demo", extra: ["-keeps"])
+        notNow()
+        tap("session-claude")
+        tap("message-field")
+        app.typeText("Half of a thought")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+        app.terminate()
+        app.launch()
+        let field = app.textViews["message-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8), "not back in the session")
+        XCTAssertEqual(field.value as? String, "Half of a thought")
+        field.tap()
+        app.typeText(", and the rest")
+        XCTAssertEqual(field.value as? String, "Half of a thought, and the rest")
+        shot("19-after-the-app-ended")
+    }
+
     func testCards() {
         open("demo")
         notNow()
