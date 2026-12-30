@@ -193,7 +193,8 @@ async fn a_removal_that_seems_older_than_the_pairing_is_not_called_done() {
     let late = removal(&stays, &lost, now, true);
     let lost = Phone::pair(lost.endpoint, &machine).await;
     let got = control.call(Some("2"), late).await;
-    assert!(matches!(got, Got::No { .. }), "{got:?}");
+    let again = matches!(&got, Got::No { failure } if failure.why == Why::AddedAgain);
+    assert!(again, "{got:?}");
     assert!(matches!(lost.control().await.call(None, Call::Ping).await, Got::Done));
 
     // Where the removal names the pairing that is in, no clock is asked.

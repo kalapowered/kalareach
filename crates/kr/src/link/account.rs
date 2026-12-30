@@ -9,7 +9,7 @@ use super::{Link, Tell};
 use crate::system;
 use kr_net::iroh::EndpointId;
 use kr_net::{AccountError, Accounts, Answer, SignedIn, removal_is_signed};
-use kr_wire::{Removal, closed};
+use kr_wire::{Removal, Why, closed};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -262,7 +262,9 @@ impl Link {
                 }
                 // From an app that doesn't name pairings: it counts as if its phone had brought
                 // it here.
-                None => drop(self.removed_by(removal)),
+                None => {
+                    let _ = self.removed_by(removal);
+                }
             }
         }
     }
@@ -321,29 +323,36 @@ impl Link {
     }
 
     /// A removal that a phone brings. Only a phone that may get in can bring one, and then it has
-    /// to have signed it. Returns whether it was taken.
-    pub fn removed_by(&self, removal: &Removal) -> bool {
+    /// to have signed it. Says why when it wasn't taken.
+    pub fn removed_by(&self, removal: &Removal) -> Result<(), Why> {
         let may = self.inner.phones.pairing_of(&removal.signer).is_some();
         if !may || !removal_is_signed(removal) {
-            return false;
+            return Err(Why::Other);
         }
         // One that names this computer is from before its sign-in: our server signs out a
         // computer that is taken off. One that doesn't count is taken too, so that it isn't
         // brought again.
         let me = self.inner.key.public().to_string();
         if removal.removed == me {
-            return true;
+            return Ok(());
         }
         match self.inner.phones.apply(removal, &me) {
             Some(cut) => {
                 let kept = cut.kept;
-                self.close(removal, cut) && !kept
+                match self.close(removal, cut) {
+                    false => Err(Why::Other),
+                    // Paired here since, which this removal doesn't undo.
+                    true if kept => Err(Why::AddedAgain),
+                    true => Ok(()),
+                }
             }
             // It isn't acted on. Not so for one from an app that names no pairing while the phone
             // is still in: yes would tell the person that it is gone.
-            None => {
-                removal.by.is_some() || self.inner.phones.pairing_of(&removal.removed).is_none()
-            }
+            None if removal.by.is_some() => Ok(()),
+            None => match self.inner.phones.pairing_of(&removal.removed) {
+                None => Ok(()),
+                Some(_) => Err(Why::Other),
+            },
         }
     }
 

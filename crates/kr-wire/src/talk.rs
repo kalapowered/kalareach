@@ -363,6 +363,8 @@ pub enum Why {
     Unsupported,
     /// The machine keeps the message until the person says what to do with what is open.
     Held,
+    /// The phone that was to be removed was paired here again, so it stays.
+    AddedAgain,
     #[serde(other)]
     Other,
 }

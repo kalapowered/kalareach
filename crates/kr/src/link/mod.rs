@@ -208,13 +208,14 @@ impl Link {
                 }
                 Got::Done
             }
-            Call::Forget { removal } => {
-                if self.removed_by(&removal) {
-                    Got::Done
-                } else {
-                    no(Why::Other, "This computer didn't accept that removal.")
-                }
-            }
+            Call::Forget { removal } => match self.removed_by(&removal) {
+                Ok(()) => Got::Done,
+                Err(Why::AddedAgain) => no(
+                    Why::AddedAgain,
+                    "That phone was paired here again. Type kr remove here if it should go.",
+                ),
+                Err(why) => no(why, "This computer didn't accept that removal."),
+            },
             Call::SetPush { pass } if !me.is_empty() => {
                 if self.inner.phones.set_push(me, pass) {
                     Got::Done
