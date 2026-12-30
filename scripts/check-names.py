@@ -37,8 +37,9 @@ ORDINARY = """
     amp ash cmd conda dash git iex ion less man micro nice node rscript script setsid ssh sudo swift tig
     timeout top
 """.split()
-# Two pagers, the language R, `env` and `time`, whose names are strings of ours: a file ends in ".env".
-OURS = ["more", "most", "r", "env", "time"]
+# Two pagers, the language R, `env`, `time` and GNU screen, whose names are words of ours: a file ends
+# in ".env", and a session has a screen.
+OURS = ["more", "most", "r", "env", "time", "screen"]
 # How the names of a shell's scripts end.
 SCRIPTS = {".sh": "sh", ".ps1": "powershell"}
 
