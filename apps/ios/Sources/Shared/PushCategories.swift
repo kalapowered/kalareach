@@ -57,12 +57,6 @@ enum PushCategories {
         [
             UNNotificationCategory(identifier: permission, actions: [allowAction, denyAction],
                                    intentIdentifiers: []),
-            // Never an Allow here: the card adds it once it has shown all of the words.
-            UNNotificationCategory(identifier: cardPermission, actions: [denyAction, openAction],
-                                   intentIdentifiers: []),
-            UNNotificationCategory(identifier: cardQuestion, actions: [openAction], intentIdentifiers: []),
-            UNNotificationCategory(identifier: cardChange, actions: [allowAction, denyAction],
-                                   intentIdentifiers: []),
             // Too much to answer from a notification: several questions, many choices, a dialog.
             UNNotificationCategory(identifier: needsYou, actions: [openAction], intentIdentifiers: []),
             // Removing needs the app's connections, which only an app in front has.
@@ -70,7 +64,19 @@ enum PushCategories {
                 UNNotificationAction(identifier: remove, title: "Remove phone",
                                      options: [.authenticationRequired, .destructive, .foreground]),
             ], intentIdentifiers: []),
-        ]
+        ] + [cardPermission, cardQuestion, cardChange].map {
+            UNNotificationCategory(identifier: $0, actions: start($0), intentIdentifiers: [])
+        }
+    }
+
+    /// The buttons that a card opens with. Allow only for a change whose path and counts show without
+    /// it: for anything else the card adds it once it has shown all of the words.
+    static func start(_ category: String) -> [UNNotificationAction] {
+        switch category {
+        case cardChange: [allowAction, denyAction]
+        case cardPermission: [denyAction, openAction]
+        default: [openAction]
+        }
     }
 
     /// The card's buttons once all of the ask has been on the screen.

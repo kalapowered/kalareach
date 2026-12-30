@@ -17,6 +17,10 @@ struct CardView: View {
     let tall: (CGFloat) -> Void
 
     @State private var end = false
+    @State private var moving = false
+    /// The end has been on the screen, and no finger moves the words any more: another button makes the
+    /// card jump up, which under a finger would pull the end out of sight again.
+    private var read: Bool { end && !moving }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -34,16 +38,15 @@ struct CardView: View {
                 Color.clear
                     .frame(height: 1)
                     .onScrollVisibilityChange(threshold: 1) { visible in
-                        if visible, !end {
-                            end = true
-                            seen()
-                        }
+                        if visible { end = true }
                     }
             }
             .padding(Space.m)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall($0) }
         }
         .scrollBounceBehavior(.basedOnSize)
+        .onScrollPhaseChange { _, phase in moving = phase != .idle }
+        .onChange(of: read) { _, read in if read { seen() } }
         .fadingEdges()
         .overlay(alignment: .bottom) {
             if waits, !end, let whole, whole.allow || !whole.question.isEmpty {
@@ -97,7 +100,7 @@ struct CardView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Space.s)
-                .background(Color.block, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+                .background(Color.block, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
                 .accessibilityIdentifier("card-text")
         } else {
             VStack(alignment: .leading, spacing: Space.xxs) {
