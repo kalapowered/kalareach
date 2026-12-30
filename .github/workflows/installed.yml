@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 # Installs the published kr on an Intel Mac with the line from the website, checks it and removes it
-# again. Started by hand after a release, and no part of `check`: that one runs a kr that it builds
-# itself, and release.sh has no Intel Mac to try its program on.
+# again, and builds its plugins from their sources. Started by hand after a release, and no part of
+# `check`: that one runs a kr that it builds itself, and release.sh has no Intel Mac to try its program
+# on.
 #
 #   gh workflow run installed.yml -f from=0.1.1283
 name: installed
@@ -35,3 +36,12 @@ jobs:
         with: { persist-credentials: false, sparse-checkout: release/test }
       - run: release/test/install-mac.sh "$FROM"
         env: { FROM: "${{ inputs.from }}" }
+
+  # The modules that are inside every kr, from GitHub's Linux, as anybody can build them.
+  plugins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, sparse-checkout: release/test }
+      - run: release/test/same-plugins.sh
