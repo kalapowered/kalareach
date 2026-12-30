@@ -4,6 +4,7 @@
 // dark first and give the runner the same word in KR_LOOK, so that the pictures carry it.
 
 import Network
+import UniformTypeIdentifiers
 import XCTest
 
 @MainActor
@@ -608,6 +609,60 @@ class Screens: XCTestCase {
         shot("17-under-a-file")
         button("Close")
         XCTAssertTrue(exists("not-now"), "the sheet did not come after the file")
+    }
+
+    /// What a web page or a rich text app copies comes with more than its words. The words are what
+    /// is pasted, and a picture and a file still attach.
+    func testPasteKeepsWords() {
+        open("demo")
+        notNow()
+        tap("session-claude")
+        let field = app.textViews["message-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        field.tap()
+        let plain = UTType.utf8PlainText.identifier
+        let address = URL(string: "https://example.org/read")!
+        let copies: [(String, [String: Any])] = [
+            ("from a page", [plain: "from a page", "com.apple.webarchive": Data("<p>".utf8)]),
+            (address.absoluteString, [plain: address.absoluteString, UTType.url.identifier: address]),
+            ("from a letter", [plain: "from a letter", "com.apple.flat-rtfd": Data("x".utf8)]),
+            ("from a chat", [plain: "from a chat", UTType.html.identifier: "<b>x</b>", "org.example.message": Data()]),
+            ("https://example.org/bare", [UTType.url.identifier: URL(string: "https://example.org/bare")!]),
+        ]
+        let files = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Remove "))
+        for (words, item) in copies {
+            copy([item])
+            paste(into: field)
+            let there = NSPredicate(format: "value CONTAINS %@", words)
+            let came = XCTNSPredicateExpectation(predicate: there, object: field)
+            XCTAssertEqual(XCTWaiter.wait(for: [came], timeout: 4), .completed, "lost: \(words)")
+            XCTAssertEqual(files.count, 0, "attached instead: \(words)")
+        }
+        shot("18-pasted-words")
+        let size = CGSize(width: 8, height: 8)
+        let picture = UIGraphicsImageRenderer(size: size).pngData { $0.fill(CGRect(origin: .zero, size: size)) }
+        copy([[UTType.png.identifier: picture]])
+        paste(into: field)
+        XCTAssertTrue(files.firstMatch.waitForExistence(timeout: 6), "a picture did not attach")
+        copy([[UTType.pdf.identifier: Data("%PDF-1.4".utf8)]])
+        paste(into: field)
+        let two = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 2"), object: files)
+        XCTAssertEqual(XCTWaiter.wait(for: [two], timeout: 6), .completed, "a file did not attach")
+        shot("18-pasted-files")
+    }
+
+    /// Only the app in front may write to the clipboard.
+    private func copy(_ items: [[String: Any]]) {
+        XCUIApplication(bundleIdentifier: Bundle.main.bundleIdentifier ?? "").activate()
+        UIPasteboard.general.items = items
+        app.activate()
+    }
+
+    private func paste(into field: XCUIElement) {
+        field.press(forDuration: 1.2)
+        let item = app.menuItems["Paste"]
+        XCTAssertTrue(item.waitForExistence(timeout: 4), "no Paste in the menu")
+        item.tap()
     }
 
     func testCards() {

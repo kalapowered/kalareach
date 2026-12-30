@@ -128,12 +128,14 @@ final class PasteTextView: UITextView {
         placeholder.frame = CGRect(x: 0, y: textContainerInset.top, width: min(size.width, bounds.width), height: size.height)
     }
 
-    /// Pictures and files become attachments; text is pasted as usual.
+    /// Pictures and files become attachments; text is pasted as usual. What a web page or a rich
+    /// text app copies is text, though more comes with it, and so is a copied address.
     private var attachable: [NSItemProvider] {
         UIPasteboard.general.itemProviders.filter { provider in
-            provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
-                || provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
-                || provider.registeredContentTypes.contains { !$0.conforms(to: .text) && $0.conforms(to: .data) }
+            let has = { (type: UTType) in provider.hasItemConformingToTypeIdentifier(type.identifier) }
+            return has(.image) || has(.fileURL)
+                || !has(.plainText) && !has(.url)
+                    && provider.registeredContentTypes.contains { !$0.conforms(to: .text) && $0.conforms(to: .data) }
         }
     }
 
