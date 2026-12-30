@@ -40,7 +40,8 @@ struct ItemView: View {
             } else {
                 ToolLine(
                     title: title, detail: detail, state: state, asked: asked, output: output, more: more,
-                    took: took, icon: icon, item: item.id, store: store)
+                    took: took, folder: folder.map { Words.folder($0, home: home) }, icon: icon, item: item.id,
+                    store: store)
             }
         case .edited(let file, let created, let added, let removed, let diff):
             EditedLine(
@@ -337,6 +338,8 @@ private struct ToolLine: View {
     let output: String
     let more: Bool
     let took: UInt64?
+    /// Only where it isn't the one that the agent works in.
+    let folder: String?
     let icon: String
     let item: String
     let store: ConversationStore
@@ -347,7 +350,7 @@ private struct ToolLine: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.dynamicTypeSize) private var type
 
-    private var hasMore: Bool { !output.isEmpty || !detail.isEmpty || more }
+    private var hasMore: Bool { !output.isEmpty || !detail.isEmpty || more || folder != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -391,6 +394,9 @@ private struct ToolLine: View {
 
             if open {
                 VStack(alignment: .leading, spacing: Space.xs) {
+                    if let folder {
+                        Text("In \(folder)").font(Type.small).asWritten().foregroundStyle(.inkThird)
+                    }
                     if !detail.isEmpty {
                         Text(detail).font(Type.monoSmall).codeSize().foregroundStyle(.inkSecond).textSelection(.enabled)
                     }
@@ -734,9 +740,9 @@ private struct EditedLine: View {
 
             if open {
                 VStack(alignment: .leading, spacing: Space.xs) {
-                    if !diff.isEmpty { DiffView(diff: diff, under: file.path) }
+                    // Above the lines, which are many in a new file: most people want to see the file itself.
                     FileCard(machine: machine, file: file, label: "Open the file")
-                    if !diff.isEmpty { DiffView(diff: diff) }
+                    if !diff.isEmpty { DiffView(diff: diff, under: file.path) }
                 }
                 .padding(.top, 2)
                 .padding(.bottom, 6)
