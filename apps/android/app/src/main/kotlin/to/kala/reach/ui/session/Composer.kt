@@ -20,11 +20,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,8 +50,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +63,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -131,6 +139,24 @@ private suspend fun attach(context: Context, store: ConversationStore, uri: Uri,
     }
 }
 
+/**
+ * A keyboard that somebody has closed stays closed until the field is tapped. A field that keeps the
+ * focus brings it up again by itself: when the app comes back, or when its words change their kind.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StaysClosed() {
+    val up = WindowInsets.isImeVisible
+    val here = rememberUpdatedState(LocalWindowInfo.current.isWindowFocused)
+    val focus = LocalFocusManager.current
+    var was by remember { mutableStateOf(up) }
+    LaunchedEffect(up) {
+        // One that goes with the app comes back with it.
+        if (was && !up && here.value) focus.clearFocus()
+        was = up
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Composer(
@@ -156,6 +182,7 @@ fun Composer(
     val field = store.words
     val afterTyping = rememberAfterTyping()
     val send = { how: When -> afterTyping { store.send(how) } }
+    StaysClosed()
     val session = store.session
     LaunchedEffect(store, store.draft.isEmpty(), store.files.isEmpty(), ready, coming, session?.app, session?.isAgent) {
         store.noteDraft(ready, coming)
@@ -207,7 +234,7 @@ fun Composer(
                         autoCorrectEnabled = !mono,
                     ),
                     decorator = { inner ->
-                        if (field.text.isEmpty()) Text(placeholder, style = if (mono) Type.mono else Type.body, color = p.inkThird, maxLines = 1)
+                        if (field.text.isEmpty()) Text(placeholder, style = if (mono) Type.mono else Type.body, color = p.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         inner()
                     },
                 )
