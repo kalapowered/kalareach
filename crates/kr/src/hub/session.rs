@@ -968,7 +968,7 @@ impl Task {
         self.waits.printed();
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.
-        self.shell.under(self.is_agent());
+        self.shell.under(self.is_agent(), self.over.is_some());
         if let Some(over) = &mut self.over {
             over.output(&self.cx, &self.view, offset, bytes, &marks);
         }
@@ -1792,6 +1792,7 @@ impl Task {
                 self.cx.can_queue(false);
             }
         }
+        self.shell.under(self.is_agent(), self.over.is_some());
         if !as_before {
             self.settle();
         } else if self.shows_another() {

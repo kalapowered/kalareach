@@ -81,6 +81,8 @@ pub struct Shell {
     seen: u64,
     /// One of the agents is in front.
     agent: bool,
+    /// A program is in front that shows its own screen.
+    covered: bool,
     files: files::Files,
     /// By the kind of shell that knows them: the session's own, and others started inside it.
     /// What was saved before the last start of the main process is under the empty name, until a
@@ -204,9 +206,14 @@ impl Shell {
         }
     }
 
-    /// Said before the output that an agent in front of the shell prints.
-    pub fn under(&mut self, agent: bool) {
-        self.agent = agent;
+    /// What is in front of the shell, said before the output that it prints and once it has come.
+    /// A screen of ours that waits to be sent would go out after its own, and stay if that one
+    /// draws only once.
+    pub fn under(&mut self, agent: bool, covered: bool) {
+        (self.agent, self.covered) = (agent, covered);
+        if covered && let Some(live) = &self.live {
+            live.forget();
+        }
     }
 
     /// `at` is the offset of the first byte.
@@ -536,7 +543,7 @@ impl Shell {
                 return;
             }
         }
-        if view.full_screen() {
+        if self.covered || view.full_screen() {
             return;
         }
         if self.live.is_none()

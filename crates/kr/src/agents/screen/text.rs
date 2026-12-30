@@ -91,9 +91,16 @@ impl Sender {
     }
 }
 
+impl Sender {
+    /// Leaves out what still waits.
+    pub fn forget(&self) {
+        lock(&self.state).next = None;
+    }
+}
+
 impl Drop for Sender {
     fn drop(&mut self) {
-        lock(&self.state).next = None;
+        self.forget();
     }
 }
 

@@ -526,6 +526,14 @@ async fn start_app(
     (shell, talk, Box::new(watch))
 }
 
+/// Draws its page once, before `kr` has seen what is in front, as Midnight Commander does. What the
+/// shell showed before still waits to be sent then.
+const PAGE: &str = r#"printf '\r'
+sleep 0.0$1
+printf '\033[?1049h\033[Honly page %s' "$1"
+sleep 2
+"#;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shell_without_marks_shows_its_screen() {
     let mut machine = Machine::start();
@@ -546,6 +554,19 @@ async fn a_shell_without_marks_shows_its_screen() {
         (says && screen.status.contains("setup on the computer")).then_some(())
     })
     .await;
+    // A program that draws its page once. What the shell still had to send came after it, and stayed.
+    std::fs::write(machine.home.join("work/page"), PAGE).unwrap();
+    for number in 1..6 {
+        let line = format!(r"(exec -a mc sh ./page {number}); printf '\033[?1049l'");
+        shell.say(&line, Vec::new());
+        shell.shows(&format!("only page {number}")).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let screen = shell.screen();
+        assert!(screen.contains(&format!("only page {number}")), "page {number}: {screen}");
+        wait("the page to go", || (!shell.screen().contains("only page")).then_some(())).await;
+        // A person takes a moment too, and the first output after one makes `kr` look what is in front.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
     // An app that says nothing about a refused message still shows why on the screen.
     *shell.phone.refused.lock().unwrap() = Some(Vec::new());
     std::fs::write(machine.home.join("note"), "x\n").unwrap();

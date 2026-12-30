@@ -88,10 +88,11 @@ impl Front {
         matches!(self, Front::Screen(screen) if screen.is_codex() || screen.is_opencode())
     }
 
-    /// Tells the shell whether an agent is in front of it, before the output that says.
-    pub fn under(&mut self, agent: bool) {
+    /// Tells the shell whether an agent is in front of it, and whether something is that shows its
+    /// own screen, before the output that says.
+    pub fn under(&mut self, agent: bool, covered: bool) {
         if let Front::Shell(shell) = self {
-            shell.under(agent);
+            shell.under(agent, covered);
         }
     }
 
