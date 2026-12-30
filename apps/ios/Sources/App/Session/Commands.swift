@@ -273,6 +273,10 @@ enum Picture {
         case "edit": "pencil"
         case "stop": "stop"
         case "web": "globe"
+        case "effort": "gauge.with.dots.needle.67percent"
+        case "boost": "bolt"
+        case "context": "chart.pie"
+        case "usage": "chart.bar"
         default: nil
         }
     }
