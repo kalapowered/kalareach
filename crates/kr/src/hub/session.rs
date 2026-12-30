@@ -15,7 +15,7 @@ use crate::change::Files;
 use crate::hold::{self, Client, Desk, News};
 use crate::paths;
 use crate::plugins::{self, Plugin, module};
-use crate::shells::{Marks, Shell};
+use crate::shells::{Marks, Shell, Split};
 use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_hold::holder::{WINDOW_DUE, stops};
@@ -729,6 +729,12 @@ const TAKES: Duration = Duration::from_secs(5);
 /// The emulator's answer to a program that asks what terminal this is.
 const WHAT_WE_ARE: &[u8] = b"\x1b[?6c";
 
+/// The program that this line starts first, if it takes seconds until it takes words. What comes behind
+/// another command may never start, and that one reads until then.
+fn slow(line: &Split) -> Option<Arc<Plugin>> {
+    plugins::slow(line.commands.first()?.command())
+}
+
 fn take_out(replies: &mut Vec<u8>, answer: &[u8]) {
     while let Some(at) = replies.windows(answer.len()).position(|bytes| bytes == answer) {
         replies.drain(at..at + answer.len());
@@ -1080,18 +1086,12 @@ impl Task {
     fn coming(&self) -> Option<Arc<Plugin>> {
         let due = self.due.as_ref().filter(|(_, until)| Instant::now() < *until);
         let due = due.map(|(plugin, _)| Arc::clone(plugin));
-        due.or_else(|| self.startup.as_deref().and_then(|line| self.slow(line)))
+        due.or_else(|| slow(&self.reads().split(self.startup.as_deref()?)))
     }
 
-    /// The program that this line starts, if it takes seconds until it takes words.
-    fn slow(&self, line: &str) -> Option<Arc<Plugin>> {
-        let commands = self.reads().split(line).commands;
-        commands.iter().find_map(|words| plugins::slow(words.command()))
-    }
-
-    /// Waits for such a program to come to the front.
-    fn await_slow(&mut self, line: &str) {
-        if let Some(plugin) = self.slow(line) {
+    /// Waits for such a program to come to the front, if this line starts one.
+    fn await_slow(&mut self, line: &Split) {
+        if let Some(plugin) = slow(line) {
             self.due = Some((plugin, Instant::now() + SLOW_DUE));
         }
     }
@@ -1209,7 +1209,8 @@ impl Task {
                     let whole = line.as_deref().unwrap_or_default();
                     let line = whole.lines().next().unwrap_or_default().trim().to_owned();
                     self.arriving.take_if(|(ours, _)| *ours != line);
-                    let starts = self.reads().split(&line).programs();
+                    let split = self.reads().split(&line);
+                    let starts = split.programs();
                     let since = now();
                     self.cx.hub.update(&self.cx.session, |live| {
                         live.state = SessionState::Working { since };
@@ -1225,7 +1226,7 @@ impl Task {
                         live.restored = false;
                         live.untouched = false;
                     });
-                    self.await_slow(&line);
+                    self.await_slow(&split);
                     let command_line = line.clone();
                     let front = self.number;
                     self.command =
@@ -1862,7 +1863,7 @@ impl Task {
         }
         self.startup_at = None;
         let Some(line) = self.startup.take() else { return };
-        self.await_slow(&line);
+        self.await_slow(&self.reads().split(&line));
         let _ = self.cx.type_in(format!("{line}\r").as_bytes()).await;
         // Kept at once, so that a main process that takes over doesn't type it again.
         self.save().await;
