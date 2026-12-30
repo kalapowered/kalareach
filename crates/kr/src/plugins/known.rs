@@ -362,6 +362,7 @@ mod tests {
             "codex review",
             "sudo -u joe claude",
             "sudo opencode",
+            "codex -m exec fork",
         ] {
             assert!(!shows(&program(line)), "{line}");
         }
@@ -376,6 +377,8 @@ mod tests {
         for (path, args, expected) in [
             ("/x/bin/codex", "codex resume", Some("")),
             (
+            "codex -c a=1 login",
+            "codex -m gpt --help",
                 "/usr/bin/node",
                 "node /x/@openai/codex/bin/codex.js",
                 Some("/x/@openai/codex/bin/codex.js"),
@@ -440,6 +443,19 @@ mod tests {
         for line in ["codex exec hello", "codex login", "git status", "codexx", ""] {
             assert!(!slow(line), "{line}");
         }
+    #[test]
+    fn a_shell_runs_a_script_behind_its_options() {
+        for (line, at) in [
+            ("pwsh -NonInteractive -File bot.ps1", 2),
+            ("fish -C ls bot.fish", 2),
+            ("bash -e bot.sh", 1),
+        ] {
+            let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            let script = script_of(&words[0], &words[1..]).unwrap();
+            assert_eq!(script.at, Some(at), "{line}");
+        }
+    }
+
     }
 
     #[test]

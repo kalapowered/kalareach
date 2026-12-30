@@ -17,6 +17,8 @@ pub struct Args<'a> {
     words: Vec<&'a str>,
     /// Where the command that it runs begins, or the script.
     command: Option<usize>,
+    /// The options that take a value are known, and with them the first word that is none.
+    knows_values: bool,
 }
 
 impl<'a> Args<'a> {
@@ -37,13 +39,30 @@ impl<'a> Args<'a> {
         // `uv run bot.py`, `bun run bot.ts`. A script can have that name too: `python3 run bot`.
         let endings = program.scripts.iter().flat_map(|scripts| &scripts.endings);
         let is_script = |word: &String| endings.clone().any(|end| word.ends_with(end.as_str()));
-        let runs = |at: usize| {
-            let next = all[at + 1..].iter().find(|word| !word.starts_with('-'));
-            all[at] == "run" && (program.leads || next.is_some_and(is_script))
+        // `deno run --config deno.json bot.ts`
+        let next = |from: usize| {
+            let mut words = all[from..].iter();
+            loop {
+                let word = words.next()?;
+                if !word.starts_with('-') {
+                    return Some(word);
+                }
+                if long(word) {
+                    words.next();
+                }
+            }
         };
+        let runs =
+            |at: usize| all[at] == "run" && (program.leads || next(at + 1).is_some_and(is_script));
         let mut before = program.before;
-        let mut args =
-            Args { all, own: dashes, letters: Vec::new(), words: Vec::new(), command: None };
+        let mut args = Args {
+            all,
+            own: dashes,
+            letters: Vec::new(),
+            words: Vec::new(),
+            command: None,
+            knows_values: !program.takes_value.is_empty(),
+        };
         let mut at = 0;
         while let Some(arg) = all.get(at) {
             at += 1;
@@ -104,6 +123,12 @@ impl<'a> Args<'a> {
         (!scripts.code.iter().any(code)).then_some(at)
     }
 
+    fn begins(&self, with: &[String]) -> bool {
+        let word = self.words.first().filter(|_| self.knows_values).copied();
+        let first = self.all.first().map(String::as_str);
+        with.iter().any(|one| Some(one.as_str()) == first || Some(one.as_str()) == word)
+    }
+
     fn has(&self, wanted: &str) -> bool {
         let own = &self.all[..self.own.min(self.command.unwrap_or(self.own))];
         if let Some(start) = wanted.strip_suffix('*') {
@@ -128,7 +153,7 @@ pub fn holds(rule: &Rule, args: &Args) -> bool {
     (rule.has.is_empty() || any(&rule.has))
         && (rule.also.is_empty() || any(&rule.also))
         && !any(&rule.no)
-        && (rule.first.is_empty() || args.all.first().is_some_and(|one| rule.first.contains(one)))
+        && (rule.first.is_empty() || args.begins(&rule.first))
         && rule.words.is_none_or(|most| args.words.len() <= most as usize)
         && rule.words_over.is_none_or(|most| args.words.len() > most as usize)
         && rule.shell_after.as_ref().is_none_or(|after| ends_with_a_shell(args.all, after))

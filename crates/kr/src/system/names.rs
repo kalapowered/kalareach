@@ -121,6 +121,7 @@ mod tests {
             ("/usr/bin/python3", &["python3", "a=b.py", "-config"], "a=b"),
             ("/opt/x/Python.app/Contents/MacOS/Python", &["/opt/x/MacOS/Python", "-q"], "python3"),
             ("/u/.kalareach/bin/kr", &["kr", "codex", "resume"], "codex"),
+            ("/usr/bin/deno", &["deno", "run", "--config", "deno.json", "bot.ts"], "bot"),
             ("/u/.kalareach/bin/kr", &["codex"], "codex"),
             ("/usr/bin/nano", &["nano", "notes.md"], "nano"),
             ("/usr/bin/less", &["/usr/bin/pager"], "less"),
