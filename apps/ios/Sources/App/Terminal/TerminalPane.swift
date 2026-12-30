@@ -33,5 +33,16 @@ struct TerminalPane: View {
             }
         }
         .onDisappear { terminal?.stop() }
+        #if DEBUG
+        // A test can't dictate. Some seconds after Ctrl is armed, its words come in as one piece
+        // through the keyboard's own door.
+        .task(id: terminal == nil) {
+            let arguments = ProcessInfo.processInfo.arguments
+            guard let terminal, let i = arguments.firstIndex(of: "-dictate"), i + 1 < arguments.count else { return }
+            while terminal.ctrl == .off, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { terminal.view.insertText(arguments[i + 1]) }
+        }
+        #endif
     }
 }

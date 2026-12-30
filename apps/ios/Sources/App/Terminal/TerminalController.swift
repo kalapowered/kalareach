@@ -150,6 +150,8 @@ final class TerminalController {
         // Text that a keyboard puts in as one piece, as dictation does, goes as a paste does: typed as
         // it stands, each of its lines would run. Option with Return is the one key of this shape.
         if bytes.count > 1, bytes != [0x1B, 0x0D], bytes.contains(where: { $0 == 0x0A || $0 == 0x0D }) {
+            // The paste is what an armed Ctrl or Alt was for: the next letter is just the letter.
+            release()
             return paste(String(decoding: bytes, as: UTF8.self))
         }
         if ctrl != .off, bytes.count == 1 { bytes = [Self.control(bytes[0])] }

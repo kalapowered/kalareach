@@ -30,4 +30,18 @@ extension Screens {
         finger.press(forDuration: 0.35, thenDragTo: finger.withOffset(CGVector(dx: 60, dy: 0)))
         shot("k4-dragged")
     }
+
+    /// Dictation puts lines and their ends in at once. They go as a paste, and an armed Ctrl goes
+    /// with them: the next letter is just the letter.
+    func testDictatedLinesLetGoOfCtrl() {
+        open("demo", extra: ["-dictate", "echo one\necho two\n"])
+        notNow()
+        tap("session-shell")
+        tap("pane-terminal")
+        let ctrl = app.buttons["Control"].firstMatch
+        XCTAssertTrue(ctrl.waitForExistence(timeout: 10))
+        ctrl.tap()
+        XCTAssertEqual(ctrl.value as? String, "on for one key")
+        wait(for: [expectation(for: NSPredicate(format: "value == 'off'"), evaluatedWith: ctrl)], timeout: 30)
+    }
 }
