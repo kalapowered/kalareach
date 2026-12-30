@@ -66,10 +66,11 @@ jobs:
       # A test follows the account's own shell, which on a person's Mac is zsh.
       - if: runner.os == 'macOS'
         run: sudo chsh -s /bin/zsh "$USER"
-      # Tests of a list that the shell opens and of tmux panes do nothing where fzf or tmux is missing.
-      # Linux only: on the Intel Mac, Homebrew builds both from source, which takes many minutes.
+      # Tests of a list that the shell opens, of tmux panes and of pico do nothing where fzf, tmux or
+      # pico is missing. Linux only: a Mac has pico, and on the Intel one Homebrew builds the other two
+      # from source, which takes many minutes.
       - if: matrix.tests && runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf tmux
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf tmux alpine-pico
       # Without `tests`, all of them. They are compiled in a step of their own, which on a slow Mac
       # takes longer than they do. A test that hangs ends its step, not only the job's time, so that
       # the log stays and names it.
