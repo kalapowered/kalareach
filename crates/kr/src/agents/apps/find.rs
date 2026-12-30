@@ -57,6 +57,7 @@ pub fn command(id: &str) -> Option<String> {
 pub async fn follow(hub: Arc<Hub>) {
     let mut before = None;
     let mut files = None;
+    let mut unwritten = false;
     loop {
         // A newer list, or a file of the person's own, is taken up while everything runs.
         let now = plugins::stamp();
@@ -66,16 +67,20 @@ pub async fn follow(hub: Arc<Hub>) {
             for which in plugins::left_out() {
                 tracing::warn!("a newer plugin is left out, {which}");
             }
-            // The shells' scripts have something of these files in them. The first time they are
-            // written once this version has shown that it runs.
-            if files.is_some()
-                && let Err(error) = crate::shell::write_files()
+            before = None;
+        }
+        // The shells' scripts have something of these files in them. The first time they are
+        // written once this version has shown that it runs. What can't be written is tried again.
+        if files.is_some() && (changed || unwritten) {
+            let written = crate::shell::write_files();
+            if let Err(error) = &written
+                && !unwritten
             {
                 tracing::warn!("shell files: {error}");
             }
-            files = Some(now);
-            before = None;
+            unwritten = written.is_err();
         }
+        files = Some(now);
         let (path, all) = folders();
         let stamps: Vec<(PathBuf, Option<SystemTime>)> =
             all.iter().map(|dir| (dir.clone(), modified(dir))).collect();

@@ -84,18 +84,27 @@ pub fn folder(path: &Path) -> io::Result<()> {
 /// rights and is made anew for each version.
 pub fn shims(folder: &Path) -> io::Result<()> {
     let kr = paths::this_kr();
-    for name in crate::plugins::stand_ins() {
-        let shim = folder.join(format!("{name}.exe"));
-        if crate::system::same_file(&kr, &shim) {
-            continue;
-        }
-        let new = beside(&shim);
-        let _ = std::fs::remove_file(&new);
-        // Another drive than this program's: a copy does it.
-        std::fs::hard_link(&kr, &new).or_else(|_| std::fs::copy(&kr, &new).map(drop))?;
-        std::fs::rename(&new, &shim)?;
+    let shims = crate::plugins::stand_ins().into_iter();
+    // One that can't be replaced now is no reason to leave the others.
+    let made = shims.map(|name| shim(&kr, &folder.join(format!("{name}.exe"))));
+    made.fold(Ok(()), |all, made| all.and(made))
+}
+
+fn shim(kr: &Path, shim: &Path) -> io::Result<()> {
+    let old = shim.with_extension("old");
+    let _ = std::fs::remove_file(&old);
+    if crate::system::same_file(kr, shim) {
+        return Ok(());
     }
-    Ok(())
+    let new = beside(shim);
+    let _ = std::fs::remove_file(&new);
+    // Another drive than this program's: a copy does it.
+    std::fs::hard_link(kr, &new).or_else(|_| std::fs::copy(kr, &new).map(drop))?;
+    // One that runs, and whose file has no other name, can only be put aside.
+    std::fs::rename(&new, shim).or_else(|_| {
+        std::fs::rename(shim, &old)?;
+        std::fs::rename(&new, shim)
+    })
 }
 
 /// The Documents folder, which OneDrive and others move.
