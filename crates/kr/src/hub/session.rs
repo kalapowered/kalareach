@@ -99,6 +99,10 @@ pub enum Mail {
         words: String,
         done: Done,
     },
+    /// The next step of a cursor on its way in the program with this number.
+    Step {
+        program: u32,
+    },
     /// The module of the program with this number can't reach it: a `kr codex` that runs plain
     /// Codex, which Windows can't put in its place.
     Unconnected {
@@ -237,6 +241,16 @@ impl Cx {
             tokio::spawn(async move {
                 tokio::time::sleep(after).await;
                 let _ = mail.send(Mail::Enter { program, words, done }).await;
+            });
+        }
+    }
+
+    /// Comes back to the cursor that is on its way in `program`, once more has been drawn.
+    pub fn step_later(&self, after: Duration, program: u32) {
+        if let Some(mail) = self.hub.mail_of(&self.session) {
+            tokio::spawn(async move {
+                tokio::time::sleep(after).await;
+                let _ = mail.send(Mail::Step { program }).await;
             });
         }
     }
@@ -1434,6 +1448,11 @@ impl Task {
             (std::mem::take(&mut live.phone_stopped), std::mem::take(&mut live.phone_keys))
         };
         let (stopped, keys) = self.cx.hub.live(&self.cx.session, taken).unwrap_or_default();
+        if (stopped || keys)
+            && let Some(Front::Screen(screen)) = &mut self.over
+        {
+            screen.stay();
+        }
         if stopped {
             self.shell.hold_waiting(&self.cx);
             self.shell.taken_over(true);
@@ -1996,6 +2015,17 @@ impl Task {
                 }
                 let _ = done.send(got);
             }
+            Mail::Step { program } => {
+                self.stopped();
+                let in_front = self.program.as_ref().is_some_and(|front| front.pid == program);
+                if let Some(Front::Screen(screen)) = &mut self.over
+                    && in_front
+                {
+                    let mut cx = cx.clone();
+                    cx.to = Some(program);
+                    screen.look_at_cursor(&cx, &self.view).await;
+                }
+            }
             Mail::Unconnected { program } => {
                 if self.program.as_ref().is_some_and(|front| front.pid == program) {
                     self.unconnected = program;
@@ -2213,6 +2243,9 @@ impl Task {
         let asked = self.waits.up();
         if matches!(act, Act::Say { .. } | Act::Run { .. } | Act::Press { .. }) {
             self.waits.overtaken();
+            if let Some(Front::Screen(screen)) = &mut self.over {
+                screen.stay();
+            }
             let stops = ctrl_c.then_some(times.read);
             self.cx.hub.typed_on_a_phone(&self.cx.session, stops);
         }

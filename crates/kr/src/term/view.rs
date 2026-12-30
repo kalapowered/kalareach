@@ -610,6 +610,14 @@ impl View {
         draw::used(self.row(row), false) as u16
     }
 
+    /// The column after the last letter of a screen row, whatever ground the blanks behind it have.
+    pub fn text_end(&self, row: u16) -> u16 {
+        let blank = |cell: &Cell| {
+            matches!(cell.c, ' ' | '\t') && !cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+        };
+        self.row(row).iter().rposition(|cell| !blank(cell)).map_or(0, |last| last as u16 + 1)
+    }
+
     /// How many characters of a screen row are between two columns: as often as an arrow key has
     /// to be pressed to get from one to the other.
     pub fn chars(&self, row: u16, from: u16, to: u16) -> usize {
@@ -617,6 +625,36 @@ impl View {
         let to = usize::from(to).min(row.len());
         let from = usize::from(from).min(to);
         row[from..to].iter().filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER)).count()
+    }
+
+    /// The same between two places of one line that goes over several rows. `blanks`: as many of
+    /// them as stand together count as one, as they may be a tab, which is one step.
+    pub fn chars_along(&self, from: (u16, u16), to: (u16, u16), blanks: bool) -> usize {
+        let (from, to) = (from.min(to), from.max(to));
+        let cells = (from.0..=to.0).flat_map(|row| {
+            let cells = self.row(row);
+            let end = if row == to.0 { usize::from(to.1).min(cells.len()) } else { cells.len() };
+            let start = if row == from.0 { usize::from(from.1).min(end) } else { 0 };
+            &cells[start..end]
+        });
+        let half = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        let mut blank = false;
+        let counts = |cell: &&Cell| {
+            let after_blank = std::mem::replace(&mut blank, matches!(cell.c, ' ' | '\t'));
+            !(blanks && blank && after_blank)
+        };
+        cells.filter(|cell| !cell.flags.intersects(half)).filter(counts).count()
+    }
+
+    /// The place on the screen where a cursor can stand for this one: at the first half of a wide
+    /// letter, and not behind the end of the row.
+    pub fn place(&self, row: u16, column: u16) -> (u16, u16) {
+        let column = column.min(self.text_end(row)).min(self.size.cols.saturating_sub(1));
+        let half = self
+            .row(row)
+            .get(usize::from(column))
+            .is_some_and(|cell| cell.flags.contains(Flags::WIDE_CHAR_SPACER));
+        (row, column - u16::from(half && column > 0))
     }
 
     fn row(&self, row: u16) -> &[Cell] {

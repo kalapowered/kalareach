@@ -6,6 +6,7 @@
 mod nano;
 pub mod reopen;
 pub mod text;
+mod way;
 
 use crate::agents::{
     self, NAME_THE_FILE, button, choice, codex, fill, pick, plain, quoter, typed, unnamed,
@@ -20,6 +21,7 @@ use std::io::Read as _;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::sleep;
+use way::{Next, Way};
 
 /// How long after typed words their Enter follows.
 pub const BEFORE_ENTER: Duration = Duration::from_millis(200);
@@ -88,6 +90,10 @@ pub struct Screen {
     leaving: Option<Leaving>,
     /// For a pico that was started for a file: the words that came with it.
     arrival: Option<Arrival>,
+    /// The cursor is on its way to where a person tapped, with what the desk had typed when it set
+    /// out, and a look at it is due.
+    way: Option<(Way, u64)>,
+    looking: bool,
     /// From the last output: what typing has to look like.
     app_cursor: bool,
     paste: bool,
@@ -111,6 +117,8 @@ impl Screen {
             waiting: None,
             leaving: None,
             arrival: None,
+            way: None,
+            looking: false,
             app_cursor: false,
             paste: false,
             shell: false,
@@ -640,12 +648,19 @@ impl Screen {
 
     /// Puts the cursor where the person tapped, with arrow keys.
     pub async fn move_cursor(&mut self, cx: &Cx, view: &View, to: Spot) -> Got {
+        self.way = None;
         // A pager's page has no cursor: a tap that hits no address does nothing.
         if system::is_pager(&self.program) || self.busy() {
             return Got::Done;
         }
         if self.plugin().is_some_and(|plugin| !plugin.cursor) {
             return agents::no(Why::NotNow, "This program has no cursor to move.");
+        }
+        // The small vi of a plain Debian takes an arrow for Escape and two letters while text is
+        // typed into it, and would open a line with a "B" for each.
+        #[cfg(target_os = "linux")]
+        if system::exe(self.pid).is_some_and(|exe| exe.ends_with("vim.tiny")) {
+            return agents::no(Why::NotNow, "This vi can't be told where to put the cursor.");
         }
         let arrow =
             |key, times| key_bytes(key, view.app_cursor()).unwrap_or_default().repeat(times);
@@ -671,6 +686,11 @@ impl Screen {
                 bytes.push(0x01);
                 bytes.extend(arrow("right", view.chars(row, 0, column)));
             }
+        } else if self.edits(view) && (view.mouse() || view.cursor_shown()) {
+            return self.edit_at(cx, view, to).await;
+        } else if !view.cursor_shown() {
+            // Arrows would do something else there, such as go to the next pane.
+            return agents::no(Why::NotNow, "This program shows no cursor to move.");
         } else {
             let (row, from) = view.cursor();
             if to.row != u32::from(row) {
@@ -682,8 +702,72 @@ impl Screen {
         agents::type_in(cx, &bytes).await
     }
 
+    /// An editor other than nano shows its file, and arrow keys move the cursor in it.
+    fn edits(&self, view: &View) -> bool {
+        view.full_screen()
+            && self.plugin().is_some_and(|own| own.buttons.iter().any(|button| button.id == "save"))
+    }
+
+    async fn edit_at(&mut self, cx: &Cx, view: &View, to: Spot) -> Got {
+        let last = view.dimensions().rows.saturating_sub(1);
+        let row = u16::try_from(to.row).unwrap_or(u16::MAX);
+        // Helix draws its cursor itself, and the terminal's is hidden somewhere.
+        let cursor = view.cursor_shown().then(|| view.cursor());
+        // Editors talk on the last row, and while the cursor is there, arrows bring back what was
+        // typed there before.
+        if row >= last || cursor.is_some_and(|at| at.0 == last) {
+            return agents::no(Why::NotNow, "The cursor can't go there now.");
+        }
+        let to = view.place(row, u16::try_from(to.col).unwrap_or(u16::MAX));
+        if cursor == Some(to) {
+            return Got::Done;
+        }
+        // One that listens to the mouse is told the place itself.
+        if view.mouse() {
+            let (row, column) = (to.0 + 1, to.1 + 1);
+            let click = format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m");
+            return agents::type_in(cx, click.as_bytes()).await;
+        }
+        self.way = Some((Way::new(view, to), cx.desk().typed));
+        self.step(cx, view).await
+    }
+
+    /// The next step of the cursor to where a person tapped.
+    async fn step(&mut self, cx: &Cx, view: &View) -> Got {
+        let Some((way, desk)) = &mut self.way else { return Got::Done };
+        let same = *desk == cx.desk().typed && view.full_screen();
+        let next = if same { way.next(view) } else { Next::End };
+        let got = match next {
+            Next::Look => Got::Done,
+            Next::Keys(keys) => agents::type_in(cx, &keys).await,
+            Next::End => {
+                self.way = None;
+                return Got::Done;
+            }
+        };
+        if got != Got::Done {
+            self.way = None;
+        } else if !std::mem::replace(&mut self.looking, true) {
+            cx.step_later(way::LOOK, self.pid);
+        }
+        got
+    }
+
+    /// The look at the cursor that was due.
+    pub async fn look_at_cursor(&mut self, cx: &Cx, view: &View) {
+        self.looking = false;
+        // Whoever tapped has had an answer to the first step.
+        let _ = self.step(cx, view).await;
+    }
+
+    /// The person does something else: what they type now stays where the cursor is.
+    pub fn stay(&mut self) {
+        self.way = None;
+    }
+
     /// Scrolls the program. Negative rows show what comes before.
     pub async fn scroll(&mut self, cx: &Cx, view: &View, rows: i32) -> Got {
+        self.way = None;
         if self.busy() {
             return Got::Done;
         }

@@ -1187,6 +1187,63 @@ async fn a_phone_follows_a_real_shell() {
     let done = shell.run("cat draft.txt").await;
     assert_eq!(done.output.trim_end(), "from the phone");
 
+    // A tap in another line of vim puts the cursor there: past a line that is wrapped, into its
+    // third row, over wide letters, behind tabs, and near the bottom, where vim moves the text. The
+    // file is longer than the screen, and has been scrolled. While vim takes text and while not.
+    let long: String = (1..60).map(|n| format!("w{n} ")).collect();
+    let more: String = (1..60).map(|n| format!("more {n} here\n")).collect();
+    let lines = format!("first\n{long}\nthird line\n日本語 one two\n\ta\tone two\nlast\n{more}");
+    // The end of the file is a wrapped line, or every line nearly fills its row.
+    let full: String = (1..20).map(|n| format!("line {n} {}\n", "x".repeat(60))).collect();
+    std::fs::write(work.join("one.txt"), &long).unwrap();
+    std::fs::write(work.join("full.txt"), &full).unwrap();
+    for (mouse, file) in [("", "tap.txt"), ("-c 'set mouse=a ttymouse=sgr' ", "mouse.txt")] {
+        std::fs::write(work.join(file), &lines).unwrap();
+        let line = format!("vim -u NONE -i NONE -c 'set nocp so=5' {mouse}{file}");
+        shell.say(&line, Vec::new());
+        shell.kind(SessionKind::Screen).await;
+        shell.offers("vim/save").await;
+        shell.shows("last").await;
+        shell.say("G", Vec::new());
+        shell.shows("more 59 here").await;
+        shell.say("gg", Vec::new());
+        shell.shows("first").await;
+        tap(&shell, "third line", 6).await;
+        tap(&shell, "w59", 3).await;
+        tap(&shell, "w30", 3).await;
+        tap(&shell, "more 14 here", 5).await;
+        tap(&shell, "日本語", 7).await;
+        shell.button("vim/write", None).await;
+        shell.shows("INSERT").await;
+        shell.say("in ", Vec::new());
+        shell.shows("in one").await;
+        tap(&shell, "        a       one", 20).await;
+        shell.say("and ", Vec::new());
+        shell.shows("one and two").await;
+        tap(&shell, "first", 5).await;
+        shell.say(" word", Vec::new());
+        shell.shows("first word").await;
+        shell.button("vim/save-quit", None).await;
+        shell.done(&line).await;
+        shell.prompt().await;
+        let wrote = std::fs::read_to_string(work.join(file)).unwrap();
+        let want = lines
+            .replace("first", "first word")
+            .replace("日本語 one", "日本語 in one")
+            .replace("\tone two", "\tone and two");
+        assert_eq!(wrote, want, "{file}");
+    }
+    for (file, text) in [("one.txt", "w59"), ("full.txt", "line 19")] {
+        let line = format!("vim -u NONE -i NONE -c 'set nocp' {file}");
+        shell.say(&line, Vec::new());
+        shell.kind(SessionKind::Screen).await;
+        shell.offers("vim/save").await;
+        tap(&shell, text, 3).await;
+        shell.button("vim/save-quit", None).await;
+        shell.done(&line).await;
+        shell.prompt().await;
+    }
+
     // A picture that a program links to stands in the conversation.
     std::fs::write(work.join("chart.png"), "png").unwrap();
     shell.run(r#"printf '\033]8;;file://%s\007chart\033]8;;\007\n' "$PWD/chart.png""#).await;
@@ -3350,4 +3407,28 @@ async fn a_message_runs_behind_those_that_wait() {
     shell.say("kala", Vec::new());
     wait("the answer, and what waited", || (read().lines().count() == 2).then_some(())).await;
     assert_eq!(read(), "kala\nfirst\n");
+}
+
+/// Puts vim's cursor on what is shown. The row may be another one afterwards, so the cursor is
+/// looked for in what it says. On a computer with much else to do the cursor may give up on its way,
+/// and a person taps again.
+async fn tap(shell: &Shell, text: &str, col: u32) {
+    shell.shows(text).await;
+    for _ in 0..4 {
+        let screen = shell.phone.screen.lock().unwrap().clone().expect("a screen");
+        let row = screen.rows.iter().position(|row| plain(row).contains(text));
+        let row = row.unwrap_or_else(|| panic!("no {text:?} in {:?}", screen.rows)) as u32;
+        let front = shell.now().front;
+        let (machine, session) = (shell.machine.clone(), shell.session.clone());
+        shell.core.move_cursor(machine, session, front, row, col);
+        let there = wait("the cursor", || {
+            let screen = shell.phone.screen.lock().unwrap().clone()?;
+            let cursor = screen.cursor.filter(|cursor| cursor.col == col)?;
+            plain(&screen.rows[cursor.row as usize]).contains(text).then_some(())
+        });
+        if tokio::time::timeout(Duration::from_secs(4), there).await.is_ok() {
+            return;
+        }
+    }
+    panic!("the cursor didn't come to {text:?}");
 }
