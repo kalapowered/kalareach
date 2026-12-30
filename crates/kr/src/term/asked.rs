@@ -273,8 +273,8 @@ pub fn read_as_line(text: &str) -> bool {
     forms.iter().any(|form| text.contains(form))
 }
 
-/// The same for a question of cmd, whose `set /p` reads a line, whatever its words. What it runs
-/// counts as cmd too, and `choice` takes one key: it ends in "[Y,N]?".
+/// The same for a question of cmd, whose `set /p` reads a line, whatever its words. Behind
+/// PowerShell what cmd runs counts as cmd too, and `choice` takes one key.
 pub fn cmd_reads_line(text: &str) -> bool {
     text.to_ascii_lowercase().contains("(y/n)") && !text.ends_with("]?")
 }

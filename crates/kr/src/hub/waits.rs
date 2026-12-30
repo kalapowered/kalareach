@@ -179,7 +179,7 @@ impl Waits {
                     return;
                 }
                 let whole = RELAYS.contains(&name) && read_as_line(&asked.text)
-                    || name == "cmd" && cmd_reads_line(&asked.text);
+                    || name == "cmd" && cmd_reads_line(&asked.text) && !system::has_started(pid);
                 let offer = Offer {
                     keys: asked.keys,
                     typed: asked.typed,

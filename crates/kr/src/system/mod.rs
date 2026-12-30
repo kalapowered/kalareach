@@ -62,8 +62,8 @@ pub use unix::{
 #[cfg(windows)]
 pub use windows::{
     alive, append_private, ask, asked, end, end_with_us, environment, folder_of, forget_typed,
-    kill, let_go, listeners, login_shell, make_private, parent_shell, private_folder, process,
-    program, random, read_codes, replace, same_file, same_terminal,
+    has_started, kill, let_go, listeners, login_shell, make_private, parent_shell, private_folder,
+    process, program, random, read_codes, replace, same_file, same_terminal,
 };
 #[cfg(target_os = "linux")]
 pub use wsl::{
@@ -118,6 +118,12 @@ pub fn member(_front: u32) -> Option<u32> {
 #[cfg(windows)]
 pub fn picking(_shell: u32) -> Option<Program> {
     None
+}
+
+/// Only cmd's batch files need it.
+#[cfg(unix)]
+pub fn has_started(_pid: u32) -> bool {
+    false
 }
 
 /// A program that runs in front of a terminal.

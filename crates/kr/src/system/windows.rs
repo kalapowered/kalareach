@@ -285,6 +285,11 @@ pub fn replace(new: &Path, path: &Path) -> io::Result<()> {
     std::fs::rename(new, path)
 }
 
+/// Whether something that this process started runs now.
+pub fn has_started(pid: u32) -> bool {
+    console::processes().values().any(|&(by, _)| by == pid)
+}
+
 /// The shell that started this process, if a shell did.
 pub fn parent_shell() -> Option<PathBuf> {
     let all = console::processes();
