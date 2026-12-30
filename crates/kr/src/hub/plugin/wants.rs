@@ -280,7 +280,7 @@ mod tests {
         let made = Made {
             since: now - 3 * hour,
             folder: place.clone(),
-            ran: vec![Command { command, folder: place, at: now - 3 * hour }],
+            ran: vec![Command { command, shell: None, folder: place, at: now - 3 * hour }],
             until: Some(now - hour),
             ..Made::default()
         };
