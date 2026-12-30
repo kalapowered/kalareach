@@ -36,7 +36,7 @@ xcodegen generate
 app() {
     xcodebuild -project KalaReach.xcodeproj -scheme KalaReach -destination 'generic/platform=iOS Simulator' \
         -derivedDataPath "$derived" -skipPackagePluginValidation -quiet ARCHS="$(uname -m)" \
-        COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule build
+        COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule -showBuildTimingSummary build
 }
 # Xcode ends with 74 when it could not fetch a package, and the next try often can.
 app && exit
