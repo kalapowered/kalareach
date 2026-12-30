@@ -23,7 +23,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.ui.graphics.vector.ImageVector
 
@@ -51,7 +51,7 @@ fun sign(name: String): ImageVector? = when (name) {
     "save" -> Icons.Outlined.SaveAlt
     "search" -> Icons.Outlined.Search
     "start" -> Icons.Outlined.PlayCircle
-    "stop" -> Icons.Outlined.Stop
+    "stop" -> Icons.Rounded.Stop
     "undo" -> Icons.AutoMirrored.Outlined.Undo
     "web" -> Icons.Outlined.Language
     else -> null
