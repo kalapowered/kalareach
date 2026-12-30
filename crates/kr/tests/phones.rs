@@ -44,13 +44,17 @@ impl Phone {
             }
         }
         let phone = Phone { endpoint, machine: paired.machine, pairing: paired.pairing };
-        // A Mac takes direct paths a few seconds after its first phone is paired, which cuts what is
-        // connected once. A test goes on after that. For a later phone nothing comes.
+        phone.settle().await;
+        phone
+    }
+
+    /// A Mac takes direct paths a few seconds after its first phone is paired, which cuts what is
+    /// connected once. A test goes on after that. For a later phone nothing comes.
+    async fn settle(&self) {
         if cfg!(target_os = "macos") {
-            let control = phone.control().await;
+            let control = self.control().await;
             let _ = timeout(std::time::Duration::from_secs(6), control.connection.closed()).await;
         }
-        phone
     }
 
     async fn connect(&self) -> Connection {
@@ -202,6 +206,10 @@ async fn a_phone_removed_while_it_was_away_still_hears_of_it() {
     let control = phone.control().await;
     machine.remove(&phone.pairing);
     assert_eq!(closed_why(&control.connection).await, Some(closed::NOT_PAIRED));
+    // The code it came with would have kr listen for some minutes more. A restart forgets it, once
+    // kr has noted that the phone heard.
+    tokio::time::sleep(LONG / 2).await;
+    machine.restart();
     falls_silent(&phone).await;
 }
 
@@ -337,7 +345,7 @@ async fn a_used_code_is_told_to_the_next_phone_and_to_the_person() {
     let about = About { name: "Riley's iPhone".into(), system: "iOS 27.2".into() };
     let first = Phone::endpoint().await;
     let paired = kr_net::pair(&first, &code, &about, |_| {}, |_| true);
-    timeout(SOON, paired).await.unwrap().unwrap();
+    let paired = timeout(SOON, paired).await.unwrap().unwrap();
     assert!(machine.status()["tried"].is_null());
 
     let second = Phone::endpoint().await;
@@ -349,6 +357,16 @@ async fn a_used_code_is_told_to_the_next_phone_and_to_the_person() {
         assert!(start.elapsed() < SOON, "kr status doesn't say that the code was tried");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
+
+    // Also once no phone is paired any more, for as long as our server leads here with the code.
+    let first = Phone { endpoint: first, machine: paired.machine, pairing: paired.pairing };
+    first.settle().await;
+    let leave = Call::Leave { pairing: first.pairing.clone() };
+    assert!(matches!(first.control().await.call(None, leave).await, Got::Done));
+    // A computer that nobody can want to reach stops listening after ten seconds or so.
+    tokio::time::sleep(Duration::from_secs(17)).await;
+    let got = kr_net::pair(&second, &code, &about, |_| {}, |_| true);
+    assert_eq!(timeout(SOON, got).await.unwrap().err(), Some(PairError::Used));
 }
 
 #[tokio::test(flavor = "multi_thread")]

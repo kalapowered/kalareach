@@ -183,13 +183,14 @@ pub async fn keep(link: Link) {
     }
 }
 
-/// Whether anybody can be there: a paired phone, one that is being paired, or a removed one that
-/// has yet to hear of it. A computer that is signed in listens too: the account's phones add it, and
-/// say when to look at the account.
+/// Whether anybody can be there: a paired phone, one that is being paired or brings a used code, or
+/// a removed one that has yet to hear of it. A computer that is signed in listens too: the account's
+/// phones add it, and say when to look at the account.
 fn wanted(link: &Link) -> bool {
     !link.inner.phones.is_empty()
         || link.inner.phones.owes_word()
         || link.inner.pairing.is_open()
+        || link.inner.pairing.leads_here()
         || link.inner.account.is_busy()
         || link.inner.account.signed().is_some()
 }

@@ -127,6 +127,12 @@ impl Pairing {
         self.open.load(Ordering::Relaxed) > 0
     }
 
+    /// Whether our server still leads phones here for a code, also one that was used: whoever brings
+    /// it is to hear so, and not that this computer is off.
+    pub fn leads_here(&self) -> bool {
+        self.showing().as_ref().is_some_and(|showing| !showing.offer.time_left().is_zero())
+    }
+
     fn unnamed(&self) -> MutexGuard<'_, VecDeque<Connection>> {
         self.unnamed.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
