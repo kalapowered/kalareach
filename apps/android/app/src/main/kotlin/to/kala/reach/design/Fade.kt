@@ -49,12 +49,20 @@ fun Modifier.fadeTop(on: Boolean): Modifier = if (!on) this else this
         )
     }
 
-/** Put it before the scrolling itself, so that it stays at the end that is seen. */
+/** The tallest layer, in pixels, that every phone can draw apart. A taller one comes out black. */
+private const val LAYER = 4096
+
+/**
+ * Put it before the scrolling itself, so that it stays at the end that is seen. What is taller than
+ * a layer can be, such as a table of hundreds of rows, just ends there.
+ */
 fun Modifier.fadeEnd(state: ScrollableState): Modifier = this
-    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .graphicsLayer {
+        compositingStrategy = if (size.height > LAYER) CompositingStrategy.Auto else CompositingStrategy.Offscreen
+    }
     .drawWithContent {
         drawContent()
-        if (!state.canScrollForward) return@drawWithContent
+        if (!state.canScrollForward || size.height > LAYER) return@drawWithContent
         val width = 24.dp.toPx()
         val right = layoutDirection == LayoutDirection.Ltr
         drawRect(

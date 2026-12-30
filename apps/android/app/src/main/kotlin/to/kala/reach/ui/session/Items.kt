@@ -106,7 +106,6 @@ import androidx.compose.ui.unit.Dp
 
 /** Lines of output shown before "show all". */
 private const val SHORT = 12
-private const val FADES = 100
 
 /** How the question about a run stands, said on the run's own row. */
 sealed interface RunAsk {
@@ -608,13 +607,10 @@ private fun Output(store: ConversationStore, item: String, rev: ULong, output: S
     Column(Modifier.animateContentSize()) {
         val styled = remember(shown, p.dark) { ansi(shown, p.dark, p.inkSecond, p.ground) }
         val across = rememberScrollState()
-        // The fade draws into a layer of its own, which comes out black when thousands of lines
-        // make it taller than a texture can be.
-        val fade = if (folded || lines.size <= FADES) Modifier.fadeEnd(across) else Modifier
         SelectionContainer {
             Text(
                 styled,
-                Modifier.fillMaxWidth().then(fade).horizontalScroll(across).padding(vertical = Space.xxs),
+                Modifier.fillMaxWidth().fadeEnd(across).horizontalScroll(across).padding(vertical = Space.xxs),
                 style = Type.monoSmall, color = p.inkSecond, softWrap = false,
             )
         }
