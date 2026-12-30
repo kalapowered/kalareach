@@ -9,7 +9,7 @@ use crate::change::{self, Files};
 use crate::hub::{AskTicket, Reply};
 use data_encoding::HEXLOWER;
 use kr_plugin_api::talk as api;
-use kr_plugin_api::{Event, Over, Taken};
+use kr_plugin_api::{Event, Over, Taken, diff};
 use kr_wire::{Ask, AskWhat};
 use std::sync::Arc;
 use std::time::Duration;
@@ -87,12 +87,12 @@ fn edited(edits: &[api::Edit], folder: &str, files: &mut Files) -> String {
         let diff = match change::whole_lines(&path, old, new, edit.every_place) {
             Some((old, new, same)) => {
                 files.unshown |= !same;
-                change::diff(&old, &new)
+                diff::change(&old, &new)
             }
             // A new file has nothing around it.
             None => {
                 files.unshown |= !old.is_empty();
-                change::diff(old, new)
+                diff::change(old, new)
             }
         };
         if several {
