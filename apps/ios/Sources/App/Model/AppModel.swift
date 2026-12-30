@@ -373,7 +373,10 @@ final class AppModel {
     }
 
     func end(_ ref: SessionRef) {
-        if case .session? = path.last, shown == ref { path.removeLast() }
+        if case .session? = path.last, shown == ref {
+            path.removeLast()
+            shown = nil
+        }
         Task {
             do {
                 try await core.close(machine: ref.machine, session: ref.session)

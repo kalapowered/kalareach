@@ -694,6 +694,23 @@ class Screens: XCTestCase {
         shot("20-back-and-followed")
     }
 
+    /// "End session" on a session opened over another goes back one screen, not two.
+    func testEndingGoesBackOneScreen() {
+        open("demo")
+        notNow()
+        tap("session-shell")
+        openOverIt()
+        tap("session-title")
+        button("End session")
+        Thread.sleep(forTimeInterval: 1)
+        button("End session")
+        Thread.sleep(forTimeInterval: 3)
+        let title = app.descendants(matching: .any).matching(identifier: "session-title").firstMatch
+        XCTAssertTrue(title.exists, "went back to the list")
+        XCTAssertTrue(title.label.hasPrefix("Terminal"), title.label)
+        shot("21-one-back")
+    }
+
     func testCards() {
         open("demo")
         notNow()

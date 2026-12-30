@@ -132,8 +132,12 @@ struct SessionView: View {
     }
 
     private func leave() {
-        // "End session" has left already, and what is under it stays.
-        if case .session? = model.path.last { model.path.removeLast() }
+        // Only the screen in front goes, once. After "End session" this one has left already, and
+        // what is under it stays.
+        if model.shown == ref, case .session? = model.path.last {
+            model.path.removeLast()
+            model.shown = nil
+        }
         model.forget(ref)
     }
 }
