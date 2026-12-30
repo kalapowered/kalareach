@@ -5,6 +5,7 @@
 use super::super::{Wraps, group_runs};
 use super::*;
 use kr_plugin_api::stand_in::Happened as H;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -317,6 +318,14 @@ fn nothing_goes_to_a_server_that_broke_while_the_screen_ends() {
         let mut test = Test::with("port", Some(proxy));
         let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let target = format!("http://{}", port.local_addr().unwrap());
+        let word = [("the-long-word-of-ours".to_owned(), "theirs".to_owned())];
+        test.serve("serve").await;
+        // Another program's port. The word that the proxy puts in is none of its business.
+        let act = Act::Proxy { target: target.clone(), change: word.into(), show: Vec::new() };
+        assert_eq!(test.act(act).await, Err(Error::NotAllowed));
+        // The next server has it from us, so it listens there too.
+        // SAFETY: takes no pointer. The socket is this test's own.
+        unsafe { libc::fcntl(port.as_raw_fd(), libc::F_SETFD, 0) };
         let aim = |ours: &[&str]| {
             let change =
                 ours.iter().map(|ours| ((*ours).to_owned(), "theirs".to_owned())).collect();
@@ -328,7 +337,7 @@ fn nothing_goes_to_a_server_that_broke_while_the_screen_ends() {
         assert_eq!(aim(&["the-long-word-of-ours", "GET"]).await, Err(Error::NotAllowed));
         assert_eq!(aim(&[]).await, Err(Error::NotAllowed));
         aim(&["the-long-word-of-ours"]).await.unwrap();
-        test.started(1).await;
+        test.started(2).await;
         test.draw("stays").await;
         test.until("it isn't there", || test.folder.join("p.stays").exists()).await;
         let mut screen = tokio::net::TcpStream::connect(&front).await.unwrap();
@@ -345,7 +354,7 @@ fn nothing_goes_to_a_server_that_broke_while_the_screen_ends() {
         let closed = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
             // SAFETY: takes no pointer. The process is this test's own.
-            unsafe { libc::kill(test.pids()[0] as libc::pid_t, libc::SIGKILL) };
+            unsafe { libc::kill(test.pids()[1] as libc::pid_t, libc::SIGKILL) };
             let read = tokio::io::AsyncReadExt::read(&mut screen, &mut [0; 1]).await;
             assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
             Instant::now()

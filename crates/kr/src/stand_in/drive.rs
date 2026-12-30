@@ -554,7 +554,7 @@ impl Drive<'_> {
                 }
             }
             Act::Tell => self.send(Side::Main, None, tail),
-            Act::Proxy { target, change, show } => self.aim(&target, change, show),
+            Act::Proxy { target, change, show } => self.aim(&target, change, show).await,
             Act::Let { head, pass } => match &self.proxy {
                 Some(proxy) => {
                     proxy.answer(head, pass);
@@ -607,7 +607,7 @@ impl Drive<'_> {
     }
 
     /// Puts the server that runs now behind the proxy.
-    fn aim(
+    async fn aim(
         &self,
         target: &str,
         change: Vec<(String, String)>,
@@ -619,12 +619,18 @@ impl Drive<'_> {
             return refused("a request can't be told by a word that short");
         }
         // The address is good for as long as the process that has it.
-        if self.server.as_ref().is_none_or(|server| server.over) {
+        let server = self.server.as_ref().filter(|server| !server.over);
+        let Some(pid) = server.and_then(|server| server.process.id()) else {
             return refused("no server runs");
-        }
+        };
         let address = target.strip_prefix("http://").unwrap_or(target).trim_end_matches('/');
         match address.parse::<SocketAddr>() {
             Ok(address) if address.ip().is_loopback() => {
+                // The words that the proxy puts in are for this server only.
+                let look = move || crate::system::ports_of(pid).contains(&address.port());
+                if !tokio::task::spawn_blocking(look).await.unwrap_or_default() {
+                    return refused("the server doesn't listen there");
+                }
                 proxy.aim(Some(Target { address, change, show }));
                 Ok(())
             }

@@ -52,6 +52,11 @@ impl Piped {
         status.map_or(1, |status| sys::code_of(&status))
     }
 
+    /// None once it has ended.
+    pub fn id(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     pub fn has_ended(&mut self) -> bool {
         self.child.try_wait().is_ok_and(|status| status.is_some())
     }
