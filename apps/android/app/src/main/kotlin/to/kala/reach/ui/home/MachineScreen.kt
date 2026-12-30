@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import to.kala.reach.R
 import to.kala.reach.design.IconAction
 import to.kala.reach.design.KalaButton
@@ -128,7 +129,7 @@ fun MachineScreen(model: AppModel, id: String) {
                         session, card.asks.firstOrNull { it.session == session.id }, card.machine.home, now,
                         { model.go(Go.Open(SessionRef(id, session.id))) }, faded = !connected,
                     )
-                    HorizontalDivider(Modifier.padding(start = Space.rowText), color = p.lineSoft)
+                    HorizontalDivider(Modifier.padding(start = Space.rowText + 8.dp), color = p.lineSoft)
                 }
             }
             if (connected) {

@@ -99,7 +99,9 @@ fun SessionRow(
                     Beam(Modifier.height(36.dp))
                 }
             } else {
-                Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
+                // As high as the name's line, whatever size the person reads.
+                val line = with(LocalDensity.current) { Type.bodyStrong.lineHeight.toDp() }
+                Box(Modifier.height(line), contentAlignment = Alignment.Center) {
                     SignalMark(if (faded) Signal.Offline else session.signal, away.takeIf { faded })
                 }
             }
