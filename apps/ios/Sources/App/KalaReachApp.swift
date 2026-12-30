@@ -44,6 +44,7 @@ struct KalaReachApp: App {
         }
         Kept.discard()
         model.core.active(active: true)
+        Task { await Notifications.opened() }
         Task { await Notifications.refresh(core: model.core) }
     }
 }

@@ -40,7 +40,7 @@ enum Notifications {
     static func leave(model: AppModel) {
         let core = model.core
         let answers = model.deliveries.filter { $0.value.failed == nil }.map(\.key)
-        let said = core.unconfirmed().filter { $0.failed == nil && !model.told.contains($0.id) }.map(\.id)
+        let said = core.unconfirmed().filter { $0.failed == nil }.map(\.id)
         let busy = { @MainActor in
             Registration.shared.busy || core.pushBusy() || PushHooks.answering > 0
                 || answers.contains { model.deliveries[$0].map { $0.failed == nil } ?? false }
@@ -68,6 +68,14 @@ enum Notifications {
         }
     }
 
+    /// Ends the name of each notification about a message.
+    nonisolated private static let unsent = "/unsent"
+
+    /// The app is in front, where it says itself what became of each message.
+    static func opened() async {
+        await Delivered.remove { $0.request.identifier.hasSuffix(unsent) }
+    }
+
     /// Says what of the things on their way when the app was left didn't get there, or isn't known to.
     private static func tell(_ model: AppModel, answers: [String], said: [String]) {
         let center = UNUserNotificationCenter.current()
@@ -82,7 +90,9 @@ enum Notifications {
                 about: ["machine": open.machine.id, "session": open.ask.session, "ask": open.ask.id],
                 failed: true))
         }
-        for message in model.core.unconfirmed() where said.contains(message.id) && !model.told.contains(message.id) {
+        // That a message still waits is said once. That it failed is news each time.
+        for message in model.core.unconfirmed()
+        where said.contains(message.id) && (message.failed != nil || !model.told.contains(message.id)) {
             model.told.insert(message.id)
             let card = model.card(message.machine)
             let session = card?.sessions.first { $0.id == message.session }
@@ -90,7 +100,7 @@ enum Notifications {
                 ? "Your message may not have arrived. Open the app to check."
                 : "Your message hasn't been sent yet. Open the app to send it.")
             center.add(PushHooks.outcome(
-                words, id: message.id + "/outcome",
+                words, id: message.id + unsent,
                 title: [session?.title, card?.machine.name].compactMap { $0 }.joined(separator: " on "),
                 thread: message.session, about: ["machine": message.machine, "session": message.session],
                 failed: true))
