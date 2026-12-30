@@ -778,6 +778,19 @@ class Screens: XCTestCase {
         XCTAssertTrue(exists("session-title"))
     }
 
+    /// As in the agents' own terminals.
+    func testSingleLineBreaksStay() {
+        open("lines")
+        notNow()
+        tap("session-claude")
+        for text in ["Tests: 12 passed\nLint: clean", "The first line.\nThe second line.", "In two lines", "prices"] {
+            XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 6), "not as written: \(text)")
+        }
+        let point = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "A point\nand more of it"))
+        XCTAssertTrue(point.firstMatch.exists, "a point lost its line break")
+        shot("44-line-breaks")
+    }
+
     /// A screen that moved to the session under it, and went back: that session is still followed.
     func testBackFromAMoveStaysFollowed() {
         open("demo")

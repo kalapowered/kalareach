@@ -164,8 +164,12 @@ enum Markdown {
         }
 
         for run in parsed.runs {
-            let text = AttributedString(parsed[run.range])
             let parts = run.presentationIntent?.components ?? []
+            // Foundation makes a space of a single line break. The agents' own terminals keep it, and
+            // so does this, but in a heading.
+            let broken = run.inlinePresentationIntent?.contains(.softBreak) == true
+                && !parts.contains { if case .header = $0.kind { true } else { false } }
+            let text = broken ? AttributedString("\n") : AttributedString(parsed[run.range])
 
             if let owner = parts.first(where: { if case .table = $0.kind { true } else { false } }) {
                 if owner.identity != tableID {

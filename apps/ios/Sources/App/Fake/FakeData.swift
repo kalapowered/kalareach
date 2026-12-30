@@ -489,6 +489,28 @@ enum FakeData {
         if scenario == "page", session == "claude" {
             return [item(1, .file(file: file("tides.html", 2000, "text/html")))]
         }
+        // Lines that an agent broke itself.
+        if scenario == "lines", session == "claude" {
+            return [item(1, .wrote(text: """
+            Tests: 12 passed
+            Lint: **clean**
+
+            > The first line.
+            > The second line.
+
+            - A point
+              and more of it
+            - Another
+
+            In two
+            lines
+            ===
+
+            | Table | Rows |
+            |-|-|
+            | prices | 41,208 |
+            """, writing: false))]
+        }
         // An empty shell, where the big buttons are.
         if scenario == "aliases", session == "shell" { return [] }
         // A long conversation: a hundred things, with code, tables and two very long answers.
