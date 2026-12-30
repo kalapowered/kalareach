@@ -360,6 +360,10 @@ final class AppModel {
 
     func start(machine: String, app: String?, folder: String?, window: Bool) async throws {
         let id = try await core.start(machine: machine, app: app, folder: folder, window: window)
+        // New session begins with what was started last, whichever button that was.
+        UserDefaults.standard.set(machine, forKey: "start.machine")
+        UserDefaults.standard.set(app ?? "", forKey: "start.app.\(machine)")
+        if let folder { UserDefaults.standard.set(folder, forKey: "start.folder.\(machine)") }
         newSession = nil
         let ref = SessionRef(machine: machine, session: id)
         // An alias for something that is no agent may be done before it is ever seen in front.

@@ -334,9 +334,6 @@ struct NewSessionSheet: View {
         failure = nil
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let show = window && card?.machine.canShowWindows == true
-        UserDefaults.standard.set(machine, forKey: "start.machine")
-        UserDefaults.standard.set(app ?? "", forKey: "start.app.\(machine)")
-        UserDefaults.standard.set(folder, forKey: "start.folder.\(machine)")
         Task {
             do {
                 try await model.start(machine: machine, app: app, folder: folder, window: show)
