@@ -188,7 +188,8 @@ in_box "\$kr update" >/dev/null
 uses failing "after kr update"
 starts_with ''
 uses ours "after it failed"
-in_box "grep -q 'the newer plugin bash is left out' /root/.kalareach/kr.log" || fail "the log doesn't say it"
+in_box "timeout 70 sh -c 'until grep -q \"a newer plugin is left out, bash: .*as this test wants\" /root/.kalareach/kr.log; do sleep 1; done'" ||
+    fail "the log doesn't say it"
 echo "  the shell starts all the same, by the one in kr"
 offer newer 24
 in_box "\$kr update" >/dev/null
