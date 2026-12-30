@@ -97,6 +97,8 @@ class Handover:
         for one in self.said:
             if "error" in one or "Failure" in str(one.get("unsent")):
                 return f"the phone: {str(one.get('error') or one['unsent'])[-120:]}"
+            if "unsent" in one:
+                return "the phone still sends it"
         for row in self.of.rows():
             if row["is"] == "said" and f"echo {number} " in row["text"]:
                 if row["held"]:
@@ -258,6 +260,10 @@ def main():
     head(f"kr {version} is killed at its writes {FIRST} to {LAST}, with {count} things on their way")
     for number in range(FIRST, LAST + 1, STEP):
         round_(number, version)
+    # What a phone still had to send comes with its next connection, so all is counted once more.
+    for each in Handover.every:
+        ran = lines(f"ran-{each.name}")
+        expect(f"{each.name}: {len(ran)} ran, none twice", len(set(ran)) == len(ran), ran)
 
 
 try:
