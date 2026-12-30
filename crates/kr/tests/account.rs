@@ -391,7 +391,16 @@ async fn a_phone_removed_while_its_computer_could_not_ask_gets_nothing() {
 fn removal(account: &str, removed: String, made: u64, signer: &SecretKey) -> Removal {
     let account = account.to_owned();
     let (signer_key, sig) = (String::new(), String::new());
-    let removal = Removal { account, removed, made, signer: signer_key, sig, at: None, by: None };
+    let removal = Removal {
+        account,
+        removed,
+        made,
+        signer: signer_key,
+        sig,
+        at: None,
+        by: None,
+        earlier: Vec::new(),
+    };
     sign_removal(signer, removal).expect("signed")
 }
 
@@ -587,14 +596,15 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     })
     .await;
 
-    // An app of before names no pairings, and a computer takes nothing on the word of a phone
-    // that it removed. Another phone that is in brings such a removal itself.
+    // An app of before names no pairings, and a computer takes nothing from the account on the
+    // word of a phone that isn't in it. Another phone that is in brings such a removal itself.
     let spare = SecretKey::from_bytes(&[25; 32]);
     let approved = pairing(&machine, "Riley's iPhone");
     let approval = grant(&account, &spare, &computer, &approved, now());
     let approval = sign_grant(&first.key(), approval).expect("signed");
     assert!(shows(&spare, &computer, approval).await, "approved");
-    machine.remove(&pairing(&machine, "Riley's Pixel"));
+    second.core.remove_machine(computer.clone()).await.expect("left");
+    wait("the computer to forget it", || phones(&machine) == 2).await;
     let gone = removal(&account, spare.public().to_string(), now(), &second.key());
     testing::book().account(EMAIL).removals.push(gone);
     first.core.refresh_account().await.expect("refreshed");

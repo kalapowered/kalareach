@@ -161,6 +161,10 @@ pub struct Removal {
     /// what was signed on a lost phone stops counting once it is paired again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Vec<Door>>,
+    /// The keys that signed it before `signer` did: a phone that passes it on signs it again, and
+    /// adds the one that it had it from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<String>,
 }
 
 impl Removal {

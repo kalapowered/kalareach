@@ -206,7 +206,8 @@ fn removal(by: &Phone, of: &Phone, made: u64, named: bool) -> Call {
     let removed = of.endpoint.id().to_string();
     let door = Door { computer: of.machine.to_string(), pairing: of.pairing.clone() };
     let at = named.then(|| vec![door]);
-    let removal = Removal { account, removed, made, signer, sig, at, by: None };
+    let removal =
+        Removal { account, removed, made, signer, sig, at, by: None, earlier: Vec::new() };
     let signed = kr_net::sign_removal(by.endpoint.secret_key(), removal).unwrap();
     Call::Forget { removal: Box::new(signed) }
 }
@@ -268,6 +269,60 @@ async fn a_removal_of_any_size_is_taken_by_nobody_and_shuts_no_phone_out() {
         std::fs::write(&file, list.to_string()).unwrap();
     });
     stays.control().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_from_a_phone_that_was_removed_counts_for_nothing_when_passed_on() {
+    let machine = Machine::start();
+    let stays = Phone::pair(Phone::endpoint().await, &machine).await;
+    let lost = Phone::pair(Phone::endpoint().await, &machine).await;
+    let other = Phone::pair(Phone::endpoint().await, &machine).await;
+    machine.remove(&lost.pairing);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    // What the lost phone signed, signed again by a phone that is in, which says whose it was.
+    let mut passed = removal(&stays, &other, now, true);
+    let Call::Forget { removal: inside } = &mut passed else { unreachable!() };
+    inside.earlier = vec![lost.endpoint.id().to_string()];
+    let mut control = stays.control().await;
+    let got = control.call(Some("1"), passed).await;
+    let kept = matches!(&got, Got::No { failure } if failure.why == Why::AddedAgain);
+    assert!(kept, "{got:?}");
+    other.control().await;
+    // The same removal as that phone's own is taken.
+    let got = control.call(Some("2"), removal(&stays, &other, now, true)).await;
+    assert!(matches!(got, Got::Done), "{got:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_was_removed_and_paired_again_has_a_say_for_what_it_signs_from_then_on() {
+    let machine = Machine::start();
+    let lost = Phone::pair(Phone::endpoint().await, &machine).await;
+    let other = Phone::pair(Phone::endpoint().await, &machine).await;
+    let before = lost.pairing.clone();
+    machine.remove(&lost.pairing);
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    let meanwhile = now();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let lost = Phone::pair(lost.endpoint, &machine).await;
+    let mut control = lost.control().await;
+    // Signed while it was removed.
+    let got = control.call(Some("1"), removal(&lost, &other, meanwhile, true)).await;
+    let kept = matches!(&got, Got::No { failure } if failure.why == Why::AddedAgain);
+    assert!(kept, "{got:?}");
+    other.control().await;
+    // Signed under the pairing from before, which is over: not taken, and not called done.
+    let Call::Forget { removal: mut stale } = removal(&lost, &other, now(), true) else {
+        unreachable!()
+    };
+    stale.by = Some(vec![Door { computer: other.machine.to_string(), pairing: before }]);
+    let got = control.call(Some("3"), Call::Forget { removal: stale }).await;
+    let kept = matches!(&got, Got::No { failure } if failure.why == Why::AddedAgain);
+    assert!(kept, "{got:?}");
+    other.control().await;
+    // Signed since.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let got = control.call(Some("2"), removal(&lost, &other, now(), true)).await;
+    assert!(matches!(got, Got::Done), "{got:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

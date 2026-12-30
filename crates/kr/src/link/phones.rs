@@ -711,6 +711,16 @@ fn since(entry: &Entry, removal: &Removal) -> bool {
 /// signs in again by mail, must not lock the others out. Asked under the lock that the change is
 /// made in, so that no removal of the signer comes between.
 fn signer_counts(saved: &Saved, removal: &Removal, me: &str) -> bool {
+    // A key that was removed here has no say, but for what it signs after a person let it in
+    // again. Where its clock is behind, it is told that the other phone stays.
+    let out = |key: &str| {
+        let back = |e: &Entry| e.key == key && !e.granted && e.paired < removal.made;
+        saved.taken.iter().flatten().any(|taken| taken == key) && !saved.phones.iter().any(back)
+    };
+    // A phone that passes one on signs it again: whoever signed it before must not be out either.
+    if removal.earlier.iter().any(|key| out(key)) {
+        return false;
+    }
     match removal.by.iter().flatten().find(|door| door.computer == me) {
         // It was made with a pairing here, and counts only while that pairing is in.
         Some(door) => {
@@ -718,7 +728,7 @@ fn signer_counts(saved: &Saved, removal: &Removal, me: &str) -> bool {
             phones.any(|entry| entry.key == removal.signer && entry.pairing == door.pairing)
         }
         // It names none: not from a key that was removed here once.
-        None => !saved.taken.iter().flatten().any(|key| *key == removal.signer),
+        None => !out(&removal.signer),
     }
 }
 
@@ -789,7 +799,16 @@ mod tests {
         phones.add(&other).unwrap();
         let removed = other.key.to_string();
         let (account, signer, sig) = (String::new(), String::new(), String::new());
-        let removal = Removal { account, removed, made: now(), signer, sig, at: None, by: None };
+        let removal = Removal {
+            account,
+            removed,
+            made: now(),
+            signer,
+            sig,
+            at: None,
+            by: None,
+            earlier: vec![],
+        };
         let mode = |bits| {
             let permissions = std::fs::Permissions::from_mode(bits);
             std::fs::set_permissions(&folder, permissions).unwrap();

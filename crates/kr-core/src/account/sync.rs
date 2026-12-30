@@ -241,8 +241,12 @@ pub(crate) async fn heed(
         (computer, name, quiet)
     };
     let waiting = if computer { Vec::new() } else { paired(shared, &removal.removed) };
-    // This phone passes it on now, under its own pairings.
-    let passed = Removal { by: Some(my_doors(shared)), ..removal.clone() };
+    // This phone passes it on now, under its own pairings, and adds whom it had it from.
+    let mut earlier = removal.earlier.clone();
+    if removal.signer != me && !earlier.contains(&removal.signer) {
+        earlier.push(removal.signer.clone());
+    }
+    let passed = Removal { by: Some(my_doors(shared)), earlier, ..removal.clone() };
     change(shared, |written| {
         written.mine.retain(|phone| phone.key != removal.removed);
         put_removed(written, &removal.removed);
@@ -321,6 +325,7 @@ pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Tro
         sig: String::new(),
         at: (!computer).then_some(doors),
         by: Some(my_doors(shared)),
+        earlier: Vec::new(),
     };
     let removal = sign_removal(shared.net.key(), removal)
         .ok_or_else(|| Trouble::here("That can't be removed."))?;

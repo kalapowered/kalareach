@@ -153,17 +153,18 @@ Phones issue `grant`s only to phones they have performed a numeric comparison wi
 
 ```
 text    = "kalareach-remove-1\n" account "\n" removed "\n" made
-removal = {"account","removed","made","signer","sig","at","by"}
+removal = {"account","removed","made","signer","sig","at","by","earlier"}
 ```
 
-`at` and `by` are lists of `{"computer","pairing"}`. `at` is the pairings that the removal takes, and `by` is the signer's own pairing with each computer that it was in when it made the removal. Neither is signed: a removal only closes a door, and whoever could change them could have made one.
+`at` and `by` are lists of `{"computer","pairing"}`. `at` is the pairings that the removal takes, and `by` is the signer's own pairing with each computer that it was in when it made the removal. `earlier` is the keys that signed it before `signer` did: a phone that passes a removal on signs it again and adds the key that it had it from. None of these is signed: a removal only closes a door, and whoever could change them could have made one. A removal of more than 16 KB is taken by nobody.
 
 Each signed-in computer tells the account who can get in: each time it asks for removals, it sends the key, name and pairing id of the latest 100 phones on its list. It asks when it starts, after it has slept, every 5 minutes, when its list changes, when a phone of the account sends `look`, and when a phone on its list connects. It waits at most a second and a half for the answer after a phone connects before it sends the phone anything, and if there is no answer it lets the phone in as usual. It spaces requests five seconds apart after ten in a minute.
 
 A removal that our server lists counts if `sig` is valid, `account` is the computer's, `removed` is not the computer's own key, and the signer may still remove here:
 
 - if `by` names this computer, the signer is on its list under that very pairing
-- if not, the computer has never removed the signer's key
+- if not, the computer has never removed the signer's key, or somebody there let it in again before the removal was made
+- the same holds for each key in `earlier`
 
 The signer doesn't have to be on the list, so a phone can remove another from a computer that it never got into. With `at`, the computer takes off the entry for `removed` if `at` names its pairing, and takes off one that came in on a grant in any case. A pairing that a person made there since stays. The entry for `removed` is removed if `at` names no pairing with this computer, such as if the computer had not yet announced who was in it, unless a person made the entry more than 10 minutes after the removal. If the key is not on the list at all, the computer bars it all the same, since a grant for it may still be good. Without `at`, which is an older app, the removal counts as if a phone had sent it.
 
