@@ -19,6 +19,16 @@ const DRAW: Duration = Duration::from_secs(2);
 /// How long it may take to clear its prompt, or to end, once it has Enter.
 const TAKE: Duration = Duration::from_secs(5);
 
+/// What the prompt held around the last message, so that the next one can tell a person's words
+/// from its own. Both as `screen::prompt` reads them.
+#[derive(Default)]
+pub struct Before {
+    /// The last message, as it was drawn when Enter was pressed on it.
+    ours: Option<String>,
+    /// What stood there again after a message was sent past a line that somebody had left.
+    theirs: Option<String>,
+}
+
 /// What became of a message.
 pub enum Said {
     /// Claude Code took it from its prompt.
@@ -27,12 +37,14 @@ pub enum Said {
     Kept,
     /// Something else was in front, so nothing was typed.
     Held,
+    /// Somebody's unsent words stand in the prompt and couldn't be put aside: nothing was typed.
+    Occupied,
     /// Claude Code ended or stopped reading midway, and the rest was thrown away.
     Cut,
 }
 
-/// `draft`: somebody may have left a half-written line at the desk. `now`: don't wait for what
-/// Claude Code does at the moment. Every key goes to Claude Code alone: once it has ended or left
+/// `draft`: somebody may have left a half-written line at the desk. `idle`: no turn runs. `now`:
+/// don't wait for what Claude Code does at the moment. Every key goes to Claude Code alone: once it has ended or left
 /// the terminal to another program, the rest is dropped, or a shell would run it.
 pub async fn message(
     cx: &Cx,
@@ -40,27 +52,42 @@ pub async fn message(
     text: &str,
     files: &[String],
     draft: bool,
+    idle: bool,
     now: bool,
 ) -> Result<Said, hold::Closed> {
     // Something may have come up while this waited for its turn at the keyboard.
     if !screen::input(&screen.rows()) {
         return Ok(Said::Held);
     }
-    if draft {
-        // Ctrl+S puts the line aside, and Claude Code brings it back after the message.
-        if !screen.type_in(cx, b"\x13").await? {
-            return Ok(Said::Cut);
-        }
-        sleep(Duration::from_millis(80)).await;
-    }
-    let before = tail(&typed(&std::mem::replace(&mut *lock(&screen.last), text.to_owned())));
+    let there = screen::prompt(&screen.rows());
+    let (ours, theirs) = {
+        let before = lock(&screen.last);
+        (before.ours.clone(), before.theirs.clone())
+    };
     // Claude Code puts a message back into its prompt when a hook of the person's blocks it, and
-    // this one would be added to it. Ctrl+C empties the prompt.
-    if !draft && !before.is_empty() && holds(&screen.rows(), &before) {
+    // this one would be added to it. Ctrl+C empties the prompt, but it stops a turn too, so only
+    // at rest and only while the prompt is exactly what that message was.
+    let returned = there.is_some() && there == ours;
+    let mut aside = false;
+    if returned && !draft && idle && !turns(&screen.rows()) {
         if !screen.type_in(cx, b"\x03").await? {
             return Ok(Said::Cut);
         }
-        until(screen, DRAW, |rows| !holds(rows, &before)).await;
+        until(screen, DRAW, |rows| screen::prompt(rows) != there).await;
+    } else if draft
+        || returned
+        || there.as_deref().is_some_and(pasted_in)
+        || there.is_some() && there == theirs
+    {
+        // Ctrl+S puts it aside, and Claude Code brings it back after the message.
+        if !screen.type_in(cx, b"\x13").await? {
+            return Ok(Said::Cut);
+        }
+        sleep(Duration::from_millis(150)).await;
+        if screen::prompt(&screen.rows()).is_some_and(|held| pasted_in(&held)) {
+            return Ok(Said::Occupied);
+        }
+        aside = true;
     }
     for file in files {
         // As a file that is dragged in, so that a picture is attached.
@@ -81,7 +108,12 @@ pub async fn message(
     // Enter has to reach Claude Code on its own. What it reads in one go with the words, it takes
     // for a paste, and there Enter only starts a new line. So first see that it has drawn them.
     let end = tail(&words);
-    let held = |rows: &[String]| !end.is_empty() && holds(rows, &end);
+    // Once a line was put aside, a paste in the prompt says nothing about this message.
+    let held = |rows: &[String]| {
+        !end.is_empty()
+            && screen::prompt(rows)
+                .is_some_and(|held| held.ends_with(&end) || !aside && pasted_in(&held))
+    };
     let drawn = !end.is_empty() && until(screen, DRAW, held).await;
     sleep(Duration::from_millis(150)).await;
     // Neither the words nor the footer of the prompt: something else is in front, and Enter would
@@ -91,19 +123,32 @@ pub async fn message(
     {
         return Ok(Said::Kept);
     }
+    let entered = screen::prompt(&rows).filter(|_| held(&rows));
+    lock(&screen.last).ours.clone_from(&entered);
     if !screen.type_in(cx, b"\r").await? {
         return Ok(Said::Cut);
     }
-    // `/exit` ends Claude Code, and its screen stays as it was.
-    let sent = |rows: &[String]| !held(rows) || !system::alive(screen.program);
+    // Taken once the prompt is no longer what it was at Enter: Claude Code may bring a paste back
+    // at once, which looks much the same. `/exit` ends it, and its screen stays as it was.
+    let sent = |rows: &[String]| {
+        let gone = match &entered {
+            Some(entered) => screen::prompt(rows).as_ref() != Some(entered),
+            None => !held(rows),
+        };
+        gone || !system::alive(screen.program)
+    };
     let mut taken = until(screen, TAKE, sent).await;
-    // Once more, if the prompt is still there with the words in it: no dialog is in front then.
+    // Once more, if the prompt is still exactly that: no dialog is in front then.
     let rows = screen.rows();
     if !taken && screen::mode(&rows).is_some() && screen::panel(&rows).is_none() {
         taken = screen.type_in(cx, b"\r").await? && until(screen, TAKE, sent).await;
     }
-    if taken && now {
+    if taken {
         sleep(Duration::from_millis(200)).await;
+        let back = screen::prompt(&screen.rows()).filter(|back| aside && back != "❯");
+        lock(&screen.last).theirs = back;
+    }
+    if taken && now {
         // Claude Code's "send now": Ctrl+X Ctrl+S.
         screen.type_in(cx, b"\x18\x13").await?;
     }
@@ -150,9 +195,17 @@ fn tail(words: &str) -> String {
     packed[packed.len().saturating_sub(24)..].iter().collect()
 }
 
-/// True while the prompt holds the message that ends so, or the paste that Claude Code made of it.
-fn holds(rows: &[String], end: &str) -> bool {
-    screen::prompt(rows).is_some_and(|held| held.ends_with(end) || held.contains("[pastedtext#"))
+/// Whether the prompt shows the sign of a paste or a picture, which stands for more than it shows.
+fn pasted_in(held: &str) -> bool {
+    held.contains("[pastedtext#") || held.contains("[image#")
+}
+
+/// Whether the footer says that a turn runs.
+fn turns(rows: &[String]) -> bool {
+    let rule = |row: &String| row.trim_start().starts_with("────");
+    let below = rows.iter().rposition(rule).map_or(0, |at| at + 1);
+    let footer: String = rows[below..].concat().split_whitespace().collect();
+    footer.contains("esctointerrupt")
 }
 
 /// The text as keys that only write it.
@@ -208,5 +261,18 @@ mod tests {
         assert_eq!(typed("C:\\"), "C:\\ ");
         assert_eq!(typed("2"), "2 ");
         assert_eq!(typed("fix it\r\n"), "fix it");
+    }
+
+    #[test]
+    fn a_turn_and_a_paste_show_on_the_screen() {
+        let rows = |footer: &str| {
+            let rule = "\u{2500}".repeat(20);
+            ["esc to interrupt", &rule, "\u{276f} [Pasted text #1 +40 lines]", &rule, footer]
+                .map(str::to_owned)
+        };
+        assert!(turns(&rows("  manual mode on \u{b7} esc to interrupt")));
+        // Only the footer says it, not what the conversation shows above the prompt.
+        assert!(!turns(&rows("  manual mode on")));
+        assert!(pasted_in(&screen::prompt(&rows("")).unwrap()));
     }
 }

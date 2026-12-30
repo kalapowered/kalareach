@@ -208,8 +208,8 @@ impl Follow {
         };
         let screen = self.screen.clone();
         self.presses("/model");
-        self.pick("model", done, move |cx, draft| async move {
-            drive::model(&cx, &screen, &model.name, draft).await?;
+        self.pick("model", done, move |cx, at| async move {
+            drive::model(&cx, &screen, &model.name, at).await?;
             Some(Changed::Model { full: model.full, name: model.name })
         })
     }
@@ -221,20 +221,23 @@ impl Follow {
         }
         let (screen, level) = (self.screen.clone(), level.to_owned());
         self.presses("/effort");
-        self.pick("effort", done, move |cx, draft| async move {
-            drive::effort(&cx, &screen, &level, draft).await?;
+        self.pick("effort", done, move |cx, at| async move {
+            drive::effort(&cx, &screen, &level, at).await?;
             Some(Changed::Effort(level))
         })
     }
 
     /// Works a picker of Claude Code away from this task, and says so if it didn't go.
-    fn pick<F>(&mut self, what: &'static str, done: Done, work: impl FnOnce(Cx, bool) -> F)
+    fn pick<F>(&mut self, what: &'static str, done: Done, work: impl FnOnce(Cx, (bool, bool)) -> F)
     where
         F: Future<Output = Option<Changed>> + Send + 'static,
     {
         let draft = self.draft();
-        self.submitted = now();
-        let work = work(self.cx.clone(), draft);
+        // A line that somebody left stays in the prompt, and is still theirs after this.
+        if !draft {
+            self.submitted = now();
+        }
+        let work = work(self.cx.clone(), (draft, self.working.is_none()));
         let (me, keyboard) = (self.me.clone(), Arc::clone(&self.keyboard));
         let screen = self.screen.clone();
         tokio::spawn(async move {

@@ -54,14 +54,14 @@ pub async fn mode(cx: &Cx, screen: &Screen, want: &str) -> Option<&'static str> 
 }
 
 /// Opens a picker by its command.
-async fn open(cx: &Cx, screen: &Screen, command: &str, draft: bool) -> Option<()> {
-    let said = say::message(cx, screen, command, &[], draft, false).await.ok()?;
+async fn open(cx: &Cx, screen: &Screen, command: &str, (draft, idle): (bool, bool)) -> Option<()> {
+    let said = say::message(cx, screen, command, &[], draft, idle, false).await.ok()?;
     matches!(said, say::Said::Sent).then_some(())
 }
 
 /// Picks the model with this name, for this session.
-pub async fn model(cx: &Cx, screen: &Screen, name: &str, draft: bool) -> Option<()> {
-    open(cx, screen, "/model", draft).await?;
+pub async fn model(cx: &Cx, screen: &Screen, name: &str, at: (bool, bool)) -> Option<()> {
+    open(cx, screen, "/model", at).await?;
     let (names, at) = seen(screen, screen::models).await?;
     let Some(want) = names.iter().position(|row| row == name) else {
         press(cx, screen, ESC).await?;
@@ -98,9 +98,9 @@ async fn for_this_session(cx: &Cx, screen: &Screen) -> Option<()> {
 }
 
 /// Picks the effort, for this session.
-pub async fn effort(cx: &Cx, screen: &Screen, level: &str, draft: bool) -> Option<()> {
+pub async fn effort(cx: &Cx, screen: &Screen, level: &str, at: (bool, bool)) -> Option<()> {
     let want = screen::EFFORTS.iter().position(|one| *one == level)?;
-    open(cx, screen, "/effort", draft).await?;
+    open(cx, screen, "/effort", at).await?;
     let at = seen(screen, screen::effort).await?;
     let key = if want > at { RIGHT } else { LEFT };
     for _ in 0..want.abs_diff(at) {

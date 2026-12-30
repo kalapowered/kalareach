@@ -631,8 +631,8 @@ impl Follow {
 
     /// Something is half typed at the desk, as far as the keys tell.
     pub(super) fn draft(&self) -> bool {
-        let desk = self.cx.desk();
-        desk.window && desk.typed > self.submitted
+        // Also once the window is closed: the line stays in Claude Code's prompt.
+        self.cx.desk().typed > self.submitted
     }
 
     /// Why a message can't be typed now, if something stands in its way. Text and Enter would
@@ -704,17 +704,23 @@ impl Follow {
         done: Option<Done>,
     ) {
         let now_too = when == When::Now && self.working.is_some();
-        let draft = self.draft();
+        let (draft, idle) = (self.draft(), self.working.is_none());
         self.submitted = now();
         let (cx, keyboard) = (self.cx.clone(), Arc::clone(&self.keyboard));
         let screen = self.screen.clone();
         tokio::spawn(async move {
             let _turn = keyboard.lock().await;
-            let said = say::message(&cx, &screen, &text, &files, draft, now_too).await;
+            let said = say::message(&cx, &screen, &text, &files, draft, idle, now_too).await;
             let got = match said {
                 Ok(say::Said::Sent) => Got::Done,
-                Ok(say::Said::Kept) => {
-                    no(Why::NotNow, "Claude Code didn't send this. Look at the terminal.")
+                Ok(say::Said::Kept) => no(
+                    Why::NotNow,
+                    "Your message waits in Claude Code's prompt. Look at the terminal.",
+                ),
+                Ok(say::Said::Occupied) => {
+                    let text =
+                        "Something unsent stands in Claude Code's prompt, so nothing was typed.";
+                    no(Why::NotNow, text)
                 }
                 Ok(say::Said::Held) => {
                     no(Why::NotNow, "Claude Code asks in the terminal. Answer that first.")

@@ -53,8 +53,8 @@ pub struct Screen {
     program: u32,
     /// Told of each output, for the follower when it is at rest.
     stirred: Arc<Notify>,
-    /// What was typed into the prompt last.
-    last: Arc<Mutex<String>>,
+    /// What the prompt held around the last message.
+    last: Arc<Mutex<say::Before>>,
 }
 
 #[derive(Default)]
