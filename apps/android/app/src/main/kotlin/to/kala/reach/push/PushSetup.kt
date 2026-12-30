@@ -61,7 +61,13 @@ object PushSetup {
 
     private suspend fun set(context: Context, model: AppModel, token: PushToken?) {
         busy = true
-        runCatching { model.core.setPushToken(token) }
+        runCatching {
+            // A computer is told that this phone wants no word of finished work, so that it sends none.
+            if (token != null && model.core.notifiesFinished() != model.prefs.notifyFinished) {
+                model.core.setNotifyFinished(model.prefs.notifyFinished)
+            }
+            model.core.setPushToken(token)
+        }
             .onSuccess {
                 failure = null
                 Log.i("kalareach", if (token == null) "pushes off" else "pushes on")

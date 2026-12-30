@@ -450,6 +450,10 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
 
     override suspend fun setPushToken(token: PushToken?) {}
 
+    private var finished = true
+    override fun notifiesFinished() = finished
+    override suspend fun setNotifyFinished(on: Boolean) { finished = on }
+
     override suspend fun download(machine: String, path: String, progress: TransferProgress): String {
         for (i in 1..5) {
             delay(120)
