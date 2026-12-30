@@ -22,6 +22,8 @@ struct SessionView: View {
     /// A file that a link in a reply names, while it comes.
     @State private var linked: String?
     @State private var linkedDone = 0.0
+    /// This one, among the screens that show a session.
+    @State private var screen = UUID()
 
     init(ref: SessionRef) { _ref = State(initialValue: ref) }
 
@@ -80,7 +82,7 @@ struct SessionView: View {
             model.onScreen = ref
             model.shown = ref
             model.inTerminal = pane == .terminal ? ref : nil
-            store.follow()
+            store.follow(for: screen)
         }
         .onChange(of: model.terminalWanted, initial: true) { _, wanted in
             guard wanted == ref else { return }
@@ -90,18 +92,19 @@ struct SessionView: View {
         }
         .onChange(of: [pane == .terminal ? ref : nil], initial: true) { _, now in model.inTerminal = now[0] }
         .onDisappear {
+            model.typing = false
+            // The same session can be in front already, in the screen under this one.
+            guard store.leave(screen) else { return }
             if model.inTerminal == ref { model.inTerminal = nil }
             if model.onScreen == ref { model.onScreen = nil }
-            model.typing = false
-            store.stop()
         }
         .onChange(of: ref) { old, new in
             model.onScreen = new
             model.shown = new
             // The keyboard went with the session that was swiped away.
             model.typing = false
-            model.conversation(old).stop()
-            model.conversation(new).follow()
+            model.conversation(old).leave(screen)
+            model.conversation(new).follow(for: screen)
         }
         .onChange(of: store.ended) { _, ended in
             if ended { leave() }

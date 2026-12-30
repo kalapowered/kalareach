@@ -665,6 +665,35 @@ class Screens: XCTestCase {
         item.tap()
     }
 
+    /// Claude Code's session, opened from the question sheet over the one that is there.
+    private func openOverIt() {
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        let link = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "shop")).firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 6), "no sheet")
+        link.tap()
+        XCTAssertTrue(exists("session-title"))
+    }
+
+    /// A screen that moved to the session under it, and went back: that session is still followed.
+    func testBackFromAMoveStaysFollowed() {
+        open("demo")
+        notNow()
+        tap("session-shell")
+        openOverIt()
+        tap("session-title")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Terminal · shop")).firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1)
+        tap("back")
+        Thread.sleep(forTimeInterval: 1)
+        tap("message-field")
+        app.typeText("date")
+        tap("send")
+        let ran = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "date: done"))
+        XCTAssertTrue(ran.firstMatch.waitForExistence(timeout: 8), "nothing of what ran came")
+        shot("20-back-and-followed")
+    }
+
     func testCards() {
         open("demo")
         notNow()

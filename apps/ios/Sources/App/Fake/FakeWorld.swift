@@ -208,6 +208,11 @@ final class FakeWorld {
         publish()
     }
 
+    func unwatch(_ machine: String, _ session: String, _ listener: any ConversationListener) {
+        let key = "\(machine)/\(session)"
+        if conversations[key] === listener { conversations[key] = nil }
+    }
+
     func watch(_ machine: String, _ session: String, _ listener: any ConversationListener) {
         let key = "\(machine)/\(session)"
         conversations[key] = listener

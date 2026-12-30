@@ -55,18 +55,32 @@ final class ConversationStore {
 
     @ObservationIgnored private let core: any CoreProtocol
     @ObservationIgnored private var handle: Conversation?
+    /// The screens that show it. Two can for a moment: a screen that moved to the session of the one
+    /// under it goes back, and the lower one is in front before the upper one has gone.
+    @ObservationIgnored private var screens: Set<UUID> = []
     @ObservationIgnored private var uploads: [UUID: TransferRelay] = [:]
 
     init(core: any CoreProtocol, ref: SessionRef, session: Session?) {
         self.core = core
         self.ref = ref
         self.session = session
+    }
+
+    func follow(for screen: UUID) {
+        screens.insert(screen)
         follow()
+    }
+
+    /// True when no other screen shows it, and it isn't followed any more.
+    @discardableResult func leave(_ screen: UUID) -> Bool {
+        screens.remove(screen)
+        if screens.isEmpty { stop() }
+        return screens.isEmpty
     }
 
     /// Only while a screen shows it: the machine takes a followed conversation as somebody looking,
     /// and sends no push. What arrived stays, to be shown at once next time.
-    func follow() {
+    private func follow() {
         guard handle == nil else { return }
         handle = core.watchConversation(
             machine: ref.machine, session: ref.session,

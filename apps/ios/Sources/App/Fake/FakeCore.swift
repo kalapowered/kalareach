@@ -70,7 +70,11 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
 
     func watchConversation(machine: String, session: String, listener: any ConversationListener) -> Conversation {
         main { $0.watch(machine, session, listener) }
-        return FakeConversation(noHandle: .init())
+        let conversation = FakeConversation(noHandle: .init())
+        conversation.stopped = { [world] in
+            MainActor.assumeIsolated { world.unwatch(machine, session, listener) }
+        }
+        return conversation
     }
 
     func terminal(machine: String, session: String, fits: TermSize, screen: any TerminalScreen) -> RemoteTerminal {
@@ -223,7 +227,8 @@ private final class FakeConversation: Conversation, @unchecked Sendable {
     override func seen() {}
     override func retry(sending: String, front: UInt64) {}
     override func cancel(sending: String) {}
-    override func stop() {}
+    var stopped: () -> Void = {}
+    override func stop() { stopped() }
 }
 
 private final class FakeTerminal: RemoteTerminal, @unchecked Sendable {
