@@ -348,7 +348,7 @@ async fn a_module_asks_for_a_program_that_is_no_agent() {
     let reply = kr_wire::QuestionReply { question: "delete".to_owned(), choices, text: None };
     let answer = Answer::Replies { replies: vec![reply] };
     shell.core.answer(shell.machine.clone(), ask, answer).await.expect("answered");
-    shell.wrote("Deleted.").await;
+    shell.wrote("The list is empty.").await;
     wait("rest", || matches!(shell.now().state, SessionState::Finished { .. }).then_some(())).await;
     assert!(shell.questions().is_empty());
 
@@ -358,7 +358,7 @@ async fn a_module_asks_for_a_program_that_is_no_agent() {
     shell.say("clear", Vec::new());
     shell.asked_in_words("Delete all 1?").await;
     shell.say("n", Vec::new());
-    shell.wrote("Kept.").await;
+    shell.wrote("Nothing is deleted.").await;
     wait("no question", || shell.questions().is_empty().then_some(())).await;
 
     // The button offers what is on the list. The answer is in the log a moment before the prompt is
@@ -374,7 +374,7 @@ async fn a_module_asks_for_a_program_that_is_no_agent() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     shell.wrote("0 left.").await;
-    // Nothing is there twice, and each question has its answer.
+    // Nothing is there twice, each question has its answer, and what it did has its picture.
     let said: Vec<String> = shell
         .items()
         .into_iter()
@@ -383,6 +383,7 @@ async fn a_module_asks_for_a_program_that_is_no_agent() {
             What::Asked { title, reply, .. } => {
                 Some(format!("{title} {}", reply.unwrap_or_default()))
             }
+            What::Ran { title, icon, .. } if icon == "edit" => Some(title),
             _ => None,
         })
         .collect();
@@ -390,12 +391,16 @@ async fn a_module_asks_for_a_program_that_is_no_agent() {
         said,
         [
             "add milk",
+            "Added milk",
             "clear",
             "Delete all 1? Yes",
+            "Deleted all",
             "add eggs",
+            "Added eggs",
             "clear",
             "Delete all 1? No",
-            "done eggs"
+            "done eggs",
+            "Ticked off eggs"
         ]
     );
 }
