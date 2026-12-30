@@ -25,7 +25,9 @@ import org.junit.Rule
 import org.junit.Test
 import to.kala.reach.fake.FakeCore
 import to.kala.reach.model.Prefs
+import uniffi.kr_wire.Failure
 import uniffi.kr_wire.When
+import uniffi.kr_wire.Why
 
 /** What was on its way when the app was left, on a made-up computer of the debug build. */
 @OptIn(ExperimentalTestApi::class)
@@ -88,11 +90,20 @@ class LeaveTest {
         until(5_000) { said().isEmpty() }
         assertEquals(emptyList<Pair<String, String>>(), said())
 
-        // Told once: leaving again, with the message still there, holds nothing up and says nothing.
+        // Left again with the message still there: it gets its time again, and isn't said twice.
         scenario.moveToState(Lifecycle.State.CREATED)
-        Thread.sleep(3_000)
-        assertFalse("nothing to stay awake for", core.active)
+        Thread.sleep(2_000)
+        assertTrue("the message gets no more time", core.active)
+        until(30_000) { !core.active }
         assertEquals(emptyList<Pair<String, String>>(), said())
+
+        // That it has failed since is news.
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        scenario.moveToState(Lifecycle.State.CREATED)
+        Thread.sleep(2_000)
+        scenario.onActivity { core.waiting[0] = core.waiting[0].copy(failed = Failure(Why.GONE, "That session has ended.")) }
+        until(10_000) { said().isNotEmpty() }
+        assertEquals("That session has ended.", said().single().second)
     }
 
     @Test

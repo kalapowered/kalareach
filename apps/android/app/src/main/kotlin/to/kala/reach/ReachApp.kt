@@ -62,8 +62,7 @@ class ReachApp : Application() {
     private fun leave(model: AppModel) {
         val answers = model.answersOnTheWay()
         // Read once: what fails a moment later is then still among them, and is said.
-        val waiting = model.core.unconfirmed().filter { it.failed == null && !Notifications.told(this, it.id) }
-            .mapTo(HashSet()) { it.id }
+        val waiting = model.core.unconfirmed().filter { it.failed == null }.mapTo(HashSet()) { it.id }
         fun messages() = model.core.unconfirmed().filter { it.id in waiting }
         fun unfinished() = PushSetup.busy || model.core.pushBusy() || model.answersOnTheWay().isNotEmpty() ||
             messages().any { it.failed == null }
@@ -78,6 +77,8 @@ class ReachApp : Application() {
                     Notifications.notThrough(this@ReachApp, open, title, why)
                 }
                 for (message in messages()) {
+                    // That it still waits is said once. That it has failed since is news.
+                    if (message.failed == null && Notifications.told(this@ReachApp, message.id)) continue
                     val card = model.card(message.machine) ?: continue
                     val session = card.sessions.firstOrNull { it.id == message.session }
                     val title = session?.let { getString(R.string.program_on, Words.name(resources, it), card.machine.name) }
