@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// Notifications of asks that are over. The quiet push that takes one away can go missing, so what
-// runs next takes it away.
+// The notifications on the lock screen. The quiet push that takes away one whose ask is over can go
+// missing, so what runs next takes it away. One that still waits can be put on top again.
 
 import Foundation
 @preconcurrency import UserNotifications
@@ -29,6 +29,31 @@ enum Delivered {
         // Removing takes a moment, and whatever runs this may be put to sleep when it returns.
         // Asking again waits.
         _ = await center.deliveredNotifications()
+    }
+
+    /// Puts the other questions of the same session that still wait on top of the list again, without a
+    /// sound.
+    static func raise(besides request: UNNotificationRequest) async {
+        let waiting = await UNUserNotificationCenter.current().deliveredNotifications().filter {
+            let other = $0.request
+            return other.identifier != request.identifier
+                && other.content.threadIdentifier == request.content.threadIdentifier
+                && other.content.userInfo["outcome"] == nil && other.content.userInfo["ask"] != nil
+        }
+        await post(waiting.sorted { $0.date < $1.date }.map(\.request), quiet: true)
+    }
+
+    /// Posts again what is on the list, unless somebody has answered it by now.
+    static func post(_ requests: [UNNotificationRequest], quiet: Bool = false) async {
+        let center = UNUserNotificationCenter.current()
+        let there = Set(await center.deliveredNotifications().map(\.request.identifier))
+        for request in requests where there.contains(request.identifier) {
+            guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else { continue }
+            if quiet { content.sound = nil }
+            center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
+            try? await center.add(UNNotificationRequest(
+                identifier: request.identifier, content: content, trigger: nil))
+        }
     }
 
     /// A push says what still waits on its machine: what was asked before it and isn't listed goes.

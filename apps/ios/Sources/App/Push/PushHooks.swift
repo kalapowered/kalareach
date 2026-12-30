@@ -153,6 +153,8 @@ enum PushHooks {
             return
         }
         center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
+        // The lock screen shows only the newest in full. A question that still waits comes first there.
+        await Delivered.raise(besides: request)
     }
 
     private static func outcome(
