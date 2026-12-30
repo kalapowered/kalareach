@@ -232,7 +232,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
                 .clip(RoundedCornerShape(Radius.card)).background(p.surface)
                 .verticalScroll(detail).padding(Space.m),
         ) {
-            Markdown(what.detail, onLink = { openLink(model, open.ref, it) })
+            Markdown(what.detail, whole = true, onLink = { openLink(model, open.ref, it) })
         }
     } else if (what.detail.isNotBlank()) {
         // In full; a long one scrolls inside its own place.

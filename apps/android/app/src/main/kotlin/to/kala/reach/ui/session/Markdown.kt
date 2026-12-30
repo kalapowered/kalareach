@@ -82,18 +82,19 @@ private val parser: Parser = Parser.builder()
 
 private fun Node.children(): Sequence<Node> = generateSequence(firstChild) { it.next }
 
+/** With [whole], code and tables wrap: what is there to be allowed must not run out of view at the side. */
 @Composable
-fun Markdown(text: String, modifier: Modifier = Modifier, onLink: (String) -> Unit) {
+fun Markdown(text: String, modifier: Modifier = Modifier, whole: Boolean = false, onLink: (String) -> Unit) {
     val document = remember(text) { parser.parse(text) }
     SelectionContainer {
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-            for (node in document.children()) Block(node, onLink)
+            for (node in document.children()) Block(node, whole, onLink)
         }
     }
 }
 
 @Composable
-private fun Block(node: Node, onLink: (String) -> Unit) {
+private fun Block(node: Node, whole: Boolean, onLink: (String) -> Unit) {
     val p = kala
     when (node) {
         is Paragraph -> Inline(node, Type.body, onLink)
@@ -105,31 +106,31 @@ private fun Block(node: Node, onLink: (String) -> Unit) {
             }
             Box(Modifier.padding(top = Space.xxs).semantics { heading() }) { Inline(node, style, onLink) }
         }
-        is BulletList -> ListBlock(node, onLink) { "•" }
-        is OrderedList -> ListBlock(node, onLink) { i -> "${(node.markerStartNumber ?: 1) + i}." }
-        is FencedCodeBlock -> Source(node.literal)
-        is IndentedCodeBlock -> Source(node.literal)
+        is BulletList -> ListBlock(node, whole, onLink) { "•" }
+        is OrderedList -> ListBlock(node, whole, onLink) { i -> "${(node.markerStartNumber ?: 1) + i}." }
+        is FencedCodeBlock -> Source(node.literal, whole)
+        is IndentedCodeBlock -> Source(node.literal, whole)
         is BlockQuote -> Column(
             Modifier.startBar(p.line).padding(start = 3.dp + Space.s),
             verticalArrangement = Arrangement.spacedBy(Space.xs),
         ) {
-            for (child in node.children()) Block(child, onLink)
+            for (child in node.children()) Block(child, whole, onLink)
         }
         is ThematicBreak -> HorizontalDivider(color = p.line)
-        is TableBlock -> Table(node, onLink)
+        is TableBlock -> Table(node, whole, onLink)
         is HtmlBlock -> Text(node.literal.trim(), style = Type.monoSmall, color = p.inkSecond)
-        else -> for (child in node.children()) Block(child, onLink)
+        else -> for (child in node.children()) Block(child, whole, onLink)
     }
 }
 
 @Composable
-private fun ListBlock(list: Node, onLink: (String) -> Unit, mark: (Int) -> String) {
+private fun ListBlock(list: Node, whole: Boolean, onLink: (String) -> Unit, mark: (Int) -> String) {
     Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
         list.children().filterIsInstance<ListItem>().forEachIndexed { i, item ->
             Row {
                 Text(mark(i), Modifier.widthIn(min = 22.dp).padding(end = 4.dp), style = Type.body, color = kala.inkSecond)
                 Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                    for (child in item.children()) Block(child, onLink)
+                    for (child in item.children()) Block(child, whole, onLink)
                 }
             }
         }
@@ -137,14 +138,14 @@ private fun ListBlock(list: Node, onLink: (String) -> Unit, mark: (Int) -> Strin
 }
 
 @Composable
-private fun Source(literal: String) {
-    CodeBlock(Modifier.fillMaxWidth()) {
-        Text(literal.trimEnd('\n'), style = Type.monoSmall, color = kala.blockText, softWrap = false)
+private fun Source(literal: String, whole: Boolean) {
+    CodeBlock(Modifier.fillMaxWidth(), scroll = !whole) {
+        Text(literal.trimEnd('\n'), style = Type.monoSmall, color = kala.blockText, softWrap = whole)
     }
 }
 
 @Composable
-private fun Table(table: TableBlock, onLink: (String) -> Unit) {
+private fun Table(table: TableBlock, whole: Boolean, onLink: (String) -> Unit) {
     val p = kala
     val rows = table.children().flatMap { section ->
         val head = section is TableHead
@@ -152,12 +153,13 @@ private fun Table(table: TableBlock, onLink: (String) -> Unit) {
         else emptySequence()
     }.toList()
     val across = rememberScrollState()
-    Box(Modifier.fadeEnd(across).horizontalScroll(across)) {
-        Column(Modifier.clip(RoundedCornerShape(Radius.small)).background(p.fill).width(IntrinsicSize.Max)) {
+    Box(if (whole) Modifier else Modifier.fadeEnd(across).horizontalScroll(across)) {
+        val width = if (whole) Modifier.fillMaxWidth() else Modifier.width(IntrinsicSize.Max)
+        Column(Modifier.clip(RoundedCornerShape(Radius.small)).background(p.fill).then(width)) {
             for ((head, row) in rows) {
                 Row(Modifier.padding(horizontal = Space.s, vertical = 6.dp)) {
                     for (cell in row.children().filterIsInstance<TableCell>()) {
-                        Box(Modifier.width(140.dp).padding(end = Space.s)) {
+                        Box((if (whole) Modifier.weight(1f) else Modifier.width(140.dp)).padding(end = Space.s)) {
                             Inline(cell, if (head) Type.secondaryStrong else Type.secondary, onLink)
                         }
                     }

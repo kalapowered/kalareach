@@ -109,6 +109,26 @@ object FakeData {
         ),
     )
 
+    /** A plan with a command and a table that are wider than the card. */
+    fun plan() = Ask(
+        "ask-plan", "claude", "claude", "Claude Code", "$HOME/work/shop", ago(75),
+        AskWhat.Permission(
+            "Start on this plan",
+            """
+            Move the shop to the new prices.
+
+            ```sh
+            ssh deploy@prod 'cd /srv/app && git pull && npm run migrate -- --drop-old'
+            ```
+
+            | Table | Before | After | Rows |
+            |---|---|---|---|
+            | prices | price in cents | price and currency | 41,208 |
+            """.trimIndent(),
+            null, null, emptyList(),
+        ),
+    )
+
     /** A change to a file, longer and wider than the card has room for. */
     fun change(seeFirst: Boolean) = Ask(
         "ask-change", "claude", "claude", "Claude Code", "$HOME/work/shop", ago(75),
@@ -247,6 +267,7 @@ object FakeData {
                 card.copy(sessions = listOf(release) + card.sessions.drop(1), asks = listOf(release()))
             }
             "waits" -> first { card -> card.copy(asks = listOf(menu(1, 1uL))) }
+            "plan" -> first { card -> card.copy(asks = listOf(plan())) }
             "held" -> first { card -> card.copy(asks = emptyList()) }
             "change", "change-outside" -> first { card -> card.copy(asks = listOf(change(name == "change-outside"))) }
             "new-app" -> first { card ->

@@ -42,6 +42,7 @@ import uniffi.kr_core.Trouble
 import uniffi.kr_core.Watch
 import uniffi.kr_core.WebApp
 import uniffi.kr_core.WebProxy
+import uniffi.kr_wire.Ask
 import uniffi.kr_wire.Answer
 import uniffi.kr_core.Attachment
 import uniffi.kr_wire.FileRef
@@ -146,18 +147,21 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         change("studio") { it.copy(link = if (reached) MachineLink.Connected else MachineLink.Connecting(FakeData.ago(0))) }
     }
 
+    /** For a test: what the first computer asks from now on. */
+    fun asks(asks: List<Ask>) = change("studio") { it.copy(asks = asks) }
+
     /** For a test, whichever scenario runs: the first computer asks again, and nothing reaches it. */
     fun outOfReach() {
         unreachable = true
         givesUp = CompletableDeferred()
         waiting.clear()
-        change("studio") { it.copy(asks = FakeData.scenario("demo")[0].asks) }
+        asks(FakeData.scenario("demo")[0].asks)
     }
 
     fun inReach() {
         unreachable = false
         waiting.clear()
-        change("studio") { it.copy(asks = emptyList()) }
+        asks(emptyList())
     }
 
     private fun nowAccount(card: AccountCard) {
