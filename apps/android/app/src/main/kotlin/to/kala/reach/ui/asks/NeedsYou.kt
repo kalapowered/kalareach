@@ -7,6 +7,7 @@ package to.kala.reach.ui.asks
 import to.kala.reach.design.KalaSheet
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -116,7 +117,7 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
                 }
             }
             // With the keyboard up on a phone held sideways, what is typed and Send need the room.
-            if (!cramped()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            if (!cramped()) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextAction(stringResource(R.string.not_now), { model.notNow(open.id) })
                 if (open.ask.what.isOnScreen) {
                     TextAction(stringResource(R.string.open_terminal), { model.openTerminal(open) })
