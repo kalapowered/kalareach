@@ -1179,7 +1179,14 @@ def plain_says(r):
     wait("its box", lambda: "OpenAI Codex" in screen() and "›" in screen(), 60)
     wait("the keys that leave", lambda: r.button("codex/quit"), 30)
     wait("Codex to be up", lambda: " · " in screen().rsplit("›", 1)[-1], 60)
-    r.say("Reply with exactly one word: QUINCE")
+    # Its tool servers start first, and one of the round's never does. Words wait for that, and are
+    # refused after a while with nothing typed.
+    def takes_words():
+        with contextlib.suppress(AssertionError):
+            r.say("Reply with exactly one word: QUINCE")
+            return True
+
+    wait("Codex to take words", takes_words, 60)
     wait("the reply", lambda: screen().count("QUINCE") >= 2, 90)
     # Its last word opens a list over the box, which Enter would pick from.
     wait("Codex to rest", lambda: "esc to interrupt" not in screen(), 60)
