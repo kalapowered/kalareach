@@ -72,6 +72,9 @@ pub struct Named {
     /// It is a script that the turn edited, and what counts are the names in it: "Make the bars
     /// blue" changes a line of plot.py that doesn't say chart.png.
     script: bool,
+    /// The file whose text has the name. It counts once a command runs that file: a line of
+    /// .gitignore makes nothing, and a program may be at work in another window.
+    of: Option<PathBuf>,
 }
 
 /// The names in a command that begins `at` in `folder`, and the scripts that it runs among those
@@ -79,7 +82,7 @@ pub struct Named {
 pub fn in_command(command: &str, folder: &Path, at: SystemTime, edited: &[PathBuf]) -> Vec<Named> {
     let named = |name: &str, script: bool| {
         let (name, folder) = (name.to_owned(), folder.to_owned());
-        Named { name, folder, at, script }
+        Named { name, folder, at, script, of: None }
     };
     let ran = if edited.is_empty() { Vec::new() } else { runs::scripts(command) };
     let scripts = edited.iter().filter(|path| runs::is_one(&ran, path));
@@ -99,6 +102,7 @@ pub fn in_text(path: &Path, text: &str, folder: &Path, at: SystemTime) -> Vec<Na
     if let Some(own) = path.parent().filter(|own| *own != folder) {
         named.extend(in_command(text, own, at, &[]));
     }
+    named.iter_mut().for_each(|named| named.of = Some(path.clone()));
     named
 }
 
@@ -153,6 +157,12 @@ fn found(turn: &Turn) -> Vec<PathBuf> {
         add(resolve(&decoded(target), &turn.folder, &home), None);
     }
     let (scripts, plain): (Vec<_>, Vec<_>) = turn.named.iter().partition(|named| named.script);
+    let ran = |named: &&Named| {
+        let is = |path: &PathBuf, run: &Named| real(&turn.folder.join(&run.name)) == real(path);
+        let run = |path| scripts.iter().any(|run| run.at >= named.at && is(path, run));
+        named.of.as_ref().is_none_or(run)
+    };
+    let plain: Vec<_> = plain.into_iter().filter(ran).collect();
     // Run again and again, it is read once: what came of a later run came after the first, too.
     let mut read = HashSet::new();
     let scripts = scripts.into_iter().filter(|script| read.insert((&script.name, &script.folder)));
@@ -420,11 +430,18 @@ mod tests {
         let folder = folder("script");
         let mut turn = turn(&folder, "The chart is ready.");
         let script = "plt.savefig('chart.png')\nrows.to_csv(\"by month.csv\")\nopen('data.csv')";
-        turn.named = in_text(Path::new("scripts/plot.py"), script, &folder, SystemTime::now());
+        let (path, at) = (folder.join("scripts/plot.py"), SystemTime::now());
         std::fs::create_dir_all(folder.join("scripts")).expect("a folder");
         for file in ["chart.png", "scripts/data.csv", "by month.csv", "holiday.7z"] {
             std::fs::write(folder.join(file), "x").expect("a file");
         }
+        let run = |command: &str, at| in_command(command, &folder, at, std::slice::from_ref(&path));
+        turn.named = run("python3 scripts/plot.py", at - STEP);
+        turn.named.extend(in_text(&path, script, &folder, at));
+        turn.named.extend(run("git add scripts/plot.py", at));
+        assert!(found(&turn).is_empty(), "what it says now has not run");
+        // The script itself may be gone by now.
+        turn.named.extend(run("python3 scripts/plot.py && rm scripts/plot.py", at));
         assert_eq!(names(&found(&turn)), ["chart.png", "by month.csv", "data.csv"]);
         std::fs::remove_dir_all(&folder).expect("gone");
     }
@@ -468,7 +485,8 @@ mod tests {
         // The least that an agent needs to see a file and to name it.
         let at = SystemTime::now() + STEP * 2;
         turn.named = in_command("7z l holiday.7z; file invoice.pdf", &folder, at, &[]);
-        turn.named.extend(in_text(Path::new("list.txt"), "holiday.7z\ninvoice.pdf", &folder, at));
+        let list = "holiday.7z\ninvoice.pdf";
+        turn.named.extend(in_text(Path::new("list.txt"), list, &folder, turn.since));
         assert!(names(&found(&turn)).is_empty());
         // One that is still being written when a page names it.
         let page = "<a href=\"holiday.7z\">";

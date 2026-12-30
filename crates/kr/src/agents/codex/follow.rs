@@ -1371,8 +1371,8 @@ mod tests {
         ];
         let files = Files::of(&items, "/w");
         let at = UNIX_EPOCH + Duration::from_secs(1);
-        let mut named = made::in_command("chart.png", Path::new("/w"), at, &[]);
-        named.extend(made::in_command("bars.png", Path::new("/w"), at, &[]));
+        let mut named = made::in_text(Path::new("/w/plot.py"), "chart.png", Path::new("/w"), at);
+        named.extend(made::in_text(Path::new("/w/plot.py"), "bars.png", Path::new("/w"), at));
         named.extend(made::in_command(
             "python3 plot.py a.pdf",
             Path::new("/w/out"),
