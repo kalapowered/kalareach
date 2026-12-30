@@ -388,15 +388,16 @@ impl Follower {
         })
     }
 
+    /// Whether its process still runs, and the session too.
+    fn is_there(&self) -> bool {
+        system::alive(self.process.pid)
+            && kr_hold::started(self.process.pid).unwrap_or_default() == self.process.started
+            && self.cx.info().is_some()
+    }
+
     /// Ends the instance once its process has ended or the session is over.
     async fn watch(self: Arc<Self>) {
-        loop {
-            let there = system::alive(self.process.pid)
-                && kr_hold::started(self.process.pid).unwrap_or_default() == self.process.started
-                && self.cx.info().is_some();
-            if !there {
-                break;
-            }
+        while self.is_there() {
             self.gives_back();
             // What a phone can show changes with its app, which nobody tells.
             self.cx.hub.plugins.phones(&self.cx.session);

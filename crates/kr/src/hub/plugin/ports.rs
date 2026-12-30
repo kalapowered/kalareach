@@ -31,8 +31,12 @@ impl Follower {
         self.runtime.spawn(async move {
             let before = follower.listens().await;
             let mut over = None;
-            while system::alive(follower.process.pid) {
+            loop {
                 sleep(if follower.cx.looked_at() { SEEN } else { UNSEEN }).await;
+                if !follower.is_there() {
+                    // It may have ended in the middle of a turn, so nobody is to look again.
+                    return;
+                }
                 for port in follower.listens().await.difference(&before) {
                     follower.cx.web_app(*port, None);
                 }
