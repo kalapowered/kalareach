@@ -17,7 +17,10 @@ pub fn of(view: &View) -> ScreenText {
     let cursor = view.cursor_shown().then(|| Spot { row: row.into(), col: col.into() });
     let mut rows = view.rows();
     let used = (0..rows.len()).rev().find(|&row| view.row_end(row as u16) > 0).unwrap_or(0);
-    rows.truncate(used.max(usize::from(row)) + 1);
+    // The cursor's row is kept only while the cursor shows. A hidden one is parked anywhere, often at
+    // the bottom, and a phone that has followed a cursor down stays on those blank rows, with the
+    // menu above them out of sight.
+    rows.truncate(used.max(cursor.map_or(0, |_| usize::from(row))) + 1);
     let wraps = goes_on(view, rows.len());
     ScreenText { title: String::new(), rows, cursor, status: String::new(), wraps }
 }
@@ -91,5 +94,20 @@ impl Sender {
 impl Drop for Sender {
     fn drop(&mut self) {
         lock(&self.state).next = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_wire::TermSize;
+
+    #[test]
+    fn a_hidden_cursor_keeps_no_empty_rows() {
+        let mut view = View::new(TermSize { cols: 40, rows: 10 }, 0, "here");
+        view.output(b"Update now?\r\n1. Yes\r\n2. No\x1b[10;1H");
+        assert_eq!(of(&view).rows.len(), 10);
+        view.output(b"\x1b[?25l");
+        assert_eq!(of(&view).rows.len(), 3);
     }
 }
