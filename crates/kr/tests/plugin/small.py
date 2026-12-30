@@ -124,10 +124,9 @@ def works(words):
                 write("stopped by " + repr(os.read(0, 100)))
                 return
         write("waited")
-    elif words == "nap":
+    elif words == "doze":
         # It reads what comes next, and nothing on its screen says so.
-        while not os.path.exists("wake"):
-            time.sleep(0.01)
+        wait_for("wake")
         show(">")
         write("heard " + os.read(0, 1000).decode())
         time.sleep(60)

@@ -42,5 +42,6 @@ async fn a_card_is_answered_also_after_the_clock_went_back() {
     let (ask, seen) = wait("the dialog", card).await;
     let key = Answer::Key { key: "1".to_owned(), seen };
     shell.core.answer(shell.machine.clone(), ask, key).await.unwrap();
+    std::fs::write(machine.home.join("work/next"), "").unwrap();
     shell.wrote("chose once").await;
 }

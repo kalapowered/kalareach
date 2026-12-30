@@ -59,7 +59,7 @@ async fn a_message_that_may_have_arrived(between: impl FnOnce(&Path, &str)) {
     let start = |item: Item| item.id.strip_prefix("start-")?.split('-').next()?.parse().ok();
     let program: i32 = wait("the program", || shell.items().into_iter().find_map(start)).await;
     *shell.phone.refused.lock().unwrap() = Some(Vec::new());
-    shell.say("nap", Vec::new());
+    shell.say("doze", Vec::new());
     wait("work", || matches!(shell.now().state, SessionState::Working { .. }).then_some(())).await;
     shell.say("for later", Vec::new());
     // What the holder has says that it waits, and nothing newer comes before the end.
