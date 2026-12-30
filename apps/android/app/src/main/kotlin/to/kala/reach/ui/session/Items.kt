@@ -9,6 +9,9 @@ import to.kala.reach.design.sign
 import to.kala.reach.design.startBar
 import to.kala.reach.ui.asks.wanted
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -563,9 +566,16 @@ private fun RunMark(state: RunState, exit: Int?, took: ULong?) {
 private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, folder: String?, asked: RunAsk?) {
     val prints = ran.output.isNotBlank() || ran.more
     val running = ran.state == RunState.RUNNING && asked == null
+    // A tick beside "Denied" or "Failed" would say both.
+    val plain = when {
+        asked == RunAsk.Waiting -> Icons.Outlined.RadioButtonUnchecked
+        asked != null || ran.state == RunState.STOPPED -> Icons.Outlined.RemoveCircleOutline
+        ran.state == RunState.FAILED -> Icons.Outlined.ErrorOutline
+        else -> Icons.Outlined.CheckCircle
+    }
     ToolRow(
         // "Ran npm test" has said "npm test": the title gets the room.
-        sign(ran.icon) ?: Icons.Outlined.CheckCircle, ran.title, ran.detail.takeIf { !" ${ran.title} ".contains(" $it ") },
+        sign(ran.icon) ?: plain, ran.title, ran.detail.takeIf { !" ${ran.title} ".contains(" $it ") },
         running = running,
         trailing = { if (asked != null) AskMark(asked) else if (!running) RunMark(ran.state, ran.exit, ran.took) },
         content = if (!prints && folder == null) null else {
