@@ -331,15 +331,20 @@ fn open(path: &str) -> Result<(File, FileRef), Failure> {
         &mut options,
         libc::O_NONBLOCK | libc::O_NOCTTY,
     );
+    let folder = || {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        failure(Why::Other, &format!("This is a folder: {name}."))
+    };
     let file = options.open(&path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => gone(),
+        // Windows opens no folder as a file, and says that access is denied.
+        io::ErrorKind::PermissionDenied if path.is_dir() => folder(),
         io::ErrorKind::PermissionDenied => failure(Why::Other, "You can't read that file."),
         _ => failure(Why::Other, "That file can't be read."),
     })?;
     let found = file.metadata().map_err(|_| gone())?;
     if found.is_dir() {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        return Err(failure(Why::Other, &format!("This is a folder: {name}.")));
+        return Err(folder());
     }
     if !found.is_file() {
         return Err(failure(Why::Other, "That isn't a file that can be sent."));
