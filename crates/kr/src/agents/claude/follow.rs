@@ -788,14 +788,16 @@ impl Follow {
                 entry.id = id;
             }
         }
-        // The conversation may be there already, or its newest part: from before a restart or an
-        // update. What is older than that and isn't there would be added after the newest.
-        let held: Vec<bool> = entries.iter().map(|entry| self.cx.has(&entry.id)).collect();
-        let newest = held.iter().rposition(|held| *held);
-        for (at, entry) in entries.into_iter().enumerate() {
-            if held[at] || newest.is_none_or(|newest| at > newest) {
-                self.put(entry);
-            }
+        // Read from the start, the conversation may be there already, or only its newest part: from
+        // before a restart or an update. What is older than the first item that is there would be
+        // added after the newest. After a restart the rest is read from where it was left, and all of
+        // it is new, though some of it changes items that are there, such as the list of tasks.
+        let first = match shown {
+            0 => entries.iter().position(|entry| self.cx.has(&entry.id)),
+            _ => None,
+        };
+        for entry in entries.into_iter().skip(first.unwrap_or(0)) {
+            self.put(entry);
         }
         self.reading.started.clear();
         self.path = Some(path);

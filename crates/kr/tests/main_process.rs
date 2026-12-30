@@ -1084,6 +1084,63 @@ fn words_for_a_program_that_has_ended_never_reach_the_shell() {
     assert_eq!(got["got"], "done", "{got}");
 }
 
+/// Claude Code goes on while the main process is away for an update: a sentence, then a task is
+/// ticked. The task's line was shown before, and the sentence must not get lost behind that.
+#[test]
+fn what_claude_code_wrote_while_the_main_process_was_away_is_shown() {
+    let home = Home::new("away");
+    let main = Main::start(&home);
+    let id = start(&home, "one");
+    // A stand-in for Claude Code: a shell that goes by its name.
+    std::os::unix::fs::symlink("/bin/bash", Path::new(&home.work()).join("claude")).unwrap();
+    home.type_into(&id, "./claude -c 'read -r line; :'\r");
+    until("it is in front", || status(&home)[0]["session"]["app"] == "claude");
+
+    let transcript = home.0.join("conversation.jsonl");
+    let write = |records: &[Value]| {
+        let mut file =
+            std::fs::OpenOptions::new().create(true).append(true).open(&transcript).unwrap();
+        for record in records {
+            writeln!(file, "{record}").unwrap();
+        }
+    };
+    let tool = |id: &str, name: &str, input: Value| {
+        json!({ "type": "assistant", "uuid": format!("a{id}"), "message": { "content":
+            [{ "type": "tool_use", "id": id, "name": name, "input": input }] } })
+    };
+    let result = |id: &str, result: Value| {
+        json!({ "type": "user", "uuid": format!("r{id}"), "toolUseResult": result, "message":
+            { "content": [{ "type": "tool_result", "tool_use_id": id, "content": "done" }] } })
+    };
+    write(&[
+        json!({ "type": "user", "uuid": "u1", "message": { "content": "Do both" } }),
+        tool("t1", "TaskCreate", json!({ "subject": "The tests" })),
+        result("t1", json!({ "task": { "id": "1" } })),
+    ]);
+    let event = json!({ "hook_event_name": "SessionStart", "source": "startup",
+                        "session_id": "s", "transcript_path": transcript });
+    let mut hook = home.kr(&["hook", "claude"]);
+    hook.env("KR_SESSION", &id).env_remove("CLAUDE_PID").env_remove("CLAUDE_CODE_ENTRYPOINT");
+    let mut hook = hook.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    hook.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+    assert!(hook.wait().unwrap().success());
+    let shown = || {
+        let older = json!({ "do": "older", "session": id, "before": 1u64 << 62, "limit": 50 });
+        call(&home, older, None)["items"].to_string()
+    };
+    until("the list of tasks is shown", || shown().contains("The tests"));
+
+    main.stop();
+    write(&[
+        json!({ "type": "assistant", "uuid": "a2", "message": { "content":
+            [{ "type": "text", "text": "Tests pass, now the docs" }] } }),
+        tool("t2", "TaskUpdate", json!({ "taskId": "1", "status": "completed" })),
+        result("t2", json!({ "success": true })),
+    ]);
+    let _main = Main::start(&home);
+    until("what was written meanwhile is shown", || shown().contains("Tests pass, now the docs"));
+}
+
 #[test]
 fn a_hook_never_holds_up_its_agent() {
     let home = Home::new("hook");
