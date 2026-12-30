@@ -66,11 +66,11 @@ jobs:
       # A test follows the account's own shell, which on a person's Mac is zsh.
       - if: runner.os == 'macOS'
         run: sudo chsh -s /bin/zsh "$USER"
-      # Tests of a list that the shell opens, of tmux panes and of pico do nothing where fzf, tmux or
-      # pico is missing. Linux only: a Mac has pico, and on the Intel one Homebrew builds the other two
-      # from source, which takes many minutes.
+      # Tests with a program do nothing where it is missing: fzf's list, tmux's panes, pico, and the
+      # start files of zsh and fish. Linux only: a Mac has zsh and pico, and on the Intel one Homebrew
+      # builds the others from source, which takes many minutes.
       - if: matrix.tests && runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf tmux alpine-pico
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf tmux alpine-pico zsh fish
       # Its first start on a new machine has taken longer than the tests wait for it.
       - if: matrix.do == 'test' && runner.os == 'Windows'
         shell: cmd
