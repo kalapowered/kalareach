@@ -7,8 +7,9 @@ use crate::api::{
     call::{Answer, Call},
 };
 use crate::contained::contained;
-use crate::life::asked;
+use crate::life::{TWICE, asked};
 use crate::{Level, Limits, Wrong, wasm};
+use std::collections::HashSet;
 use std::time::Instant;
 
 /// A plugin that is linked into `kr`, for a build that has no modules. Nothing limits its work or
@@ -73,7 +74,17 @@ impl Code {
     pub fn starts(&self, start: &Start, limits: &Limits) -> Result<Vec<Want>, Wrong> {
         let message = api::pack(start, &[]).map_err(|why| Wrong::Broke(why.to_string()))?;
         let left = Machine::new(self, limits)?.start(&message, &|| false)?;
-        left.sent.iter().map(|sent| Ok(asked(sent)?.1)).collect()
+        let mut open = HashSet::new();
+        let wants = left.sent.iter().map(|sent| {
+            let (number, want, _) = asked(sent)?;
+            match &want {
+                Want::Cancel { id } => drop(open.remove(id)),
+                _ if open.insert(number) => {}
+                _ => return Err(Wrong::Broke(TWICE.into())),
+            }
+            Ok(want)
+        });
+        wants.collect()
     }
 
     /// It has no instances, and only answers questions.
@@ -138,7 +149,8 @@ impl Machine {
     pub fn new(code: &Code, limits: &Limits) -> Result<Machine, Wrong> {
         match &code.0 {
             Kind::Module(module) => {
-                Ok(Machine::Module(Box::new(wasm::Machine::new(module, limits)?)))
+                let made = contained(|| wasm::Machine::new(module, limits))??;
+                Ok(Machine::Module(Box::new(made)))
             }
             Kind::Native { make, .. } => Ok(Machine::Native(Linked(Some(contained(make)?)))),
         }

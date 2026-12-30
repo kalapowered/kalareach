@@ -27,6 +27,7 @@ const DISK: Duration = Duration::from_secs(10);
 /// Looks at the disk, and requests over HTTP, that a plugin has at the same time.
 const AT_ONCE: usize = 16;
 const MANY: &str = "too many streams are open";
+pub const TWICE: &str = "it used a number twice";
 /// An answer can have this much on top of its bytes: a list, headers, the places of lines.
 const BESIDE: usize = 256 * 1024;
 
@@ -243,7 +244,7 @@ impl Life {
             return Ok(());
         }
         if self.open.contains_key(&id) {
-            return Err(Wrong::Broke("it used a number twice".into()));
+            return Err(Wrong::Broke(TWICE.into()));
         }
         let flood = self.bytes() + tail.len() > keeper.limits.waiting;
         if flood || self.open.len() >= keeper.limits.open {

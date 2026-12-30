@@ -78,35 +78,40 @@ impl Notes {
     }
 }
 
+/// The first message of a life.
+pub fn start(life: u32) -> Start {
+    let host = HostInfo {
+        os: Os::Linux,
+        version: life.to_string(),
+        root: String::new(),
+        program: String::new(),
+        home: String::new(),
+        uploads: String::new(),
+        own: String::new(),
+        config: Default::default(),
+        off: false,
+    };
+    let stand_in = api::stand_in::StandIn {
+        args: Vec::new(),
+        folders: Default::default(),
+        folder: String::new(),
+        session: None,
+        terminal: false,
+        env: Default::default(),
+        program: String::new(),
+        real: String::new(),
+        screen: String::new(),
+        proxy: None,
+        group: 0,
+    };
+    Start { host, role: Role::StandIn(stand_in), can: Vec::new() }
+}
+
 impl Host for Notes {
     fn start(&self, fresh: bool) -> (Start, Vec<u8>) {
         let life = self.kept.starts.fetch_add(1, Ordering::Relaxed) + 1;
-        let host = HostInfo {
-            os: Os::Linux,
-            version: life.to_string(),
-            root: String::new(),
-            program: String::new(),
-            home: String::new(),
-            uploads: String::new(),
-            own: String::new(),
-            config: Default::default(),
-            off: false,
-        };
-        let stand_in = api::stand_in::StandIn {
-            args: Vec::new(),
-            folders: Default::default(),
-            folder: String::new(),
-            session: None,
-            terminal: false,
-            env: Default::default(),
-            program: String::new(),
-            real: String::new(),
-            screen: String::new(),
-            proxy: None,
-            group: 0,
-        };
         let saved = if fresh { Vec::new() } else { self.kept.saved.lock().unwrap().clone() };
-        (Start { host, role: Role::StandIn(stand_in), can: Vec::new() }, saved)
+        (start(life), saved)
     }
 
     fn want(&self, asked: Asked, want: Want, tail: Vec<u8>) {

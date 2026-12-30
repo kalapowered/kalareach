@@ -51,6 +51,36 @@ impl Native for Small {
     }
 }
 
+/// It asks for two things under the same number, or takes the first one back before.
+struct Twice(bool);
+
+impl Native for Twice {
+    fn start(&mut self, _: &[u8]) -> Vec<Vec<u8>> {
+        let back = pack(&Request { id: 2, want: Want::Cancel { id: 1 } }, &[]).unwrap();
+        let back = if self.0 { vec![back] } else { Vec::new() };
+        [told(1, "one".into(), &[]), back, told(1, "two".into(), &[])].concat()
+    }
+
+    fn handle(&mut self, _: &[u8]) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+
+    fn logged(&mut self) -> Vec<(Level, String)> {
+        Vec::new()
+    }
+}
+
+/// The first look at a plugin finds what would end it in its first moment.
+#[test]
+fn a_number_that_is_used_twice_is_found_before_it_runs() {
+    let starts = |back| {
+        let code = Code::native(move || Box::new(Twice(back)), |_| Vec::new());
+        code.starts(&support::start(1), &limits()).map(|wants| wants.len())
+    };
+    assert_eq!(starts(false), Err(Wrong::Broke("it used a number twice".into())));
+    assert_eq!(starts(true), Ok(3));
+}
+
 #[test]
 fn one_that_is_linked_in_runs_like_a_module() {
     let make = || -> Box<dyn Native> {
