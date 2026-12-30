@@ -473,7 +473,12 @@ pub(crate) async fn deliver(shared: &Arc<Shared>) -> bool {
             heard
         });
     }
-    tries.join_all().await.contains(&true)
+    let mut heard = false;
+    // One is cancelled when the app closes, and has nothing to say then.
+    while let Some(done) = tries.join_next().await {
+        heard |= done.unwrap_or(false);
+    }
+    heard
 }
 
 /// Tells a computer of a removal and keeps what it said. True if it heard, and nothing if it
