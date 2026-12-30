@@ -85,6 +85,7 @@ import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
+import to.kala.reach.model.isAgent
 import to.kala.reach.model.troubleWords
 import to.kala.reach.ui.asks.PLAN
 import kotlinx.coroutines.delay
@@ -162,7 +163,10 @@ fun ItemView(
     asked: RunAsk? = null,
 ) {
     val p = kala
-    val open: (String) -> Unit = { url -> openLink(model, store.ref, url) }
+    // A path is written from where it was said: a shell may be in another folder by now. An agent
+    // names a folder only where it isn't its own, so there the one before says nothing.
+    val from = (item.what as? What.Ran)?.folder ?: before.takeUnless { store.session?.isAgent == true }
+    val open: (String) -> Unit = { url -> openLink(model, store.ref, url, from) }
     Box(Modifier.fillMaxWidth().padding(horizontal = Space.page)) {
         when (val what = item.what) {
             is What.Said -> if (what.held) Held(model, store, item.id, what.text, what.files) else {
@@ -241,8 +245,8 @@ fun ItemView(
 }
 
 /** A link of a reply or of a program's screen: a web page, or a file of the computer as its card opens it. */
-fun openLink(model: AppModel, ref: SessionRef, link: String) {
-    when (val target = linkTarget(link, model.session(ref)?.folder)) {
+fun openLink(model: AppModel, ref: SessionRef, link: String, from: String? = null) {
+    when (val target = linkTarget(link, from ?: model.session(ref)?.folder)) {
         is LinkTarget.Web -> openPage(model, ref, target.url)
         is LinkTarget.OnComputer -> {
             val extension = target.name.substringAfterLast('.', "").lowercase()
