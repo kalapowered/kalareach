@@ -7,7 +7,7 @@ mod find;
 pub use find::{command, follow, look_again, program, seen, usual_folders};
 
 use crate::paths;
-use crate::plugins::{self, Does, Plugin};
+use crate::plugins::{self, Plugin};
 use crate::shell;
 use crate::system::Program;
 use std::sync::Arc;
@@ -54,5 +54,5 @@ fn to_type(app: &Plugin) -> String {
 /// is only Python when it waits for what the person types.
 pub fn known(program: &Program) -> Option<Arc<Plugin>> {
     // `claude -p`, `node -e` and the like print and leave. Nobody talks to them.
-    plugins::for_command(&program.name).filter(|_| plugins::does(Does::Stay, program))
+    plugins::for_command(&program.name).filter(|_| plugins::stays(program))
 }

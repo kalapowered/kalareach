@@ -12,12 +12,9 @@ use std::sync::Arc;
 
 /// What may be asked of a program that runs with these arguments.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Does {
-    /// While it runs, the session is this program.
+enum Does {
     Stay,
-    /// It reads by itself what a person types, so its screen shows.
     Show,
-    /// It is there for the person alone, and never at work.
     Wait,
 }
 
@@ -51,17 +48,38 @@ pub fn is_pager(name: &str) -> bool {
 /// Has the person pick a line from a list, and doesn't filter one by itself.
 pub fn is_picker(program: &Program) -> bool {
     for_command(&program.name).is_some_and(|one| one.program.role == Some(Role::Picker))
-        && does(Does::Show, program)
+        && shows(program)
 }
 
-pub fn does(what: Does, program: &Program) -> bool {
+/// While it runs, the session is this program.
+pub fn stays(program: &Program) -> bool {
+    does(Does::Stay, program)
+}
+
+/// It reads by itself what a person types, so its screen shows.
+pub fn shows(program: &Program) -> bool {
+    does(Does::Show, program)
+}
+
+/// It is there for the person alone and never at work: a shell on another computer, a plain one as
+/// somebody else or in a container, a list to pick from. Whatever goes on there, it is the person
+/// that it listens to, also in a shell that turns nothing on that would say so.
+///
+/// macOS keeps the arguments of another person's program, such as `sudo`, to itself. Then the
+/// `line` that started it says them.
+pub fn waits(program: &Program, line: Option<&str>) -> bool {
+    if !program.args.is_empty() {
+        return does(Does::Wait, program);
+    }
+    let words = line.unwrap_or_default().split_whitespace().map(str::to_owned);
+    let words: Vec<String> = words.collect();
+    words
+        .split_first()
+        .is_some_and(|(first, rest)| *first == program.name && with_args(Does::Wait, first, rest))
+}
+
+fn does(what: Does, program: &Program) -> bool {
     with_args(what, &program.name, own_args(&program.path, &program.args))
-}
-
-/// The same for a program whose arguments the system keeps to itself: `line` started it.
-pub fn does_by_line(what: Does, name: &str, line: &str) -> bool {
-    let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
-    words.split_first().is_some_and(|(first, rest)| first == name && with_args(what, name, rest))
 }
 
 /// `args` are its own, without its name.
@@ -93,4 +111,42 @@ fn led(what: Does, command: &[String]) -> bool {
         return command[1..].iter().all(|arg| arg.starts_with('-'));
     }
     with_args(what, &name, own_args(path, command))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_as_somebody_else_or_somewhere_else_waits_for_the_person() {
+        let waits = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            let program = Program { pid: 1, name: args[0].clone(), path: "".into(), args };
+            super::waits(&program, None)
+        };
+        let shells = [
+            "sudo -s",
+            "sudo -iu root",
+            "sudo -u root bash",
+            "sudo su -",
+            "su bob",
+            "docker exec -it web sh",
+            "docker run -ti bash",
+            "kubectl exec -it web -- bash",
+        ];
+        for line in shells {
+            assert!(waits(line), "{line}");
+        }
+        let commands = [
+            "sudo make",
+            "sudo -u root sh deploy.sh",
+            "su --command=sleep",
+            "su -c id bob",
+            "docker exec web find /data -name sh",
+            "docker build .",
+        ];
+        for line in commands {
+            assert!(!waits(line), "{line}");
+        }
+    }
 }

@@ -78,7 +78,7 @@ fn started_by() -> Option<&'static str> {
 pub fn in_a_panel() -> bool {
     #[cfg(target_os = "linux")]
     return super::linux::above()
-        .find(|program| !super::is_shell(program.trim_start_matches('-')))
+        .find(|program| !crate::plugins::is_shell(program.trim_start_matches('-')))
         .is_some_and(|program| ["dolphin", "kate", "kdevelop"].contains(&program.as_str()));
     #[cfg(not(target_os = "linux"))]
     false

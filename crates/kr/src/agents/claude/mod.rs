@@ -232,14 +232,3 @@ pub fn hook_behind(cx: &Cx, hook: Hook) {
 fn gone() -> Got {
     no(Why::Gone, "Claude Code isn't there any more.")
 }
-
-/// A `claude` that prints something and leaves, such as `claude -p` in a script. Nobody talks to
-/// it, so it is a command like any other.
-pub fn prints_only(program: &Program) -> bool {
-    const FLAGS: [&str; 6] = ["-p", "--print", "-v", "--version", "-h", "--help"];
-    const COMMANDS: [&str; 7] =
-        ["mcp", "update", "doctor", "install", "plugin", "auth", "setup-token"];
-    let mut args = program.args.iter().skip(1).take_while(|arg| *arg != "--");
-    let command = program.args.get(1).is_some_and(|first| COMMANDS.contains(&first.as_str()));
-    command || args.any(|arg| FLAGS.contains(&arg.as_str()))
-}

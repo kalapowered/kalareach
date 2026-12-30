@@ -10,6 +10,7 @@ use super::{Shell, Unrun, asks_for_more, run};
 use crate::agents::{self, quoter};
 use crate::hold::{Closed, TypedIf};
 use crate::hub::{Cx, Done};
+use crate::plugins;
 use crate::shell::set_aside;
 use crate::system;
 use crate::term::View;

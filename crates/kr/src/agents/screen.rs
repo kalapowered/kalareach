@@ -9,13 +9,13 @@ pub mod text;
 mod way;
 
 use crate::agents::{
-    self, NAME_THE_FILE, button, choice, codex, fill, pick, plain, quoter, typed, unnamed,
+    self, NAME_THE_FILE, button, codex, fill, pick, plain, quoter, typed, unnamed,
 };
 use crate::hub::{Cx, Done};
 use crate::plugins::{self, Plugin};
 use crate::system;
 use crate::term::{Mark, Marked, View, key_bytes};
-use kr_wire::{Got, PaletteCommand, SessionKind, Spot, When, Why};
+use kr_wire::{Got, PaletteCommand, PickChoice, SessionKind, Spot, When, Why};
 use reopen::{Arrival, Leaving, Opening, Reopen, Step};
 use std::io::Read as _;
 use std::sync::Arc;
@@ -818,7 +818,12 @@ fn own(plugin: &Arc<Plugin>) -> impl Iterator<Item = PaletteCommand> {
         let id = format!("{}/{}", plugin.id, own.id);
         match (&own.pick, &own.ask) {
             (Some(choices), _) => {
-                let choices = choices.iter().map(|value| choice(value)).collect();
+                let choices = choices.iter().cloned().map(|one| PickChoice {
+                    id: one.id,
+                    name: one.name,
+                    detail: one.detail,
+                });
+                let choices = choices.collect();
                 pick(&id, &own.name, &own.hint, &own.icon, choices)
             }
             (None, Some(ask)) => fill(&id, &own.name, &own.hint, &own.icon, ask),

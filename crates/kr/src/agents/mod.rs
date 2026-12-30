@@ -38,8 +38,8 @@ pub use typing::{
 };
 
 use crate::hub::{Cx, Done, Hook, InFront};
-use crate::plugins::module;
-use crate::system::{self, Program};
+use crate::plugins::{self, module};
+use crate::system::Program;
 use crate::term::{Marked, View};
 use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
 use tokio::time::Instant;
@@ -313,21 +313,8 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool, shell: u32) ->
 
 /// The module of a program that is read from its screen alone, if a phone can use it.
 pub fn from_screen(program: &Program, full_screen: bool) -> Option<Front> {
-    let shows = full_screen || plugins::does(Does::Show, program);
+    let shows = full_screen || plugins::shows(program);
     shows.then(|| Front::Screen(Box::new(Screen::new(program.pid, &program.name))))
-}
-
-/// There for the person alone, such as a shell on another computer, a plain one as somebody else or
-/// in a container, or a list to pick from. Whatever goes on there, it is the person that it listens
-/// to, also in a shell that turns nothing on that would say so.
-///
-/// macOS keeps the arguments of another person's program, such as `sudo`, to itself. Then the
-/// `line` that started it says them.
-pub fn waits_on_the_person(program: &Program, line: Option<&str>) -> bool {
-    if program.args.is_empty() {
-        return plugins::does_by_line(Does::Wait, &program.name, line.unwrap_or_default());
-    }
-    plugins::does(Does::Wait, program)
 }
 
 /// A button that runs when it is tapped.
@@ -379,42 +366,4 @@ pub fn no(why: Why, text: &str) -> Got {
 
 pub fn not_now() -> Got {
     no(Why::NotNow, "That doesn't work in this program.")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_shell_as_somebody_else_or_somewhere_else_waits_for_the_person() {
-        let waits = |line: &str| {
-            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
-            let program = Program { pid: 1, name: args[0].clone(), path: "".into(), args };
-            waits_on_the_person(&program, None)
-        };
-        let shells = [
-            "sudo -s",
-            "sudo -iu root",
-            "sudo -u root bash",
-            "sudo su -",
-            "su bob",
-            "docker exec -it web sh",
-            "docker run -ti bash",
-            "kubectl exec -it web -- bash",
-        ];
-        for line in shells {
-            assert!(waits(line), "{line}");
-        }
-        let commands = [
-            "sudo make",
-            "sudo -u root sh deploy.sh",
-            "su --command=sleep",
-            "su -c id bob",
-            "docker exec web find /data -name sh",
-            "docker build .",
-        ];
-        for line in commands {
-            assert!(!waits(line), "{line}");
-        }
-    }
 }

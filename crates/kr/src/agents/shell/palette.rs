@@ -30,7 +30,7 @@ pub fn prompt(
             let id = format!("start/{}", app.id);
             let hint = apps::command(&app.id).unwrap_or_else(|| app.id.clone());
             let start = format!("Start {}", app.name);
-            match (&app.pick, &app.ask) {
+            match (&app.start.pick, &app.start.ask) {
                 // Its choices say what it does, such as `docker ps`.
                 (Some(choices), _) => {
                     let choices = choices.iter().map(|value| choice(value)).collect();

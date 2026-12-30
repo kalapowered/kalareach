@@ -21,7 +21,7 @@ mod old;
 
 pub use file::Plugin;
 pub use keys::bytes as key_bytes;
-pub use known::{Does, called, does, does_by_line, in_package, is_pager, is_picker, is_shell};
+pub use known::{called, in_package, is_pager, is_picker, is_shell, shows, stays, waits};
 
 use crate::{paths, update};
 use kr_plugin_api::Os;

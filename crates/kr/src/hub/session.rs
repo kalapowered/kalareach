@@ -14,11 +14,12 @@ use crate::agents::{self, Front, Shell};
 use crate::change::Files;
 use crate::hold::{self, Client, Desk, News};
 use crate::paths;
-use crate::plugins::module;
+use crate::plugins::{self, module};
 use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_hold::holder::{WINDOW_DUE, stops};
 use kr_plugin_api::Wish;
+use kr_plugin_api::manifest::Where;
 use kr_vt::names_secret;
 use kr_wire::{
     Ask, AskWhat, Got, InstalledApp, Item, PaletteCommand, ScreenText, Secret, Session,
@@ -686,6 +687,9 @@ impl Cx {
     }
 }
 
+/// How long a program may take to read what is typed for it.
+const TAKES: Duration = Duration::from_secs(5);
+
 /// The emulator's answer to a program that asks what terminal this is.
 const WHAT_WE_ARE: &[u8] = b"\x1b[?6c";
 
@@ -1058,7 +1062,11 @@ impl Task {
 
     fn is_agent(&self) -> bool {
         self.over.is_some()
-            && self.program.as_ref().and_then(agents::apps::known).is_some_and(|app| app.agent)
+            && self
+                .program
+                .as_ref()
+                .and_then(agents::apps::known)
+                .is_some_and(|app| app.program.agent)
     }
 
     /// `kr open` is in front.
@@ -1756,7 +1764,7 @@ impl Task {
         }
         // What the question led to runs before the prompt: an update, an editor.
         let modes = system::modes(&self.tty);
-        let panes = |name| plugins::for_command(name).is_some_and(|one| one.program.panes);
+        let panes = |name: &str| plugins::for_command(name).is_some_and(|one| one.program.panes);
         let prompts = |name: &str| plugins::is_shell(name) || panes(name);
         let runs = self.program.as_ref().is_some_and(|program| !prompts(&program.name))
             || modes.is_some_and(|now| now.lines)
@@ -2019,7 +2027,7 @@ impl Task {
             || self.shows_another()
             || self.program.as_ref().is_some_and(|program| {
                 let line = self.command.as_ref().map(|command| command.line.as_str());
-                agents::waits_on_the_person(program, line)
+                plugins::waits(program, line)
             })
             || (self.program.is_some() && self.full_screen);
         if waits_for_person {
@@ -2068,7 +2076,7 @@ impl Task {
             _ => self.own_shell(),
         };
         let kind = match known {
-            Some(app) if app.agent => SessionKind::Agent,
+            Some(app) if app.program.agent => SessionKind::Agent,
             _ if let Some(Front::Plugin(plugin)) = &self.over => plugin.kind(),
             _ if self.view.full_screen() => SessionKind::Screen,
             // Also one that never takes the whole screen, as git's pager doesn't: its module may
