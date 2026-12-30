@@ -261,10 +261,15 @@ pub fn reply(wanted: &Wanted, answer: &Answer) -> Option<Send> {
         (Wanted::Form(keys), Answer::Replies { replies }) => {
             let mut answer = Map::new();
             for (key, kind) in keys {
-                if let Some(value) =
-                    replies.iter().find(|r| &r.question == key).and_then(|r| value(kind, r))
-                {
-                    answer.insert(key.clone(), value);
+                let Some(reply) = replies.iter().find(|r| &r.question == key) else { continue };
+                match value(kind, reply) {
+                    Some(value) => {
+                        answer.insert(key.clone(), value);
+                    }
+                    // Something was said that isn't a number: no answer at all, so that the
+                    // question stays.
+                    None if !reply.choices.is_empty() || reply.text.is_some() => return None,
+                    None => {}
                 }
             }
             Some(Send::Form(json!({ "answer": answer })))
@@ -339,6 +344,19 @@ mod tests {
         };
         assert_eq!(body, json!({ "answer": { "q0": "Pear" } }));
         assert_eq!(words(&body["answer"]), "Pear");
+        // What isn't a number answers nothing, and the question stays.
+        let number = json!({ "fields": [{ "key": "n", "title": "How many", "type": "number" }] });
+        let (_, wanted) = form(&number);
+        let typed = |text: &str| Answer::Replies {
+            replies: vec![QuestionReply {
+                question: "n".into(),
+                choices: Vec::new(),
+                text: Some(text.into()),
+            }],
+        };
+        assert!(reply(&wanted, &typed("1,5")).is_none());
+        assert!(reply(&wanted, &typed("  ")).is_none());
+        assert!(reply(&wanted, &typed("1.5")).is_some());
     }
 
     #[test]
