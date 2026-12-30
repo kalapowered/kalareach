@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The line between the two halves of a plugin: the one here, and the one that stands in for the
+//! program in the terminal.
+
+use super::Follower;
+use crate::plugins::Module;
+use crate::{stand_in, system};
+use kr_engine::{Asked, Stream};
+use kr_plugin_api::Error;
+
+/// What finds the stand-in of this process, if it has one.
+pub fn stand_in(module: &Module, program: &system::Program) -> Option<u32> {
+    let rules = module.manifest.stand_in.as_ref()?;
+    stand_in::of(&rules.command, program)
+}
+
+impl Follower {
+    pub fn joins(&self, asked: Asked) {
+        let (module, pid) = (self.module.clone(), self.process.pid);
+        self.runtime.spawn(async move {
+            // The program itself may have come in the place of the stand-in, as the same process.
+            let whose = || stand_in(&module, &system::process(pid)?);
+            let command = module.manifest.stand_in.as_ref().map(|rules| rules.command.as_str());
+            if let (Some(command), Some(group)) = (command, whose())
+                && let Some((reads, writes)) = stand_in::join(command, group).await
+            {
+                return asked.stream(Stream::new(Box::new(reads), Some(Box::new(writes))));
+            }
+            match whose() {
+                Some(_) => asked.failed(Error::Failed, "the one in the terminal doesn't answer"),
+                None => asked.failed(Error::Gone, "nothing stands in for this program"),
+            }
+        });
+    }
+}

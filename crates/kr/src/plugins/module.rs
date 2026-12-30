@@ -79,10 +79,6 @@ pub fn with_id(id: &str) -> Option<Arc<Module>> {
 /// What a plugin's program serves on this computer: whatever this process and all below it listen
 /// on.
 pub fn serves(pid: u32) -> Option<Local> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .ok()?;
+    let client = crate::web::to_program().ok()?;
     Some(Local::new(client, move |port| system::ports_of(pid).contains(&port)))
 }

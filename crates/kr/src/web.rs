@@ -13,17 +13,27 @@ const SILENCE: Duration = Duration::from_secs(30);
 /// For a server of ours on this machine: plain HTTP, so no certificates, and no proxy of the
 /// person's in between.
 pub fn local() -> anyhow::Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
-        .tls_backend_preconfigured(tls(rustls::RootCertStore::empty())?)
-        .no_proxy()
+    Ok(here()?
         // What is on this machine stays on it.
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             let here =
                 matches!(attempt.url().host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
             if here && attempt.previous().len() <= 3 { attempt.follow() } else { attempt.stop() }
         }))
-        .connect_timeout(Duration::from_secs(5))
         .build()?)
+}
+
+/// For a plugin that speaks to its own program. It follows nothing, because the next server may be
+/// somebody else's.
+pub fn to_program() -> anyhow::Result<reqwest::Client> {
+    Ok(here()?.redirect(reqwest::redirect::Policy::none()).build()?)
+}
+
+fn here() -> anyhow::Result<reqwest::ClientBuilder> {
+    Ok(reqwest::Client::builder()
+        .tls_backend_preconfigured(tls(rustls::RootCertStore::empty())?)
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(5)))
 }
 
 /// The title of the page that a web app on this machine serves, if it serves a page that has one.

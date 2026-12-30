@@ -43,7 +43,7 @@ impl Cx {
     pub fn in_front(&self, module: &Arc<Module>, program: &Program, shell: u32) -> InFront {
         let front = self.info().map(|info| info.front).unwrap_or_default();
         InFront {
-            follower: self.follower(module, process(program), Some(front), shell),
+            follower: self.follower(module, process(module, program), Some(front), shell),
             plain: Box::new(Screen::new(program.pid, &program.name)),
             sent: None,
             due: None,

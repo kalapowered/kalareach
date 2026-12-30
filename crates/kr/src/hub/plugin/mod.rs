@@ -8,6 +8,7 @@
 //! - `wants.rs`: what is done with that.
 //! - `front.rs`: the instance of the program that has the terminal.
 //! - `people.rs`: what persons want from it.
+//! - `join.rs`: the way to the half of a plugin that runs in the terminal.
 //! - `asking.rs`, `card.rs`, `hooks.rs`, `messages.rs`, `screen.rs`, `typing.rs`: one matter each.
 //! - `talk.rs`: a plugin's words for what phones see, and the other way round.
 
@@ -16,6 +17,7 @@ mod card;
 mod front;
 mod hooks;
 mod host;
+mod join;
 mod messages;
 mod people;
 mod screen;
@@ -278,8 +280,8 @@ pub fn reads(tty: &str) -> Option<api::Reads> {
     })
 }
 
-/// A process, as a plugin is told of it.
-fn process(program: &system::Program) -> api::Process {
+/// A process, as this plugin is told of it.
+fn process(module: &Module, program: &system::Program) -> api::Process {
     let folder = system::folder_of(program.pid);
     api::Process {
         pid: program.pid,
@@ -290,7 +292,7 @@ fn process(program: &system::Program) -> api::Process {
         args: program.args.clone(),
         folder: folder.map(|folder| folder.to_string_lossy().into_owned()),
         elsewhere: false,
-        stand_in: false,
+        stand_in: join::stand_in(module, program).is_some(),
     }
 }
 

@@ -127,6 +127,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
             asked.done();
         }
         Want::Process { pid } => follower.look_up(pid, asked),
+        Want::Join => follower.joins(asked),
         Want::Links { text } => {
             // A bare address names only the port, and changes no card.
             let bare = text.strip_prefix("http://localhost:").and_then(|port| port.parse().ok());
@@ -185,12 +186,13 @@ impl Follower {
     fn look_up(self: &Arc<Self>, pid: u32, asked: Asked) {
         let mut ours = vec![self.process.pid];
         ours.extend(self.state().also.iter());
+        let module = self.module.clone();
         self.runtime.spawn_blocking(move || {
             if !ours.contains(&pid) && !ours.iter().any(|of| system::below(*of).contains(&pid)) {
                 return asked.failed(Error::NotAllowed, "not a process of its program");
             }
             let found = system::process(pid).filter(|_| system::alive(pid));
-            let process = found.map(|program| process(&program));
+            let process = found.map(|program| process(&module, &program));
             asked.reply(Reply::Process { process }, Vec::new());
         });
     }
