@@ -36,7 +36,14 @@ impl Host for Terminal {
             proxy: None,
             group: 1,
         };
-        (Start { host: module::host(), role: Role::StandIn(about), can: Vec::new() }, Vec::new())
+        (
+            Start {
+                host: module::host(Default::default()),
+                role: Role::StandIn(about),
+                can: Vec::new(),
+            },
+            Vec::new(),
+        )
     }
 
     fn want(&self, asked: Asked, want: Want, tail: Vec<u8>) {
