@@ -30,11 +30,11 @@ fn read(file: &Path) -> io::Result<Settings> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Settings::default()),
         json => json?,
     };
-    Ok(serde_json::from_slice(&json).unwrap_or_else(|error| {
+    serde_json::from_slice(&json).or_else(|error| {
         tracing::warn!("the settings are damaged, so they are the usual ones again: {error}");
-        let _ = std::fs::rename(file, file.with_extension("bad"));
-        Settings::default()
-    }))
+        std::fs::rename(file, file.with_extension("bad"))?;
+        Ok(Settings::default())
+    })
 }
 
 pub fn change(change: impl FnOnce(&mut Settings)) -> io::Result<()> {
