@@ -1948,8 +1948,9 @@ async fn a_line_waits_for_the_command_that_runs() {
     shell.over("echo on-the-way").await;
 
     // Two lines while a command runs that reads nothing: both wait, and then run in their order.
-    shell.say("sleep 7", Vec::new());
-    wait("sleep runs", || working("sleep 7")).await;
+    let reads_nothing = "printf Loading; sleep 7; echo ' files'";
+    shell.say(reads_nothing, Vec::new());
+    wait("it runs", || working(reads_nothing)).await;
     shell.say("echo fi''rst-2", Vec::new());
     shell.say("echo second", Vec::new());
     wait("they wait", || {
@@ -1961,6 +1962,8 @@ async fn a_line_waits_for_the_command_that_runs() {
     assert_eq!(first.output.trim(), "first-2");
     let second = shell.done("echo second").await;
     assert_eq!(second.output.trim(), "second");
+    // The terminal showed the line at once, but it is no output of the command that didn't read it.
+    assert_eq!(shell.done(reads_nothing).await.output, "Loading files");
     // The command took the place of the row that waited.
     assert!(first.id.starts_with("line-") && second.id.starts_with("line-"), "{}", first.id);
     let titles: Vec<String> = shell
@@ -1973,7 +1976,7 @@ async fn a_line_waits_for_the_command_that_runs() {
         .collect::<std::collections::BTreeMap<_, _>>()
         .into_values()
         .collect();
-    assert_eq!(titles[2..], ["sleep 7", "echo fi''rst-2", "echo second"]);
+    assert_eq!(titles[2..], [reads_nothing, "echo fi''rst-2", "echo second"]);
     shell.over("echo second").await;
 
     // The shell's own wait, with no program in front: the shell takes the line at its next prompt,

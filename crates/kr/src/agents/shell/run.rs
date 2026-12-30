@@ -59,6 +59,21 @@ impl Output {
         }
     }
 
+    /// Takes out as much of a line's echo as stands right where the output had come to. The first line
+    /// of it may be all that was typed. Anywhere further on, the same words may be the program's own.
+    fn take_out(&mut self, from: usize, echo: &[u8]) {
+        let mut end = from;
+        for line in echo.split_inclusive(|&byte| byte == b'\n').filter(|line| line.len() > 2) {
+            if !self.raw.get(end..).is_some_and(|rest| rest.starts_with(line)) {
+                break;
+            }
+            end += line.len();
+        }
+        if end > from {
+            self.raw.drain(from..end);
+        }
+    }
+
     /// A full-screen program came, or went by the switch back or by a reset. The switch is kept, in
     /// its usual spelling and whole however it arrived, so that what is kept reads as it showed.
     fn draws(&mut self, drawing: bool, reset: bool) {
@@ -109,6 +124,29 @@ impl Output {
     }
 }
 
+/// What the terminal shows of keys that nothing has read yet.
+fn echoed(keys: &[u8]) -> Vec<u8> {
+    let mut shown = Vec::with_capacity(keys.len() + 1);
+    for &key in keys {
+        match key {
+            b'\r' | b'\n' => shown.extend(b"\r\n"),
+            b'\t' => shown.push(key),
+            0..b' ' | 0x7f => shown.extend([b'^', key ^ 0x40]),
+            _ => shown.push(key),
+        }
+    }
+    shown
+}
+
+/// What the terminal shows of a line that the program is being offered.
+struct Echo {
+    /// How long the output was before.
+    from: usize,
+    bytes: Vec<u8>,
+    /// The item waits until it is known what came of the line.
+    waits: bool,
+}
+
 pub struct Command {
     pub id: String,
     pub title: String,
@@ -127,6 +165,7 @@ pub struct Command {
     /// Something is asked in the line now, and a card shows it.
     waits: bool,
     pub output: Output,
+    echo: Option<Echo>,
     /// What still comes is the shell's own.
     over: bool,
     /// Bytes printed since the output was last searched for addresses.
@@ -158,6 +197,7 @@ impl Command {
             fresh: output.raw.len(),
             unshown: None,
             output,
+            echo: None,
             over: false,
             preview: None,
             state: RunState::Running,
@@ -289,6 +329,9 @@ impl Run {
                 if command.state != RunState::Running {
                     break;
                 }
+                if command.echo.as_ref().is_some_and(|echo| echo.waits) {
+                    continue;
+                }
                 // A turn with nothing to do doesn't make the next output wait.
                 if command.fresh > 0 || command.unshown.is_some() {
                     looked = Some(Instant::now());
@@ -358,6 +401,33 @@ impl Run {
         if !command.hidden() {
             self.changed.notify_one();
         }
+    }
+
+    /// The program is being offered a line with these keys. The terminal shows them at once, also
+    /// when the program never reads them, and then they are no output of the command.
+    pub fn offers(&self, keys: &[u8]) {
+        let mut command = self.command();
+        let from = command.output.raw.len();
+        command.echo = Some(Echo { from, bytes: echoed(keys), waits: true });
+    }
+
+    /// What came of the line isn't known yet, and the output shows meanwhile.
+    pub fn still_offers(&self) {
+        if let Some(echo) = &mut self.command().echo {
+            echo.waits = false;
+        }
+        self.changed.notify_one();
+    }
+
+    /// `left`: the program didn't read the line, and it was taken back.
+    pub fn offered(&self, left: bool) {
+        let mut command = self.command();
+        let Some(echo) = command.echo.take() else { return };
+        if left {
+            command.output.take_out(echo.from, &echo.bytes);
+            command.unshown.get_or_insert_with(now);
+        }
+        self.changed.notify_one();
     }
 
     pub fn draws(&self, drawing: bool, reset: bool) {

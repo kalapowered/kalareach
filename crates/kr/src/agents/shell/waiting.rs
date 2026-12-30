@@ -199,6 +199,9 @@ impl Shell {
         let typed = agents::with_files(&line.text, &line.files, quoter(&self.reads()));
         let typed = typed.trim().to_owned();
         let (id, taken_back) = (line.id.clone(), self.waiting.taken_back);
+        if let Some(run) = &self.run {
+            run.offers(&bytes);
+        }
         self.waiting.offered = Some(Offered { line, typed, reader, taken_back, shown, ran: false });
         let cx = cx.clone();
         tokio::spawn(async move {
@@ -235,6 +238,9 @@ impl Shell {
             return;
         }
         if matches!(told, Told::Slow) {
+            if let Some(run) = &self.run {
+                run.still_offers();
+            }
             return self.show_offered(cx);
         }
         let Some(offered) = self.waiting.offered.take() else { return };
@@ -248,6 +254,9 @@ impl Shell {
             _ if offered.ran => Told::Read { late: false },
             told => told,
         };
+        if let Some(run) = &self.run {
+            run.offered(matches!(told, Told::Left));
+        }
         // It was offered to the shell itself as the command began, and a program has taken the
         // shell's place since: that one may read it.
         if matches!(told, Told::Left)
