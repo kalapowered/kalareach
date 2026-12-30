@@ -2,7 +2,9 @@
 # Written by kr, which replaces this file: changes here are lost.
 # Sourced from conf.d/kalareach.fish. It does nothing when kr is gone.
 
-if test -x @ROOT@/bin/kr
+# Not for a root shell that kept this person's home (sudo -E, and sudo on a Mac), which reads these
+# too.
+if test -x @ROOT@/bin/kr; and test -O @ROOT@
     contains -- @ROOT@/bin $PATH
     or set -gx PATH @ROOT@/bin $PATH
     # A shell that was given a command runs that, in the terminal it was opened in. fish says so

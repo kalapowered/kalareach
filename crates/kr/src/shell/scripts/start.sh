@@ -4,7 +4,7 @@
 
 if [ -n "${BASH_VERSION-}" ] && ! shopt -qo posix; then
   . @ROOT@/shell/start.bash
-elif [ -x @ROOT@/bin/kr ]; then
+elif [ -x @ROOT@/bin/kr ] && [ -O @ROOT@ ]; then
   # Plain sh gets the command, but no session of its own.
   case ":$PATH:" in
     *:@ROOT@/bin:*) ;;

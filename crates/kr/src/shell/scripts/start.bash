@@ -2,7 +2,9 @@
 # Written by kr, which replaces this file: changes here are lost.
 # Sourced at the top of .bashrc (and of the login file). It does nothing when kr is gone.
 
-if [ -x @ROOT@/bin/kr ]; then
+# Not for a root shell that kept this person's home (sudo -E, and sudo on a Mac), which reads these
+# too. (Git Bash says nothing useful about who owns a folder.)
+if [ -x @ROOT@/bin/kr ] && [[ -O @ROOT@ || $OSTYPE == msys ]]; then
   case ":$PATH:" in
     *:@ROOT@/bin:*) ;;
     *) PATH=@ROOT@/bin:$PATH ;;

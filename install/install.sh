@@ -12,6 +12,17 @@ set -eu
 
 # Everything is in one function, so a script that arrived only in part runs nothing.
 install_kalareach() {
+    [ -n "${HOME:-}" ] || stop "Set HOME to your home folder and run this again."
+    # As after sudo on a Mac: what root writes into another's home, that person can't use. (Every
+    # shell that runs this has -O, though POSIX leaves it out.)
+    if [ "$(id -u)" = 0 ]; then
+        for folder in "$HOME" "${KR_HOME:-$HOME/.kalareach}"; do
+            # shellcheck disable=SC3067
+            [ ! -e "$folder" ] || [ -O "$folder" ] ||
+                stop "$folder belongs to somebody else. Run this without sudo."
+        done
+    fi
+
     # Installed already: from here on only what the release keys signed gets in, so kr looks for
     # itself. A kr that doesn't run, or one built from source, is replaced below.
     installed=${KR_HOME:-$HOME/.kalareach}/bin/kr
@@ -28,7 +39,6 @@ install_kalareach() {
             ;;
     esac
     downloads=${KR_DOWNLOADS:-https://reach.kala.to/dl}
-    [ -n "${HOME:-}" ] || stop "Set HOME to your home folder and run this again."
 
     case $(uname -s) in
         Linux) os=linux ;;
