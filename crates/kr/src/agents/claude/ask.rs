@@ -3,7 +3,7 @@
 //! What Claude Code waits for, and what its hook prints when a person has decided.
 
 use super::text::short;
-use super::tools;
+use super::{screen, tools};
 use crate::change::{self, Files};
 use kr_wire::{Answer, AskWhat, Choice, Question};
 use serde_json::{Value, json};
@@ -79,6 +79,53 @@ pub fn what(tool: &str, input: &Value, suggestions: &Value) -> AskWhat {
         _ => always(suggestions),
     };
     AskWhat::Permission { title, detail, why, diff, always }
+}
+
+/// Whether the desk may show a reason beside this request that only its screen tells.
+pub fn has_reason(event: &Value) -> bool {
+    !matches!(event["tool_name"].as_str(), Some("AskUserQuestion" | "ExitPlanMode"))
+}
+
+/// What the desk's dialog for this call says about why Claude Code asks. Empty where that is
+/// nothing, and `None` where the dialog isn't there to be read.
+pub fn reason(rows: &[String], tool: &str, input: &Value) -> Option<String> {
+    let field = |key: &str| input[key].as_str().unwrap_or_default();
+    let name = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
+    // What tells this call's dialog from the one for another call.
+    let (words, file) = match tool {
+        "Bash" | "PowerShell" => (field("command").to_owned(), false),
+        "WebFetch" => (field("url").to_owned(), false),
+        "Read" => (name(field("file_path")), false),
+        "Edit" | "Write" => (name(field("file_path")), true),
+        "NotebookEdit" => (name(field("notebook_path")), true),
+        // "Use probe" for `mcp__probe__deploy_it` is headed "probe — Deploy It Tool".
+        _ => (tool.rsplit("__").next().unwrap_or_default().replace(['_', '-'], ""), false),
+    };
+    let words = words.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase);
+    let words: Vec<char> = words.collect();
+    // By its end: a dialog that is too tall has lost its top.
+    let words: String = words[words.len().saturating_sub(60)..].iter().collect();
+    screen::asks_about(rows, &words).then(|| screen::reason(rows, file)).flatten()
+}
+
+/// Why this is asked, for the card. `read` is what the desk's dialog said, if it could be read.
+pub fn why(event: &Value, read: Option<&str>) -> Option<String> {
+    if let Some(read) = read.filter(|read| !read.is_empty()) {
+        return Some(read.to_owned());
+    }
+    // With an ordinary question come the ways to say "and don't ask again". Without that list, a
+    // hook or a rule of the person's wants this asked. An empty one is Claude Code's own caution.
+    let missing = has_reason(event)
+        && match event["permission_suggestions"].as_array() {
+            None => true,
+            Some(ways) => ways.is_empty() && read.is_none(),
+        };
+    // Nor does the desk while a subagent in the background waits for a phone.
+    let says = match event["agent_id"].is_string() {
+        true => "A hook, a rule or a check of Claude Code wants this asked. It doesn't say why.",
+        false => "The computer shows why it asks.",
+    };
+    missing.then(|| says.to_owned())
 }
 
 /// The files that a tool would change, for one that works in the folder `from`.
@@ -321,6 +368,28 @@ mod tests {
         assert_eq!(title(input), "Run a command outside the sandbox");
         let input = json!({ "command": "make", "dangerouslyDisableSandbox": false });
         assert_eq!(title(input), "Run a command");
+    }
+
+    #[test]
+    fn says_that_there_is_a_reason_where_it_cannot_be_read() {
+        let ask = |ways: Value| {
+            let mut event = json!({ "tool_name": "Bash", "tool_input": { "command": "make" } });
+            if !ways.is_null() {
+                event["permission_suggestions"] = ways;
+            }
+            event
+        };
+        let there = Some("The computer shows why it asks.".to_owned());
+        assert_eq!(why(&ask(Value::Null), None), there);
+        assert_eq!(why(&ask(Value::Null), Some("")), there);
+        assert_eq!(why(&ask(Value::Null), Some("It is live.")).as_deref(), Some("It is live."));
+        assert_eq!(why(&ask(json!([])), None), there);
+        assert_eq!(why(&ask(json!([])), Some("")), None);
+        assert_eq!(why(&ask(json!([{ "type": "addRules" }])), None), None);
+        assert_eq!(why(&json!({ "tool_name": "AskUserQuestion" }), None), None);
+        let mut subagent = ask(Value::Null);
+        subagent["agent_id"] = "a1".into();
+        assert!(why(&subagent, None).unwrap().ends_with("It doesn't say why."));
     }
 
     #[test]

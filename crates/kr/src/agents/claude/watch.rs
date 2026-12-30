@@ -123,6 +123,7 @@ impl Follow {
 
     /// Puts whatever waits for a key on the phone, if no hook and no ask of ours says what it is.
     pub(super) fn look_for_dialog(&mut self) {
+        self.look_for_reasons();
         // While we type, for a message or a picker, what is on the screen is our doing.
         let Ok(_free) = self.keyboard.try_lock() else { return };
         let trusting = self.trust.as_ref().is_some_and(|open| !open.is_closed());

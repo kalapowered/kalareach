@@ -6,14 +6,15 @@
 //! A person only ever allows what they saw. So the id that the phones know says what is shown as
 //! well as which hook asks: a question that reads differently is another question.
 
-use super::ask;
 use super::follow::{Follow, Msg};
+use super::text::short;
+use super::{Screen, ask};
 use crate::hub::{AskTicket, Cx, HookReply, Reply, now};
 use data_encoding::HEXLOWER;
 use kr_wire::{Answer, Ask, AskWhat, What};
 use serde_json::Value;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep};
 
 /// A question of a subagent waits a moment for the desk, if somebody typed there this recently.
@@ -21,6 +22,12 @@ const AT_DESK: u64 = 120_000;
 /// How long it waits for a key: as long as a push does for somebody who is there.
 const LEAVES: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_millis(200);
+/// How long the desk's dialog for a question may take to be drawn. Well before what waits on the
+/// screen for a key gets a card of its own.
+const DRAWN: Duration = Duration::from_millis(700);
+const SOON: Duration = Duration::from_millis(30);
+/// The most of a reason that a card shows.
+const REASON: usize = 2000;
 
 /// An ask that waits.
 pub struct Open {
@@ -33,14 +40,23 @@ pub struct Open {
     item: String,
     title: String,
     detail: String,
-    /// Tells its task that it was decided without us, with what was decided if that is known.
-    settle: Option<oneshot::Sender<Option<String>>>,
+    /// Whether the desk's dialog said why Claude Code asks, or that there is no reason.
+    read: bool,
+    /// Tells its task what became of it. Gone once it was decided.
+    news: Option<mpsc::UnboundedSender<News>>,
+}
+
+enum News {
+    /// It was decided without us, with what was decided if that is known.
+    Over(Option<String>),
+    /// The desk says why Claude Code asks, which the card doesn't have.
+    Why(String),
 }
 
 impl Open {
     fn settle(&mut self, how: Option<&str>) {
-        if let Some(settle) = self.settle.take() {
-            let _ = settle.send(how.map(str::to_owned));
+        if let Some(news) = self.news.take() {
+            let _ = news.send(News::Over(how.map(str::to_owned)));
         }
     }
 }
@@ -58,7 +74,27 @@ impl Follow {
             tokio::spawn(unless_at_desk(cx, desk.typed, me, from, event.clone(), hook));
             return;
         }
-        self.ask_phones(from, event, hook);
+        if !ask::has_reason(event) {
+            self.ask_phones(from, event, hook);
+            return;
+        }
+        let (screen, me) = (self.screen.clone(), self.me.clone());
+        tokio::spawn(with_reason(screen, me, from, event.clone(), hook));
+    }
+
+    /// The desk shows one question at a time, so why it asks the others comes to light later.
+    pub(super) fn look_for_reasons(&mut self) {
+        if self.asks.values().all(|open| open.read) {
+            return;
+        }
+        let rows = self.screen.rows();
+        for open in self.asks.values_mut().filter(|open| !open.read) {
+            let Some(why) = ask::reason(&rows, &open.tool, &open.input) else { continue };
+            open.read = true;
+            if let Some(news) = open.news.as_ref().filter(|_| !why.is_empty()) {
+                let _ = news.send(News::Why(why));
+            }
+        }
     }
 
     /// `from` is the hook's own id: it stays while the hook asks again after a restart.
@@ -83,7 +119,7 @@ impl Follow {
             // Claude Code is gone.
             None => {}
             // Decided at the computer while the files were being read.
-            Some(open) if open.settle.is_none() => {
+            Some(open) if open.news.is_none() => {
                 self.ask_over(old.to_owned(), Some("Answered at the computer".to_owned()));
             }
             // Not `ask_over`: the call and its row go on to the new card.
@@ -133,12 +169,14 @@ impl Follow {
         };
         self.cx.put(item.clone(), line);
         let ticket = self.cx.put_ask(card);
-        let (settle, settled) = oneshot::channel();
-        let open = Open { call, tool, input, agent, item, title, detail, settle: Some(settle) };
+        let (news, heard) = mpsc::unbounded_channel();
+        let read = !ask::has_reason(event) || event[WHY].is_string();
+        let news = Some(news);
+        let open = Open { call, tool, input, agent, item, title, detail, read, news };
         self.asks.insert(id.clone(), open);
         let (cx, back) = (self.cx.clone(), self.before_plan.clone());
         let asking = Asking { cx, from, event: event.clone(), back };
-        tokio::spawn(wait(ticket, hook, settled, asking, id, self.me.clone()));
+        tokio::spawn(wait(ticket, hook, heard, asking, id, self.me.clone()));
         self.palette();
     }
 
@@ -250,6 +288,34 @@ async fn unless_at_desk(
     }
 }
 
+/// Where an event has what the desk's dialog says about why Claude Code asks.
+const WHY: &str = "kr_why";
+
+/// Gives the phones a question once the desk's dialog for it has been read.
+async fn with_reason(
+    screen: Screen,
+    me: mpsc::WeakUnboundedSender<Msg>,
+    id: String,
+    mut event: Value,
+    mut hook: HookReply,
+) {
+    let end = Instant::now() + DRAWN;
+    let tool = event["tool_name"].as_str().unwrap_or_default().to_owned();
+    while Instant::now() < end {
+        if let Some(why) = ask::reason(&screen.rows(), &tool, &event["tool_input"]) {
+            event[WHY] = why.into();
+            break;
+        }
+        tokio::select! {
+            () = sleep(SOON) => {}
+            () = hook.gone() => return,
+        }
+    }
+    if let Some(me) = me.upgrade() {
+        let _ = me.send(Msg::Ask { id, event, hook });
+    }
+}
+
 const CHANGED: &str = "The file changed. Look again.";
 
 /// What a phone is shown of a request for permission now, under an id that says so. `back` is the
@@ -265,6 +331,12 @@ fn card(cx: &Cx, from: &str, event: &Value, back: &str) -> Ask {
         && let AskWhat::Permission { detail, .. } = &mut what
     {
         *detail = format!("{}\n\n{detail}", ask::after_plan(back));
+    }
+    // With the call itself, because a phone allows only what has been seen of that in full.
+    if let AskWhat::Permission { detail, .. } = &mut what
+        && let Some(why) = ask::why(event, event[WHY].as_str())
+    {
+        *detail = format!("{detail}\n\n{}", short(&why, REASON)).trim_start().to_owned();
     }
     let mut card = cx.change_ask("Claude Code", what, &files);
     card.id = shown_id(from, &card);
@@ -292,7 +364,7 @@ struct Asking {
 async fn wait(
     mut ticket: AskTicket,
     mut hook: HookReply,
-    settled: oneshot::Receiver<Option<String>>,
+    mut heard: mpsc::UnboundedReceiver<News>,
     asking: Asking,
     id: String,
     me: mpsc::WeakUnboundedSender<Msg>,
@@ -300,11 +372,16 @@ async fn wait(
     enum End {
         Phone(Option<Reply>),
         HookGone,
-        Settled(Option<String>),
+        Over(Option<String>),
+        Why(String),
     }
     let end = tokio::select! {
         biased;
-        how = settled => End::Settled(how.ok().flatten()),
+        news = heard.recv() => match news {
+            Some(News::Why(why)) => End::Why(why),
+            Some(News::Over(how)) => End::Over(how),
+            None => End::Over(None),
+        },
         reply = ticket.reply() => End::Phone(reply),
         () = hook.gone() => End::HookGone,
     };
@@ -346,13 +423,23 @@ async fn wait(
                 None => None,
             }
         }
-        End::Phone(None) | End::Settled(None) => None,
+        End::Phone(None) | End::Over(None) => None,
+        // The question reads differently now, so it is another one.
+        End::Why(why) => {
+            let Asking { cx, from, mut event, back } = asking;
+            event[WHY] = why.into();
+            let card = Box::new(card(&cx, &from, &event, &back));
+            if let Some(me) = me.upgrade() {
+                let _ = me.send(Msg::AskAgain { old: id, card, from, event, hook });
+            }
+            return;
+        }
         // Claude Code ends the hook when the person says no, or presses Esc.
         End::HookGone => {
             ticket.answered_here("Denied");
             Some("Denied at the computer".to_owned())
         }
-        End::Settled(Some(how)) => {
+        End::Over(Some(how)) => {
             ticket.answered_here(how.clone());
             Some(how)
         }

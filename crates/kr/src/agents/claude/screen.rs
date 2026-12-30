@@ -260,6 +260,70 @@ fn rule_across(row: &str) -> bool {
     row.chars().count() >= 40 && row.chars().all(|c| matches!(c, '─' | '▔' | '━' | '═'))
 }
 
+/// Whether the question about a tool call is on the screen, and is about the call with these words.
+pub fn asks_about(rows: &[String], words: &str) -> bool {
+    // A command of more lines has a bar in front of each.
+    let bare = |text: String| text.replace('│', "");
+    question(rows).is_some_and(|(asked, _)| bare(packed(asked)).contains(&bare(words.to_owned())))
+}
+
+/// What stands above "Do you want to proceed?" and its choices in the dialog about a tool call, and
+/// whether that is all of it. The conversation above the dialog's rule names calls too.
+fn question(rows: &[String]) -> Option<(&[String], bool)> {
+    let end = rows.iter().rposition(|row| row.trim_start().starts_with("Do you want to"))?;
+    cursor(&rows[end..])?;
+    let top = rows[..end].iter().position(|row| rule_across(row));
+    Some((&rows[top.map_or(0, |top| top + 1)..end], top.is_some()))
+}
+
+/// Why Claude Code asks, where the question about a tool call says so: the words of a hook, a rule
+/// of the person's, or what Claude Code found itself. Nothing else tells those. Empty where it
+/// gives no reason, and `None` where the place for one isn't on the screen. That place is above a
+/// change to a `file`, and below any other call. The call stands in a box of dashes.
+pub fn reason(rows: &[String], file: bool) -> Option<String> {
+    let (asked, whole) = question(rows)?;
+    let dashes = |row: &String| row.contains("╌╌╌╌") && row.trim().chars().all(|c| c == '╌');
+    let said = if file && !whole {
+        return None;
+    } else if file {
+        &asked[..asked.iter().position(dashes).unwrap_or(asked.len())]
+    } else {
+        &asked[asked.iter().rposition(dashes)? + 1..]
+    };
+    let mut reason = Vec::new();
+    for part in said.split(|row| row.trim().is_empty()) {
+        // What the server of a tool says about it is no reason to ask.
+        if part.first().is_some_and(|row| row.trim_start().starts_with("About the ")) {
+            continue;
+        }
+        let mut rule = false;
+        for row in part {
+            let words = packed_each(&[row]);
+            // Where to change the hook or the rule.
+            if words.ends_with("toupdatehooks") || words.ends_with("toupdaterules") {
+                continue;
+            }
+            let row = row.trim();
+            rule |= row.starts_with("Rule ");
+            // Above a change stand also what is done and the file's name.
+            if !file || rule || row.starts_with('│') {
+                reason.push(row.trim_start_matches('│').trim());
+            }
+        }
+    }
+    let reason = reason.join(" ");
+    // "Hook PreToolUse:Bash requires confirmation for this command: It is live. [settings]"
+    let hook = reason.strip_prefix("Hook ").and_then(|rest| {
+        let (_, rest) = rest.split_once(" requires confirmation for this ")?;
+        let (_, said) = rest.split_once(": ")?;
+        Some(said.rsplit_once(" [").map_or(said, |(said, _)| said).trim())
+    });
+    Some(match hook {
+        Some(said) if !said.is_empty() => format!("A hook says: {said}"),
+        _ => reason.trim().to_owned(),
+    })
+}
+
 /// Whether the top of what waits is on the screen. A dialog that is too tall for it has lost its
 /// title: then no rule, title or empty row stands where it began.
 pub fn top_in_view(rows: &[String]) -> bool {
@@ -444,6 +508,59 @@ mod tests {
         let theme =
             " Choose the text style that looks best\n Syntax theme: Monokai (ctrl+t to disable)";
         assert_eq!(asks(theme), Some("Claude Code wants to be set up first."));
+    }
+
+    #[test]
+    fn reads_why_a_tool_call_is_asked_about() {
+        let line = "─".repeat(60);
+        let dashes = "╌".repeat(60);
+        let end =
+            "\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel";
+        let bash = |call: &str, why: &str| {
+            let head = "● Bash(make migrate)\n  ⎿  Waiting…\n● Bash(make clean)\n";
+            let call =
+                format!(" Bash command\n Migrate the database\n\n{dashes}\n{call}\n{dashes}");
+            rows(&format!("{head}\n{line}\n{call}\n\n{why}\n{end}"))
+        };
+        let hook = " │ Hook PreToolUse:Bash requires confirmation for this command:\n \
+             │ DB_URL points at PRODUCTION, not\n │ staging. [settings]\n settings.json to update hooks";
+        let shown = bash(" make migrate", hook);
+        let said = "A hook says: DB_URL points at PRODUCTION, not staging.";
+        assert_eq!(reason(&shown, false).as_deref(), Some(said));
+        assert!(asks_about(&shown, "makemigrate") && !asks_about(&shown, "makeclean"));
+        // The lines of a longer command have bars too.
+        let shown = bash(" │ make clean\n │ make migrate", hook);
+        assert_eq!(reason(&shown, false).as_deref(), Some(said));
+        assert!(asks_about(&shown, "makecleanmakemigrate"));
+        // With its top off the screen it still says why.
+        let last = shown.iter().position(|row| row == " │ make migrate").unwrap();
+        assert_eq!(reason(&shown[last..], false).as_deref(), Some(said));
+        assert!(asks_about(&shown[last..], "makemigrate"));
+        let shown = bash(" ls", "");
+        assert_eq!(reason(&shown, false).as_deref(), Some(""));
+        let rule =
+            " Rule Bash(date:*) from user settings says\n to ask.\n /permissions to update rules";
+        assert_eq!(
+            reason(&bash(" date", rule), false).as_deref(),
+            Some("Rule Bash(date:*) from user settings says to ask."),
+        );
+        let own = " A nested command in this command can't be checked before it runs";
+        assert_eq!(reason(&bash(" echo $(ls)", own), false).as_deref(), Some(own.trim()));
+        let tool = format!(" About the probe — Deploy Tool:\n │ Deploys\n\n{hook}");
+        assert_eq!(reason(&bash(" target: \"live\"", &tool), false).as_deref(), Some(said));
+
+        // Above a change, where its name and its lines are no reason.
+        let edit = |why: &str| {
+            let change = format!(" notes.md\n\n{dashes}\n  1 │ a │ b │\n{dashes}");
+            rows(&format!("● Update(notes.md)\n\n{line}\n Edit file\n{why}\n{change}\n{end}"))
+        };
+        let shown = edit(&hook.replace("command:", "edit:"));
+        assert_eq!(reason(&shown, true).as_deref(), Some(said));
+        assert_eq!(reason(&edit(""), true).as_deref(), Some(""));
+        assert_eq!(reason(&shown[4..], true), None);
+        // Another dialog, or the conversation itself, says nothing of the kind.
+        assert_eq!(reason(&rows("● Do you want to go on?\n\n❯ \n"), false), None);
+        assert_eq!(reason(&[], true), None);
     }
 
     #[test]
