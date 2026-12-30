@@ -418,7 +418,10 @@ fn kit() -> PathBuf {
 /// An example of the kit, and its program.
 fn example(home: &Path, name: &str) {
     let kit = kit();
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plugins");
+    // cargo takes what lies in its own folder for unchanged, whatever commit it is of. The folder around
+    // the kit has the name of the commit there.
+    let commit = kit.parent().unwrap().file_name().unwrap();
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("kit").join(commit);
     let build = Command::new(env!("CARGO"))
         .args(["build", "--release", "--locked", "--example", name])
         .args(["--target", "wasm32-unknown-unknown", "--target-dir"])

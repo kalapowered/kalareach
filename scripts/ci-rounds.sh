@@ -11,7 +11,9 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 all=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "kr-plugins").manifest_path')
-target=${CARGO_TARGET_DIR:-$PWD/target}/agents
+# cargo takes what lies in its own folder for unchanged, whatever commit it is of. The folder has the name
+# of the commit there.
+target=${CARGO_TARGET_DIR:-$PWD/target}/agents/$(basename "$(dirname "$all")")
 cargo build --locked --manifest-path "$all" --target-dir "$target" -p kr-test-agents
 mkdir -p "$work/bin" "$work/home/.local/bin"
 cp "$target/debug/codex" "$work/bin/"
