@@ -183,6 +183,16 @@ pub struct Program {
 }
 
 impl Program {
+    /// macOS keeps the arguments of another person's program, such as `sudo`, to itself. Then the line
+    /// that started it says them.
+    pub fn started_by(mut self, line: &str) -> Program {
+        let mut words = line.split_whitespace();
+        if self.args.is_empty() && words.next() == Some(self.name.as_str()) {
+            self.args = line.split_whitespace().map(str::to_owned).collect();
+        }
+        self
+    }
+
     pub fn id(&self) -> kr_hold::Program {
         kr_hold::Program { pid: self.pid, started: self.started }
     }

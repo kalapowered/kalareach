@@ -2230,6 +2230,7 @@ impl Task {
             shell if shell == info.shell => system::picking(shell),
             front => system::program(front).filter(|program| program.pid != info.shell),
         };
+        let program = program.map(|program| self.started_by_line(program));
         if program.is_none() && self.command.is_none() {
             let at = system::folder_of(info.shell);
             // A shell without our lines never says where it is: that its process moved is all.
@@ -2284,14 +2285,16 @@ impl Task {
             self.cx.agent_left();
         }
         let covered = std::mem::take(&mut self.covered);
-        if same && (full_screen == self.full_screen || self.is_followed()) {
+        let still_draws =
+            !matches!(&self.over, Some(Front::Plugin(plugin)) if plugin.draws_no_more());
+        if same && still_draws && (full_screen == self.full_screen || self.is_followed()) {
             self.full_screen = full_screen;
             if covered && let Some(over) = &mut self.over {
                 over.shown(&self.cx, &self.view);
+                self.reads_by_itself();
                 self.settle();
             }
             return;
-                self.reads_by_itself();
         }
         self.full_screen = full_screen;
         let drew = self.another_draws();
@@ -2314,10 +2317,10 @@ impl Task {
         if let (Some(ours), Some(parcel)) = (ours, plugins.brings(&self.cx.session, None)) {
             self.arriving = Some((ours, parcel));
         }
+        self.reads_by_itself();
         let shown = self.over.as_ref().and(program.as_ref()).map_or(0, |program| program.pid);
         self.cx.screen_is_of(shown);
         let known = program.as_ref().and_then(agents::apps::known);
-        self.reads_by_itself();
         let came = match (&self.over, &self.due) {
             (Some(_), Some((due, _))) => known.is_some_and(|known| known.id == due.id),
             _ => false,
@@ -2409,9 +2412,6 @@ impl Task {
         }
     }
 
-    /// An editor on another computer, or under git, has this process to draw in.
-    fn another_draws(&self) -> bool {
-        matches!(&self.over, Some(Front::Plugin(plugin)) if plugin.draws_in_another())
     fn reads_by_itself(&mut self) {
         if self.over.is_some()
             && let Some(command) = &mut self.command
@@ -2420,6 +2420,9 @@ impl Task {
         }
     }
 
+    /// An editor on another computer, or under git, has this process to draw in.
+    fn another_draws(&self) -> bool {
+        matches!(&self.over, Some(Front::Plugin(plugin)) if plugin.draws_in_another())
     }
 
     /// Another program draws in the process in front, as an editor does under git, and gets its
@@ -2440,14 +2443,20 @@ impl Task {
         true
     }
 
+    /// With its arguments, also where only the command that runs says them.
+    fn started_by_line(&self, program: Program) -> Program {
+        match &self.command {
+            Some(command) => program.started_by(&command.line),
+            None => program,
+        }
+    }
+
     /// The state after another program came in front. A module says more itself.
     fn settle(&mut self) {
+        let program = self.program.clone().map(|program| self.started_by_line(program));
         let waits_for_person = self.is_followed()
             || self.shows_another()
-            || self.program.as_ref().is_some_and(|program| {
-                let line = self.command.as_ref().map(|command| command.line.as_str());
-                plugins::waits(program, line)
-            })
+            || program.is_some_and(|program| plugins::waits(&program))
             || (self.program.is_some() && self.full_screen);
         if waits_for_person {
             self.opened();
@@ -2638,6 +2647,10 @@ impl Task {
                 if let Some(Front::Plugin(plugin)) = &mut self.over
                     && plugin.program() == program
                 {
+                    if plugin.draws_no_more() {
+                        self.look_in_front().await;
+                        return;
+                    }
                     plugin.shown(&cx, &self.view);
                     self.describe();
                 }

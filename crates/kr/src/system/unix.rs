@@ -37,13 +37,15 @@ pub fn end(program: &Program) -> bool {
 }
 
 /// The program that leads this process group. A coding agent in the group wins over its leader,
-/// so that one that a script or a wrapper runs is found too, and so does a pager or a picker, which
-/// is what the person talks to, as after `git log` or `ls | fzf`.
+/// so that one that a script or a wrapper runs is found too, and so does a pager, a picker or an
+/// editor, which is what the person talks to, as after `git log`, `ls | fzf` or `git commit`.
 pub fn program(front: u32) -> Option<Program> {
     let mut members = os::members(front);
     // The leader first, then the oldest, so that the same one is found each time.
     members.sort_unstable_by_key(|pid| (*pid != front, *pid));
     let mut first = None;
+    // Of a pager and an editor, the one that the other opened.
+    let mut shown: Option<(Program, bool)> = None;
     for &pid in &members {
         let args = os::args(pid);
         let path = match os::exe(pid) {
@@ -58,15 +60,18 @@ pub fn program(front: u32) -> Option<Program> {
         };
         let (started, name) = (started(pid), names::name(&path, &args));
         let program = Program { pid, started, name, path, args };
-        if apps::known(&program).is_some_and(|app| app.program.agent)
-            || plugins::is_pager(&program.name)
-            || plugins::is_picker(&program)
-        {
+        if apps::known(&program).is_some_and(|app| app.program.agent) {
             return Some(program);
         }
-        first.get_or_insert(program);
+        let edits = plugins::is_editor(&program.name);
+        let shows = edits || plugins::is_pager(&program.name) || plugins::is_picker(&program);
+        if shows && shown.as_ref().is_none_or(|(_, before)| *before != edits) {
+            shown = Some((program, edits));
+        } else {
+            first.get_or_insert(program);
+        }
     }
-    first.or_else(|| closed(&members))
+    shown.map(|(program, _)| program).or(first).or_else(|| closed(&members))
 }
 
 /// A program whose file may not be asked for, as `ping`'s on Linux, goes by the name that anybody

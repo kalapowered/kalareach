@@ -1641,7 +1641,16 @@ async fn pico_is_started_again_for_a_second_file() {
     }
 }
 
-/// Under git, crontab or ssh another program's process is in front, and only what nano draws says that
+/// Runs these words in a terminal of its own, as `ssh` and `sudo` do.
+const ELSEWHERE: &str = r#"
+import os, pty
+def there(*words):
+    size = os.get_terminal_size()
+    stty = f'stty rows {size.lines} cols {size.columns}; exec "$0" "$@"'
+    pty.spawn(["sh", "-c", stty, *words])
+"#;
+
+/// Under crontab, sudo or ssh another program's process is in front, and only what nano draws says that
 /// it is there. It has its text, its buttons and its files like anywhere, and what comes after it in
 /// the same process is that program's again.
 #[tokio::test(flavor = "multi_thread")]
@@ -1654,12 +1663,11 @@ async fn an_editor_inside_another_program_is_known_by_what_it_draws() {
     std::fs::write(work.join("notes.txt"), "first line\nsecond line\n").unwrap();
     std::fs::write(work.join("more.txt"), "third line\n").unwrap();
     // It reads the keys itself, before and after, as a shell on another computer does.
-    let there = "import subprocess\n\
-        for wanted in ('Edit? ', 'Again? '):\n    \
+    let there = "for wanted in ('Edit? ', 'Again? '):\n    \
             print('ran', input(wanted))\n    \
-            subprocess.run(['nano', 'notes.txt'])\n\
+            there('nano', 'notes.txt')\n\
         print('ran', input('Leave? '))\n";
-    std::fs::write(work.join("ssh"), there).unwrap();
+    std::fs::write(work.join("ssh"), ELSEWHERE.to_owned() + there).unwrap();
     shell.start_program("python3 ./ssh").await;
     for wanted in ["Edit?", "Again?"] {
         shell.shows(wanted).await;
@@ -1688,6 +1696,17 @@ async fn an_editor_inside_another_program_is_known_by_what_it_draws() {
     shell.say("yes", Vec::new());
     let done = shell.done("python3 ./ssh").await;
     assert!(!done.output.contains("late"), "{}", done.output);
+    shell.prompt().await;
+
+    // One whose options say what it runs.
+    let sudo = "import sys\nthere(*sys.argv[1:])\n";
+    std::fs::write(work.join("sudo"), ELSEWHERE.to_owned() + sudo).unwrap();
+    let line = "python3 ./sudo nano notes.txt";
+    shell.start_program(line).await;
+    shell.offers("nano/save").await;
+    assert_eq!(shell.shows("second line").await.title, "notes.txt");
+    shell.button("nano/exit", None).await;
+    shell.done(line).await;
     shell.prompt().await;
 
     let commit = "git -c user.name=a -c user.email=a@b.c -c core.editor=nano commit --allow-empty";
@@ -1723,6 +1742,165 @@ async fn an_editor_inside_another_program_is_known_by_what_it_draws() {
     shell.prompt().await;
     let done = shell.run("git log --format=%s").await;
     assert_eq!(done.output.trim(), "from the phone");
+}
+
+/// Draws a nano in its own process, and a shell in its place, as two windows of a tmux on another
+/// computer do. Says in the end what it was sent.
+const WINDOWS: &str = r#"
+import os, termios, tty
+before = termios.tcgetattr(0)
+tty.setraw(0)
+end = os.get_terminal_size().lines
+draw = lambda text: os.write(1, b"\x1b[H\x1b[2J" + text.encode())
+nano = "  GNU nano 8.7        notes.txt\r\nmilk" + \
+    f"\x1b[{end - 1};1H^G Help   ^O Write Out\x1b[{end};1H^X Exit   ^R Read File\x1b[2;1H"
+os.write(1, b"\x1b[?1049h")
+draw(nano)
+got = b""
+while not got.endswith(b"q"):
+    got += os.read(0, 1)
+    if got.endswith(b"2"):
+        draw("me@there:~$ ")
+    elif got.endswith(b"1"):
+        draw(nano)
+termios.tcsetattr(0, termios.TCSADRAIN, before)
+os.write(1, b"\x1b[?1049lgot " + got + b"\r\n")
+"#;
+
+/// The process in front stays the same, and with it nothing else than the picture says that words for
+/// nano would now be a command.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_in_the_place_of_an_editor_gets_nothing_that_was_for_it() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    std::fs::write(machine.home.join("work/ssh"), WINDOWS).unwrap();
+    let line = "python3 ./ssh";
+    shell.start_program(line).await;
+    for _ in 0..2 {
+        shell.offers("nano/save").await;
+        let editor = shell.now().front;
+        shell.press("2");
+        shell.offers("screen/enter").await;
+        wait("another in front", || (shell.now().front > editor).then_some(())).await;
+        let there = shell.now().front;
+        let why = shell.refused(&talk, editor, "late", Vec::new()).await;
+        assert_eq!(why, "The program changed before this arrived, so nothing was done.");
+        shell.press("1");
+        shell.offers("nano/save").await;
+        wait("nano again", || (shell.now().front > there).then_some(())).await;
+    }
+    shell.press("q");
+    let done = shell.done(line).await;
+    assert!(done.output.contains("got 2121q"), "{}", done.output);
+}
+
+/// Its questions may be anywhere on the screen, and Enter could say yes to one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_behind_another_program_gets_no_words() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let asks = r#"
+there("sh", "-c", r'printf "\033[?1049hAllow this? Enter says yes. "; read a; echo "allowed <$a>"')
+"#;
+    let work = machine.home.join("work");
+    std::fs::write(work.join("sudo"), ELSEWHERE.to_owned() + asks).unwrap();
+    let line = "python3 ./sudo -u joe opencode";
+    shell.start_program(line).await;
+    shell.shows("Allow this?").await;
+    shell.offers("screen/escape").await;
+    let now = shell.now();
+    let ids: Vec<&str> = now.commands.iter().map(|command| command.id.as_str()).collect();
+    assert_eq!(ids, ["screen/escape", "screen/stop"]);
+    let why = shell.refused(&talk, now.front, "go on", Vec::new()).await;
+    assert!(why.starts_with("KalaReach can't follow an agent"), "{why}");
+    shell.button("screen/stop", None).await;
+    let done = shell.done(line).await;
+    assert!(!done.output.contains("allowed"), "{}", done.output);
+}
+
+/// What a person writes to a program that reads by itself is no command, also when it has just ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn late_words_for_a_database_are_not_run() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let work = machine.home.join("work");
+    std::fs::write(work.join("redis-cli"), "while input('db> ') != 'bye': pass\n").unwrap();
+    let line = "python3 ./redis-cli";
+    shell.start_program(line).await;
+    shell.shows("db>").await;
+    let database = shell.now().front;
+    shell.say("bye", Vec::new());
+    shell.done(line).await;
+    let why = shell.refused(&talk, database, "touch ran", Vec::new()).await;
+    assert_eq!(why, "The program changed before this arrived, so nothing was done.");
+    shell.prompt().await;
+    assert!(!work.join("ran").exists());
+}
+
+/// ssh keeps this terminal raw all the time, so that only the words say that a password is asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_no_password_on_another_computer() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let asks = r#"
+there("sh", "-c", 'stty -echo; printf "[sudo] password for joe: "; read a; echo; echo "got <$a>"')
+"#;
+    let work = machine.home.join("work");
+    std::fs::write(work.join("ssh"), ELSEWHERE.to_owned() + asks).unwrap();
+    let line = "python3 ./ssh";
+    shell.start_program(line).await;
+    shell.shows("password for joe:").await;
+    shell.say("hello", Vec::new());
+    wait("the note", || {
+        let not_sent = |item: Item| matches!(item.what, What::Note { text, .. } if text.starts_with("Not sent: a password"));
+        shell.items().into_iter().any(not_sent).then_some(())
+    })
+    .await;
+    shell.press("enter");
+    let done = shell.done(line).await;
+    assert!(done.output.contains("got <>"), "{}", done.output);
+}
+
+/// git's own process is in front, and the one that reads the keys is the editor that it runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_editor_that_git_runs_gets_its_own_buttons_and_no_enter() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run("git init -q .").await;
+    let work = machine.home.join("work");
+    let vim = r#"
+import os, sys, tty
+tty.setraw(0)
+os.write(1, b"\x1b[?1049h~ a message")
+got = b""
+while not got.endswith(b"\x1b:wq\r"):
+    got += os.read(0, 64)
+os.write(1, b"\x1b[?1049l")
+open(sys.argv[1], "w").write(repr(got))
+"#;
+    std::fs::write(work.join("vim"), vim).unwrap();
+    let commit = "git -c user.name=a -c user.email=a@b.c -c core.editor='python3 ./vim' commit \
+                  --allow-empty";
+    shell.start_program(commit).await;
+    shell.offers("vim/save-quit").await;
+    shell.shows("a message").await;
+    shell.say("words", Vec::new());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    shell.button("vim/save-quit", None).await;
+    shell.done(commit).await;
+    shell.prompt().await;
+    let done = shell.run("git log --format=%s").await;
+    assert_eq!(done.output.trim(), r"b'words\x1b:wq\r'");
 }
 
 /// A nano that shows no keys asks in its last row. In every nano one letter answers whether to save,

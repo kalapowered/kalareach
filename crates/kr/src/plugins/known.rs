@@ -136,6 +136,12 @@ pub fn is_pager(name: &str) -> bool {
     for_command(name).is_some_and(|one| one.program.role == Some(Role::Pager))
 }
 
+/// Shows a file that the person changes.
+#[cfg(unix)]
+pub fn is_editor(name: &str) -> bool {
+    for_command(name).is_some_and(|one| one.screen.edits)
+}
+
 /// Has the person pick a line from a list, and doesn't filter one by itself.
 #[cfg(unix)]
 pub fn is_picker(program: &Program) -> bool {
@@ -177,18 +183,8 @@ pub fn shows(program: &Program) -> bool {
 /// It is there for the person alone and never at work: a shell on another computer, a plain one as
 /// somebody else or in a container, a list to pick from. Whatever goes on there, it is the person
 /// that it listens to, also in a shell that turns nothing on that would say so.
-///
-/// macOS keeps the arguments of another person's program, such as `sudo`, to itself. Then the
-/// `line` that started it says them.
-pub fn waits(program: &Program, line: Option<&str>) -> bool {
-    if !program.args.is_empty() {
-        return does(Does::Wait, program);
-    }
-    let words = line.unwrap_or_default().split_whitespace().map(str::to_owned);
-    let words: Vec<String> = words.collect();
-    words
-        .split_first()
-        .is_some_and(|(first, rest)| *first == program.name && with_args(Does::Wait, first, rest))
+pub fn waits(program: &Program) -> bool {
+    does(Does::Wait, program)
 }
 
 fn does(what: Does, program: &Program) -> bool {
@@ -261,6 +257,20 @@ pub fn led_to(program: &Program) -> Option<String> {
     let command = Args::read(own_args(&program.path, &program.args), &by.program).command()?;
     let name = program_name(Path::new(&command[0]), command);
     for_command(&name).filter(|one| !one.program.agent && !one.program.leads).map(|_| name)
+}
+
+/// `sudo -u joe claude` runs an agent that can't be followed: its questions may be anywhere on the
+/// screen, and Enter could say yes to one.
+pub fn hides_agent(program: &Program) -> bool {
+    let by = for_command(&program.name).filter(|one| one.program.leads);
+    by.is_some_and(|by| {
+        let args = own_args(&program.path, &program.args);
+        let command = Args::read(args, &by.program).command().map(led);
+        command.filter(|command| !command.is_empty()).is_some_and(|command| {
+            let name = program_name(Path::new(&command[0]), command);
+            for_command(&name).is_some_and(|one| one.program.agent)
+        })
+    })
 }
 
 /// What stands in front of a program's own arguments: nothing if this file is the program itself, and
@@ -352,6 +362,7 @@ mod tests {
             "redis-cli -h db",
             "sudo -u postgres psql",
             "gdb ./x",
+            "codex -m exec fork",
         ] {
             assert!(shows(&program(line)), "{line}");
         }
@@ -366,9 +377,10 @@ mod tests {
             "redis-cli PING",
             "gemini -p hello",
             "codex review",
+            "codex -c a=1 login",
+            "codex -m gpt --help",
             "sudo -u joe claude",
             "sudo opencode",
-            "codex -m exec fork",
         ] {
             assert!(!shows(&program(line)), "{line}");
         }
@@ -383,8 +395,6 @@ mod tests {
         for (path, args, expected) in [
             ("/x/bin/codex", "codex resume", Some("")),
             (
-            "codex -c a=1 login",
-            "codex -m gpt --help",
                 "/usr/bin/node",
                 "node /x/@openai/codex/bin/codex.js",
                 Some("/x/@openai/codex/bin/codex.js"),
@@ -406,6 +416,12 @@ mod tests {
         for line in ["sudo -s", "sudo bash", "sudo claude", "vim x", "sudo unheard-of"] {
             assert_eq!(to(line), None, "{line}");
         }
+        for line in ["sudo -u joe claude", "sudo env A=b opencode"] {
+            assert!(hides_agent(&program(line)), "{line}");
+        }
+        for line in ["sudo vim claude", "claude", "sudo -s"] {
+            assert!(!hides_agent(&program(line)), "{line}");
+        }
     }
 
     #[test]
@@ -424,6 +440,19 @@ mod tests {
         assert_eq!(is("y").as_deref(), Some("x"));
         for name in ["sudo", "claude", "zsh"] {
             assert_eq!(is(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_shell_runs_a_script_behind_its_options() {
+        for (line, at) in [
+            ("pwsh -NonInteractive -File bot.ps1", 2),
+            ("fish -C ls bot.fish", 2),
+            ("bash -e bot.sh", 1),
+        ] {
+            let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            let script = script_of(&words[0], &words[1..]).unwrap();
+            assert_eq!(script.at, Some(at), "{line}");
         }
     }
 
@@ -449,28 +478,15 @@ mod tests {
         for line in ["codex exec hello", "codex login", "git status", "codexx", ""] {
             assert!(!slow(line), "{line}");
         }
-    #[test]
-    fn a_shell_runs_a_script_behind_its_options() {
-        for (line, at) in [
-            ("pwsh -NonInteractive -File bot.ps1", 2),
-            ("fish -C ls bot.fish", 2),
-            ("bash -e bot.sh", 1),
-        ] {
-            let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
-            let script = script_of(&words[0], &words[1..]).unwrap();
-            assert_eq!(script.at, Some(at), "{line}");
-        }
-    }
-
     }
 
     #[test]
     fn a_shell_as_somebody_else_or_somewhere_else_waits_for_the_person() {
         let waits = |line: &str| {
-            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
-            let program =
-                Program { pid: 1, started: 0, name: args[0].clone(), path: "".into(), args };
-            super::waits(&program, None)
+            // As macOS shows it.
+            let name = line.split(' ').next().unwrap().to_owned();
+            let program = Program { pid: 1, started: 0, name, path: "".into(), args: Vec::new() };
+            super::waits(&program.started_by(line))
         };
         let shells = [
             "sudo -s",

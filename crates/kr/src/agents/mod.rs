@@ -285,11 +285,7 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool, shell: u32) ->
 
 /// The module of a program that is read from its screen alone, if a phone can use it.
 pub fn from_screen(program: &Program, full_screen: bool) -> Option<Front> {
-    let screen = || {
-        let name = plugins::led_to(program).unwrap_or_else(|| program.name.clone());
-        Front::Screen(Box::new(Screen::new(program.pid, &name)))
-    };
-    shows(program, full_screen).then(screen)
+    shows(program, full_screen).then(|| Front::Screen(Box::new(Screen::of(program))))
 }
 
 /// Whether there is something on its screen that a phone can use.

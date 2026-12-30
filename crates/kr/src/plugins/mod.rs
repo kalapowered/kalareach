@@ -26,13 +26,13 @@ pub use file::Plugin;
 pub use keys::bytes as key_bytes;
 #[cfg(target_os = "linux")]
 pub use known::is_parent;
-#[cfg(unix)]
-pub use known::is_picker;
 pub use known::{
     Script, around, called, command_name, drawn_by, for_shell, has_panes, hides_agent, in_package,
-    is_pager, is_shell, led, led_to, named_after_agent, panes_of, runs_shell, script_of, shows,
-    slow, started_as, stays, stop_key, waits,
+    is_pager, is_shell, leaves, led, led_to, named_after, named_after_agent, panes_of, runs_shell,
+    script_of, shows, slow, started_as, stays, stop_key, waits,
 };
+#[cfg(unix)]
+pub use known::{is_editor, is_picker};
 pub use module::Module;
 
 use crate::paths;
@@ -380,7 +380,7 @@ fn over(shipped: &BTreeMap<String, Plugin>, new: Plugin) -> Plugin {
     };
     let same_file = of_its_id.is_some();
     let coded = before.interface.is_some();
-    let Plugin { id, manifest: new, own } = new;
+    let Plugin { id, manifest: mut new, own } = new;
     if new.interface.is_some() {
         return Plugin { id, manifest: new, own };
     }
@@ -389,7 +389,7 @@ fn over(shipped: &BTreeMap<String, Plugin>, new: Plugin) -> Plugin {
         // counts as ours.
         let Manifest { name, icon, order, start, .. } = new;
         let manifest = Manifest { name, icon, order, start, ..before.manifest.clone() };
-        return Plugin { id, manifest, own };
+        return Plugin { id, manifest, own: false };
     }
     if own && same_file && !same_program(&before) {
         // It is for another program, which has the name of our file. Ours stays beside it.

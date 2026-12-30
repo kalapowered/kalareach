@@ -5,14 +5,15 @@
 //! done as for any program on the screen.
 
 use super::{Follower, process, talk, typing};
-use crate::agents::{self, Screen, screen::text, terminal_card::Keys};
+use crate::agents::screen::{text, ways_out};
+use crate::agents::{self, Screen, terminal_card::Keys};
 use crate::hold;
 use crate::hub::{Cx, Done, Mail};
 use crate::plugins::{self, Module};
 use crate::system::{self, Program};
 use crate::term::{Marked, View};
 use kr_plugin_api::{Event, Reads, Show, Shown, Wish, talk as api};
-use kr_wire::{Got, PaletteCommand, ScreenText, SessionKind, Spot, When, Why};
+use kr_wire::{Got, ScreenText, SessionKind, Spot, When, Why};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -56,6 +57,10 @@ impl Cx {
         let front = self.info().map(|info| info.front).unwrap_or_default();
         let follower = self.follower(module, process(module, program), Some(front), shell, drawn);
         let mut state = follower.state();
+        if drawn {
+            // It may have drawn here before, and something else since.
+            state.show.screen = None;
+        }
         let quiet =
             !module.is_agent() && module.manifest.screen.events && state.show.screen.is_none();
         state.quiet = quiet;
@@ -63,7 +68,7 @@ impl Cx {
         InFront {
             follower,
             first: quiet.then(|| Instant::now() + FIRST),
-            plain: Box::new(Screen::new(program.pid, &program.name)),
+            plain: Box::new(Screen::of(program)),
             sent: None,
             due: None,
             reads: None,
@@ -109,6 +114,11 @@ impl InFront {
     /// It draws in another program's process.
     pub fn draws_in_another(&self) -> bool {
         self.follower.drawn
+    }
+
+    /// It drew in another program's process, and something else draws there now.
+    pub fn draws_no_more(&self) -> bool {
+        self.follower.drawn && matches!(self.follower.state().show.screen, Some(Shown::Plain))
     }
 
     /// How Conversation shows the session.
@@ -173,16 +183,8 @@ impl InFront {
             cx.commands(Vec::new());
         }
         if plain && self.follower.module().is_agent() {
-            // Enter could allow something that its screen asks.
-            cx.commands(agents::numbered(self.ways_out()));
+            cx.commands(agents::numbered(ways_out(Some(&self.follower.module().manifest))));
         }
-    }
-
-    /// The keys that dismiss something or leave, for an agent that no module follows.
-    fn ways_out(&self) -> Vec<PaletteCommand> {
-        let plugin = &self.follower.module().manifest;
-        let ways = agents::screen::keys_palette(Some(plugin)).into_iter();
-        ways.filter(|key| ["screen/escape", "screen/stop"].contains(&key.id.as_str())).collect()
     }
 
     /// Something was printed.
@@ -328,7 +330,10 @@ impl InFront {
         let got = match wish {
             Wish::Stop => typing::stop(&self.follower).await,
             Wish::Run { button, .. }
-                if agent && !self.ways_out().iter().any(|way| way.id == button) =>
+                if agent
+                    && !ways_out(Some(&self.follower.module().manifest))
+                        .iter()
+                        .any(|way| way.id == button) =>
             {
                 agents::not_now()
             }

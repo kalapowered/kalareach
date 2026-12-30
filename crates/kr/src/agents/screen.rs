@@ -10,7 +10,7 @@ use crate::agents::{self, NAME_THE_FILE, button, fill, pick, typed, unnamed};
 use crate::hub::{Cx, Done};
 use crate::plugins::{self, Module, Plugin, module};
 use crate::shells::{Button, Shell, plain};
-use crate::system;
+use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_plugin_api::manifest::Manifest;
 use kr_wire::{Got, PaletteCommand, PickChoice, SessionKind, Spot, When, Why};
@@ -37,8 +37,8 @@ pub struct Screen {
     paste: bool,
     /// A shell with our marks runs inside it, so the commands show and not the screen.
     shell: bool,
-    /// What a phone shows under the screen, whatever the program says there.
-    pub under: Option<String>,
+    /// An agent runs behind it, which nothing follows.
+    hides_agent: bool,
 }
 
 impl Screen {
@@ -51,8 +51,15 @@ impl Screen {
             app_cursor: false,
             paste: false,
             shell: false,
-            under: None,
+            hides_agent: false,
         }
+    }
+
+    /// The screen of this process, which can be that of the program behind its options.
+    pub fn of(program: &Program) -> Screen {
+        let name = plugins::led_to(program).unwrap_or_else(|| program.name.clone());
+        let hides_agent = plugins::hides_agent(program);
+        Screen { hides_agent, ..Screen::new(program.pid, &name) }
     }
 
     pub fn output(&mut self, cx: &Cx, view: &View, _at: u64, _bytes: &[u8], marks: &[Marked]) {
@@ -105,16 +112,18 @@ impl Screen {
     /// The module of a program that draws here in another one's process, as an editor does under git
     /// or over ssh.
     pub fn drawn_by(&self, view: &View) -> Option<Arc<Module>> {
-        // Not where a person writes or reads any text, which may begin with those words, nor where it
-        // is one of several panes: the keys may be another one's.
-        let shows_text = plugins::is_pager(&self.program)
-            || self.plugin().is_some_and(|plugin| {
-                plugin.program.agent || plugin.screen.edits || plugin.program.panes
-            });
-        if shows_text || !view.full_screen() {
+        if !view.full_screen() {
             return None;
         }
-        module::with_id(&plugins::drawn_by(&view.text_row(0))?.id)
+        let draws = plugins::drawn_by(&view.text_row(0))?;
+        // Not where a person writes or reads any text, which may begin with those words, nor where it
+        // is one of several panes: the keys may be another one's. `sudo nano` is nano all the same.
+        let shows_text = plugins::is_pager(&self.program)
+            || self.plugin().is_some_and(|plugin| {
+                let edits = plugin.screen.edits && plugin.id != draws.id;
+                plugin.program.agent || edits || plugin.program.panes
+            });
+        if shows_text { None } else { module::with_id(&draws.id) }
     }
 
     /// Whether its screen is what shows: not while a shell of its own lists its commands.
@@ -129,6 +138,9 @@ impl Screen {
 
     fn palette(&self) -> Vec<PaletteCommand> {
         let plugin = self.plugin();
+        if self.hides_agent {
+            return agents::numbered(ways_out(None));
+        }
         let mut all: Vec<PaletteCommand> =
             plugin.iter().flat_map(|plugin| own(&plugin.id, &plugin.buttons)).collect();
         let manifest = plugin.as_ref().map(|plugin| &plugin.manifest);
@@ -140,6 +152,11 @@ impl Screen {
     }
 
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
+        if self.hides_agent {
+            let text =
+                "KalaReach can't follow an agent that another program runs. Use the terminal.";
+            return agents::no(Why::NotNow, text);
+        }
         let plugin = self.plugin();
         let agent = plugin.as_ref().is_some_and(|plugin| plugin.program.agent);
         if !agent && unnamed(text, files) {
@@ -192,6 +209,9 @@ impl Screen {
     }
 
     async fn press(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
+        if self.hides_agent && !ways_out(None).iter().any(|way| way.id == command) {
+            return agents::not_now();
+        }
         let value = value.unwrap_or_default();
         let plugin = self.plugin();
         let manifest = plugin.as_ref().map(|plugin| &plugin.manifest);
@@ -215,6 +235,9 @@ impl Screen {
     /// Puts the cursor where the person tapped, with arrow keys.
     pub async fn move_cursor(&mut self, cx: &Cx, view: &View, to: Spot) -> Got {
         self.way = None;
+        if self.hides_agent {
+            return agents::not_now();
+        }
         // A pager's page has no cursor: a tap that hits no address does nothing.
         if plugins::is_pager(&self.program) {
             return Got::Done;
@@ -316,6 +339,10 @@ impl Screen {
     /// Scrolls the program. Negative rows show what comes before.
     pub async fn scroll(&mut self, cx: &Cx, view: &View, rows: i32) -> Got {
         self.way = None;
+        // Arrows choose an answer.
+        if self.hides_agent {
+            return wheel(cx, view, rows).await;
+        }
         if self.is_agent() {
             return wheel(cx, view, rows).await;
         }
@@ -419,6 +446,13 @@ pub fn keys_palette(plugin: Option<&Manifest>) -> Vec<PaletteCommand> {
     }
     all.push(button("screen/quit", "Quit", "", "exit"));
     all
+}
+
+/// The keys that dismiss something or leave, for an agent that nothing follows: Enter could allow
+/// what it asks.
+pub fn ways_out(plugin: Option<&Manifest>) -> Vec<PaletteCommand> {
+    let ways = keys_palette(plugin).into_iter();
+    ways.filter(|key| ["screen/escape", "screen/stop"].contains(&key.id.as_str())).collect()
 }
 
 /// Types what a button stands for, with the pauses that it asks for.
