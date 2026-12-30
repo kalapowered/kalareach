@@ -9,11 +9,15 @@ import SwiftUI
 struct DialogAnswer: View {
     /// The computer whose screen it is.
     let machine: String
+    /// What the card says above it.
+    let title: String
     let rows: [String]
     let keys: [String]
     /// Which picture of the screen `rows` is.
     let seen: UInt64
     var openTerminal: (() -> Void)? = nil
+    /// The same dialog asks something else now, and that begins at the card's start.
+    let next: () -> Void
     /// Presses one key on the computer. It fails when the screen is no longer the one shown here.
     let press: (String) async throws -> Void
 
@@ -94,9 +98,10 @@ struct DialogAnswer: View {
         }
         // What was said about the screen before is over once it shows something else.
         .onChange(of: seen) { _, _ in failure = nil }
-        .onChange(of: words) { _, _ in
+        .onChange(of: [title, words]) { _, _ in
             scrolled = false
             readAll = false
+            next()
         }
         .task(id: seen) {
             still = false

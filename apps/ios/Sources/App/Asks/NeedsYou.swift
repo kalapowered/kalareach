@@ -141,8 +141,12 @@ private struct NeedsYouView: View {
                     } else {
                         // As it stands now: a dialog's screen changes under its card.
                         let now = model.openAsks.first { $0.id == shown.id } ?? shown
-                        AskCard(open: now, roomy: true, openTerminal: { openSession(now, terminal: true) })
-                            .id(shown.id)
+                        AskCard(
+                            open: now, roomy: true, openTerminal: { openSession(now, terminal: true) },
+                            next: { position.scrollTo(edge: .top) }
+                        )
+                        // As in the session: what was written for one must not stand on the next.
+                        .id(now.mark)
                         Button("Not now") {
                             model.notNow(shown)
                             advance()

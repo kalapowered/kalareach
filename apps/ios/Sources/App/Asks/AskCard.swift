@@ -11,6 +11,8 @@ struct AskCard: View {
     var roomy = false
     /// For what only the terminal can answer.
     var openTerminal: (() -> Void)? = nil
+    /// The same ask shows another question, which begins at the card's start.
+    var next: () -> Void = {}
 
     @Environment(AppModel.self) private var model
     @Environment(\.verticalSizeClass) private var screenHeight
@@ -111,7 +113,8 @@ struct AskCard: View {
                 } else {
                     // The card goes when the screen is back to normal, so a key doesn't put it away.
                     DialogAnswer(
-                        machine: open.machine.id, rows: rows, keys: keys, seen: seen, openTerminal: openTerminal
+                        machine: open.machine.id, title: text, rows: rows, keys: keys, seen: seen,
+                        openTerminal: openTerminal, next: next
                     ) { [model] key in
                         try await model.deliver(open, .key(key: key, seen: seen))
                     }
