@@ -155,7 +155,7 @@ def begin(number):
             "asks": f"do ask touch /dev/null; echo {number} >> ~/ran-{agent}-asks",
             "question": "do question Which fruit? Apple | Pear",
         }
-        for part in ("idle", "works"):
+        for part in ("idle", "works", "held"):
             # A kill between a message's text and Enter leaves the text there, and the phone was told to look.
             person.keys(f"{agent}-{part}", "-N", "120", "BSpace")
         for part, text in desk.items():
@@ -178,7 +178,8 @@ def begin(number):
         for part in ("asks", "question"):
             one = Open.every[f"{agent}-{part}"]
             if not (cards := wait(one.asks, 40)):
-                raise SystemExit(f"FAILED: {one.name} asks nothing\n{screen(one.name)}\n{one.rows()[-4:]}")
+                cards = [card for card in ask({"to": "status"})["status"]["asks"] if card["session"] == one.id]
+                raise SystemExit(f"FAILED: {one.name} asks nothing\n{screen(one.name)}\n{one.rows()[-4:]}\n{cards}")
             one.card = cards[0]["id"]
             if part == "question":
                 choices = cards[0]["what"]["questions"][0]["choices"]
