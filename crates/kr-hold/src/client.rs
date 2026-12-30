@@ -131,6 +131,12 @@ impl Conn {
         self.request(request, bytes).map(drop)
     }
 
+    /// The same, only while the terminal doesn't show what is typed.
+    pub fn type_unshown(&mut self, program: u32, bytes: &[u8]) -> io::Result<()> {
+        let request = Request { program: Some(program), ..Request::op(0, "type_unshown") };
+        self.request(request, bytes).map(drop)
+    }
+
     /// Drops what this phone typed and no program has taken yet.
     pub fn forget(&mut self, phone: &str) -> io::Result<()> {
         self.request(Request::named(0, "forget", phone), &[]).map(drop)

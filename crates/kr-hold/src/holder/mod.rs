@@ -61,6 +61,19 @@ fn key_stops(bytes: &[u8]) -> bool {
     stops && rest.is_empty()
 }
 
+/// Ctrl-U, which takes away what is typed of a line.
+const CLEAR: &[u8] = b"\x15";
+
+/// What comes before words that go in as one paste.
+const PASTE: &[u8] = b"\x1b[200~";
+
+/// Whether nothing of these bytes stays behind in a terminal that keeps what is typed until a line
+/// ends: the line has its end, or a key took it away or handed it over.
+fn ends_line(bytes: &[u8]) -> bool {
+    // Ctrl-C, Ctrl-D, Ctrl-U, Ctrl-Z and Ctrl-\.
+    matches!(bytes.last(), Some(b'\r' | b'\n' | 0x03 | 0x04 | 0x15 | 0x1a | 0x1c))
+}
+
 /// How much to write in one go, without stopping inside an escape sequence: an Esc on its own is a
 /// key.
 fn cut(bytes: &[u8]) -> usize {
@@ -474,6 +487,7 @@ impl Holder {
                 break;
             }
         }
+        self.state().half = false;
     }
 
     /// Writes what one screen typed, a piece at a time: what a program is slow to read can still
@@ -496,12 +510,27 @@ impl Holder {
                 return true;
             }
             let (chunk, after) = rest.split_at(cut(rest));
+            let half = self.half(chunk);
             if terminal.write_all(chunk).is_err() {
                 return false;
             }
-            self.state().wrote(chunk);
+            self.state().wrote(chunk, half);
             rest = after;
         }
+    }
+
+    /// These bytes would be half a line. To be asked before they go in: a program that takes keys
+    /// one by one may have them, and go over to whole lines, a moment later.
+    fn half(&self, bytes: &[u8]) -> bool {
+        !ends_line(bytes) && self.pty.line_mode()
+    }
+
+    /// Somebody has typed half a line, and these words would become the rest of it. An Enter or
+    /// another key is meant for what stands there.
+    fn joins(&self, bytes: &[u8]) -> bool {
+        let words = bytes.first().is_some_and(|&byte| byte >= b' ' && byte != 0x7f)
+            || bytes.starts_with(PASTE);
+        words && self.state().half && self.pty.line_mode()
     }
 
     /// Types for one program and nobody else: what it leaves unread, a shell behind it would run.
@@ -524,6 +553,7 @@ impl Holder {
                 // Before the first write, what is there is the person's and stays.
                 if rest.len() < bytes.len() {
                     self.pty.drop_unread();
+                    self.state().half = false;
                 }
                 break all;
             }
@@ -537,6 +567,13 @@ impl Holder {
                 break true;
             } else if only.unshown && self.pty.shows() {
                 break false;
+            } else if rest.len() == bytes.len() && self.joins(bytes) {
+                // A secret is typed blind, and what stood there before its question is no part of
+                // it. Most programs have thrown that away without a word, so it goes.
+                if !only.unshown || terminal.write_all(CLEAR).is_err() {
+                    break false;
+                }
+                self.state().wrote(CLEAR, false);
             } else {
                 {
                     let mut state = self.state();
@@ -550,10 +587,11 @@ impl Holder {
                     state.writing.clear();
                 }
                 let (chunk, after) = rest.split_at(cut(rest));
+                let half = self.half(chunk);
                 if terminal.write_all(chunk).is_err() {
                     break false;
                 }
-                self.state().wrote(chunk);
+                self.state().wrote(chunk, half);
                 self.pty.arrived(only.program, &stopped);
                 rest = after;
             }

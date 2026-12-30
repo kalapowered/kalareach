@@ -260,6 +260,70 @@ fn desk_keeps(name: &str, mode: &str) {
     assert!(seen.contains("from-the-desk "), "{seen:?}");
 }
 
+/// The program that this line brings in front of the shell.
+fn in_front(desk: &mut Screen, main: &mut Conn, line: &str) -> u32 {
+    let shell = main.info().unwrap().shell;
+    desk.type_in(1, line);
+    let mut front = shell;
+    until("the program", || {
+        front = main.info().unwrap().front;
+        front != shell && front != 0
+    });
+    front
+}
+
+#[test]
+fn words_for_a_program_do_not_become_the_rest_of_a_half_typed_line() {
+    let session = Session::start("half-line");
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let cat = in_front(&mut desk, &mut main, "cat >got; echo do''ne\n");
+    main.type_to(cat, b"first\r").unwrap();
+    desk.type_in(2, "mine ");
+    desk.until("mine ");
+    main.type_to(cat, b"theirs\r").unwrap_err();
+    // An Enter is for what stands there.
+    main.type_to(cat, b"\r").unwrap();
+    main.type_to(cat, b"last\r").unwrap();
+    desk.type_in(3, "\x04");
+    desk.until("done\r\n");
+    let got = std::fs::read_to_string(session.folder.join("got")).unwrap();
+    assert_eq!(got, "first\nmine \nlast\n");
+}
+
+#[test]
+fn a_password_is_only_what_the_phone_typed() {
+    let session = Session::start("half-secret");
+    let script = "echo re''ady\nsleep 1\nstty -echo\nread x\nstty echo\necho got-$x.\n";
+    std::fs::write(session.folder.join("secret"), script).unwrap();
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let program = in_front(&mut desk, &mut main, "sh ./secret\n");
+    desk.until("ready");
+    desk.type_in(2, "half");
+    desk.until("half");
+    // Only while the terminal doesn't show what is typed, so not before it is asked for.
+    until("the question", || main.type_unshown(program, b"pw\r").is_ok());
+    desk.until("got-pw.");
+}
+
+#[test]
+fn a_question_after_a_stop_gets_its_answer_although_half_a_line_stood_there() {
+    let session = Session::start("half-stop");
+    let asks = "trap 'read x; echo got-$x; exit' INT\necho re''ady\nwhile :; do sleep 0.1; done\n";
+    std::fs::write(session.folder.join("asks"), asks).unwrap();
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let program = in_front(&mut desk, &mut main, "sh ./asks\n");
+    desk.until("ready");
+    desk.type_in(2, "half");
+    desk.until("half");
+    desk.type_in(3, "\x03");
+    desk.until("^C");
+    main.type_to(program, b"yes\r").unwrap();
+    desk.until("got-yes");
+}
+
 #[test]
 fn two_type_at_once_and_what_is_sent_twice_is_typed_once() {
     let session = Session::start("typing");

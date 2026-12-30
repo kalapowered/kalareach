@@ -2472,6 +2472,95 @@ async fn what_was_sent_before_a_stop_does_not_run_after_it() {
     assert!(!work.join("late").exists() && !work.join("later").exists());
 }
 
+impl Shell {
+    /// The row of a line that waited: its id, and whether it still waits and is held.
+    fn waits(&self, text: &str) -> Option<(String, bool, bool)> {
+        self.items().into_iter().rev().find_map(|item| match item.what {
+            What::Said { text: found, queued, held, .. } if found == text => {
+                Some((item.id, queued, held))
+            }
+            _ => None,
+        })
+    }
+
+    /// Says a line and waits until its command runs.
+    async fn begin(&self, line: &str) {
+        self.say(line, Vec::new());
+        wait(&format!("{line} runs"), || self.works(line)).await;
+    }
+
+    fn works(&self, line: &str) -> Option<()> {
+        let now = self.now();
+        let start = &line[..line.len().min(20)];
+        (matches!(now.state, SessionState::Working { .. }) && now.line.starts_with(start))
+            .then_some(())
+    }
+
+    fn terminal(&self) -> Arc<RemoteTerminal> {
+        let size = TermSize { cols: 80, rows: 24 };
+        let (machine, session) = (self.machine.clone(), self.session.clone());
+        self.core.terminal(machine, session, size, self.phone.clone())
+    }
+}
+
+/// Somebody has typed half a line in the terminal while a command runs. A line from the phone is
+/// one of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_is_not_joined_to_half_a_line_of_the_desk() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let terminal = shell.terminal();
+    let work = machine.home.join("work");
+
+    // The shell itself is busy.
+    let own = match shell.name.as_str() {
+        "fish" => "set t (math (date +%s) + 4); while test (date +%s) -lt $t; end",
+        _ => "t=$((SECONDS+4)); while [ $SECONDS -lt $t ]; do :; done",
+    };
+    shell.begin(own).await;
+    terminal.type_in(b"echo rm -rf ".to_vec());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.say("echo bu''ild", Vec::new());
+    assert_eq!(shell.done("echo bu''ild").await.output.trim(), "build");
+    shell.over("echo bu''ild").await;
+    // What was half typed is still the desk's.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    terminal.type_in(b"desk\r".to_vec());
+    assert_eq!(shell.done("echo rm -rf desk").await.output.trim(), "rm -rf desk");
+    shell.over("echo rm -rf desk").await;
+
+    // A program reads lines.
+    shell.begin("cat > got").await;
+    terminal.type_in(b"rm -rf ".to_vec());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.say("echo la''ter", Vec::new());
+    wait("it waits", || shell.waits("echo la''ter").filter(|row| row.1)).await;
+    terminal.type_in(b"desk\r".to_vec());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    terminal.type_in(b"\x04".to_vec());
+    shell.done("cat > got").await;
+    assert_eq!(std::fs::read_to_string(work.join("got")).unwrap(), "rm -rf desk\n");
+    // It runs by itself, unless what was typed in the terminal had it held.
+    shell.back().await;
+    if let Some((id, _, true)) = shell.waits("echo la''ter") {
+        shell.row("held/send", &id).await;
+    }
+    assert_eq!(shell.done("echo la''ter").await.output.trim(), "later");
+    shell.over("echo la''ter").await;
+
+    // A key that a program took by itself is no half line: the next question gets its answer.
+    let line = r#"bash -c 'read -rn1 -p "Sure? " a; echo; read -p "Name: " n; echo got-$a-$n'"#;
+    shell.begin(line).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    terminal.type_in(b"y".to_vec());
+    shell.carded("Name:").await;
+    shell.say("kala", Vec::new());
+    let done = shell.done(line).await;
+    assert!(done.output.contains("got-y-kala"), "{}", done.output);
+}
+
 /// Stop is tapped as a command ends by itself and the first line that waited begins. It is too late
 /// for the one and not meant for the other, but nothing more starts by itself.
 #[tokio::test(flavor = "multi_thread")]
