@@ -72,9 +72,13 @@ pub fn plain(name: &str) -> &str {
     }
 }
 
-/// The program that a person means by this word, which can be a path.
+/// The program that a person means by this word, which can be a path. npm puts programs in place as
+/// scripts on Windows.
 pub fn meant(word: &str) -> &str {
-    plain(base(word))
+    let name = plain(base(word));
+    let end = name.len().saturating_sub(4);
+    let script = |end: &str| [".cmd", ".bat", ".ps1"].iter().any(|it| end.eq_ignore_ascii_case(it));
+    if name.get(end..).is_some_and(script) { &name[..end] } else { name }
 }
 
 fn base(path: &str) -> &str {
