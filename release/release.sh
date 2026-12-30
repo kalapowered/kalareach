@@ -230,8 +230,8 @@ git -C "$repo" show "$commit:crates/kr/plugins.sums" >"$out/plugins.sums"
 # What each program has to say of itself: its modules, and the number of the set.
 { cat "$out/plugins.sums" && echo "$plugins_serial  SERIAL"; } >"$out/inside"
 is_whole() { # system, what `kr plugins --hashes` and then `kr selftest` said there
-    diff "$out/inside" <(sed '$d' <<<"$2") >&2 || die "the program for $1 has other plugins"
     [ "$(tail -1 <<<"$2")" = "ok $version" ] || die "the program for $1 fails its own check"
+    diff "$out/inside" <(sed '$d' <<<"$2") >&2 || die "the program for $1 has other plugins"
     echo "  $1: the plugins of set $plugins_serial, and its own check is fine"
 }
 
