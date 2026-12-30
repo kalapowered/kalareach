@@ -42,6 +42,7 @@ async fn start(started: Started) {
     let book = path::here().join(folder, BOOK);
     let reader = spawn(follow(book, lines));
     dialog(&cx);
+    spawn(starts(cx.clone()));
     loop {
         select! {
             batch = heard.recv() => match batch {
@@ -68,6 +69,13 @@ async fn start(started: Started) {
         read(&cx, &batch);
     }
     reader.abort();
+}
+
+/// Words for it wait until it has drawn something.
+async fn starts(cx: Cx) {
+    if cx.screens().wait_for(|screen| !screen.row(0).is_empty()).await.is_ok() {
+        cx.ready(true);
+    }
 }
 
 async fn follow(book: String, lines: mpsc::UnboundedSender<Batch>) {

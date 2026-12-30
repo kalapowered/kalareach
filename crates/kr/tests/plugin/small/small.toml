@@ -6,6 +6,7 @@ name = "Small"
 [program]
 commands = ["small"]
 agent = true
+slow = true
 
 [screen]
 events = true

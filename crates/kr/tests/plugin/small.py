@@ -102,6 +102,10 @@ try:
     words = b""
     if len(sys.argv) > 1:
         write("opened " + sys.argv[1])
+    if slow := os.environ.get("SMALL_SLOW"):
+        # Whatever is typed until then is lost, as it is with some.
+        time.sleep(float(slow))
+        termios.tcflush(0, termios.TCIFLUSH)
     show(">")
     while True:
         words += os.read(0, 1000)

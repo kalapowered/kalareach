@@ -504,6 +504,41 @@ async fn a_module_fails_with_an_answer_in_its_hands() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn words_for_a_program_that_starts_slowly_wait_for_it() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run("export SMALL_SLOW=4").await;
+    // It is in front, and draws nothing yet.
+    shell.start_program("clear; ./small").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.say("good morning", Vec::new());
+    shell.wrote("you said good morning").await;
+    assert_eq!(shell.wrote_count("you said good morning"), 1);
+    // A Stop while it starts takes them back.
+    shell.say("leave", Vec::new());
+    shell.prompt().await;
+    shell.start_program("clear; ./small").await;
+    shell.kind(SessionKind::Agent).await;
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("good night", Vec::new());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+    let stop = shell.core.run(id.clone(), session.clone(), front, "small/stop".to_owned(), None);
+    stop.await.expect("stopped");
+    wait("the words to come back", || {
+        let refused = shell.phone.refused.lock().unwrap();
+        refused.as_ref().is_some_and(|refused| !refused.is_empty()).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(shell.wrote_count("you said good night"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_module_that_took_much_memory_starts_anew() {
     let mut machine = Machine::start();
     start_files(&machine.home);
