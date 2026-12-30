@@ -187,6 +187,8 @@ struct Live {
     program: Option<u32>,
     /// A phone typed Ctrl-C, and the session's task has not heard of it yet.
     phone_stopped: bool,
+    /// Somebody typed in a phone's Terminal, and the session's task has not heard of it yet.
+    phone_keys: bool,
     /// When a phone last asked for that. What it had asked before is not typed any more.
     stopped: Option<Instant>,
     desk: Desk,
@@ -987,6 +989,12 @@ impl Hub {
         });
     }
 
+    /// Somebody types in a phone's Terminal, which goes in beside everything else.
+    pub fn typed_in_terminal(&self, session: &str, stops: Option<Instant>) {
+        self.live(session, |live| live.phone_keys = true);
+        self.typed_on_a_phone(session, stops);
+    }
+
     fn phone_typed(&self, session: &str) -> u64 {
         self.live(session, |live| live.phone_typed).unwrap_or_default()
     }
@@ -1150,6 +1158,7 @@ impl Hub {
             hold: None,
             program: None,
             phone_stopped: false,
+            phone_keys: false,
             stopped: None,
             desk: Desk { window: true, typed, opened: Some(true) },
             number: 0,

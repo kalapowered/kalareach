@@ -124,7 +124,7 @@ pub async fn run(
     let typed = {
         let (hub, session) = (hub.clone(), session.clone());
         move |bytes: &[u8]| {
-            hub.typed_on_a_phone(&session, stops(bytes).then(Instant::now));
+            hub.typed_in_terminal(&session, stops(bytes).then(Instant::now));
         }
     };
     let typing = tokio::spawn(type_in(from, client, seen, typed));

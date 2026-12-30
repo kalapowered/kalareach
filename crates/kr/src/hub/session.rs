@@ -1384,14 +1384,19 @@ impl Task {
     }
 
     /// A phone has stopped what runs, which it does without asking here. Whoever does that doesn't
-    /// mean what waits for the command's end to run.
+    /// mean what waits for the command's end to run. And what somebody types in a phone's Terminal
+    /// goes in at once, beside what is typed from here.
     fn stopped(&mut self) {
-        let hub = &self.cx.hub;
-        let stopped = hub.live(&self.cx.session, |live| std::mem::take(&mut live.phone_stopped));
-        if stopped == Some(true) {
+        let taken = |live: &mut super::Live| {
+            (std::mem::take(&mut live.phone_stopped), std::mem::take(&mut live.phone_keys))
+        };
+        let (stopped, keys) = self.cx.hub.live(&self.cx.session, taken).unwrap_or_default();
+        if stopped {
             self.shell.hold_waiting(&self.cx);
             self.shell.taken_over(true);
             self.waits.overtaken();
+        } else if keys && let Front::Shell(shell) = &mut self.shell {
+            shell.typed_beside();
         }
     }
 

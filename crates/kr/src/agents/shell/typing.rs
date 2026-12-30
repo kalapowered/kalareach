@@ -105,6 +105,13 @@ impl Shell {
         }
     }
 
+    /// Somebody types in a phone's Terminal. What came before the key makes way with the rest, but
+    /// what comes from there on would stand in front of the line, or go with a Ctrl-C of ours.
+    pub fn typed_beside(&mut self) {
+        self.not_behind(TYPED);
+        self.not_typed(TYPED);
+    }
+
     /// The main process ends, and the next one knows nothing of this line.
     pub fn restarts(&mut self) {
         self.not_behind(RESTARTS);

@@ -225,6 +225,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         hold: Some(client.clone()),
         program: None,
         phone_stopped: false,
+        phone_keys: false,
         stopped: None,
         phone_typed,
         desk: info.desk,

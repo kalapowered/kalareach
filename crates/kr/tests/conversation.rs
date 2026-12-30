@@ -2071,6 +2071,67 @@ async fn a_line_runs_as_written_however_the_desk_left_the_keys() {
 /// What stands half-typed at the prompt makes way for a line from the phone. With key bindings of
 /// somebody else's it never does, and then a line is typed only where nothing stands.
 #[tokio::test(flavor = "multi_thread")]
+async fn a_line_is_not_joined_to_what_somebody_types_in_a_phones_terminal() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let work = machine.home.join("work");
+    let size = TermSize { cols: 80, rows: 24 };
+    let (machine_id, session) = (shell.machine.clone(), shell.session.clone());
+    let terminal = shell.core.terminal(machine_id, session, size, shell.phone.clone());
+    let row = |line: &str| {
+        shell.items().into_iter().find_map(|item| match item.what {
+            What::Said { text, queued, held, .. } if text == line => Some((queued, held)),
+            _ => None,
+        })
+    };
+    let waits = async |line: &str| {
+        shell.say(line, Vec::new());
+        wait("it waits", || row(line).filter(|(queued, _)| *queued)).await;
+    };
+
+    // A key for the command that runs holds nothing.
+    shell.start_program("sleep 2").await;
+    waits("touch after").await;
+    terminal.type_in(b"x".to_vec());
+    wait("the line that waited", || work.join("after").exists().then_some(())).await;
+    shell.back().await;
+
+    // Letters all the time, so that one comes just as a line is about to go in.
+    for round in 0..3 {
+        let line = format!("touch joined-{round}");
+        shell.start_program("sleep 1").await;
+        waits(&line).await;
+        let done = || row(&line).is_some_and(|(_, held)| held) || work.join(&line[6..]).exists();
+        for _ in 0..20 {
+            terminal.type_in(b"x".to_vec());
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        wait("held or run", || done().then_some(())).await;
+        // Ctrl+U: an empty line again.
+        terminal.type_in(b"\x15".to_vec());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    // Before a prompt that takes its time, once the line is on its way.
+    if shell.name != "fish" {
+        shell.run(r#"[ -z "$ZSH_VERSION" ] || setopt promptsubst; PS1='$(sleep 6)$ '"#).await;
+        waits("touch early").await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        terminal.type_in(b"echo mine ".to_vec());
+        wait("held", || row("touch early").filter(|(_, held)| *held)).await;
+        shell.prompt().await;
+        assert!(!work.join("early").exists(), "it ran");
+    }
+    let joined = |item: &Item| {
+        matches!(&item.what, What::Ran { title, .. }
+            if title.contains("touch") && !title.starts_with("touch"))
+    };
+    assert!(!shell.items().iter().any(joined), "{:?}", shell.items());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
     let mut machine = Machine::start();
     start_files(&machine.home);
