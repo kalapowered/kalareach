@@ -35,6 +35,8 @@ irm https://reach.kala.to/install.ps1 | iex
 
 You will need a computer with macOS 13 or above, Linux on x86-64 or ARM, or 64-bit Windows 10 (22H2) or 11, and an iPhone with iOS 26 or above. The app for Android 12 or above is coming, and you can [build it](#build-it) already. Every session has a Conversation view and a Terminal view. Claude Code, Codex and OpenCode 2 can also ask for permission on your phone.
 
+What KalaReach knows about a program, such as its buttons, is in a [plugin](https://github.com/kalapowered/kalareach-plugins), and you can write your own.
+
 ## How safe it is
 
 Your phone and computer communicate with end-to-end encryption. They find each other through one of our relays, and if they cannot connect directly, it passes their communication on without decrypting it. Only phones you have added can get in. You add a phone using a single-use, quickly expiring code, or, if you are signed in, by comparing numbers displayed on two of your own devices. If you lose an added phone, you can remove it. You do not need to open ports, run an SSH server or a VPN. [How it works](docs/architecture.md).
