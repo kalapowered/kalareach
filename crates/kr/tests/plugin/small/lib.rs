@@ -96,6 +96,11 @@ fn read(cx: &Cx, batch: &Batch) {
 fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
     match wish {
         Wish::Say { text, .. } if text == "break" => panic!("as the test wants it"),
+        Wish::Say { text, .. } if text == "eat" => {
+            // It is given back to the module, but never by the module to the computer.
+            drop(std::hint::black_box(vec![1_u8; 40 << 20]));
+            done.send(Did::Done);
+        }
         Wish::Say { text, .. } if text == "open late" => {
             // The person has had an answer, so nothing may start for them.
             done.send(Did::Done);

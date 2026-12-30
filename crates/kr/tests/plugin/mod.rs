@@ -327,6 +327,35 @@ async fn a_module_fails_with_an_answer_in_its_hands() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_module_that_took_much_memory_starts_anew() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.notes("0 times").await;
+    shell.say("eat", Vec::new());
+    shell.notes("1 times").await;
+    // It goes on where the last one was, and hears hooks.
+    shell.say("run make", Vec::new());
+    let ask = shell.asked("make").await;
+    let yes = Answer::Allow { always: None };
+    shell.core.answer(shell.machine.clone(), ask, yes).await.expect("answered");
+    shell.wrote("ran it").await;
+    // Not again at once, however much it takes.
+    shell.say("eat", Vec::new());
+    shell.say("good morning", Vec::new());
+    shell.wrote("you said good morning").await;
+    let again =
+        |item: &Item| matches!(&item.what, What::Note { text, .. } if text.contains("2 times"));
+    assert!(!shell.items().iter().any(again));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_module_that_fails_too_often_is_left_alone() {
     let mut machine = Machine::start();
     start_files(&machine.home);
