@@ -13,6 +13,7 @@ import to.kala.reach.design.fadeTop
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -222,7 +223,8 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
             Text(what.text, Modifier.padding(top = Space.xxs), style = Type.bodyStrong)
         }
         val screen = @Composable {
-            val room = if (signsIn) 320.dp else if (compact) 176.dp else 240.dp
+            // With large text the line that asks takes more room, and it is what must not be cut.
+            val room = (if (signsIn) 320.dp else if (compact) 176.dp else 240.dp) * LocalDensity.current.fontScale.coerceAtLeast(1f)
             CodeBlock(Modifier.padding(top = Space.xs).fillMaxWidth().heightIn(max = room), scroll = false) {
                 ScreenRows(
                     shown, Type.monoSmall, kala.blockDim, follow,
