@@ -5,8 +5,8 @@ package to.kala.reach
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.platform.ComposeView
 import to.kala.reach.brand.Brand
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
@@ -15,6 +15,7 @@ import to.kala.reach.model.askAgain
 import to.kala.reach.model.offerIfNew
 import to.kala.reach.ui.Root
 import to.kala.reach.ui.Failed
+import to.kala.reach.ui.terminal.KeysFirst
 import to.kala.reach.model.troubleWords
 
 class MainActivity : ComponentActivity() {
@@ -32,10 +33,13 @@ class MainActivity : ComponentActivity() {
         // and with any argument, and any app on the phone can send one. Only handle() reads it.
         val asked = intent
         intent = Intent(this, MainActivity::class.java)
-        setContent {
-            val model = model
-            if (model != null) Root(model) else Failed(made.exceptionOrNull()?.let(::troubleWords))
+        val screens = ComposeView(this).apply {
+            setContent {
+                val model = model
+                if (model != null) Root(model) else Failed(made.exceptionOrNull()?.let(::troubleWords))
+            }
         }
+        setContentView(KeysFirst(this).apply { addView(screens) })
         if (savedInstanceState == null) handle(asked)
     }
 

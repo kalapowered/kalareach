@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -45,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -223,6 +225,13 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
         val fits = TermSize(cols.toUShort(), rows.toUShort())
 
         val view = LocalView.current
+        // The terminal has the focus: what an attached keyboard types is for it.
+        var typing by remember { mutableStateOf(false) }
+        val window = remember(view) { generateSequence(view.parent) { it.parent }.filterIsInstance<KeysFirst>().firstOrNull() }
+        DisposableEffect(window) {
+            window?.first = { typing && chord(it) }
+            onDispose { window?.first = null }
+        }
         // Only while the screen is in front: a shown session gets no push, and an answer from a
         // notification brings the connection up while the app is away.
         LifecycleStartEffect(remote) {
@@ -311,6 +320,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                         .horizontalScroll(across, enabled = false)
                         .verticalScroll(down, enabled = false)
                         .testTag("terminal")
+                        .onFocusChanged { typing = it.hasFocus }
                         .semantics { contentDescription = description },
                 ) {
                     Terminal(
