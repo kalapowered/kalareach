@@ -303,7 +303,7 @@ private fun Empty(session: Session, commands: Commands) {
                                     { tap(command, null) },
                                     Modifier.weight(1f).heightIn(min = 52.dp).testTag("start-${command.id}"),
                                     kind = ButtonKind.Quiet, height = 52.dp, style = Type.secondaryStrong,
-                                    enabled = commands.sending == null, busy = commands.sending == command.id,
+                                    enabled = commands.free, busy = commands.sending == command.id,
                                     note = command.hint.takeIf { command.alias },
                                     after = Icons.Rounded.KeyboardArrowDown.takeIf { command.does is Does.Pick },
                                 )

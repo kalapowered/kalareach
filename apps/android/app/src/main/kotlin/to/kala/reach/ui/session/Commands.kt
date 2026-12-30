@@ -79,6 +79,7 @@ import to.kala.reach.model.isAgent
 import uniffi.kr_core.Trouble
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import uniffi.kr_core.MachineLink
 import uniffi.kr_core.PaletteEntry
 import uniffi.kr_wire.Does
 import uniffi.kr_wire.PaletteCommand
@@ -123,6 +124,12 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     }
 
     val shown get() = entries.filter { !it.hidden }
+
+    /** Whether what is tapped would reach the computer now: without that the buttons are grey. */
+    val live get() = model.card(ref.machine)?.link == MachineLink.Connected
+
+    /** Whether a command can be tapped: none waits to be taken, and the computer is there. */
+    val free get() = sending == null && live
 
     /** Commands that start a program, shown as big buttons in an empty shell. */
     val starts get() = shown.map { it.command }.filter { it.starting }
@@ -275,7 +282,7 @@ fun CommandRow(
                     commands.stop()
                 },
                 Modifier.padding(end = 6.dp).testTag("stop"), icon = Icons.Rounded.Stop, tinted = true,
-                enabled = !commands.stopping, busy = commands.stopping,
+                enabled = !commands.stopping && commands.live, busy = commands.stopping,
             )
         }
         val across = rememberLazyListState()
@@ -301,7 +308,7 @@ fun CommandRow(
             items(chips, key = { it.id }) { command ->
                 Chip(
                     command.name, { tap(command, null) }, Modifier.wholeIn { window }.testTag("command-${command.id}"),
-                    enabled = commands.sending == null, busy = commands.sending == command.id, mono = command.alias,
+                    enabled = commands.free, busy = commands.sending == command.id, mono = command.alias,
                 )
             }
         }
@@ -385,7 +392,7 @@ private fun PaletteRow(commands: Commands, entry: PaletteEntry, pinned: List<Pal
     val p = kala
     val command = entry.command
     val tap = rememberTap(commands)
-    val free = commands.sending == null
+    val free = commands.free
     var menu by remember { mutableStateOf(false) }
     val at = pinned.indexOfFirst { it.command.id == command.id }
     val pinState = stringResource(if (entry.pinned) R.string.pinned else R.string.not_pinned)
