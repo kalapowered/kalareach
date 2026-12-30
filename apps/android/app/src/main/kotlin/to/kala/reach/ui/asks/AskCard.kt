@@ -75,6 +75,8 @@ import to.kala.reach.model.OpenAsk
 import to.kala.reach.model.Words
 import to.kala.reach.model.isOnScreen
 import to.kala.reach.ui.session.DiffView
+import to.kala.reach.ui.session.Markdown
+import to.kala.reach.ui.session.openLink
 import uniffi.kr_wire.Answer
 import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Os
@@ -218,6 +220,16 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         Box(Modifier.padding(vertical = Space.xs).heightIn(max = if (compact) 128.dp else 200.dp).verticalScroll(detail)) {
             Text(inside, style = Type.mono, color = p.ink)
         }
+    } else if (what.title == PLAN && what.detail.isNotBlank()) {
+        // A plan is prose to be read: it is set as prose, with the room to read it in.
+        val room = (LocalConfiguration.current.screenHeightDp * 2 / 5).dp
+        Box(
+            Modifier.fillMaxWidth().padding(vertical = Space.xs).heightIn(max = room)
+                .clip(RoundedCornerShape(Radius.card)).background(p.surface)
+                .verticalScroll(detail).padding(Space.m),
+        ) {
+            Markdown(what.detail, onLink = { openLink(model, open.ref, it) })
+        }
     } else if (what.detail.isNotBlank()) {
         // In full; a long one scrolls inside its own place.
         CodeBlock(
@@ -327,6 +339,9 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         }
     }
 }
+
+/** What the computer calls a request to start on a plan. */
+internal const val PLAN = "Start on this plan"
 
 /** [path] as seen from [folder], or null when it is not inside it. */
 internal fun insideFolder(path: String, folder: String, windows: Boolean): String? {

@@ -85,6 +85,7 @@ import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
 import to.kala.reach.model.troubleWords
+import to.kala.reach.ui.asks.PLAN
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import uniffi.kr_core.Sending
@@ -212,7 +213,9 @@ fun ItemView(
             // is; a permission has what it was asked for.
             is What.Asked -> Column {
                 Text(
+                    // A plan stands above as it was written, so it isn't said again here.
                     if (what.detail.isBlank()) what.title
+                    else if (what.title == PLAN) wanted(what.title, R.string.asked_to)
                     else "${wanted(what.title, R.string.asked_to)} · ${what.detail}",
                     style = Type.footnote, color = p.inkThird, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
