@@ -32,11 +32,6 @@ pub fn main_lock() -> PathBuf {
     run().join("main.lock")
 }
 
-/// The small values that a plugin keeps on this computer.
-pub fn plugin_keeps(plugin: &str) -> PathBuf {
-    root().join("plugins").join("kept").join(format!("{plugin}.json"))
-}
-
 /// The sockets of the holders.
 pub fn sockets() -> PathBuf {
     run().join("s")
