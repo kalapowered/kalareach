@@ -11,7 +11,7 @@ use crate::system;
 use anyhow::Context;
 use kr_net::iroh::EndpointId;
 use kr_net::iroh::endpoint::Connection;
-use kr_net::{CLOCKS, CanGetIn, NewPhone, plain_name};
+use kr_net::{CLOCKS, CanGetIn, NewPhone, plain_name, removal_is_sound};
 use kr_wire::push::PushPass;
 use kr_wire::{Hello, Phone, Removal, closed};
 use serde::{Deserialize, Serialize};
@@ -172,6 +172,8 @@ impl Phones {
         // has such a list.
         let mut saved = saved;
         saved.taken.get_or_insert_with(|| saved.removed.clone());
+        // One that a list from before took in at any size would still shut every phone out.
+        saved.removals.retain(removal_is_sound);
         let listed = watch::Sender::new(can_get_in(&saved));
         let state = Mutex::new(State { saved, ..State::default() });
         let gone = broadcast::channel(MOST_REMOVALS).0;

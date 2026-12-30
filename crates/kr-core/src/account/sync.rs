@@ -14,7 +14,7 @@ use crate::trouble::Trouble;
 use kr_net::iroh::{Endpoint, EndpointId};
 use kr_net::{
     AccountError, Accounts, CLOCKS, CanGetIn, Listed, address, ask_to_look, grant_is_sound,
-    plain_name, removal_is_signed, show_grant, sign_grant, sign_removal,
+    plain_name, removal_is_sound, show_grant, sign_grant, sign_removal,
 };
 use kr_wire::{Call, Door, Got, Grant, JOIN_ALPN, Millis, Removal, Why};
 use std::collections::BTreeMap;
@@ -176,8 +176,7 @@ pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
     let me = shared.net.key().public().to_string();
     // One that names this phone is from before this sign-in: our server signs out a device that
     // is taken off.
-    if removal.account != signed.at.account || removal.removed == me || !removal_is_signed(removal)
-    {
+    if removal.account != signed.at.account || removal.removed == me || !removal_is_sound(removal) {
         return false;
     }
     let (computer, name, quiet) = {

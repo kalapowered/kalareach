@@ -7,8 +7,7 @@
 use super::phones::Cut;
 use super::{Link, Tell};
 use crate::system;
-use kr_net::iroh::EndpointId;
-use kr_net::{AccountError, Accounts, Answer, SignedIn, removal_is_signed};
+use kr_net::{AccountError, Accounts, Answer, SignedIn, removal_is_sound};
 use kr_wire::{Removal, Why};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -35,9 +34,6 @@ const AT_THE_DOOR: Duration = Duration::from_millis(1500);
 const RETRY: Duration = Duration::from_secs(5);
 /// How long the connection may take to be there for a request of a person who waits.
 const CONNECTING: Duration = Duration::from_secs(10);
-/// The most that one removal that the account lists may be, as it is kept. One names a pairing or
-/// two on each computer of its account, which is far less.
-const LARGEST_REMOVAL: usize = 16 * 1024;
 /// How long a mailed code is waited for.
 const CODE: Duration = Duration::from_secs(10 * 60);
 
@@ -241,10 +237,8 @@ impl Link {
         let me = self.inner.key.public().to_string();
         // In the order that they came in: the clock of whoever signed one says nothing.
         for removal in &removals {
-            let counts = removal.account == account
-                && removal.removed != me
-                && keeps(removal)
-                && removal_is_signed(removal);
+            let counts =
+                removal.account == account && removal.removed != me && removal_is_sound(removal);
             if !counts {
                 continue;
             }
@@ -328,7 +322,7 @@ impl Link {
     /// to have signed it. Says why when it wasn't taken.
     pub fn removed_by(&self, removal: &Removal) -> Result<(), Why> {
         let may = self.inner.phones.pairing_of(&removal.signer).is_some();
-        if !may || !removal_is_signed(removal) {
+        if !may || !removal_is_sound(removal) {
             return Err(Why::Other);
         }
         // One that names this computer is from before its sign-in: our server signs out a
@@ -373,13 +367,6 @@ impl Link {
         }
         cut.failed.is_none()
     }
-}
-
-/// Whether a removal that the account lists is one that can be kept. The kept ones are sent to
-/// every phone that connects, so one of any size would shut them all out.
-fn keeps(removal: &Removal) -> bool {
-    removal.removed.parse::<EndpointId>().is_ok()
-        && serde_json::to_vec(removal).is_ok_and(|bytes| bytes.len() <= LARGEST_REMOVAL)
 }
 
 /// Looks at the account while this computer is signed in: at the start, every few minutes, when

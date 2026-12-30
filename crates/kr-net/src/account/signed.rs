@@ -11,6 +11,9 @@ const DAY: Millis = 24 * 60 * 60_000;
 pub const GRANT_LIFE: Millis = 30 * DAY;
 /// How far two clocks may differ.
 pub const CLOCKS: Millis = 10 * 60_000;
+/// The most that one removal may be. One names a pairing or two on each computer of its account,
+/// which is far less.
+const LARGEST_REMOVAL: usize = 16 * 1024;
 
 /// Signs a grant with `key`. Nothing if a field can't be signed.
 pub fn sign_grant(key: &SecretKey, mut grant: Grant) -> Option<Grant> {
@@ -37,8 +40,13 @@ pub fn sign_removal(key: &SecretKey, mut removal: Removal) -> Option<Removal> {
     Some(removal)
 }
 
-pub fn removal_is_signed(removal: &Removal) -> bool {
-    removal.text().is_some_and(|text| verify(&removal.signer, &text, &removal.sig))
+/// Signed by `signer`, naming a key, and of the size that a removal has. A computer keeps those
+/// that it takes and sends them to every phone that connects, and the pairings in one aren't
+/// signed: one of any size would shut every phone out.
+pub fn removal_is_sound(removal: &Removal) -> bool {
+    removal.removed.parse::<PublicKey>().is_ok()
+        && serde_json::to_vec(removal).is_ok_and(|bytes| bytes.len() <= LARGEST_REMOVAL)
+        && removal.text().is_some_and(|text| verify(&removal.signer, &text, &removal.sig))
 }
 
 fn sign(key: &SecretKey, text: &str) -> String {

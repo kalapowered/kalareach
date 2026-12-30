@@ -239,6 +239,38 @@ async fn a_removal_that_seems_older_than_the_pairing_is_not_called_done() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_removal_of_any_size_is_taken_by_nobody_and_shuts_no_phone_out() {
+    let mut machine = Machine::start();
+    let stays = Phone::pair(Phone::endpoint().await, &machine).await;
+    let other = Phone::pair(Phone::endpoint().await, &machine).await;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    // Signed, and padded where the signature doesn't look.
+    let mut padded = removal(&stays, &other, now, true);
+    let Call::Forget { removal: inside } = &mut padded else { unreachable!() };
+    let filler = Door { computer: "x".repeat(20_000), pairing: String::new() };
+    inside.at.get_or_insert_default().push(filler);
+    let got = stays.control().await.call(Some("1"), padded).await;
+    assert!(matches!(got, Got::No { .. }), "{got:?}");
+    other.control().await;
+
+    // A list that took such removals in before still lets its phones in.
+    let Call::Forget { removal: mut huge } = removal(&stays, &other, now, true) else {
+        unreachable!()
+    };
+    let filler = Door { computer: "x".repeat(3_000_000), pairing: String::new() };
+    huge.at.get_or_insert_default().push(filler);
+    let huge = serde_json::to_value(&huge).unwrap();
+    machine.restart_after(move |home| {
+        let file = home.join(".kalareach").join("phones.json");
+        let json = std::fs::read_to_string(&file).unwrap();
+        let mut list: serde_json::Value = serde_json::from_str(json.trim_end()).unwrap();
+        list["removals"] = serde_json::json!([huge, huge, huge]);
+        std::fs::write(&file, list.to_string()).unwrap();
+    });
+    stays.control().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_used_code_is_told_to_the_next_phone_and_to_the_person() {
     let machine = Machine::start();
     let (_socket, code) = machine.show_code();
