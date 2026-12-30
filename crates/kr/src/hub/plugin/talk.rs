@@ -29,6 +29,7 @@ pub fn what(what: api::What) -> What {
                 api::RunState::Good => RunState::Good,
                 api::RunState::Failed => RunState::Failed,
                 api::RunState::Stopped => RunState::Stopped,
+                api::RunState::Unknown => RunState::Unknown,
             },
             output: ran.output,
             more: ran.more,
