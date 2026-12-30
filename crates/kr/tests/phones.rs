@@ -329,6 +329,69 @@ async fn a_terminal_types_once_and_comes_back_where_it_was() {
     }
 }
 
+/// Reads a frame of a terminal, says that it is drawn as a phone does, and returns its bytes and
+/// whether they are a whole screen.
+async fn drawn(to: &mut SendStream, from: &mut Frames) -> (Vec<u8>, bool) {
+    loop {
+        let frame = timeout(SOON, from.term()).await.unwrap().unwrap().unwrap();
+        let (offset, bytes, screen) = match frame {
+            Term::Output { offset, bytes } => (offset + bytes.len() as u64, bytes, false),
+            Term::Snapshot { offset, bytes } => (offset, bytes, true),
+            _ => continue,
+        };
+        send_term(to, &Term::Seen { offset }).await.unwrap();
+        return (bytes, screen);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_goes_on_printing_takes_no_more_than_a_call_would() {
+    let mut machine = Machine::start();
+    let phone = Phone::pair(Phone::endpoint().await, &machine).await;
+    let mut control = phone.control().await;
+    let session = control.start_session(&mut machine).await;
+    let (mut to, mut from, _) = Phone::open(&control.connection, terminal(&session, None)).await;
+    let input = |number, text: String| Term::Input { number, bytes: text.into_bytes() };
+    send_term(&mut to, &input(1, format!("yes is-this-still-printing{ENTER}"))).await.unwrap();
+
+    let began = std::time::Instant::now();
+    let mut took = 0;
+    while began.elapsed() < std::time::Duration::from_secs(8) {
+        took += drawn(&mut to, &mut from).await.0.len();
+    }
+    // A burst of a megabyte, then 100 kilobytes a second.
+    assert!(took < 2 * 1024 * 1024, "{took} bytes in 8 seconds");
+
+    // Stopped, the phone ends on what is on the screen, and the history comes after it.
+    send_term(&mut to, &input(2, "\x03".into())).await.unwrap();
+    send_term(&mut to, &input(3, format!("echo stopped-$((40+2)){ENTER}"))).await.unwrap();
+    let mut last = Vec::new();
+    while !String::from_utf8_lossy(&last).contains("stopped-42") {
+        last = drawn(&mut to, &mut from).await.0;
+    }
+    loop {
+        let (bytes, screen) = drawn(&mut to, &mut from).await;
+        let text = String::from_utf8_lossy(&bytes);
+        // More than 24 rows of it: what scrolled out of sight is there again.
+        if screen && text.matches("is-this-still-printing").count() > 100 {
+            assert!(text.contains("stopped-42"));
+            break;
+        }
+    }
+
+    // What comes a little at a time afterwards comes as it is, and brings no history again.
+    send_term(&mut to, &input(4, format!("while sleep 0.2; do printf .; done{ENTER}")))
+        .await
+        .unwrap();
+    let began = std::time::Instant::now();
+    let mut took = 0;
+    while began.elapsed() < std::time::Duration::from_secs(6) {
+        took += drawn(&mut to, &mut from).await.0.len();
+    }
+    assert!(took < 100 * 1024, "{took} bytes for a few dots");
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_removed_phone_typed_and_no_program_took_is_never_typed() {

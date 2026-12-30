@@ -420,11 +420,12 @@ impl Hub {
         self.state().sessions.get(session)?.screen.clone()
     }
 
-    /// What a phone draws when it opens the terminal: an offset, the size, and escape sequences.
-    pub async fn snapshot(&self, session: &str) -> Option<(u64, TermSize, Vec<u8>)> {
+    /// What draws a session's terminal: an offset, the size, and escape sequences, of at most
+    /// `most` bytes where less history does that, or of the screen alone with 0.
+    pub async fn snapshot(&self, session: &str, most: usize) -> Option<(u64, TermSize, Vec<u8>)> {
         let mail = self.state().sessions.get(session)?.mail.clone();
         let (done, got) = oneshot::channel();
-        mail.send(Mail::Snapshot(done)).await.ok()?;
+        mail.send(Mail::Snapshot(most, done)).await.ok()?;
         got.await.ok()
     }
 

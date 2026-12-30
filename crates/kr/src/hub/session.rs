@@ -74,7 +74,7 @@ pub enum Mail {
         done: Done,
     },
     /// What a phone draws when it opens the terminal: an offset, and escape sequences.
-    Snapshot(oneshot::Sender<(u64, TermSize, Vec<u8>)>),
+    Snapshot(usize, oneshot::Sender<(u64, TermSize, Vec<u8>)>),
     Hook(Hook),
     /// The list of installed programs changed.
     Apps,
@@ -1405,9 +1405,9 @@ impl Task {
                 };
                 let _ = done.send(got);
             }
-            Mail::Snapshot(done) => {
+            Mail::Snapshot(most, done) => {
                 let size = self.view.dimensions();
-                let _ = done.send((self.view.offset(), size, self.view.snapshot()));
+                let _ = done.send((self.view.offset(), size, self.view.snapshot_within(most)));
             }
             // What is installed, or what a plugin says about it, changed.
             Mail::Apps => {

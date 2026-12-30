@@ -390,19 +390,26 @@ impl View {
     /// Escape sequences that draw the scrollback and the screen in an empty terminal, and set the
     /// modes that the program in it uses.
     pub fn snapshot(&mut self) -> Vec<u8> {
-        contained(|| self.drawn()).unwrap_or_else(|| {
+        // A phone takes no more than this at once.
+        self.snapshot_within(kr_wire::term::MAX - 1024)
+    }
+
+    /// A snapshot of at most `most` bytes, where less of the scrollback does that. With 0 it is the
+    /// screen alone, however much that takes.
+    pub fn snapshot_within(&mut self, most: usize) -> Vec<u8> {
+        contained(|| self.drawn(most)).unwrap_or_else(|| {
             self.start_over(self.scanner.consumed());
             Vec::new()
         })
     }
 
-    fn drawn(&mut self) -> Vec<u8> {
+    fn drawn(&mut self, most: usize) -> Vec<u8> {
         self.extra.long = self.scanner.inside_long_string();
-        // A phone takes no more than this at once, so with a lot of colour the oldest lines go.
-        let mut lines = history(self.size.cols);
+        // With a lot of colour the oldest lines go.
+        let mut lines = if most == 0 { 0 } else { history(self.size.cols) };
         loop {
             let drawn = snapshot::draw(&mut self.emulator, &self.extra, lines);
-            if drawn.len() <= kr_wire::term::MAX - 1024 || lines == 0 {
+            if drawn.len() <= most || lines == 0 {
                 return drawn;
             }
             lines /= 2;

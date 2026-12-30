@@ -6,6 +6,10 @@
 //! A phone that can't take output as fast as it comes gets the screen as it is now, not megabytes
 //! of what happened on the way there. A phone says how far it has drawn ([`Term::Seen`]), which
 //! shows it early. Without that, the connection's own buffers have to fill first.
+//!
+//! A program that goes on printing doesn't take all the link gives either: after a burst, a phone
+//! gets screens, at no more than a video call would take. A screen comes without its history, to be
+//! there at once, and the history follows when nothing else is on the way.
 
 use super::Link;
 use super::phones::Caller;
@@ -31,6 +35,16 @@ const AHEAD: u64 = 256 * 1024;
 const CHUNK: usize = 64 * 1024;
 /// Fresh screens come no faster than this.
 const SCREENS: Duration = Duration::from_millis(100);
+/// What a phone gets as fast as it comes: a long listing, a page of a diff, an editor redrawn.
+const BURST: f64 = 1024.0 * 1024.0;
+/// What a second brings it after that, while a program goes on printing.
+const RATE: f64 = 100.0 * 1024.0;
+/// A screen that brings its history, for the phone to scroll back in, is at most this.
+const HISTORY: usize = 256 * 1024;
+/// How long after a screen that came without its history the history follows.
+const SETTLE: Duration = Duration::from_secs(1);
+/// Histories come no closer together than this, however often a session floods and rests.
+const HISTORIES: Duration = Duration::from_secs(10);
 /// A phone's name for one of its screens is a random id.
 const MAX_SCREEN: usize = 128;
 
@@ -112,17 +126,19 @@ async fn attach(
         let from = From::Offset(at);
         let (client, mut news) = Client::attach(session, screen.clone(), from).await.ok()?;
         let info = client.info().await.ok()?;
-        // Unless the holder doesn't have it any more.
-        if (info.first..=info.next).contains(&at) {
+        // Unless the holder doesn't have it any more, or so much came meanwhile that the screen
+        // as it is now is what is wanted.
+        if (info.first..=info.next).contains(&at) && info.next - at <= BEHIND as u64 {
             let size = size_there(&mut news).await?;
             return Some((client, news, Pump::new(at, size)));
         }
     }
-    let (offset, drawn_at, bytes) = hub.snapshot(session).await?;
+    // The screen alone, to be there at once.
+    let (offset, drawn_at, bytes) = hub.snapshot(session, 0).await?;
     let from = From::Offset(offset);
     let (client, mut news) = Client::attach(session, screen, from).await.ok()?;
     let mut pump = Pump::new(offset, drawn_at);
-    pump.draw(offset, drawn_at, bytes);
+    pump.draw(offset, drawn_at, bytes, false);
     // A change of size right at the offset, which the screen doesn't show yet.
     pump.resize(size_there(&mut news).await?);
     Some((client, news, pump))
@@ -170,13 +186,27 @@ async fn show(
     frames: mpsc::Sender<Term>,
     mut drawn: watch::Receiver<Option<u64>>,
 ) {
+    // What it printed before the phone opened it isn't known, so not the whole burst: a session
+    // that is flooding then gets screens soon.
+    let mut flood = Flood { over: BURST - HISTORY as f64, at: Instant::now() };
     let mut next_screen = Instant::now();
+    let mut settled = Instant::now() + SETTLE;
+    let mut next_history = Instant::now();
+    // Where the last screen without history was taken.
+    let mut shown = None;
     loop {
         let open = drawn.borrow().is_none_or(|drawn| pump.sent.saturating_sub(drawn) < AHEAD);
+        // A screen waits for its turn, and keeps nothing else waiting.
+        let early = pump.wants_screen(open) && Instant::now() < next_screen;
         let work = pump.has_more(open);
+        let history =
+            (pump.history && open && !work).then(|| settled.max(next_history).max(flood.under()));
         tokio::select! {
             item = news.recv() => match item {
-                Some(News::Output { offset, bytes }) => pump.output(offset, bytes),
+                Some(News::Output { offset, bytes }) => {
+                    flood.add(bytes.len());
+                    pump.output(offset, bytes, flood.under() > Instant::now());
+                }
                 Some(News::Size(size)) => pump.resize(size),
                 Some(News::Typed(number)) => pump.typed = Some(number),
                 Some(News::Desk(_)) => {}
@@ -186,25 +216,49 @@ async fn show(
             },
             // The phone closed its side or the connection.
             changed = drawn.changed() => if changed.is_err() { return },
-            permit = frames.reserve(), if work => {
+            () = sleep_until(next_screen), if early => {}
+            permit = frames.reserve(), if work && !early => {
                 let Ok(permit) = permit else { return };
                 if pump.wants_screen(open) {
-                    sleep_until(next_screen).await;
-                    next_screen = Instant::now() + SCREENS;
-                    let Some((offset, size, bytes)) = hub.snapshot(session).await else { break };
-                    pump.draw(offset, size, bytes);
+                    let Some((offset, size, bytes)) = hub.snapshot(session, 0).await else {
+                        // The session is ending: what the holder still has follows as it is.
+                        pump.skip();
+                        pump.behind = false;
+                        continue;
+                    };
+                    // By its size, and slowly while it can't get any further: in the middle of
+                    // a sequence, the view stays where that began.
+                    let pause = Duration::from_secs_f64(bytes.len() as f64 / RATE).min(2 * SETTLE);
+                    let stuck = shown.replace(offset) == Some(offset);
+                    next_screen = Instant::now() + pause.max(if stuck { SETTLE } else { SCREENS });
+                    settled = Instant::now() + SETTLE;
+                    pump.draw(offset, size, bytes, false);
+                    // While the flood goes on, what this screen doesn't show waits for the next.
+                    pump.behind |= pump.held > 0 && flood.under() > Instant::now();
                 }
                 if let Some(frame) = pump.frame(open) {
                     permit.send(frame);
                 }
             }
+            () = until(history) => {
+                let Some((offset, size, bytes)) = hub.snapshot(session, HISTORY).await else {
+                    pump.history = false;
+                    continue;
+                };
+                if pump.draw_history(offset, size, bytes) {
+                    next_history = Instant::now() + HISTORIES;
+                } else {
+                    settled = Instant::now() + SETTLE;
+                }
+            }
         }
     }
     // What is left, whatever the phone has drawn, and then the end.
-    if pump.behind
-        && let Some((offset, size, bytes)) = hub.snapshot(session).await
+    if (pump.behind || pump.history)
+        && let Some((offset, size, bytes)) = hub.snapshot(session, HISTORY).await
+        && offset >= pump.sent
     {
-        pump.draw(offset, size, bytes);
+        pump.draw(offset, size, bytes, true);
     }
     // No fresh screen to be had: the session is gone.
     pump.skip();
@@ -214,6 +268,35 @@ async fn show(
         }
     }
     let _ = frames.send(Term::Ended).await;
+}
+
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// What a session printed lately beyond [`RATE`]. It drains as time passes. While it is above
+/// [`BURST`], the phone gets screens in place of the output.
+struct Flood {
+    over: f64,
+    at: Instant,
+}
+
+impl Flood {
+    fn add(&mut self, len: usize) {
+        let now = Instant::now();
+        let left = (self.over - (now - self.at).as_secs_f64() * RATE).max(0.0);
+        // No more than a second's worth above, so that it is soon over once the flood is.
+        self.over = (left + len as f64).min(BURST + RATE);
+        self.at = now;
+    }
+
+    /// When it is down to [`BURST`] again, which may have passed.
+    fn under(&self) -> Instant {
+        self.at + Duration::from_secs_f64((self.over - BURST).max(0.0) / RATE)
+    }
 }
 
 enum Piece {
@@ -238,6 +321,8 @@ struct Pump {
     sent: u64,
     /// The phone needs a fresh screen. The newest output is kept to go on from it.
     behind: bool,
+    /// The phone's screen came without its history.
+    history: bool,
     typed: Option<u64>,
     size: TermSize,
 }
@@ -251,12 +336,14 @@ impl Pump {
             next: from,
             sent: from,
             behind: false,
+            history: false,
             typed: None,
             size,
         }
     }
 
-    fn output(&mut self, mut offset: u64, mut bytes: Vec<u8>) {
+    /// `flooded`: the phone gets screens in place of the output.
+    fn output(&mut self, mut offset: u64, mut bytes: Vec<u8>, flooded: bool) {
         let end = offset + bytes.len() as u64;
         if end <= self.next {
             return;
@@ -286,7 +373,7 @@ impl Pump {
                 self.pieces.push_back(Piece::Bytes { offset, bytes: rest });
             }
         }
-        self.behind |= self.held > BEHIND;
+        self.behind |= self.held > BEHIND || flooded;
         while self.behind && self.held > BEHIND {
             if let Some(Piece::Bytes { bytes, .. }) = self.pieces.pop_front() {
                 self.held -= bytes.len();
@@ -306,20 +393,33 @@ impl Pump {
         self.held = 0;
     }
 
-    /// Goes on after a gap without a screen to draw: from an empty one that says what happened, so
-    /// that the newest output is seen and none of it is taken to follow what came before.
+    /// Goes on without a screen to draw. After a gap, from an empty one that says what happened,
+    /// so that the newest output is seen and none of it is taken to follow what came before.
     fn skip(&mut self) {
         let kept = self.pieces.iter().find_map(|piece| match piece {
             Piece::Bytes { offset, .. } => Some(*offset),
             Piece::Size(..) => None,
         });
-        if let Some(offset) = kept.filter(|_| self.behind) {
-            self.draw(offset, self.size, b"\x1bc[Some output was skipped here.]\r\n".to_vec());
+        if let Some(offset) = kept.filter(|&at| at > self.sent) {
+            let note = b"\x1bc[Some output was skipped here.]\r\n".to_vec();
+            self.draw(offset, self.size, note, true);
         }
     }
 
+    /// Takes the screen with its history, unless it is older than what the phone has: the view
+    /// that draws it goes back to the start of a sequence that isn't complete, and can lag.
+    fn draw_history(&mut self, offset: u64, size: TermSize, bytes: Vec<u8>) -> bool {
+        let older = offset < self.next || offset == self.next && size != self.size;
+        if !older {
+            self.draw(offset, size, bytes, true);
+        }
+        !older
+    }
+
     /// Takes a fresh screen that shows the output up to `offset`, and goes on from there.
-    fn draw(&mut self, offset: u64, size: TermSize, mut bytes: Vec<u8>) {
+    /// `whole`: with as much history as a phone gets.
+    fn draw(&mut self, offset: u64, size: TermSize, mut bytes: Vec<u8>, whole: bool) {
+        self.history = !whole;
         while let Some(piece) = self.pieces.front_mut() {
             match piece {
                 Piece::Bytes { offset: at, bytes } if *at + bytes.len() as u64 > offset => {
@@ -415,22 +515,33 @@ mod tests {
     #[test]
     fn output_that_comes_twice_is_drawn_once() {
         let mut pump = Pump::new(10, SIZE);
-        pump.output(0, output(0, 30));
-        pump.output(20, output(20, 20));
+        pump.output(0, output(0, 30), false);
+        pump.output(20, output(20, 20), false);
         let (mut at, mut screen) = (10, Vec::new());
         drawn(&mut pump, &mut at, &mut screen);
         assert_eq!(screen, output(10, 30));
     }
 
     #[test]
+    fn a_history_that_is_older_than_what_the_phone_has_is_not_drawn() {
+        let mut pump = Pump::new(0, SIZE);
+        pump.output(0, output(0, 10), false);
+        let (mut at, mut screen) = (0, Vec::new());
+        drawn(&mut pump, &mut at, &mut screen);
+        assert!(!pump.draw_history(5, SIZE, Vec::new()));
+        assert!(!pump.draw_history(10, TermSize { cols: 1, rows: 1 }, Vec::new()));
+        assert!(pump.draw_history(10, SIZE, Vec::new()));
+    }
+
+    #[test]
     fn a_change_of_size_that_the_screen_does_not_show_follows_it() {
         let wide = TermSize { cols: 120, rows: 40 };
         let mut pump = Pump::new(0, SIZE);
-        pump.output(0, output(0, 10));
+        pump.output(0, output(0, 10), false);
         pump.resize(wide);
-        pump.output(10, output(10, 10));
+        pump.output(10, output(10, 10), false);
         // A screen with the output up to the change, still in the old size.
-        pump.draw(10, SIZE, Vec::new());
+        pump.draw(10, SIZE, Vec::new(), true);
         let frames: Vec<Term> = std::iter::from_fn(|| pump.frame(true)).collect();
         assert!(matches!(
             frames[..],
@@ -448,14 +559,14 @@ mod tests {
         let mut pump = Pump::new(0, SIZE);
         let mut offset = 0;
         for _ in 0..20 {
-            pump.output(offset, output(offset, CHUNK));
+            pump.output(offset, output(offset, CHUNK), false);
             offset += CHUNK as u64;
         }
         assert!(pump.wants_screen(true));
         assert!(pump.held <= BEHIND);
         // The screen shows everything up to a little before the end.
         let shown = offset - 100;
-        pump.draw(shown, SIZE, Vec::new());
+        pump.draw(shown, SIZE, Vec::new(), true);
         let (mut at, mut screen) = (0, Vec::new());
         drawn(&mut pump, &mut at, &mut screen);
         assert_eq!(screen, output(shown, 100));
@@ -463,10 +574,10 @@ mod tests {
 
         // A screen older than what is kept doesn't count: another one follows.
         for _ in 0..20 {
-            pump.output(offset, output(offset, CHUNK));
+            pump.output(offset, output(offset, CHUNK), false);
             offset += CHUNK as u64;
         }
-        pump.draw(offset - 2 * BEHIND as u64, SIZE, Vec::new());
+        pump.draw(offset - 2 * BEHIND as u64, SIZE, Vec::new(), true);
         assert!(pump.behind);
 
         // Without a screen, the newest output still arrives, after a note.

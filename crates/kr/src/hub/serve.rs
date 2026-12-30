@@ -125,7 +125,7 @@ async fn answer(
         }
         ToMain::Snapshot { session } => {
             attach::attach(hub, &session).await;
-            match hub.snapshot(&session).await {
+            match hub.snapshot(&session, kr_wire::term::MAX - 1024).await {
                 Some((offset, size, bytes)) => {
                     say(write, &FromMain::Snapshot { offset, size, len: bytes.len() }).await?;
                     write.write_all(&bytes).await
