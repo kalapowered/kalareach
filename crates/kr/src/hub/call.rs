@@ -123,12 +123,31 @@ fn folders(recent: Vec<String>, like: &str) -> Vec<String> {
             let name = entry.file_name().to_string_lossy().to_lowercase();
             name.starts_with(&part.to_lowercase())
                 && (part.starts_with('.') || !name.starts_with('.'))
+                && (!part.is_empty() || !out_of_sight(entry))
         })
         .map(|entry| entry.path().to_string_lossy().into_owned())
         .collect();
     found.sort();
     found.truncate(FOLDERS);
     found
+}
+
+/// Whether the computer's own file window hides the folder: AppData and its old names, which nobody
+/// can open, on Windows, and ~/Library on a Mac. Elsewhere only a dot in front hides one.
+fn out_of_sight(_entry: &std::fs::DirEntry) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const HIDDEN: u32 = 2;
+        _entry.metadata().is_ok_and(|about| about.file_attributes() & HIDDEN != 0)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        _entry.metadata().is_ok_and(|about| about.st_flags() & libc::UF_HIDDEN != 0)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    false
 }
 
 fn rename(hub: &Hub, name: &str) -> Got {
@@ -214,14 +233,36 @@ fn gone() -> Got {
     no(Why::Gone, "This session has ended.")
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::folders;
 
+    #[cfg(windows)]
     #[test]
     fn a_folder_is_listed_once_however_it_is_written() {
         let recent = [r"C:\WINDOWS\system32", r"C:\code", r"C:\Windows\System32"];
         let listed = folders(recent.map(str::to_owned).to_vec(), "");
         assert_eq!(listed, [r"C:\WINDOWS\system32", r"C:\code"]);
+    }
+
+    #[test]
+    fn a_hidden_folder_is_listed_once_its_name_is_begun() {
+        let home = std::env::temp_dir().join(format!("kr-hidden-{}", std::process::id()));
+        for name in ["Library", "code"] {
+            std::fs::create_dir_all(home.join(name)).unwrap();
+        }
+        let (hide, how) = if cfg!(windows) { ("attrib", "+h") } else { ("chflags", "hidden") };
+        let hidden = std::process::Command::new(hide).arg(how).arg(home.join("Library")).status();
+        assert!(hidden.unwrap().success());
+        let listed = |typed: &str| {
+            folders(Vec::new(), &home.join(typed).to_string_lossy())
+                .iter()
+                .map(|found| found.rsplit(std::path::is_separator).next().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        // Joined with nothing, the folder ends in a separator, as the app types it.
+        assert_eq!(listed(""), ["code"]);
+        assert_eq!(listed("li"), ["Library"]);
+        std::fs::remove_dir_all(home).unwrap();
     }
 }
