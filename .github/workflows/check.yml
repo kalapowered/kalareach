@@ -26,7 +26,8 @@ concurrency:
 
 jobs:
   # Lint and test are apart, so that neither waits for the other. On the Mac, the slowest here, the
-  # tests are too much for one job: those in the crates' `tests` folders have one, and all others
+  # tests are too much for one job: those in the crates' `tests` folders whose name starts with "m"
+  # (the main process's, the slowest) have one, the rest of those folders another, and all others
   # go with the lint.
   rust:
     name: ${{ matrix.do }} on ${{ matrix.os }}
@@ -42,6 +43,7 @@ jobs:
         include:
           - { os: macos-26-intel, do: lint-and-unit-tests }
           - { os: macos-26-intel, do: integration-tests }
+          - { os: macos-26-intel, do: main-process-tests }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -66,7 +68,9 @@ jobs:
       - if: matrix.do == 'lint-and-unit-tests'
         run: cargo test --workspace --locked --no-fail-fast --doc
       - if: matrix.do == 'integration-tests'
-        run: cargo test --workspace --locked --no-fail-fast --test '*'
+        run: cargo test --workspace --locked --no-fail-fast --test '[!m]*'
+      - if: matrix.do == 'main-process-tests'
+        run: cargo test --workspace --locked --no-fail-fast --test 'm*'
 
   # The iPhone app is built here, on the Intel Mac, which GitHub has to give at once. `iphone` builds
   # it on an Apple silicon Mac and starts it, for a release.
