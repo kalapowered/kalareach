@@ -301,7 +301,7 @@ impl Follower {
         }
         // A file that is written whole may be another one by now, or one that wasn't there when the
         // card came. The card can't show it, so its number does.
-        let whole = files.whole.as_deref() == Some("file");
+        let whole = files.whole.is_some();
         let stands: Vec<_> =
             files.paths.iter().filter(|_| whole).map(|path| change::stands(path)).collect();
         let all = (&card.what, card.partly_shown, card.see_first, &card.changed);

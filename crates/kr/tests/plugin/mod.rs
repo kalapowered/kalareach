@@ -307,6 +307,19 @@ async fn a_module_asks_about_files_and_starts_its_program_again() {
     shell.core.answer(shell.machine.clone(), fourth.id, yes()).await.unwrap();
     wait("the other edit", || (shell.wrote_count("edited") == 2).then_some(())).await;
 
+    // A file that goes as a whole has no line to show, but the yes is for the one of then as well.
+    shell.say("write", Vec::new());
+    let fifth = shell.asked(&path).await;
+    std::fs::write(&tea, "a whole teapot\n").unwrap();
+    let early = shell.core.answer(shell.machine.clone(), fifth.clone(), yes()).await;
+    assert!(early.is_err(), "{early:?}");
+    let sixth = wait("the question about the file of now", || {
+        shell.questions().into_iter().find(|ask| ask.id != fifth)
+    })
+    .await;
+    shell.core.answer(shell.machine.clone(), sixth.id, yes()).await.unwrap();
+    shell.wrote("written").await;
+
     // Its dialog wants arrow keys, and the phone says what they lead to.
     shell.say("choose", Vec::new());
     let (id, rows, seen) = wait("the dialog", || {

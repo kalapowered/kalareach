@@ -286,6 +286,11 @@ async fn ask(cx: Cx, hook: Hook, before: u8) {
     let field = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
     let (title, detail, files) = match event["path"].as_str() {
         None => ("Run a command", field("command"), None),
+        // It says what goes in words of its own.
+        Some(path) if event["whole"] == true => {
+            let (paths, whole) = (vec![path.to_owned()], Some("recipe".to_owned()));
+            ("Write a file", path.to_owned(), Some(Files { paths, whole, ..Files::default() }))
+        }
         Some(path) => {
             let (old, new) = (field("old"), field("new"));
             let edit = Edit { path: path.to_owned(), old, new, every_place: false };

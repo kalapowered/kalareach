@@ -46,6 +46,9 @@ def works(words):
         path = os.path.abspath("tea.txt")
         allowed = ask(path=path, old="black", new="green")
         write("edited" if allowed else "didn't edit")
+    elif words == "write":
+        allowed = ask(path=os.path.abspath("tea.txt"), whole=True)
+        write("written" if allowed else "didn't write")
     elif words == "choose":
         drawn = "Which tea?\r\n  black\r\n  green"
         show(drawn)
