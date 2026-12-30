@@ -3165,7 +3165,7 @@ async fn a_stop_that_comes_too_late_holds_what_waits() {
 async fn lines_that_wait_outlive_the_main_process() {
     let mut machine = Machine::start();
     start_files(&machine.home);
-    let (shell, _talk, _watch) = start(&mut machine).await;
+    let (shell, talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
     shell.run("echo zero").await;
     let work = machine.home.join("work");
@@ -3178,7 +3178,12 @@ async fn lines_that_wait_outlive_the_main_process() {
         }
         // A row can be here a moment before the machine's word for it.
         tokio::time::sleep(Duration::from_millis(200)).await;
+        // What the phone says before it knows of that may count on those lines.
+        *shell.phone.refused.lock().unwrap() = Some(Vec::new());
         machine.kill();
+        shell.say("touch work/behind behind", Vec::new());
+        let refused = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
+        talk.cancel(wait("refused", refused).await.0);
         let mut held = Vec::new();
         for line in &lines {
             held.push(wait("held", || shell.waits(line).filter(|row| row.2)).await.0);
@@ -3186,6 +3191,7 @@ async fn lines_that_wait_outlive_the_main_process() {
         shell.back().await;
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(!work.join(name).exists(), "a line ran by itself");
+        assert!(!work.join("behind").exists(), "a line ran without the one before it");
         for (line, id) in lines.iter().zip(&held) {
             shell.row("held/send", id).await;
             assert_eq!(shell.done(line).await.state, RunState::Good);

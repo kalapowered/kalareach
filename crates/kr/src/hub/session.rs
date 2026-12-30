@@ -830,12 +830,21 @@ impl Task {
         }
         // A line that waited when the main process stopped may have been typed by then. Only the
         // person knows whether to send it.
+        let waited = matches!(&self.shell, Front::Shell(shell) if shell.was_cut_off(&self.cx));
         self.shell.hold_waiting(&self.cx);
+        // What a phone still has for the shell may count on such a line, as `rm` does on a `cd`. So
+        // it is refused, and stays on the phone until the person has seen this.
+        if waited && self.resume.is_none() {
+            self.number += 1;
+            if let Some(command) = &mut self.command {
+                command.front = self.number;
+            }
+        }
         self.describe();
         loop {
-            self.keep_said().await;
             self.stopped();
             self.type_waiting().await;
+            self.keep_lines().await;
             let (answers_by, types_at) = match &self.shell {
                 Front::Shell(shell) => (shell.answers_by(), shell.types_at(&self.cx)),
                 _ => (None, None),
@@ -1896,13 +1905,11 @@ impl Task {
         self.cx.kind(kind);
     }
 
-    /// Whoever said a line that waits hears so once a killed main process can't lose it any more.
-    async fn keep_said(&mut self) {
+    /// Writes down at once what became of a line, as a killed main process would lose one that
+    /// waits, or have one that was typed wait again. Whoever said it hears of it then.
+    async fn keep_lines(&mut self) {
         let Front::Shell(shell) = &mut self.shell else { return };
-        let said = shell.unsaved();
-        if said.is_empty() {
-            return;
-        }
+        let Some(said) = shell.unsaved() else { return };
         self.save().await;
         for done in said {
             let _ = done.send(Got::Done);

@@ -122,8 +122,10 @@ pub struct Waiting {
     /// When the prompt was drawn, until a line is typed there or a command runs.
     pub prompted: Option<Instant>,
     count: u32,
-    /// Who said the lines that aren't saved yet.
-    unsaved: Vec<Done>,
+    /// Something became of a line, and whoever said it waits to hear that it is saved.
+    unsaved: Option<Vec<Done>>,
+    /// The last main process was killed while a line was being offered.
+    cut_off: bool,
 }
 
 impl Waiting {
@@ -175,7 +177,7 @@ impl Shell {
             files: files.to_vec(),
         };
         // Whoever sent it need not wait for the program: Stop must not queue up behind this.
-        self.waiting.unsaved.push(done);
+        self.waiting.unsaved.get_or_insert_default().push(done);
         let free = self.waiting.offered.is_none();
         let behind = !cx.queued(SHELL_LINES).is_empty();
         let listens = |reader: &Reader| self.waiting.listens(*reader) && reader.takes(text, behind);
@@ -252,6 +254,7 @@ impl Shell {
             return self.show_offered(cx);
         }
         let Some(offered) = self.waiting.offered.take() else { return };
+        self.must_save();
         let same = now.is_some_and(|now| now.front == offered.reader.front);
         let taken_back = offered.taken_back != self.waiting.taken_back;
         // Windows can't say whether a program had read the line before it ended. One that asked for
@@ -345,22 +348,31 @@ impl Shell {
         }
     }
 
-    /// Who hears that a line has arrived as soon as it is saved. A main process that is killed
-    /// after that leaves it to the next one.
-    pub fn unsaved(&mut self) -> Vec<Done> {
-        std::mem::take(&mut self.waiting.unsaved)
+    /// Who hears that a line has arrived once it is saved, if there is anything to save.
+    pub fn unsaved(&mut self) -> Option<Vec<Done>> {
+        self.waiting.unsaved.take()
     }
 
-    /// The line that a program is being offered, while nothing in the conversation shows it.
-    pub(super) fn unseen(&self) -> Option<Line> {
-        let offered = self.waiting.offered.as_ref()?;
-        (!offered.shown).then(|| offered.line.clone())
+    /// What became of a line has to be saved.
+    pub(super) fn must_save(&mut self) {
+        self.waiting.unsaved.get_or_insert_default();
+    }
+
+    /// The line that a program is being offered.
+    pub(super) fn offered(&self) -> Option<Line> {
+        self.waiting.offered.as_ref().map(|offered| offered.line.clone())
     }
 
     /// An earlier main process was killed while it offered this line.
-    pub(super) fn cut_off(&self, cx: &Cx, line: &Line) {
+    pub(super) fn cut_off(&mut self, cx: &Cx, line: &Line) {
         show(cx, line);
         keep_from(cx, &line.id, CUT_OFF);
+        self.waiting.cut_off = true;
+    }
+
+    /// Whether lines waited, or one was being offered, when an earlier main process ended.
+    pub fn was_cut_off(&self, cx: &Cx) -> bool {
+        self.waiting.cut_off || !cx.queued(SHELL_LINES).is_empty()
     }
 
     /// The line that a program is being offered right now.

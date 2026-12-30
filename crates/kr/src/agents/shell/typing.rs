@@ -205,6 +205,7 @@ impl Shell {
             // Sent from here on, so it is never typed twice.
             cx.put(id.clone(), message.row(false, false));
             self.waiting.typed = Some((id.clone(), text.trim().to_owned()));
+            self.must_save();
         }
         let got = agents::type_in(cx, &bytes).await;
         if starts && got != Got::Done {

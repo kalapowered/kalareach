@@ -763,7 +763,7 @@ impl Shell {
             folders: self.folders.clone(),
             aliases: self.own_aliases().cloned().unwrap_or_default(),
             run,
-            offered: self.unseen(),
+            offered: self.offered(),
         })
         .ok()
     }
