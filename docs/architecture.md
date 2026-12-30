@@ -35,7 +35,7 @@ A session a phone asked for takes its id from the phone's request, so a repeated
 
 So on macOS the processes of every session a phone asked for belong to `kr`, and nobody has to be at the computer to answer a permission question about the terminal app. Shortly after a phone is paired, macOS asks for access to the folders of the user, and Conversation says when a command is waiting for that permission or was denied it.
 
-Holders are independent of their creators. They run in a separate process session, and on Linux with lingering enabled in a systemd scope of their own, so stopping the main process leaves them running. Where systemd is not available, the main process is launched by `kr`.
+Holders are independent of their creators. They run in a separate process session, and on Linux with lingering enabled in a systemd scope of their own, so stopping the main process leaves them running. Where systemd is not available, the main process is launched by `kr`, under a watcher (`kr main --watch`, the one that Windows runs too) that starts it again when it dies.
 
 ## In a session
 
@@ -99,7 +99,7 @@ The main process checks for an update on startup and periodically every few hour
 
 When initially installing, there is no key to verify against, so we rely on our website: both the script that is executed and the list that the binary is verified against are fetched from our website. All subsequent updates require a release key. Whether a computer receives test releases is set when it is installed and changed with `kr update`. One that got them only because there was no stable release yet moves to the stable releases by itself once a signed stable list has a program for it; one whose user asked for test releases stays on them. A list that is missing or can't be trusted changes nothing.
 
-When updating, the new version is installed to a separate directory. The previous version verifies its hash and allows it to perform some sanity checks (a scratch holder and shell, then the main process, then a window) before `bin/kr` points to it. The main process moves to it at once, unless a code for a phone or for signing in is waiting to be used: then it waits for that, for ten minutes at most. If the new main process fails three times in a row, or is not healthy within a minute, we roll back and don't try that version again. In the meantime, no on-disk state is modified incompatibly and removed phones remain removed. Holders and windows continue running the version they were launched with, which is retained on disk until they exit.
+When updating, the new version is installed to a separate directory. The previous version verifies its hash and allows it to perform some sanity checks (a scratch holder and shell, then the main process, then a window) before `bin/kr` points to it. The main process moves to it at once, unless a code for a phone or for signing in is waiting to be used: then it waits for that, for ten minutes at most. If the new main process fails three times in a row, or is not healthy within a minute, we roll back and don't try that version again. In the meantime, no on-disk state is modified incompatibly and removed phones remain removed. Holders, windows and the watcher continue running the version they were launched with, which is retained on disk until they exit.
 
 ## On disk
 

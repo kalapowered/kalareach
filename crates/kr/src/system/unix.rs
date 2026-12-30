@@ -112,6 +112,14 @@ pub fn on_its_own(command: &mut std::process::Command) {
     }
 }
 
+/// Whether this process was put on its own like that: what led its session ended at once. A service
+/// leads its own, and what somebody runs in a terminal has the shell there.
+pub fn is_on_its_own() -> bool {
+    // SAFETY: plain system calls. Signal 0 only asks whether the process is there.
+    let asked = unsafe { libc::kill(libc::getsid(0), 0) };
+    asked == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
 /// The person's own shell.
 pub fn login_shell() -> PathBuf {
     // The account's record, because a service has no SHELL or an old one.

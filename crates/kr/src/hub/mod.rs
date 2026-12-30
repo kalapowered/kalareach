@@ -28,8 +28,6 @@ mod start;
 mod stash;
 mod talk;
 mod waits;
-#[cfg(windows)]
-#[path = "watch_windows.rs"]
 mod watch;
 
 pub use asks::{AskTicket, Reply, Tap};

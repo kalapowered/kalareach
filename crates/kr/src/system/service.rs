@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! Keeping the main process running: launchd on macOS, the user's systemd on Linux, a scheduled
-//! task on Windows, and where there is none of these, `kr` starts it itself.
+//! task on Windows, and where there is none of these, `kr` starts it itself, under a watcher of its
+//! own.
 
 #[cfg(windows)]
 use super::task;
@@ -130,13 +131,19 @@ pub fn answers() -> bool {
     kr_hold::windows::pipe::Stream::connect(&paths::main_socket()).is_ok()
 }
 
-/// The main process on its own, so that it outlives the terminal that started it.
+/// The main process on its own, so that it outlives the terminal that started it, with a watcher
+/// that starts it again when it dies.
 #[cfg(unix)]
 fn detach() -> std::io::Result<()> {
     super::private_folder(&paths::root())?;
     let log = super::append_private(&paths::log())?;
     let mut command = Command::new(paths::this_kr());
-    command.arg("main").current_dir("/").stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    command
+        .args(["main", "--watch"])
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
     // The session of the terminal that this one happens to be in is none of its business.
     command.env_remove("KR_SESSION").env_remove("KR_TTY");
     // Nobody's child: a window starts it too, and goes on to be a shell, which would never wait

@@ -1,8 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 #
-# The way back when a new version fails: with a full disk, while a download is under way, when
-# it runs but no phone could get in, when it hangs, and when update.json is damaged.
+# The way back when a new version fails: with a full disk, with nobody there who types kr, while a
+# download is under way, when it runs but no phone could get in, when it hangs, and when
+# update.json is damaged.
 #
 #   release/test/recovery.sh [<commit>]
 #
@@ -139,6 +140,28 @@ wait_main $good
 in_box "\$kr status" >status || fail "kr status after going back"
 grep -q 'KalaReach is' status || fail "kr status says nothing"
 echo "  back on $good after \$attempt commands, and it runs with the disk still full"
+
+echo "== A version that dies at start, and nobody types kr"
+start
+take $dies
+since=\$SECONDS
+# Read from the link, because any kr command could start a main process.
+linked() { in_box 'readlink /root/.kalareach/bin/kr'; }
+for _ in \$(seq 120); do linked | grep -q $good && break; sleep 1; done
+linked | grep -q $good || fail "still on \$(linked)"
+wait_main $good
+echo "  after \$((SECONDS - since))s $good is back"
+
+echo "== Uninstalled while its main process keeps dying"
+start
+take $dies
+sleep 5
+in_box "\$kr uninstall --yes >/dev/null" || fail "kr uninstall"
+# Longer than its watcher waits between two tries.
+sleep 8
+left=\$(in_box 'ls -d /root/.kalareach 2>/dev/null; ls -l /proc/[0-9]*/exe 2>/dev/null | grep kalareach' || true)
+[ -z "\$left" ] || fail "it left \$left"
+echo "  nothing of it is left, and nothing of it runs"
 
 echo "== A version that no phone could reach"
 start

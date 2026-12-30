@@ -105,8 +105,12 @@ fn look_by_itself() {
 }
 
 /// With this exit code a `kr main` asks whoever watches it for the installed one.
-#[cfg(windows)]
 pub const RESTART: i32 = 75;
+
+/// Whether `kr main --watch` started this main process.
+pub fn watched() -> bool {
+    std::env::args().any(|arg| arg == "--watched")
+}
 
 /// Replaces this process by the installed `kr main`. It returns only if that failed.
 pub fn restart() -> std::io::Error {
@@ -116,12 +120,16 @@ pub fn restart() -> std::io::Error {
         crate::system::let_sleep();
         // One that was built here and never installed has no fixed place, and starts itself. It
         // waits for the lock: a child that is just being started may still hold it for a moment.
-        std::process::Command::new(paths::this_kr()).args(["main", "--replace"]).exec()
+        let watched = watched().then_some("--watched");
+        std::process::Command::new(paths::this_kr())
+            .args(["main", "--replace"])
+            .args(watched)
+            .exec()
     }
     #[cfg(windows)]
     {
         // Whoever watches this one starts the next.
-        if std::env::args().any(|arg| arg == "--watched") {
+        if watched() {
             std::process::exit(RESTART);
         }
         match crate::system::replace_main() {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! What Windows alone does around the main process: `kr main --watch`, as it runs at logon, brings
+//! What Windows does around the main process: `kr main --watch`, as it runs at logon, brings
 //! one that dies back and ends with one that is asked to, and a session that comes back after a
 //! restart does so whoever holds its pipe's name.
 

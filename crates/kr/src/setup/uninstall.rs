@@ -88,6 +88,22 @@ fn confirmed(hidden: usize) -> bool {
 
 /// Takes everything off, as far as it can. Says what it couldn't remove.
 pub fn remove_all() -> bool {
+    // One that keeps dying is started again in a moment, and would make its folder anew. It leaves
+    // at once where it finds itself switched off.
+    let root = paths::root();
+    let marked = root.is_dir()
+        && is_ours(&root)
+        && !crate::system::switched_off()
+        && crate::system::switch(false).is_ok();
+    let clean = remove_each();
+    // What stays because it couldn't be removed is as it was.
+    if marked {
+        let _ = crate::system::switch(true);
+    }
+    clean
+}
+
+fn remove_each() -> bool {
     let mut clean = true;
     // Gone already is as good, so only a service that is left matters.
     if let Err(error) = crate::system::remove_service() {

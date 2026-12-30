@@ -109,7 +109,7 @@ fn start_anew() -> ! {
     {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         // With nobody watching, the next one is started from here. It waits until this is gone.
-        if !std::env::args().any(|arg| arg == "--watched")
+        if !crate::update::watched()
             && let Err(error) = crate::system::replace_main()
         {
             log::last_words(&format!("Couldn't start anew: {error}"));

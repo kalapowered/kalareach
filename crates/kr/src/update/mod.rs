@@ -26,9 +26,8 @@ pub mod versions;
 pub use command::{HELP, command};
 pub use guard::{healthy, on_start, stopped};
 pub use install::{check, put_on_trial};
-#[cfg(windows)]
 pub use run::RESTART;
-pub use run::{ask, end, follow, kill, main_process, nudge, restart};
+pub use run::{ask, end, follow, kill, main_process, nudge, restart, watched};
 pub use selftest::run as selftest;
 pub use versions::mark_in_use;
 

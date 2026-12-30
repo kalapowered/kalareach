@@ -40,7 +40,7 @@ cat >"$remote/sample.sh" <<'SH'
 for p in /proc/[0-9]*; do
     line=$(tr '\0' ' ' 2>/dev/null <$p/cmdline) || continue
     case $line in
-        *"kr main ") what=main ;;
+        *"kr main " | *"kr main --watched ") what=main ;;
         *"kr hold ") what=holder ;;
         "kr " | *"/kr ") what=window ;;
         *) continue ;;

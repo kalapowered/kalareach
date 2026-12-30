@@ -53,9 +53,9 @@ pub use terminal::{
 };
 #[cfg(unix)]
 pub use unix::{
-    Unshown, alive, append_private, folder_of, forget_typed, line_mode, login_shell, make_private,
-    member, modes, on_its_own, picking, private_folder, program, random, replace, room_for_files,
-    sudo_asks, unshown,
+    Unshown, alive, append_private, folder_of, forget_typed, is_on_its_own, line_mode, login_shell,
+    make_private, member, modes, on_its_own, picking, private_folder, program, random, replace,
+    room_for_files, sudo_asks, unshown,
 };
 #[cfg(windows)]
 pub use windows::{

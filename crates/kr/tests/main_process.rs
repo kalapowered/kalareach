@@ -424,14 +424,16 @@ fn conversation(home: &Home, session: &str) -> String {
     call(home, older, None).to_string()
 }
 
-/// A window that finds no main process starts one. That one is nobody's child: a window goes on to
-/// be a shell when its session can't be shown, and a shell never waits for what it didn't start.
+/// A window that finds no main process starts one, with a watcher that starts it again when it dies.
+/// The watcher is nobody's child: a window goes on to be a shell when its session can't be shown,
+/// and a shell never waits for what it didn't start.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_main_process_that_a_window_starts_is_nobodys_child() {
+fn a_main_process_that_a_window_starts_is_nobodys_child_and_comes_back() {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     let home = Home::new("adopt");
+    let _stopped = Stopped(&home);
     home.window_session("abc234");
     let (mut master, mut slave) = (0, 0);
     let name = std::ptr::null_mut();
@@ -461,22 +463,34 @@ fn a_main_process_that_a_window_starts_is_nobodys_child() {
         status.lines().find_map(|line| line.strip_prefix("PPid:")).map(|id| id.trim().to_owned())
     };
     let ours = home.0.to_string_lossy().into_owned();
-    let mains: Vec<String> = std::fs::read_dir("/proc")
-        .unwrap()
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|pid| {
-            let command = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-            let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
-            command.ends_with(b"\0main\0") && String::from_utf8_lossy(&env).contains(&ours)
-        })
-        .collect();
-    assert_eq!(mains.len(), 1, "{mains:?}");
+    let mains = |ends: &[u8]| -> Vec<String> {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|pid| {
+                let command = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+                let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+                command.ends_with(ends) && String::from_utf8_lossy(&env).contains(&ours)
+            })
+            .collect()
+    };
+    let (watchers, watched) = (|| mains(b"\0main\0--watch\0"), || mains(b"\0main\0--watched\0"));
+    let (watcher, main) = (watchers(), watched());
+    assert_eq!((watcher.len(), main.len()), (1, 1), "{watcher:?} {main:?}");
     let window_is = window.id().to_string();
-    assert_ne!(parent(&mains[0]), Some(window_is));
+    assert_ne!(parent(&watcher[0]), Some(window_is));
     window.kill().unwrap();
     window.wait().unwrap();
-    let ended = Command::new("kill").args(["-9", &mains[0]]).status().unwrap();
-    assert!(ended.success());
+    // Nobody types anything: the watcher alone brings the next one.
+    assert!(Command::new("kill").args(["-9", &main[0]]).status().unwrap().success());
+    until("a new main process", || {
+        let next = watched();
+        next.len() == 1 && next != main && UnixStream::connect(home.0.join("run/main")).is_ok()
+    });
+    assert_eq!(watchers(), watcher);
+    // One that was asked to end stays away, and its watcher goes with it.
+    assert!(said(&home, &["stop"]).0);
+    until("nothing of it runs", || watchers().is_empty() && watched().is_empty());
 }
 
 #[test]
@@ -1329,7 +1343,7 @@ fn said(home: &Home, args: &[&str]) -> (bool, String) {
     (run.status.success(), words.into_owned())
 }
 
-/// `kr start` leaves a main process of its own behind, also when a test fails.
+/// `kr start` and a window leave a main process of its own behind, also when a test fails.
 struct Stopped<'a>(&'a Home);
 
 impl Drop for Stopped<'_> {

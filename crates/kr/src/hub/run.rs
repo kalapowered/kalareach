@@ -14,9 +14,20 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, sleep, sleep_until};
 
 pub fn main() -> ExitCode {
-    #[cfg(windows)]
-    if std::env::args().any(|arg| arg == "--watch") {
-        return super::watch::watch();
+    let given = |wanted: &str| std::env::args().any(|arg| arg == wanted);
+    if given("--watch") {
+        return super::watch::watch(false);
+    }
+    // Nobody watches a main process that a `kr` from before 30 December 2026 put on its own, and an
+    // update puts the next version in its place. Remove this once none is left. A test, which has a
+    // `KR_HOME`, looks after its own.
+    #[cfg(unix)]
+    if given("--replace")
+        && !update::watched()
+        && system::is_on_its_own()
+        && std::env::var_os("KR_HOME").is_none()
+    {
+        return super::watch::watch(true);
     }
     // Off until `kr start`, whoever starts this: a login, a service, an update. Before anything
     // else, so that it doesn't count as a failed start of a new version.
