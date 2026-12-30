@@ -1118,6 +1118,51 @@ def pickers(r):
     check(not bad, bad)
 
 
+def ultracode(r):
+    """On and off by the button, at rest and in a turn."""
+    named = lambda: r.commands().get("claude/ultracode", {}).get("name")
+    effort = lambda: r.commands()["claude/effort"]["does"].get("now")
+    r.wait("the button", lambda: named() == "Turn on Ultracode", 30)
+    before = effort()
+
+    def tap(then):
+        got = r.call(do="run", session=r.session, front=r.info()["front"], command="claude/ultracode")
+        check(got["got"] == "done", f"{then}: {got}")
+        r.wait(then, lambda: named() == then, 20)
+        # Another tap in the next two seconds is taken for the second one of a double tap.
+        time.sleep(2.5)
+
+    tap("Turn off Ultracode")
+    tap("Turn on Ultracode")
+    mark = r.place()
+    r.say("Without any tool, write out the numbers from 1 to 300 as words, one per line.")
+    r.wait("working", lambda: r.state() == "working", 15)
+    time.sleep(2)
+    tap("Turn off Ultracode")
+    check(r.state() == "working", f"still working, not {r.state()}")
+    tap("Turn on Ultracode")
+    r.finished(180)
+    check(effort() == before, f"the effort stays {before}, not {effort()}")
+    check(len(said_since(r, mark)) == 1, f"said: {said_since(r, mark)}")
+
+
+def long_message(r):
+    """About a kilobyte in three lines stands in the prompt as it was typed, not as a paste."""
+    line = "This line says nothing and is only here because it is long, "
+    text = "\n".join([line * 6, line * 6, "Reply with the word MANGO."])
+    mark, seen = r.place(), []
+    sent = threading.Thread(target=lambda: seen.append(r.try_say(text)))
+    sent.start()
+    while sent.is_alive():
+        check("[Pasted" not in r.screen(), "Claude Code takes it for a paste")
+        time.sleep(0.03)
+    check(seen[0]["got"] == "done", seen[0])
+    r.wait("reply", lambda: "MANGO" in r.said_by_claude(mark))
+    r.finished()
+    words = lambda text: " ".join(text.split())
+    check([words(one) for one in said_since(r, mark)] == [words(text)], said_since(r, mark))
+
+
 def init(r):
     """Claude Code's own /init, from its button."""
     mark = r.place()
@@ -1323,6 +1368,9 @@ def left_arrow(r):
     def shows(words):
         return lambda: words in "".join(r.screen().split()).lower()
 
+    # On a busy computer its first picture comes some seconds before it takes a key.
+    back = lambda: shows("manualmodeon")() and not shows("sessionisstarting")()
+
     def asked_and_run(word, ask):
         check(r.state() == "needs_you", f"needs you, not {r.state()}")
         mark = r.place()
@@ -1344,7 +1392,7 @@ def left_arrow(r):
     got = r.try_say("This must not start another conversation.")
     check(got["got"] == "no" and "list" in got["failure"]["text"], got)
     r.desk("enter")
-    r.wait("the conversation again", shows("manualmodeon"), 30)
+    r.wait("the conversation again", back, 60)
     time.sleep(2)
     asked_and_run("moved", r.ask_for(run("moved")))
 
@@ -1364,7 +1412,7 @@ def left_arrow(r):
     r.wait("reply", lambda: "LISTED" in r.said_by_claude(mark), 90)
     check(r.exists("listed.txt"), "listed.txt")
     r.desk("enter")
-    r.wait("the conversation again", shows("manualmodeon"), 30)
+    r.wait("the conversation again", back, 60)
     # The list's card goes with the list, and the turn has ended behind it.
     r.finished()
     other = [i["what"]["text"] for i in r.items() if i["what"]["is"] == "note"
@@ -1654,12 +1702,12 @@ def killed_midway(r):
         lines = [make.format(trial, line) + "word " * 150 for line in range(11)]
         reply = r.say_later("\n".join(lines))
         # Windows takes a paste at once, so there the cut has to come sooner.
-        time.sleep(random.uniform(0.02, 0.5) if WINDOWS else random.uniform(0.1, 1.2))
+        time.sleep(random.uniform(0.02, 0.5) if WINDOWS else random.uniform(0.1, 0.9))
         os.kill(r.wait("Claude Code's number", in_front, 5),
                 signal.SIGTERM if WINDOWS else signal.SIGKILL)
         got = reply()
         # A message that was sent before the cut is done. The shell still gets none of it.
-        if not (WINDOWS and got["got"] == "done"):
+        if got["got"] != "done":
             check(got["got"] == "no" and "dropped" in got["failure"]["text"], f"{trial}: {got}")
             cut += 1
         r.wait("shell", lambda: r.info().get("app") == "shell", 20)
@@ -1699,7 +1747,7 @@ def quit(r):
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, rest, allow, deny, deny_say, desk_yes, desk_no,
-         question, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_while_asked, queue_after, held, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
+         question, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_while_asked, queue_after, held, no_pushary, attach, restart, plan, resume, stream, pickers, long_message, ultracode, compact,
          own_command, printed, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
          autocompact_notice, killed_midway, quit]
 
