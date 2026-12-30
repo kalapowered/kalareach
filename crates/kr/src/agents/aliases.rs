@@ -67,10 +67,12 @@ impl Alias {
 
     /// Whether it says something to this agent or picks a conversation. None where we can't tell.
     fn does_more(&self, app: &str, shell: &Shell) -> Option<bool> {
-        let split = shell.split(&self.means);
+        // Words typed behind it reach the agent. In `claude ;` or `claude # mine` they don't.
+        const BEHIND: &str = "behind";
+        let mut split = shell.split(&format!("{} {BEHIND}", self.means));
         // One that is cut short may have more.
-        let [only] = split.commands.as_slice() else { return None };
-        if !split.sure || self.means.ends_with('…') {
+        let [only] = split.commands.as_mut_slice() else { return None };
+        if !split.sure || self.means.ends_with('…') || only.words.pop()? != BEHIND {
             return None;
         }
         let name = |word: &str| word.rsplit('/').next().unwrap_or_default().to_owned();
@@ -239,6 +241,9 @@ mod tests {
             ("claude", "claude --debug --continue"),
             ("claude", "claude -- review"),
             ("claude", "claude; clear"),
+            ("claude", "claude ;"),
+            ("claude", "claude # mine"),
+            ("claude", "claude 2>"),
             ("claude", "cd ~/shop && claude"),
             ("claude", "claude --append-system-prompt-file a/very/long/path…"),
             ("claude", "codex"),
