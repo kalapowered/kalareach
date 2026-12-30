@@ -2027,6 +2027,135 @@ fn a_message_that_waits_behind_a_question_does_not_run_after_stop() {
     until("it is held after a restart too", held);
 }
 
+/// Claude Code asks whether it may do something. Words typed then would answer that, so what a
+/// phone queues waits with a row of its own, and comes once there is an answer: in its order, and
+/// only once, also when Claude Code took it unseen. Stop holds it.
+#[test]
+fn what_is_queued_while_claude_code_asks_comes_after_the_answer() {
+    // "y" at the desk closes the question. Then each line that is sent goes into the conversation.
+    let script = r#"
+        stty raw -echo
+        rule=$(printf '─%.0s' {1..40})
+        box() {
+            printf '\e[H\e[2J%s\r\n❯ %s\r\n%s\r\n  manual mode on\r\n' "$rule" "$1" "$rule"
+        }
+        printf '\e[H\e[2J Do you want to proceed?\r\n 1. Yes\r\n 2. No\r\n'
+        while key=$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' ') && [ -n "$key" ]; do
+            if [ -z "$answered" ]; then
+                printf '%s ' "$key" >> keys
+                [ "$key" != 79 ] || answered=1
+            elif [ "$key" = 0d ]; then
+                echo "$line" >> sent
+                printf '{"type":"user","uuid":"%s","timestamp":"%s","message":{"content":"%s"}}\n' \
+                    "sent$RANDOM" "$(date -u +%Y-%m-%dT%H:%M:%S.999Z)" "$line" >> ../conversation.jsonl
+                line=
+            else
+                line=$line$(printf "\\x$key")
+            fi
+            [ -z "$answered" ] || box "$line"
+        done
+    "#;
+    for how in ["answered", "taken", "stopped"] {
+        let (claude, main) =
+            StandIn::run(&format!("later-{how}"), script, &[asked("u1", "Do both")]);
+        let pid = std::process::id().to_string();
+        claude.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Do both",
+                            "kr_pid": pid }));
+        until("it works", || claude.works().0);
+        let event = json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+                            "tool_input": { "command": "make" }, "tool_use_id": "t1",
+                            "kr_pid": pid });
+        let file = |name: &str| {
+            let path = Path::new(&claude.home.work()).join(name);
+            std::fs::read_to_string(path).unwrap_or_default()
+        };
+        let ask = || {
+            let answer = Socket::open(&claude.home).ask(json!({ "to": "status" }));
+            answer["status"]["asks"][0].clone()
+        };
+        // Whether each waits, and whether it is held.
+        let rows = || {
+            let shown = claude.shown();
+            let of = |text: &str| {
+                let rows =
+                    shown.iter().map(|item| &item["what"]).filter(|what| what["text"] == text);
+                let is = |what: &Value, name: &str| what[name].as_bool().unwrap_or_default();
+                rows.map(|what| (is(what, "queued"), is(what, "held"))).collect::<Vec<_>>()
+            };
+            [of("and the docs"), of("and the site")].concat()
+        };
+        std::thread::scope(|scope| {
+            let asks = scope.spawn(|| claude.hook(event));
+            until("it asks", || ask()["id"].is_string());
+            let front = status(&claude.home)[0]["session"]["front"].clone();
+            for text in ["and the docs", "and the site"] {
+                let say = json!({ "do": "say", "session": claude.id, "front": front,
+                                  "text": text, "when": "queue" });
+                assert_eq!(call(&claude.home, say, Some(text))["got"], "done");
+            }
+            assert_eq!(rows(), [(true, false); 2]);
+            main.stop();
+            if how == "taken" {
+                let time = Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%S.999Z"]).output();
+                let mut taken = asked("u2", "and the docs");
+                taken["timestamp"] = String::from_utf8(time.unwrap().stdout).unwrap().trim().into();
+                claude.write(&[taken]);
+            }
+            let _main = Main::start(&claude.home);
+            until("it asks again", || ask()["id"].is_string());
+            assert_eq!(rows(), [(how != "taken", false), (true, false)]);
+
+            if how == "stopped" {
+                let stop = json!({ "do": "run", "session": claude.id, "front": front,
+                                   "command": "claude/stop" });
+                call(&claude.home, stop, Some("stop"));
+                assert_eq!(rows(), [(true, true); 2]);
+            }
+            let id = ask()["id"].clone();
+            let answer = json!({ "do": "answer", "ask": id, "answer": { "is": "allow" } });
+            call(&claude.home, answer, Some("answer"));
+            asks.join().unwrap();
+            // The question is still on the screen.
+            std::thread::sleep(Duration::from_secs(2));
+            let escapes = if how == "stopped" { file("keys") } else { String::new() };
+            assert_eq!(file("keys"), escapes.replace(|key| !"1b ".contains(key), ""));
+            claude.home.type_into(&claude.id, "y");
+            let sent = match how {
+                "answered" => "and the docs\nand the site\n",
+                "taken" => "and the site\n",
+                _ => "",
+            };
+            until("what waited is sent", || file("sent") == sent);
+            let waits = how == "stopped";
+            until("the rows say so", || rows() == [(waits, waits); 2]);
+        });
+        let sent = file("sent");
+        let _main = Main::start(&claude.home);
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(file("sent"), sent, "nothing is sent again");
+    }
+}
+
+/// Claude Code ends while no main process is there, and another one starts: what waited for the
+/// first is the person's to send.
+#[test]
+fn what_waited_for_a_claude_code_that_has_ended_is_held() {
+    let (claude, main) = StandIn::start("later-ended", &[asked("u1", "Do both")]);
+    claude.write(&[queue("enqueue", json!("and the docs"))]);
+    claude.until_shown("it waits", "and the docs");
+    main.stop();
+    claude.home.type_into(&claude.id, "\r");
+    std::thread::sleep(Duration::from_secs(1));
+    claude.home.type_into(&claude.id, "./claude script\r");
+    std::thread::sleep(Duration::from_secs(1));
+    let _main = Main::start(&claude.home);
+    until("it is held", || {
+        let shown = claude.shown();
+        let row = shown.iter().find(|item| item["what"]["text"] == "and the docs");
+        row.is_some_and(|row| row["what"]["held"] == true)
+    });
+}
+
 /// A command in the background has ended while Claude Code worked. The Esc of Stop makes it begin a
 /// turn for that, which Stop ends too. At rest no Esc follows: two open a list there, in which the
 /// next key can take back what Claude Code has done.

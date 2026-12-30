@@ -15,7 +15,7 @@ use kr_wire::{Got, Why};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::{Instant, sleep};
 
 const UP: &[u8] = b"\x1b[A";
@@ -75,24 +75,31 @@ pub async fn now_of(me: &Follower) -> Option<Now> {
 }
 
 /// Types a phone's message, told to the follower first, so that it knows it when Claude Code
-/// writes it down. `id` is the row of a message that was held.
+/// writes it down. `row`: the one of a message that was held, or that waited for an answer, which is
+/// the second. `now`: how things were when this had the keyboard.
 pub async fn type_told(
     cx: &Cx,
     screen: &Screen,
     me: &Follower,
-    id: Option<String>,
+    row: Option<(String, bool)>,
     (text, files): (&str, &[String]),
-    (draft, idle, send_now): (bool, bool, bool),
+    &Now { draft, idle, stops, .. }: &Now,
+    send_now: bool,
 ) -> Result<say::Said, hold::Closed> {
     let serial = serial();
-    let held = id.is_some();
+    let (held, later) = (row.is_some(), row.as_ref().is_some_and(|(_, later)| *later));
+    let id = row.map(|(id, _)| id);
     let words = say::typed(text).trim().to_owned();
     // A command that was held, sent at rest.
     let command = held && idle && words.starts_with(['/', '!']);
+    let row = id.clone();
     let typed = Typed { serial, id, words, files: files.to_vec(), at: now(), taken: false };
     let (heard, told) = oneshot::channel();
-    tell(me, Msg::Typing(typed, heard));
-    let _ = told.await;
+    tell(me, Msg::Typing(typed, stops, heard));
+    if told.await != Ok(true) {
+        row.iter().for_each(|id| cx.hold(id));
+        return Ok(say::Said::Stopped);
+    }
     let said = say::message(cx, screen, text, files, draft, idle, send_now).await;
     let in_box = match said {
         Ok(say::Said::Sent) => {
@@ -103,7 +110,8 @@ pub async fn type_told(
         Ok(say::Said::Kept) if held => !say::take_out(cx, screen, idle).await,
         _ => false,
     };
-    tell(me, Msg::Unsent { serial, in_box });
+    let again = later && matches!(said, Ok(say::Said::Held));
+    tell(me, Msg::Unsent { serial, in_box, again });
     said
 }
 
@@ -353,6 +361,7 @@ impl Follow {
             self.stops += 1;
             self.halted |= self.working.is_some() || !self.asks.is_empty();
             self.drop_waiting(UNTAKEN);
+            self.hold_later();
             self.keep();
         }
         let halts = self.halted;
@@ -398,36 +407,57 @@ impl Follow {
             let _ = done.send(no(Why::NotNow, why));
             return;
         }
+        self.send_row(id, None, done);
+    }
+
+    /// Claude Code has its answer, and what waited for that comes now. `turn`: at the keyboard.
+    pub(super) fn send_later(&mut self, id: &str, turn: OwnedMutexGuard<()>) {
+        // Nobody waits to hear of it: if it isn't sent, its row has the buttons of a held message.
+        self.send_row(id, Some(turn), oneshot::channel().0);
+    }
+
+    fn send_row(&mut self, id: &str, turn: Option<OwnedMutexGuard<()>>, done: Done) {
         let (cx, screen, me) = (self.cx.clone(), self.screen.clone(), self.me.clone());
         let (keyboard, id, stops) = (Arc::clone(&self.keyboard), id.to_owned(), self.stops);
         tokio::spawn(async move {
-            let _turn = keyboard.lock().await;
-            let now = now_of(&me).await;
-            if now.as_ref().is_some_and(|now| now.stops != stops) {
-                let _ = done.send(no(Why::NotNow, UNTAKEN));
-                return;
-            }
-            let Some(Now {
-                conversation: Some(conversation), elsewhere: None, draft, idle, ..
-            }) = now
-            else {
-                let text = "Claude Code is in another conversation, so this wasn't sent.";
-                let _ = done.send(no(Why::NotNow, text));
-                return;
+            let later = turn.is_some();
+            let _turn = match turn {
+                Some(turn) => turn,
+                None => keyboard.lock_owned().await,
             };
-            let message = match cx.claim(&id, &conversation) {
-                Ok(message) => message,
-                Err(not_now) => {
-                    let _ = done.send(not_now);
-                    return;
+            // One that nobody sees refused is held, with the buttons to send or delete it.
+            let refused = |got: Got| {
+                if later {
+                    cx.hold(&id);
                 }
+                got
             };
-            let files = message.send["files"].as_array().into_iter().flatten();
-            let files: Vec<String> =
-                files.filter_map(|file| file.as_str()).map(str::to_owned).collect();
-            let what = (message.text.as_str(), files.as_slice());
-            let said = type_told(&cx, &screen, &me, Some(id), what, (draft, idle, false)).await;
-            let _ = done.send(say::got(said));
+            let got = 'got: {
+                let now = now_of(&me).await;
+                if now.as_ref().is_some_and(|now| now.stops != stops) {
+                    break 'got refused(no(Why::NotNow, UNTAKEN));
+                }
+                let Some(now @ Now { conversation: Some(_), elsewhere: None, .. }) = now else {
+                    let text = "Claude Code is in another conversation, so this wasn't sent.";
+                    break 'got refused(no(Why::NotNow, text));
+                };
+                let conversation = now.conversation.as_deref().unwrap_or_default();
+                let message = match later {
+                    true => cx.waits(&id, conversation).ok_or(no(Why::NothingThere, UNTAKEN)),
+                    false => cx.claim(&id, conversation),
+                };
+                let message = match message {
+                    Ok(message) => message,
+                    Err(not_now) => break 'got refused(not_now),
+                };
+                let files = message.send["files"].as_array().into_iter().flatten();
+                let files: Vec<String> =
+                    files.filter_map(|file| file.as_str()).map(str::to_owned).collect();
+                let what = (message.text.as_str(), files.as_slice());
+                let row = Some((id.clone(), later));
+                say::got(type_told(&cx, &screen, &me, row, what, &now, false).await)
+            };
+            let _ = done.send(got);
         });
     }
 }

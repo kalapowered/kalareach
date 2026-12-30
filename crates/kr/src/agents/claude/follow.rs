@@ -69,6 +69,9 @@ const HISTORY: usize = 1000;
 const OUTPUT: usize = 512 * 1024;
 /// How long a message waits for Claude Code to connect before it fails.
 const NOT_READY: Duration = Duration::from_secs(20);
+/// How long nothing may be asked before what waited for an answer is typed: the next question often
+/// follows at once.
+const CALM: Duration = Duration::from_millis(600);
 
 /// What a turn begins with that no person asked for: work in the background has ended, or another
 /// agent says something.
@@ -107,13 +110,15 @@ pub enum Msg {
     /// Goes on where the follower of an earlier main process was.
     Restore(Vec<u8>),
     Shown,
-    /// What a phone sends now, told before it is typed.
-    Typing(Typed, oneshot::Sender<()>),
+    /// What a phone sends now, told before it is typed, with the count of stops that it knows. It
+    /// hears whether to go on.
+    Typing(Typed, u64, oneshot::Sender<bool>),
     /// Claude Code didn't take it. A held message is held again, unless its words may still be in
     /// the box at the desk.
     Unsent {
         serial: u64,
         in_box: bool,
+        again: bool,
     },
     /// What waits in Claude Code's queue, as far as the transcript says by now.
     Queue(oneshot::Sender<Waiting>),
@@ -267,6 +272,8 @@ pub struct Kept {
     /// The messages that were typed and aren't written down, and the rows of held ones that were
     /// sent: without these a message would wait for ever beside its own record.
     typed: Vec<Typed>,
+    #[serde(default)]
+    later: Vec<Typed>,
     rows: BTreeMap<String, String>,
     /// Of those that wait, the ones that phones sent: their rows keep their files.
     ours: BTreeSet<String>,
@@ -344,6 +351,11 @@ pub struct Follow {
     /// Since when a hook has arrived, so that this Claude Code is connected.
     pub(super) connected: Option<Instant>,
     waiting: Vec<Pending>,
+    /// The messages that come after what Claude Code asks now, each with its row. Claude Code
+    /// can't have them before the answer: their words would answer the question.
+    later: Vec<Typed>,
+    /// Since when nothing has been asked.
+    calm: Option<Instant>,
     pub(super) working: Option<u64>,
     /// The person stopped this turn. A Claude Code from before the `Interrupt` hook says so only
     /// in its transcript.
@@ -441,6 +453,8 @@ impl Follow {
             silent: false,
             connected: None,
             waiting: Vec::new(),
+            later: Vec::new(),
+            calm: None,
             working: None,
             stopped: false,
             stopping: false,
@@ -568,7 +582,13 @@ impl Follow {
             Msg::AskAgain { old, card, from, event, hook } => {
                 self.ask_again(&old, *card, from, &event, hook);
             }
-            Msg::Typing(typed, heard) => {
+            Msg::Typing(typed, stops, heard) => {
+                // A stop came first, and waits for the keyboard.
+                if stops != self.stops {
+                    let _ = heard.send(false);
+                    return;
+                }
+                self.later.retain(|later| later.id != typed.id);
                 // A message that was never written down is forgotten in time.
                 let old = now().saturating_sub(WRITES);
                 let waits = |typed: &Typed| typed.id.is_some() && !typed.taken;
@@ -576,9 +596,9 @@ impl Follow {
                 self.reading.typed.push(typed);
                 self.submitted = now();
                 self.keep();
-                let _ = heard.send(());
+                let _ = heard.send(true);
             }
-            Msg::Unsent { serial, in_box } => self.unsent(serial, in_box),
+            Msg::Unsent { serial, in_box, again } => self.unsent(serial, in_box, again),
             Msg::Queue(reply) => {
                 self.follow();
                 let _ = reply.send(self.what_waits());
@@ -998,6 +1018,8 @@ impl Follow {
     /// input line is there. It may still be starting, or ask something that only a person can
     /// answer.
     pub(super) fn deliver(&mut self) {
+        self.keep_for_later();
+        self.give_later();
         if self.waiting.is_empty() {
             return;
         }
@@ -1029,6 +1051,65 @@ impl Follow {
         self.waiting = waiting;
         for pending in late {
             let _ = pending.done.send(no(Why::NotNow, text));
+        }
+    }
+
+    /// A message for the queue while Claude Code asks something: it has a row that says that it
+    /// waits, and what comes after it waits behind it.
+    fn keep_for_later(&mut self) {
+        let asks = (self.working.is_some() || !self.asks.is_empty())
+            && self.elsewhere().is_none()
+            && self.held().is_some();
+        // An app from before couldn't send it if a stop held it back.
+        if self.waiting.is_empty() || !(asks || !self.later.is_empty()) || !self.cx.shows_held() {
+            return;
+        }
+        let Some(conversation) = self.conversation() else { return };
+        let queues = |pending: &mut Pending| pending.when == When::Queue;
+        for pending in self.waiting.extract_if(.., queues).collect::<Vec<_>>() {
+            let (at, serial) = (now(), held::serial());
+            let id = format!("later-{at}-{serial}");
+            let words = say::typed(&pending.text).trim().to_owned();
+            let files = pending.files.iter().map(|path| file_ref(path)).collect();
+            let send = json!({ "files": pending.files });
+            let conversation = conversation.clone();
+            let message = Queued { conversation, text: pending.text, files, send };
+            let row = message.row(true, false);
+            self.cx.queue(&id, message);
+            self.cx.put(id.clone(), row);
+            let (id, files) = (Some(id), pending.files);
+            self.later.push(Typed { serial, id, words, files, at, taken: false });
+            let _ = pending.done.send(Got::Done);
+        }
+        self.keep();
+    }
+
+    /// Gives Claude Code the first of them once it has its answer.
+    fn give_later(&mut self) {
+        // One that was refused is the person's to send.
+        let cx = &self.cx;
+        self.later.retain(|typed| !typed.id.as_deref().is_some_and(|id| cx.is_held(id)));
+        let Some(id) = self.later.first().and_then(|typed| typed.id.clone()) else { return };
+        // After a restart the hook that asks may not be back yet.
+        let asked = self.asking.values().any(|call| !self.reading.has_ended(call));
+        let ready = self.connected.is_some() && screen::input(&self.screen.rows());
+        if asked || !ready || self.held().is_some() {
+            self.calm = None;
+            return;
+        }
+        if self.calm.get_or_insert_with(Instant::now).elapsed() < CALM {
+            return;
+        }
+        // It has the keyboard from here on, or what a phone sends now could come before it.
+        if let Ok(turn) = Arc::clone(&self.keyboard).try_lock_owned() {
+            self.send_later(&id, turn);
+        }
+    }
+
+    /// Only the person sends these now.
+    pub(super) fn hold_later(&mut self) {
+        for id in std::mem::take(&mut self.later).into_iter().filter_map(|typed| typed.id) {
+            self.cx.hold(&id);
         }
     }
 
@@ -1138,12 +1219,17 @@ impl Follow {
     }
 
     /// A message was typed and not taken, unless the transcript has it after all.
-    fn unsent(&mut self, serial: u64, in_box: bool) {
+    /// `again`: nothing of it was typed, because the next question came just before it.
+    fn unsent(&mut self, serial: u64, in_box: bool, again: bool) {
         self.follow();
         let Some(at) = self.reading.typed.iter().position(|typed| typed.serial == serial) else {
             return;
         };
         let typed = self.reading.typed.remove(at);
+        if again && !self.halted {
+            self.later.insert(0, typed);
+            return self.keep();
+        }
         self.keep();
         let Some(id) = typed.id else { return };
         if in_box {
@@ -1165,6 +1251,7 @@ impl Follow {
 
     /// Claude Code is gone: a held message that was sent and never written down is held again.
     pub(super) fn hold_unsent(&mut self) {
+        self.hold_later();
         for typed in std::mem::take(&mut self.reading.typed) {
             if let Some(id) = typed.id {
                 self.cx.hold(&id);
@@ -1174,6 +1261,7 @@ impl Follow {
 
     /// Claude Code is gone, and its queue with it.
     pub(super) fn hold_waiting(&mut self) {
+        self.hold_later();
         let conversation = self.conversation().unwrap_or_default();
         for (id, words) in self.reading.forget_waiting(now()) {
             let pictured = self.reading.is_pictured(&id);
@@ -1208,8 +1296,8 @@ impl Follow {
                 Some(Now { elsewhere: Some(why), .. }) => no(Why::NotNow, why),
                 Some(now) => {
                     let what = (text.as_str(), files.as_slice());
-                    let how = (now.draft, now.idle, when == When::Now && !now.idle);
-                    say::got(held::type_told(&cx, &screen, &me, None, what, how).await)
+                    let at_once = when == When::Now && !now.idle;
+                    say::got(held::type_told(&cx, &screen, &me, None, what, &now, at_once).await)
                 }
                 None => no(Why::Gone, "Claude Code isn't there any more."),
             };
@@ -1540,6 +1628,7 @@ impl Follow {
             bypass: self.bypass,
             unwritten: Some(self.live.unwritten()),
             typed: self.reading.typed.clone(),
+            later: self.later.clone(),
             rows: self.reading.rows.clone(),
             ours: self.reading.ours_waiting(),
             halted: self.halted,
@@ -1566,6 +1655,9 @@ impl Follow {
         self.bypass = kept.bypass;
         self.reading.began = kept.began;
         self.reading.typed = kept.typed;
+        // Claude Code may have taken one just before the last main process ended, too late to be
+        // saved. Then it is in what is read now.
+        self.reading.typed.extend(kept.later.iter().cloned());
         for typed in &mut self.reading.typed {
             // The numbers of the last main process mean other messages in this one.
             typed.serial = held::serial();
@@ -1582,6 +1674,10 @@ impl Follow {
         self.asking = kept.asked;
         if let Some(path) = kept.transcript {
             self.load(path, kept.read, knows);
+            let typed = &mut self.reading.typed;
+            let waits = |later: &Typed| typed.iter().any(|typed| typed.id == later.id);
+            self.later = kept.later.into_iter().filter(waits).collect();
+            typed.retain(|typed| self.later.iter().all(|later| later.id != typed.id));
             // Its hooks may have run out while no kr was there to see it.
             if self.stopping && !self.reading.turn {
                 self.turn_over(SessionState::Finished { at: now(), failed: false });

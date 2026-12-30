@@ -337,6 +337,12 @@ impl Cx {
         self.hub.talk(&self.session, |talk| (talk.queue(id, message), None));
     }
 
+    /// The message of this row, if it waits its turn in this conversation.
+    pub fn waits(&self, id: &str, conversation: &str) -> Option<Queued> {
+        let waits = |live: &mut super::Live| live.talk.waits(conversation, id).cloned();
+        self.hub.live(&self.session, waits).flatten()
+    }
+
     /// It didn't get to the agent after all.
     pub fn forget(&self, id: &str) {
         self.hub.talk(&self.session, |talk| (talk.forget(id), None));
@@ -1758,6 +1764,14 @@ impl Task {
         {
             let folder = folder.to_string_lossy().into_owned();
             self.cx.hub.update(&self.cx.session, |live| live.info.folder = folder);
+        }
+        // The agent has ended while no main process was there, and what waited for it with it.
+        if kept.is_some() && !as_before && self.resume.is_some() {
+            for id in
+                self.cx.hub.live(&self.cx.session, |live| live.talk.waiting()).unwrap_or_default()
+            {
+                self.cx.hold(&id);
+            }
         }
         self.describe();
         match &mut self.over {

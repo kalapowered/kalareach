@@ -235,7 +235,14 @@ impl Talk {
         waits.cloned().collect()
     }
 
-    fn waits(&self, conversation: &str, id: &str) -> Option<&Queued> {
+    /// Those that wait for an agent, in any conversation.
+    pub fn waiting(&self) -> Vec<String> {
+        let agents = self.queued.iter().filter(|(_, one)| one.conversation != SHELL_LINES);
+        let waits = agents.filter(|(id, one)| self.waits(&one.conversation, id).is_some());
+        waits.map(|(id, _)| id.clone()).collect()
+    }
+
+    pub fn waits(&self, conversation: &str, id: &str) -> Option<&Queued> {
         let what = self.item(id).map(|item| &item.what);
         let waits = matches!(what, Some(What::Said { queued: true, held: false, .. }));
         self.queued.get(id).filter(|message| waits && message.conversation == conversation)

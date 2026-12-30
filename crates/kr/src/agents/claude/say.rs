@@ -2,6 +2,7 @@
 
 //! A message from a phone, typed into Claude Code as somebody at the desk would.
 
+use super::follow::UNTAKEN;
 use super::{Screen, lock, screen};
 use crate::agents::no;
 use crate::hold;
@@ -32,6 +33,8 @@ pub enum Said {
     Occupied,
     /// Claude Code ended or stopped reading midway, and the rest was thrown away.
     Cut,
+    /// A stop came first, so nothing was typed.
+    Stopped,
 }
 
 /// `draft`: somebody typed at the desk since the last message. `idle`: no turn runs. `now`:
@@ -173,6 +176,7 @@ pub fn got(said: Result<Said, hold::Closed>) -> Got {
             Why::NotNow,
             "Something unsent stands in Claude Code's prompt, so nothing was typed.",
         ),
+        Ok(Said::Stopped) => no(Why::NotNow, UNTAKEN),
         Ok(Said::Held) => no(Why::NotNow, "Claude Code asks in the terminal. Answer that first."),
         Ok(Said::Cut) => {
             no(Why::Gone, "Claude Code stopped reading. The rest of the message was dropped.")
