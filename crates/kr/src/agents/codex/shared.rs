@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, sleep, timeout};
 
 const ANSWER: Duration = Duration::from_secs(15);
@@ -20,6 +20,8 @@ const OUTPUTS: usize = 100;
 #[derive(Default)]
 pub struct Shared {
     state: Mutex<State>,
+    /// The screen changed.
+    pub stirred: Notify,
 }
 
 #[derive(Default)]
@@ -56,7 +58,7 @@ pub struct State {
     pub setting_up: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Seen {
     pub rows: Vec<String>,
     pub app_cursor: bool,

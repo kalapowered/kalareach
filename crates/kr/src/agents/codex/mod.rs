@@ -172,11 +172,16 @@ impl Codex {
     }
 
     pub fn shown(&mut self, view: &View) {
-        self.shared.state().seen = Seen {
+        let seen = Seen {
             rows: view.text_rows(),
             app_cursor: view.app_cursor(),
             cursor_shown: view.cursor_shown(),
         };
+        let mut state = self.shared.state();
+        if state.seen != seen {
+            state.seen = seen;
+            self.shared.stirred.notify_one();
+        }
     }
 
     pub fn say(&self, text: &str, files: &[String], when: When, done: Done) {

@@ -11,6 +11,7 @@ use super::shared::{Seen, Shared};
 use super::waiting::{self, Answered, For, Waiting};
 use super::{asks, items, menus};
 use crate::agents::claude::links::{self, Links};
+use crate::agents::looks::Looks;
 use crate::agents::made;
 use crate::agents::terminal_card::TerminalCard;
 use crate::hub::Cx;
@@ -27,12 +28,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout, timeout_at};
+use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 
 /// How often text that is being written reaches the phones.
 const FLUSH: Duration = Duration::from_millis(150);
-/// How often it looks for a menu of Codex's and for new ports.
-const LOOK: Duration = Duration::from_millis(500);
 /// How many items of an earlier conversation are shown: as far as a phone can scroll back.
 const HISTORY: usize = 1000;
 /// How long the reading of them may take. What has come by then is shown.
@@ -185,8 +184,7 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         let mut writing = JoinSet::new();
         writing.spawn(writer);
         let mut lines = BufReader::new(read).lines();
-        let mut look = interval(LOOK);
-        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut looks = Looks::new();
         loop {
             tokio::select! {
                 line = lines.next_line() => match line {
@@ -195,11 +193,15 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
                 },
                 Some(news) = inbox.recv() => follow.news(news),
                 () = at(follow.flush) => follow.flush(),
-                _ = look.tick() => {
+                () = follow.shared.stirred.notified() => {}
+                () = follow.card.tapped() => looks.next = Instant::now(),
+                () = sleep_until(looks.next) => {
                     follow.look_for_a_menu();
                     if follow.ports.due() {
                         follow.look_at_ports(News::Ports);
                     }
+                    looks.taken(follow.card.coming() || follow.ports.watching());
+                    continue;
                 }
                 Some(Ok(key)) = follow.waiting.join_next() => {
                     if follow.asks.get(&key).is_some_and(mpsc::UnboundedSender::is_closed) {
@@ -208,6 +210,7 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
                 }
                 Some(_) = follow.tasks.join_next() => {}
             }
+            looks.soon();
         }
         follow.shared.disconnected();
         follow.card.withdraw();

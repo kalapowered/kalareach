@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::{Instant, sleep};
 
 /// How many long outputs are kept for a phone that asks for the whole of one.
@@ -19,6 +19,8 @@ const STOPS: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub struct Shared {
     state: Mutex<State>,
+    /// The screen changed.
+    pub stirred: Notify,
 }
 
 #[derive(Default)]

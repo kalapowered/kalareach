@@ -16,6 +16,7 @@ pub mod aliases;
 pub mod apps;
 pub mod claude;
 pub mod codex;
+mod looks;
 pub mod made;
 pub mod opencode;
 pub mod screen;

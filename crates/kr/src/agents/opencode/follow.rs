@@ -11,6 +11,7 @@ use super::palette::{self, Catalog, Now};
 use super::shared::Shared;
 use super::turns::Turns;
 use crate::agents::codex::sock::{self, Stream};
+use crate::agents::looks::Looks;
 use crate::agents::made;
 use crate::agents::shell::links::Links;
 use crate::agents::terminal_card::TerminalCard;
@@ -24,7 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until};
 
 /// How often text that is being written reaches the phones.
 const FLUSH: Duration = Duration::from_millis(150);
@@ -35,8 +36,6 @@ const OUTPUT: usize = 256 * 1024;
 /// The server loads what there is to pick from over a few events. This long after the first of
 /// them, it is read once.
 const SOON: Duration = Duration::from_millis(300);
-/// How often the screen is looked at for something that waits for a key.
-const LOOK: Duration = Duration::from_millis(500);
 
 /// What the module's own tasks bring back.
 enum News {
@@ -170,8 +169,7 @@ pub async fn follow(
             }
         });
         let mut lines = BufReader::new(read).lines();
-        let mut look = interval(LOOK);
-        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut looks = Looks::new();
         loop {
             tokio::select! {
                 line = lines.next_line() => match line {
@@ -188,9 +186,16 @@ pub async fn follow(
                 () = at(follow.flush) => follow.flush(),
                 () = at(follow.stale) => follow.load_catalog(),
                 () = follow.turns.next() => follow.publish(),
-                _ = look.tick() => follow.look_for_a_dialog(group),
+                () = follow.shared.stirred.notified() => {}
+                () = follow.card.tapped() => looks.next = Instant::now(),
+                () = sleep_until(looks.next) => {
+                    follow.look_for_a_dialog(group);
+                    looks.taken(follow.card.coming());
+                    continue;
+                }
                 Some(_) = follow.tasks.join_next() => {}
             }
+            looks.soon();
         }
         follow.disconnected();
         follow.card.withdraw();

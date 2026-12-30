@@ -5,7 +5,7 @@
 use crate::term::View;
 
 /// What the terminal showed last.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Seen {
     pub rows: Vec<String>,
     /// Row and column, while the cursor shows.

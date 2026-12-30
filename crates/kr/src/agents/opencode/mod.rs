@@ -107,7 +107,12 @@ impl OpenCode {
 
     /// Its palette goes out when the conversation on the screen is found.
     pub fn shown(&mut self, view: &View) {
-        self.shared.state().seen = screen::Seen::of(view);
+        let seen = screen::Seen::of(view);
+        let mut state = self.shared.state();
+        if state.seen != seen {
+            state.seen = seen;
+            self.shared.stirred.notify_one();
+        }
     }
 
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], when: When) -> Got {
