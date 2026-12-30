@@ -10,7 +10,6 @@ use crate::{paths, system};
 use kr_wire::{InstalledApp, PaletteCommand};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::ffi::OsString;
 
 /// More than anybody picks from. People with a big shell set-up have some two hundred.
 const MOST: usize = 300;

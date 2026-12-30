@@ -7,7 +7,7 @@
 use super::json::{self, shortened};
 use super::kept::Kept;
 use super::links::{self, Came, Main, Out, Shown, Task};
-use super::{Apart, Ended, Head, LEAVE, Piped, Place, Proxy, Screen, Stops, Target};
+use super::{Ended, Head, LEAVE, Piped, Place, Proxy, Screen, Stops, Target};
 use futures_util::FutureExt;
 use kr_plugin_api::Error;
 use kr_plugin_api::stand_in::{Act, Frames, Happened, Side};
@@ -554,7 +554,7 @@ impl Drive<'_> {
         frames: Frames,
     ) -> bool {
         let command = self.command(args, set, unset);
-        let Some((mut process, said)) = Piped::start(command, Apart::Session) else { return false };
+        let Some((mut process, said)) = Piped::start(command) else { return false };
         let (wanted, still) = oneshot::channel();
         self.server = Some(Server {
             number,

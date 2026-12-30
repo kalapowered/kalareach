@@ -64,7 +64,7 @@ impl Test {
         let gives_up = stalled.clone();
         let ran = tokio::task::spawn_local(async move {
             let place = Place {
-                wraps: Wraps::new("p", &[]),
+                wraps: Wraps { name: "p".to_owned(), packages: Vec::new() },
                 program,
                 main: at.join("run").join("main"),
                 beside: at.join("run").join("screen"),

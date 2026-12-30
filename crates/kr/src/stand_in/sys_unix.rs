@@ -79,10 +79,6 @@ pub fn private_folder(folder: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)
 }
 
-pub fn own_group(command: &mut Command) {
-    command.process_group(0);
-}
-
 pub fn own_session(command: &mut Command) {
     // SAFETY: setsid is safe to call between fork and exec.
     unsafe {

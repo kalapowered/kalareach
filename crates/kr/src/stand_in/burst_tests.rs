@@ -128,7 +128,7 @@ impl Plugin {
 fn a_burst_reaches_the_screen_and_the_main_process_in_order() {
     let runtime = Runtime::new().unwrap();
     let may = May {
-        read: Vec::new(),
+        read: Vec::new().into(),
         own: std::env::temp_dir().join("nothing-is-written-here"),
         elsewhere: |_| false,
         run: None,

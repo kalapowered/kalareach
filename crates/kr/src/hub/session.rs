@@ -317,11 +317,8 @@ impl Cx {
     /// The program in front is an agent, in a conversation that its command opens again when these
     /// words follow it. After a restart of the computer a phone offers that. It is forgotten when
     /// the agent leaves.
-    pub fn goes_on(&self, app: &str, name: &str, opens: &str) {
-        self.goes_on_in(None, app, name, opens);
-    }
-
-    /// The same for one that isn't where the shell is.
+    ///
+    /// `folder`: where the agent is, if that isn't where the shell is.
     pub fn goes_on_in(&self, folder: Option<&str>, app: &str, name: &str, opens: &str) {
         self.hub.update(&self.session, |live| {
             live.untouched = false;

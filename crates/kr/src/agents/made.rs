@@ -127,12 +127,6 @@ pub fn in_text(path: &Path, text: &str, folder: &Path, at: SystemTime) -> Vec<Na
     named
 }
 
-/// The lines that a unified diff adds.
-pub fn added(diff: &str) -> String {
-    let added = diff.lines().filter(|line| !line.starts_with("+++ "));
-    added.filter_map(|line| line.strip_prefix('+')).collect::<Vec<_>>().join("\n")
-}
-
 /// Puts the turn's files into the conversation, under ids that begin with `turn`. `made` may take its
 /// time.
 pub fn show(cx: &Cx, turn: &str, made: impl FnOnce() -> Turn + Send + 'static) {

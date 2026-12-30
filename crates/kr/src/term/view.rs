@@ -618,14 +618,6 @@ impl View {
         self.mode().contains(TermMode::SHOW_CURSOR)
     }
 
-    /// Whether the letters of a screen row from a column on are all faint, and there are some.
-    pub fn faint_from(&self, row: u16, column: u16) -> bool {
-        let mut letters =
-            self.row(row).iter().skip(column.into()).filter(|cell| cell.c.is_alphanumeric());
-        let faint = |cell: &Cell| cell.flags.contains(Flags::DIM);
-        letters.next().is_some_and(faint) && letters.all(faint)
-    }
-
     /// The column after the last character that shows on a screen row.
     pub fn row_end(&self, row: u16) -> u16 {
         draw::used(self.row(row), false) as u16

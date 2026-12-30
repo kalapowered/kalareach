@@ -15,7 +15,6 @@
 pub mod aliases;
 pub mod apps;
 pub mod claude;
-mod looks;
 pub mod made;
 mod runs;
 pub mod screen;
@@ -47,10 +46,13 @@ type Launch = Box<dyn Fn(Vec<OsString>) -> ExitCode>;
 
 /// What runs the program that this process was started as, and the words for it.
 pub fn asked() -> Option<(Launch, Vec<OsString>)> {
-    let names = plugins::stand_ins();
-    let (name, args) = stand_in::asked(names.iter().map(String::as_str))?;
-    let module = stand_in::plugin::of(name)?;
-    Some((Box::new(move |args| stand_in::plugin::launch(&module, args)), args))
+    let (name, args) = stand_in::asked()?;
+    let run: Launch = match stand_in::plugin::of(&name) {
+        Some(module) => Box::new(move |args| stand_in::plugin::launch(&module, args)),
+        // Its plugin is gone, or can't be used, so the program runs by itself.
+        None => Box::new(move |args| stand_in::alone(&name, &args)),
+    };
+    Some((run, args))
 }
 
 /// The module for the program in front of one session.

@@ -3,7 +3,7 @@
 //! A terminal that gets a snapshot and the output after it must end up like one that got all of the
 //! output, on recordings of real programs and on random output.
 
-use super::{Mark, Marked, Place, Settler, View, settle};
+use super::{Mark, Marked, Place, Settler, View};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
@@ -518,6 +518,13 @@ fn a_windows_folder_is_written_as_windows_writes_it() {
     assert_eq!(marks[0].mark, Mark::Folder(r"C:\Program Files\x".into()));
 }
 
+/// What a command's raw output looks like when it is done.
+fn settle(raw: &[u8], cols: u16) -> String {
+    let mut settler = Settler::at(cols, None);
+    settler.feed(raw);
+    settler.tail(usize::MAX).0
+}
+
 #[test]
 fn output_settles() {
     let raw = b"Downloading [=>   ] 25%\rDownloading [===> ] 75%\r\x1b[K\x1b[32mDone\x1b[0m\r\n\
@@ -539,7 +546,7 @@ fn an_answer_that_the_windows_console_places_stays_on_its_question() {
 
 #[test]
 fn a_cleared_settler_reads_like_a_new_one() {
-    let mut settler = Settler::new(40);
+    let mut settler = Settler::at(40, None);
     // More lines than fit on the screen, so that some are kept above it.
     settler.feed("earlier\r\n".repeat(300).as_bytes());
     // It ends in red, in a narrow scrolling part of the other screen, half way through a title.

@@ -33,10 +33,6 @@ pub struct Settler {
 }
 
 impl Settler {
-    pub fn new(cols: u16) -> Settler {
-        Settler::at(cols, None)
-    }
-
     /// With a `place`, as the output looked on that screen from that row on. The console on Windows
     /// puts some of what it prints by row and column of its screen, such as what is typed at a
     /// program's question: read from another row, that lands rows away from the question.
@@ -140,11 +136,4 @@ impl Settler {
         };
         (lines.join("\n"), more)
     }
-}
-
-/// What a command's raw output looks like when it is done.
-pub fn settle(raw: &[u8], cols: u16) -> String {
-    let mut settler = Settler::new(cols);
-    settler.feed(raw);
-    settler.tail(usize::MAX).0
 }

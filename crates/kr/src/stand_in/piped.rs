@@ -14,15 +14,6 @@ use tokio::time::timeout;
 /// What it prints, line by line.
 pub type Said = Lines<BufReader<ChildStdout>>;
 
-/// How far it stands from the terminal. Keys at the desk are for the screen only, either way.
-pub enum Apart {
-    /// What it runs can still open the terminal.
-    Group,
-    /// It has no terminal, so it outlives one that closes, which hangs up all that is in its
-    /// session. It still ends when its input does.
-    Session,
-}
-
 /// The server's process, and with it all that it started. One that is dropped while it still runs
 /// is given up on, and all of it ends.
 pub struct Piped {
@@ -35,12 +26,11 @@ pub struct Piped {
 }
 
 impl Piped {
-    pub fn start(mut command: Command, apart: Apart) -> Option<(Piped, Said)> {
+    /// It has no terminal: keys at the desk are for the screen only, and it outlives a terminal that
+    /// closes, which hangs up all that is in its session. It still ends when its input does.
+    pub fn start(mut command: Command) -> Option<(Piped, Said)> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        match apart {
-            Apart::Group => sys::own_group(&mut command),
-            Apart::Session => sys::own_session(&mut command),
-        }
+        sys::own_session(&mut command);
         let mut child = command.spawn().ok()?;
         let tree = Tree::of(&child);
         let input = child.stdin.take();
@@ -131,10 +121,10 @@ mod tests {
     use super::*;
 
     /// A shell on pipes that has said that it is there, and the number of its process group.
-    async fn shell(line: &str, apart: Apart) -> (Piped, u32) {
+    async fn shell(line: &str) -> (Piped, u32) {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", line]);
-        let (piped, mut said) = Piped::start(command, apart).unwrap();
+        let (piped, mut said) = Piped::start(command).unwrap();
         assert_eq!(said.next_line().await.unwrap().as_deref(), Some("here"));
         let group = piped.child.id().unwrap();
         (piped, group)
@@ -151,25 +141,23 @@ mod tests {
 
     #[tokio::test]
     async fn one_that_ends_when_asked_leaves_what_it_started() {
-        for apart in [Apart::Group, Apart::Session] {
-            let line = "sleep 60 >/dev/null 2>&1 & echo here; cat >/dev/null";
-            let (server, group) = shell(line, apart).await;
-            let asked = Instant::now();
-            server.stop().await;
-            assert!(asked.elapsed() < LEAVE);
-            assert!(group_runs(group), "what it started has gone too");
-            // SAFETY: takes no pointer. The group is this test's own.
-            unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
-        }
+        let line = "sleep 60 >/dev/null 2>&1 & echo here; cat >/dev/null";
+        let (server, group) = shell(line).await;
+        let asked = Instant::now();
+        server.stop().await;
+        assert!(asked.elapsed() < LEAVE);
+        assert!(group_runs(group), "what it started has gone too");
+        // SAFETY: takes no pointer. The group is this test's own.
+        unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
     }
 
     #[tokio::test]
     async fn one_that_does_not_end_when_asked_is_ended_with_all_that_it_started() {
         let line = "sleep 60 & echo here; sleep 60";
-        let (server, group) = shell(line, Apart::Group).await;
+        let (server, group) = shell(line).await;
         server.stop().await;
         assert!(is_gone(group).await);
-        let (server, group) = shell(line, Apart::Session).await;
+        let (server, group) = shell(line).await;
         drop(server);
         assert!(is_gone(group).await);
     }
@@ -177,11 +165,11 @@ mod tests {
     #[tokio::test]
     async fn one_that_breaks_takes_what_it_started_with_it() {
         let line = "sleep 60 >/dev/null 2>&1 & echo here; exit 3";
-        let (mut server, group) = shell(line, Apart::Session).await;
+        let (mut server, group) = shell(line).await;
         assert_eq!(server.ended().await, 3);
         assert!(is_gone(group).await);
         // Also where nobody has noticed it yet.
-        let (server, group) = shell(line, Apart::Session).await;
+        let (server, group) = shell(line).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         server.stop().await;
         assert!(is_gone(group).await);
@@ -190,7 +178,7 @@ mod tests {
     #[tokio::test]
     async fn one_that_is_let_go_ends_by_itself() {
         let line = "echo here; cat >/dev/null; sleep 0.3";
-        let (server, group) = shell(line, Apart::Group).await;
+        let (server, group) = shell(line).await;
         let asked = Instant::now();
         server.let_go();
         assert!(asked.elapsed() < Duration::from_millis(200), "it was waited for");

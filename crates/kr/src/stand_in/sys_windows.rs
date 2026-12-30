@@ -22,7 +22,7 @@ use windows_sys::Win32::System::Console::{
     ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_HANDLE, STD_INPUT_HANDLE,
     STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode,
 };
-use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::core::BOOL;
 
 /// Windows ends a job, with all that is in it, when we end. So nothing has to watch over us.
@@ -115,10 +115,6 @@ pub fn can_watch_files() -> bool {
 pub fn private_folder(folder: &Path) -> io::Result<()> {
     std::fs::create_dir_all(folder)?;
     system::make_private(folder)
-}
-
-pub fn own_group(command: &mut Command) {
-    command.as_std_mut().creation_flags(CREATE_NEW_PROCESS_GROUP);
 }
 
 /// It has a console of its own that nobody sees, and so has what it runs. Ctrl+Break and the end of

@@ -33,7 +33,7 @@ mod sys;
 mod watch;
 mod which;
 
-pub use piped::{Apart, Piped, Said};
+pub use piped::{Piped, Said};
 pub use proxy::{Head, Proxy, Target};
 pub use screen::{Ended, Screen};
 pub use sock::{Listener, Stream};
@@ -64,20 +64,9 @@ pub struct Wraps {
     pub packages: Vec<String>,
 }
 
-impl Wraps {
-    pub fn new(name: &str, packages: &[&str]) -> Wraps {
-        let packages = packages.iter().map(|package| (*package).to_owned()).collect();
-        Wraps { name: name.to_owned(), packages }
-    }
-}
-
-/// Which process group's stand-in started this process.
-const STANDS: &str = "KR_STANDS_IN";
-
-/// Which of the commands that `kr` stands in front of this process was started as, through our shim
-/// or as `kr <name>`, and the words after it. A shim whose plugin is gone stays, because an open shell
-/// may remember where it is, and its words are never `kr`'s own.
-pub fn asked() -> Option<(String, Vec<OsString>)> {
+/// Which of `names` this process was started as, through our shim or as `kr <name>`, and the words
+/// after it.
+pub fn asked<'a>(names: impl Iterator<Item = &'a str>) -> Option<(&'a str, Vec<OsString>)> {
     let mut args = std::env::args_os();
     let first = args.next()?;
     let left = |name: &OsStr| {
