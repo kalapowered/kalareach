@@ -136,8 +136,10 @@ impl Screen {
         let status = screen.status.clone();
         self.sender.send(cx, screen);
         self.see_out(cx, &status);
-        let shows_text = self.nano.is_some_and(|state| state.prompt == nano::Prompt::Text);
-        if let Some(arrival) = self.arrival.take_if(|_| shows_text) {
+        // A Mac's nano starts with an empty "New Buffer": the file is there once its name is.
+        let shows_file =
+            self.nano.is_some_and(|state| state.prompt == nano::Prompt::Text && state.named);
+        if let Some(arrival) = self.arrival.take_if(|_| shows_file) {
             let (cx, pid, bytes) = (cx.clone(), self.pid, typed(&arrival.words, self.paste));
             let none = arrival.words.is_empty();
             tokio::spawn(async move {
