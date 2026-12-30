@@ -2249,12 +2249,16 @@ impl Task {
         // A phone that has seen the command start and no program of it yet means the command
         // line, and whatever program that brings in front: its words are offered to it.
         let unseen = !taken && self.command.as_ref().is_some_and(|line| line.front == front);
-        let reader = self.reader(asked).filter(|_| current || unseen);
+        let now = self.reader(asked);
+        // A question that the shell asks between two programs is one that the phone hasn't seen.
+        let sees = |now: &agents::Reader| current || unseen && !(now.shell && now.may_ask);
+        let reader = now.filter(sees);
+        let asked_now = reader.is_none() && now.is_some_and(|now| now.may_ask);
         if (for_line || behind || on_the_way)
             && let Act::Say { text, files, .. } = &act
             && let Front::Shell(shell) = &mut self.shell
         {
-            shell.say_later(&cx, reader, text, files, done);
+            shell.say_later(&cx, reader, asked_now, text, files, done);
             return;
         }
         cx.to = self.program.as_ref().filter(|_| !stops_line).map(|program| program.pid);

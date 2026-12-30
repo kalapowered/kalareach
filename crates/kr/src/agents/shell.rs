@@ -614,7 +614,7 @@ impl Shell {
         };
         match line {
             Typing { text, files, of: Of::Phone(done), .. } if early => {
-                self.say_later(cx, None, &text, &files, done);
+                self.say_later(cx, None, false, &text, &files, done);
             }
             line => self.type_at_prompt(cx, line).await,
         }

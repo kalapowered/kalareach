@@ -31,6 +31,8 @@ const READS_LATE: Duration = Duration::from_millis(100);
 const SHOWS: Duration = Duration::from_millis(700);
 const MAY_ASK: &str = "Not sent yet: what runs now may ask for a password next, and would take your \
                        message for it. Tap Send, and it is typed when this command is over.";
+const ASKED: &str = "Not sent: a question came up as you sent this. Write it again if it was the answer. Tap \
+                     Send, and it is typed when this command is over.";
 const UNREAD: &str = "Not sent: what runs now asks something but didn't read your message. Tap Send, \
                       and it is typed when this command is over.";
 const PART: &str = "What runs now read only the first part of your message. Tap Send, and all of it \
@@ -157,11 +159,13 @@ impl Waiting {
 
 impl Shell {
     /// A line that came while a command runs, or behind lines that wait. `reader`: the program that
-    /// the person saw, if it is still the one in front.
+    /// the person saw, if it is still the one in front. `asked`: another one is, with a question
+    /// that they may have meant to answer.
     pub fn say_later(
         &mut self,
         cx: &Cx,
         reader: Option<Reader>,
+        asked: bool,
         text: &str,
         files: &[String],
         done: Done,
@@ -193,6 +197,7 @@ impl Shell {
                 show(cx, &line);
                 // An answer to a program that doesn't read is no command for the shell.
                 match reader.filter(|_| free) {
+                    _ if asked => keep_from(cx, &line.id, ASKED),
                     Some(reader) if reader.asks => keep(cx, &line.id),
                     Some(reader) if self.waiting.read == Some(reader.front) => {
                         keep_from(cx, &line.id, BUSY);

@@ -3127,6 +3127,38 @@ async fn a_line_goes_to_a_shell_behind_sudo() {
     }
 }
 
+/// A question comes up just as a phone sends something, so nobody knows whether that is the answer.
+/// It isn't typed as a command later unless the person says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_that_meets_a_new_question_is_no_command() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let asks = match shell.name.as_str() {
+        "zsh" => "sh -c 'sleep 3'; read 'name?Name: '; echo \"hi $name\"",
+        // It reads with its line editor, which gets no line that was for something else.
+        "fish" => return,
+        _ => "sh -c 'sleep 3'; read -p 'Name: ' name; echo \"hi $name\"",
+    };
+    let prompt = shell.now().front;
+    shell.begin(asks).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let program = shell.now().front;
+    wait("the question", || (shell.now().front != program).then_some(())).await;
+    // Sent to the prompt before the command, and to its first program.
+    for (before, line) in [(prompt, "touch wrong"), (program, "touch wrong wrong")] {
+        let (machine_id, session) = (shell.machine.clone(), shell.session.clone());
+        shell.core.say(machine_id, session, before, line.to_owned(), Vec::new(), When::Queue);
+        wait("held", || shell.waits(line).filter(|row| row.2)).await;
+    }
+    shell.say("Riley", Vec::new());
+    assert!(shell.done(asks).await.output.ends_with("hi Riley"));
+    shell.back().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!machine.home.join("work/wrong").exists(), "it ran");
+}
+
 /// Stop is tapped as a command ends by itself and the first line that waited begins. It is too late
 /// for the one and not meant for the other, but nothing more starts by itself.
 #[tokio::test(flavor = "multi_thread")]
