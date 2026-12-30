@@ -16,6 +16,8 @@ permissions:
 # No debug information: nobody reads it here, and writing and linking it took minutes on the Mac.
 env:
   CARGO_PROFILE_DEV_DEBUG: "0"
+  # Most jobs fetch what kr is built from, and now and then that fails.
+  CARGO_NET_RETRY: "10"
 
 # A newer push to a pull request takes the place of the older run. On main a run that has started
 # finishes, and of the pushes that arrive meanwhile only the newest is checked next, so that main
