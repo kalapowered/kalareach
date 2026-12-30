@@ -41,6 +41,7 @@ from person import (
     keys,
     lines,
     main_pid,
+    must,
     open_agent,
     pair,
     phone,
@@ -229,6 +230,21 @@ def late():
     phone(first, "say", Open.every["zsh-job"].id, "echo late >> ~/waited-zsh", "3")
 
 
+def send_held(one):
+    """0.1.1923 doesn't write down whether it had typed a line that waits. So after the update from it
+    such a line is held, and the person is told why and taps Send."""
+    held = [row for row in one.rows() if row.get("held")]
+    if not held:
+        return
+    words = [row["text"] for row in one.rows() if row["is"] == "note"]
+    expect(f"{one.name}: the phone says why {len(held)} lines are held", any(
+        "may have run already" in text for text in words), words)
+    must(f"{one.name} at its prompt", lambda: one.now()["state"]["is"] != "working", 60)
+    for row in held:
+        said = phone(PHONES[0], "run", one.id, "held/send", row["id"])
+        expect(f"{one.name}: Send on what is held", not error(said), said)
+
+
 def finish(waited):
     """What wasn't finished comes to its end. `waited` is what then has run in each shell and agent."""
     first, second = PHONES[0], PHONES[-1]
@@ -256,6 +272,8 @@ def finish(waited):
     write("go", "")
     for name in ("zsh", "bash", "fish", *AGENTS):
         file, one = (f"queued-{name}", f"{name}-busy") if name in AGENTS else (f"waited-{name}", f"{name}-job")
+        if WAY == "stay" and name not in AGENTS:
+            send_held(Open.every[one])
         wait(lambda file=file, name=name: len(lines(file)) >= len(waited[name]), 60)
         expect(f"{one}: what waited has run, once, in its order", lines(file) == waited[name],
                [lines(file), Open.every[one].rows()[-3:], screen(one)])
