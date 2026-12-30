@@ -1152,6 +1152,8 @@ def started_from_phone(r):
     if WINDOWS and not os.environ.get("KR_ROUND_DISPOSABLE"):
         print("      skipped: it would write to your own Codex settings")
         return
+    # The desk can have a Codex too, which goes on.
+    before = {pid for pid, _, _ in running()}
     got = r.main.call(do="start", app="codex", folder=work, window=False)
     assert got["got"] == "started", got
     r.chosen = got["session"]
@@ -1164,7 +1166,8 @@ def started_from_phone(r):
         r.say("Reply with exactly one word: PAPAYA")
         r.wrote("PAPAYA")
         r.idle()
-        processes = ours()
+        processes = set(ours()) - before
+        assert processes, "no process of the Codex that the phone started"
     finally:
         r.main.call(do="close", session=r.chosen)
         r.chosen = None
@@ -1381,9 +1384,12 @@ def gone(processes):
     # Codex asks GitHub for its plugins with git and leaves that running when it quits.
     def left():
         rows = [row for row in running() if "github.com/openai/plugins" not in row[2]]
-        return set(processes) & {pid for pid, _, _ in rows}
+        return [row for row in rows if row[0] in processes]
 
-    wait("Codex's processes to end", lambda: not left(), 15)
+    try:
+        wait("Codex's processes to end", lambda: not left(), 15)
+    except AssertionError as late:
+        raise AssertionError(f"{late}: {left()}") from None
 
 
 STEPS = [
