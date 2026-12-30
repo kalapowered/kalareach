@@ -196,16 +196,20 @@ impl Phones {
             system::replace(&new, &self.file)
         })();
         match &written {
-            Ok(()) => {
-                self.unsaved.store(false, Ordering::Relaxed);
-                self.list_is(saved);
-            }
+            Ok(()) => self.is_saved(saved),
             // It would take room that the next try needs.
             Err(_) => drop(std::fs::remove_file(&new)),
         }
         written
     }
 
+    fn is_saved(&self, saved: &Saved) {
+        self.unsaved.store(false, Ordering::Relaxed);
+        self.list_is(saved);
+    }
+
+    /// Only once the disk has it: the account hears of it, and a restart must not bring back a
+    /// phone that was said to be out.
     fn list_is(&self, saved: &Saved) {
         let listed = can_get_in(saved);
         self.listed.send_if_modified(|before| {
@@ -234,7 +238,7 @@ impl Phones {
         file.rewind()?;
         file.write_all(&json[..1])?;
         file.sync_all()?;
-        self.unsaved.store(false, Ordering::Relaxed);
+        self.is_saved(saved);
         Ok(())
     }
 
@@ -242,7 +246,6 @@ impl Phones {
     /// is back after a restart is worse than a list to make again, so the old file goes if neither
     /// a new one nor the old one takes the list.
     fn write_without(&self, saved: &Saved) -> io::Result<()> {
-        self.list_is(saved);
         self.write(saved).or_else(|error| {
             tracing::error!("couldn't write {}: {error}", self.file.display());
             if self.write_over(saved).is_ok() {
@@ -250,10 +253,13 @@ impl Phones {
             }
             match std::fs::remove_file(&self.file) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    self.unsaved.store(true, Ordering::Relaxed);
+                    // The same list, but whoever waits for another has to try again soon.
+                    if !self.unsaved.swap(true, Ordering::Relaxed) {
+                        self.listed.send_modify(|_| {});
+                    }
                     return Err(error);
                 }
-                _ => {}
+                _ => self.list_is(saved),
             }
             if let Err(error) = self.write(saved) {
                 tracing::error!("the list of phones isn't saved: {error}");
@@ -820,8 +826,10 @@ mod tests {
         assert!(phones.remove("removed").is_none());
         assert!(phones.apply(&removal, "me").unwrap().failed.is_some());
         assert!(phones.apply(&removal, "me").unwrap().failed.is_some(), "asked again");
+        assert_eq!(phones.watch().borrow().len(), 2, "said to be out, and back after a restart");
         mode(0o700);
         phones.save_again();
+        assert!(phones.watch().borrow().is_empty());
         assert!(Phones::load(file).unwrap().list("").is_empty(), "it is back");
         let _ = std::fs::remove_dir_all(&folder);
     }

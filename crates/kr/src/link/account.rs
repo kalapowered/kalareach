@@ -379,17 +379,18 @@ pub async fn keep_fresh(link: Link) {
         if link.inner.account.signed().is_some() {
             // Also with no phone yet: this is how a computer hears that the account is gone.
             phones.borrow_and_update();
-            let wait = match link.look_since(Instant::now()).await {
-                Ok(()) => {
-                    retry = RETRY;
-                    AGAIN
-                }
-                Err(error) => {
-                    tracing::debug!("no removals: {error}");
-                    let wait = retry;
-                    retry = (retry * 2).min(AGAIN);
-                    wait
-                }
+            let looked = link.look_since(Instant::now()).await;
+            if let Err(error) = &looked {
+                tracing::debug!("no removals: {error}");
+            }
+            // Soon, too, while the disk doesn't take a removal: the account hears of it after.
+            let wait = if looked.is_ok() && !link.unsaved() {
+                retry = RETRY;
+                AGAIN
+            } else {
+                let wait = retry;
+                retry = (retry * 2).min(AGAIN);
+                wait
             };
             tokio::select! {
                 () = sleep(wait) => {}
