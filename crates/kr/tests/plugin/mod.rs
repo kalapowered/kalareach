@@ -313,14 +313,38 @@ async fn a_module_asks_about_files_and_starts_its_program_again() {
     shell.core.answer(shell.machine.clone(), id, green).await.unwrap();
     shell.wrote("chose with b'\\x1b[B\\r'").await;
 
-    // What it starts to listen has a card.
-    shell.say("serve", Vec::new());
-    shell.wrote("serving").await;
-    wait("the web app", || {
-        let is = |item: &Item| matches!(item.what, What::Link { up: true, .. });
-        shell.items().iter().any(is).then_some(())
+    // What it starts to listen has a card. What another session starts in its folder meanwhile hasn't.
+    let folder = Some(machine.home.join("work").to_string_lossy().into_owned());
+    let other = shell.core.start(shell.machine.clone(), None, folder, false).await.unwrap();
+    machine.sessions.push(other.clone());
+    let front = wait("the other shell", || {
+        let cards = shell.phone.cards.lock().unwrap();
+        let mut sessions = cards.iter().flat_map(|card| &card.sessions);
+        let there = sessions.find(|one| one.id == other && !one.commands.is_empty());
+        there.map(|one| one.front)
     })
     .await;
+    shell.say("wait", Vec::new());
+    wait("work", || matches!(shell.now().state, SessionState::Working { .. }).then_some(())).await;
+    let serve = r#"python3 -c "import socket, time; s = socket.create_server(('127.0.0.1', 0)); open('port', 'w').write(str(s.getsockname()[1])); time.sleep(60)""#;
+    let id = shell.machine.clone();
+    shell.core.say(id, other, front, serve.to_owned(), Vec::new(), When::Queue);
+    let port = machine.home.join("work/port");
+    let theirs = wait("the other server", || std::fs::read_to_string(&port).ok()?.parse().ok());
+    let theirs: u16 = theirs.await;
+    shell.button("small/stop", None).await;
+    shell.say("serve", Vec::new());
+    shell.wrote("serving").await;
+    let ports = || {
+        let up = |item: Item| match item.what {
+            What::Link { port, up: true, .. } => Some(port),
+            _ => None,
+        };
+        shell.items().into_iter().filter_map(up).collect::<Vec<_>>()
+    };
+    wait("the web app", || ports().iter().any(|port| *port != theirs).then_some(())).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!ports().contains(&theirs), "{:?}", ports());
 
     // It can't open a file while it runs, so it is started again with it, but only for somebody who
     // waits for that.

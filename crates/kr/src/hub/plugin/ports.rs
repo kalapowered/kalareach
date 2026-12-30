@@ -55,11 +55,14 @@ impl Follower {
     /// What this program's own programs listen on now.
     async fn listens(&self) -> BTreeSet<u16> {
         let (pid, stand_in) = (self.process.pid, self.process.stand_in);
-        let others: Vec<u32> = {
+        // A shell is known before anything runs in it. What another session's plugins follow may
+        // also be somewhere else, as in a pane.
+        let mut others = self.cx.hub.other_shells(&self.cx.session);
+        others.extend({
             let all = lock(&self.cx.hub.plugins.all);
             let others = all.iter().filter(|one| one.cx.session != self.cx.session);
-            others.map(|one| one.process.pid).collect()
-        };
+            others.map(|one| one.process.pid).collect::<Vec<_>>()
+        });
         let look = move || system::ports_of_all(pid, stand_in, &others);
         self.runtime.spawn_blocking(look).await.unwrap_or_default()
     }

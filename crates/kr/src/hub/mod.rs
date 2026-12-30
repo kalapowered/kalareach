@@ -202,6 +202,8 @@ struct Live {
     unseen: bool,
     /// To its holder. None in a test.
     hold: Option<Client>,
+    /// The process of its own shell. 0 where that isn't known.
+    shell: u32,
     /// The program that has the number in `info.front`, or None for the shell.
     program: Option<u32>,
     /// A phone typed Ctrl-C, and the session's task has not heard of it yet.
@@ -1213,6 +1215,7 @@ impl Hub {
             hidden: false,
             unseen: false,
             hold: None,
+            shell: 0,
             program: None,
             phone_stopped: false,
             phone_keys: false,

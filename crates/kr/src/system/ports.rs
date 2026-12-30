@@ -17,12 +17,13 @@ pub fn of(pid: u32) -> BTreeSet<u16> {
 /// left its parents (`nohup server &`) but still works in its folder.
 ///
 /// `stand_in`: this process only stands in for its program, which runs directly below it and listens
-/// for itself. `others`: programs with a session of their own, perhaps in the same folder. What they
-/// and all below them listen on is theirs.
+/// for itself. `others`: shells and programs of other sessions, perhaps in the same folder. What
+/// they and all below them listen on is theirs.
 pub fn of_all(pid: u32, stand_in: bool, others: &[u32]) -> BTreeSet<u16> {
     let parents = parents();
     let below = below_in(&parents, &[pid]);
-    let others = below_in(&parents, others);
+    let mut theirs = below_in(&parents, others);
+    theirs.extend(others);
     let itself = |of: u32| of == pid || stand_in && parents.contains(&(of, pid));
     // In the home folder or at the top, that a program works there says nothing about who started it.
     let folder = system::folder_of(pid).filter(|folder| {
@@ -31,7 +32,7 @@ pub fn of_all(pid: u32, stand_in: bool, others: &[u32]) -> BTreeSet<u16> {
     let ours = |of: u32| {
         !itself(of)
             && (below.contains(&of)
-                || !others.contains(&of)
+                || !theirs.contains(&of)
                     && folder.as_ref().is_some_and(|folder| {
                         system::folder_of(of).is_some_and(|works| works.starts_with(folder))
                     }))

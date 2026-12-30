@@ -168,6 +168,13 @@ impl Live {
 }
 
 impl Hub {
+    /// The shells of all sessions but this one.
+    pub fn other_shells(&self, session: &str) -> Vec<u32> {
+        let state = self.state();
+        let others = state.sessions.iter().filter(|(id, live)| *id != session && live.shell != 0);
+        others.map(|(_, live)| live.shell).collect()
+    }
+
     /// Has the cards say what was found, by port. Gives the cards that opened, and whether a port
     /// that was named is still to be tried. None when the session isn't the one that was looked at.
     fn web_apps_are(

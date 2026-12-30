@@ -246,6 +246,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         lookers: Vec::new(),
         hidden,
         hold: Some(client.clone()),
+        shell: info.shell,
         program: None,
         phone_stopped: false,
         phone_keys: false,
