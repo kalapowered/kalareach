@@ -509,6 +509,7 @@ impl Shell {
 
     fn end(&mut self, cx: &Cx, exit: Option<i32>) {
         let Some(run) = self.run.take() else { return };
+        self.command_over(cx);
         let ended = run.end(cx, exit);
         if !ended.1.raw.is_empty() {
             self.kept.push_back(ended);

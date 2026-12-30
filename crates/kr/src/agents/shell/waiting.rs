@@ -112,6 +112,8 @@ struct Offered {
     shown: bool,
     /// The shell has started it as a command already.
     ran: bool,
+    /// The last line that was there when the command ended. What was sent after that is for the shell.
+    last: Option<String>,
 }
 
 #[derive(Default)]
@@ -231,7 +233,8 @@ impl Shell {
         if let Some(run) = &self.run {
             run.offers(&bytes);
         }
-        self.waiting.offered = Some(Offered { line, typed, reader, taken_back, shown, ran: false });
+        let (ran, last) = (false, None);
+        self.waiting.offered = Some(Offered { line, typed, reader, taken_back, shown, ran, last });
         let cx = cx.clone();
         tokio::spawn(async move {
             let tried = |told| Mail::Tried { id: id.clone(), told };
@@ -340,7 +343,7 @@ impl Shell {
                 // it may be anything, and a later answer must not overtake it.
                 keep_from(cx, next, MORE);
             } else if let Some(now) = now.filter(|_| same && !taken_back)
-                && let Some(next) = next.clone()
+                && let Some(next) = next
                 && let Some(message) = cx.waiting(&next)
             {
                 // What was sent after an answer is no command for the shell either.
@@ -352,11 +355,12 @@ impl Shell {
                 } else if reader.asks {
                     keep(cx, &next);
                 }
-            } else if offered.reader.asks
-                && let Some(next) = next
-            {
+            } else if offered.reader.asks {
                 // The one that asked has gone.
-                keep_rest(cx, &next);
+                let meant = |next: &&String| offered.last.as_ref().is_none_or(|last| *next <= last);
+                for next in waits.iter().filter(|next| next.as_str() > id).filter(meant) {
+                    keep(cx, next);
+                }
             }
             return;
         }
@@ -385,6 +389,14 @@ impl Shell {
     /// Who hears that a line has arrived once it is saved, if there is anything to save.
     pub fn unsaved(&mut self) -> Option<Vec<Done>> {
         self.waiting.unsaved.take()
+    }
+
+    /// The command has ended.
+    pub(super) fn command_over(&mut self, cx: &Cx) {
+        if let Some(offered) = &mut self.waiting.offered {
+            let last = cx.queued(SHELL_LINES).pop();
+            offered.last = Some(last.unwrap_or_else(|| offered.line.id.clone()));
+        }
     }
 
     /// What became of a line has to be saved.

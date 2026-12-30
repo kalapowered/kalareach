@@ -3749,7 +3749,7 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
     shell.back().await;
 
     // Of two that come at once, as from two phones, it reads one and ends. The other was an answer too.
-    let asks = r#"bash -c 'read -p "Name: " x; echo "hello $x"'"#;
+    let asks = r#"bash -c 'read -p "Name: " x; sleep 0.2; echo "hello $x"'"#;
     shell.begin(asks).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     shell.say("Riley", Vec::new());
