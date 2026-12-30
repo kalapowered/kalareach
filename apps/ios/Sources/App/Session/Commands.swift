@@ -80,9 +80,11 @@ final class Commands {
         }
     }
 
-    /// The Stops that ours stands for while something works. A skill of the person's own that is
-    /// called "stop" is not one of them.
-    var stops: Set<String> { ["\(model.session(ref)?.app ?? "")/stop", "shell/stop", "screen/stop"] }
+    /// What our Stop runs, or nil where the computer offers none. A shell takes its own all the time and
+    /// leaves it out of its list for the sake of our button.
+    var toStop: String? {
+        model.session(ref)?.kind == .shell ? "shell/stop" : entries.first { $0.command.stops }?.command.id
+    }
 
     func run(_ command: PaletteCommand, value: String? = nil) {
         guard onItsWay == nil else { return }
@@ -172,7 +174,7 @@ final class Commands {
     private(set) var stopping = false
 
     func stop() {
-        guard !stopping, let session = model.session(ref) else { return }
+        guard !stopping, let session = model.session(ref), let own = toStop else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         stopping = true
         Task {
@@ -180,18 +182,6 @@ final class Commands {
             stopping = false
         }
         model.interrupt(ref)
-        // The Stop of what runs, where it has one: the computer says what became of it, and an agent's
-        // also keeps back what waits, which a bare Esc would start at once. A skill may be called
-        // "stop" too, so it goes by the whole name. A shell takes its own all the time and leaves it
-        // out of its list for the sake of this button.
-        let listed = model.core.palette(machine: ref.machine, session: ref.session).map(\.command.id)
-        let id = session.isAgent ? "\(session.app ?? "")/stop" : "screen/stop"
-        guard let own = session.kind == .shell ? "shell/stop" : listed.contains(id) ? id : nil else {
-            model.core.press(
-                machine: ref.machine, session: ref.session, front: session.front,
-                keys: [session.isAgent ? "esc" : "ctrl+c"])
-            return
-        }
         Task { [model, ref] in
             do {
                 try await answered {
@@ -234,6 +224,9 @@ final class Commands {
 extension PaletteCommand {
     /// One of the person's own shell aliases.
     var isAlias: Bool { id.hasPrefix("alias/") }
+
+    /// It stops what runs. A skill, an alias or a program of the person's own may be called "stop" too.
+    var stops: Bool { !isAlias && !start && !id.hasPrefix("start/") && id.drop { $0 != "/" } == "/stop" }
 
     /// It stands for a key of the keyboard and does no more than that key. An "up" that starts something
     /// has another hint.

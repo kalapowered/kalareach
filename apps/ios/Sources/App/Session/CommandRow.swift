@@ -23,7 +23,7 @@ struct CommandRow: View {
     /// The agent's own "Stop" would stand beside ours while it works.
     private var chips: [PaletteEntry] {
         commands.row.filter {
-            !offered.contains($0.command.id) && (!working || !commands.stops.contains($0.command.id))
+            !offered.contains($0.command.id) && (!working || !$0.command.stops)
         }
     }
 
