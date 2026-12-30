@@ -8,11 +8,11 @@ use crate::paths;
 use crate::update::VERSION;
 use kr_hold::windows::sys;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
+    ERROR_DIR_NOT_EMPTY, ERROR_FILE_NOT_FOUND, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
 };
 use windows_sys::Win32::System::Console::GetConsoleProcessList;
 use windows_sys::Win32::System::Registry::{
@@ -217,8 +217,20 @@ pub fn remove_tree(root: &Path) -> io::Result<()> {
     if std::fs::symlink_metadata(root)?.is_symlink() {
         return std::fs::remove_dir(root);
     }
-    let aside = std::env::temp_dir().join(format!("kalareach-removed-{}", std::process::id()));
+    let aside = temporary(root).join(format!("kalareach-removed-{}", std::process::id()));
     remove_into(root, &aside)
+}
+
+/// A program that runs can be moved within its drive only, and TEMP may be on another one. Then
+/// it is Windows' own temporary folder, which is on the drive of the person's folders.
+fn temporary(root: &Path) -> PathBuf {
+    let temp = std::env::temp_dir();
+    let drive =
+        |path: &Path| path.components().next().map(|at| at.as_os_str().to_ascii_uppercase());
+    match std::env::var_os("LOCALAPPDATA") {
+        Some(local) if drive(&temp) != drive(root) => Path::new(&local).join("Temp"),
+        _ => temp,
+    }
 }
 
 fn remove_into(folder: &Path, aside: &Path) -> io::Result<()> {
@@ -237,11 +249,13 @@ fn remove_into(folder: &Path, aside: &Path) -> io::Result<()> {
             std::fs::rename(&path, aside.join(moved.to_string()))?;
         }
     }
-    // A folder that a process has as its own stays. The one that watched the main process is still
+    // A folder that a process has as its own stays, and so does one with a file whose removal
+    // waits for somebody to let go of it. The process that watched the main process is still
     // leaving, so this waits a moment for it.
+    let held = [ERROR_SHARING_VIOLATION, ERROR_DIR_NOT_EMPTY];
     for _ in 0..50 {
         match std::fs::remove_dir(folder) {
-            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+            Err(error) if held.iter().any(|&held| error.raw_os_error() == Some(held as i32)) => {
                 std::thread::sleep(Duration::from_millis(100));
             }
             done => return done,
