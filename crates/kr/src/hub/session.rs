@@ -1771,8 +1771,7 @@ impl Task {
         }
         // What the question led to runs before the prompt: an update, an editor.
         let modes = system::modes(&self.tty);
-        let panes =
-            |name: &str| plugins::for_command(name).is_some_and(|one| one.program.panes.is_some());
+        let panes = |name: &str| plugins::for_command(name).is_some_and(|one| one.program.panes);
         let prompts = |name: &str| plugins::is_shell(name) || panes(name);
         let runs = self.program.as_ref().is_some_and(|program| !prompts(&program.name))
             || modes.is_some_and(|now| now.lines) && self.own_shell().facts().edits;
