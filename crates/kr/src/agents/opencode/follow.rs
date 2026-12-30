@@ -386,7 +386,6 @@ impl Follow {
     fn open(&mut self) {
         self.started();
         if let Some(api) = self.api.clone() {
-            self.turns.folder = self.folder();
             self.turns.reload(api);
         }
         // A look at another conversation that failed is tried again.
@@ -424,7 +423,6 @@ impl Follow {
         self.note = self.switched > 0;
         self.title = info["title"].as_str().unwrap_or_default().to_owned();
         self.directory = info["location"]["directory"].as_str().unwrap_or_default().to_owned();
-        self.turns.folder = self.folder();
         self.texts.clear();
         self.dirty.clear();
         self.calls.clear();
@@ -441,7 +439,10 @@ impl Follow {
     fn load(&mut self) {
         let session = self.shared.state().session.clone();
         let (Some(api), Some(session)) = (self.api.clone(), session) else { return };
-        self.loading = Some(Vec::new());
+        // A stop that waits for what is read is not lost with a read that is started over.
+        let mut before = self.loading.take().unwrap_or_default();
+        before.retain(|event| event["type"] == "session.execution.interrupted");
+        self.loading = Some(before);
         self.loads += 1;
         let load = self.loads;
         let news = self.news.clone();
@@ -526,7 +527,15 @@ impl Follow {
         for event in self.loading.take().unwrap_or_default() {
             match event["type"].as_str() {
                 // What it says about working was taken when it came.
-                Some(kind) if kind.starts_with("session.execution.") => self.turn(kind, session),
+                Some(kind) if kind.starts_with("session.execution.") => {
+                    let of = event["data"]["sessionID"].as_str().unwrap_or_default();
+                    if kind == "session.execution.interrupted" {
+                        self.stopped(of);
+                    }
+                    if of == session {
+                        self.turn(kind, session);
+                    }
+                }
                 _ => self.event(event),
             }
         }
@@ -631,9 +640,14 @@ impl Follow {
         }
         let session = data["sessionID"].as_str().unwrap_or_default();
         let shown = self.shared.state().session.as_deref() == Some(session);
-        self.turns.folder = self.folder();
         match kind {
-            "session.execution.interrupted" => self.stopped(session),
+            // While the history is read, what waits isn't all known: the stop is taken with the
+            // replay, after what was said before it.
+            "session.execution.interrupted" => {
+                if !(shown && self.loading.is_some()) {
+                    self.stopped(session);
+                }
+            }
             // A stop that "Interrupt and send" asked for is over with the turn, however it ended.
             _ if kind.starts_with("session.execution.") => {
                 self.shared.state().replacing.remove(session);

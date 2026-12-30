@@ -12,6 +12,8 @@ const KEEP: usize = 2000;
 /// What a long output or a long text of an older item comes down to when there is no room for it
 /// all. A long diff goes altogether. Long is more than twice this, so that cutting always saves.
 const SHORT: usize = 500;
+/// A message to be sent that takes more than this, with its files, goes before anything else.
+const LARGE: usize = 2 << 20;
 /// Where something was cut off.
 const MARK: &str = "…";
 /// How many a phone gets at once when it opens a session.
@@ -58,6 +60,14 @@ fn is_held(item: &Item) -> bool {
     matches!(item.what, What::Said { held: true, .. })
 }
 
+/// What a row says of a message whose files a save had to give up.
+const TOO_LARGE: &str = "A queued message was too large to keep. Send it again.";
+
+/// A row that says something which is nowhere else.
+fn only_here(item: &Item) -> bool {
+    is_held(item) || matches!(&item.what, What::Note { text, .. } if text == TOO_LARGE)
+}
+
 impl Talk {
     /// `epoch` is new whenever revisions start again, for example after the main process restarted
     /// and couldn't read the old ones back.
@@ -78,11 +88,15 @@ impl Talk {
         self
     }
 
-    /// For when it is `over` bytes too big to keep with the session. Long outputs and diffs go
-    /// first, from the oldest item on and only as far as needed, but never of the items that a phone
-    /// gets at once: every message stays. When that isn't enough, the oldest half goes. Nothing when
-    /// there is nothing left to give up.
+    /// For when it is `over` bytes too big to keep with the session. A message that waits with
+    /// large files goes first. Then long outputs and diffs, from the oldest item on and only as far
+    /// as needed, but never of the items that a phone gets at once: every message stays. When that
+    /// isn't enough, the oldest half of all but what a stop held back goes, and last of all that.
+    /// Nothing when there is nothing left to give up.
     pub fn smaller(mut self, over: usize) -> Option<Talk> {
+        if self.let_go(LARGE, over) {
+            return Some(self);
+        }
         let old = self.items.len().saturating_sub(FIRST);
         let mut saved = 0;
         for item in &mut self.items[..old] {
@@ -91,23 +105,70 @@ impl Talk {
             }
             saved += shorten(&mut item.what);
         }
-        if saved == 0 {
-            if self.items.is_empty() {
-                return None;
-            }
-            let oldest = self.items.len().div_ceil(2);
-            // A message that a stop held back can be sent or deleted only at its row, so it
-            // stays, unless nothing else is left to drop.
-            let (held, mut dropped): (Vec<Item>, Vec<Item>) =
-                self.items.drain(..oldest).partition(is_held);
-            if dropped.is_empty() {
-                dropped = held;
-            } else {
-                self.items.splice(0..0, held);
-            }
-            self.gone = dropped.iter().map(|item| item.rev).fold(self.gone, u64::max);
+        if saved > 0 {
+            return Some(self);
         }
+        // What a stop held back can be sent or deleted only at its row, and is the only copy: the
+        // rest of the conversation goes first, which an agent's transcript still has.
+        let rest = self.items.iter().filter(|item| !only_here(item)).count();
+        if rest == 0 {
+            if self.let_go(0, over) {
+                return Some(self);
+            }
+            if self.items.is_empty() {
+                // What waits in the agent's own queue goes last, when there is nothing else.
+                let any = !self.queued.is_empty();
+                self.queued.clear();
+                return any.then_some(self);
+            }
+        }
+        let mut drop = if rest == 0 { self.items.len() } else { rest }.div_ceil(2);
+        let mut gone = self.gone;
+        self.items.retain(|item| {
+            let goes = drop > 0 && (rest == 0 || !only_here(item));
+            if goes {
+                drop -= 1;
+                gone = gone.max(item.rev);
+            }
+            !goes
+        });
+        self.gone = gone;
         Some(self)
+    }
+
+    /// Gives up what is kept to send of the messages that take more than `over`, until `wanted`
+    /// bytes are free: no save is ever to be stopped by them. One that still waits is in the
+    /// agent's queue too, so it goes before one that is only here, and then the largest first.
+    fn let_go(&mut self, over: usize, wanted: usize) -> bool {
+        let long = |value: &Value| serde_json::to_string(value).map_or(0, |json| json.len());
+        let mut freed = 0;
+        while freed < wanted {
+            let held = |id: &str| self.items.iter().position(|item| item.id == id && is_held(item));
+            let kept = self.queued.iter().filter(|(_, message)| !message.send.is_null());
+            let sizes = kept.map(|(id, message)| (held(id).is_none(), long(&message.send), id));
+            let next = sizes.filter(|(_, size, _)| *size > over).max();
+            let Some((_, size, id)) = next else { break };
+            let (id, at) = (id.clone(), held(id));
+            freed += size;
+            match at {
+                // What was held back is nowhere else, so its row says that it is gone. Its number
+                // is past all that a phone can have seen before the next start. Its words and
+                // those of its row go with it.
+                Some(at) => {
+                    freed += self.queued.remove(&id).map_or(0, |gone| 2 * gone.text.len());
+                    self.resume();
+                    let what = What::Note { text: TOO_LARGE.to_owned(), bad: true };
+                    (self.items[at].rev, self.items[at].what) = (self.rev, what);
+                }
+                // It stays known, so that a stop finds it in the agent's queue.
+                None => {
+                    if let Some(message) = self.queued.get_mut(&id) {
+                        message.send = Value::Null;
+                    }
+                }
+            }
+        }
+        freed > 0
     }
 
     /// Adds an item, or replaces the one with the same id in its old place. A message that waited
@@ -183,7 +244,12 @@ impl Talk {
 
     /// A stop holds the message back: its row says so.
     pub fn hold(&mut self, session: &str, id: &str) -> Option<Event> {
-        let what = self.queued.get(id)?.row(true, true);
+        let message = self.queued.get(id)?;
+        let what = match message.send.is_null() {
+            // A save gave up its files: what is left of it is not what was said.
+            true => What::Note { text: TOO_LARGE.to_owned(), bad: true },
+            false => message.row(true, true),
+        };
         Some(self.set_row(session, id, what, None))
     }
 
@@ -405,8 +471,8 @@ mod tests {
 
     fn message(talk: &mut Talk, id: &str) {
         let conversation = "a".to_owned();
-        let message =
-            Queued { conversation, text: id.to_owned(), files: Vec::new(), send: Value::Null };
+        let send = Value::String(id.to_owned());
+        let message = Queued { conversation, text: id.to_owned(), files: Vec::new(), send };
         let what = message.row(true, false);
         talk.queue(id, message);
         talk.put("s", Item { id: id.to_owned(), rev: 0, place: 0, at: 0, what });
@@ -444,6 +510,44 @@ mod tests {
         assert_eq!(row(&talk, "kr-1"), Some((false, false)));
         assert!(talk.queued("a").is_empty());
         assert!(!talk.took("s", "kr-3", 7).0);
+    }
+
+    #[test]
+    fn a_large_message_never_stops_a_save() {
+        let mut talk = Talk::new("e".into());
+        message(&mut talk, "kr-1");
+        let large = |talk: &mut Talk, id: &str, size| {
+            let conversation = "a".to_owned();
+            let send = Value::String("x".repeat(size));
+            let large = Queued { conversation, text: id.into(), files: Vec::new(), send };
+            talk.queue(id, large.clone());
+            let what = large.row(true, false);
+            talk.put("s", Item { id: id.into(), rev: 0, place: 0, at: 0, what });
+        };
+        large(&mut talk, "kr-2", 13 << 20);
+        large(&mut talk, "kr-3", 3 << 20);
+        talk.hold("s", "kr-1");
+        talk.hold("s", "kr-2");
+        // As the save does, which holds 12 MiB.
+        let size = |talk: &Talk| serde_json::to_vec(talk).unwrap().len();
+        while size(&talk) > 1 << 20 {
+            talk = talk.clone().smaller(size(&talk) - (1 << 20)).unwrap();
+        }
+        // The large ones go: the held one with a word about it, past all that a phone has seen.
+        assert_eq!(row(&talk, "kr-1"), Some((true, true)));
+        let note = talk.item("kr-2").unwrap();
+        assert!(matches!(note.what, What::Note { bad: true, .. }) && note.rev > 1 << 32);
+        // The one that still waits stays known, for a stop to find, which then says what was lost.
+        assert_eq!(talk.queued("a"), ["kr-3"]);
+        talk.hold("s", "kr-3");
+        assert!(matches!(talk.item("kr-3").unwrap().what, What::Note { bad: true, .. }));
+        // Nor does what waits without a row stop a save: it goes down to nothing.
+        large(&mut talk, "kr-4", 10);
+        talk.items.clear();
+        while let Some(less) = talk.clone().smaller(usize::MAX) {
+            talk = less;
+        }
+        assert!(talk.queued.is_empty() && talk.items.is_empty());
     }
 
     #[test]

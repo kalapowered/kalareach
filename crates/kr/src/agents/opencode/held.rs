@@ -11,6 +11,10 @@ use kr_wire::{Got, Why};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
+/// Larger files than this are named by where they are, not by their bytes: what is held back is
+/// saved with the session, and a save has room for little.
+const SMALL: usize = 1 << 20;
+
 /// Takes what waits out of OpenCode's queue. Left there, it would go out with whatever is said
 /// next. `ids` are those that waited when the stop came.
 pub async fn hold(cx: Cx, api: Api, shared: Arc<Shared>, session: String, ids: Vec<String>) {
@@ -18,11 +22,20 @@ pub async fn hold(cx: Cx, api: Api, shared: Arc<Shared>, session: String, ids: V
     let Ok(inbox) = api.search(&path, &[]).await else { return };
     for id in ids {
         let Some(waiting) = inbox.iter().find(|one| one["id"] == id.as_str()) else {
-            // It has been taken, which wins when we hear of it, or it never got there.
-            cx.hold(&id);
+            // OpenCode has taken it, as its history says, or it never got there. That history can
+            // be longer than what is read again after a restart.
+            match api.get(&format!("/api/session/{session}/message/{id}")).await {
+                Ok(_) => {
+                    cx.took(&id);
+                }
+                Err(refused) if refused.missing => cx.hold(&id),
+                // We can't tell, so it stays as it is: sending it again could say it twice.
+                Err(_) => {}
+            }
             continue;
         };
-        // With the bytes that the queue has: the file may be another by the time it goes out.
+        // With the bytes that the queue has, where they are small: the file may be another by the
+        // time it goes out.
         let payload = &waiting["payload"];
         let files = super::items::files(payload);
         let text = payload["text"].as_str().unwrap_or_default().to_owned();
@@ -90,13 +103,15 @@ fn body(id: &Value, payload: &Value) -> Value {
     };
     let files = payload["files"].as_array().into_iter().flatten().map(|file| {
         let mut taken = only(file, &["name", "mention"]);
-        // The bytes that the queue has, before the file that they came from.
+        // The bytes that the queue has, before the file that they came from, unless they are too
+        // many to keep and the file is there to be read again.
+        let source = file["source"]["uri"].as_str().filter(|uri| uri.starts_with("file:"));
         let uri = match file["data"].as_str() {
-            Some(data) => {
+            Some(data) if data.len() <= SMALL || source.is_none() => {
                 let mime = file["mime"].as_str().unwrap_or("application/octet-stream");
                 format!("data:{mime};base64,{data}")
             }
-            None => file["source"]["uri"].as_str().unwrap_or_default().to_owned(),
+            _ => source.or(file["source"]["uri"].as_str()).unwrap_or_default().to_owned(),
         };
         taken.insert("uri".to_owned(), uri.into());
         Value::Object(taken)
@@ -129,5 +144,11 @@ mod tests {
         let body = body(&"msg_1".into(), &payload);
         assert_eq!(body["files"][0], json!({ "uri": "data:text/plain;base64,YQ==", "name": "a" }));
         assert_eq!(body["files"][1], json!({ "uri": "file:///b" }));
+        // Too large to keep: the file is named instead.
+        let payload = json!({ "files": [{ "data": "A".repeat(SMALL + 4), "source": { "uri": "file:///big" } }] });
+        assert_eq!(
+            self::body(&"msg_2".into(), &payload)["files"][0],
+            json!({ "uri": "file:///big" })
+        );
     }
 }
