@@ -87,7 +87,7 @@ struct DiffView: View {
     private static func parse(_ diff: String, _ under: String) -> [Line] {
         let all = Self.split(diff)
         var lines: [Line] = []
-        // The file that the next hunk is of, and the one last named above a hunk.
+        // The file that the next hunk is of, and the one last named above a hunk. One that moves has two names.
         var file: String?
         var named: String?
         // Only a hunk header says where a line is in the file.
@@ -100,7 +100,10 @@ struct DiffView: View {
         var left = 0
         var right = 0
         for (i, line) in all.enumerated() {
-            if line.hasPrefix("@@") {
+            if hunks, left <= 0, right <= 0, line.hasPrefix("Index: ") {
+                // The next file of a change with a title and a rule above its two names, which are enough.
+                started = false
+            } else if line.hasPrefix("@@") {
                 // "@@ -12,7 +12,9 @@ fn name()"
                 let parts = line.split(separator: " ")
                 old = start(parts.dropFirst().first)
@@ -121,9 +124,13 @@ struct DiffView: View {
                 i + 1 < all.count, all[i + 1].hasPrefix("+++ ") {
                 // The next file of a change that has no "diff" line: its two names, after the hunk.
                 started = false
-                file = name(line) ?? file
-            } else if !started, hunks, ["+++ ", "--- ", "index "].contains(where: line.hasPrefix) {
-                if !line.hasPrefix("index ") { file = name(line) ?? file }
+                file = name(line)
+            } else if !started, hunks, line.hasPrefix("+++ ") {
+                file = moved(file, name(line))
+            } else if !started, hunks, line.hasPrefix("--- ") {
+                file = name(line)
+            } else if !started, hunks, line.hasPrefix("index ") || line.hasPrefix("====") {
+                continue
             } else if hunks, left <= 0, right <= 0, line.isEmpty {
                 // Between one file and the next.
                 continue
@@ -160,6 +167,13 @@ struct DiffView: View {
     /// Whether one of these paths is this file, whole or by its end: "a.ts" is not "data.ts".
     private static func isNamed(_ file: String, in paths: String) -> Bool {
         paths.split(whereSeparator: \.isNewline).contains { $0 == file || $0.hasSuffix("/" + file) || $0.hasSuffix("\\" + file) }
+    }
+
+    /// The name on both sides of a change. Git puts "a/" before one and "b/" before the other.
+    private static func moved(_ old: String?, _ new: String?) -> String? {
+        guard let old, let new, old != new else { return new ?? old }
+        if old.hasPrefix("a/"), new.hasPrefix("b/"), old.dropFirst(2) == new.dropFirst(2) { return String(new.dropFirst(2)) }
+        return "\(old) -> \(new)"
     }
 
     /// The file that a header line names. One that is made or goes has its name on one side only.
