@@ -5,14 +5,14 @@
 //! has a word of theirs, and says whether it goes on. Everything else passes as it is and is never
 //! kept.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{sleep, timeout};
 
 /// No request head is anywhere near this long.
@@ -22,8 +22,8 @@ const FIRST: Duration = Duration::from_secs(10);
 /// How long a head waits for a yes. Screens give a request up after 15 seconds and send it again, and
 /// then the first one must not go on as well.
 const DECIDES: Duration = Duration::from_secs(12);
-/// So many connections at most that have shown no word of ours yet. Any program on this computer can
-/// find the port.
+/// So many connections at most that have shown no word of ours yet: any program on this computer can
+/// find the port. One more closes the oldest of them, so that nobody keeps the screen out.
 const STRANGERS: usize = 128;
 /// What one without a word of ours gets. The server never hears of it.
 const NO: &[u8] = b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
@@ -104,12 +104,17 @@ impl Proxy {
     }
 
     async fn run(self, listener: TcpListener) {
-        let strangers = Arc::new(Semaphore::new(STRANGERS));
+        let mut strangers: VecDeque<oneshot::Sender<Never>> = VecDeque::new();
         loop {
             match listener.accept().await {
                 Ok((screen, _)) => {
-                    let Ok(stranger) = strangers.clone().try_acquire_owned() else { continue };
-                    tokio::spawn(self.clone().serve(screen, stranger));
+                    strangers.retain(|stranger| !stranger.is_closed());
+                    if strangers.len() >= STRANGERS {
+                        strangers.pop_front();
+                    }
+                    let (stranger, closes) = oneshot::channel();
+                    strangers.push_back(stranger);
+                    tokio::spawn(self.clone().serve(screen, closes));
                 }
                 // Out of descriptors for a moment, say. Nobody else would listen again.
                 Err(_) => sleep(Duration::from_millis(100)).await,
@@ -117,26 +122,29 @@ impl Proxy {
         }
     }
 
-    async fn serve(self, screen: TcpStream, stranger: OwnedSemaphorePermit) {
+    async fn serve(self, screen: TcpStream, closes: oneshot::Receiver<Never>) {
         let mut targets = self.0.target.subscribe();
         let Some(target) = targets.borrow_and_update().clone() else { return };
         tokio::select! {
             // First, so that nothing more goes to a port that is no longer the server's.
             biased;
             _ = targets.changed() => {}
-            () = self.between(screen, &target, stranger) => {}
+            () = self.between(screen, &target, closes) => {}
         }
     }
 
-    async fn between(&self, screen: TcpStream, target: &Target, stranger: OwnedSemaphorePermit) {
+    async fn between(&self, screen: TcpStream, target: &Target, closes: oneshot::Receiver<Never>) {
         let (from_screen, mut to_screen) = screen.into_split();
         let mut from_screen = BufReader::new(from_screen);
-        let Ok(Some(first)) = timeout(FIRST, head(&mut from_screen)).await else { return };
+        let first = tokio::select! {
+            first = timeout(FIRST, head(&mut from_screen)) => first,
+            _ = closes => return,
+        };
+        let Ok(Some(first)) = first else { return };
         if !target.knows(&first) {
             let _ = to_screen.write_all(NO).await;
             return;
         }
-        drop(stranger);
         let Ok(server) = TcpStream::connect(target.address).await else { return };
         let (mut from_server, mut to_server) = server.into_split();
         let there = async move {
@@ -207,6 +215,9 @@ impl Proxy {
         self.0.heads.send(head).is_ok() && matches!(timeout(DECIDES, answer).await, Ok(Ok(true)))
     }
 }
+
+/// Nothing is ever sent: only the end of the channel says something.
+enum Never {}
 
 struct Waits<'a> {
     proxy: &'a Proxy,
@@ -377,7 +388,7 @@ mod tests {
         proxy.aim(Some(target(address, "THEIRS")));
         // Those that say nothing keep nobody else out for long, and the server never sees them.
         let mut silent = Vec::new();
-        for _ in 0..STRANGERS - 1 {
+        for _ in 0..STRANGERS + 1 {
             silent.push(TcpStream::connect(proxy.0.address).await.unwrap());
         }
         let mut stranger = TcpStream::connect(proxy.0.address).await.unwrap();
@@ -388,6 +399,7 @@ mod tests {
         let mut screen = TcpStream::connect(proxy.0.address).await.unwrap();
         screen.write_all(b"GET /ours HTTP/1.1\r\n\r\n").await.unwrap();
         assert!(timeout(SOON, heads.recv()).await.unwrap().is_some());
+        closed(&mut silent[0]).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
