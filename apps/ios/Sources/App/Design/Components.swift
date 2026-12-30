@@ -27,6 +27,8 @@ struct CapsuleStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(Type.button)
+            // Larger, a word such as "notifications" breaks in two on a small phone.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility3)
             .multilineTextAlignment(.center)
             .foregroundStyle(text)
             .padding(.horizontal, Space.m)
@@ -101,6 +103,7 @@ struct CommandBlock: View {
             .foregroundStyle(Color.blockText)
             .lineLimit(limit)
             .truncationMode(.tail)
+            .codeSize()
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Space.m)

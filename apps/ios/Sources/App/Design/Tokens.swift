@@ -110,6 +110,27 @@ enum Type {
     static let mono = Font.system(.subheadline, design: .monospaced)
     static let monoNote = Font.system(.footnote, design: .monospaced)
     static let monoSmall = Font.system(.caption, design: .monospaced)
+
+    /// iOS puts hyphens into large text and SwiftUI has no way to say no. It leaves the words of a
+    /// language alone that it can't hyphenate, and Maori changes nothing else.
+    static let unhyphenated = "mi"
+}
+
+extension View {
+    /// For a command, code and what a program printed. Larger than this, hardly a word of it fits on a
+    /// line of the phone.
+    func codeSize() -> some View { dynamicTypeSize(...DynamicTypeSize.accessibility3).asWritten() }
+
+    /// For a command, a file, a folder and an address. Large text gets hyphens at the ends of its
+    /// lines, and in "to-tal.ts" nobody can tell that the file's name has none.
+    func asWritten() -> some View { typesettingLanguage(.init(identifier: Type.unhyphenated)) }
+
+    /// For what stands above and below a text that scrolls, and for a program's screen, whose columns
+    /// line up. Larger, it would leave the text no room.
+    func barSize() -> some View { dynamicTypeSize(...DynamicTypeSize.accessibility1) }
+
+    /// For a small picture in its own column before a text. Larger, it would lie on the first letters.
+    func iconColumn(_ width: CGFloat = 18) -> some View { frame(width: width).barSize() }
 }
 
 /// Motion starts at once, settles without bounce, and can be interrupted.
