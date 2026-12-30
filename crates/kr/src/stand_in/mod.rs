@@ -64,9 +64,13 @@ pub struct Wraps {
     pub packages: Vec<String>,
 }
 
-/// Which of `names` this process was started as, through our shim or as `kr <name>`, and the words
-/// after it.
-pub fn asked<'a>(names: impl Iterator<Item = &'a str>) -> Option<(&'a str, Vec<OsString>)> {
+/// Which process group's stand-in started this process.
+const STANDS: &str = "KR_STANDS_IN";
+
+/// Which of the commands that `kr` stands in front of this process was started as, through our shim
+/// or as `kr <name>`, and the words after it. A shim whose plugin is gone stays, because an open shell
+/// may remember where it is, and its words are never `kr`'s own.
+pub fn asked() -> Option<(String, Vec<OsString>)> {
     let mut args = std::env::args_os();
     let first = args.next()?;
     let left = |name: &OsStr| {
@@ -148,7 +152,8 @@ pub fn launch<P, S: Future<Output = Result<ExitCode, W>>, W: Display>(
 /// Runs the program as it is, for a shim that no plugin has any more.
 pub fn alone(name: &str, args: &[OsString]) -> ExitCode {
     let no_stand = |_: &[OsString]| None::<()>;
-    launch(Wraps::new(name, &[]), args, no_stand, |_, ()| async { Err("no plugin") })
+    let wraps = Wraps { name: name.to_owned(), packages: Vec::new() };
+    launch(wraps, args, no_stand, |_, ()| async { Err("no plugin") })
 }
 
 /// Where the main process finds the `kr` that stands in front of a terminal's program, by its
