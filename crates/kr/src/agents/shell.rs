@@ -162,6 +162,10 @@ impl Shell {
     }
 
     /// `process` is the shell that runs in this session.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub fn runs_in(&mut self, process: u32) {
         // Also what that shell has turned into since, as after `exec fish`.
         if let Some(program) = system::program(process)

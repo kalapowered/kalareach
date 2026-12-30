@@ -1549,13 +1549,15 @@ async fn a_question_in_the_line_is_put_in_front_of_the_person() {
     })
     .await;
     shell.over("echo on-and-on").await;
-    // A line that the shell can't read runs nothing, and what the shell said is shown.
+    // A line that the shell can't read runs nothing, and what the shell said is shown: in the
+    // conversation, or on the card where the shell keeps such a line, as fish does.
     shell.say("echo )(", Vec::new());
     wait("why it wasn't run", || {
         let told = shell.items().into_iter().any(|item| {
             matches!(item.what, What::Note { text, bad: true } if text.starts_with("Not run: "))
         });
-        told.then_some(())
+        let kept = shell.card().is_some_and(|card| card.text.starts_with("Not run: "));
+        (told || kept).then_some(())
     })
     .await;
 }
@@ -1839,14 +1841,14 @@ async fn a_line_waits_for_the_command_that_runs() {
     // Two lines while a command runs that reads nothing: both wait, and then run in their order.
     shell.say("sleep 7", Vec::new());
     wait("sleep runs", || working("sleep 7")).await;
-    shell.say("echo first-$((1+1))", Vec::new());
+    shell.say("echo fi''rst-2", Vec::new());
     shell.say("echo second", Vec::new());
     wait("they wait", || {
-        let both = [said("echo first-$((1+1))")?, said("echo second")?];
+        let both = [said("echo fi''rst-2")?, said("echo second")?];
         both.iter().all(|(_, queued, held)| *queued && !held).then_some(())
     })
     .await;
-    let first = shell.done("echo first-$((1+1))").await;
+    let first = shell.done("echo fi''rst-2").await;
     assert_eq!(first.output.trim(), "first-2");
     let second = shell.done("echo second").await;
     assert_eq!(second.output.trim(), "second");
@@ -1862,7 +1864,7 @@ async fn a_line_waits_for_the_command_that_runs() {
         .collect::<std::collections::BTreeMap<_, _>>()
         .into_values()
         .collect();
-    assert_eq!(titles, ["sleep 7", "echo first-$((1+1))", "echo second"]);
+    assert_eq!(titles, ["sleep 7", "echo fi''rst-2", "echo second"]);
     shell.over("echo second").await;
 
     // A program that reads, also a little later, gets the line itself.
@@ -1879,11 +1881,11 @@ async fn a_line_waits_for_the_command_that_runs() {
     // Stop holds what waits: nothing of it runs until the person says so.
     shell.say("sleep 30", Vec::new());
     wait("sleep runs", || working("sleep 30")).await;
-    shell.say("echo held-$((2+2))", Vec::new());
+    shell.say("echo he''ld-4", Vec::new());
     shell.say("echo dropped", Vec::new());
     wait("they wait", || said("echo dropped").filter(|row| row.1)).await;
     shell.press("ctrl+c");
-    let held = wait("held", || said("echo held-$((2+2))").filter(|row| row.2)).await;
+    let held = wait("held", || said("echo he''ld-4").filter(|row| row.2)).await;
     let dropped = wait("held", || said("echo dropped").filter(|row| row.2)).await;
     shell.over("sleep 30").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1893,13 +1895,13 @@ async fn a_line_waits_for_the_command_that_runs() {
             .iter()
             .any(|item| matches!(&item.what, What::Ran { title: t, .. } if t == title))
     };
-    assert!(!ran("echo held-$((2+2))") && !ran("echo dropped"), "a held line ran");
+    assert!(!ran("echo he''ld-4") && !ran("echo dropped"), "a held line ran");
     shell.row("held/delete", &dropped.0).await;
     wait("gone", || said("echo dropped").is_none().then_some(())).await;
     shell.row("held/send", &held.0).await;
-    let done = shell.done("echo held-$((2+2))").await;
+    let done = shell.done("echo he''ld-4").await;
     assert_eq!(done.output.trim(), "held-4");
-    shell.over("echo held-$((2+2))").await;
+    shell.over("echo he''ld-4").await;
 
     // A program that was busy and reads later gets what is sent once it has printed again.
     let line = r#"bash -c 'sleep 7; echo ready; read x; echo got-$x'"#;

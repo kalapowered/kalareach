@@ -14,8 +14,11 @@ use kr_wire::{Got, What, Why};
 use serde_json::json;
 use std::pin::pin;
 use std::time::Duration;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
+/// How long after a program has read a line before anything more is done: it may turn to a
+/// password question the next moment.
+const SETTLES: Duration = Duration::from_millis(300);
 /// What the conversation knows a waiting line by, as an agent's own conversation for its messages.
 pub const SHELL_LINES: &str = "shell";
 /// A program that reads has a line by then: one that hasn't gets a row, which says that it waits.
@@ -117,6 +120,10 @@ impl Shell {
                 // One that is still being offered came first, so it shows first.
                 self.show_offered(cx);
                 show(cx, &line);
+                // An answer to a program that doesn't read is no command for the shell.
+                if free && reader.is_some_and(|reader| reader.asks) {
+                    keep(cx, &line.id);
+                }
             }
         }
     }
@@ -143,13 +150,18 @@ impl Shell {
                 Ok(false) => Told::Left,
                 Err(hold::Closed) => Told::Unsure,
             };
+            if matches!(told, Told::Read) {
+                // A program that read one line may turn to a password question the next moment.
+                sleep(SETTLES).await;
+            }
             cx.mail(tried(told)).await;
         });
     }
 
     /// The program in front has read the line that was offered to it, or has not, or not yet.
     /// `front`: the number of the program that is in front now, where a command still runs.
-    pub fn tried(&mut self, cx: &Cx, id: &str, told: Told, front: Option<u64>) {
+    /// `secret`: a password is asked for by now.
+    pub fn tried(&mut self, cx: &Cx, id: &str, told: Told, front: Option<u64>, secret: bool) {
         if self.waiting.offered.as_ref().is_none_or(|offered| offered.line.id != id) {
             return;
         }
@@ -169,13 +181,14 @@ impl Shell {
             // What was sent while this one was offered is for the same reader. What waited before
             // it was left by a program already, and is for the shell.
             let next = cx.queued(SHELL_LINES).into_iter().find(|next| next.as_str() > id);
-            if same
+            if secret {
+                self.hold_waiting(cx);
+            } else if same
                 && !taken_back
                 && let Some(next) = next
                 && let Some(message) = cx.waiting(&next)
             {
-                let reader = Reader { asks: false, ..offered.reader };
-                self.offer(cx, line(next, &message), reader, true);
+                self.offer(cx, line(next, &message), offered.reader, true);
             }
             return;
         }
@@ -183,11 +196,14 @@ impl Shell {
         if !offered.shown {
             show(cx, &offered.line);
         }
-        // An answer is no command for the shell. And Windows throws away what a program that ends
-        // has not read, so there nobody knows whether such a one had read it.
+        // An answer is no command for the shell, and neither is what was sent after it. And
+        // Windows throws away what a program that ends has not read, so there nobody knows whether
+        // such a one had read it.
         let gone = cfg!(windows) && !same;
-        if matches!(told, Told::Unsure) || offered.reader.asks || gone || taken_back {
-            cx.hold(id);
+        if offered.reader.asks {
+            self.hold_waiting(cx);
+        } else if matches!(told, Told::Unsure) || gone || taken_back {
+            keep(cx, id);
         }
     }
 
@@ -207,21 +223,21 @@ impl Shell {
         self.show_offered(cx);
         self.waiting.taken_back += 1;
         for id in cx.queued(SHELL_LINES) {
-            // An app from before held messages would show it as waiting for good.
-            if cx.shows_held() {
-                cx.hold(&id);
-            } else if let Some(message) = cx.waiting(&id) {
-                let text = format!("Not run. Send it again if you still want it: {}", message.text);
-                cx.put(id, What::Note { text, bad: true });
-            }
+            keep(cx, &id);
         }
     }
 
     /// Types the first line that waits, if the shell is at its prompt and reads.
     pub fn type_waiting(&mut self, cx: &Cx) {
-        let busy = self.run.is_some() || self.unrun.is_some() || self.waiting.offered.is_some();
+        // A line that goes on by design brings no prompt: the next one is its rest.
+        let goes_on = self
+            .unrun
+            .as_ref()
+            .is_some_and(|line| line.more && line.since.elapsed() >= LATE_EDITOR);
+        let held = self.unrun.is_some() && !goes_on;
+        let busy = self.run.is_some() || held || self.waiting.offered.is_some();
         let late = self.waiting.prompted.is_some_and(|at| at.elapsed() >= LATE_EDITOR);
-        if !(self.ready || late) || busy {
+        if !(self.ready || late || goes_on) || busy {
             return;
         }
         let Some(id) = cx.queued(SHELL_LINES).into_iter().next() else { return };
@@ -229,7 +245,7 @@ impl Shell {
         // Sent from here on, so it is never typed twice.
         cx.put(id.clone(), message.row(false, false));
         let line = line(id, &message);
-        let mut bytes = SET_ASIDE.to_vec();
+        let mut bytes = if goes_on { Vec::new() } else { SET_ASIDE.to_vec() };
         bytes.extend(self.bytes(&line));
         let typed = agents::with_files(&line.text, &line.files, quoter(&self.reads()));
         let typed = typed.trim().to_owned();
@@ -280,4 +296,15 @@ fn show(cx: &Cx, line: &Line) {
     let message = Queued { conversation: SHELL_LINES.to_owned(), text, files, send };
     cx.put(line.id.clone(), message.row(true, false));
     cx.queue(&line.id, message);
+}
+
+/// Only the person sends it now.
+fn keep(cx: &Cx, id: &str) {
+    // An app from before held messages would show it as waiting for good.
+    if cx.shows_held() {
+        cx.hold(id);
+    } else if let Some(message) = cx.waiting(id) {
+        let text = format!("Not run. Send it again if you still want it: {}", message.text);
+        cx.put(id.to_owned(), What::Note { text, bad: true });
+    }
 }

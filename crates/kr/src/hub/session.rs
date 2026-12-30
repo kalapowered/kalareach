@@ -1137,7 +1137,7 @@ impl Task {
         let may = runs
             && (unfollowed || !self.is_agent() && !self.view.full_screen())
             && self.question.open().is_none();
-        let shell = shell_name();
+        let shell = self.own_shell();
         let (pid, name) = match &self.program {
             Some(program) => (program.pid, program.name.as_str()),
             None => (self.shell_pid, shell.as_str()),
@@ -1147,6 +1147,9 @@ impl Task {
         // Stop on the card means Stop: what waits for the command's end doesn't run by itself.
         if self.waits.take_stopped() {
             self.shell.hold_waiting(&self.cx);
+            // fish drops an unfinished line without drawing a new prompt, which would say so.
+            self.shell.taken_over();
+            self.waits.overtaken();
         }
         self.shell.waits(&self.cx, self.waits.up(), self.over.is_none());
     }
@@ -1598,9 +1601,14 @@ impl Task {
         // Whoever asked may be gone, and that is fine.
         match mail {
             Mail::Tried { id, told } => {
+                // Whether the program that was offered the line is still the one in front, and
+                // whether it asks for a password by now, which the next line must not answer.
+                self.look_in_front().await;
                 let front = self.reader(false).map(|reader| reader.front);
+                let secret = self.question.open().is_some()
+                    || self.asker().await.is_some_and(|asker| asker.prompt.is_some());
                 if let Front::Shell(shell) = &mut self.shell {
-                    shell.tried(&cx, &id, told, front);
+                    shell.tried(&cx, &id, told, front, secret);
                 }
             }
             Mail::ToFront { front, by, act, done } => self.act(front, by, act, done).await,
@@ -1820,6 +1828,9 @@ impl Task {
         // Whoever stops the command doesn't mean what waits for its end to run.
         if ctrl_c {
             self.shell.hold_waiting(&self.cx);
+            if matches!(act, Act::Press { .. }) {
+                self.shell.taken_over();
+            }
         }
         // Words for the conversation are kept there, and these might be the password: an app from
         // before the password line sends it this way, and so does one that hasn't heard of the
@@ -1885,6 +1896,16 @@ impl Task {
         };
         // Whoever asked may be gone, and that is fine.
         let _ = done.send(got);
+    }
+
+    /// The session's own shell by its name, which need not be the one that a login starts.
+    fn own_shell(&self) -> String {
+        match &self.shell {
+            Front::Shell(shell) if !shell.name().is_empty() => {
+                system::plain_name(shell.name()).to_owned()
+            }
+            _ => shell_name(),
+        }
     }
 
     /// The program of the command that runs, as one that a line can be offered to.
