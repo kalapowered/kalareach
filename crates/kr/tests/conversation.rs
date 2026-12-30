@@ -291,6 +291,16 @@ impl Shell {
         assert!(ran.is_ok(), "{command}: {ran:?} with {}", self.screen());
     }
 
+    /// In the terminal, what was half typed stands at the prompt again, below what has run since.
+    async fn stands_again(&self, typed: &str, below: &str) {
+        wait(typed, || {
+            let drawn = self.phone.drawn.lock().unwrap();
+            let drawn = String::from_utf8_lossy(&drawn);
+            (drawn.rfind(below)? < drawn.rfind(typed)?).then_some(())
+        })
+        .await;
+    }
+
     /// What the phone shows of the program and of the session, for a wait that fails.
     fn screen(&self) -> String {
         let screen = self.phone.screen.lock().unwrap().clone();
@@ -1054,7 +1064,7 @@ async fn a_phone_follows_a_real_shell() {
     let done = shell.run("echo whole").await;
     assert_eq!(done.output.trim(), "whole");
     // And it comes back, a moment after the command has ended.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.stands_again("half-a-li", "whole").await;
     terminal.type_in(b"ne\r".to_vec());
     assert_eq!(shell.done("echo half-a-line").await.output.trim(), "half-a-line");
 
@@ -2512,8 +2522,7 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
     shell.say("echo behind", Vec::new());
     assert_eq!(shell.done("echo between").await.output.trim(), "between");
     assert_eq!(shell.done("echo behind").await.output.trim(), "behind");
-    shell.back().await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    shell.stands_again("half-a", "behind").await;
     terminal.type_in(b"-line\r".to_vec());
     assert_eq!(shell.done("echo half-a-line").await.output.trim(), "half-a-line");
     shell.back().await;
