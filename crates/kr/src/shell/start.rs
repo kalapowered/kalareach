@@ -158,6 +158,14 @@ pub fn put(file: &StartFile) -> io::Result<()> {
     }
 }
 
+/// The same where our lines are already. Another file stays as it is.
+fn renew(file: &StartFile) -> io::Result<()> {
+    match place(file)? {
+        Some((path, _)) if block::is_in(&path)? => put(file),
+        _ => Ok(()),
+    }
+}
+
 /// Where the line goes, and which one. None: this file loads another one that has our line.
 fn place(file: &StartFile) -> io::Result<Option<(PathBuf, &str)>> {
     let paths = file.paths.iter().map(PathBuf::from);
@@ -183,11 +191,7 @@ pub fn refresh() -> io::Result<()> {
     }
     for start in all()? {
         for file in &start.files {
-            if let Some((path, _)) = place(file)?
-                && block::is_in(&path)?
-            {
-                put(file)?;
-            }
+            renew(file)?;
             for path in file.paths.iter().map(Path::new) {
                 if block::is_in(path).unwrap_or(false) {
                     traces::note_lines(path);
@@ -218,4 +222,50 @@ pub fn remove() -> Result<(), Vec<String>> {
         }
     }
     if failed.is_empty() { Ok(()) } else { Err(failed) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(folder: &Path, line: &str) -> StartFile {
+        StartFile {
+            paths: ["first", "second"].map(|name| text(&folder.join(name)).unwrap()).to_vec(),
+            line: line.to_owned(),
+            made: Some("loads the other".to_owned()),
+            unless: vec!["loads the other".to_owned()],
+            after: Vec::new(),
+            ends: None,
+        }
+    }
+
+    #[test]
+    fn the_line_goes_into_the_one_file_that_the_shell_reads() {
+        let folder = std::env::temp_dir().join(format!("kr-start-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (first, second) = (folder.join("first"), folder.join("second"));
+        let read = |path: &Path| fs::read_to_string(path).unwrap();
+
+        // None is there: the first is made, and doing it again changes nothing.
+        put(&file(&folder, "one")).unwrap();
+        put(&file(&folder, "one")).unwrap();
+        assert!(!second.exists() && read(&first).contains("\nloads the other\n"));
+        fs::remove_file(&first).unwrap();
+
+        // An update makes no file, and leaves one without our lines alone.
+        renew(&file(&folder, "one")).unwrap();
+        assert!(!first.exists());
+        fs::write(&second, "mine\n").unwrap();
+        renew(&file(&folder, "one")).unwrap();
+        assert_eq!(read(&second), "mine\n");
+
+        // The second is there, so a new first one would hide it.
+        put(&file(&folder, "one")).unwrap();
+        assert!(!first.exists() && read(&second).contains("\none\n"));
+        renew(&file(&folder, "two")).unwrap();
+        let now = read(&second);
+        assert!(now.contains("\ntwo\n") && !now.contains("\none\n"), "{now}");
+        assert!(now.ends_with("\nmine\n"), "{now}");
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }

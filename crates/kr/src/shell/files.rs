@@ -20,7 +20,7 @@ pub fn write_files() -> io::Result<()> {
     let mut set = vec![(root.join(ALONE.0), ALONE.1.to_owned())];
     for shell in Shell::one_of_each() {
         for (file, text) in shell.scripts() {
-            let text = filled(&shell, text)?;
+            let text = filled(&shell, text, &root, &paths::bin())?;
             let text = file.ends.as_ref().map_or(text.clone(), |end| text.replace('\n', end));
             let mark = if file.bom { "\u{feff}" } else { "" };
             set.push((root.join(&file.path), format!("{mark}{text}")));
@@ -33,11 +33,10 @@ pub fn write_files() -> io::Result<()> {
 }
 
 /// Each placeholder is a whole word of the script, written as its shell reads it.
-fn filled(shell: &Shell, script: &str) -> io::Result<String> {
-    let kr = paths::bin();
-    let bin = kr.parent().unwrap_or(&kr);
+fn filled(shell: &Shell, script: &str, root: &Path, kr: &Path) -> io::Result<String> {
+    let bin = kr.parent().unwrap_or(kr);
     let mut text = script.to_owned();
-    for (name, path) in [("{root}", &*paths::root()), ("{kr}", &kr), ("{bin}", bin)] {
+    for (name, path) in [("{root}", root), ("{kr}", kr), ("{bin}", bin)] {
         if text.contains(name) {
             text = text.replace(name, &system::word(shell, path)?);
         }
@@ -64,4 +63,36 @@ fn put(set: &[(PathBuf, String)]) -> io::Result<()> {
 pub fn beside(file: &Path) -> PathBuf {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     file.with_file_name(format!(".{name}.{}", std::process::id()))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn each_shell_can_read_its_scripts_whatever_our_folder_is_called() {
+        let root = Path::new("/home/it's \\ \u{a3} $(x) `y`/.kalareach");
+        for shell in Shell::one_of_each() {
+            let scripts = shell.scripts();
+            assert_eq!(scripts.len(), shell.facts().scripts.len(), "{}", shell.name());
+            for (file, text) in scripts {
+                let text = filled(&shell, text, root, &root.join("bin/kr")).unwrap();
+                assert!(!["{root}", "{kr}", "{bin}"].iter().any(|name| text.contains(name)));
+                let name = std::env::temp_dir().join(format!(
+                    "kr-script-{}-{}",
+                    std::process::id(),
+                    Path::new(&file.path).file_name().unwrap().display()
+                ));
+                fs::write(&name, text).unwrap();
+                // Without running it.
+                let mut reads = Command::new(shell.kind());
+                let read = reads.arg("-n").arg(&name).stdin(Stdio::null()).output();
+                fs::remove_file(&name).unwrap();
+                let Ok(read) = read else { continue };
+                let said = String::from_utf8_lossy(&read.stderr);
+                assert!(read.status.success() && said.is_empty(), "{}: {said}", file.path);
+            }
+        }
+    }
 }
