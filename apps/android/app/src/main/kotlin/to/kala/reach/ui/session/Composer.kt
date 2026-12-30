@@ -79,6 +79,7 @@ import to.kala.reach.design.kala
 import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.PendingFile
 import to.kala.reach.model.isAgent
+import to.kala.reach.ui.rememberAfterTyping
 import uniffi.kr_wire.When
 
 /**
@@ -153,6 +154,8 @@ fun Composer(
     val p = kala
     val context = LocalContext.current
     val field = store.words
+    val afterTyping = rememberAfterTyping()
+    val send = { how: When -> afterTyping { store.send(how) } }
     val session = store.session
     LaunchedEffect(store, store.draft.isEmpty(), store.files.isEmpty(), ready, coming, session?.app, session?.isAgent) {
         store.noteDraft(ready, coming)
@@ -214,7 +217,7 @@ fun Composer(
                 Spacer(Modifier.width(6.dp))
                 IconAction(
                     Icons.Rounded.ArrowUpward, stringResource(if (working) R.string.interrupt_and_send else R.string.send),
-                    { store.send(When.NOW) }, Modifier.testTag("send"),
+                    { send(When.NOW) }, Modifier.testTag("send"),
                     ground = if (canSend) p.sage else p.fill,
                     tint = if (canSend) p.onSage else p.inkThird,
                     enabled = canSend,
@@ -229,12 +232,12 @@ fun Composer(
                 verticalArrangement = Arrangement.spacedBy(Space.xxs),
             ) {
                 KalaButton(
-                    stringResource(R.string.interrupt_and_send), { store.send(When.NOW) },
+                    stringResource(R.string.interrupt_and_send), { send(When.NOW) },
                     Modifier.testTag("send-now"), kind = ButtonKind.Quiet, height = 48.dp, style = Type.secondaryStrong,
                     enabled = store.canSend,
                 )
                 KalaButton(
-                    stringResource(R.string.add_to_queue), { store.send(When.QUEUE) },
+                    stringResource(R.string.add_to_queue), { send(When.QUEUE) },
                     Modifier.testTag("queue"), height = 48.dp, style = Type.secondaryStrong, enabled = store.canSend,
                 )
             }

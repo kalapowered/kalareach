@@ -49,6 +49,7 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.SessionRef
+import to.kala.reach.ui.rememberAfterTyping
 
 /** [question] is the number the answer names. */
 @Composable
@@ -74,6 +75,7 @@ fun PasswordBar(model: AppModel, ref: SessionRef, question: ULong) {
             }
         }
     }
+    val afterTyping = rememberAfterTyping()
     val label = stringResource(R.string.password)
     Column(Modifier.fillMaxWidth()) {
         Text(
@@ -110,7 +112,7 @@ fun PasswordBar(model: AppModel, ref: SessionRef, question: ULong) {
             }
             Spacer(Modifier.width(6.dp))
             IconAction(
-                Icons.Rounded.ArrowUpward, stringResource(R.string.send_password), ::send,
+                Icons.Rounded.ArrowUpward, stringResource(R.string.send_password), { afterTyping(::send) },
                 Modifier.testTag("send-password"),
                 ground = if (ready) p.sage else p.fill,
                 tint = if (ready) p.onSage else p.inkThird,

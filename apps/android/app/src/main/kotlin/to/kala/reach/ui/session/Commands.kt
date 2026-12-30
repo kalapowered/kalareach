@@ -67,6 +67,7 @@ import to.kala.reach.design.kala
 import to.kala.reach.design.sign
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.SessionRef
+import to.kala.reach.ui.rememberAfterTyping
 import uniffi.kr_core.Trouble
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -430,6 +431,7 @@ fun CommandQuestions(commands: Commands) {
         val tap = rememberTap(commands)
         var text by remember(command.id) { mutableStateOf(commands.typed(command)) }
         val field = remember { FocusRequester() }
+        val afterTyping = rememberAfterTyping()
         fun submit() {
             val value = text.trim()
             commands.filling = null
@@ -449,7 +451,7 @@ fun CommandQuestions(commands: Commands) {
                 // The box asks for a line, so the keyboard comes with it.
                 LaunchedEffect(command.id) { field.requestFocus() }
             },
-            confirmButton = { TextAction(command.name, ::submit) },
+            confirmButton = { TextAction(command.name, { afterTyping(::submit) }) },
             dismissButton = { TextAction(stringResource(R.string.cancel), { commands.filling = null }) },
         )
     }
