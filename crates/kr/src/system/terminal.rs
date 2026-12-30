@@ -176,6 +176,9 @@ fn open_windows(kr: &Path, args: &[&str]) -> anyhow::Result<()> {
         command.arg(plain(&kr.to_string_lossy()));
         command.args(args.iter().map(|arg| plain(arg)));
         command.env_clear().envs(env.iter().cloned());
+        // Windows Terminal stays in the folder that it starts in, and ours couldn't be removed
+        // for as long as it runs.
+        command.current_dir(paths::home());
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         if command.spawn().is_ok() {
             return Ok(());

@@ -9,6 +9,7 @@ use crate::update::VERSION;
 use kr_hold::windows::sys;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Console::GetConsoleProcessList;
 use windows_sys::Win32::System::Registry::{
@@ -210,20 +211,23 @@ pub fn keep_window() {
 /// open terminals still run goes to the temporary folder.
 pub fn remove_tree(root: &Path) -> io::Result<()> {
     let aside = std::env::temp_dir().join(format!("kalareach-removed-{}", std::process::id()));
-    remove_into(root, &aside, &mut 0)
+    remove_into(root, &aside)
 }
 
-fn remove_into(folder: &Path, aside: &Path, moved: &mut u32) -> io::Result<()> {
+fn remove_into(folder: &Path, aside: &Path) -> io::Result<()> {
+    // One count for the whole run: a second folder must not take the names of the first one's
+    // programs, which still run.
+    static MOVED: AtomicU32 = AtomicU32::new(0);
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
         let path = entry.path();
         // A link to a folder is removed, not followed.
         if entry.file_type()?.is_dir() {
-            remove_into(&path, aside, moved)?;
+            remove_into(&path, aside)?;
         } else if std::fs::remove_file(&path).is_err() && std::fs::remove_dir(&path).is_err() {
             std::fs::create_dir_all(aside)?;
-            *moved += 1;
-            std::fs::rename(&path, aside.join(format!("{moved}")))?;
+            let moved = MOVED.fetch_add(1, Ordering::Relaxed);
+            std::fs::rename(&path, aside.join(moved.to_string()))?;
         }
     }
     std::fs::remove_dir(folder)
