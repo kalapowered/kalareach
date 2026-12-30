@@ -6,7 +6,8 @@
 //!
 //! While a session is open its buttons keep their places, so that a finger finds each one where it
 //! was. The order is worked out again when the session is opened, and when another program that we
-//! know comes to the front.
+//! know comes to the front. Until one of them is used, also when a new one comes: many programs know
+//! their models only a few seconds after their first buttons, and people want those first.
 
 use crate::session::PaletteEntry;
 use kr_wire::PaletteCommand;
@@ -28,8 +29,9 @@ struct Held {
     app: Option<String>,
     /// What had been used on this phone by then.
     counts: Counts,
-    /// Where each command came. One that shows later goes to the end.
+    /// Where each command came. Once a button was used, one that shows later goes to the end.
     places: HashMap<String, usize>,
+    used: bool,
 }
 
 /// What this phone remembers about the commands. Kept by the command's id, which names its app.
@@ -64,6 +66,7 @@ impl Order {
             app: app.map(str::to_owned),
             counts: self.counts.clone(),
             places: HashMap::new(),
+            used: false,
         };
         let held = match self.held.entry(session) {
             Entry::Vacant(free) => free.insert(fresh()),
@@ -76,6 +79,9 @@ impl Order {
                 held
             }
         };
+        if !held.used && commands.iter().any(|command| !held.places.contains_key(&command.id)) {
+            held.places.clear();
+        }
         let mut new: Vec<&PaletteCommand> =
             commands.iter().filter(|command| !held.places.contains_key(&command.id)).collect();
         new.sort_by_key(|command| {
@@ -115,6 +121,13 @@ impl Order {
     /// How much a command was used on this phone, 0 for never.
     pub(crate) fn count(&self, command: &str) -> u32 {
         self.counts.get(command).copied().unwrap_or(0)
+    }
+
+    /// A button of this open session was used, so from now on all of them stay where they are.
+    pub(crate) fn stay(&mut self, session: &(String, String)) {
+        if let Some(held) = self.held.get_mut(session) {
+            held.used = true;
+        }
     }
 
     /// Counts one use. `before` is what the machine knows of earlier ones.
@@ -224,6 +237,7 @@ mod tests {
         let shell = [command("ls", 0, 0), command("git", 1, 0)];
         assert_eq!(ids(&mut order, Some("shell"), &shell), ["ls", "git"]);
         order.used("git", 0, 1);
+        order.stay(&session());
         // What `git` runs is in front for a moment, and then the shell again.
         assert_eq!(ids(&mut order, None, &shell), ["ls", "git"]);
         assert_eq!(ids(&mut order, Some("shell"), &shell), ["ls", "git"]);
@@ -232,6 +246,27 @@ mod tests {
         assert_eq!(ids(&mut order, Some("shell"), &more), ["ls", "git", "cd"]);
         assert_eq!(ids(&mut order, Some("claude"), &[command("mode", 0, 0)]), ["mode"]);
         assert_eq!(ids(&mut order, Some("shell"), &more), ["cd", "git", "ls"]);
+    }
+
+    #[test]
+    fn what_comes_before_the_first_use_gets_the_place_that_is_its_own() {
+        let mut order = Order::default();
+        let first = [command("codex/usage", 5, 0), command("codex/init", 6, 0)];
+        assert_eq!(ids(&mut order, Some("codex"), &first), ["codex/usage", "codex/init"]);
+        let all = [&[command("codex/model", 0, 0)], &first[..]].concat();
+        let shown = ["codex/model", "codex/usage", "codex/init"];
+        assert_eq!(ids(&mut order, Some("codex"), &all), shown);
+        // One that goes away moves nothing, and has its place again when it comes back.
+        assert_eq!(ids(&mut order, Some("codex"), &first), ["codex/usage", "codex/init"]);
+        assert_eq!(ids(&mut order, Some("codex"), &all), shown);
+        order.stay(&session());
+        let more = [&[command("codex/plan", 0, 0)], &all[..]].concat();
+        let shown = [&shown[..], &["codex/plan"]].concat();
+        assert_eq!(ids(&mut order, Some("codex"), &more), shown);
+        // Another program's buttons begin anew.
+        assert_eq!(ids(&mut order, Some("nano"), &[command("nano/exit", 9, 0)]), ["nano/exit"]);
+        let two = [command("nano/save", 1, 0), command("nano/exit", 9, 0)];
+        assert_eq!(ids(&mut order, Some("nano"), &two), ["nano/save", "nano/exit"]);
     }
 
     #[test]

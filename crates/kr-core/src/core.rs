@@ -450,10 +450,11 @@ impl Core {
     ) -> Result<(), Trouble> {
         {
             let mut model = self.shared.model();
-            let session = model.machine(&machine).and_then(|r| r.session(&session));
-            let known = session.and_then(|s| s.commands.iter().find(|c| c.id == command));
+            let known = model.machine(&machine).and_then(|r| r.session(&session));
+            let known = known.and_then(|s| s.commands.iter().find(|c| c.id == command));
             let before = known.map_or(0, |known| known.used);
             model.order.used(&command, before, now());
+            model.order.stay(&(machine.clone(), session.clone()));
         }
         self.shared.save_soon();
         if value.as_ref().is_some_and(|value| value.len() > LONGEST) {
@@ -521,7 +522,8 @@ impl Core {
     }
 
     /// The palette of a session that is open. Use doesn't move anything until the session is
-    /// opened again or another program comes to the front.
+    /// opened again or another program comes to the front. Before the first use, a command that
+    /// is new gets the place that is its own, after that the last one.
     pub fn palette(&self, machine: String, session: String) -> Vec<PaletteEntry> {
         let mut model = self.shared.model();
         let (app, commands) = model
