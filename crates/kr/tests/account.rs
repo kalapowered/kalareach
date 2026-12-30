@@ -1075,6 +1075,10 @@ async fn removed_before_the_computer_said_who_is_in_it(owner: &str, in_it: bool)
         .await;
     let computer = new.account().devices.iter().find(|d| d.computer).expect("it").clone();
     told(owner, &machine, &computer.id, &lost.id(), "Lost iPhone").await;
+    if in_it {
+        // Or its word for this one could come after what is put in its place below.
+        told(owner, &machine, &computer.id, &new.id(), "New Pixel").await;
+    }
 
     machine.turn_off();
     let says = |phones: Option<Vec<CanGetIn>>| {
@@ -1333,8 +1337,7 @@ async fn a_phone_removed_on_the_account_is_cut_off_and_cannot_undo_it() {
     let keys = lost.keys.clone();
     drop(lost);
     let lost = Phone::new(&machine, "lost", "Sam's iPhone", keys);
-    wait("the computer to turn it away", || phones(&machine) == 1).await;
-    assert!(!lost.connected());
+    wait("the computer to turn it away", || phones(&machine) == 1 && !lost.connected()).await;
 
     // A phone that was removed at the computer and paired again removes another from its app as
     // any phone does.
