@@ -45,7 +45,6 @@ import to.kala.reach.design.Space
 import to.kala.reach.design.Type
 import to.kala.reach.design.fadeEnd
 import to.kala.reach.design.kala
-import to.kala.reach.design.sign
 import to.kala.reach.design.wholeIn
 import to.kala.reach.design.widthOf
 import uniffi.kr_wire.PaletteCommand
@@ -142,7 +141,7 @@ private fun Chips(
                         command.name, { tap(command, null) },
                         // Read out by use, not one row after the other.
                         Modifier.wholeIn { window }.semantics { traversalIndex = at.toFloat() }.testTag("command-${command.id}"),
-                        icon = sign(command.icon),
+                        icon = command.sign,
                         enabled = commands.free && !grey(command.id), busy = commands.sending == command.id, mono = command.alias,
                     )
                 }

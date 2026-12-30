@@ -250,6 +250,9 @@ internal val PaletteCommand.alias get() = id.startsWith("alias/")
 /** A skill or an alias may be called "stop" too, and does something else. */
 internal val PaletteCommand.stops get() = id.substringAfter('/') == "stop" && does is Does.Run && !alias && !starting
 
+/** What stops has its picture also from a computer that names none. */
+internal val PaletteCommand.sign get() = sign(icon) ?: Icons.Rounded.Stop.takeIf { stops }
+
 /**
  * It stands for a key of the keyboard and does no more than that key. An "up" that starts something
  * has another hint, and one that asks for a choice or a line is no key.
@@ -273,6 +276,8 @@ fun PaletteSheet(commands: Commands, onDismiss: () -> Unit) {
         word.isEmpty() || it.command.name.contains(word, true) || it.command.hint.contains(word, true)
     }
     val (hidden, shown) = found.partition { it.hidden }
+    // An older computer has a picture for none of an agent's commands.
+    val signs = commands.entries.any { it.command.sign != null }
     KalaSheet(
         onDismiss = onDismiss, modifier = Modifier.statusBarsPadding(),
         state = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -288,9 +293,9 @@ fun PaletteSheet(commands: Commands, onDismiss: () -> Unit) {
         )
         // As tall as it can be, so that the field stays put while the search narrows the list.
         LazyColumn(Modifier.weight(1f).navigationBarsPadding()) {
-            items(shown, key = { it.command.id }) { PaletteRow(commands, it, pinned, onDismiss) }
+            items(shown, key = { it.command.id }) { PaletteRow(commands, it, pinned, signs, onDismiss) }
             if (hidden.isNotEmpty()) item("hidden") { SectionLabel(stringResource(R.string.hidden)) }
-            items(hidden, key = { it.command.id }) { PaletteRow(commands, it, pinned, onDismiss) }
+            items(hidden, key = { it.command.id }) { PaletteRow(commands, it, pinned, signs, onDismiss) }
             item("hold") {
                 Text(
                     stringResource(R.string.hold_to_change),
@@ -318,7 +323,12 @@ fun rememberTap(commands: Commands): (PaletteCommand, String?) -> Unit {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PaletteRow(commands: Commands, entry: PaletteEntry, pinned: List<PaletteEntry>, onDismiss: () -> Unit) {
+private fun PaletteRow(
+    commands: Commands, entry: PaletteEntry, pinned: List<PaletteEntry>,
+    /** Some command of the list has a picture. */
+    signs: Boolean,
+    onDismiss: () -> Unit,
+) {
     val p = kala
     val command = entry.command
     val tap = rememberTap(commands)
@@ -349,8 +359,8 @@ private fun PaletteRow(commands: Commands, entry: PaletteEntry, pinned: List<Pal
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // The place of the picture stays free where there is none, so that the names stand in one line.
-            Box(Modifier.padding(end = Space.s).size(20.dp)) {
-                sign(command.icon)?.let { Icon(it, null, Modifier.fillMaxSize(), tint = if (free) p.sageText else p.inkThird) }
+            if (signs) Box(Modifier.padding(end = Space.s).size(20.dp)) {
+                command.sign?.let { Icon(it, null, Modifier.fillMaxSize(), tint = if (free) p.sageText else p.inkThird) }
             }
             Column(Modifier.weight(1f).padding(vertical = Space.xs)) {
                 Text(command.name, style = Type.bodyStrong, color = if (free) p.ink else p.inkThird)
