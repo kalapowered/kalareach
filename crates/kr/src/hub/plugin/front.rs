@@ -80,6 +80,11 @@ impl InFront {
         &self.follower
     }
 
+    /// What the module saved last.
+    pub fn stash(&self) -> Option<Vec<u8>> {
+        self.follower.state().saved.as_ref().map(|(_, blob)| blob.clone())
+    }
+
     /// An agent whose module leaves everything to the host.
     pub fn unfollowed(&self) -> bool {
         self.follower.module.is_agent() && self.is_plain()
@@ -322,7 +327,6 @@ impl InFront {
                 let to = Spot { row: row.into(), col: col.into() };
                 self.plain.move_cursor(cx, view, to).await
             }
-            Wish::Scroll { rows } if agent => agents::wheel(cx, view, rows.into()).await,
             Wish::Scroll { rows } => self.plain.scroll(cx, view, rows.into()).await,
             _ => agents::not_now(),
         };

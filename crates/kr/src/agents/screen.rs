@@ -128,15 +128,6 @@ impl Screen {
         let manifest = plugin.as_ref().map(|plugin| &plugin.manifest);
         all.extend(keys_palette(manifest));
         if let Some(plugin) = &plugin {
-            match plugin.screen.stop.as_deref() {
-                Some("") => all.retain(|one| one.id != "screen/stop"),
-                Some(_) => {
-                    all.iter_mut()
-                        .filter(|one| one.id == "screen/stop")
-                        .for_each(|one| one.hint.clear());
-                }
-                None => {}
-            }
             leave_first(plugin, &mut all);
         }
         agents::numbered(all)
@@ -345,10 +336,6 @@ impl Screen {
     pub async fn full_output(&mut self, _cx: &Cx, _item: &str) -> Got {
         agents::not_now()
     }
-
-    pub fn stash(&self) -> Option<Vec<u8>> {
-        None
-    }
 }
 
 /// The buttons that a plugin gives its program.
@@ -461,14 +448,6 @@ pub fn screen_keys(
         _ => return None,
     };
     key_bytes(key, app_cursor).map(|all| vec![all])
-}
-
-/// Ctrl+C, unless its plugin says another key.
-fn stop(program: &str, app_cursor: bool) -> Option<Vec<Vec<u8>>> {
-    match plugins::for_command(program).and_then(|plugin| plugin.screen.stop.clone()) {
-        Some(key) => key_bytes(&key, app_cursor).map(|all| vec![all]),
-        None => Some(vec![vec![0x03]]),
-    }
 }
 
 /// How a program is left. Where no plugin says it, by the end of input, which shells and REPLs take

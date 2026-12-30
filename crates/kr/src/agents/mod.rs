@@ -218,7 +218,6 @@ impl Front {
         }
     }
 
-    /// Not for an agent, which gets [`wheel`].
     pub async fn scroll(&mut self, cx: &Cx, view: &View, rows: i32) -> Got {
         match self {
             Front::Screen(screen) => screen.scroll(cx, view, rows).await,
@@ -233,9 +232,15 @@ impl Front {
     }
 
     /// What the module needs to go on after the main process restarts. Kept with the session. What
-    /// plugins save is kept by itself.
+    /// plugins save is kept by itself, and here for a version from before plugins, in case an update
+    /// is taken back.
+    // Remove the last once no such version is gone back to any more.
     pub fn stash(&self) -> Option<Vec<u8>> {
-        each!(self, module => module.stash(), else None)
+        match self {
+            Front::Shell(shell) => shell.stash(),
+            Front::Screen(_) => None,
+            Front::Plugin(plugin) => plugin.stash(),
+        }
     }
 
     /// Gets back what `stash` gave, after the main process restarted.

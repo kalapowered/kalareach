@@ -184,6 +184,7 @@ impl Plugins {
         // Remove this once no such version is updated any more.
         if let Some((plugin, blob)) =
             resumed.over.take_if(|(name, _)| module::with_id(name).is_some())
+            && !left.iter().any(|one| one.pid == resumed.program)
         {
             let (pid, started) = (resumed.program, 0);
             let config = BTreeMap::new();
