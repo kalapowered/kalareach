@@ -264,6 +264,7 @@ impl Follow {
             Ok(Up::Starting) => self.starting(),
             Ok(Up::Ready) => self.started(),
             Ok(Up::Plain { other }) => self.gave_up(other),
+            Ok(Up::Left) => self.cx.nothing_to_open(),
             Ok(Up::Unknown) | Err(_) => {}
         }
     }
@@ -516,6 +517,12 @@ impl Follow {
             }
         }
         self.calls.retain(|call, _| running_calls.contains(call));
+        // A new one can't be opened again before something is said in it.
+        let talk = |message: &Value| matches!(message["type"].as_str(), Some("user" | "assistant"));
+        match messages.iter().any(talk) {
+            true => self.goes_on(),
+            false => self.cx.nothing_to_open(),
+        }
         let working = self.shared.state().busy.contains(session) || !running_calls.is_empty();
         if working && self.making.is_none() {
             self.making = self.made_so_far(&messages);
@@ -527,6 +534,15 @@ impl Follow {
         }
         self.replay(session);
         self.publish();
+    }
+
+    /// So that a phone can open the conversation again after a restart of the computer.
+    fn goes_on(&self) {
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+        let session = self.shared.state().session.clone();
+        if let Some(session) = session.filter(|id| id.bytes().all(plain)) {
+            self.cx.goes_on("opencode", "OpenCode", &format!("--session {session}"));
+        }
     }
 
     /// Takes the events that waited for the history.
@@ -629,6 +645,7 @@ impl Follow {
             self.queued.insert(id.to_owned(), what.clone());
         }
         self.cx.put(id, what);
+        self.goes_on();
     }
 
     fn event(&mut self, event: Value) {

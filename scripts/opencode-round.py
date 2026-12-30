@@ -566,6 +566,9 @@ def new_and_resume(r):
     wait("the list", lambda: "Search sessions" in screen(), 10)
     keys("Enter")  # the list starts on the one before
     wait("the phone to go along", lambda: r.find("note", lambda i: i["text"].startswith("Resumed"), before), 30)
+    # It is this one that would be opened after a restart of the computer.
+    left = button["does"]["choices"][0]["id"]
+    wait("it to be noted", lambda: opens_again(r) not in (None, f"--session {left}"), 5)
 
 
 def server_dies(r):
@@ -581,6 +584,13 @@ def server_dies(r):
     r.idle()
 
 
+def opens_again(r):
+    """What `kr` has noted to open the conversation with after a restart of the computer."""
+    with open(os.path.join(kr_home, "sessions.json")) as file:
+        listed = {entry["id"]: entry for entry in json.load(file)["sessions"]}
+    return (listed[r.session()["id"]].get("agent") or {}).get("opens")
+
+
 def quit(r):
     pids = ours()
     keys("C-c")
@@ -588,6 +598,8 @@ def quit(r):
     keys("C-c")
     wait("the shell", lambda: r.session()["app"] == "shell", 20)
     gone(pids)
+    # The person left it, so nothing is to go on.
+    wait("it to be forgotten", lambda: opens_again(r) is None, 5)
 
 
 def plain(r):
@@ -662,10 +674,44 @@ def killed(r):
     quit(r)
 
 
+def computer_restarts(r):
+    """The conversation goes on from the phone after a restart of the computer. The last step,
+    because the desk's window goes too."""
+    keys("clear && opencode", "Enter")
+    wait("OpenCode's buttons", lambda: r.button("opencode/command/review"), 60)
+    r.say("Reply with exactly one word: LEMON")
+    r.wrote("LEMON")
+    r.idle()
+    opens = wait("it to be noted", lambda: opens_again(r), 5)
+    # All at once, as a computer that goes down does it.
+    stop_what_is_left()
+    r.main.process.wait(20)
+    wait("everything to end", lambda: not started(), 20)
+    path = os.path.join(kr_home, "sessions.json")
+    with open(path) as file:
+        saved = json.load(file)
+    saved["boot"] = "an earlier one"
+    with open(path, "w") as file:
+        json.dump(saved, file)
+    r.main.start()
+    button = wait("the button", lambda: r.session() and r.button("shell/continue"), 60)
+    assert button["name"] == "Continue in OpenCode", button
+    assert r.session()["detail"] == "OpenCode stopped", r.session()
+    said = "The computer restarted while OpenCode was running here."
+    assert r.find("note", lambda i: i["text"] == said), r.items()
+    r.press("shell/continue")
+    wait("OpenCode's buttons", lambda: r.button("opencode/command/review"), 60)
+    r.wrote("LEMON")
+    wait("it to be noted again", lambda: opens_again(r) == opens, 10)
+    r.say("/exit")
+    wait("the shell", lambda: r.session()["app"] == "shell", 20)
+    wait("it to be forgotten", lambda: opens_again(r) is None, 5)
+
+
 STEPS = [
     talk, told, phone_allows, phone_denies, desk_allows, desk_shell, question, own_words, files, made,
     queue, stop, held, interrupt_compact, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
-    left_from_phone, started_from_phone, killed,
+    left_from_phone, started_from_phone, killed, computer_restarts,
 ]
 
 

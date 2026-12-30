@@ -246,6 +246,11 @@ async fn stand_in(
         signalled: false,
     };
     let code = run.screen(asked, stops).await;
+    // A second Ctrl+C can end the screen while it leaves (130). A computer that goes down sends other
+    // signals. This goes out while the server is ended.
+    if matches!(code, Some(0 | 130)) && !run.signalled {
+        stage.send_replace(Stage::Left);
+    }
     prepare.take_back().await;
     if let Some(server) = run.server {
         server.stop().await;

@@ -36,6 +36,8 @@ pub enum Stage {
     Up,
     /// Given up: plain OpenCode takes over.
     Plain,
+    /// The person left it.
+    Left,
 }
 
 impl Host {
@@ -85,6 +87,7 @@ impl Host {
                         Stage::Slow => Some(Up::Starting),
                         Stage::Up => Some(Up::Ready),
                         Stage::Plain => Some(Up::Plain { other: self.other.get().cloned() }),
+                        Stage::Left => Some(Up::Left),
                     };
                 }
                 changed = self.screen.changed() => {

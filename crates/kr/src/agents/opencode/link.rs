@@ -43,6 +43,8 @@ pub enum Up {
         #[serde(default)]
         other: Option<String>,
     },
+    /// The person left OpenCode. Without this, it may be the computer that goes down.
+    Left,
     #[serde(other)]
     Unknown,
 }
