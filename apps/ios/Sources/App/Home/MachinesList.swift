@@ -164,9 +164,11 @@ struct MachinesList: View {
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
-    /// With nothing running it ends at once. Otherwise ask, and say what stops.
+    /// With nothing running it ends at once. Otherwise ask, and say what stops. A computer that
+    /// can't be reached may run something by now that this phone hasn't heard of.
     private func askToEnd(_ ref: SessionRef, _ session: Session) {
-        if let stops = model.wouldStop(session) {
+        let unsure = model.card(ref.machine)?.link.isConnected == true ? nil : session.displayName
+        if let stops = model.wouldStop(session) ?? unsure {
             ending = (ref, stops)
         } else {
             model.end(ref)

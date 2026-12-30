@@ -34,7 +34,10 @@ struct SessionView: View {
         VStack(spacing: 0) {
             SessionHeader(
                 ref: ref, session: session, screenTitle: store.screen?.title, pane: $pane, move: move,
-                end: { if let session, model.wouldStop(session) == nil { model.end(ref) } else { closing = true } })
+                end: {
+                    let connected = card?.link.isConnected == true
+                    if connected, let session, model.wouldStop(session) == nil { model.end(ref) } else { closing = true }
+                })
             LinkNotice(link: card?.link ?? store.link)
             if let name = linked?.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last {
                 HStack(spacing: Space.s) {
@@ -127,7 +130,8 @@ struct SessionView: View {
     }
 
     private func leave() {
-        if !model.path.isEmpty { model.path.removeLast() }
+        // "End session" has left already, and what is under it stays.
+        if case .session? = model.path.last { model.path.removeLast() }
         model.forget(ref)
     }
 }
