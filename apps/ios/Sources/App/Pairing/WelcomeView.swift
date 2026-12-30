@@ -12,23 +12,31 @@ struct WelcomeView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                // A quarter of the screen at most, so both steps and both buttons are in view, and less on a
-                // phone of 5.8 inches, where the steps below need the room.
+                // A quarter of the screen at most, and only what the words and the steps below leave, so
+                // that both steps and both buttons are in view. The smallest phones have no room for it.
                 DoorScene()
                     .frame(maxWidth: 402)
                     .containerRelativeFrame(.vertical) { height, _ in
-                        min(244, height * 0.25, max(96, height - 456))
+                        let room = height - 496
+                        return room < 72 ? 0 : min(244, height * 0.25, room)
                     }
                 Text("\(Text(Brand.wordStart).foregroundStyle(Color.ink))\(Text(Brand.wordEnd).foregroundStyle(Color.sage))")
                     .font(.custom(Brand.wordmarkFont, size: 36, relativeTo: .largeTitle))
                     .accessibilityLabel(Brand.name)
                     .accessibilityAddTraits(.isHeader)
-                Text("Remote control for your terminals")
-                    .font(Type.body)
+                VStack(spacing: Space.xxs) {
+                    Text("Reach your terminals from anywhere.").font(Type.name).foregroundStyle(.ink)
+                    // Where one line is too narrow it breaks between the two halves.
+                    ViewThatFits(in: .horizontal) {
+                        Text("Open source. End-to-end encrypted. No SSH, no VPN, no account.")
+                        Text("Open source. End-to-end encrypted.\nNo SSH, no VPN, no account.")
+                    }
+                    .font(Type.note)
                     .foregroundStyle(.inkSecond)
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 6)
-                    .padding(.horizontal, Space.page)
+                }
+                .multilineTextAlignment(.center)
+                .padding(.top, 6)
+                .padding(.horizontal, Space.page)
 
                 VStack(alignment: .leading, spacing: Space.l) {
                     // The Windows line only works in PowerShell.
