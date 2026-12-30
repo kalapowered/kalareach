@@ -2122,7 +2122,7 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
     }
     if shell.name != "fish" {
         // A line that comes before a slow prompt is there waits for it.
-        shell.run(r#"[ -z "$ZSH_VERSION" ] || setopt promptsubst; PS1='$(sleep 3)$ '"#).await;
+        shell.run(r#"[ -z "$ZSH_VERSION" ] || setopt promptsubst; PS1='$(sleep 5)$ '"#).await;
         assert_eq!(shell.run("echo early").await.output.trim(), "early");
         shell.run("PS1='$ '").await;
     }

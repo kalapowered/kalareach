@@ -21,6 +21,9 @@ use tokio::time::Instant;
 const AGAIN: Duration = Duration::from_millis(700);
 /// By now it doesn't answer.
 const ANSWERS: Duration = Duration::from_secs(2);
+/// A shell reads the key only once its prompt is there, and some prompts look at a large repository
+/// first. Both times above begin then.
+const DRAWS: Duration = Duration::from_secs(30);
 
 const IN_THE_WAY: &str = "Nothing was sent, because something half-typed stands at the prompt. Open \
                           Terminal to see it.";
@@ -108,17 +111,33 @@ impl Shell {
 
     /// When to look again at what the shell says to the key.
     pub fn answers_by(&self) -> Option<Instant> {
-        let asking = self.asking.as_ref()?;
-        Some(asking.since + if asking.twice { ANSWERS } else { AGAIN })
+        Some(self.asking.as_ref()?.since + self.patience())
+    }
+
+    /// How long the shell has for its answer from `since` on.
+    fn patience(&self) -> Duration {
+        let twice = self.asking.as_ref().is_some_and(|asking| asking.twice);
+        match self.asides == Some(true) && !self.ready {
+            true => DRAWS,
+            false if twice => ANSWERS,
+            false => AGAIN,
+        }
+    }
+
+    /// The prompt is there, so the shell reads the key now.
+    pub(super) fn reads_key(&mut self) {
+        if let Some(asking) = self.asking.as_mut().filter(|_| !self.ready) {
+            asking.since = Instant::now();
+        }
     }
 
     /// Types what waits for the shell's word once that has come, and gives it back if it doesn't.
     pub async fn go_on(&mut self, view: &View) {
-        let key = set_aside(&self.reads());
+        let (key, patience) = (set_aside(&self.reads()), self.patience());
         let Some(asking) = &mut self.asking else { return };
         let said = match asking.said.take() {
             Some(said) => said,
-            None if asking.since.elapsed() < if asking.twice { ANSWERS } else { AGAIN } => return,
+            None if asking.since.elapsed() < patience => return,
             // Its keys are somebody else's now. That nothing stands there is what counts.
             None if view.at_prompt() => Got::Done,
             None if !asking.twice => {

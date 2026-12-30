@@ -272,6 +272,7 @@ impl Shell {
                     cx.commands(self.palette(cx));
                 }
                 Mark::Ready { asides } => {
+                    self.reads_key();
                     (self.marked, self.ready, self.asides) = (true, true, Some(*asides));
                     self.goes_on = false;
                     continue;
