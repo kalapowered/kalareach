@@ -75,7 +75,7 @@ def manifests():
         sys.exit("cargo can't say where the plugins are")
     packages = json.loads(told.stdout)["packages"]
     all_of_them = next(package for package in packages if package["name"] == "kr-plugins")
-    folder = Path(all_of_them["manifest_path"]).parent.parent
+    folder = Path(all_of_them["manifest_path"]).parent
     files = [*folder.glob("programs/*.toml"), *folder.glob("*/*.toml")]
     return [file for file in files if file.parent.name in ("programs", file.stem)]
 

@@ -12,7 +12,7 @@ work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 all=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "kr-plugins").manifest_path')
 target=${CARGO_TARGET_DIR:-$PWD/target}/agents
-cargo build --locked --manifest-path "${all%/all/*}/Cargo.toml" --target-dir "$target" -p kr-test-agents
+cargo build --locked --manifest-path "$all" --target-dir "$target" -p kr-test-agents
 mkdir -p "$work/bin" "$work/home/.local/bin"
 cp "$target/debug/codex" "$work/bin/"
 cp "$target/debug/claude" "$work/home/.local/bin/"
