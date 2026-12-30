@@ -146,6 +146,8 @@ struct Unrun {
     typed: String,
     /// What the shell has printed since.
     said: run::Output,
+    /// The shell that it was typed into.
+    reads: shells::Shell,
 }
 
 impl Shell {
@@ -172,7 +174,7 @@ impl Shell {
 
     /// What the shell said about the line that it didn't run.
     fn refused(&self, line: &Unrun) -> Option<String> {
-        self.own.as_ref()?.refused(&line.said.text())
+        line.reads.refused(&line.said.text())
     }
 
     /// Said before the output that an agent in front of the shell prints.

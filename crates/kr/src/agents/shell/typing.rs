@@ -9,8 +9,8 @@ use super::{Shell, Unrun, run};
 use crate::agents;
 use crate::hold::{Closed, Desk, TypedIf};
 use crate::hub::{Cx, Done};
-use crate::plugins;
 use crate::term::View;
+use crate::{plugins, shells};
 use kr_wire::{Got, Why};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -69,9 +69,8 @@ impl Shell {
     pub(super) async fn type_at_prompt(&mut self, cx: &Cx, mut line: Typing) {
         // Asked for first, so that nothing half-typed is put aside for a line that can't be typed.
         let reads = self.reads();
-        match agents::with_files(&line.text, &line.files, |file| reads.quote(file)) {
-            Some(text) => (line.text, line.files) = (text, Vec::new()),
-            None => return give_back(cx, line, agents::no(Why::Other, agents::NOT_WRITTEN)),
+        if !write_out(&mut line, &reads) || reads.open(&line.text).is_none() {
+            return give_back(cx, line, agents::no(Why::Other, agents::NOT_WRITTEN));
         }
         if let Some(asking) = &mut self.asking {
             asking.behind.push(line);
@@ -188,7 +187,7 @@ impl Shell {
     pub(super) async fn type_line(
         &mut self,
         cx: &Cx,
-        line: Typing,
+        mut line: Typing,
         keys: &[u8],
         alone: Option<Desk>,
     ) {
@@ -198,23 +197,27 @@ impl Shell {
             Of::Row(id) if !cx.queued(SHELL_LINES).contains(id) || cx.stops_now() => return,
             Of::Row(id) => cx.waiting(id),
         };
+        let reads = self.reads();
+        let at_prompt = self.run.is_none() && self.marked;
+        let before = self.unrun.as_ref().map_or("", |unrun| &unrun.typed);
+        let written = write_out(&mut line, &reads);
+        let typed = format!("{before}{}\n", line.text);
+        let more = if at_prompt { reads.open(&typed) } else { Some(false) };
+        let Some(more) = more.filter(|_| written) else {
+            return give_back(cx, line, agents::no(Why::Other, agents::NOT_WRITTEN));
+        };
         if self.run.is_some() {
             // A program reads by itself since the Stop, and this mustn't be thrown away.
             self.wipe = None;
         }
-        let reads = self.reads();
         let was_ready = self.ready;
-        let starts = self.run.is_none() && self.marked && self.unrun.is_none();
-        if self.run.is_none() && self.marked {
+        let starts = at_prompt && self.unrun.is_none();
+        if at_prompt {
             // Wide enough that nothing the shell says about a line is broken in two.
             let said = || run::Output::new(200);
             let since = Instant::now();
-            let new = || Unrun { since, more: false, typed: String::new(), said: said() };
-            let unrun = self.unrun.get_or_insert_with(new);
-            unrun.since = since;
-            unrun.typed.push_str(&line.text);
-            unrun.typed.push('\n');
-            unrun.more = reads.open(&unrun.typed);
+            let said = self.unrun.take().map_or_else(said, |unrun| unrun.said);
+            self.unrun = Some(Unrun { since, more, typed, said, reads });
             (self.ready, self.waiting.prompted) = (false, None);
         }
         let mut bytes = keys.to_vec();
@@ -253,6 +256,14 @@ impl Shell {
             }
         }
     }
+}
+
+/// Puts the paths of its files into a line. False if this shell's plugin can't write one.
+fn write_out(line: &mut Typing, reads: &shells::Shell) -> bool {
+    let text = agents::with_files(&line.text, &line.files, |file| reads.quote(file));
+    let Some(text) = text else { return false };
+    (line.text, line.files) = (text, Vec::new());
+    true
 }
 
 /// Says why a line wasn't typed.

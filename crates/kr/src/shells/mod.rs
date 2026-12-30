@@ -220,17 +220,24 @@ impl Shell {
         }
     }
 
-    /// The text goes on by design, so what is typed next is the rest of it.
-    pub fn open(&self, text: &str) -> bool {
-        let call = Call::Open { shell: self.kind.clone(), text: text.to_owned() };
-        matches!(self.ask(call), Some(Answer::Yes { yes: true }))
+    /// The text goes on by design, so what is typed next is the rest of it. None: nobody knows, so
+    /// nothing is typed.
+    pub fn open(&self, text: &str) -> Option<bool> {
+        match self.ask(Call::Open { shell: self.kind.clone(), text: text.to_owned() })? {
+            Answer::Yes { yes } => Some(yes),
+            _ => None,
+        }
     }
 
     pub fn split(&self, line: &str) -> Split {
         let call = Call::Split { shell: self.kind.clone(), line: line.to_owned() };
         match self.ask(call) {
             Some(Answer::Split { commands, sure }) => Split { commands, sure },
-            _ => Split::default(),
+            // The program that it starts is still told by its first word.
+            _ => {
+                let words = line.split_whitespace().map(str::to_owned).collect();
+                Split { commands: vec![Words { words, program: Some(0) }], sure: false }
+            }
         }
     }
 
@@ -252,8 +259,18 @@ impl Shell {
         env: BTreeMap<String, String>,
     ) -> Option<(Vec<StartFile>, Vec<String>)> {
         let (shell, os) = (self.kind.clone(), plugins::here());
+        // They are written as they are, and a line end in one would be a line of its own.
+        let ends = |file: &StartFile| {
+            file.ends.as_deref().is_none_or(|ends| matches!(ends, "\n" | "\r\n"))
+        };
+        let plain = |file: &StartFile| {
+            let mut texts = file.paths.iter().chain([&file.line]).chain(&file.made);
+            !texts.any(|text| text.contains(char::is_control)) && ends(file)
+        };
         match self.ask(Call::StartFiles { shell, os, folders, env })? {
-            Answer::StartFiles { files, signs } => Some((files, signs)),
+            Answer::StartFiles { files, signs } => {
+                files.iter().all(plain).then_some((files, signs))
+            }
             // It has none.
             Answer::Unknown => Some((vec![], vec![])),
             _ => None,
