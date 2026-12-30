@@ -465,9 +465,10 @@ private fun ToolRow(
                 // Lower than a finger: what is tapped reaches past the row, and the rows of one turn
                 // stand as close as its text does.
                 .heightIn(min = 32.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            // Beside many lines the sign and what says how it went stand at the first.
+            verticalAlignment = if (open && cut) Alignment.Top else Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.padding(vertical = 2.dp).size(18.dp), contentAlignment = Alignment.Center) {
                 if (running) SignalMark(Signal.Working, stringResource(R.string.running_now))
                 else Icon(icon, null, Modifier.size(18.dp), tint = p.inkThird)
             }
