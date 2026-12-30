@@ -93,7 +93,7 @@ __kr_started() {
 
 # First in PROMPT_COMMAND, where $? is still the command's.
 __kr_first() {
-  local code=$?
+  local code=${1:-$?}
   __kr_waiting=
   __kr_restore
   if ((__kr_ran)); then
@@ -189,16 +189,58 @@ __kr_bind() {
   fi
 } 2>/dev/null
 
+# Whether PROMPT_COMMAND is a list of commands. Before bash 5.1 only the first of a list runs.
+__kr_lists() {
+  ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))) &&
+    [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]
+}
+
+# Puts ours around what PROMPT_COMMAND holds. __kr_boot stays where it is, among the person's own,
+# and does nothing after the first time.
+__kr_wrap() {
+  local each
+  if __kr_lists; then
+    local -a all=(__kr_first)
+    for each in "${PROMPT_COMMAND[@]}"; do
+      [[ $each == __kr_first || $each == __kr_last ]] || all+=("$each")
+    done
+    PROMPT_COMMAND=("${all[@]}" __kr_last)
+  else
+    each=${PROMPT_COMMAND-}
+    each=${each//__kr_first$'\n'/}
+    each=${each//$'\n'__kr_last/}
+    PROMPT_COMMAND=$'__kr_first\n'"${each:-:}"$'\n__kr_last'
+  fi
+}
+
+# Before a command, $1: a start file that was read again may have set PROMPT_COMMAND anew, without
+# ours. $2 is the status of the command before.
+__kr_rewrap() {
+  # Not while such a file is still being read.
+  ((${#FUNCNAME[@]} == 2)) || return 0
+  local theirs=${PROMPT_COMMAND[*]-}
+  __kr_wrap
+  # What runs now is the first of what it was set to, so the command before has just ended.
+  if [[ $theirs == *"$1"* ]]; then
+    __kr_first "$2"
+    __kr_last
+  fi
+}
+
+# The DEBUG trap once all is set up, where bash has PS0.
+__kr_each() {
+  local code=$?
+  # Looked at here, as this runs before every command of a loop.
+  [[ ${PROMPT_COMMAND-} == __kr_first* && ${PROMPT_COMMAND[*]-} == *__kr_last ]] ||
+    __kr_rewrap "$1" "$code"
+  [[ $1 != *claude* && $1 != *codex* && $1 != *opencode* ]] || __kr_quiet "$1"
+}
+
 # Sets up everything once the person's start files have run.
 __kr_install() {
   [[ -n $__kr_installed ]] && return
   __kr_installed=1
-  # __kr_boot stays where it is, among the person's own, and does nothing after the first time.
-  if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
-    PROMPT_COMMAND=(__kr_first "${PROMPT_COMMAND[@]}" __kr_last)
-  else
-    PROMPT_COMMAND=$'__kr_first\n'"${PROMPT_COMMAND:-:}"$'\n__kr_last'
-  fi
+  __kr_wrap
   if [[ -n $__kr_new ]]; then
     PS0='${__kr_c[__kr_ran=1]}$(__kr_output)'"${PS0-}"
   elif [[ -n ${bash_preexec_imported-}${__bp_imported-} ]]; then
@@ -238,6 +280,7 @@ __kr_boot() {
 # The DEBUG trap: it finds the first command outside every start file, and on bash 3.2, which has
 # no PS0, the start of each command.
 __kr_debug() {
+  local code=$?
   ((${#FUNCNAME[@]} == 1)) || return 0
   if [[ -z $__kr_installed ]]; then
     local replaced=
@@ -246,7 +289,7 @@ __kr_debug() {
     if [[ -n $__kr_new && -n $__kr_prior ]]; then
       eval "$__kr_prior"
     elif [[ -n $__kr_new ]]; then
-      trap '__kr_quiet "$BASH_COMMAND" "$_"; : "$_"' DEBUG
+      trap '__kr_each "$BASH_COMMAND" "$_"; : "$_"' DEBUG
     fi
     # A start file that set PROMPT_COMMAND anew took __kr_boot out of it, and what runs now is the
     # first of what it set: the last moment for the marks of the first prompt.
@@ -256,11 +299,15 @@ __kr_debug() {
     fi
   fi
   if [[ -z $__kr_new ]]; then
+    [[ ${PROMPT_COMMAND-} == __kr_first* && ${PROMPT_COMMAND[*]-} == *__kr_last ]] ||
+      __kr_rewrap "$BASH_COMMAND" "$code"
     if [[ -z $__kr_hooked && -n $__kr_waiting && $BASH_COMMAND != __kr_* &&
       ${PROMPT_COMMAND-} != *"$BASH_COMMAND"* ]]; then
       __kr_started
     fi
-    [[ -n $__kr_hooked ]] || __kr_quiet "$BASH_COMMAND"
+    [[ -n $__kr_hooked ||
+      $BASH_COMMAND != *claude* && $BASH_COMMAND != *codex* && $BASH_COMMAND != *opencode* ]] ||
+      __kr_quiet "$BASH_COMMAND"
     eval "${__kr_prior_command-}"
   fi
 }
@@ -273,7 +320,7 @@ if [[ -n $__kr_prior ]]; then
   unset __kr_words
 fi
 trap '__kr_debug "$_"; : "$_"' DEBUG
-if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
+if __kr_lists; then
   PROMPT_COMMAND+=(__kr_boot)
 else
   PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__kr_boot

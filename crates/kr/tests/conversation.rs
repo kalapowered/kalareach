@@ -2068,6 +2068,28 @@ async fn zsh_asks_about_spelling_only_at_the_desk() {
     assert_eq!(shell.done("echo three").await.output.trim(), "three");
 }
 
+/// What a person's own .bashrc sets, on Debian and Ubuntu also what theirs comes with.
+#[tokio::test(flavor = "multi_thread")]
+async fn bash_with_settings_of_its_own() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let start_file = machine.home.join(".bashrc");
+    let mut lines = std::fs::read_to_string(&start_file).unwrap();
+    lines.push_str("PROMPT_COMMAND='history -a'\n");
+    std::fs::write(&start_file, lines).unwrap();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    if shell.name != "bash" {
+        return;
+    }
+
+    // Read again, the start file sets PROMPT_COMMAND without what kr had added.
+    shell.run("source ~/.bashrc").await;
+    let done = shell.run("sh -c 'exit 3'").await;
+    assert_eq!((done.state, done.exit), (RunState::Failed, Some(3)));
+    shell.prompt().await;
+}
+
 /// A prompt without our lines that reads like a question gets the program all the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prompt_with_a_choice_in_it_is_no_question() {
