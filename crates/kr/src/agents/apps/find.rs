@@ -196,6 +196,17 @@ fn runnable(dir: &Path, command: &str) -> bool {
 
 #[cfg(windows)]
 fn runnable(dir: &Path, command: &str) -> bool {
+    // Windows comes with a `python3.exe` that only opens the Store. A Python from there has a
+    // folder of its own beside it.
+    let real = |entry: std::io::Result<std::fs::DirEntry>| {
+        entry.is_ok_and(|it| it.file_name().as_encoded_bytes().starts_with(b"PythonSoftware"))
+    };
+    if command.starts_with("python")
+        && dir.ends_with("WindowsApps")
+        && !std::fs::read_dir(dir).is_ok_and(|mut entries| entries.any(real))
+    {
+        return false;
+    }
     ["exe", "cmd", "bat", "ps1"].iter().any(|end| dir.join(command).with_extension(end).is_file())
 }
 
@@ -212,5 +223,25 @@ fn write_seen(seen: &Seen) {
     let Ok(bytes) = serde_json::to_vec(seen) else { return };
     if std::fs::write(&file, bytes).is_ok() {
         let _ = system::make_private(&file);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::runnable;
+
+    #[test]
+    fn the_stores_stand_in_is_no_python() {
+        let root = std::env::temp_dir().join(format!("kr-store-{}", std::process::id()));
+        let apps = root.join("WindowsApps");
+        std::fs::create_dir_all(&apps).unwrap();
+        for name in ["python3.exe", "winget.exe"] {
+            std::fs::write(apps.join(name), "").unwrap();
+        }
+        assert!(runnable(&apps, "winget") && !runnable(&apps, "python3"));
+        std::fs::create_dir(apps.join("PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0"))
+            .unwrap();
+        assert!(runnable(&apps, "python3"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
