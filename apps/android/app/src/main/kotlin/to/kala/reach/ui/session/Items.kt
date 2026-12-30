@@ -102,6 +102,7 @@ import uniffi.kr_wire.What
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import to.kala.reach.design.Beside
+import to.kala.reach.design.widthOf
 import androidx.compose.ui.unit.Dp
 
 /** Lines of output shown before "show all". */
@@ -572,17 +573,23 @@ private fun Command(model: AppModel, store: ConversationStore, item: Item, ran: 
     val failed = ran.state == RunState.FAILED
     Row(Modifier.fillMaxWidth().then(if (failed) Modifier.startBar(p.danger).padding(start = 3.dp) else Modifier)) {
         Column(Modifier.weight(1f).padding(start = if (failed) Space.xs else 0.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                SelectionContainer(Modifier.weight(1f)) {
-                    Text(ran.title, style = Type.mono.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
-                }
-                Spacer(Modifier.width(Space.xs))
-                if (ran.state == RunState.GOOD) Icon(Icons.Rounded.Check, stringResource(R.string.done), Modifier.size(14.dp), tint = p.ok)
-                Spacer(Modifier.width(4.dp))
-                if (asked != null) AskMark(asked) else RunMark(ran.state, ran.exit, ran.took)
-                Spacer(Modifier.width(Space.xs))
-                Text(Words.clock(context, item.at), style = Type.caption, color = p.inkThird)
-            }
+            val bold = Type.mono.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            Beside(
+                // A short command stays on its line, and a long one gets more than a few letters of it.
+                firstNeeds = widthOf(ran.title.take(12), bold),
+                first = { SelectionContainer { Text(ran.title, style = bold) } },
+                second = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (ran.state == RunState.GOOD) {
+                            Icon(Icons.Rounded.Check, stringResource(R.string.done), Modifier.size(14.dp), tint = p.ok)
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        if (asked != null) AskMark(asked) else RunMark(ran.state, ran.exit, ran.took)
+                        Spacer(Modifier.width(Space.xs))
+                        Text(Words.clock(context, item.at), style = Type.caption, color = p.inkThird)
+                    }
+                },
+            )
             if (ran.output.isNotBlank() || ran.more) Output(store, item.id, item.rev, ran.output, ran.more)
         }
     }
