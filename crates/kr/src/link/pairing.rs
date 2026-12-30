@@ -9,7 +9,7 @@ use crate::hub::now;
 use crate::{paths, system};
 use kr_net::iroh::Endpoint;
 use kr_net::iroh::endpoint::Connection;
-use kr_net::{Intro, LIVES, NewPhone, Offer, Tried};
+use kr_net::{Intro, IntroError, LIVES, NewPhone, Offer, Tried};
 use kr_wire::closed;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -264,15 +264,22 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
         match intro.announce(&link.inner.key, &label, LIVES).await {
             Ok(()) => troubled = false,
             Err(error) => {
+                // Our server counts what a network asks for by the minute.
+                let (text, again) = match error {
+                    IntroError::Refused(429) => (
+                        "Too many people are pairing from this network. Trying again in a minute.",
+                        60,
+                    ),
+                    _ => ("Can't get a code yet. Trying again.", 3),
+                };
                 if !troubled {
                     troubled = true;
                     tracing::warn!("couldn't give out a code: {error}");
-                    let text = "Can't get a code yet. Trying again.".to_owned();
-                    let _ = news.send(PairNews::Trouble { text }).await;
+                    let _ = news.send(PairNews::Trouble { text: text.to_owned() }).await;
                 }
                 drop(turn);
                 tokio::select! {
-                    () = sleep(Duration::from_secs(3)) => continue,
+                    () = sleep(Duration::from_secs(again)) => continue,
                     () = news.closed() => return,
                 }
             }

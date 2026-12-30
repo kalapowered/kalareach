@@ -114,7 +114,9 @@ pub(crate) async fn pair(
                 | PairError::Wrong
                 | PairError::Over
                 | PairError::Used => Trouble::BadCode { text },
-                PairError::Busy | PairError::Unreachable => Trouble::NoAnswer { text },
+                PairError::Busy | PairError::Unreachable | PairError::TooMany => {
+                    Trouble::NoAnswer { text }
+                }
                 _ => Trouble::Here { text },
             })
         }

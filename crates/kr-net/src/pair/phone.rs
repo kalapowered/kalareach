@@ -8,7 +8,7 @@
 
 use super::ANSWER;
 use super::proof::{Exchange, Proofs};
-use crate::{Code, Frames, Intro, address, closed_with, plain_name, send};
+use crate::{Code, Frames, Intro, IntroError, address, closed_with, plain_name, send};
 use iroh::endpoint::{Connection, SendStream};
 use iroh::{Endpoint, EndpointId};
 use kr_wire::{Event, Hello, Open, PairFromMachine, PairFromPhone, PairRefused};
@@ -66,6 +66,8 @@ pub enum PairError {
     Busy,
     /// Our server can't be reached.
     Server,
+    /// Our server has had too much from this network in the last minute.
+    TooMany,
     /// The machine can't be reached.
     Unreachable,
     /// The phone couldn't write the machine down, so nothing is paired.
@@ -89,6 +91,9 @@ impl std::fmt::Display for PairError {
             }
             PairError::Busy => "Another phone is using that code. Try again in a moment.",
             PairError::Server => "Can't reach KalaReach. Check your internet connection.",
+            PairError::TooMany => {
+                "Too many people are pairing from this network. Try again in a minute."
+            }
             PairError::Unreachable => "Can't reach the computer. Check that it is online.",
             PairError::NotKept => "This phone couldn't save the computer. Try again.",
             PairError::Unsure(_) => "The connection broke. Check your computer list.",
@@ -151,14 +156,27 @@ async fn look_up(endpoint: &Endpoint, label: &str) -> Result<Vec<EndpointId>, Pa
     let first = ask();
     tokio::pin!(first);
     let found = match timeout(LATE, &mut first).await {
-        Ok(answer) => answer.ok(),
-        Err(_) => tokio::select! {
-            Ok(found) = &mut first => Some(found),
-            Ok(found) = ask() => Some(found),
-            else => None,
-        },
+        Ok(answer) => answer,
+        // The first list wins. Where one ask fails, the other one has the last word.
+        Err(_) => {
+            let second = ask();
+            tokio::pin!(second);
+            tokio::select! {
+                answer = &mut first => match answer {
+                    Ok(found) => Ok(found),
+                    Err(_) => second.await,
+                },
+                answer = &mut second => match answer {
+                    Ok(found) => Ok(found),
+                    Err(_) => first.await,
+                },
+            }
+        }
     };
-    found.ok_or(PairError::Server)
+    found.map_err(|error| match error {
+        IntroError::Refused(429) => PairError::TooMany,
+        _ => PairError::Server,
+    })
 }
 
 /// A machine that answered, and so far knows nothing of the code from us.

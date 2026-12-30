@@ -73,6 +73,8 @@ pub enum AccountError {
     CodeGone,
     /// A limit of ours, and the moment at which it goes on, in seconds since 1970.
     TooMany(Option<u64>),
+    /// Everybody's sign-in mails for the day are gone, whoever asks.
+    MailsUsedUp,
     /// This device is no longer on the account.
     SignedOut,
     /// The account has all the devices that it can have.
@@ -99,6 +101,9 @@ impl std::fmt::Display for AccountError {
             AccountError::WrongCode => "That isn't the code. Try again.",
             AccountError::CodeGone => "That code no longer works. Start again.",
             AccountError::TooMany(_) => "KalaReach got too many requests. Try again later.",
+            AccountError::MailsUsedUp => {
+                "Sign-in mails are used up for today. Pairing with a code still works."
+            }
             AccountError::SignedOut => "This device is signed out.",
             AccountError::Full => "This account is full.",
             AccountError::Refused => "That didn't work. Check what you typed.",
@@ -302,6 +307,7 @@ fn refusal(status: StatusCode, answer: &[u8]) -> AccountError {
         Some("code_gone") => AccountError::CodeGone,
         Some("signed_out") => AccountError::SignedOut,
         Some("full") => AccountError::Full,
+        Some("mails_used_up") => AccountError::MailsUsedUp,
         _ if status == StatusCode::TOO_MANY_REQUESTS => {
             // No limit of ours is longer than a day.
             let wait = word["retry"].as_u64().map(|wait| wait.min(86_400));
@@ -324,5 +330,9 @@ mod tests {
         assert!(time.len() == 5 && time.as_bytes()[2] == b':', "{text}");
         let without = refusal(StatusCode::TOO_MANY_REQUESTS, b"{}");
         assert_eq!(without.to_string(), "KalaReach got too many requests. Try again later.");
+        // Nobody can get a mail then, so it has words of its own.
+        let used_up =
+            refusal(StatusCode::TOO_MANY_REQUESTS, br#"{"error":"mails_used_up","retry":90}"#);
+        assert_eq!(used_up, AccountError::MailsUsedUp);
     }
 }
