@@ -668,25 +668,25 @@ async fn a_phone_follows_a_real_shell() {
     let named = work.join("a'b \"c\" \\';touch p1;' $(touch p2) ; touch p3 `touch p4`\nd");
     std::fs::create_dir(&named).unwrap();
     shell.button("shell/folder", Some(named.to_str().unwrap())).await;
-    shell.say("pwd > at", Vec::new());
-    let at = wait("the folder", || std::fs::read_to_string(named.join("at")).ok()).await;
+    shell.run("pwd > at").await;
+    let at = std::fs::read_to_string(named.join("at")).unwrap();
     assert_eq!(at.trim_end(), named.to_str().unwrap());
     assert!((1..5).all(|n| !work.join(format!("p{n}")).exists()));
     assert_eq!(std::fs::read_dir(&named).unwrap().count(), 1);
-    shell.say("cd ..", Vec::new());
+    // A line of its own each time, so that an earlier one's item isn't taken for it. The folder
+    // changes on the phone before the command is over, and until then nothing else can be tapped.
+    shell.run("cd ./..").await;
     wait("out of it", || shell.now().folder.ends_with("/work").then_some(())).await;
-    shell.back().await;
     // Without a locale, as here, bash takes some bytes of a name outside ASCII for keys.
     let named = work.join("\u{a3}true; touch p5 #");
     std::fs::create_dir(&named).unwrap();
     shell.button("shell/folder", Some(named.to_str().unwrap())).await;
-    shell.say("pwd > there", Vec::new());
-    let at = wait("the folder", || std::fs::read_to_string(named.join("there")).ok()).await;
+    shell.run("pwd > there").await;
+    let at = std::fs::read_to_string(named.join("there")).unwrap();
     assert_eq!(at.trim_end(), named.to_str().unwrap());
     assert!(!work.join("p5").exists());
-    shell.say("cd ..", Vec::new());
+    shell.run("cd ../.").await;
     wait("out of it", || (!shell.now().folder.ends_with("#")).then_some(())).await;
-    shell.back().await;
     // The list for a new session has it too, and starts it at the first prompt.
     let offered =
         || shell.phone.cards.lock().unwrap()[0].apps.iter().any(|a| a.id == "alias/greet");
