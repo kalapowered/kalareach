@@ -21,8 +21,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.kala.reach.R
 import to.kala.reach.ReachApp
@@ -81,8 +79,9 @@ class AnswerService : Service() {
         }
         Notifications.post(this, Notifications.id(tap.push), working(title).build())
         val app = application as ReachApp
-        // Removing a phone goes over the core's own connections.
-        if (tap.act == Tap.REMOVE) runCatching { app.model(null) }
+        // What a tap sends goes over the core, up before anything is sent. A connection of its own
+        // beside the core of an app that opens meanwhile would push that one off the relay.
+        runCatching { app.model(null) }
         val note = runCatching { openNote(tap.sealed, Keys(this)) }.getOrNull()
         Unanswered.add(this, tap.push, note?.note?.title)
         sending[tap.push] = Pending(tap, note, app.hold())
@@ -126,14 +125,7 @@ class AnswerService : Service() {
                     Tap.CHOICE -> Answer.Replies(listOf(QuestionReply(tap.question!!, listOf(tap.value!!), null)))
                     else -> Answer.Replies(listOf(QuestionReply(tap.question!!, emptyList(), typed)))
                 }
-                val keys = Keys(applicationContext)
-                // With the app's core up, answers go over its connections. Without it each one
-                // connects by itself, and two at once would push each other off the relay.
-                if (withContext(Dispatchers.Main) { app.hasModel }) {
-                    answerFromPush(opened.note, answer, SECONDS, keys)
-                } else {
-                    alone.withLock { answerFromPush(opened.note, answer, SECONDS, keys) }
-                }
+                answerFromPush(opened.note, answer, SECONDS, Keys(applicationContext))
                 Outcome(
                     getString(
                         when (tap.act) {
@@ -221,10 +213,6 @@ class AnswerService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-
-    private companion object {
-        val alone = Mutex()
-    }
 }
 
 /**

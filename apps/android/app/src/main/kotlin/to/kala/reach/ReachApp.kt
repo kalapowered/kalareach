@@ -25,8 +25,6 @@ class ReachApp : Application() {
     val scope = MainScope()
     private var model: AppModel? = null
 
-    /** Whether the core is up. Main thread only. */
-    val hasModel get() = model != null
     private var front = false
     private var held = 0
 
@@ -74,7 +72,10 @@ class ReachApp : Application() {
         File(cacheDir, "outgoing").deleteRecursively()
     }
 
-    /** The one model of the process, with the core it stands on. Made when the first screen is. */
+    /**
+     * The one model of the process, with the core it stands on. Made when the first screen is, or
+     * the first tap on a notification.
+     */
     fun model(fake: String?): AppModel = model ?: AppModel(this, CoreFactory.create(this, fake), prefs, scope).also { made ->
         model = made
         follow(made)
