@@ -62,8 +62,9 @@ pub struct Shell {
     own: Option<shells::Shell>,
     /// By now a shell with our lines would have printed a mark.
     overdue: bool,
-    /// It isn't at its first prompt yet, so a line waits for that.
-    begins: bool,
+    /// Somebody has begun a line in a shell that only says where its prompts are, and can't put it
+    /// aside.
+    begun: bool,
     /// From the last output: what typing has to look like.
     paste: bool,
     app_cursor: bool,
@@ -150,6 +151,12 @@ struct Unrun {
     reads: shells::Shell,
 }
 
+/// Whether this button types a line at the prompt.
+pub fn is_line(command: &str) -> bool {
+    ["shell/continue", "shell/history", "shell/folder"].contains(&command)
+        || ["start/", "alias/"].iter().any(|kind| command.starts_with(kind))
+}
+
 impl Shell {
     /// The session's own, once it is known.
     pub fn own(&self) -> Option<&shells::Shell> {
@@ -189,6 +196,7 @@ impl Shell {
         self.seen = at + bytes.len() as u64;
         self.paste = view.bracketed_paste();
         self.app_cursor = view.app_cursor();
+        self.begun = view.begun() && self.reads().marks() == Marks::Prompts;
         let cols = view.dimensions().cols;
         let place = |offset: u64| (offset.saturating_sub(at) as usize).min(bytes.len());
         // Where the output that belongs to the running command goes on.
@@ -599,8 +607,10 @@ impl Shell {
 
     /// Types it at the prompt, or has it wait for the next one.
     async fn say_line(&mut self, cx: &Cx, line: Typing) {
-        let first = !self.marked && self.begins;
-        if self.run.is_some() || !self.marked && !first {
+        if self.begun {
+            return typing::give_back(cx, line, agents::no(Why::NotNow, typing::IN_THE_WAY));
+        }
+        if self.run.is_some() || !self.marked {
             return self.type_line(cx, line, b"", None).await;
         }
         let early = self.wipe.is_some()

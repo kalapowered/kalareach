@@ -258,6 +258,16 @@ impl View {
         })
     }
 
+    /// Something stands behind the prompt in its own line: somebody has begun to type there. What
+    /// runs shows what it has to say below that.
+    pub fn begun(&self) -> bool {
+        self.prompt_end.as_ref().is_some_and(|(_, cells, shown)| {
+            let (_, now, all) = self.around_cursor();
+            let prompt = shown.trim_end();
+            !prompt.is_empty() && now > *cells && all.starts_with(prompt)
+        })
+    }
+
     /// Something has been shown since the prompt: cmd shows each line of a batch file behind its
     /// prompt, and then works or asks there.
     pub fn left_prompt(&self) -> bool {

@@ -24,7 +24,7 @@ const ANSWERS: Duration = Duration::from_secs(2);
 /// first. Both times above begin then.
 pub(super) const DRAWS: Duration = Duration::from_secs(30);
 
-const IN_THE_WAY: &str = "Nothing was sent, because something half-typed stands at the prompt. Open \
+pub(super) const IN_THE_WAY: &str = "Nothing was sent, because something half-typed stands at the prompt. Open \
                           Terminal to see it.";
 pub(super) const TYPED: &str =
     "Nothing was sent, because something else was typed just now. Look, then send it again.";

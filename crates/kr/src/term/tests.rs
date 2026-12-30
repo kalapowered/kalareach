@@ -492,9 +492,11 @@ fn a_prompt_that_something_was_shown_behind_is_left() {
         let marks: Vec<_> = prompt.chunks(step).flat_map(|piece| view.output(piece)).collect();
         // Not the `Ready` of a shell that marks its commands.
         assert_eq!(marks.iter().map(|m| &m.mark).collect::<Vec<_>>(), [&Mark::Prompt]);
-        assert!(!view.left_prompt());
-        view.output(b"set /p x=name: \r\nname: ");
-        assert!(view.left_prompt());
+        assert!(!view.left_prompt() && !view.begun());
+        view.output(b"set /p x=name: ");
+        assert!(view.begun());
+        view.output(b"\r\nname: ");
+        assert!(view.left_prompt() && !view.begun());
         view.output(b"\r\n\r\n");
     }
     // A window of another height moves the row of a prompt at rest.
