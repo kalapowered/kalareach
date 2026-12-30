@@ -278,9 +278,19 @@ impl Talk {
         self.queued.get_mut(id).map(|message| message.sent = sent).is_some()
     }
 
-    /// It was on its way when the last main process ended. Its row may be older than that and say
-    /// that it is held, and a person who sends it from there would send it twice.
-    pub fn was_sending(&mut self, id: &str) {
+    /// These were on their way when the last main process ended, and no others. What was saved with
+    /// the session may be older: another one was held since then, or never went out.
+    pub fn were_sending(&mut self, sent: &[String]) {
+        let others = self.queued.iter().filter(|(id, message)| message.sent && !sent.contains(id));
+        for id in others.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+            self.hold("", &id);
+        }
+        sent.iter().for_each(|id| self.was_sending(id));
+    }
+
+    /// Its row may be older than that and say that it is held, and a person who sends it from there
+    /// would send it twice.
+    fn was_sending(&mut self, id: &str) {
         let held = self.item(id).is_some_and(is_held);
         let Some(message) = self.queued.get_mut(id) else { return };
         message.sent = true;
@@ -936,11 +946,25 @@ mod tests {
         // This list is kept each time, and the rest a moment later.
         let sent = talk.sent();
         let mut talk: Talk = serde_json::from_slice(&before).unwrap();
-        sent.iter().for_each(|id| talk.was_sending(id));
+        talk.were_sending(&sent);
         assert!(!talk.is_held("one") && talk.message("one").unwrap().sent);
         assert!(talk.claim_any("s", "one").is_err(), "nobody sends it a second time");
         // Its program doesn't have it after all.
         talk.hold("s", "one");
+        assert!(talk.is_held("one") && talk.sent().is_empty());
+    }
+
+    #[test]
+    fn a_message_that_was_held_at_last_does_not_go_out_after_a_crash() {
+        let mut talk = Talk::new("e".into());
+        message(&mut talk, "one");
+        talk.owned("one", None, &owner(1));
+        assert!(talk.begins("one", &owner(1)));
+        let before = serde_json::to_vec(&talk).unwrap();
+        talk.hold("s", "one");
+        let sent = talk.sent();
+        let mut talk: Talk = serde_json::from_slice(&before).unwrap();
+        talk.were_sending(&sent);
         assert!(talk.is_held("one") && talk.sent().is_empty());
     }
 

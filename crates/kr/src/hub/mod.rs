@@ -190,6 +190,8 @@ struct Live {
     arrived: Arc<Notify>,
     /// The conversation or the state changed since it was last saved.
     dirty: bool,
+    /// And that is to be saved at once, whatever else goes on.
+    soon: bool,
     /// The phones that look at it now.
     lookers: Vec<String>,
     /// When a phone last typed into it, in milliseconds since 1970.
@@ -1206,6 +1208,7 @@ impl Hub {
             wake: Arc::default(),
             arrived: Arc::default(),
             dirty: false,
+            soon: false,
             lookers: Vec::new(),
             phone_typed: 0,
             hidden: false,

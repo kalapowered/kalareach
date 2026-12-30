@@ -162,8 +162,9 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
                 left.kept.talk.all_owned(&owner);
             }
             hub.plugins.restore(id, &mut left.resumed);
-            for item in stash::sent(&client).await {
-                left.kept.talk.was_sending(&item);
+            // A session from before plugins has no such list.
+            if let Some(sent) = stash::sent(&client).await {
+                left.kept.talk.were_sending(&sent);
             }
             let lost = info.first > left.offset;
             let mut view = View::restore(left.size, left.offset, &left.snapshot, id);
@@ -246,6 +247,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         wake: wake.clone(),
         arrived: Arc::default(),
         dirty: false,
+        soon: false,
         unseen: false,
         lookers: Vec::new(),
         hidden,

@@ -89,6 +89,18 @@ def works(words):
                 write("stopped by " + repr(os.read(0, 100)))
                 return
         write("waited")
+    elif words == "draw":
+        # As one that never rests, and that no key stops.
+        until = time.time() + 15
+        while time.time() < until:
+            turn()
+            if select.select([0], [], [], 0.05)[0]:
+                os.read(0, 100)
+        write("drawn")
+    elif words == "pick":
+        show("\x1b[?25l? May I run make?\r\n❯ Yes\r\n  No")
+        write("picked with " + repr(os.read(0, 100)))
+        sys.stdout.write("\x1b[?25h")
     elif words == "crash":
         time.sleep(1)
         termios.tcsetattr(0, termios.TCSADRAIN, before)

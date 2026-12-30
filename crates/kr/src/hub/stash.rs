@@ -57,9 +57,10 @@ pub async fn kept(hold: &Client) -> Result<Option<Unpacked>, Closed> {
     Ok(hold.stashed(NAME).await?.and_then(|blob| unpack(&blob)))
 }
 
-pub async fn sent(hold: &Client) -> Vec<String> {
-    let kept = hold.stashed(SENT).await.ok().flatten();
-    kept.and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default()
+/// The messages that were on their way when the last main process ended.
+pub async fn sent(hold: &Client) -> Option<Vec<String>> {
+    let kept = hold.stashed(SENT).await.ok().flatten()?;
+    serde_json::from_slice(&kept).ok()
 }
 
 /// What the session's task knows.

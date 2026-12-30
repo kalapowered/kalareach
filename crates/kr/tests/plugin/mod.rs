@@ -262,6 +262,40 @@ async fn a_message_stays_with_the_process_that_it_is_for() {
     shell.wrote("you said for the first").await;
 }
 
+/// A session is saved when its output pauses, and that of this program doesn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_stop_held_is_held_after_a_crash_while_the_program_draws() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.say("draw", Vec::new());
+    wait("work", || matches!(shell.now().state, SessionState::Working { .. }).then_some(())).await;
+    let is = |wanted: bool| {
+        shell.items().iter().any(|item| {
+            matches!(&item.what, What::Said { text, queued: true, held, .. }
+                if text == "for later" && *held == wanted)
+        })
+    };
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("for later", Vec::new());
+    wait("the message", || is(false).then_some(())).await;
+    let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+    let stop = shell.core.run(id.clone(), session.clone(), front, "small/stop".to_owned(), None);
+    stop.await.expect("stopped");
+    assert!(is(true), "{:?}", shell.items());
+
+    machine.kill();
+    let starts = || shell.items().iter().filter(|item| item.id.starts_with("start-")).count();
+    wait("the next instance", || (starts() == 2).then_some(())).await;
+    shell.wrote("drawn").await;
+    assert!(is(true), "{:?}", shell.items());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_module_asks_about_files_and_starts_its_program_again() {
     let mut machine = Machine::start();

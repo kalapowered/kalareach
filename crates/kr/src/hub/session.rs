@@ -41,7 +41,7 @@ const PAUSE: Duration = Duration::from_millis(400);
 const QUIET: Duration = Duration::from_secs(1);
 const UNSAVED: Duration = Duration::from_secs(20);
 const GAP: Duration = Duration::from_secs(3);
-/// And this, when a plugin asks for it.
+/// And this, when a plugin or what became of a message asks for it.
 const ASKED: Duration = Duration::from_millis(250);
 /// Phones hear that something happened in a session at most this often.
 const ACTIVE: u64 = 5000;
@@ -402,8 +402,15 @@ impl Cx {
         self.hub.talk(&self.session, |talk| (talk.queue(id, message), None));
     }
 
+    /// What happens to a message now is so for the next main process too, however soon that comes.
+    /// Else it could go out after a Stop, or come back after it was deleted.
+    fn saves_soon(&self) {
+        self.hub.live(&self.session, |live| live.soon = true);
+    }
+
     /// It didn't get to the agent after all.
     pub fn forget(&self, id: &str) {
+        self.saves_soon();
         self.hub.talk(&self.session, |talk| (talk.forget(id), None));
     }
 
@@ -425,6 +432,7 @@ impl Cx {
 
     /// A stop holds this message back, and only a person sends it now.
     pub fn hold(&self, id: &str) {
+        self.saves_soon();
         let session = &self.session;
         self.hub.talk(session, |talk| ((), talk.hold(session, id)));
     }
@@ -455,6 +463,7 @@ impl Cx {
 
     /// "Delete" on a held message, which needs no agent.
     fn delete_held(&self, id: &str) -> bool {
+        self.saves_soon();
         let session = &self.session;
         let deleted = self.hub.talk(session, |talk| {
             let event = talk.delete_held(session, id);
@@ -854,6 +863,7 @@ pub(super) struct Task {
     unsaved: Option<Instant>,
     /// Instances that wait to hear that what they saved is kept.
     asked_to_save: Vec<oneshot::Sender<bool>>,
+    save_soon: bool,
     saved: Option<Instant>,
     leave: Option<Instant>,
     /// Its `kr open` was ended because nobody saw it, and the session is to follow.
@@ -992,6 +1002,7 @@ impl Task {
             save: None,
             unsaved: None,
             asked_to_save: Vec::new(),
+            save_soon: false,
             saved: None,
             leave: None,
             goes: hidden && kept == Some(0),
@@ -1776,11 +1787,14 @@ impl Task {
         if self.question.open().is_some() {
             self.question.soon();
         }
-        let dirty = self
+        let (dirty, soon) = self
             .cx
             .hub
-            .live(&self.cx.session, |live| std::mem::take(&mut live.dirty))
+            .live(&self.cx.session, |live| {
+                (std::mem::take(&mut live.dirty), std::mem::take(&mut live.soon))
+            })
             .unwrap_or_default();
+        self.save_soon |= soon;
         if dirty {
             self.changed();
         }
@@ -1791,10 +1805,9 @@ impl Task {
         let now = Instant::now();
         let latest = *self.unsaved.get_or_insert(now) + UNSAVED;
         let after = |gap| self.saved.map_or(now, |saved| (saved + gap).max(now));
-        self.save = Some(match self.asked_to_save.is_empty() {
-            true => (now + QUIET).min(latest).max(after(GAP)),
-            // A plugin waits for this one.
-            false => after(ASKED),
+        self.save = Some(match self.save_soon || !self.asked_to_save.is_empty() {
+            true => after(ASKED),
+            false => (now + QUIET).min(latest).max(after(GAP)),
         });
     }
 
@@ -2322,6 +2335,7 @@ impl Task {
     /// Leaves what the next main process needs with the session.
     async fn save(&mut self) {
         self.save = None;
+        self.save_soon = false;
         self.unsaved = None;
         self.saved = Some(Instant::now());
         let command = self.command.as_ref().map(|command| {

@@ -188,6 +188,7 @@ impl Follower {
         let waits = self.waits();
         let waits: Vec<_> = waits.iter().filter(|waits| waits.stands == Stands::Waits).collect();
         if !waits.is_empty() {
+            self.state().unkept = true;
             waits.iter().for_each(|waits| self.cx.hold(&waits.item));
             drop(order);
             self.tell_waits();
