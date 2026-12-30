@@ -18,7 +18,7 @@ mod unix;
 mod windows;
 
 pub use files::write_files;
-pub use start::{Start, refresh, remove, typed, wanted};
+pub use start::{Start, has_lines, refresh, remove, typed, wanted};
 #[cfg(unix)]
 use unix as system;
 #[cfg(windows)]

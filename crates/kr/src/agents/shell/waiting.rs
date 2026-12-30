@@ -44,8 +44,8 @@ const MAY_HAVE: &str = "Your message may have gone in as the answer to a passwor
                         if it is still to run when this command is over.";
 const CUT_OFF: &str = "Your message may have gone in already: KalaReach was stopped at that moment. Tap Send \
                        if it is still to run when this command is over.";
-const STARTED_AGAIN: &str = "Your message may have run already: KalaReach was started again at that moment. Look, \
-                             then tap Send if it is still to run.";
+const LOOK_FIRST: &str = "Not sent yet: no prompt of your shell has come so far. Look at the screen, then \
+                          tap Send, and it is typed there.";
 /// A prompt whose editor never says that it reads, as where a start file writes over the mark, is
 /// taken to read by then.
 const LATE_EDITOR: Duration = Duration::from_millis(1500);
@@ -189,13 +189,10 @@ impl Shell {
         // Whoever sent it need not wait for the program: Stop must not queue up behind this.
         self.waiting.unsaved.get_or_insert_default().push(done);
         let free = self.waiting.offered.is_none();
-        let behind = !cx.queued(SHELL_LINES).is_empty();
-        // Just after a Stop a shell is on its way to its prompt, which throws away what stands there.
-        let mut listens = |reader: &Reader| {
-            self.waiting.listens(*reader)
-                && reader.takes(text, behind)
-                && (reader.asks || !self.ends() || !(reader.shell || runs_shell(reader.program)))
-        };
+        // Before its first mark the shell isn't at its prompt, and its start file may ask anything.
+        let behind = self.marked && !cx.queued(SHELL_LINES).is_empty();
+        let mut listens =
+            |reader: &Reader| self.waiting.listens(*reader) && reader.takes(text, behind);
         match reader.filter(|reader| free && listens(reader)) {
             Some(reader) if reader.blind => {
                 show(cx, &line);

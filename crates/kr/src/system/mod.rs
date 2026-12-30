@@ -58,9 +58,10 @@ pub use terminal::{
 };
 #[cfg(unix)]
 pub use unix::{
-    Unshown, alive, append_private, end, folder_of, forget_typed, group, is_main, is_on_its_own,
-    line_mode, login_shell, make_private, member, modes, on_its_own, picking, private_folder,
-    process, program, random, replace, room_for_files, same_terminal, sudo_asks, unshown,
+    Unshown, alive, append_private, edits, end, folder_of, forget_typed, group, has_panes, is_main,
+    is_on_its_own, line_mode, login_shell, make_private, member, modes, on_its_own, picking,
+    private_folder, process, program, random, replace, room_for_files, same_terminal, sudo_asks,
+    unshown,
 };
 #[cfg(windows)]
 pub use windows::{
@@ -122,7 +123,6 @@ pub fn has_panes(_group: u32) -> bool {
     false
 }
 
-/// Nor whether it keeps typing until a line ends.
 /// Nothing here has groups of processes.
 #[cfg(windows)]
 pub fn group(pid: u32) -> Option<u32> {
@@ -135,6 +135,7 @@ pub fn variable(_pid: u32, _name: &str) -> Option<String> {
     None
 }
 
+/// Nor whether it keeps typing until a line ends.
 #[cfg(windows)]
 pub fn line_mode(_tty: &str) -> bool {
     true

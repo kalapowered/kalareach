@@ -87,10 +87,10 @@ pub fn picking(shell: u32) -> Option<Program> {
         .find_map(|pid| process(pid).filter(plugins::is_picker))
 }
 
-/// Whether tmux or the like runs in this group, which in a start file of bash or fish is the
-/// shell's own.
+/// Whether a program with shells of its own inside runs in this group, which in the start file of
+/// some shells is the shell's own.
 pub fn has_panes(group: u32) -> bool {
-    let has = |pid| process(pid).is_some_and(|program| names::multiplexer(&program.name));
+    let has = |pid| process(pid).is_some_and(|program| plugins::has_panes(&program.name));
     os::members(group).into_iter().any(has)
 }
 

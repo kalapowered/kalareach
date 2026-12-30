@@ -84,6 +84,8 @@ pub struct Parts {
     pub over: Option<(String, Vec<u8>)>,
     /// What is still to be typed at the first prompt.
     pub startup: Option<String>,
+    /// Something was typed since the session began.
+    pub fed: bool,
     /// What was on its way there. Nobody knows whether it arrived.
     pub starting: Option<String>,
     /// When somebody last typed at the desk.
@@ -126,6 +128,7 @@ pub struct Resumed {
     pub shell: Option<Vec<u8>>,
     pub over: Option<(String, Vec<u8>)>,
     pub startup: Option<String>,
+    pub fed: bool,
     pub starting: Option<String>,
     /// Nothing from a version that didn't keep this.
     pub typed: Option<u64>,
@@ -191,6 +194,10 @@ fn yes() -> bool {
     true
 }
 
+fn yes() -> bool {
+    true
+}
+
 pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
     let mut head = Head {
         offset: parts.offset,
@@ -211,6 +218,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         active: kept.active,
         number: kept.number,
         startup: parts.startup.clone(),
+        fed: parts.fed,
         starting: parts.starting.clone(),
         typed: Some(parts.typed),
         restored: kept.restored,
@@ -307,6 +315,7 @@ fn unpack(blob: &[u8]) -> Option<Unpacked> {
             shell,
             over,
             startup: head.startup,
+            fed: head.fed,
             starting: head.starting,
             typed: head.typed,
             prompt_in: head.prompt_in,

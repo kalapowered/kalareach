@@ -62,6 +62,8 @@ pub struct Shell {
     own: Option<shells::Shell>,
     /// By now a shell with our lines would have printed a mark.
     overdue: bool,
+    /// It isn't at its first prompt yet, so a line waits for that.
+    begins: bool,
     /// Somebody has begun a line in a shell that only says where its prompts are, and can't put it
     /// aside.
     begun: bool,
@@ -616,11 +618,13 @@ impl Shell {
         if self.begun {
             return typing::give_back(cx, line, agents::no(Why::NotNow, typing::IN_THE_WAY));
         }
-        if self.run.is_some() || !self.marked {
+        let first = !self.marked && self.begins;
+        if self.run.is_some() || !self.marked && !first {
             return self.type_line(cx, line, b"", None).await;
         }
         let early = self.wipe.is_some()
             || match &self.unrun {
+                _ if first => true,
                 // The shell still has the line before this one, which this isn't the rest of. Where
                 // something was put aside, it comes back in between.
                 Some(before) => !before.more,

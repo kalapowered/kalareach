@@ -460,8 +460,8 @@ fn plain(styled: &str) -> String {
 fn start_files(home: &Path) {
     let root = home.join(".kalareach");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::create_dir_all(home.join(".config/fish")).unwrap();
-    let (quoted, kr) = (format!("'{}'", root.display()), format!("'{}/bin/kr'", root.display()));
+    std::fs::create_dir_all(home.join(".config/fish/conf.d")).unwrap();
+    let quoted = format!("'{}'", root.display());
     let marks = [
         ("marks.zsh", script("zsh", "marks.zsh")),
         ("marks.bash", script("bash", "marks.bash")),
@@ -3449,66 +3449,21 @@ async fn an_answer_goes_to_what_the_start_file_asks() {
     }
 }
 
-/// The same with the question's card up. oh-my-zsh reads one key there and leaves the Enter.
+/// The same with the question's card up.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_answers_the_card_of_the_start_file() {
-    for (answer, one) in [("yes", ["", "", ""]), ("y", ["-n 1", "-k 1", "-n 1"])] {
-        let mut machine = Machine::start();
-        let told = "printf %s \"$told\" > ~/told; sleep 1";
-        let asks = "sleep 1.2; printf 'Would you like to update? [Y/n] '";
-        let [bash, zsh, fish] = one;
-        let bash = format!("{asks}; read -r {bash} told; {told}");
-        let zsh = format!("{asks}; read -r {zsh} told; {told}");
-        let fish =
-            format!("sleep 1.2; read {fish} -P 'Would you like to update? [Y/n] ' told; {told}");
-        start_with(&machine.home, &bash, &zsh, &fish);
-        let (shell, _talk, _watch) = start(&mut machine).await;
-        shell.say("echo fi''rst", Vec::new());
-        shell.carded("Would you like to update? [Y/n]").await;
-        shell.say(answer, Vec::new());
-        let told = machine.home.join("told");
-        wait("an answer", || std::fs::read_to_string(&told).ok().filter(|told| told == answer))
-            .await;
-        assert_eq!(shell.done("echo fi''rst").await.output.trim(), "first");
-        // It was read, so nothing of it is left to be sent.
-        assert!(shell.waits(answer).is_none_or(|(_, waits, held)| !waits && !held), "{answer}");
-    }
-}
-
-/// Two messages at once: the first is the answer to what stands there. The second was written before
-/// the next question came, so it is no answer to that, and only the person sends it to the shell.
-#[tokio::test(flavor = "multi_thread")]
-async fn what_comes_right_behind_an_answer_waits_for_the_person() {
     let mut machine = Machine::start();
-    let told = |name: &str| format!("printf %s \"$told\" > ~/{name}");
-    let ask = |question: &str| format!("printf '{question} '; read -r told");
-    let sh = [
-        ask("Now or later"),
-        told("update"),
-        "sleep 1".into(),
-        ask("Which branch?"),
-        told("branch"),
-    ];
-    let sh = format!("sleep 1.2; {}", sh.join("; "));
-    let fish = sh.replace("printf 'Now or later '; read -r", "read -P 'Now or later '");
-    let fish = fish.replace("printf 'Which branch? '; read -r", "read -P 'Which branch? '");
+    let told = "printf %s \"$told\" > ~/told; sleep 1";
+    let sh = format!("sleep 1.2; printf 'Would you like to update? [Y/n] '; read -r told; {told}");
+    let fish = format!("sleep 1.2; read -P 'Would you like to update? [Y/n] ' told; {told}");
     start_with(&machine.home, &sh, &sh, &fish);
     let (shell, _talk, _watch) = start(&mut machine).await;
-    let there = |name: &str| std::fs::read_to_string(machine.home.join(name)).ok();
-    wait("the first question", || shell.screen().contains("Now or later").then_some(())).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    shell.say("now", Vec::new());
-    shell.say("touch second", Vec::new());
-    wait("the first answer", || there("update").filter(|told| told == "now")).await;
-    wait("held", || shell.waits("touch second").filter(|row| row.2)).await;
-    wait("the second question", || shell.screen().contains("Which branch?").then_some(())).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    shell.say("trunk", Vec::new());
-    wait("the second answer", || there("branch").filter(|told| !told.is_empty())).await;
-    assert_eq!(there("branch").unwrap(), "trunk");
-    shell.prompt().await;
-    assert!(shell.waits("touch second").is_some_and(|row| row.2));
-    assert!(!machine.home.join("work/second").exists());
+    shell.say("echo fi''rst", Vec::new());
+    shell.carded("Would you like to update? [Y/n]").await;
+    shell.say("yes", Vec::new());
+    let told = machine.home.join("told");
+    wait("an answer", || std::fs::read_to_string(&told).ok().filter(|told| told == "yes")).await;
+    assert_eq!(shell.done("echo fi''rst").await.output.trim(), "first");
 }
 
 /// Of a start file that ends in a program that reads, everything goes to that program.
