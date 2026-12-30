@@ -354,7 +354,7 @@ fn reads_itself(program: &Program) -> bool {
                     && has(&["-it", "-ti", "-i", "-t", "--interactive", "--tty", "--stdin"])
         }
         "mysql" | "mariadb" | "redis-cli" | "mongosh" => !has(&["-e", "--execute", "--eval"]),
-        _ => false,
+        name => system::is_picker(name, &program.args),
     }
 }
 

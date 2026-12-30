@@ -48,6 +48,23 @@ pub fn pager(name: &str) -> bool {
     matches!(name, "less" | "more" | "most")
 }
 
+/// Has the person pick a line from a list, as fzf does.
+pub fn picker(name: &str, args: &[String]) -> bool {
+    let has = |wanted: &[&str]| args.iter().any(|arg| wanted.contains(&arg.as_str()));
+    // With these they ask nothing: they filter by themselves, or write what a shell loads.
+    let filters = || args.iter().any(|arg| arg.starts_with("-f") || arg.starts_with("--filter"));
+    match name {
+        "fzf" => !filters() && !has(&["--bash", "--zsh", "--fish"]),
+        "sk" => !filters(),
+        "hstr" => !has(&["-n", "--non-interactive"]),
+        "peco" => true,
+        // A search of its history runs by itself too, for what a shell suggests while you type.
+        "atuin" => has(&["search"]) && has(&["-i", "--interactive"]),
+        "mcfly" => has(&["search"]),
+        _ => false,
+    }
+}
+
 /// The command without the folder, also when a runtime runs it.
 pub fn name(path: &Path, args: &[String]) -> String {
     let first = args.first().map(String::as_str).unwrap_or_default();

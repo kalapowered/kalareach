@@ -37,7 +37,7 @@ pub use folders::{aside, ask_for_folders, why_no_folder};
 pub use linux::name_process;
 #[cfg(target_os = "macos")]
 pub use mac::{in_front, name_window, rename, window_name};
-pub use names::{pager as is_pager, plain as plain_name, shell as is_shell};
+pub use names::{pager as is_pager, picker as is_picker, plain as plain_name, shell as is_shell};
 #[cfg(windows)]
 pub use service::replace_main;
 #[cfg(target_os = "linux")]
@@ -54,8 +54,8 @@ pub use terminal::{
 #[cfg(unix)]
 pub use unix::{
     Unshown, alive, append_private, folder_of, forget_typed, line_mode, login_shell, make_private,
-    member, modes, on_its_own, private_folder, program, random, replace, room_for_files, sudo_asks,
-    unshown,
+    member, modes, on_its_own, picking, private_folder, program, random, replace, room_for_files,
+    sudo_asks, unshown,
 };
 #[cfg(windows)]
 pub use windows::{
@@ -110,6 +110,11 @@ pub fn sudo_asks(_front: u32) -> bool {
 
 #[cfg(windows)]
 pub fn member(_front: u32) -> Option<u32> {
+    None
+}
+
+#[cfg(windows)]
+pub fn picking(_shell: u32) -> Option<Program> {
     None
 }
 

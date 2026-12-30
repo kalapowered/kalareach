@@ -1255,10 +1255,11 @@ impl Task {
             shell.runs_in(info.shell);
         }
         self.shell_pid = info.shell;
-        let program = (info.front != 0 && info.front != info.shell)
-            .then(|| system::program(info.front))
-            .flatten()
-            .filter(|program| program.pid != info.shell);
+        let program = match info.front {
+            0 => None,
+            shell if shell == info.shell => system::picking(shell),
+            front => system::program(front).filter(|program| program.pid != info.shell),
+        };
         if program.is_none() && self.command.is_none() {
             let at = system::folder_of(info.shell);
             // A shell without our lines never says where it is: that its process moved is all.
@@ -1341,7 +1342,12 @@ impl Task {
             }
         }
         if !same {
-            self.early = self.marked && self.command.is_none() && program.is_some();
+            // A list that the line editor opens is in front before any command is. What the line
+            // then runs is not the list's.
+            self.early = self.marked
+                && self.command.is_none()
+                && program.is_some()
+                && info.front != info.shell;
             let moved = !one_program(&self.program, &program);
             self.program = program;
             if moved && !as_before {
@@ -1395,10 +1401,13 @@ impl Task {
     /// The state after another program came in front. An agent's module says more itself.
     fn settle(&mut self) {
         let known = self.program.as_ref().and_then(agents::apps::known);
-        let pager = self.program.as_ref().is_some_and(|program| system::is_pager(&program.name));
+        // A pager or a list to pick from: there for the person alone.
+        let reads = self.program.as_ref().is_some_and(|program| {
+            system::is_pager(&program.name) || system::is_picker(&program.name, &program.args)
+        });
         let waits_for_person = self.is_agent()
             || known.is_some()
-            || pager
+            || reads
             || self.program.as_ref().is_some_and(|program| {
                 let line = self.command.as_ref().map(|command| command.line.as_str());
                 agents::waits_on_the_person(program, line)

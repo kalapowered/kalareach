@@ -719,6 +719,7 @@ fn quit(program: &str, app_cursor: bool) -> Option<Vec<Vec<u8>>> {
     }
     Some(vec![match program {
         "top" => b"q".to_vec(),
+        "fzf" | "sk" | "hstr" | "peco" | "atuin" | "mcfly" => b"\x1b".to_vec(),
         // End of input, which shells and REPLs take as leaving.
         _ => b"\x04".to_vec(),
     }])

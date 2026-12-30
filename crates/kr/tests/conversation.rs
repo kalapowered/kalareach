@@ -1395,3 +1395,58 @@ async fn a_question_in_the_line_is_put_in_front_of_the_person() {
     assert!(done.output.contains("got 79."), "{}", done.output);
     shell.over("python3 quiet.py").await;
 }
+
+/// A list that the shell's line opens, as fzf on Ctrl+R, runs in the shell's own group. The phone
+/// shows it as it is, and what is said picks from it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_the_shell_opens_shows_as_a_screen() {
+    if std::process::Command::new("fzf").arg("--version").output().is_err() {
+        return;
+    }
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    let working = || matches!(shell.now().state, SessionState::Working { .. }).then_some(());
+
+    // For a command line, which waits for the person.
+    let line = "echo got $(seq 100 102 | fzf --height 5)";
+    shell.start_program(line).await;
+    shell.shows("101").await;
+    wait("waiting for the pick", || (shell.now().state == SessionState::Idle).then_some(())).await;
+    shell.offers("screen/quit").await;
+    let offered = shell.now().commands;
+    assert!(offered.iter().all(|command| command.id.starts_with("screen/")), "{offered:?}");
+    shell.say("101", Vec::new());
+    let done = shell.done(line).await;
+    assert!(done.output.contains("got 101"), "{:?}", done.output);
+    shell.back().await;
+    shell.offers("start/nano").await;
+
+    // From a key at the prompt: the line that is picked is a command of its own.
+    let bind = match shell.name.as_str() {
+        "zsh" => {
+            r#"pick() { BUFFER="sleep 3; echo got $(seq 100 102 | fzf --height 5)"; zle accept-line }; zle -N pick; bindkey '^G' pick"#
+        }
+        "bash" => {
+            r#"pick() { READLINE_LINE="sleep 3; echo got $(seq 100 102 | fzf --height 5)"; }; bind -x '"\C-x\C-p": pick'; bind '"\C-g": "\C-x\C-p\C-m"'"#
+        }
+        _ => return,
+    };
+    shell.run(bind).await;
+    let size = TermSize { cols: 80, rows: 24 };
+    let terminal = shell.core.terminal(
+        shell.machine.clone(),
+        shell.session.clone(),
+        size,
+        shell.phone.clone(),
+    );
+    let before = shell.now().front;
+    terminal.type_in(b"\x07".to_vec());
+    wait("the list", || (shell.now().front != before).then_some(())).await;
+    shell.say("102", Vec::new());
+    wait("the picked line at work", working).await;
+    // Also once kr has looked at what is in front again.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(working().is_some(), "{:?}", shell.now().state);
+    shell.done("sleep 3; echo got 102").await;
+}

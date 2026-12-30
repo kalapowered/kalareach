@@ -28,8 +28,8 @@ pub fn room_for_files() {
 }
 
 /// The program that leads this process group. A coding agent in the group wins over its leader,
-/// so that one that a script or a wrapper runs is found too, and so does a pager, which is what
-/// the person talks to, as after `git log`.
+/// so that one that a script or a wrapper runs is found too, and so does a pager or a picker, which
+/// is what the person talks to, as after `git log` or `ls | fzf`.
 pub fn program(front: u32) -> Option<Program> {
     let mut members = os::members(front);
     // The leader first, then the oldest, so that the same one is found each time.
@@ -48,7 +48,10 @@ pub fn program(front: u32) -> Option<Program> {
             None => continue,
         };
         let program = Program { pid, name: names::name(&path, &args), path, args };
-        if apps::known(&program).is_some_and(|app| app.agent) || names::pager(&program.name) {
+        if apps::known(&program).is_some_and(|app| app.agent)
+            || names::pager(&program.name)
+            || names::picker(&program.name, &program.args)
+        {
             return Some(program);
         }
         first.get_or_insert(program);
@@ -63,6 +66,17 @@ fn closed(members: &[u32]) -> Option<Program> {
         let name = os::called(pid)?;
         // No path: nothing may run what another says is theirs.
         Some(Program { pid, path: PathBuf::new(), args: os::args(pid), name })
+    })
+}
+
+/// A picker that the shell's own line has opened, as fzf on Ctrl+R. It runs in the shell's group, so
+/// it never comes to the front by itself.
+pub fn picking(shell: u32) -> Option<Program> {
+    os::members(shell).into_iter().filter(|&pid| pid != shell).find_map(|pid| {
+        let path = os::exe(pid)?;
+        let args = os::args(pid);
+        let program = Program { pid, name: names::name(&path, &args), path, args };
+        names::picker(&program.name, &program.args).then_some(program)
     })
 }
 
