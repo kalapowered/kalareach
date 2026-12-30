@@ -62,6 +62,10 @@ const CODEX_DUE: Duration = Duration::from_secs(15);
 const OVERDUE: Duration = Duration::from_secs(6);
 /// How long a window that was asked for may still take, after the session has started without it.
 const LATE: Duration = Duration::from_secs(8);
+/// The same in the first minutes after somebody has logged in to a Mac, which then opens all that
+/// was open before. The terminal app may only be starting, and its folder must still be there then.
+const LATE_AFTER_LOGIN: Duration = Duration::from_secs(30);
+const LOGIN: Duration = Duration::from_secs(180);
 /// macOS takes no longer line.
 const LONGEST_PASSWORD: usize = 1000;
 
@@ -620,6 +624,10 @@ pub(super) struct Task {
     plain_end: Option<(u64, Instant)>,
 }
 
+fn late(since: Instant) -> Duration {
+    if cfg!(target_os = "macos") && since.elapsed() < LOGIN { LATE_AFTER_LOGIN } else { LATE }
+}
+
 impl Task {
     pub fn new(
         cx: Cx,
@@ -662,6 +670,7 @@ impl Task {
         shell.shown(&cx, &start.view);
         let startup = start.startup.or(left_over);
         let startup_at = startup.as_ref().map(|_| now + Duration::from_secs(5));
+        let late = start.window_late.then(|| now + late(cx.hub.since));
         Task {
             cx,
             news,
@@ -708,7 +717,7 @@ impl Task {
             leave: None,
             takes_place_in: start.takes_place_in,
             window_wanted: start.window_late,
-            late: start.window_late.then(|| now + LATE),
+            late,
             tried_file: false,
             plain_end: None,
         }
@@ -1107,7 +1116,7 @@ impl Task {
         let id = self.cx.session.clone();
         if !self.tried_file {
             self.tried_file = true;
-            self.late = Some(Instant::now() + LATE);
+            self.late = Some(Instant::now() + late(self.cx.hub.since));
             // Opening an app can take long, and the session goes on meanwhile.
             tokio::task::spawn_blocking(move || system::open_window_file(&id));
             return;

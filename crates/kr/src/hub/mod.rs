@@ -84,6 +84,8 @@ pub struct Hub {
     attaching: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Where the lock over `state` was taken last, for what the guard writes down.
     taker: Mutex<Option<&'static Location<'static>>>,
+    /// When this main process started, which on a Mac is when somebody logs in.
+    since: Instant,
 }
 
 struct State {
@@ -362,6 +364,7 @@ impl Hub {
             dark: AtomicBool::new(true),
             attaching: Mutex::default(),
             taker: Mutex::default(),
+            since: Instant::now(),
         })
     }
 
