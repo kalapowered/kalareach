@@ -3,12 +3,13 @@
 #
 # Builds, signs, notarises and publishes one version of kr. It runs on a Mac that has the keys.
 #
-#   release/release.sh [--channel test|stable] [--windows <folder>] [--dry-run] [<commit>]
+#   release/release.sh [--channel test|stable] [--windows <folder>] [--dry-run] [--unchecked] [<commit>]
 #   release/release.sh --promote <version>     make a published test version the stable one
 #
 # <commit> is origin/main by default. It has to be on main, or be a fix: changes that main has,
 # picked on top of a commit of main. --dry-run builds, signs, notarises and checks, and publishes
-# nothing. A published version is never replaced. The version is the one in Cargo.toml with the
+# nothing. A commit of main is published once GitHub's check of it is green, or with --unchecked.
+# A published version is never replaced. The version is the one in Cargo.toml with the
 # number of commits as its last part. Run again for the same commit, it uses the programs that it
 # finished building before, because what comes after the build can fail on its own.
 #
@@ -29,7 +30,7 @@
 #   MAC_CHECK_HOST        a Mac reached over ssh where the Mac programs check themselves, or empty
 #   WINDOWS_HOST          a Windows computer reached over ssh that builds kr.exe, or empty
 #                         (windows-host.sh says what else it takes); --windows goes before it, with
-#                         a kr.exe that was built with the same modules
+#                         what build-windows.ps1 made with the same modules
 #   WINDOWS_SIGN_REPO     the repository on GitHub whose workflow signs kr.exe, or empty. Without
 #                         a signature kr.exe goes on the test channel only.
 
@@ -39,12 +40,13 @@ usage() { sed -n '/^#   release/,/^# number/p' "$0" | sed 's/^# \{0,1\}//'; exit
 say() { printf '\n== %s\n' "$*"; }
 die() { printf 'release: %s\n' "$*" >&2; exit 1; }
 
-channel=test windows='' dry_run='' promote='' commit=origin/main
+channel=test windows='' dry_run='' unchecked='' promote='' commit=origin/main
 while [ $# -gt 0 ]; do
     case $1 in
         --channel) channel=$2; shift ;;
         --windows) windows=$2; shift ;;
         --dry-run) dry_run=1 ;;
+        --unchecked) unchecked=1 ;;
         --promote) promote=$2; shift ;;
         -h | --help) usage ;;
         -*) usage ;;
@@ -63,6 +65,8 @@ config=${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}
 # shellcheck source=/dev/null
 . "$config"
 : "${WORK:?}" "${SIGNING_KEY:?}" "${BUCKET:?}" "${WRANGLER:?}"
+# The settings may move XDG_CONFIG_HOME for another tool. gh keeps its own where it is.
+export GH_CONFIG_DIR="${GH_CONFIG_DIR:-$HOME/.config/gh}"
 
 downloads=${DOWNLOADS_URL:-$(sed -n 's/^pub const DOWNLOADS: &str = "\(.*\)";$/\1/p' "$repo/brand/src/lib.rs")}
 [ -n "$downloads" ] || die "no downloads address in brand/"
@@ -161,6 +165,7 @@ if [ -n "$promote" ]; then
 fi
 
 : "${BUILD_HOST:?}" "${BUILD_DIR:?}" "${ZIG:?}" "${KEYCHAIN:?}" "${KEYCHAIN_PASSWORD_FILE:?}" "${IDENTITY:?}"
+export BUILD_HOST BUILD_DIR BUILD_SETUP
 : "${NOTARY_KEY:?}" "${NOTARY_KEY_ID:?}" "${NOTARY_ISSUER:?}"
 
 git -C "$repo" fetch -q origin main
@@ -172,6 +177,13 @@ on_main() {
         ! git -C "$repo" cherry origin/main "$commit" | grep -q '^+'
 }
 [ -n "$dry_run" ] || on_main || die "only what is on main is published"
+# A fix that was picked for this release alone has no check there.
+if [ -z "$dry_run$unchecked" ] && git -C "$repo" merge-base --is-ancestor "$commit" origin/main; then
+    github=$(git -C "$repo" remote get-url origin | sed 's/\.git$//; s/.*github\.com[:/]//')
+    green=$(gh run list -R "$github" --commit "$commit" --workflow check.yml --event push --branch main --status success \
+        --json databaseId --jq '.[0].databaseId // empty')
+    [ -n "$green" ] || die "GitHub's check of ${commit:0:12} isn't green"
+fi
 series=$(git -C "$repo" show "$commit:Cargo.toml" | sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"$/\1/p' | head -1)
 [ -n "$series" ] || die "no version in Cargo.toml"
 version=$series.$(git -C "$repo" rev-list --count "$commit")
@@ -202,6 +214,13 @@ mkdir -p "$out/dl/$version" "$out/bin" "$WORK/src"
 say "kr $version from ${commit:0:12}, with the plugins from ${plugins_commit:0:12}"
 
 git -C "$repo" show "$commit:crates/kr/plugins.sums" >"$out/plugins.sums"
+# What each program has to say of itself: its modules, and the number of the set.
+{ cat "$out/plugins.sums" && echo "$plugins_serial  SERIAL"; } >"$out/inside"
+is_whole() { # system, what `kr plugins --hashes` and then `kr selftest` said there
+    diff "$out/inside" <(sed '$d' <<<"$2") >&2 || die "the program for $1 has other plugins"
+    [ "$(tail -1 <<<"$2")" = "ok $version" ] || die "the program for $1 fails its own check"
+    echo "  $1: the plugins of set $plugins_serial, and its own check is fine"
+}
 
 build() {
     say "Building the plugins"
@@ -259,6 +278,17 @@ export RUSTFLAGS="\$remap --remap-path-prefix=\${CARGO_HOME:-\$HOME/.cargo}=/car
 export CFLAGS="-ffile-prefix-map=$BUILD_DIR/src=/kr -ffile-prefix-map=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
 cargo zigbuild --release --locked -p kr --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
 EOF
+    # shellcheck disable=SC2087
+    is_whole linux-x86_64 "$(ssh "$BUILD_HOST" bash -s <<EOF
+set -euo pipefail
+export HOME=\$(mktemp -d) KR_HOME=
+trap 'rm -rf "\${HOME:?}"' EXIT
+KR_HOME=\$HOME/kr
+program='$BUILD_DIR/target/x86_64-unknown-linux-musl/release/kr'
+"\$program" plugins --hashes
+"\$program" selftest | tail -1
+EOF
+    )"
     scp -q "$BUILD_HOST:$BUILD_DIR/target/x86_64-unknown-linux-musl/release/kr" "$out/bin/linux-x86_64"
     scp -q "$BUILD_HOST:$BUILD_DIR/target/aarch64-unknown-linux-musl/release/kr" "$out/bin/linux-aarch64"
     if [ -z "$windows" ] && [ -n "${WINDOWS_HOST:-}" ]; then
@@ -277,8 +307,10 @@ else
 fi
 if [ -n "$windows" ]; then
     cp "$windows/kr.exe" "$out/bin/windows-x86_64"
-    found=$(strings -a "$out/bin/windows-x86_64" | grep -cF "$version" || true)
-    [ "$found" -gt 0 ] || die "$windows/kr.exe isn't version $version"
+    # Its first line says which kr.exe the rest is about.
+    [ "$(head -1 "$windows/said")" = "$(sha256 "$windows/kr.exe")  kr.exe" ] ||
+        die "$windows/said is about another kr.exe"
+    is_whole windows-x86_64 "$(tail -n +2 "$windows/said")"
 fi
 
 say "Checking that no folder of a build machine is in them"
@@ -326,7 +358,7 @@ for cpu in aarch64 x86_64; do
     cp "$out/bin/macos-$cpu" "$run_folder/kr-$cpu"
     [ "$(HOME=$run_folder KR_HOME=$run_folder/home "$run_folder/kr-$cpu" --version)" = "kr $version" ] ||
         die "the program for macOS on $cpu doesn't start"
-    HOME=$run_folder KR_HOME=$run_folder/home "$run_folder/kr-$cpu" plugins --hashes | diff "$out/plugins.sums" - >&2 ||
+    HOME=$run_folder KR_HOME=$run_folder/home "$run_folder/kr-$cpu" plugins --hashes | diff "$out/inside" - >&2 ||
         die "the program for macOS on $cpu has other plugins"
 done
 rm -rf "${run_folder:?}"
@@ -401,7 +433,7 @@ previous=$(newest_of "$channel")
 if [ -n "$previous" ]; then
     say "Updating $previous to $version before anybody else does"
     KR_DOWNLOADS=$downloads BUILD_HOST=$BUILD_HOST BUILD_DIR=$BUILD_DIR \
-        "$repo/release/test/update-from-published.sh" "$previous" "$version" "$out/dl" ||
+        "$repo/release/test/update-from-published.sh" "$previous" "$version" "$out/dl" "$channel" ||
         die "$previous can't update to $version"
 fi
 

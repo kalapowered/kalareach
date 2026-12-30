@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 #
-# Builds kr.exe for release.sh on a Windows computer with cargo, reached over ssh.
+# Builds kr.exe for release.sh on a Windows computer with cargo, reached over ssh. <folder> gets it,
+# and what it says of itself there, see build-windows.ps1.
 #
 #   release/windows-host.sh <commit> <version> <folder>
 #
@@ -27,13 +28,16 @@ remote <<EOF
 New-Item -ItemType Directory -Force '$dir' | Out-Null
 # A build that was left behind would be taken for this one.
 Stop-ScheduledTask kalareach-release -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force '$dir/src', '$dir/plugins', '$dir/out', '$dir/done', '$dir/log' -ErrorAction SilentlyContinue
+\$old = '$dir/src', '$dir/plugins', '$dir/out', '$dir/done', '$dir/log'
+Remove-Item -Recurse -Force \$old -ErrorAction SilentlyContinue
+if (\$old | Where-Object { Test-Path \$_ }) { throw "what the last build left in $dir can't be removed" }
 EOF
 pause
 scp -q -o ConnectTimeout=30 "$work/src.tar.gz" "$work/plugins.tar.gz" "$WINDOWS_HOST:$dir/"
 pause
 # A scheduled task, so that the build goes on whatever happens to the connection.
 remote <<EOF
+\$PSNativeCommandUseErrorActionPreference = \$true
 New-Item -ItemType Directory -Force '$dir/src', '$dir/plugins' | Out-Null
 # With the times of now: git gives a file the time of its commit, and cargo would take what it
 # built before for newer.
@@ -80,4 +84,4 @@ EOF
         ;;
 esac
 mkdir -p "$folder"
-scp -q -o ConnectTimeout=30 "$WINDOWS_HOST:$dir/out/kr.exe" "$folder/kr.exe"
+scp -q -o ConnectTimeout=30 "$WINDOWS_HOST:$dir/out/kr.exe" "$WINDOWS_HOST:$dir/out/said" "$folder/"

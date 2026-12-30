@@ -3,15 +3,17 @@
 #
 # Installs a published version of kr in a container, then updates it to one that isn't out yet.
 #
-#   release/test/update-from-published.sh <published version> <new version> <folder>
+#   release/test/update-from-published.sh <published version> <new version> <folder> [<channel>]
 #
-# <folder> holds the new version as the download server would. The published version comes from
+# <folder> holds the new version as the download server would, on that channel (test by default: a
+# stable version can be older than the one there). The published version comes from
 # $KR_DOWNLOADS. It runs on $BUILD_HOST over ssh, in $BUILD_DIR/gate, or here if BUILD_HOST is
 # empty. It needs podman or docker, and python3.
 
 set -euo pipefail
 
-published=$1 new=$2 folder=$3
+published=$1 new=$2 folder=$3 flag=--test
+[ "${4:-test}" = test ] || flag=''
 downloads=${KR_DOWNLOADS:-https://reach.kala.to/dl}
 host=${BUILD_HOST:-}
 gate=${BUILD_DIR:-$(mktemp -d)}/gate
@@ -59,7 +61,7 @@ engine=\$(command -v podman || command -v docker)
     -e KR_DOWNLOADS="http://127.0.0.1:\$(cat port)" docker.io/library/alpine:3.22 sh -euc '
         mkdir -p /root && cd /root
         gzip -dc /gate/old.gz >kr && chmod 755 kr
-        ./kr setup --test >/dev/null
+        ./kr setup $flag >/dev/null
         .kalareach/bin/kr --version | grep -qx "kr $published"
         .kalareach/bin/kr update
         # The main process that setup started may be the one that does it.

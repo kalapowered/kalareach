@@ -4,10 +4,14 @@
 # console that Microsoft publishes for programs to ship, which draws what the one in Windows drops.
 #
 #   pwsh release/build-windows.ps1 -Version <version> -Out <folder>
+#
+# $env:KR_PLUGINS is the folder with the modules of the plugins. Besides kr.exe, <folder> gets `said`:
+# the hash of kr.exe, and what that says of its plugins and of itself.
 
 param([Parameter(Mandatory)][string]$Version, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if (-not $env:KR_PLUGINS) { throw 'KR_PLUGINS names no folder with the modules of the plugins.' }
 
 $name = 'microsoft.windows.console.conpty'
 $pinned = '1.25.261218001'
@@ -45,3 +49,10 @@ foreach ($folder in $source, $cargoHome) {
     if ($text.Contains($folder)) { throw "kr.exe has the folder $folder in it." }
 }
 Copy-Item $built (Join-Path $Out 'kr.exe')
+
+$env:KR_HOME = Join-Path ([IO.Path]::GetTempPath()) "kr-$([Guid]::NewGuid())"
+$said = @("$((Get-FileHash -Algorithm SHA256 $built).Hash.ToLower())  kr.exe")
+$said += & $built plugins --hashes
+$said += & $built selftest | Select-Object -Last 1
+[IO.File]::WriteAllText((Join-Path $Out 'said'), ($said -join "`n") + "`n")
+Remove-Item -Recurse -Force $env:KR_HOME -ErrorAction SilentlyContinue
