@@ -2267,9 +2267,7 @@ impl Task {
         let takes_files = match &self.over {
             Some(Front::Screen(screen)) => screen.takes_files(),
             Some(Front::Plugin(plugin)) => plugin.takes_files(),
-            // An agent's own module types or attaches every file.
-            Some(_) => true,
-            None => false,
+            Some(Front::Shell(_)) | None => false,
         };
         self.cx.takes_files(takes_files);
         let (number, program) = (self.number, self.program.as_ref().map(|program| program.pid));

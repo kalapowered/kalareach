@@ -113,7 +113,8 @@ async fn a_module_follows_its_program() {
     shell.start_program(&format!("KR={kr} SMALL_HOME=$HOME/moved python3 -u ./small")).await;
     shell.kind(SessionKind::Agent).await;
 
-    // Words, and what came back.
+    // Words, and what came back. It never said that it takes files, so no phone sends it one.
+    assert!(!shell.now().takes_files);
     shell.say("good morning", Vec::new());
     shell.wrote("you said good morning").await;
     assert!(shell.items().iter().any(|item| matches!(

@@ -114,7 +114,6 @@ impl InFront {
 
     pub fn takes_files(&self) -> bool {
         match self.is_plain() {
-            _ if self.follower.module.is_agent() => true,
             true => self.plain.takes_files(),
             false => self.follower.state().show.takes_files.unwrap_or(false),
         }
