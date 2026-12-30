@@ -23,8 +23,8 @@ mod old;
 pub use file::Plugin;
 pub use keys::bytes as key_bytes;
 pub use known::{
-    called, for_shell, in_package, is_pager, is_picker, is_shell, led, named_after_agent, shows,
-    stays, waits,
+    called, command_name, for_shell, in_package, is_pager, is_picker, is_shell, led,
+    named_after_agent, script_of, shows, stays, waits,
 };
 pub use module::Module;
 

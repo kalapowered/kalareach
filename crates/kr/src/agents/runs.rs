@@ -3,73 +3,14 @@
 //! Which scripts a command runs. `cat bot.py`, `git add bot.py` and `python3 -m py_compile bot.py`
 //! run none. In doubt it is none: what a script names would be taken for the agent's work.
 
+use crate::plugins;
 use std::iter::Peekable;
 use std::path::{Component, Path, PathBuf};
 use std::str::Chars;
 
-/// They run the command that follows them.
-const BEFORE: &[&str] = &[
-    "!",
-    "builtin",
-    "bunx",
-    "caffeinate",
-    "command",
-    "do",
-    "else",
-    "env",
-    "exec",
-    "if",
-    "nice",
-    "nohup",
-    "npx",
-    "sudo",
-    "then",
-    "time",
-    "until",
-    "while",
-    "xvfb-run",
-];
-/// The same when `run` follows.
-const RUNNERS: &[&str] = &["conda", "hatch", "pdm", "pipenv", "pixi", "poetry", "rye", "uv"];
-/// Their options that take the next word, and what `<` and `>` become in [`parts`].
-const BEFORE_VALUED: &[&str] = &["-n", "-u", "--python", "--with", "-<", "->"];
-
-/// They run the script that follows them, also with a version, as in `python3.12`.
-const INTERPRETERS: &[&str] = &[
-    "bash",
-    "bun",
-    "dash",
-    "deno",
-    "fish",
-    "gnuplot",
-    "go",
-    "ipython",
-    "julia",
-    "ksh",
-    "lua",
-    "node",
-    "nodejs",
-    "osascript",
-    "perl",
-    "php",
-    "powershell",
-    "pwsh",
-    "py",
-    "pypy",
-    "python",
-    "rscript",
-    "ruby",
-    "sh",
-    "source",
-    "swift",
-    "ts-node",
-    "tsx",
-    "zsh",
-];
-/// Their options that take the next word.
-const VALUED: &[&str] = &["-W", "-X", "-r", "--import", "--require", "-ExecutionPolicy"];
-/// With one of these they check the script, or run something else.
-const RUNS_NOT: &[&str] = &["-c", "-l", "-m", "-n", "--check", "--test"];
+/// Words of a shell in front of a command.
+const BEFORE: &[&str] =
+    &["!", "builtin", "command", "do", "else", "exec", "if", "then", "time", "until", "while"];
 
 /// Whether a command that names these scripts runs the one at `path`.
 pub fn is_one(scripts: &[String], path: &Path) -> bool {
@@ -90,43 +31,40 @@ pub fn scripts(command: &str) -> Vec<String> {
 /// What one part of a command runs: `plot.py` in `MPLBACKEND=Agg uv run python3 -u plot.py`, and
 /// `./plot.py` in itself.
 fn script(words: Vec<String>) -> Option<String> {
-    let mut words = words.into_iter().peekable();
-    let mut by_runner = false;
-    let program = loop {
-        let word = words.next()?;
-        let name = name(&word);
-        if BEFORE_VALUED.contains(&word.as_str()) || name == "timeout" {
-            words.next();
-        } else if RUNNERS.contains(&name.as_str()) {
-            words.next_if(|next| next == "run")?;
-            by_runner = true;
-        } else if !(word.starts_with('-') || word.contains('=') || BEFORE.contains(&name.as_str()))
-        {
-            break word;
+    let words = without_files(words);
+    let before = |word: &&String| {
+        BEFORE.contains(&word.as_str()) || word.starts_with('-') || word.contains('=')
+    };
+    let words = &words[words.iter().take_while(before).count()..];
+    let command = plugins::led(words);
+    let (program, args) = command.split_first()?;
+    let at = match plugins::script_of(plugins::command_name(program), args) {
+        Some((_, at)) => at?,
+        None if program == "." || program == "source" => 0,
+        None => {
+            // A shell looks for a bare name elsewhere.
+            let by_runner = words[..words.len() - command.len()].iter().any(|word| word == "run");
+            return (by_runner || program.contains('/')).then(|| program.clone());
         }
     };
-    let name = name(&program);
-    let kind = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    if name != "." && !INTERPRETERS.contains(&kind) {
-        // A shell looks for a bare name elsewhere.
-        return (by_runner || program.contains('/')).then_some(program);
-    }
-    loop {
-        let word = words.next()?;
-        if RUNS_NOT.contains(&word.as_str()) {
-            return None;
-        } else if VALUED.contains(&word.as_str()) {
-            words.next();
-        } else if !(word.starts_with('-') || word == "run") {
-            let asks = words.any(|word| matches!(word.as_str(), "-h" | "--help" | "--version"));
-            return (!asks).then_some(word);
-        }
-    }
+    let asks = |word: &String| matches!(word.as_str(), "-h" | "--help" | "--version");
+    let (script, rest) = args.get(at..)?.split_first()?;
+    (!rest.iter().any(asks)).then(|| script.clone())
 }
 
-fn name(program: &str) -> String {
-    let name = program.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
-    name.trim_end_matches(".exe").to_owned()
+/// Without the files that the output goes to, or that the whole command reads.
+fn without_files(words: Vec<String>) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "->" => drop(words.next()),
+            "-<" if kept.is_empty() => drop(words.next()),
+            "-<" => {}
+            _ => kept.push(word),
+        }
+    }
+    kept
 }
 
 /// The command without what `<<EOF` puts into it, which is text and not run.

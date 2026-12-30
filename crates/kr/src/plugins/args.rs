@@ -4,7 +4,7 @@
 //! the person, and `ssh host make` runs a command.
 
 use super::is_shell;
-use kr_plugin_api::manifest::{Program, Rule, When};
+use kr_plugin_api::manifest::{Program, Rule, Scripts, When};
 
 /// The arguments of a program, without its own name.
 pub struct Args<'a> {
@@ -16,7 +16,7 @@ pub struct Args<'a> {
     letters: Vec<char>,
     /// What is no option and no option's value.
     words: Vec<&'a str>,
-    /// Where the command that it runs begins.
+    /// Where the command that it runs begins, or the script.
     command: Option<usize>,
 }
 
@@ -27,21 +27,24 @@ impl<'a> Args<'a> {
         let short: String = program
             .takes_value
             .iter()
-            .filter(|one| !one.starts_with("--"))
-            .map(|one| one.trim_start_matches('-'))
+            .filter_map(|one| {
+                let mut letters = one.strip_prefix('-')?.chars();
+                letters.next().filter(|letter| *letter != '-' && letters.next().is_none())
+            })
             .collect();
         let own = all.iter().position(|arg| arg == "--").unwrap_or(all.len());
+        let ends = program.leads || program.scripts.is_some();
         let mut args = Args { all, own, letters: Vec::new(), words: Vec::new(), command: None };
         let mut at = 0;
         while let Some(arg) = all.get(at) {
             at += 1;
             if at > args.own {
                 if args.command.is_none() && arg != "--" {
-                    args.word(arg, at - 1, program.leads);
+                    args.word(arg, at - 1, ends);
                 }
             } else if !arg.starts_with('-') {
-                args.word(arg, at - 1, program.leads);
-            } else if arg.starts_with("--") {
+                args.word(arg, at - 1, ends);
+            } else if arg.starts_with("--") || long(arg) {
                 at += usize::from(long(arg));
             } else if !short.is_empty() {
                 // One that takes a value takes the rest of the word, or the next word.
@@ -57,17 +60,19 @@ impl<'a> Args<'a> {
         args
     }
 
-    fn word(&mut self, word: &'a str, at: usize, leads: bool) {
+    /// `ends`: this may be the command or the script, and what follows isn't the program's own.
+    fn word(&mut self, word: &'a str, at: usize, ends: bool) {
+        // `uv run bot.py`
+        let open = ends && self.command.is_none_or(|before| self.all[before] == "run");
         // `sudo LANG=C make`, `timeout 5m make`
         let time = word.trim_end_matches(['s', 'm', 'h', 'd']);
         let time = !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit() || b == b'.');
-        if leads && self.command.is_none() && (word.contains('=') || time) {
+        if open && (word.contains('=') || time) {
             return;
         }
         self.words.push(word);
-        if leads && self.command.is_none() {
+        if open {
             self.command = Some(at);
-            self.own = self.own.min(at);
         }
     }
 
@@ -76,8 +81,16 @@ impl<'a> Args<'a> {
         self.command.map(|at| &self.all[at..])
     }
 
+    /// The place of the script that the program runs, unless it is given its lines as an argument, or
+    /// only checks them.
+    pub fn script(&self, scripts: &Scripts) -> Option<usize> {
+        let at = self.command?;
+        let code = |one: &String| self.has(one) || *one == self.all[at];
+        (!scripts.code.iter().any(code)).then_some(at)
+    }
+
     fn has(&self, wanted: &str) -> bool {
-        let own = &self.all[..self.own];
+        let own = &self.all[..self.own.min(self.command.unwrap_or(self.own))];
         if let Some(start) = wanted.strip_suffix('*') {
             return own.iter().any(|arg| arg.starts_with(start));
         }

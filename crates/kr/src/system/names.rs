@@ -3,7 +3,6 @@
 //! What a program is called, when the command that started it says something else.
 
 use crate::plugins;
-use kr_plugin_api::manifest::Scripts;
 use std::path::Path;
 
 /// `kr open`: the terminal that it runs in shows another session, and has nothing of its own.
@@ -42,26 +41,19 @@ fn read(path: &Path, args: &[String]) -> (String, usize) {
     {
         return (word.clone(), 2);
     }
-    // A runtime's name says nothing about the program that it runs.
-    let scripts = |name| plugins::for_command(name).and_then(|one| one.program.scripts.clone());
-    if let Some(scripts) = scripts(first).or_else(|| scripts(exe))
-        && let Some(at) = script(args, &scripts)
-    {
-        if let Some(known) = package(&args[at]) {
-            return (known, at + 1);
+    // An interpreter's name says nothing about the program that it runs. A shell keeps its own.
+    let rest = args.get(1..).unwrap_or_default();
+    let script = |name| plugins::script_of(name, rest).filter(|_| !plugins::is_shell(name));
+    if let Some((plugin, Some(at))) = script(first).or_else(|| script(exe)) {
+        if let Some(known) = package(&rest[at]) {
+            return (known, at + 2);
         }
-        let script = base(&args[at]);
-        let stem = scripts.endings.iter().find_map(|end| script.strip_suffix(end.as_str()));
-        return (stem.unwrap_or(script).to_owned(), at + 1);
+        let script = base(&rest[at]);
+        let endings = plugin.program.scripts.iter().flat_map(|scripts| &scripts.endings);
+        let stem = endings.into_iter().find_map(|end| script.strip_suffix(end.as_str()));
+        return (stem.unwrap_or(script).to_owned(), at + 2);
     }
     (if first.is_empty() { exe.to_owned() } else { first.to_owned() }, 1)
-}
-
-/// The place of the first argument that isn't an option, unless the program is given on the command
-/// line.
-fn script(args: &[String], scripts: &Scripts) -> Option<usize> {
-    let code = args.iter().position(|arg| scripts.code.contains(arg)).unwrap_or(args.len());
-    (1..code).find(|&at| !args[at].starts_with('-'))
 }
 
 fn package(path: &str) -> Option<String> {

@@ -93,6 +93,7 @@ fn with_args(what: Does, name: &str, args: &[String]) -> bool {
     let program = &plugin.program;
     let args = Args::read(args, program);
     if what != Does::Stay
+        && program.leads
         && let Some(command) = args.command()
     {
         return runs(what, command);
@@ -123,13 +124,29 @@ pub fn named_after_agent(name: &str) -> bool {
 pub fn led(words: &[String]) -> &[String] {
     let mut words = words;
     while let Some(first) = words.first()
-        && let Some(plugin) =
-            for_command(plain_name(first.rsplit(['/', '\\']).next().unwrap_or(first)))
+        && let Some(plugin) = for_command(command_name(first))
+        && plugin.program.leads
         && let Some(command) = Args::read(&words[1..], &plugin.program).command()
     {
         words = command;
     }
     words
+}
+
+/// The name of a command, which can be a path.
+pub fn command_name(word: &str) -> &str {
+    plain_name(word.rsplit(['/', '\\']).next().unwrap_or(word))
+}
+
+/// For an interpreter or a shell, the place of the script among its arguments. It is none if they
+/// hold the lines themselves.
+pub fn script_of(name: &str, args: &[String]) -> Option<(Arc<Plugin>, Option<usize>)> {
+    // Also with a version, as in `python3.12`.
+    let kind = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let plugin = for_command(name).or_else(|| for_shell(name)).or_else(|| for_command(kind))?;
+    let scripts = plugin.program.scripts.as_ref()?;
+    let at = Args::read(args, &plugin.program).script(scripts);
+    Some((plugin, at))
 }
 
 /// The same for a command that another program runs.
