@@ -187,8 +187,9 @@ args = {json.dumps(asking[1:])}
         env = dict(os.environ, KR_HOME=kr_home, CODEX_HOME=codex_home,
                    npm_config_prefix=os.path.join(base, "npm"))
         if args.old_powershell:
-            # `kr` takes 7 wherever it finds it. A session's own PATH isn't this one.
-            env["ProgramFiles"] = base
+            # `kr` takes 7 wherever it finds it. A session's own PATH isn't this one. Windows gives
+            # each new process the second of these as its `ProgramFiles`.
+            env["ProgramFiles"] = env["ProgramW6432"] = base
             path = [folder for folder in path
                     if not os.path.exists(os.path.join(folder, "pwsh.exe"))]
         return dict(env, PATH=os.pathsep.join(path))
@@ -1035,7 +1036,7 @@ def menus(r):
     shown("codex -c check_for_update_on_startup=true", "offers an update", "esc")
     os.remove(latest)
     hook = '[{hooks=[{type="command", command="true"}]}]'
-    shown(f"codex -c 'hooks.SessionStart={hook}'", "new hooks", "esc")
+    shown(f"codex -c {quoted('hooks.SessionStart=' + hook)}", "new hooks", "esc")
     # A provider of the round's own takes any model, so Codex says nothing about one that is gone.
     if not PROVIDER:
         shown("codex -c model=gpt-5.4-mini", "model is gone", "enter")
@@ -1220,6 +1221,27 @@ def killed(r):
     keys("clear" if WINDOWS else "reset", "Enter")
 
 
+def stopped_early(r):
+    """Ctrl+C while Codex starts gives the shell back as it was, however far the start has got."""
+    for late in (0.1, 0.3, 0.6, 1, 1.5, 2, 3):
+        before = {pid for pid, _, _ in running()}
+        keys(f"clear{THEN} codex", "Enter")
+        time.sleep(late)
+        for _ in range(10):
+            # Refused if another program has the terminal since the look just before. And a screen
+            # that is up already wants it twice.
+            with contextlib.suppress(AssertionError):
+                keys("C-c")
+            time.sleep(1)
+            if r.session()["app"] == "shell":
+                break
+        keys(f"echo back-{late}", "Enter")
+        wait(f"the shell to answer after {late} s", lambda: f"\nback-{late}" in screen(), 10)
+        rows = lambda: [row for row in running() if row[0] not in before and "codex" in row[2]
+                        and "github.com/openai/plugins" not in row[2]]
+        wait(f"Codex's processes to end after {late} s", lambda: not rows(), 15)
+
+
 def server_dies(r):
     """A screen that lost its app server ends and says so."""
     keys(f"clear{THEN} codex", "Enter")
@@ -1368,7 +1390,7 @@ def used_up_limit(r):
     )
     keys(
         f"cd '{work}'{THEN} clear{THEN} codex -c model_provider=usedup "
-        f"-c 'model_providers.usedup={provider}'", "Enter",
+        f"-c {quoted('model_providers.usedup=' + provider)}", "Enter",
     )
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     before = len(r.items())
@@ -1431,7 +1453,7 @@ STEPS = [
     mid_menus,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
     made_files, phone_quits, server_goes_on, own_reviewer, tool_approval, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, script,
-    started_from_phone, server_dies,
+    started_from_phone, stopped_early, server_dies,
     killed,
 ]
 
@@ -1461,6 +1483,9 @@ def open_desk(main_process, env):
     desk.update(main=main_process, id=got["session"])
     wait("PowerShell", lambda: "PS " in screen(), 30)
     time.sleep(2)
+    keys("'version ' + $PSVersionTable.PSVersion.Major", "Enter")
+    version = 5 if args.old_powershell else 7
+    wait(f"PowerShell {version}", lambda: f"\nversion {version}" in screen(), 10)
     refuse = os.path.join(base, "no-updates")
     keys(f"function prompt {{ 'ready> ' }}; $env:CODEX_HOME='{codex_home}'; "
          f"$env:PATH='{refuse};' + $env:PATH; . '{os.path.join(kr_home, 'shell', 'start.ps1')}'; clear",
