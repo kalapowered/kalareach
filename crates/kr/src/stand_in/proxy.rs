@@ -12,11 +12,21 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::sleep;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use tokio::time::{sleep, timeout};
 
 /// No request head is anywhere near this long.
 const HEAD: u64 = 64 * 1024;
+/// How long a new connection has for its first head.
+const FIRST: Duration = Duration::from_secs(10);
+/// How long a head waits for a yes. Screens give a request up after 15 seconds and send it again, and
+/// then the first one must not go on as well.
+const DECIDES: Duration = Duration::from_secs(12);
+/// So many connections at most that have shown no word of ours yet. Any program on this computer can
+/// find the port.
+const STRANGERS: usize = 128;
+/// What one without a word of ours gets. The server never hears of it.
+const NO: &[u8] = b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
 
 /// A server behind the proxy.
 #[derive(Debug)]
@@ -27,6 +37,12 @@ pub struct Target {
     pub change: Vec<(String, String)>,
     /// The headers that [`Head`] brings, in small letters.
     pub show: Vec<String>,
+}
+
+impl Target {
+    fn knows(&self, head: &str) -> bool {
+        self.change.iter().any(|(word, _)| head.contains(word))
+    }
 }
 
 /// The head of a request with one of the words of [`Target::change`], which waits for
@@ -88,10 +104,12 @@ impl Proxy {
     }
 
     async fn run(self, listener: TcpListener) {
+        let strangers = Arc::new(Semaphore::new(STRANGERS));
         loop {
             match listener.accept().await {
                 Ok((screen, _)) => {
-                    tokio::spawn(self.clone().serve(screen));
+                    let Ok(stranger) = strangers.clone().try_acquire_owned() else { continue };
+                    tokio::spawn(self.clone().serve(screen, stranger));
                 }
                 // Out of descriptors for a moment, say. Nobody else would listen again.
                 Err(_) => sleep(Duration::from_millis(100)).await,
@@ -99,23 +117,30 @@ impl Proxy {
         }
     }
 
-    async fn serve(self, screen: TcpStream) {
+    async fn serve(self, screen: TcpStream, stranger: OwnedSemaphorePermit) {
         let mut targets = self.0.target.subscribe();
         let Some(target) = targets.borrow_and_update().clone() else { return };
         tokio::select! {
             // First, so that nothing more goes to a port that is no longer the server's.
             biased;
             _ = targets.changed() => {}
-            () = self.between(screen, &target) => {}
+            () = self.between(screen, &target, stranger) => {}
         }
     }
 
-    async fn between(&self, screen: TcpStream, target: &Target) {
-        let Ok(server) = TcpStream::connect(target.address).await else { return };
+    async fn between(&self, screen: TcpStream, target: &Target, stranger: OwnedSemaphorePermit) {
         let (from_screen, mut to_screen) = screen.into_split();
+        let mut from_screen = BufReader::new(from_screen);
+        let Ok(Some(first)) = timeout(FIRST, head(&mut from_screen)).await else { return };
+        if !target.knows(&first) {
+            let _ = to_screen.write_all(NO).await;
+            return;
+        }
+        drop(stranger);
+        let Ok(server) = TcpStream::connect(target.address).await else { return };
         let (mut from_server, mut to_server) = server.into_split();
         let there = async move {
-            self.requests(BufReader::new(from_screen), &mut to_server, target).await?;
+            self.requests(first, from_screen, &mut to_server, target).await?;
             // The screen has no more to ask. What the server still says reaches it.
             let _ = to_server.shutdown().await;
             Ok::<(), Refused>(())
@@ -130,16 +155,16 @@ impl Proxy {
     /// Passes on one request after another.
     async fn requests(
         &self,
+        first: String,
         mut screen: BufReader<impl AsyncRead + Unpin>,
         server: &mut (impl AsyncWrite + Unpin),
         target: &Target,
     ) -> Result<(), Refused> {
-        while let Some(head) = head(&mut screen).await {
+        let mut next = Some(first);
+        while let Some(head) = next {
             let request = Request::read(&head).ok_or(Refused)?;
-            // Any program on this computer can find the port. The server turns away one without a word
-            // of ours, and nobody else hears of it.
-            let ours = target.change.iter().any(|(word, _)| head.contains(word));
-            if ours && !self.passes(&request, &target.show).await {
+            // One of the screen's without our word is the server's to turn away.
+            if target.knows(&head) && !self.passes(&request, &target.show).await {
                 return Err(Refused);
             }
             let body = request.body;
@@ -160,6 +185,7 @@ impl Proxy {
             if passed.is_none() {
                 break;
             }
+            next = self::head(&mut screen).await;
         }
         Ok(())
     }
@@ -178,7 +204,7 @@ impl Proxy {
             path: request.path.to_owned(),
             headers: shown.map(|(name, value)| (name.clone(), (*value).to_owned())).collect(),
         };
-        self.0.heads.send(head).is_ok() && answer.await.unwrap_or(false)
+        self.0.heads.send(head).is_ok() && matches!(timeout(DECIDES, answer).await, Ok(Ok(true)))
     }
 }
 
@@ -286,7 +312,6 @@ async fn chunks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::time::timeout;
 
     const SOON: Duration = Duration::from_secs(5);
 
@@ -343,6 +368,26 @@ mod tests {
         assert!(heads.try_recv().is_err());
         server.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.unwrap();
         assert_eq!(read(&mut screen, 12).await, "HTTP/1.1 204");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stranger_gets_nowhere_near_the_server() {
+        let (proxy, mut heads) = Proxy::listen().await.unwrap();
+        let (listener, address) = server().await;
+        proxy.aim(Some(target(address, "THEIRS")));
+        // Those that say nothing keep nobody else out for long, and the server never sees them.
+        let mut silent = Vec::new();
+        for _ in 0..STRANGERS - 1 {
+            silent.push(TcpStream::connect(proxy.0.address).await.unwrap());
+        }
+        let mut stranger = TcpStream::connect(proxy.0.address).await.unwrap();
+        stranger.write_all(b"GET /secrets HTTP/1.1\r\n\r\n").await.unwrap();
+        assert_eq!(read(&mut stranger, NO.len()).await.as_bytes(), NO);
+        assert!(heads.try_recv().is_err());
+        assert!(timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+        let mut screen = TcpStream::connect(proxy.0.address).await.unwrap();
+        screen.write_all(b"GET /ours HTTP/1.1\r\n\r\n").await.unwrap();
+        assert!(timeout(SOON, heads.recv()).await.unwrap().is_some());
     }
 
     #[tokio::test(flavor = "current_thread")]
