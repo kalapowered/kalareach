@@ -462,17 +462,17 @@ def held(r):
         time.sleep(3)
         assert not r.find("wrote", lambda item: word in item["text"]), f"{word} was sent"
 
-    held_one("FIG")
+    held_one("LIME")
     r.press("opencode/stop")
-    row = held_row("FIG")
+    row = held_row("LIME")
     r.idle(20)
     wait("the desk to forget it", lambda: "queued" not in screen(), 10)
     r.say("Reply with exactly one word: DATE")
     r.wrote("DATE")
     r.idle()
-    never("FIG")
+    never("LIME")
     r.press("held/send", row["id"])
-    r.wrote("FIG")
+    r.wrote("LIME")
     r.idle()
     sent = next(item for item in r.items() if item["id"] == row["id"])
     assert sent["is"] == "said" and not sent.get("held") and not sent.get("queued"), sent

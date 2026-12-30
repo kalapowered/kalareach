@@ -4,79 +4,78 @@
 //! whatever is said next, so they are taken out and kept here until the person says so.
 
 use super::api::Api;
-use super::items;
 use super::shared::Shared;
 use crate::agents::no;
-use crate::hub::Cx;
-use kr_wire::{Got, What, Why};
+use crate::hub::{Cx, Queued};
+use kr_wire::{Got, Why};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
-#[derive(Clone)]
-pub struct Held {
-    pub session: String,
-    /// As a phone showed it while it waited.
-    payload: Value,
-    /// As OpenCode takes it again, under the same id.
-    body: Value,
-}
-
-impl Held {
-    fn of(session: &str, waiting: &Value) -> Held {
-        let payload = waiting["payload"].clone();
-        let body = body(&waiting["id"], &payload);
-        Held { session: session.to_owned(), payload, body }
-    }
-
-    /// The row of the conversation.
-    pub fn shown(&self, held: bool) -> What {
-        let text = self.payload["text"].as_str().unwrap_or_default().to_owned();
-        What::Said { text, files: items::files(&self.payload), queued: true, held }
-    }
-}
-
-/// Takes what waits in a stopped conversation out of OpenCode's queue.
-pub async fn hold(api: Api, shared: Arc<Shared>, session: String) {
+/// Takes what waits out of OpenCode's queue. Left there, it would go out with whatever is said
+/// next. `ids` are those that waited when the stop came.
+pub async fn hold(cx: Cx, api: Api, shared: Arc<Shared>, session: String, ids: Vec<String>) {
     let path = format!("/api/session/{session}/inbox");
     let Ok(inbox) = api.search(&path, &[]).await else { return };
-    for waiting in inbox.iter().filter(|one| one["type"] == "user" && one["delivery"] == "queue") {
-        let Some(id) = waiting["id"].as_str() else { continue };
-        // Kept before it is taken out: the event that says so may be here before the answer.
-        shared.state().held.insert(id.to_owned(), Held::of(&session, waiting));
-        let deleted = api.delete(&format!("{path}/{id}")).await;
-        if deleted.is_err_and(|refused| !refused.unsure) {
-            shared.state().held.remove(id);
+    for id in ids {
+        let Some(waiting) = inbox.iter().find(|one| one["id"] == id.as_str()) else {
+            // It has been taken, which wins when we hear of it, or it never got there.
+            cx.hold(&id);
+            continue;
+        };
+        // With the bytes that the queue has: the file may be another by the time it goes out.
+        let payload = &waiting["payload"];
+        let files = super::items::files(payload);
+        let text = payload["text"].as_str().unwrap_or_default().to_owned();
+        let send = self::body(&waiting["id"], payload);
+        cx.queue(&id, Queued { conversation: session.clone(), text, files, send });
+        // Told before: the event that says it is gone may be here before the answer.
+        shared.state().taking.insert(id.clone(), false);
+        match api.delete(&format!("{path}/{id}")).await {
+            Ok(_) => confirmed(&cx, &shared, &id),
+            // OpenCode has started on it.
+            Err(refused) if !refused.unsure => {
+                shared.state().taking.remove(&id);
+            }
+            // Its event will tell.
+            Err(_) => {}
         }
+    }
+}
+
+/// OpenCode says that a message which we took out is gone, and only then is it held.
+pub fn confirmed(cx: &Cx, shared: &Shared, id: &str) {
+    let first =
+        shared.state().taking.get_mut(id).is_some_and(|held| !std::mem::replace(held, true));
+    if first {
+        cx.hold(id);
     }
 }
 
 /// "Send": it starts at once, or waits its turn if OpenCode works again by now.
 pub async fn send(cx: &Cx, shared: &Shared, id: &str) -> Got {
-    let Some(api) = shared.state().api.clone() else { return super::act::gone() };
-    let Some(held) = shared.state().held.remove(id) else {
-        return no(Why::NothingThere, "That message isn't waiting any more.");
+    let (api, session) = {
+        let state = shared.state();
+        (state.api.clone(), state.next.clone().or_else(|| state.session.clone()))
     };
-    // Before it is sent: what OpenCode says next about it has to come after this.
-    cx.put(id.to_owned(), held.shown(false));
-    let path = format!("/api/session/{}/prompt", held.session);
-    // Sending the same id twice does nothing, so one that may have arrived can be held again.
-    match api.post(&path, &held.body).await {
+    let Some(api) = api else { return super::act::gone() };
+    let Some(session) = session else {
+        return no(Why::NotNow, "Open the conversation that it was written in first.");
+    };
+    let message = match cx.claim(id, &session) {
+        Ok(message) => message,
+        Err(not_now) => return not_now,
+    };
+    let path = format!("/api/session/{session}/prompt");
+    match api.post(&path, &message.send).await {
         Ok(_) => Got::Done,
+        // OpenCode may have it all the same, so then it stays as one that waits.
         Err(refused) => {
-            cx.put(id.to_owned(), held.shown(true));
-            shared.state().held.insert(id.to_owned(), held);
+            if !refused.unsure {
+                cx.hold(id);
+            }
             super::act::failed(refused)
         }
     }
-}
-
-/// "Delete".
-pub fn delete(cx: &Cx, shared: &Shared, id: &str) -> Got {
-    if shared.state().held.remove(id).is_some() {
-        let text = "A queued message was deleted.".to_owned();
-        cx.put(id.to_owned(), What::Note { text, bad: false });
-    }
-    Got::Done
 }
 
 /// What the queue holds, as a prompt takes it. It refuses a field that it doesn't know.
@@ -91,11 +90,14 @@ fn body(id: &Value, payload: &Value) -> Value {
     };
     let files = payload["files"].as_array().into_iter().flatten().map(|file| {
         let mut taken = only(file, &["name", "mention"]);
-        // The queue has the file's bytes. One that came from a file goes by its name again.
-        let uri = file["source"]["uri"].as_str().map(str::to_owned).unwrap_or_else(|| {
-            let mime = file["mime"].as_str().unwrap_or("application/octet-stream");
-            format!("data:{mime};base64,{}", file["data"].as_str().unwrap_or_default())
-        });
+        // The bytes that the queue has, before the file that they came from.
+        let uri = match file["data"].as_str() {
+            Some(data) => {
+                let mime = file["mime"].as_str().unwrap_or("application/octet-stream");
+                format!("data:{mime};base64,{data}")
+            }
+            None => file["source"]["uri"].as_str().unwrap_or_default().to_owned(),
+        };
         taken.insert("uri".to_owned(), uri.into());
         Value::Object(taken)
     });
@@ -119,13 +121,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_file_that_the_queue_holds_as_bytes_is_given_as_a_file_again() {
+    fn what_the_queue_holds_as_bytes_goes_out_as_those_bytes() {
         let payload = json!({ "text": "look", "files": [
             { "data": "YQ==", "mime": "text/plain", "name": "a", "source": { "uri": "file:///a" } },
-            { "data": "YQ==", "mime": "image/png" },
+            { "mime": "image/png", "source": { "uri": "file:///b" } },
         ] });
         let body = body(&"msg_1".into(), &payload);
-        assert_eq!(body["files"][0], json!({ "uri": "file:///a", "name": "a" }));
-        assert_eq!(body["files"][1], json!({ "uri": "data:image/png;base64,YQ==" }));
+        assert_eq!(body["files"][0], json!({ "uri": "data:text/plain;base64,YQ==", "name": "a" }));
+        assert_eq!(body["files"][1], json!({ "uri": "file:///b" }));
     }
 }

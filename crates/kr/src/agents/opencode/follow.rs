@@ -494,6 +494,10 @@ impl Follow {
             if let What::Wrote { text, .. } = &shown.what {
                 self.words = items::line(text, 120);
             }
+            // What a phone wrote says what the phone wrote, not what OpenCode made of it.
+            if matches!(shown.what, What::Said { .. }) && self.cx.took(&shown.id) {
+                continue;
+            }
             if held[number] || newest.is_none_or(|newest| number > newest) {
                 self.put_at(shown, at);
             }
@@ -507,15 +511,6 @@ impl Follow {
             if let Some(id) = waiting["id"].as_str() {
                 self.said(id, &waiting["payload"], waiting["delivery"] == "queue");
             }
-        }
-        // What a stop held back isn't in OpenCode any more.
-        let held: Vec<(String, What)> = {
-            let state = self.shared.state();
-            let of_this = state.held.iter().filter(|(_, held)| held.session == session);
-            of_this.map(|(id, held)| (id.clone(), held.shown(true))).collect()
-        };
-        for (id, what) in held {
-            self.cx.put(id, what);
         }
         self.replay(session);
         self.publish();
@@ -593,8 +588,14 @@ impl Follow {
         if self.shared.state().replacing.remove(session) {
             return;
         }
-        if let Some(api) = self.api.clone() {
-            self.tasks.spawn(held::hold(api, self.shared.clone(), session.to_owned()));
+        // An app from before shows a held message as one that waits, with no way to send it.
+        if !self.cx.shows_held() {
+            return;
+        }
+        let ids = self.cx.queued(session);
+        if let Some(api) = self.api.clone().filter(|_| !ids.is_empty()) {
+            let (cx, shared) = (self.cx.clone(), self.shared.clone());
+            self.tasks.spawn(held::hold(cx, api, shared, session.to_owned(), ids));
         }
     }
 
@@ -627,10 +628,11 @@ impl Follow {
         let shown = self.shared.state().session.as_deref() == Some(session);
         self.turns.folder = self.folder();
         match kind {
-            "session.execution.started" => {
+            "session.execution.interrupted" => self.stopped(session),
+            // A stop that "Interrupt and send" asked for is over with the turn, however it ended.
+            _ if kind.starts_with("session.execution.") => {
                 self.shared.state().replacing.remove(session);
             }
-            "session.execution.interrupted" => self.stopped(session),
             _ => {}
         }
         if self.turns.event(kind, data) {
@@ -671,18 +673,22 @@ impl Follow {
             }
             "session.inbox.delivered" => {
                 let id = data["inboxID"].as_str().unwrap_or_default();
-                self.shared.state().held.remove(id);
-                if let Some(What::Said { text, files, .. }) = self.queued.remove(id) {
+                self.shared.state().taking.remove(id);
+                let waited = self.queued.remove(id);
+                // A phone's message is shown as the phone wrote it.
+                if !self.cx.took(id)
+                    && let Some(What::Said { text, files, .. }) = waited
+                {
                     self.cx.put(id, What::Said { text, files, queued: false, held: false });
                 }
             }
             "session.inbox.cancelled" => {
                 let id = data["inboxID"].as_str().unwrap_or_default();
-                let held = self.shared.state().held.get(id).map(|held| held.shown(true));
-                if let Some(what) = held {
-                    self.queued.remove(id);
-                    self.cx.put(id, what);
-                } else if self.queued.remove(id).is_some() {
+                let waited = self.queued.remove(id).is_some();
+                if self.shared.state().taking.contains_key(id) {
+                    held::confirmed(&self.cx, &self.shared, id);
+                    self.shared.state().taking.remove(id);
+                } else if waited {
                     let text = "A queued message was taken back.".to_owned();
                     self.cx.put(id, What::Note { text, bad: false });
                 }

@@ -5,13 +5,15 @@
 
 use super::api::{Api, Refused};
 use super::held;
+use super::items;
 use super::link::Down;
 use super::shared::Shared;
 use crate::agents::no;
-use crate::hub::{Cx, now};
+use crate::hub::{Cx, Queued, now};
 use kr_wire::{Got, When, Why};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Somebody who typed into OpenCode this recently is at the desk, and may have a draft there.
 const AT_DESK: u64 = 2 * 60 * 1000;
@@ -213,20 +215,48 @@ async fn send(cx: &Cx, shared: &Shared, mut body: Value, when: When) -> Got {
     if when == When::Now {
         shared.replaces(&session);
         if let Err(refused) = stop(&api, &session).await {
+            // Nothing is stopped, so the next stop holds what waits as any other does.
+            shared.state().replacing.remove(&session);
             return no(Why::Other, &refused.words);
         }
     }
     body["delivery"] = if when == When::Queue { "queue" } else { "steer" }.into();
-    got(api.post(&format!("/api/session/{session}/prompt"), &body).await)
+    let path = format!("/api/session/{session}/prompt");
+    if when != When::Queue {
+        return got(api.post(&path, &body).await);
+    }
+    // One that may wait is remembered before OpenCode has it, as it may take it up before it
+    // answers: a stop can then hold it, and its row says what was written.
+    let id = message_id();
+    body["id"] = id.clone().into();
+    let text = body["text"].as_str().unwrap_or_default().to_owned();
+    let files = items::files(&body);
+    cx.queue(&id, Queued { conversation: session, text, files, send: body.clone() });
+    let made = api.post(&path, &body).await;
+    if made.as_ref().is_err_and(|refused| !refused.unsure) {
+        cx.forget(&id);
+    }
+    got(made)
+}
+
+/// An id in the shape of OpenCode's own, which sort by when they were made.
+fn message_id() -> String {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let count = LAST.fetch_add(1, Ordering::Relaxed);
+    let time = now().wrapping_mul(0x1000).wrapping_add(count % 0x1000);
+    format!(
+        "msg_{:012x}kr{:08x}{:04x}",
+        time & 0xffff_ffff_ffff,
+        std::process::id(),
+        count & 0xffff
+    )
 }
 
 /// A button of the palette.
 pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -> Got {
-    // The buttons of a message that a stop held back.
-    match command {
-        "held/send" => return held::send(cx, shared, value.unwrap_or_default()).await,
-        "held/delete" => return held::delete(cx, shared, value.unwrap_or_default()),
-        _ => {}
+    // A message that a stop held back. The hub deletes one itself.
+    if command == "held/send" {
+        return held::send(cx, shared, value.unwrap_or_default()).await;
     }
     // Also while the server can't be reached: leaving doesn't need it.
     if command == "opencode/quit" {
