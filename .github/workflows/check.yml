@@ -68,6 +68,12 @@ jobs:
         run: cargo fmt --all --check
       - if: matrix.do == 'lint'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The module that the engine's tests run is a workspace of its own.
+      - if: matrix.do == 'lint' && runner.os == 'Linux'
+        working-directory: crates/kr-engine/tests/hostile
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
       # A test follows the account's own shell, which on a person's Mac is zsh.
       - if: runner.os == 'macOS'
         run: sudo chsh -s /bin/zsh "$USER"
