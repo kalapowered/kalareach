@@ -2503,6 +2503,41 @@ impl Shell {
     }
 }
 
+/// The first line of a message may start a program that reads. The second is a command as well, and
+/// nothing for that program.
+#[tokio::test(flavor = "multi_thread")]
+async fn both_lines_of_a_waiting_message_go_to_the_shell() {
+    both_lines(false).await;
+    // A shell that was opened before an update keeps the lines that it was started with.
+    both_lines(true).await;
+}
+
+async fn both_lines(before: bool) {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    for name in ["marks.zsh", "marks.bash", "marks.fish"].iter().filter(|_| before) {
+        let file = machine.home.join(name);
+        let lines = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, lines.replace(";aside=1", "")).unwrap();
+    }
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    for at in 0..8 {
+        let busy = format!("sleep 2.{at}");
+        shell.begin(&busy).await;
+        let (out, second) = (format!("out-{at}"), format!("second-{at}"));
+        shell.say(&format!("cat > {out}\ntouch {second}"), Vec::new());
+        let work = machine.home.join("work");
+        wait("cat runs", || work.join(&out).exists().then_some(())).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(std::fs::read_to_string(work.join(&out)).unwrap(), "", "try {at}");
+        shell.press("ctrl+d");
+        wait("the second line", || work.join(&second).exists().then_some(())).await;
+        shell.back().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 /// Somebody has typed half a line in the terminal while a command runs. A line from the phone is
 /// one of its own.
 #[tokio::test(flavor = "multi_thread")]

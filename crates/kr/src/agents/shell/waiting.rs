@@ -268,6 +268,16 @@ impl Shell {
         }
     }
 
+    /// When `type_waiting` may type a line although nothing is printed until then.
+    pub fn types_at(&self, cx: &Cx) -> Option<Instant> {
+        let since = match &self.unrun {
+            Some(line) => line.more.then_some(line.since)?,
+            None => self.waiting.prompted?,
+        };
+        let at = since + LATE_EDITOR;
+        (at > Instant::now() && self.waits_for_prompt(cx)).then_some(at)
+    }
+
     /// Types the first line that waits, if the shell is at its prompt and reads.
     pub async fn type_waiting(&mut self, cx: &Cx) {
         // A line that goes on by design brings no prompt: the next one is its rest.
@@ -284,6 +294,13 @@ impl Shell {
         let Some(id) = cx.queued(SHELL_LINES).into_iter().next() else { return };
         let Some(message) = cx.waiting(&id) else { return };
         let Line { id, text, files } = line(id, &message);
+        // zsh says that it reads and only then turns on bracketed paste, without which the first
+        // of two lines runs at once and its program gets the second. A shell that answers the key
+        // reads by then: remove this with `asides`.
+        let old = self.asides == Some(false);
+        if old && !self.paste && !late && !goes_on && text.contains('\n') {
+            return;
+        }
         // As any line at the prompt: what reads there is the shell that drew it.
         self.type_at_prompt(cx, Typing { text, files, of: Of::Row(id), own: false }).await;
     }

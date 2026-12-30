@@ -803,9 +803,9 @@ impl Task {
         loop {
             self.stopped();
             self.type_waiting().await;
-            let answers_by = match &self.shell {
-                Front::Shell(shell) => shell.answers_by(),
-                _ => None,
+            let (answers_by, types_at) = match &self.shell {
+                Front::Shell(shell) => (shell.answers_by(), shell.types_at(&self.cx)),
+                _ => (None, None),
             };
             tokio::select! {
                 news = self.news.recv() => match news {
@@ -860,6 +860,7 @@ impl Task {
                 () = at(self.startup_at) => self.start_program().await,
                 // `type_waiting` goes on with it.
                 () = at(answers_by) => {}
+                () = at(types_at) => {}
             }
         }
     }
