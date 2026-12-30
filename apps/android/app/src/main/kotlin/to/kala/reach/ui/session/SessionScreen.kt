@@ -80,6 +80,7 @@ import to.kala.reach.ui.terminal.TerminalPane
 import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
+import uniffi.kr_wire.SessionState
 import uniffi.kr_wire.What
 
 private class OpenSession(val commands: Commands) : ViewModel()
@@ -249,8 +250,12 @@ private fun TopBar(
                     val s = model.session(other) ?: continue
                     DropdownMenuItem(
                         text = {
-                            Column {
+                            Column(Modifier.padding(vertical = 4.dp)) {
                                 Text(Words.name(res, s), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                // Tells idle shells apart, as in the list.
+                                if (s.state is SessionState.Idle && s.detail.isNotBlank()) {
+                                    Text(s.detail, style = Type.caption, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                                 Text(
                                     model.card(other.machine)?.machine.let {
                                         Words.place(s.folder, it?.home.orEmpty()) + " · " + it?.name.orEmpty()
