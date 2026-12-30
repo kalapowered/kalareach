@@ -76,6 +76,21 @@ pub fn stand_ins() -> Vec<String> {
     all().iter().filter_map(rules).filter(here).map(|rules| rules.command).collect()
 }
 
+/// For the shells' scripts: the commands that some variables are hidden from, and these as
+/// `NAME=value`, with nothing for the value if one is taken away.
+pub fn hides() -> Vec<String> {
+    let root = paths::root().to_string_lossy().into_owned();
+    let (mut commands, mut sets) = (Vec::new(), BTreeSet::new());
+    for plugin in all().iter().filter(|plugin| !plugin.session.hide.is_empty()) {
+        commands.extend(plugin.program.commands.iter().cloned());
+        for (name, value) in &plugin.session.hide {
+            let value = value.replace("{none}", "").replace("{root}", &root);
+            sets.insert(format!("{name}={value}"));
+        }
+    }
+    commands.into_iter().chain(sets).collect()
+}
+
 /// `kr <word>` runs this program with `kr` in its place.
 pub fn stands_in(word: &str) -> bool {
     let is_it = |rules: &StandInRules| rules.command == word && !rules.only_env;

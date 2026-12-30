@@ -126,7 +126,7 @@ fn left_alone() -> bool {
         || crate::system::in_a_panel()
 }
 
-/// The same as in `shell/scripts/join.ps1`.
+/// The same as in the `join.ps1` of PowerShell's plugin.
 #[cfg(windows)]
 fn left_alone() -> bool {
     let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());

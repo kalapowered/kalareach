@@ -34,7 +34,7 @@ pub fn session() -> anyhow::Result<()> {
     }
     let windows =
         std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
-    let cmd = windows.join(r"System32\cmd.exe");
+    let shell = system::tools::command_line();
     let home = paths::root();
     let mut env: Vec<(OsString, OsString)> = ["SystemRoot", "SystemDrive", "TEMP", "TMP"]
         .into_iter()
@@ -44,7 +44,7 @@ pub fn session() -> anyhow::Result<()> {
     let session = hold::new_id();
     let start = Start {
         login: false,
-        ..Start::new(&session, paths::session_socket(&session), cmd, home, env)
+        ..Start::new(&session, paths::session_socket(&session), shell, home, env)
     };
     deadline(paths::session_socket(&session));
     hold::start(&start).context("no holder")?;

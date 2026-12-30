@@ -299,9 +299,9 @@ pub fn parent_shell() -> Option<PathBuf> {
     Shell::called(name).and_then(|_| exe(parent))
 }
 
-/// The person's own shell. Windows has no record of one, so it is PowerShell.
+/// The person's own shell.
 pub fn login_shell() -> PathBuf {
-    kr_hold::windows::powershell()
+    crate::shells::own()
 }
 
 /// The variables that a new terminal window would have, as the registry has them now.

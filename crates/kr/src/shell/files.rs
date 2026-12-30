@@ -4,6 +4,7 @@
 
 use super::system;
 use crate::paths;
+use crate::plugins;
 use crate::shells::Shell;
 use std::fs;
 use std::io;
@@ -26,8 +27,6 @@ pub fn write_files() -> io::Result<()> {
             set.push((root.join(&file.path), format!("{mark}{text}")));
         }
     }
-    #[cfg(windows)]
-    set.extend(system::scripts(&root));
     put(&set)?;
     system::shims(&root.join("shims"))
 }
@@ -38,10 +37,18 @@ fn filled(shell: &Shell, script: &str, root: &Path, kr: &Path) -> io::Result<Str
     let mut text = script.to_owned();
     for (name, path) in [("{root}", root), ("{kr}", kr), ("{bin}", bin)] {
         if text.contains(name) {
-            text = text.replace(name, &system::word(shell, path)?);
+            text = text.replace(name, &word(shell, &super::start::text(path)?)?);
         }
     }
+    if text.contains("{hides}") {
+        let words = plugins::hides().iter().map(|one| word(shell, one)).collect::<io::Result<_>>();
+        text = text.replace("{hides}", &Vec::join(&words?, " "));
+    }
     Ok(text)
+}
+
+fn word(shell: &Shell, text: &str) -> io::Result<String> {
+    shell.quote(text).ok_or_else(|| super::start::no_answer(shell))
 }
 
 /// Writes what is new beside what is there, and then puts all of it in place at once, because

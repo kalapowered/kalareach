@@ -90,11 +90,9 @@ impl Start {
 
 /// What the shell's plugin says of its start files, and of what tells that a person uses it.
 fn ask(shell: &Shell) -> io::Result<(Vec<StartFile>, Vec<String>)> {
-    #[cfg(windows)]
-    if let Some(files) = system::start_files(shell)? {
-        return Ok((files, Vec::new()));
-    }
     let mut folders = BTreeMap::new();
+    #[cfg(windows)]
+    folders.insert("documents".to_owned(), text(&system::documents()?)?);
     for (name, folder) in [("home", paths::home()), ("root", paths::root())] {
         folders.insert(name.to_owned(), text(&folder)?);
     }

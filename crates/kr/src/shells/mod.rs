@@ -5,6 +5,9 @@
 //! are pure, words in and words out, and none is asked for between a check of the terminal and the
 //! keys that follow it. Where one fails, nothing is typed.
 
+#[cfg(windows)]
+mod place;
+
 pub use kr_plugin_api::call::Words;
 pub use kr_plugin_api::manifest::{Marks, Shell as Facts};
 
@@ -16,7 +19,12 @@ use kr_plugin_api::call::{Alias, Answer, Call, Launch, StartFile};
 use kr_plugin_api::manifest::OwnFile;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
+
+#[cfg(windows)]
+pub use place::own;
 
 /// What a line would run.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -100,6 +108,12 @@ impl Shell {
     /// that we have no code for, and they have nothing else in common.
     pub fn id(&self) -> &str {
         self.with_code().map_or(&self.kind, |plugin| &plugin.id)
+    }
+
+    /// Where its program is.
+    #[cfg(windows)]
+    pub fn program(&self) -> Option<PathBuf> {
+        place::find(self.facts().kinds.iter().find(|kind| kind.name == self.kind)?)
     }
 
     /// The name of its program.

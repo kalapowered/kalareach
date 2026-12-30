@@ -69,8 +69,10 @@ do {{
     );
     let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let script = BASE64.encode(&utf16);
-    let powershell = windows(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")?;
-    held(powershell, &["-NoProfile", "-NonInteractive", "-EncodedCommand", &script])
+    held(
+        windows(super::tools::SCRIPTS)?,
+        &["-NoProfile", "-NonInteractive", "-EncodedCommand", &script],
+    )
 }
 
 /// Has Windows start this system and `kr` in it when the person signs in, so that the phone reaches

@@ -2,7 +2,7 @@
 
 //! What setup changes outside its own folder: the start files that have our lines, folders that it
 //! had to make for them and for the service, on Linux that services keep running after logout, and
-//! on Windows the entry in PATH and that PowerShell runs scripts. It is written down, so that
+//! on Windows the entry in PATH and what the check of a shell changed. It is written down, so that
 //! uninstall can put it back.
 
 use crate::paths;
@@ -14,8 +14,8 @@ use std::process::{Command, Stdio};
 /// In the line of a folder otherwise.
 const LINGER: &str = "linger";
 const PATH: &str = "path";
-/// In front of the PowerShell whose execution policy it is.
-const POLICY: &str = "policy ";
+/// In front of the shell whose check changed something.
+const CHECK: &str = "policy ";
 /// In front of a start file that has our lines.
 const LINES: &str = "lines ";
 
@@ -87,10 +87,10 @@ pub fn note_path() {
     note(PATH);
 }
 
-/// Call if setup is what lets this PowerShell run scripts.
+/// Call if the check of this shell changed something.
 #[cfg(windows)]
-pub fn note_policy(program: &Path) {
-    note(&format!("{POLICY}{}", program.display()));
+pub fn note_check(program: &Path) {
+    note(&format!("{CHECK}{}", program.display()));
 }
 
 fn note(what: &str) {
@@ -121,12 +121,12 @@ pub fn undo(said: &str) {
         let _ = super::windows::remove_from_path();
     }
     #[cfg(windows)]
-    for program in said.lines().filter_map(|line| line.strip_prefix(POLICY)) {
-        crate::shell::forget_policy(program.as_ref());
+    for program in said.lines().filter_map(|line| line.strip_prefix(CHECK)) {
+        crate::shell::undo_check(program.as_ref());
     }
     // The inner ones were listed last.
     let other = |line: &&str| {
-        [LINGER, PATH].contains(line) || line.starts_with(POLICY) || line.starts_with(LINES)
+        [LINGER, PATH].contains(line) || line.starts_with(CHECK) || line.starts_with(LINES)
     };
     for folder in said.lines().rev().filter(|line| !other(line)) {
         let _ = std::fs::remove_dir(folder);

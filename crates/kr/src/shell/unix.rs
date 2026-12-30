@@ -34,12 +34,6 @@ pub fn folder(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
-/// The path as one word of a script.
-pub fn word(shell: &Shell, path: &Path) -> io::Result<String> {
-    let path = super::start::text(path)?;
-    shell.quote(&path).ok_or_else(|| super::start::no_answer(shell))
-}
-
 /// Links that put `kr` in front of a program inside a session.
 pub fn shims(folder: &Path) -> io::Result<()> {
     for name in super::SHIMS {

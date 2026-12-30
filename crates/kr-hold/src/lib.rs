@@ -22,7 +22,7 @@ pub use start::{Start, Started};
 #[cfg(unix)]
 pub use unix::{User, forget_dead, parent, program, run, start, started, user};
 #[cfg(windows)]
-pub use windows::{User, run, start, started, user};
+pub use windows::{run, start, started};
 
 /// The version of `kr`, as a release names it.
 pub const VERSION: &str = match option_env!("KR_VERSION") {

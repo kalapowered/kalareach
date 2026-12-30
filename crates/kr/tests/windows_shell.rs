@@ -28,20 +28,27 @@ fn set_up(root: &Path) -> PathBuf {
     fs::create_dir_all(&folder).unwrap();
     fs::create_dir_all(root.join("bin")).unwrap();
     let scripts = [
-        ("start.ps1", include_str!("../src/shell/scripts/start.ps1")),
-        ("window.ps1", include_str!("../src/shell/scripts/window.ps1")),
-        ("join.ps1", include_str!("../src/shell/scripts/join.ps1")),
-        ("marks.ps1", include_str!("../src/shell/scripts/marks.ps1")),
+        ("start.ps1", include_str!("../../../plugins/powershell/scripts/start.ps1")),
+        ("window.ps1", include_str!("../../../plugins/powershell/scripts/window.ps1")),
+        ("join.ps1", include_str!("../../../plugins/powershell/scripts/join.ps1")),
+        ("marks.ps1", include_str!("../../../plugins/powershell/scripts/marks.ps1")),
     ];
+    let quote = |path: &str| format!("'{}'", path.replace('\'', "''"));
     for (name, script) in scripts {
-        let bin = root.join("bin");
-        let text = script
-            .replace("@BIN@", bin.to_str().unwrap())
-            .replace("@ROOT@", root.to_str().unwrap());
+        let text = filled(script, root, quote).replace("{hides}", "'agent' 'A_KEY=' 'A_FILE=none'");
         fs::write(folder.join(name), format!("\u{feff}{text}")).unwrap();
     }
     fs::copy(env!("CARGO_BIN_EXE_kr"), root.join(r"bin\kr.exe")).unwrap();
     folder.join("start.ps1")
+}
+
+/// The placeholders, as `kr` writes them into its scripts.
+fn filled(script: &str, root: &Path, quote: impl Fn(&str) -> String) -> String {
+    let bin = root.join("bin");
+    let places = [("{root}", root.to_owned()), ("{kr}", bin.join("kr.exe")), ("{bin}", bin)];
+    places.iter().fold(script.to_owned(), |text, (name, path)| {
+        text.replace(name, &quote(path.to_str().unwrap()))
+    })
 }
 
 /// What a phone gets of a session: its output, byte for byte.
@@ -165,6 +172,19 @@ fn check(shell: &Path) {
     phone.until(&format!("\x1b]133;D;0;aid={session}\x07"));
     assert!(phone.seen[..phone.matched].contains("half\r\n"), "{:?}", phone.seen);
 
+    // A program that its plugin hides a variable from doesn't get it, and the next prompt has it again.
+    let ready = format!("\x1b]133;B;aid={session};aside=1\x07");
+    phone.type_in(b"$env:A_KEY = 'k' + 'ey'\r");
+    phone.until(&ready);
+    phone.type_in(b"function agent { \"gets=$env:A_KEY,$env:A_FILE.\" }\r");
+    phone.until(&ready);
+    phone.type_in(b"agent\r");
+    phone.until("gets=,none.");
+    phone.until(&ready);
+    phone.type_in(b"\"then=$env:A_KEY,$([bool]$env:A_FILE).\"\r");
+    phone.until("then=key,False.");
+    phone.until(&ready);
+
     // The window ends as the shell in the session does.
     phone.type_in(b"exit 7\r");
     assert_eq!(window.ended(), 7);
@@ -284,8 +304,8 @@ fn a_git_bash_window_is_at_rest_from_its_first_prompt_on() {
     let machine = Machine::start();
     let root = machine.home.join(".kalareach");
     set_up(&root);
-    let (drive, path) = root.to_str().unwrap().split_once(":\\").unwrap();
-    let word = format!("/{}/{}", drive.to_lowercase(), path.replace('\\', "/"));
+    // As the plugin quotes a word: a backslash stands outside the quotes.
+    let quote = |path: &str| format!("'{}'", path.replace('\\', r"'\\'"));
     let scripts = [
         ("alone.sh", include_str!("../src/shell/scripts/alone.sh")),
         ("start.bash", include_str!("../../../plugins/bash/scripts/start.bash")),
@@ -293,13 +313,10 @@ fn a_git_bash_window_is_at_rest_from_its_first_prompt_on() {
         ("marks.bash", include_str!("../../../plugins/bash/scripts/marks.bash")),
     ];
     for (name, script) in scripts {
-        let text = script
-            .replace("{root}", &format!("'{word}'"))
-            .replace("{kr}", &format!("'{word}/bin/kr.exe'"))
-            .replace("{bin}", &format!("'{word}/bin'"));
-        fs::write(root.join("shell").join(name), text).unwrap();
+        fs::write(root.join("shell").join(name), filled(script, &root, quote)).unwrap();
     }
-    let profile = format!(". '{word}/shell/start.bash'\nPS1='$(sleep 1)in-$KR_SESSION\\$ '\n");
+    let start = quote(root.join(r"shell\start.bash").to_str().unwrap());
+    let profile = format!(". {start}\nPS1='$(sleep 1)in-$KR_SESSION\\$ '\n");
     fs::write(machine.home.join(".bash_profile"), profile).unwrap();
 
     let mut window = Terminal::open(&machine.home, &bash, &["--login", "-i"]);

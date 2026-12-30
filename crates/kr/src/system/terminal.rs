@@ -7,6 +7,8 @@
 use super::environment;
 use crate::agents::apps;
 use crate::paths;
+#[cfg(windows)]
+use crate::shells::Shell;
 use anyhow::bail;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -184,7 +186,7 @@ fn open_windows(kr: &Path, args: &[&str]) -> anyhow::Result<()> {
         let plain = |word: &str| word.replace(';', "\\;");
         let mut command = Command::new(wt);
         // Without a title of its own the tab is called by the path of kr.
-        command.args(["-w", "new", "new-tab", "--title", "PowerShell"]);
+        command.args(["-w", "new", "new-tab", "--title", Shell::login().name()]);
         command.arg(plain(&kr.to_string_lossy()));
         command.args(args.iter().map(|arg| plain(arg)));
         command.env_clear().envs(env.iter().cloned());
