@@ -1642,11 +1642,24 @@ fn a_conversation_goes_on_after_a_restart_of_the_computer() {
                 && session["detail"] == "Claude Code stopped: Now another"
                 && first["name"] == "Continue in Claude Code"
         };
-        until("it is there", || !windowed || session()["id"] == "window");
         until("it is back", || session()["id"].is_string());
-        // As a shell with our lines does.
-        let id = session()["id"].as_str().unwrap().to_owned();
-        home.type_into(&id, &format!("printf '\\033]133;A;aid={id}\\007'\r"));
+        // The restored one is on the list too for a moment, before the window's takes its place.
+        let id = if windowed {
+            "window".to_owned()
+        } else {
+            session()["id"].as_str().unwrap().to_owned()
+        };
+        let printed = || {
+            let mut socket = Socket::open(home);
+            let head = socket.ask(json!({ "to": "snapshot", "session": id }));
+            let mut screen = vec![0; head["len"].as_u64().unwrap() as usize];
+            socket.0.read_exact(&mut screen).unwrap();
+            String::from_utf8_lossy(&screen).into_owned()
+        };
+        // As a shell with our lines does. It can take seconds to start on a busy computer, and one
+        // that marks nothing shows its screen in the end.
+        home.type_into(&id, &format!("printf '\\033]133;A;aid={id}\\007mar''ked'\r"));
+        until("its mark", || printed().contains("marked"));
         until("it is offered", || offered() && status(home).len() == 1);
         assert_eq!(session()["line"], session()["detail"]);
         // Nobody has used it, and an update comes.
@@ -1667,13 +1680,6 @@ fn a_conversation_goes_on_after_a_restart_of_the_computer() {
         let run = json!({ "do": "run", "session": session["id"], "front": session["front"],
                           "command": "shell/continue" });
         assert_eq!(call(home, run, Some("continue"))["got"], "done");
-        let printed = || {
-            let mut socket = Socket::open(home);
-            let head = socket.ask(json!({ "to": "snapshot", "session": session["id"] }));
-            let mut screen = vec![0; head["len"].as_u64().unwrap() as usize];
-            socket.0.read_exact(&mut screen).unwrap();
-            String::from_utf8_lossy(&screen).into_owned()
-        };
         until("it is typed", || printed().contains("claude --resume conversation"));
     }
 }
