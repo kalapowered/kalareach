@@ -89,18 +89,55 @@ extension Real {
         shot("s15-picked")
     }
 
-    /// A web address on a full-screen program's screen opens with a tap. The folder also holds
-    /// `urls.txt`, which names a page that is served on the machine at port 8765.
+    /// A web address on a full-screen program's screen opens with a tap, also one that runs on into
+    /// the next row. A page is served on the machine at port 8765.
     func testAddressOnScreenOpens() throws {
         let folder = try desk()
-        say("less \(folder)/urls.txt")
-        let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'localhost:8765'")).firstMatch
-        XCTAssertTrue(line.waitForExistence(timeout: 20), "no address on the screen")
+        say("printf http://localhost:8765/%0100d/end 0 > \(folder)/far.txt && less \(folder)/far.txt")
+        let second = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '000/end'")).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 20), "no address on the screen")
         shot("s20-address")
-        line.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)).tap()
+        second.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: 40, dy: 0)).tap()
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20), "the page didn't open")
+        let whole = NSPredicate(format: "label CONTAINS 'localhost:8765/000' AND label CONTAINS '000/end'")
+        XCTAssertTrue(app.descendants(matching: .any).matching(whole).firstMatch.waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 3)
         shot("s21-page")
+    }
+
+    /// A menu that takes over from a screen whose cursor stood at the bottom, and that hides its own,
+    /// is in sight: the view doesn't stay down where the cursor was.
+    func testMenuShowsAfterACursorAtTheBottom() throws {
+        _ = try desk()
+        say("printf '\\033[?1049h'; seq 1 30; printf '> '; sleep 6; "
+            + "printf '\\033[?25l\\033[2J\\033[HUpdate now?\\r\\n1. Yes\\r\\n2. No\\033[32;1H'; sleep 30; "
+            + "printf '\\033[?25h\\033[?1049l'")
+        XCTAssertTrue(text(beginning: "30").waitForExistence(timeout: 20), "no first screen")
+        shot("s22-bottom")
+        let menu = text(beginning: "Update now?")
+        XCTAssertTrue(menu.waitForExistence(timeout: 20), "no menu")
+        Thread.sleep(forTimeInterval: 1)
+        shot("s23-menu")
+        XCTAssertTrue(menu.isHittable, "the menu is out of sight")
+    }
+
+    /// While a program has drawn nothing there is nothing to confirm, and the bar says that it waits.
+    /// A screen that stays empty is what the program shows, so the bar opens by itself.
+    func testNothingIsConfirmedBlind() throws {
+        _ = try desk()
+        say("printf '\\033[?1049h\\033[?25l'; sleep 60; printf '\\033[?25h\\033[?1049l'")
+        let waiting = app.textViews.matching(NSPredicate(format: "label == 'Waiting for the screen'")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 8), "the bar doesn't say that it waits")
+        tap("message-field")
+        app.typeText("y")
+        XCTAssertFalse(element("send").isEnabled)
+        XCTAssertFalse(element("command-screen/enter").exists)
+        shot("s24-blind")
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 20), "the bar stays shut")
+        XCTAssertTrue(element("command-screen/enter").waitForExistence(timeout: 5))
+        XCTAssertTrue(element("send").isEnabled)
+        shot("s25-open")
     }
 
     private func attachPhoto() {
