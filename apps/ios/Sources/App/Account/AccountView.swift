@@ -174,7 +174,7 @@ struct AccountView: View {
                         .accessibilityIdentifier("wait-to-be-added")
                 }
             } header: {
-                SectionTitle("Phones")
+                SectionTitle("Other phones")
             }
         }
         Section {

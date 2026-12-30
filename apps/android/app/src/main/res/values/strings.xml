@@ -370,7 +370,7 @@
     <string name="now_say_yes">Now say yes on %1$s</string>
     <string name="open_on_other_phone">Open KalaReach on your other phone</string>
     <string name="phone_joined">A new phone wants to join your account.</string>
-    <string name="phones">Phones</string>
+    <string name="phones">Other phones</string>
     <string name="reaching">Reaching %1$s</string>
     <string name="remove_from_account_note">It leaves your account and this phone.</string>
     <string name="remove_phone_note">It leaves your account, and your computers stop letting it in.</string>
