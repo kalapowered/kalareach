@@ -12,7 +12,8 @@ on:
       from:
         description: An older published version, to see it update itself. Empty for none.
 
-# One Mac at a time: GitHub gives us five at once, and `check` takes four of them.
+# One Mac at a time, and only while no `check` runs: that takes all five that GitHub gives us at
+# once.
 concurrency:
   group: one-mac-by-hand
   cancel-in-progress: false
