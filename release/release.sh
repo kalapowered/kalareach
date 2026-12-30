@@ -3,7 +3,7 @@
 #
 # Builds, signs, notarises and publishes one version of kr. It runs on a Mac that has the keys.
 #
-#   release/release.sh [--channel test|stable] [--windows <folder>] [--dry-run] [--unchecked] [<commit>]
+#   release/release.sh [--channel test|stable] [--dry-run] [--unchecked] [<commit>]
 #   release/release.sh --promote <version>     make a published test version the stable one
 #
 # <commit> is origin/main by default. It has to be on main, or be a fix: changes that main has,
@@ -16,7 +16,8 @@
 # Settings are in $KR_RELEASE_CONFIG (default ~/.config/kalareach-release.env), a bash file with:
 #   WORK                  folder for what comes out
 #   RELEASE_TARGET        where cargo builds on this Mac, or empty for $WORK/target
-#   BUILD_HOST            a Linux machine reached over ssh, for the Linux programs
+#   BUILD_HOST            a Linux machine reached over ssh, for the Linux programs. It runs both, so
+#                         one with x86_64 needs qemu-user for arm64
 #   BUILD_DIR             a folder of our own on it
 #   BUILD_SETUP           a command that makes cargo available there, or empty
 #   ZIG                   the zig program there, for static programs
@@ -29,8 +30,7 @@
 #   BUILD_WRAPPER         a command to put before a heavy local build, or empty
 #   MAC_CHECK_HOST        a Mac reached over ssh where the Mac programs check themselves, or empty
 #   WINDOWS_HOST          a Windows computer reached over ssh that builds kr.exe, or empty
-#                         (windows-host.sh says what else it takes); --windows goes before it, with
-#                         what build-windows.ps1 made with the same modules
+#                         (windows-host.sh says what else it takes)
 #   WINDOWS_SIGN_REPO     the repository on GitHub whose workflow signs kr.exe, or empty. Without
 #                         a signature kr.exe goes on the test channel only.
 
@@ -40,11 +40,10 @@ usage() { sed -n '/^#   release/,/^# number/p' "$0" | sed 's/^# \{0,1\}//'; exit
 say() { printf '\n== %s\n' "$*"; }
 die() { printf 'release: %s\n' "$*" >&2; exit 1; }
 
-channel=test windows='' dry_run='' unchecked='' promote='' commit=origin/main
+channel=test dry_run='' unchecked='' promote='' commit=origin/main
 while [ $# -gt 0 ]; do
     case $1 in
         --channel) channel=$2; shift ;;
-        --windows) windows=$2; shift ;;
         --dry-run) dry_run=1 ;;
         --unchecked) unchecked=1 ;;
         --promote) promote=$2; shift ;;
@@ -216,7 +215,7 @@ out=$WORK/$version
 # The programs as they came out of the build, before anything signed them, with their sums under a
 # line that says what they were built from.
 built=$out/built
-from="$commit ${windows:-${WINDOWS_HOST:-without Windows}}"
+from="$commit ${WINDOWS_HOST:-without Windows}"
 reuse=''
 if [ "$(head -n 1 "$built/sums" 2>/dev/null)" = "$from" ] &&
     (cd "$built" && tail -n +2 sums | shasum -a 256 -c --status); then
@@ -292,24 +291,30 @@ export RUSTFLAGS="\$remap --remap-path-prefix=\${CARGO_HOME:-\$HOME/.cargo}=/car
 export CFLAGS="-ffile-prefix-map=$BUILD_DIR/src=/kr -ffile-prefix-map=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
 cargo zigbuild --release --locked -p kr --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
 EOF
-    # shellcheck disable=SC2087
-    is_whole linux-x86_64 "$(ssh "$BUILD_HOST" bash -s <<EOF
+    for cpu in x86_64 aarch64; do
+        # shellcheck disable=SC2087
+        said=$(ssh "$BUILD_HOST" bash -s <<EOF
 set -euo pipefail
 export HOME=\$(mktemp -d) KR_HOME=
 trap 'rm -rf "\${HOME:?}"' EXIT
 KR_HOME=\$HOME/kr
-program='$BUILD_DIR/target/x86_64-unknown-linux-musl/release/kr'
+program='$BUILD_DIR/target/$cpu-unknown-linux-musl/release/kr'
 "\$program" plugins --hashes
 "\$program" selftest | tail -1
 EOF
-    )"
-    scp -q "$BUILD_HOST:$BUILD_DIR/target/x86_64-unknown-linux-musl/release/kr" "$out/bin/linux-x86_64"
-    scp -q "$BUILD_HOST:$BUILD_DIR/target/aarch64-unknown-linux-musl/release/kr" "$out/bin/linux-aarch64"
-    if [ -z "$windows" ] && [ -n "${WINDOWS_HOST:-}" ]; then
+        ) || die "the program for linux-$cpu fails its own check, or $BUILD_HOST can't run it: $(tail -1 <<<"$said")"
+        is_whole "linux-$cpu" "$said"
+        scp -q "$BUILD_HOST:$BUILD_DIR/target/$cpu-unknown-linux-musl/release/kr" "$out/bin/linux-$cpu"
+    done
+    if [ -n "${WINDOWS_HOST:-}" ]; then
         say "Building for Windows"
-        windows=$out/windows
         export WINDOWS_HOST WINDOWS_DIR WINDOWS_SETUP WINDOWS_PAUSE
-        KR_PLUGINS=$out/plugins "$repo/release/windows-host.sh" "$commit" "$version" "$windows"
+        KR_PLUGINS=$out/plugins "$repo/release/windows-host.sh" "$commit" "$version" "$out/windows"
+        cp "$out/windows/kr.exe" "$out/bin/windows-x86_64"
+        # Its first line says which kr.exe the rest is about.
+        [ "$(head -1 "$out/windows/said")" = "$(sha256 "$out/bin/windows-x86_64")  kr.exe" ] ||
+            die "what the Windows computer says is about another kr.exe"
+        is_whole windows-x86_64 "$(tail -n +2 "$out/windows/said")"
     fi
 }
 
@@ -318,13 +323,6 @@ if [ -n "$reuse" ]; then
     cp "$built"/*-* "$out/bin/"
 else
     build
-fi
-if [ -n "$windows" ]; then
-    cp "$windows/kr.exe" "$out/bin/windows-x86_64"
-    # Its first line says which kr.exe the rest is about.
-    [ "$(head -1 "$windows/said")" = "$(sha256 "$windows/kr.exe")  kr.exe" ] ||
-        die "$windows/said is about another kr.exe"
-    is_whole windows-x86_64 "$(tail -n +2 "$windows/said")"
 fi
 
 say "Checking that no folder of a build machine is in them"
