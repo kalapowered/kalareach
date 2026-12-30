@@ -69,6 +69,11 @@ pub fn plain(name: &str) -> &str {
     }
 }
 
+/// The program that a person means by this word, which can be a path.
+pub fn meant(word: &str) -> &str {
+    plain(base(word))
+}
+
 fn base(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }

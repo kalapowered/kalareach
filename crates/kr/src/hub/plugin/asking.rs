@@ -257,7 +257,15 @@ impl Follower {
 
     /// What became of the answer of a phone.
     pub(super) fn answered(self: &Arc<Self>, ask: &str, how: Taken) {
-        let Some(mut open) = self.state().asks.remove(ask) else { return };
+        let mut open = {
+            // One that reads differently by now is another ask, which nobody has answered.
+            let mut state = self.state();
+            if state.asks.get(ask).is_none_or(|open| open.reply.is_none()) {
+                return;
+            }
+            let Some(open) = state.asks.remove(ask) else { return };
+            open
+        };
         let Some((reply, _)) = open.reply.take() else { return };
         match how {
             // It can be answered once more, and whoever looks at it reads why.

@@ -8,6 +8,7 @@ import json, os, select, subprocess, sys, termios, time, tty
 home = os.path.expanduser("~/.small")
 os.makedirs(home, exist_ok=True)
 said = 0
+servers = []
 
 
 def write(text):
@@ -23,8 +24,8 @@ def show(row):
     sys.stdout.flush()
 
 
-def ask(command):
-    event = json.dumps({"hook_event_name": "Ask", "command": command}).encode()
+def ask(**about):
+    event = json.dumps({"hook_event_name": "Ask", **about}).encode()
     hook = [os.environ["KR"], "hook", "small"]
     said = subprocess.run(hook, input=event, stdout=subprocess.PIPE).stdout
     return said and json.loads(said)["allow"]
@@ -33,8 +34,25 @@ def ask(command):
 def works(words):
     show("* working")
     if words.startswith("run "):
-        allowed = ask(words[4:])
+        allowed = ask(command=words[4:])
         write({True: "ran it", False: "didn't run it", b"": "nobody said"}[allowed])
+    elif words == "edit":
+        path = os.path.abspath("tea.txt")
+        allowed = ask(path=path, old="black", new="green")
+        write("edited" if allowed else "didn't edit")
+    elif words == "choose":
+        drawn = "Which tea?\r\n  black\r\n  green"
+        show(drawn)
+        typed = b""
+        while not typed.endswith(b"\r"):
+            typed += os.read(0, 100)
+        write("chose with " + repr(typed))
+    elif words == "serve":
+        # What listens is a program of its own, as with every server of a project.
+        listens = "import socket, time; s = socket.create_server(('127.0.0.1', 0)); time.sleep(60)"
+        servers.append(subprocess.Popen([sys.executable, "-c", listens]))
+        time.sleep(1)
+        write("serving")
     elif words == "wait":
         until = time.time() + 20
         while time.time() < until:
@@ -50,6 +68,8 @@ before = termios.tcgetattr(0)
 tty.setraw(0)
 try:
     words = b""
+    if len(sys.argv) > 1:
+        write("opened " + sys.argv[1])
     show(">")
     while True:
         words += os.read(0, 1000)
@@ -60,5 +80,7 @@ try:
             words = b""
         show("> " + words.decode() if words else ">")
 finally:
+    for server in servers:
+        server.kill()
     termios.tcsetattr(0, termios.TCSADRAIN, before)
     print()

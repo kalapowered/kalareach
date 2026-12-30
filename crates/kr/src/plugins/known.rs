@@ -5,7 +5,7 @@
 
 use super::args::{Args, hold, holds};
 use super::{Plugin, all, for_command};
-use crate::system::{Program, own_args, plain_name, program_name};
+use crate::system::{Program, own_args, plain_name, program_meant, program_name};
 use kr_plugin_api::manifest::{Role, When};
 use std::path::Path;
 use std::sync::Arc;
@@ -73,7 +73,7 @@ pub fn stays(program: &Program) -> bool {
 /// The program that these words start, if it takes seconds until it takes any.
 pub fn slow(command: &[String]) -> Option<Arc<Plugin>> {
     let (first, rest) = command.split_first()?;
-    let name = plain_name(first);
+    let name = program_meant(first);
     for_command(name).filter(|one| one.program.slow && with_args(Does::Stay, name, rest))
 }
 

@@ -52,7 +52,7 @@ impl Follower {
         let starts = self.cx.hub.live(&self.cx.session, |live| live.starts.clone())?;
         let word = starts.split_once(' ').is_none().then_some(starts)?;
         let commands = &self.module.manifest.program.commands;
-        (shells::plain(&word) && commands.iter().any(|name| *name == system::plain_name(&word)))
+        (shells::plain(&word) && commands.iter().any(|name| *name == system::program_meant(&word)))
             .then_some(word)
     }
 

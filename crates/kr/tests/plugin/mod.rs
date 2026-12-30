@@ -46,6 +46,19 @@ impl Shell {
         self.items().iter().filter(|item| is(item)).count()
     }
 
+    fn questions(&self) -> Vec<kr_wire::Ask> {
+        let cards = self.phone.cards.lock().unwrap();
+        cards.iter().flat_map(|card| card.asks.clone()).collect()
+    }
+
+    fn diff(&self, id: &str) -> String {
+        let ask = self.questions().into_iter().find(|ask| ask.id == id);
+        match ask.map(|ask| ask.what) {
+            Some(AskWhat::Permission { diff, .. }) => diff.unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
     /// The question that waits on the phone, by its command.
     async fn asked(&self, command: &str) -> String {
         wait(command, || {
@@ -119,4 +132,68 @@ async fn a_module_follows_its_program() {
     machine.restart();
     shell.say("still there", Vec::new());
     shell.wrote("you said still there").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_asks_about_files_and_starts_its_program_again() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+
+    // A yes is for what was shown: the whole line, as it is in the file then.
+    let tea = machine.home.join("work/tea.txt");
+    std::fs::write(&tea, "a cup of black tea\n").unwrap();
+    shell.say("edit", Vec::new());
+    let path = tea.canonicalize().unwrap().display().to_string();
+    let first = shell.asked(&path).await;
+    assert_eq!(shell.diff(&first), "-a cup of black tea\n+a cup of green tea\n");
+    std::fs::write(&tea, "two cups of black tea\n").unwrap();
+    let yes = || Answer::Allow { always: None };
+    let early = shell.core.answer(shell.machine.clone(), first.clone(), yes()).await;
+    assert!(early.is_err(), "{early:?}");
+    let second = wait("the file as it is now", || {
+        let asks = shell.questions();
+        let diff = "-two cups of black tea\n+two cups of green tea\n";
+        asks.into_iter().find(|ask| ask.id != first && shell.diff(&ask.id) == diff)
+    })
+    .await;
+    assert!(second.changed.starts_with("The file changed. Look again."), "{}", second.changed);
+    shell.core.answer(shell.machine.clone(), second.id, yes()).await.unwrap();
+    shell.wrote("edited").await;
+
+    // Its dialog wants arrow keys, and the phone says what they lead to.
+    shell.say("choose", Vec::new());
+    let (id, rows, seen) = wait("the dialog", || {
+        shell.questions().into_iter().find_map(|ask| match ask.what {
+            AskWhat::InTerminal { rows, seen, .. } => Some((ask.id, rows, seen)),
+            _ => None,
+        })
+    })
+    .await;
+    assert_eq!(rows, ["Which tea?", "1 black", "2 green"]);
+    let green = Answer::Key { key: "2".to_owned(), seen };
+    shell.core.answer(shell.machine.clone(), id, green).await.unwrap();
+    shell.wrote("chose with b'\\x1b[B\\r'").await;
+
+    // What it starts to listen has a card.
+    shell.say("serve", Vec::new());
+    shell.wrote("serving").await;
+    wait("the web app", || {
+        let is = |item: &Item| matches!(item.what, What::Link { up: true, .. });
+        shell.items().iter().any(is).then_some(())
+    })
+    .await;
+
+    // It can't open a file while it runs, so it is started again with it.
+    let before = shell.now().front;
+    shell.say("open tea.txt good morning", Vec::new());
+    shell.wrote("opened tea.txt").await;
+    shell.wrote("you said good morning").await;
+    assert_ne!(shell.now().front, before);
 }
