@@ -211,6 +211,25 @@ async fn a_phone_that_comes_back_gets_all_of_many_long_questions() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn nobody_joins_a_stand_in_for_a_module_that_has_given_up() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("python3 -u ./small").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.say("stand", Vec::new());
+    shell.wrote("stands there").await;
+    shell.say("join", Vec::new());
+    shell.wrote("gave it up").await;
+    // Only now it can be joined, and that place is for whoever asks next.
+    shell.say("listen", Vec::new());
+    shell.wrote("nobody came").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stop_waits_for_nothing_and_a_program_that_crashes_leaves_nothing_behind() {
     let mut machine = Machine::start();
     start_files(&machine.home);

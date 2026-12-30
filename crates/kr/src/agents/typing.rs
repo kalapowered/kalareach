@@ -2,6 +2,7 @@
 
 //! How what a person wrote is typed into a terminal.
 
+use crate::hold;
 use crate::hub::Cx;
 use kr_wire::{Got, Why};
 use std::collections::BTreeMap;
@@ -96,7 +97,7 @@ pub fn with_files(
 
 /// Types for one program only. If it no longer reads, nothing of this is left for what comes
 /// after it.
-pub async fn type_to(cx: &Cx, program: u32, bytes: &[u8]) -> Got {
+pub async fn type_to(cx: &Cx, program: hold::Program, bytes: &[u8]) -> Got {
     match cx.type_to(program, bytes).await {
         Ok(true) => Got::Done,
         Ok(false) => super::no(Why::NotNow, "The program didn't take it, so nothing was typed."),

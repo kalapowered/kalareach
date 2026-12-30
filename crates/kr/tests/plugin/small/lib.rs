@@ -115,6 +115,15 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
             drop(std::hint::black_box(vec![1_u8; 40 << 20]));
             done.send(Did::Done);
         }
+        Wish::Say { text, .. } if text == "join" => {
+            done.send(Did::Done);
+            let cx = cx.clone();
+            spawn(async move {
+                let line = timeout(Duration::from_secs(1), process::join()).await;
+                let text = if line.is_err() { "gave it up" } else { "had an answer" }.to_owned();
+                cx.put("join", What::Wrote { text, writing: false });
+            });
+        }
         Wish::Say { text, .. } if text == "version" => {
             done.send(Did::Done);
             let cx = cx.clone();

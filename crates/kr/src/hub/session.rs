@@ -82,8 +82,6 @@ const LOGIN: Duration = Duration::from_secs(180);
 const GOES_DOWN: Duration = Duration::from_secs(30);
 /// macOS takes no longer line.
 const LONGEST_PASSWORD: usize = 1000;
-/// Is no process, and not the shell.
-const NO_PROCESS: u32 = u32::MAX;
 
 /// What reaches a session's task.
 pub enum Mail {
@@ -104,7 +102,7 @@ pub enum Mail {
     Hook(Hook),
     /// What a plugin's module leaves to the host, for the process that it follows.
     Plainly {
-        program: u32,
+        program: hold::Program,
         wish: Wish,
         read: Instant,
         done: Done,
@@ -113,7 +111,7 @@ pub enum Mail {
     Saves(oneshot::Sender<bool>),
     /// The plugin for this process wants it to be shown in another way.
     Shows {
-        program: u32,
+        program: hold::Program,
     },
     /// The list of installed programs changed.
     Apps,
@@ -220,7 +218,7 @@ pub struct Cx {
     pub(super) session: String,
     pub(super) hold: Client,
     /// The program in front that what is typed now is meant for. None for the shell.
-    to: Option<u32>,
+    to: Option<hold::Program>,
     /// When the request came in that is being done now.
     pub(super) read: Option<Instant>,
     /// The one way for what is on the screen: what one program still had to send mustn't come after
@@ -580,14 +578,8 @@ impl Cx {
             return Ok(hold::TypedIf::Refused { failed: "stops".into() });
         }
         let (keys, stops) = (Some(since.keys), Some(since.stops));
-        let mut only_if = hold::If { keys, stops, reads, ..hold::If::default() };
-        if let Some(pid) = self.to {
-            let Some(started) = hold::started(pid) else {
-                return Ok(hold::TypedIf::Refused { failed: "program".into() });
-            };
-            only_if.program = Some(hold::Program { pid, started });
-        }
-        match self.hold.type_if(&only_if, bytes, Instant::now() + TAKES).await? {
+        let only_if = hold::If { program: self.to, keys, stops, ..hold::If::default() };
+        match self.hold.type_if(&only_if, bytes, TAKES).await? {
             // A session that an earlier version holds: remove this once none of those is open.
             hold::TypedIf::Unsupported => Ok(match self.type_in(bytes).await? {
                 true => hold::TypedIf::Done,
@@ -624,7 +616,7 @@ impl Cx {
 
     /// The program that this types into, where that isn't the session's own shell.
     pub fn program(&self) -> Option<u32> {
-        self.to
+        self.to.map(|program| program.pid)
     }
 
     /// Tells the task that follows the session.
@@ -660,7 +652,16 @@ impl Cx {
 
     /// Types these bytes for one program, and only while it is the one that reads: false once it
     /// isn't, and then nothing of them is left for what comes after it.
-    pub async fn type_to(&self, program: u32, bytes: &[u8]) -> Result<bool, hold::Closed> {
+    pub async fn type_to(
+        &self,
+        program: hold::Program,
+        bytes: &[u8],
+    ) -> Result<bool, hold::Closed> {
+        // The holder looks at the number only.
+        if hold::started(program.pid).unwrap_or_default() != program.started {
+            return Ok(false);
+        }
+        let program = program.pid;
         // Ctrl-C and its like are acted on at once, whatever is still unread, and are nothing that
         // a shell runs. The holder's way would keep them behind what waits, and drop them with it.
         if !stops(bytes) {
@@ -685,19 +686,21 @@ impl Cx {
     /// be its answer.
     pub async fn type_answer(
         &self,
-        program: u32,
+        pid: u32,
         printed: u64,
         typed: u64,
         bytes: &[u8],
     ) -> Result<hold::TypedIf, hold::Closed> {
+        let Some(started) = hold::started(pid) else {
+            return Ok(hold::TypedIf::Refused { failed: "program".into() });
+        };
+        let program = hold::Program { pid, started };
         if !stops(bytes)
-            && let Some(started) = hold::started(program)
             && let Some(stops) = self.stops_so_far().await?
         {
-            let program = Some(hold::Program { pid: program, started });
-            let (printed, keys, stops) = (Some(printed), Some(typed), Some(stops));
-            let only_if = hold::If { program, printed, keys, stops, reads: None };
-            let typed = self.hold.type_if(&only_if, bytes, Instant::now() + TAKES).await?;
+            let (program, printed, stops) = (Some(program), Some(printed), Some(stops));
+            let only_if = hold::If { program, printed, stops, ..hold::If::default() };
+            let typed = self.hold.type_if(&only_if, bytes, TAKES).await?;
             // Unsupported: a session that an earlier version holds.
             if typed != hold::TypedIf::Unsupported {
                 return Ok(typed);
@@ -805,7 +808,7 @@ pub(super) struct Task {
     over: Option<Front>,
     program: Option<Program>,
     /// Which program was in front before the main process restarted, until it has looked.
-    kept: Option<u32>,
+    kept: Option<hold::Program>,
     /// Goes up with every change of the program in front.
     number: u64,
     full_screen: bool,
@@ -927,10 +930,9 @@ impl Task {
         let mut told = None;
         let hidden = cx.hub.live(&cx.session, |live| live.hidden).unwrap_or_default();
         if let Some(resumed) = start.resumed {
-            // The number of one that has ended may be another's by now, and that one is new.
-            let started = || kr_hold::started(resumed.program).unwrap_or_default();
-            let another = resumed.started != 0 && resumed.started != started();
-            kept = Some(if another { NO_PROCESS } else { resumed.program });
+            let was = hold::Program { pid: resumed.program, started: resumed.started };
+            let started = hold::started(was.pid).unwrap_or_default();
+            kept = Some(was);
             if let Some(blob) = resumed.shell {
                 shell.restore(&cx, &blob);
             }
@@ -961,7 +963,7 @@ impl Task {
             desk.typed = resumed.typed.unwrap_or(u64::MAX);
             prompt_in = resumed.prompt_in.map(PathBuf::from);
             left_full = resumed.left_full;
-            told = resumed.told.filter(|_| !another);
+            told = resumed.told.filter(|_| is(was, hold::Program { started, ..was }));
         }
         shell.shown(&cx, &start.view);
         let startup = start.startup.or(left_over);
@@ -1025,7 +1027,7 @@ impl Task {
             save_soon: false,
             saved: None,
             leave: None,
-            goes: hidden && kept == Some(0),
+            goes: hidden && kept.is_some_and(|kept| kept.pid == 0),
             takes_place_in: start.takes_place_in,
             window_wanted: start.window_late,
             late,
@@ -2173,16 +2175,16 @@ impl Task {
         }
         // After a restart of the main process, what was in front may still be there. It keeps its
         // number, and what is known about it stays. If it has ended since, that is a change too.
-        let pid = program.as_ref().map_or(0, |program| program.pid);
+        let now = program.as_ref().map(Program::id).unwrap_or_default();
         let kept = self.kept.take();
-        let as_before = kept == Some(pid);
-        let same = program == self.program && kept.is_none_or(|kept| kept == pid);
+        let as_before = kept.is_some_and(|kept| is(kept, now));
+        let same = program == self.program && kept.is_none_or(|kept| is(kept, now));
         // This main process may have seen no program yet, so only what the last one saw can tell.
         let moved = match kept {
-            Some(kept) => kept != pid,
+            Some(kept) => !is(kept, now),
             None => !one_program(&self.program, &program),
         };
-        if moved || kept == Some(0) {
+        if moved || kept.is_some_and(|kept| kept.pid == 0) {
             self.cx.agent_left();
         }
         let covered = std::mem::take(&mut self.covered);
@@ -2440,13 +2442,13 @@ impl Task {
             // Not looked yet: keep what was left for it.
             _ => self.resume.clone(),
         };
-        let program = self.program.as_ref().map_or(0, |program| program.pid);
+        let program = self.program.as_ref().map(Program::id).unwrap_or_default();
         let parts = stash::Parts {
             offset: self.view.offset(),
             size: self.view.dimensions(),
             front: self.number,
-            program,
-            started: kr_hold::started(program).unwrap_or_default(),
+            program: program.pid,
+            started: program.started,
             marked: self.marked,
             prompted_at: self.prompted_at,
             prompt_end: self.view.prompt_end.clone(),
@@ -2499,12 +2501,12 @@ impl Task {
             Mail::ToFront { front, times, act, done } => self.act(front, times, act, done).await,
             Mail::Step { program } => {
                 self.stopped();
-                let in_front = self.program.as_ref().is_some_and(|front| front.pid == program);
+                let front = self.program.as_ref().filter(|front| front.pid == program);
                 if let Some(Front::Screen(screen)) = &mut self.over
-                    && in_front
+                    && let Some(front) = front
                 {
                     let mut cx = cx.clone();
-                    cx.to = Some(program);
+                    cx.to = Some(front.id());
                     screen.look_at_cursor(&cx, &self.view).await;
                 }
             }
@@ -2860,7 +2862,7 @@ impl Task {
             shell.say_later(&cx, reader, asked_now, text, files, done);
             return;
         }
-        cx.to = self.program.as_ref().filter(|_| !stops_line).map(|program| program.pid);
+        cx.to = self.program.as_ref().filter(|_| !stops_line).map(Program::id);
         // Lines that wait for a shell without our lines may start a program, and what is said to
         // that doesn't wait behind the rest of them.
         let reads = !self.marked && self.fed && self.start_file_runs();
@@ -3035,11 +3037,17 @@ fn group(info: &kr_hold::proto::Info) -> u32 {
     if info.front == info.shell { 0 } else { info.front }
 }
 
+/// Whether what the last main process left is about this program. An older version didn't say when
+/// that had started.
+fn is(kept: hold::Program, now: hold::Program) -> bool {
+    kept.pid == now.pid && (kept.started == 0 || kept.started == now.started)
+}
+
 /// Whether two looks found one program, as a person sees it. A runtime that hands over to another
 /// copy of itself keeps its number and its name and changes only where it runs from, as Python on
 /// a Mac does a moment after it starts. What a phone sends meanwhile is for the same program.
 fn one_program(one: &Option<Program>, other: &Option<Program>) -> bool {
-    let known = |program: &Option<Program>| program.as_ref().map(|it| (it.pid, it.name.clone()));
+    let known = |program: &Option<Program>| program.as_ref().map(|it| (it.id(), it.name.clone()));
     known(one) == known(other)
 }
 
@@ -3062,8 +3070,22 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
-/// Whether that was less than so long ago. A time that is still to come says that the clock went back,
-/// and nothing about when it was.
-pub fn within(time: Duration, at: u64) -> bool {
-    now().checked_sub(at).is_some_and(|since| u128::from(since) < time.as_millis())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows gives the number of a program that has ended to the next one at once.
+    #[test]
+    fn a_later_program_with_the_same_number_is_another() {
+        let program = |started| {
+            let (name, path) = ("claude".to_owned(), PathBuf::from("/x/claude"));
+            Some(Program { pid: 7, started, name, path, args: Vec::new() })
+        };
+        assert!(one_program(&program(1), &program(1)));
+        assert!(!one_program(&program(1), &program(2)));
+        let at = |started| hold::Program { pid: 7, started };
+        assert!(is(at(1), at(1)) && !is(at(1), at(2)));
+        // From an older version.
+        assert!(is(at(0), at(2)));
+    }
 }

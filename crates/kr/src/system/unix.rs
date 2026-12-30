@@ -56,7 +56,8 @@ pub fn program(front: u32) -> Option<Program> {
             }
             None => continue,
         };
-        let program = Program { pid, name: names::name(&path, &args), path, args };
+        let (started, name) = (started(pid), names::name(&path, &args));
+        let program = Program { pid, started, name, path, args };
         if apps::known(&program).is_some_and(|app| app.program.agent)
             || plugins::is_pager(&program.name)
             || plugins::is_picker(&program)
@@ -74,8 +75,13 @@ fn closed(members: &[u32]) -> Option<Program> {
     members.iter().find_map(|&pid| {
         let name = os::called(pid)?;
         // No path: nothing may run what another says is theirs.
-        Some(Program { pid, path: PathBuf::new(), args: os::args(pid), name })
+        let (started, path) = (started(pid), PathBuf::new());
+        Some(Program { pid, started, name, path, args: os::args(pid) })
     })
+}
+
+fn started(pid: u32) -> u64 {
+    kr_hold::started(pid).unwrap_or_default()
 }
 
 /// A picker that the shell's own line has opened, as fzf on Ctrl+R. It runs in the shell's group, so
@@ -97,7 +103,7 @@ pub fn has_panes(group: u32) -> bool {
 /// This one process, whatever leads its group.
 pub fn process(pid: u32) -> Option<Program> {
     let (path, args) = (os::exe(pid)?, os::args(pid));
-    Some(Program { pid, name: names::name(&path, &args), path, args })
+    Some(Program { pid, started: started(pid), name: names::name(&path, &args), path, args })
 }
 
 /// Whether two programs belong to the same terminal, as a wrapper and what it starts do. What runs

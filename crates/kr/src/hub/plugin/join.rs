@@ -8,6 +8,7 @@ use crate::plugins::Module;
 use crate::{stand_in, system};
 use kr_engine::{Asked, Stream};
 use kr_plugin_api::Error;
+use std::sync::Arc;
 
 /// Windows keeps the stand-in as the parent of the plain program, so only the time says that it won't
 /// make its line any more. A start with a virus scan can take a while.
@@ -23,11 +24,15 @@ impl Follower {
     pub fn joins(&self, asked: Asked) {
         let (module, pid) = (self.module(), self.process.pid);
         let started = self.process.started;
+        let mine = Arc::new(());
+        // A line made for one that has given it up would take the place of the next one's.
+        let wanted = Arc::downgrade(&mine);
+        self.state().joining = Some((asked.id(), mine));
         self.runtime.spawn(async move {
             // The program itself may have come in the place of the stand-in, as the same process.
             let whose = || {
-                let same = kr_hold::started(pid).is_none_or(|now| now == started);
-                stand_in(&module, &system::process(pid).filter(|_| same)?)
+                let program = system::process(pid).filter(|now| now.started == started)?;
+                stand_in(&module, &program).filter(|_| wanted.strong_count() > 0)
             };
             let command = module.manifest.stand_in.as_ref().map(|rules| rules.command.as_str());
             for _ in 0..TRIES {

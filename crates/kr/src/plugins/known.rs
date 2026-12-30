@@ -329,7 +329,7 @@ mod tests {
 
     fn program(line: &str) -> Program {
         let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
-        Program { pid: 1, name: args[0].clone(), path: "".into(), args }
+        Program { pid: 1, started: 0, name: args[0].clone(), path: "".into(), args }
     }
 
     #[test]
@@ -446,7 +446,8 @@ mod tests {
     fn a_shell_as_somebody_else_or_somewhere_else_waits_for_the_person() {
         let waits = |line: &str| {
             let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
-            let program = Program { pid: 1, name: args[0].clone(), path: "".into(), args };
+            let program =
+                Program { pid: 1, started: 0, name: args[0].clone(), path: "".into(), args };
             super::waits(&program, None)
         };
         let shells = [

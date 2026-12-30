@@ -224,7 +224,7 @@ impl Follower {
     /// Does it without the module, with the keys of its program and nothing else. The session's
     /// task has the screen for that.
     pub(super) fn plainly(&self, wish: Wish, read: Instant, done: Done) {
-        let program = self.process.pid;
+        let program = self.program();
         self.cx.mail_later(&self.runtime, Mail::Plainly { program, wish, read, done });
     }
 

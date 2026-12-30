@@ -174,10 +174,18 @@ pub fn front_rests(_program: u32) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub pid: u32,
+    /// Tells it from a later one with its number, see [`kr_hold::Program`].
+    pub started: u64,
     /// Its command without the folder: "claude", also when node runs it.
     pub name: String,
     pub path: PathBuf,
     pub args: Vec<String>,
+}
+
+impl Program {
+    pub fn id(&self) -> kr_hold::Program {
+        kr_hold::Program { pid: self.pid, started: self.started }
+    }
 }
 
 /// A path on another computer, or what only looks like a path. Windows logs the person in at a

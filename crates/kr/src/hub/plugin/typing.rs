@@ -11,7 +11,7 @@ use crate::hub::within;
 use crate::term::key_bytes;
 use crate::{agents, plugins, system};
 use kr_engine::Asked;
-use kr_plugin_api::{Not, On, Only, Process, Reads, Reply, Type, Typed};
+use kr_plugin_api::{Not, On, Only, Reads, Reply, Type, Typed};
 use kr_wire::{Got, Why};
 use std::collections::BTreeMap;
 use std::sync::Weak;
@@ -66,7 +66,7 @@ pub async fn type_all(follower: Weak<Follower>, mut jobs: mpsc::UnboundedReceive
 pub async fn press(follower: &Follower, key: &str) -> Got {
     let app_cursor = follower.state().picture.now().app_cursor;
     match key_bytes(key, app_cursor) {
-        Some(bytes) => agents::type_to(&follower.cx, follower.process.pid, &bytes).await,
+        Some(bytes) => agents::type_to(&follower.cx, follower.program(), &bytes).await,
         None => agents::no(Why::Unsupported, "This key isn't known here."),
     }
 }
@@ -237,9 +237,9 @@ impl Follower {
             if !lasts() {
                 return stopped(read, Not::Stopped);
             }
-            let Process { pid, started, .. } = self.process;
+            let program = self.program();
             let done = if old {
-                match self.cx.type_to(pid, next).await {
+                match self.cx.type_to(program, next).await {
                     Ok(true) => Ok(TypedIf::Done),
                     // It doesn't say how much was read.
                     Ok(false) => return Typed::Unknown,
@@ -247,7 +247,7 @@ impl Follower {
                 }
             } else {
                 let only = hold::If {
-                    program: Some(hold::Program { pid, started }),
+                    program: Some(program),
                     printed: seen.map(|seen| seen.printed),
                     keys: what.only.desk,
                     stops,

@@ -137,6 +137,9 @@ struct State {
     unkept: bool,
     /// The instance has the keyboard.
     typing: Option<OwnedMutexGuard<()>>,
+    /// The line to its stand-in that it still wants, by the number of its request. It has one at a
+    /// time, and whoever makes it goes on only as long as this is there.
+    joining: Option<(u64, Arc<()>)>,
     /// What it still wants of the keyboard, by the number of its request: typing, or the keyboard.
     wanted: HashMap<u64, u64>,
     /// How often it has asked for that.
@@ -361,7 +364,7 @@ fn process(module: &Module, program: &system::Program) -> api::Process {
     let folder = system::folder_of(program.pid);
     api::Process {
         pid: program.pid,
-        started: kr_hold::started(program.pid).unwrap_or_default(),
+        started: program.started,
         group: system::group(program.pid).unwrap_or(program.pid),
         name: program.name.clone(),
         path: program.path.to_string_lossy().into_owned(),
@@ -380,6 +383,10 @@ pub fn desk(desk: &kr_hold::Desk) -> api::Desk {
 impl Follower {
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    fn program(&self) -> hold::Program {
+        hold::Program { pid: self.process.pid, started: self.process.started }
     }
 
     fn module(&self) -> Arc<Module> {
@@ -469,6 +476,7 @@ impl Follower {
     /// What a program waits for is the next instance's.
     fn leaves_open(&self) {
         let mut state = self.state();
+        state.joining = None;
         state.hooks.values_mut().for_each(|hook| hook.heard = None);
         // Nobody is left who could let the keyboard go.
         state.typing = None;
@@ -491,6 +499,7 @@ impl Follower {
     fn closes(&self, over: bool) {
         let mut state = self.state();
         state.runs = false;
+        state.joining = None;
         state.typing = None;
         state.wanted.clear();
         let asks = std::mem::take(&mut state.asks);

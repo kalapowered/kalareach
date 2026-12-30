@@ -46,7 +46,9 @@ impl kr_engine::Host for Host {
     }
 
     fn cancelled(&self, id: u64) {
-        self.0.state().wanted.remove(&id);
+        let mut state = self.0.state();
+        state.wanted.remove(&id);
+        state.joining.take_if(|(of, _)| *of == id);
     }
 
     fn lasts(&self, on: &On) -> bool {

@@ -6,6 +6,7 @@
 
 use super::{Follower, process, talk, typing};
 use crate::agents::{self, Screen, screen::text};
+use crate::hold;
 use crate::hub::{Cx, Done, Mail};
 use crate::plugins::{self, Module};
 use crate::system::{self, Program};
@@ -71,8 +72,8 @@ impl Cx {
 }
 
 impl InFront {
-    pub fn program(&self) -> u32 {
-        self.follower.process.pid
+    pub fn program(&self) -> hold::Program {
+        self.follower.program()
     }
 
     /// Hooks that come now go to this one first.
@@ -402,7 +403,7 @@ impl Follower {
 
     /// It is shown in another way from now on, which the session's task has the screen for.
     pub(super) fn shows_another_way(&self) {
-        let program = self.process.pid;
+        let program = self.program();
         self.cx.mail_later(&self.runtime, Mail::Shows { program });
     }
 

@@ -3,7 +3,7 @@
 """The program that the plugin `small` is for. It says what it did in a file, asks before it runs
 something, and shows what was typed behind ">" until an Enter."""
 
-import json, os, select, signal, subprocess, sys, termios, threading, time, tty
+import json, os, select, signal, socket, subprocess, sys, termios, threading, time, tty
 
 if sys.argv[1:] == ["--version"]:
     print("small 3 in", os.path.basename(os.environ.get("SMALL_HOME", "")))
@@ -101,6 +101,20 @@ def works(words):
         servers.append(subprocess.Popen([sys.executable, "-c", listens]))
         time.sleep(1)
         write("serving")
+    elif words in ("stand", "listen"):
+        # The socket by which the main process finds a `kr` that stands in front of a program.
+        at = os.path.expanduser(f"~/.kalareach/run/small/{os.getpgrp()}")
+        if words == "stand":
+            os.makedirs(os.path.dirname(at), exist_ok=True)
+            open(at, "w").close()
+            write("stands there")
+            return
+        os.remove(at)
+        with socket.socket(socket.AF_UNIX) as line:
+            line.bind(at)
+            line.listen()
+            write("somebody came" if select.select([line], [], [], 3)[0] else "nobody came")
+        os.remove(at)
     elif words == "wait":
         until = time.time() + 20
         while time.time() < until:

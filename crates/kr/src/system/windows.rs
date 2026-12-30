@@ -93,7 +93,8 @@ pub fn program(front: u32) -> Option<Program> {
 pub fn process(pid: u32) -> Option<Program> {
     let path = exe(pid)?;
     let args = Memory::of(pid).and_then(|memory| memory.args()).unwrap_or_default();
-    Some(Program { pid, name: names::name(&path, &args), path, args })
+    let started = console::started(pid);
+    Some(Program { pid, started, name: names::name(&path, &args), path, args })
 }
 
 /// Ends a program of the person's own.
