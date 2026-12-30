@@ -2,6 +2,7 @@
 
 //! What only Linux does.
 
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -33,10 +34,46 @@ pub fn members(group: u32) -> Vec<u32> {
 
 /// Every process of a group, also one that its leader did not start: a pipeline's are the shell's.
 pub fn all(group: u32) -> Vec<u32> {
-    let Ok(all) = fs::read_dir("/proc") else { return Vec::new() };
-    all.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
-        .filter(|pid| group_of(*pid) == Some(group))
-        .collect()
+    processes().filter(|pid| group_of(*pid) == Some(group)).collect()
+}
+
+fn processes() -> impl Iterator<Item = u32> {
+    let all = fs::read_dir("/proc").into_iter().flatten();
+    all.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+}
+
+/// Every process with the one that started it. A small container has no `ps` to ask.
+pub fn parents() -> Vec<(u32, u32)> {
+    processes().filter_map(|pid| Some((pid, kr_hold::parent(pid)?))).collect()
+}
+
+/// The TCP ports that the processes of `ours` listen on. Many containers have no `ss` to ask. What
+/// another person's process has open can't be read, so that has none.
+pub fn listening(ours: impl Fn(u32) -> bool) -> BTreeSet<u16> {
+    let read = |table| fs::read_to_string(table).unwrap_or_default();
+    // Without IPv6 the second one doesn't exist.
+    let tables = ["/proc/net/tcp", "/proc/net/tcp6"].map(read);
+    let ports: HashMap<&str, u16> =
+        tables.iter().flat_map(|table| table.lines()).filter_map(listens).collect();
+    if ports.is_empty() {
+        return BTreeSet::new();
+    }
+    let files = |pid| fs::read_dir(format!("/proc/{pid}/fd")).into_iter().flatten().flatten();
+    let port = |file: fs::DirEntry| {
+        let file = fs::read_link(file.path()).ok()?;
+        let socket = file.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
+        ports.get(socket).copied()
+    };
+    processes().filter(|pid| ours(*pid)).flat_map(files).filter_map(port).collect()
+}
+
+/// The socket and the port in a line of the kernel's table, if something listens there:
+/// "0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 48213 1 …"
+fn listens(line: &str) -> Option<(&str, u16)> {
+    let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+    let (_, port) = fields.get(1)?.split_once(':')?;
+    let listens = *fields.get(3)? == "0A";
+    listens.then_some((*fields.get(9)?, u16::from_str_radix(port, 16).ok()?))
 }
 
 /// It has started no process that still runs. Anybody may look, also at another person's.
@@ -186,7 +223,46 @@ fn host_name() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::missing;
+    use super::{listening, listens, missing, parents};
+    use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn finds_what_listens_and_who_started_it() {
+        let us = std::process::id();
+        assert!(parents().contains(&(us, std::os::unix::process::parent_id())));
+        let ours = || listening(|pid| pid == us);
+        for address in ["127.0.0.1", "0.0.0.0", "::1", "::", "::ffff:127.0.0.1"] {
+            // A machine may have no IPv6.
+            let socket = match TcpListener::bind((address, 0)) {
+                Err(_) if address.contains(':') => continue,
+                socket => socket.expect("a port"),
+            };
+            let port = socket.local_addr().expect("an address").port();
+            assert!(ours().contains(&port), "{address}");
+            assert!(!listening(|pid| pid != us).contains(&port), "{address} is not theirs");
+            drop(socket);
+            assert!(!ours().contains(&port), "{address} is closed");
+        }
+        // What only connects listens to nobody.
+        let socket = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let open = TcpStream::connect(socket.local_addr().expect("an address")).expect("connects");
+        assert!(!ours().contains(&open.local_addr().expect("an address").port()));
+    }
+
+    #[test]
+    fn reads_the_kernels_table() {
+        let head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   \
+                    uid  timeout inode";
+        assert_eq!(listens(head), None);
+        let rest =
+            "00000000:00000000 00:00000000 00000000  1000        0 48213 1 0000 100 0 0 10 0";
+        let mapped = "0000000000000000FFFF00000100007F:1F90 00000000000000000000000000000000:0000";
+        for addresses in ["0100007F:1F90 00000000:0000", "00000000:1F90 00000000:0000", mapped] {
+            let line = |state: &str| format!("   0: {addresses} {state} {rest}");
+            assert_eq!(listens(&line("0A")), Some(("48213", 8080)));
+            assert_eq!(listens(&line("01")), None);
+        }
+    }
 
     #[test]
     fn a_group_that_the_main_process_lacks_is_named() {
