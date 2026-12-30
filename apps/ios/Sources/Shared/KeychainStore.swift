@@ -38,6 +38,11 @@ final class KeychainStore: SecretStore {
         let status = SecItemUpdate(query(name) as CFDictionary, update as CFDictionary)
         if status == errSecSuccess { return true }
         guard status == errSecItemNotFound else { return false }
+        return add(name: name, value: value)
+    }
+
+    /// Keeps a value under a name that has none yet. One that is there stays.
+    func add(name: String, value: Data) -> Bool {
         var add = query(name)
         add[kSecValueData as String] = value
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly

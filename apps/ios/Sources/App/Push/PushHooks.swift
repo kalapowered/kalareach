@@ -62,12 +62,13 @@ enum PushHooks {
 
     private static func run(_ response: UNNotificationResponse, _ press: Press) async {
         let shown = press.request.content
-        // What a button does comes from the sealed note, and only if the notification shows that note:
-        // whoever delivers a push could put other words over it.
+        // What a button does comes from the sealed note, and only on a notification that the extension
+        // wrote: whoever delivers a push could pass it by and put other words over the note.
+        let keep = KeychainStore()
         guard let sealed = shown.userInfo["kr"] as? String,
-              let opened = try? openNote(sealed: sealed, keep: KeychainStore()),
-              shown.title == opened.note.title, shown.body == opened.note.body, shown.subtitle.isEmpty,
-              shown.categoryIdentifier == PushCategories.identifier(for: opened.note.what)
+              let mark = shown.userInfo["mark"] as? String,
+              mark == (try? NoteChecks.mark(sealed, keep: keep)),
+              let opened = try? openNote(sealed: sealed, keep: keep)
         else {
             await say("That didn't work. Open the app to try again.", on: press, failed: true)
             return

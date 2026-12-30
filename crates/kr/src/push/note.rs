@@ -19,6 +19,8 @@ const CUT: &str = "Only the start is shown";
 /// word.
 const ROWS: usize = 8;
 const ACROSS: usize = 32;
+/// An iPhone shows and keeps no more of a notification's words than this, as UTF-16 counts them.
+const KEPT: usize = 256;
 /// How Codex words a yes to writing under a folder, in place of the files.
 const ANYWHERE: &str = "Write anywhere in ";
 
@@ -106,7 +108,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
 
 /// Whether all of these words are on the screen where a notification is opened.
 fn on_screen(body: &str) -> bool {
-    body.split('\n').map(rows).sum::<usize>() <= ROWS
+    body.split('\n').map(rows).sum::<usize>() <= ROWS && body.encode_utf16().count() <= KEPT
 }
 
 /// How many narrow letters this one is as wide as, at most. A guess on the wide side only takes
@@ -545,6 +547,14 @@ mod tests {
             "{}",
             note.body
         );
+    }
+
+    #[test]
+    fn words_that_an_iphone_cuts_off_are_not_on_the_screen() {
+        // Eight full rows are more words than it keeps.
+        let rows = |letters: usize| vec!["a".repeat(letters); ROWS].join("\n");
+        assert!(on_screen(&rows(31)));
+        assert!(!on_screen(&rows(ACROSS)));
     }
 
     #[test]

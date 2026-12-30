@@ -6,9 +6,9 @@ and the locked simulator answers with the app closed.
     scripts/push-round.py path/to/kr <simulator id> <built.xctestrun> [rounds]
     scripts/push-round.py path/to/kr <simulator id> <built.xctestrun> screen path/to/phone [times]
 
-The first answers Allow and Deny in turn and prints a table of times. The second chooses one of
-several answers, types a reply, and taps "Remove" when another phone is paired; `phone` is the
-example of kr-core (`cargo build -p kr-core --example phone`).
+The first answers Allow and Deny in turn, the first of them on a long change, and prints a table of
+times. The second chooses one of several answers, types a reply, and taps "Remove" when another phone
+is paired; `phone` is the example of kr-core (`cargo build -p kr-core --example phone`).
 
 It needs `claude` signed in, a booted simulator, and the app and its tests built for it
 (`xcodebuild build-for-testing`). Everything kr keeps goes into a scratch folder.
@@ -247,8 +247,13 @@ def main():
             watch(f"locked phone for round {number}", lambda: seen("ready", number), 180)
             name = f"r{number}.txt"
             asked_at = time.time()
-            # With percent signs, which a notification must show as they are.
-            r.say(f"Run exactly this with Bash, once, and if it is refused just say so: date +%s > {name}")
+            if number == 1:
+                # A long one: iOS keeps only the start of its words, and the buttons must still work.
+                r.say(f"Use the Write tool once to create the file {name} with 30 lines, line N reading "
+                      "'Grüße 🎉 für N'. If it is refused just say so.")
+            else:
+                # With percent signs, which a notification must show as they are.
+                r.say(f"Run exactly this with Bash, once, and if it is refused just say so: date +%s > {name}")
             ask = watch(f"ask about {name}", lambda: [a for a in r.asks() if name in json.dumps(a)], 90)[0]
             ask_at = time.time()
 

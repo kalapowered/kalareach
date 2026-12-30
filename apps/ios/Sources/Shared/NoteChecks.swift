@@ -19,6 +19,24 @@ enum NoteChecks {
         return Date().timeIntervalSince1970 - Double(from) / 1000 > most * 24 * 60 * 60
     }
 
+    /// What the extension leaves on a notification that it wrote, so that the app knows it at a
+    /// button. The words can't say that: iOS keeps only the start of long ones, and a push that
+    /// passes the extension by can put others there. Only this phone can make the mark, because its
+    /// key stays in the keychain.
+    static func mark(_ sealed: String, keep: KeychainStore) throws -> String {
+        let code = HMAC<SHA256>.authenticationCode(for: Data(sealed.utf8), using: try markKey(keep))
+        return Data(code).base64EncodedString()
+    }
+
+    private static func markKey(_ keep: KeychainStore) throws -> SymmetricKey {
+        let name = "notification-mark"
+        if let kept = try keep.load(name: name) { return SymmetricKey(data: kept) }
+        _ = keep.add(name: name, value: SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
+        // Two pushes can be at work at once: what counts is the key that got in.
+        guard let kept = try keep.load(name: name) else { throw Unreadable.Locked }
+        return SymmetricKey(data: kept)
+    }
+
     /// Two pushes can be at work at once.
     private static let lock = NSLock()
 

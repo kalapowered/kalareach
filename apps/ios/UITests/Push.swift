@@ -55,14 +55,21 @@ final class PushRound: XCTestCase {
                      typing: String? = nil) {
         app.terminate()
         lock()
+        // An earlier round's answer must not pass for this round's.
+        clear(notification(containing: outcome))
         note("ready-\(kind)", round)
         let asked = notification(containing: text)
         guard asked.waitForExistence(timeout: 90) else { return note("missed-\(kind)", round) }
+        // A busy computer hears of an ask from the agent seconds after its screen showed it, and the
+        // screen's notification, without buttons, then gives way to the ask's own.
+        Thread.sleep(forTimeInterval: 10)
         shot("\(kind)\(round)-asks")
-        guard let button = expand(asked, for: name) else {
+        guard let button = buttons(of: text, for: name) else {
             shot("\(kind)\(round)-no-buttons")
             return note("no-buttons-\(kind)", round)
         }
+        // For the picture: the card is still growing when its buttons can already be found.
+        Thread.sleep(forTimeInterval: 2)
         shot("\(kind)\(round)-buttons")
         button.tap()
         if let typing {
@@ -106,6 +113,14 @@ final class PushRound: XCTestCase {
 
     /// A swipe to the left and "View" open the buttons, as a long press does for a person.
     private func expand(_ notification: XCUIElement, for name: String) -> XCUIElement? {
+        // A locked phone can say only how many there are, until that line is tapped.
+        let count = board.descendants(matching: .any)
+            .matching(NSPredicate(format: "label MATCHES '[0-9]+ Notifications?'")).firstMatch
+        if !notification.isHittable, count.exists {
+            count.tap()
+            Thread.sleep(forTimeInterval: 1)
+        }
+        guard notification.exists else { return nil }
         notification.swipeLeft()
         let view = board.buttons["View"].firstMatch
         if view.waitForExistence(timeout: 3) { view.tap() }
@@ -113,12 +128,26 @@ final class PushRound: XCTestCase {
         return button.waitForExistence(timeout: 5) ? button : nil
     }
 
+    /// The buttons of the notification with these words, also when another one takes its place.
+    private func buttons(of text: String, for name: String) -> XCUIElement? {
+        for _ in 1...4 {
+            let asked = notification(containing: text)
+            guard asked.waitForExistence(timeout: 30) else { return nil }
+            if let button = expand(asked, for: name) { return button }
+            // Closes what opened without them.
+            board.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02)).tap()
+            Thread.sleep(forTimeInterval: 5)
+        }
+        return nil
+    }
+
     /// Out of the way, so that the next round's outcome is its own.
     private func clear(_ notification: XCUIElement) {
         // It can go before this reaches it, and a swipe at nothing fails the whole test.
         guard notification.exists else { return }
         notification.swipeLeft()
-        let clear = board.buttons["Clear"].firstMatch
+        // A stack of them says "Clear All".
+        let clear = board.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Clear'")).firstMatch
         if clear.waitForExistence(timeout: 3) { clear.tap() }
     }
 
@@ -128,7 +157,7 @@ final class PushRound: XCTestCase {
         note("shown", round)
         if round <= 2 { shot("round\(round)-asks") }
 
-        guard let button = expand(asked, for: allow ? "Allow" : "Deny") else {
+        guard let button = buttons(of: "r\(round).txt", for: allow ? "Allow" : "Deny") else {
             shot("round\(round)-no-buttons")
             return note("no-buttons", round)
         }

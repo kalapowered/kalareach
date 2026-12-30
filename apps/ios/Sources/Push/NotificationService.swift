@@ -29,6 +29,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         content.threadIdentifier = note.session
         // The button reads the note again from the sealed text.
         content.userInfo["kr"] = sealed
+        content.userInfo["mark"] = try? NoteChecks.mark(sealed, keep: KeychainStore())
         content.userInfo["machine"] = note.machine
         content.userInfo["session"] = note.session
         content.userInfo["at"] = NSNumber(value: note.at)
@@ -74,15 +75,18 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         }
     }
 
-    /// What the computer allows from here, unless text on this phone is larger than usual: the
-    /// computer counted what usual text shows, and there is no Allow for what is cut off.
+    /// What the computer allows from here, unless this phone shows less of it than that takes:
+    /// there is no Allow for what is cut off. iOS shows only the start of the words, and larger text
+    /// than usual, which the computer didn't count on, shows fewer still.
     private static func buttons(for note: Note) -> NoteWhat {
         // 17 points is the usual size of body text. About 200 letters show at any size near it, and
         // fewer by the square of how much larger the text is.
         let size = UIFont.preferredFont(forTextStyle: .body).pointSize
         // All of it has to show, or for a change that may be cut: its files and how much changes.
-        let told = note.cutOk ? note.body.split(separator: "\n").prefix(3).joined() : note.body
-        if case .permission(let ask) = note.what, size > 17, CGFloat(told.count) > 200 * 289 / (size * size) {
+        let told = note.cutOk ? note.body.split(separator: "\n").prefix(3).joined(separator: "\n") : note.body
+        // iOS shows 256, as UTF-16 counts them, also when the notification is held down.
+        if case .permission(let ask) = note.what,
+           told.utf16.count > 256 || size > 17 && CGFloat(told.count) > 200 * 289 / (size * size) {
             return .needsYou(ask: ask)
         }
         return note.what
