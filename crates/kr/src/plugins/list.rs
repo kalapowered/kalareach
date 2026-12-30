@@ -241,6 +241,9 @@ fn tidy(list: &List) {
 }
 
 fn folder() -> PathBuf {
+    #[cfg(test)]
+    return tests::FOLDER.with_borrow(PathBuf::clone);
+    #[cfg(not(test))]
     paths::root().join("modules")
 }
 
@@ -300,4 +303,177 @@ fn hash_of_files(files: &[(&str, &str)]) -> Option<String> {
         hash.update(part.as_bytes());
     }
     (!files.is_empty()).then(|| HEXLOWER.encode(hash.finish().as_ref()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{Compression, write::GzEncoder};
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        pub static FOLDER: RefCell<PathBuf> = panic!("a test uses its own folder");
+    }
+
+    /// The smallest module that a shell's plugin can be: it is asked and has no answer.
+    fn module(name: &str, note: &str) -> Vec<u8> {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        let mut section = |id: u8, bytes: &[u8]| {
+            module.extend([id, bytes.len() as u8 | 0x80, (bytes.len() >> 7) as u8]);
+            module.extend(bytes);
+        };
+        let custom = |name: &str, text: &str| {
+            [&[name.len() as u8], name.as_bytes(), text.as_bytes()].concat()
+        };
+        // Two types, (i32) -> i32 and (i32, i32) -> i64, a function of each, and a page of memory.
+        section(1, b"\x02\x60\x01\x7f\x01\x7f\x60\x02\x7f\x7f\x01\x7e");
+        section(3, b"\x02\x00\x01");
+        section(5, b"\x01\x00\x01");
+        section(7, b"\x03\x06memory\x02\x00\x08kr_alloc\x00\x00\x07kr_call\x00\x01");
+        section(10, b"\x02\x04\x00\x41\x00\x0b\x04\x00\x42\x00\x0b");
+        section(0, &custom(SECTION, &manifest(name)));
+        section(0, &custom("note", note));
+        module
+    }
+
+    fn manifest(name: &str) -> String {
+        format!("version = 2\ninterface = 1\nname = '{name}'\n\n[program]\ncommands = ['{name}']\n")
+    }
+
+    fn packed(module: &[u8]) -> Vec<u8> {
+        let mut packed = GzEncoder::new(Vec::new(), Compression::best());
+        packed.write_all(module).unwrap();
+        packed.finish().unwrap()
+    }
+
+    /// A list with these, and the files that a server would have for it.
+    struct Served {
+        list: List,
+        files: BTreeMap<String, Vec<u8>>,
+        asked: Cell<usize>,
+    }
+
+    impl Served {
+        fn new(modules: &[(&str, Vec<u8>)]) -> Served {
+            let folder = std::env::temp_dir().join(format!("kr-list-{:016x}", kr_hold::random()));
+            FOLDER.set(folder);
+            let (mut plugins, mut files, mut listed) =
+                (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+            for (id, module) in modules {
+                let (sha256, packed) = (hash_of(module), packed(module));
+                let path = format!("plugins/{sha256}.wasm.gz");
+                let (size, unpacked) = (packed.len() as u64, module.len() as u64);
+                let one = Listed {
+                    sha256,
+                    interface: 1,
+                    files: None,
+                    path: path.clone(),
+                    size,
+                    unpacked,
+                };
+                files.insert(path, packed);
+                listed.insert((*id).to_owned(), one);
+                plugins.insert(format!("{id}.toml"), manifest(id));
+            }
+            let list = List { channel: "test".into(), serial: 9, plugins, modules: listed };
+            Served { list, files, asked: Cell::new(0) }
+        }
+
+        async fn bring(&self) -> anyhow::Result<()> {
+            let get = async |path: &str, most: usize| {
+                self.asked.set(self.asked.get() + 1);
+                let file = self.files.get(path).cloned();
+                ensure!(file.as_ref().is_none_or(|file| file.len() <= most), "it is too big");
+                Ok(file)
+            };
+            bring(&self.list, get).await
+        }
+
+        fn has(&self, id: &str) -> bool {
+            self.list.module(id).is_some_and(|listed| bytes(&listed.sha256).is_ok())
+        }
+    }
+
+    impl Drop for Served {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(folder());
+        }
+    }
+
+    #[tokio::test]
+    async fn every_module_is_fetched_once() {
+        let served = Served::new(&[("one", module("one", "a")), ("two", module("two", "b"))]);
+        assert!(!served.has("one"));
+        served.bring().await.unwrap();
+        assert!(served.has("one") && served.has("two"));
+        served.bring().await.unwrap();
+        assert_eq!(served.asked.get(), 2);
+
+        // One whose file here was changed comes again.
+        let hash = &served.list.modules["one"].sha256;
+        std::fs::write(path(hash), "x").unwrap();
+        assert!(!served.has("one"));
+        served.bring().await.unwrap();
+        assert!(served.has("one") && served.asked.get() == 3);
+
+        // What a newer list doesn't name goes.
+        std::fs::write(folder().join("old.wasm"), "x").unwrap();
+        leave_out(&"0".repeat(64));
+        tidy(&served.list);
+        assert_eq!(std::fs::read_dir(folder()).unwrap().count(), 3);
+        assert!(!folder().join("old.wasm").exists() && served.has("two"));
+    }
+
+    #[tokio::test]
+    async fn one_that_isnt_what_was_signed_stops_the_list() {
+        let [whole, other, longer] =
+            ["c", "z", "longer than it should be"].map(|note| packed(&module("one", note)));
+        let cut = whole[..whole.len() / 2].to_vec();
+        for file in [Some(other), Some(longer), Some(cut), None] {
+            let mut served = Served::new(&[("one", module("one", "c"))]);
+            let path = served.list.modules["one"].path.clone();
+            served.files.remove(&path);
+            served.files.extend(file.map(|file| (path, file)));
+            assert!(served.bring().await.is_err());
+            assert!(!served.has("one"));
+        }
+    }
+
+    #[tokio::test]
+    async fn one_that_doesnt_suit_this_kr_leaves_the_rest_alone() {
+        let whole = module("two", "d");
+        let mut cut = module("three", "e");
+        cut.truncate(60);
+        let modules = [
+            ("one", module("one", "f")),
+            ("two", whole),
+            ("three", cut),
+            ("four", module("x", "g")),
+        ];
+        let mut served = Served::new(&modules);
+        served.list.modules.get_mut("one").unwrap().interface = INTERFACE + 1;
+        served.list.modules.get_mut("two").unwrap().files = Some("0".repeat(64));
+        let good = ("five", module("five", "h"));
+        let five = Served::new(&[good]);
+        served.files.extend(five.files.clone());
+        served.list.modules.extend(five.list.modules.clone());
+        served.list.plugins.extend(five.list.plugins.clone());
+        served.bring().await.unwrap();
+        // The first two weren't even fetched.
+        assert_eq!(served.asked.get(), 3);
+        let here: Vec<bool> =
+            ["one", "two", "three", "four", "five"].map(|id| served.has(id)).to_vec();
+        assert_eq!(here, [false, false, false, false, true]);
+        // They stay out, and aren't fetched again.
+        served.bring().await.unwrap();
+        assert_eq!(served.asked.get(), 3);
+    }
+
+    #[test]
+    fn files_have_one_hash_in_any_order() {
+        let (one, two) = (("a.sh", "x"), ("b.sh", "y"));
+        assert_eq!(hash_of_files(&[one, two]), hash_of_files(&[two, one]));
+        assert_ne!(hash_of_files(&[one, two]), hash_of_files(&[("a.sh", "xb.sh"), ("", "y")]));
+        assert_eq!(hash_of_files(&[]), None);
+    }
 }
