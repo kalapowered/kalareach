@@ -148,9 +148,11 @@ impl Module {
             group: 0,
         };
         // Otherwise it would leave its program to itself every time.
-        match starts(Role::StandIn(about))?.as_slice() {
-            [] | [Want::StandIn(Act::Plain), ..] => Err("it doesn't stand in".to_owned()),
-            _ => Ok(()),
+        let wants = starts(Role::StandIn(about))?;
+        let plain = matches!(wants.first(), Some(Want::StandIn(Act::Plain)));
+        match plain || wants.iter().all(|want| matches!(want, Want::Unknown)) {
+            true => Err("it doesn't stand in".to_owned()),
+            false => Ok(()),
         }
     }
 
