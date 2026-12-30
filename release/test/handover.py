@@ -54,6 +54,8 @@ FIRST, LAST, STEP = (int(word) for word in [*sys.argv[1:3], *(sys.argv[3:4] or [
 # How long a phone stays with what it has sent, in seconds.
 STAYS = "10"
 STILL = "the phone still sends it"
+# What a phone says of something that may have been done.
+UNSURE = ("may not have", "Check before you try again")
 
 
 def kill_at(write_):
@@ -246,7 +248,7 @@ def round_(number, version):
         elif not ran and "doesn't wait" in told and each.of.asks():
             wrong.append(f"{each.name} still asks, and yet: {told}")
         # A phone that has gone without the word back hears it with its next connection.
-        elif ran and told and told not in ("still asks", STILL) and "may not have" not in told:
+        elif ran and told and told not in ("still asks", STILL) and not any(word in told for word in UNSURE):
             wrong.append(f"{each.name} ran, and yet: {told}")
     when = f"at write {number} of a thread, after {len(writes())} in all" if early else "after 5 s"
     expect(f"killed {when}: once, but {not_run}" if not_run else f"killed {when}: each once", not wrong,
