@@ -1939,14 +1939,20 @@ async fn a_line_waits_for_the_command_that_runs() {
         assert!(said("echo tak''en").is_none(), "the line stands twice");
     }
 
-    // A program that reads, also a little later, gets the line itself.
+    let printed = |text: &str| {
+        shell
+            .items()
+            .into_iter()
+            .any(|item| matches!(item.what, What::Ran { output, .. } if output.contains(text)))
+            .then_some(())
+    };
+    // A program that reads gets the line itself.
     let line = r#"bash -c 'sleep 1; read -p "Name: " x; echo got-$x'"#;
     shell.say(line, Vec::new());
-    wait("it runs", || working(line)).await;
+    wait("it asks", || printed("Name:")).await;
     shell.say("kala", Vec::new());
     let done = shell.done(line).await;
     assert!(done.output.contains("got-kala"), "{}", done.output);
-    // It was slow to read it, so a row may stand, but nothing waits.
     wait("nothing waits", || said("kala").is_none_or(|row| !row.1).then_some(())).await;
     shell.over("bash -c 'sleep").await;
 
@@ -1981,13 +1987,7 @@ async fn a_line_waits_for_the_command_that_runs() {
     wait("it runs", || working(line)).await;
     shell.say("echo early", Vec::new());
     wait("early waits", || said("echo early").filter(|row| row.1)).await;
-    let printed = || {
-        shell
-            .items()
-            .into_iter()
-            .any(|item| matches!(item.what, What::Ran { output, .. } if output.contains("ready")))
-    };
-    wait("it has printed", || printed().then_some(())).await;
+    wait("it has printed", || printed("ready")).await;
     shell.say("late", Vec::new());
     let done = shell.done(line).await;
     assert!(done.output.contains("got-late"), "{}", done.output);
@@ -2676,6 +2676,131 @@ async fn a_loop_can_be_sent_line_by_line() {
         })
         .await;
         shell.back().await;
+    }
+}
+
+/// A program that turns to a secret question without throwing away what was typed before.
+const SECRET: &str = r#"
+import sys, termios, time
+print("works", flush=True)
+time.sleep(2)
+now = termios.tcgetattr(0)
+now[3] &= ~termios.ECHO
+termios.tcsetattr(0, termios.TCSANOW, now)
+print("Password: ", end="", flush=True)
+word = sys.stdin.readline().strip()
+now[3] |= termios.ECHO
+termios.tcsetattr(0, termios.TCSANOW, now)
+print("\ngot <" + word + ">")
+"#;
+
+/// A line that was sent while the command worked is for the prompt, and answers no question for a
+/// password that comes later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_line_answers_no_password_question() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    // The first prompt changes what is in front, and refuses what was sent before it.
+    shell.run("echo zero").await;
+    let terminal = shell.terminal();
+    std::fs::write(machine.home.join("work/secret.py"), SECRET).unwrap();
+    let mut lines = vec![
+        r#"bash -c 'sleep 2; read -s -p "Password: " x; echo; echo "got <$x>"'"#,
+        "python3 secret.py",
+    ];
+    // Each gives what it runs a terminal of its own, which takes a line at once.
+    if cfg!(target_os = "linux") {
+        lines.push("script -qec 'python3 secret.py' /dev/null");
+    }
+    let sudo = std::process::Command::new("sudo").args(["-n", "true"]).output();
+    if sudo.is_ok_and(|done| done.status.success()) {
+        lines.push("sudo python3 secret.py");
+    }
+    for (at, line) in lines.into_iter().enumerate() {
+        shell.begin(line).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let (next, then) = (format!("echo next-{at}"), format!("echo then-{at}"));
+        shell.say(&next, Vec::new());
+        shell.say(&then, Vec::new());
+        wait("both wait", || shell.waits(&then).filter(|row| row.1)).await;
+        wait("both wait", || shell.waits(&next).filter(|row| row.1)).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        terminal.type_in(b"pw\r".to_vec());
+        let done = shell.done(line).await;
+        assert!(done.output.contains("got <pw>"), "{line}: {}", done.output);
+        for text in [next, then] {
+            let held = || shell.waits(&text).filter(|row| row.2);
+            let ran = || {
+                shell
+                    .items()
+                    .into_iter()
+                    .find(|item| matches!(&item.what, What::Ran { title, .. } if *title == text))
+            };
+            wait("it ran or is held", || (held().is_some() || ran().is_some()).then_some(())).await;
+            if let Some((id, ..)) = held() {
+                shell.row("held/delete", &id).await;
+            }
+        }
+        shell.back().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// What a program didn't read becomes no command by itself where it may have been an answer, or
+/// where its first line has run already.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_that_was_for_a_program_is_not_run_by_itself() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run("echo zero").await;
+    let work = machine.home.join("work");
+    let held = |text: &'static str| {
+        let shell = &shell;
+        async move { wait("held", || shell.waits(text).filter(|row| row.2)).await.0 }
+    };
+
+    // It reads the first line, runs it and ends.
+    shell.begin(r#"bash -c 'IFS= read -r x; eval "$x"'"#).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let two = "echo A >> log\necho B >> log";
+    shell.say(two, Vec::new());
+    let id = held(two).await;
+    shell.back().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(std::fs::read_to_string(work.join("log")).unwrap(), "A\n");
+    shell.row("held/delete", &id).await;
+
+    // It asks before it reads.
+    shell.begin(r#"sh -c 'sleep 1; printf "Name: "; sleep 2; read name'"#).await;
+    let asks = || {
+        let mut items = shell.items().into_iter();
+        items.any(|item| matches!(item.what, What::Ran { output, .. } if output.contains("Name:")))
+    };
+    wait("it asks", || asks().then_some(())).await;
+    shell.say("touch answered", Vec::new());
+    let id = held("touch answered").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    shell.press("enter");
+    shell.back().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!work.join("answered").exists());
+    shell.row("held/delete", &id).await;
+
+    // A line that the person has sent on stays sent, whatever comes after it.
+    if cfg!(target_os = "linux") {
+        shell.begin("script -qec 'sleep 5' /dev/null").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        shell.say("touch sent", Vec::new());
+        shell.row("held/send", &held("touch sent").await).await;
+        shell.say("touch later", Vec::new());
+        let id = held("touch later").await;
+        wait("the sent line", || work.join("sent").exists().then_some(())).await;
+        assert!(!work.join("later").exists());
+        shell.row("held/delete", &id).await;
     }
 }
 

@@ -308,6 +308,74 @@ fn a_password_is_only_what_the_phone_typed() {
 }
 
 #[test]
+fn a_program_that_reads_one_line_is_not_left_with_two() {
+    let session = Session::start("one-line");
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let within = Duration::from_millis(300);
+    let script = "read x\necho got-$x.\nsleep 2\nstty -echo\necho as''ks\nread y\nread z\n\
+                  stty echo\necho got-$y-$z.\n";
+    std::fs::write(session.folder.join("reads"), script).unwrap();
+    let program = in_front(&mut desk, &mut main, "sh ./reads\n");
+    let asked = Instant::now();
+    let why = main.type_within(program, b"one\rtwo\r", within).unwrap_err();
+    assert_eq!(why.to_string(), "part");
+    assert!(asked.elapsed() < Duration::from_millis(1500), "{:?}", asked.elapsed());
+    desk.until("got-one.");
+    // This waits behind what was typed at the desk, and by then a secret is asked for.
+    desk.type_in(2, "old\n");
+    main.type_within(program, b"three\r", within).unwrap_err();
+    desk.until("asks");
+    desk.type_in(3, "pw\n");
+    desk.until("got-old-pw.");
+}
+
+#[test]
+fn a_paste_is_not_cut_where_its_reader_pauses() {
+    let session = Session::start("paste");
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let script = "stty raw -echo\necho as''ks\ndd bs=1 count=10 of=one\nsleep 1\n\
+                  dd bs=1 count=11 of=rest\nstty sane\necho do''ne\n";
+    std::fs::write(session.folder.join("pastes"), script).unwrap();
+    let program = in_front(&mut desk, &mut main, "sh ./pastes\n");
+    desk.until("asks");
+    let paste = b"\x1b[200~one\rtwo\r\x1b[201~\r";
+    main.type_within(program, paste, Duration::from_millis(300)).unwrap();
+    desk.until("done");
+    assert_eq!(std::fs::read(session.folder.join("rest")).unwrap(), &paste[10..]);
+}
+
+#[test]
+fn what_no_program_reads_now_is_taken_back() {
+    let session = Session::start("within");
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let within = Duration::from_millis(300);
+    let script = "sleep 2\necho re''ady\ncat >got\necho ne''xt\nstty -icanon -echo\n\
+                  dd bs=1 count=1 of=one\nsleep 1\ndd bs=1 count=7 of=rest\nstty sane\n\
+                  echo do''ne\n";
+    std::fs::write(session.folder.join("reads"), script).unwrap();
+    let program = in_front(&mut desk, &mut main, "sh ./reads\n");
+    let asked = Instant::now();
+    main.type_within(program, b"echo early\r", within).unwrap_err();
+    assert!(asked.elapsed() < Duration::from_millis(1500), "{:?}", asked.elapsed());
+    desk.until("ready");
+    main.type_within(program, b"now\r", within).unwrap();
+    desk.type_in(2, "\x04");
+    desk.until("next");
+    // It reads the first byte at once and the others later, which is no reason to take them back.
+    std::thread::sleep(Duration::from_millis(300));
+    main.type_within(program, b"12345678", within).unwrap();
+    desk.until("done");
+    let read = |file: &str| std::fs::read_to_string(session.folder.join(file)).unwrap();
+    assert_eq!(
+        (read("got"), read("one"), read("rest")),
+        ("now\n".into(), "1".into(), "2345678".into())
+    );
+}
+
+#[test]
 fn a_question_after_a_stop_gets_its_answer_although_half_a_line_stood_there() {
     let session = Session::start("half-stop");
     let asks = "trap 'read x; echo got-$x; exit' INT\necho re''ady\nwhile :; do sleep 0.1; done\n";

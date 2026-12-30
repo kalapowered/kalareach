@@ -21,8 +21,21 @@ use tokio::time::{Instant, sleep, timeout};
 const SETTLES: Duration = Duration::from_millis(300);
 /// What the conversation knows a waiting line by, as an agent's own conversation for its messages.
 pub const SHELL_LINES: &str = "shell";
-/// A program that reads has a line by then: one that hasn't gets a row, which says that it waits.
-const READS_AT_ONCE: Duration = Duration::from_millis(700);
+/// A program that reads has a line by then. One that doesn't may turn to a password question next,
+/// which would read what lies there, so the line is taken back and waits for the prompt.
+const READS_AT_ONCE: Duration = Duration::from_millis(300);
+/// It read a line only after this long, so it did something else when the line came.
+const READS_LATE: Duration = Duration::from_millis(100);
+/// Nobody knows of the line by then, as while the person's own typing goes first: it gets its row.
+const SHOWS: Duration = Duration::from_millis(700);
+const MAY_ASK: &str = "Not sent yet: what runs now may ask for a password next, and would take your \
+                       message for it. Tap Send, and it is typed when this command is over.";
+const UNREAD: &str = "Not sent: what runs now asks something but didn't read your message. Tap Send, \
+                      and it is typed when this command is over.";
+const PART: &str = "What runs now read only the first part of your message. Tap Send, and all of it \
+                    is typed when this command is over.";
+const MAY_HAVE: &str = "Your message may have gone in as the answer to a password question. Tap Send \
+                        if it is still to run when this command is over.";
 /// A prompt whose editor never says that it reads, as where a start file writes over the mark, is
 /// taken to read by then.
 const LATE_EDITOR: Duration = Duration::from_millis(1500);
@@ -41,14 +54,24 @@ pub struct Reader {
     pub front: u64,
     /// It has a question up, which the line answers.
     pub asks: bool,
+    /// Its last row reads like a question, though no card is up.
+    pub may_ask: bool,
+    /// It hands on what it gets to a terminal of its own, where a line lies until something reads
+    /// it, and nothing asks for one now.
+    pub blind: bool,
 }
 
 /// What came of a line that was offered to the program in front.
 pub enum Told {
     /// It has neither read it nor left it yet.
     Slow,
-    Read,
+    /// `late`: it did something else when the line came.
+    Read {
+        late: bool,
+    },
     Left,
+    /// It has read some of it and left the rest.
+    Part,
     /// The holder didn't say, so it may have read it.
     Unsure,
 }
@@ -99,7 +122,7 @@ impl Waiting {
     }
 
     fn listens(&self, reader: Reader) -> bool {
-        reader.asks || !matches!(self.deaf, Some((front, false)) if front == reader.front)
+        reader.may_ask || !matches!(self.deaf, Some((front, false)) if front == reader.front)
     }
 }
 
@@ -128,6 +151,10 @@ impl Shell {
         let _ = done.send(Got::Done);
         let free = self.waiting.offered.is_none();
         match reader.filter(|reader| free && self.waiting.listens(*reader)) {
+            Some(reader) if reader.blind => {
+                show(cx, &line);
+                keep_from(cx, &line.id, MAY_ASK);
+            }
             Some(reader) => self.offer(cx, line, reader, false),
             None => {
                 // One that is still being offered came first, so it shows first.
@@ -151,9 +178,10 @@ impl Shell {
         let cx = cx.clone();
         tokio::spawn(async move {
             let tried = |told| Mail::Tried { id: id.clone(), told };
+            let since = Instant::now();
             // Nothing is left of it for what comes after a program that doesn't read it.
-            let mut typing = pin!(cx.type_to(reader.program, &bytes));
-            let read = match timeout(READS_AT_ONCE, &mut typing).await {
+            let mut typing = pin!(cx.offer(reader.program, &bytes, READS_AT_ONCE));
+            let read = match timeout(SHOWS, &mut typing).await {
                 Ok(read) => read,
                 Err(_) => {
                     cx.mail(tried(Told::Slow)).await;
@@ -161,11 +189,12 @@ impl Shell {
                 }
             };
             let told = match read {
-                Ok(true) => Told::Read,
-                Ok(false) => Told::Left,
+                Ok(hold::Typed::Read) => Told::Read { late: since.elapsed() >= READS_LATE },
+                Ok(hold::Typed::Part) => Told::Part,
+                Ok(_) => Told::Left,
                 Err(hold::Closed) => Told::Unsure,
             };
-            if matches!(told, Told::Read) {
+            if matches!(told, Told::Read { .. }) {
                 // A program that read one line may turn to a password question the next moment.
                 sleep(SETTLES).await;
             }
@@ -193,7 +222,7 @@ impl Shell {
         }
         let Some(offered) = self.waiting.offered.take() else { return };
         let same = now.is_some_and(|now| now.front == offered.reader.front);
-        let told = if offered.ran { Told::Read } else { told };
+        let told = if offered.ran { Told::Read { late: false } } else { told };
         let taken_back = offered.taken_back != self.waiting.taken_back;
         // It was offered to the shell itself as the command began, and a program has taken the
         // shell's place since: that one may read it.
@@ -201,13 +230,22 @@ impl Shell {
             && offered.reader.program == shell
             && !taken_back
             && !secret
-            && let Some(now) = now.filter(|now| now.program != shell)
+            && let Some(now) = now.filter(|now| now.program != shell && !now.blind)
         {
-            let reader = Reader { asks: offered.reader.asks, ..now };
+            let Reader { asks, may_ask, .. } = offered.reader;
+            let reader = Reader { asks, may_ask, ..now };
             return self.offer(cx, offered.line, reader, offered.shown);
         }
-        if matches!(told, Told::Read) {
+        if let Told::Read { late } = told {
             self.waiting.deaf = None;
+            if secret && late && !offered.reader.asks {
+                // It may be what the password question read.
+                if !offered.shown {
+                    show(cx, &offered.line);
+                }
+                self.hold_waiting(cx);
+                return keep_from(cx, id, MAY_HAVE);
+            }
             if !offered.ran {
                 if offered.shown
                     && let Some(message) = cx.waiting(id)
@@ -229,7 +267,11 @@ impl Shell {
                 && let Some(next) = next
                 && let Some(message) = cx.waiting(&next)
             {
-                self.offer(cx, line(next, &message), offered.reader, true);
+                if now.is_some_and(|now| now.blind) {
+                    keep_from(cx, &next, MAY_ASK);
+                } else {
+                    self.offer(cx, line(next, &message), offered.reader, true);
+                }
             }
             return;
         }
@@ -243,6 +285,11 @@ impl Shell {
         let gone = cfg!(windows) && !same;
         if offered.reader.asks {
             self.hold_waiting(cx);
+        } else if matches!(told, Told::Part) {
+            // Typed again as it is, its first line would run twice.
+            keep_from(cx, id, PART);
+        } else if offered.reader.may_ask {
+            keep_from(cx, id, UNREAD);
         } else if matches!(told, Told::Unsure) || gone || taken_back {
             keep(cx, id);
         }
@@ -337,6 +384,14 @@ fn show(cx: &Cx, line: &Line) {
     let message = Queued { conversation: SHELL_LINES.to_owned(), text, files, send };
     cx.put(line.id.clone(), message.row(true, false));
     cx.queue(&line.id, message);
+}
+
+/// Only the person sends this line now, and what came after it. The person is told why.
+fn keep_from(cx: &Cx, id: &str, why: &str) {
+    for next in cx.queued(SHELL_LINES).iter().filter(|next| next.as_str() >= id) {
+        keep(cx, next);
+    }
+    cx.put(format!("why-{id}"), What::Note { text: why.to_owned(), bad: false });
 }
 
 /// Only the person sends it now.

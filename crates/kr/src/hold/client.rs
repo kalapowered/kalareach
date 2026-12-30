@@ -65,6 +65,8 @@ pub enum Typed {
     Read,
     /// It isn't the one that reads any more, and what it hadn't read is thrown away.
     Gone,
+    /// The same, and it had read some of it.
+    Part,
     /// The holder is from before it could tell: nothing is typed.
     Unknown,
 }
@@ -139,21 +141,38 @@ impl Client {
 
     /// Types these bytes for one program, and waits until it has read them.
     pub async fn type_to(&self, program: u32, bytes: &[u8]) -> Result<Typed, Closed> {
-        self.typed_for("type", program, bytes).await
+        self.typed_for(Request::op(0, "type"), program, bytes).await
+    }
+
+    /// The same for a program that reads now: what it leaves alone for this long is taken back.
+    pub async fn type_within(
+        &self,
+        program: u32,
+        bytes: &[u8],
+        within: Duration,
+    ) -> Result<Typed, Closed> {
+        let within = Some(within.as_millis() as u64);
+        self.typed_for(Request { within, ..Request::op(0, "type") }, program, bytes).await
     }
 
     /// The same, and only while the terminal doesn't show what is typed.
     pub async fn type_unshown(&self, program: u32, bytes: &[u8]) -> Result<Typed, Closed> {
-        self.typed_for("type_unshown", program, bytes).await
+        self.typed_for(Request::op(0, "type_unshown"), program, bytes).await
     }
 
-    async fn typed_for(&self, op: &str, program: u32, bytes: &[u8]) -> Result<Typed, Closed> {
-        let request = Request { program: Some(program), ..Request::op(0, op) };
+    async fn typed_for(
+        &self,
+        request: Request,
+        program: u32,
+        bytes: &[u8],
+    ) -> Result<Typed, Closed> {
+        let request = Request { program: Some(program), ..request };
         let drops = Some(self.drops.load(Ordering::Relaxed));
         let (reply, _) = Self::over(&self.reads, request, bytes.to_vec(), drops).await?;
         Ok(match reply.error.as_deref() {
             None => Typed::Read,
             Some("unsupported") => Typed::Unknown,
+            Some("part") => Typed::Part,
             Some(_) => Typed::Gone,
         })
     }

@@ -137,6 +137,13 @@ impl Conn {
         self.request(request, bytes).map(drop)
     }
 
+    /// The same for a program that reads now: what it leaves alone for this long is taken back.
+    pub fn type_within(&mut self, program: u32, bytes: &[u8], within: Duration) -> io::Result<()> {
+        let within = Some(within.as_millis() as u64);
+        let request = Request { program: Some(program), within, ..Request::op(0, "type") };
+        self.request(request, bytes).map(drop)
+    }
+
     /// Drops what this phone typed and no program has taken yet.
     pub fn forget(&mut self, phone: &str) -> io::Result<()> {
         self.request(Request::named(0, "forget", phone), &[]).map(drop)

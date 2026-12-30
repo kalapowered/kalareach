@@ -189,7 +189,7 @@ impl holder::Pty for System {
 
     // Thrown away here and now: the shell that waited for this program reads as soon as it ends.
     fn wait(&self, program: u32, stopped: &dyn Fn() -> bool) {
-        self.follow(program, Duration::ZERO, stopped);
+        self.follow(program, Duration::ZERO, &|_| stopped());
     }
 
     // ConPTY can't tell, and no password is asked for there.
@@ -203,7 +203,7 @@ impl holder::Pty for System {
 
     // The console host takes what we write from a pipe and makes keys of it. Until it has, there is
     // nothing to count. A quick program may have taken them again before we look.
-    fn arrived(&self, program: u32, stopped: &dyn Fn() -> bool) {
+    fn arrived(&self, program: u32, stopped: &dyn Fn(usize) -> bool) {
         self.follow(program, ARRIVES, stopped);
     }
 
@@ -249,7 +249,7 @@ impl holder::Pty for System {
 }
 
 impl System {
-    fn follow(&self, program: u32, arrives: Duration, stopped: &dyn Fn() -> bool) {
+    fn follow(&self, program: u32, arrives: Duration, stopped: &dyn Fn(usize) -> bool) {
         // SAFETY: no pointers.
         let process = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, program) });
         if let Ok(process) = process {

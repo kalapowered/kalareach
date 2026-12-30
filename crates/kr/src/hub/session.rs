@@ -546,7 +546,7 @@ impl Cx {
         if !stops(bytes) {
             match self.hold.type_to(program, bytes).await? {
                 hold::Typed::Read => return Ok(true),
-                hold::Typed::Gone => return Ok(false),
+                hold::Typed::Gone | hold::Typed::Part => return Ok(false),
                 // A session that an earlier version holds: it can't look, so we do, below.
                 hold::Typed::Unknown => {}
             }
@@ -559,11 +559,26 @@ impl Cx {
         self.hold.type_in(bytes).await.map(|()| true)
     }
 
+    /// Types a line for a program that reads now, and says what came of it. What it leaves alone for
+    /// this long is taken back.
+    pub async fn offer(
+        &self,
+        program: u32,
+        bytes: &[u8],
+        within: Duration,
+    ) -> Result<hold::Typed, hold::Closed> {
+        self.hold.type_within(program, bytes, within).await
+    }
+
     /// Types the answer to what a program asked, if the terminal takes it now.
     pub fn answer(&self, bytes: &[u8]) {
         self.hold.answer(bytes);
     }
 }
+
+/// Programs that run another one on this computer in a terminal of its own, and hand on at once
+/// what is typed.
+const LOCAL_RELAYS: [&str; 4] = ["sudo", "su", "run0", "script"];
 
 /// The emulator's answer to a program that asks what terminal this is.
 const WHAT_WE_ARE: &[u8] = b"\x1b[?6c";
@@ -1335,7 +1350,7 @@ impl Task {
         match self.cx.hold.type_unshown(asked, &bytes).await {
             Ok(hold::Typed::Read) => {}
             // It may have read it and ended at once, so this can't say that nothing was sent.
-            Ok(hold::Typed::Gone) => {
+            Ok(hold::Typed::Gone | hold::Typed::Part) => {
                 self.answered_here();
                 return agents::no(
                     Why::NotNow,
@@ -2154,7 +2169,14 @@ impl Task {
     fn reader(&self, asks: bool) -> Option<agents::Reader> {
         self.command.as_ref().filter(|line| self.over.is_none() && !line.interactive)?;
         let program = self.program.as_ref().map_or(self.shell_pid, |program| program.pid);
-        (program != 0).then_some(agents::Reader { program, front: self.number, asks })
+        let name = self.program.as_ref().map_or("", |program| program.name.as_str());
+        // The card of a question may take some seconds.
+        let question = waits::asked_on(&self.view, &self.tty);
+        let may_ask = asks || question.is_some();
+        let sure = asks || question.is_some_and(|asked| !asked.unsure);
+        let blind = LOCAL_RELAYS.contains(&name) && !sure;
+        let front = self.number;
+        (program != 0).then_some(agents::Reader { program, front, asks, may_ask, blind })
     }
 
     /// Types a line that waits, once the shell is at its prompt with nothing in front of it, and

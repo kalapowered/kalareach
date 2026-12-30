@@ -93,13 +93,19 @@ pub struct Request {
     /// operation of its own so that a holder from before it types nothing: it says "unsupported".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<u32>,
+    /// `type`: only for a program that reads now. The blob goes in line by line, and a line of which
+    /// it has read nothing for this many milliseconds is taken back. The reply says "gone" if it has
+    /// read nothing at all and "part" if it has read some. A holder from before this gives it as
+    /// long as any other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub within: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Reply {
     pub id: u64,
-    /// Why it wasn't done: "unsupported", "full".
+    /// Why it wasn't done: "unsupported", "full", "gone", "part".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

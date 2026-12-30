@@ -115,6 +115,8 @@ pub struct Only {
     pub program: u32,
     /// Only while the terminal doesn't show what is typed.
     pub unshown: bool,
+    /// How long all of it may lie there unread.
+    pub within: Option<Duration>,
     pub conn: u64,
     pub id: u64,
 }

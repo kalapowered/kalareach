@@ -371,8 +371,9 @@ fn reads_itself(program: &Program) -> bool {
     let plain = || args.iter().filter(|arg| !arg.starts_with('-')).count();
     match program.name.as_str() {
         "ssh" => !runs_a_command(&args),
-        "mosh" | "mosh-client" | "telnet" | "ftp" | "sftp" | "su" | "irb" | "ghci" | "julia"
-        | "R" | "iex" | "erl" | "gdb" | "lldb" | "bc" => true,
+        "mosh" | "mosh-client" | "telnet" | "ftp" | "sftp" | "irb" | "ghci" | "julia" | "R"
+        | "iex" | "erl" | "gdb" | "lldb" | "bc" => true,
+        "su" => shell_as(&args),
         "sh" | "dash" => plain() == 0,
         "sudo" | "doas" => has(&["-s", "-i", "su", "--shell", "--login"]),
         "docker" | "podman" | "kubectl" => {

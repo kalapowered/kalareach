@@ -12,6 +12,7 @@ use crate::proto::{self, Ended, Hello, Info, Reply, Request, Welcome};
 use kr_wire::TermSize;
 pub use state::State;
 use state::{Conn, Input, Only, QUEUE, Resize, phone_of};
+use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -98,7 +99,7 @@ pub trait Pty: Send + Sync {
     fn unread(&self) -> usize;
     /// Returns once what was just written for `program` is there for `unread` to count, where that
     /// takes a moment. One that stays while `program` reads goes on no longer once `stopped` says so.
-    fn arrived(&self, _program: u32, _stopped: &dyn Fn() -> bool) {}
+    fn arrived(&self, _program: u32, _stopped: &dyn Fn(usize) -> bool) {}
     /// Lets a moment pass while `program` reads. It may end meanwhile. The same goes for `stopped`.
     fn wait(&self, _program: u32, _stopped: &dyn Fn() -> bool) {
         thread::sleep(Duration::from_micros(200));
@@ -333,7 +334,8 @@ impl Holder {
             "type" | "type_unshown" => {
                 if let Some(program) = request.program {
                     let unshown = request.op == "type_unshown";
-                    let only = Only { program, unshown, conn, id: request.id };
+                    let within = request.within.map(Duration::from_millis);
+                    let only = Only { program, unshown, within, conn, id: request.id };
                     state.input_for(only, blob);
                     self.typing.notify_all();
                     // Whoever writes into the terminal answers.
@@ -537,19 +539,33 @@ impl Holder {
     fn hand(&self, terminal: &mut impl Write, only: &Only, bytes: &[u8]) {
         let since = Instant::now();
         let mut rest = bytes;
+        // When the line that is to be read now went in, and how much of it has by now.
+        let mut wrote: Option<(Instant, usize)> = None;
+        // The program has read a line of these before that one.
+        let mut lines = false;
         // Until the answer is known: before the first byte goes in and until the last is gone.
         let behind = self.pty.hold_back(only.program);
         // Somebody who presses Ctrl-C at the desk doesn't wait for a program to read.
         let stopped =
             || self.state().input.iter().any(|next| next.only.is_none() && stops(&next.bytes));
+        // Whoever takes a paste reads all of it, and is left inside it without its end.
+        let by_line = only.within.is_some() && !bytes.starts_with(PASTE);
+        let late = |at: Instant| only.within.is_some_and(|within| at.elapsed() > within);
+        let mut part = false;
         let read = loop {
             // In this order: a program that reads no more never does again.
             let unread = self.pty.unread();
-            let stop = unread > 0 && stopped();
-            if !self.pty.takes(only.program) || stop || since.elapsed() > READS {
+            // Also between two lines, where nothing is unread.
+            let begun = !rest.is_empty() && rest.len() < bytes.len();
+            let stop = (unread > 0 || begun) && stopped();
+            // A program that has begun to read gets its time for the rest.
+            let ignored = wrote.is_some_and(|(at, all)| unread >= all && late(at));
+            if !self.pty.takes(only.program) || stop || ignored || since.elapsed() > READS {
                 // It may have read everything and then ended, as a pager does on "q". Windows throws
                 // the rest away by itself, so there nothing left says nothing.
-                let all = cfg!(unix) && rest.is_empty() && self.pty.unread() == 0;
+                let unread = self.pty.unread();
+                let all = cfg!(unix) && rest.is_empty() && unread == 0;
+                part = lines || cfg!(unix) && wrote.is_some_and(|(_, all)| unread < all);
                 // Before the first write, what is there is the person's and stays.
                 if rest.len() < bytes.len() {
                     self.pty.drop_unread();
@@ -565,7 +581,16 @@ impl Holder {
                 thread::sleep(Duration::from_millis(1));
             } else if rest.is_empty() {
                 break true;
-            } else if only.unshown && self.pty.shows() {
+            } else if only.unshown && self.pty.shows()
+                // A line for whatever reads is no answer to a question for a secret.
+                || only.within.is_some() && self.pty.line_mode() && !self.pty.shows()
+            {
+                part = lines;
+                // The start of a long line would become the start of the secret.
+                if rest.len() < bytes.len() && !ends_line(&bytes[..bytes.len() - rest.len()]) {
+                    self.pty.drop_unread();
+                    self.state().half = false;
+                }
                 break false;
             } else if rest.len() == bytes.len() && self.joins(bytes) {
                 // A secret is typed blind, and what stood there before its question is no part of
@@ -586,18 +611,35 @@ impl Holder {
                     // From the first byte on, whoever typed last is not the last any more.
                     state.writing.clear();
                 }
-                let (chunk, after) = rest.split_at(cut(rest));
+                let mut length = cut(rest);
+                // A line at a time for a program that may read one and no more.
+                if by_line && let Some(end) = rest[..length].iter().position(|&byte| byte == b'\r')
+                {
+                    length = end + 1;
+                }
+                if by_line && bytes[..bytes.len() - rest.len()].last() == Some(&b'\r') {
+                    (wrote, lines) = (None, true);
+                }
+                let (chunk, after) = rest.split_at(length);
                 let half = self.half(chunk);
                 if terminal.write_all(chunk).is_err() {
                     break false;
                 }
                 self.state().wrote(chunk, half);
-                self.pty.arrived(only.program, &stopped);
+                let (at, all) = wrote.unwrap_or_else(|| (Instant::now(), 0));
+                // Windows counts keys and not bytes, and stays here until they are read.
+                let most = Cell::new(1);
+                self.pty.arrived(only.program, &|left| {
+                    most.set(most.get().max(left));
+                    stopped() || left >= most.get() && late(at)
+                });
+                let count = if cfg!(unix) { chunk.len() } else { most.get() };
+                wrote = Some((at, all + count));
                 rest = after;
             }
         };
         drop(behind);
-        let error = (!read).then(|| "gone".to_owned());
+        let error = (!read).then(|| if part { "part" } else { "gone" }.to_owned());
         let reply = Reply { id: only.id, error, ..Reply::default() };
         self.state().tell(only.conn, proto::with_blob(proto::REPLY, &reply, &[]));
     }
