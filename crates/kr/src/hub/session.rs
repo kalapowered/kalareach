@@ -560,6 +560,8 @@ pub(super) struct Task {
     resume: Option<(String, Vec<u8>)>,
     startup: Option<String>,
     startup_at: Option<Instant>,
+    /// The line of the question that the start file asks.
+    asks_first: Option<String>,
     /// A Codex that was typed here and hasn't come to the front yet, and until when that is waited
     /// for.
     codex_due: Option<Instant>,
@@ -666,6 +668,7 @@ impl Task {
             resume,
             startup,
             startup_at,
+            asks_first: None,
             codex_due: None,
             last_output: now,
             look: Some(now),
@@ -749,9 +752,12 @@ impl Task {
                     self.unmarked();
                 }
                 () = at(self.overdue) => {
-                    self.overdue = None;
-                    self.shell.overdue();
-                    self.unmarked();
+                    let asks = self.start_file_asks().await;
+                    self.overdue = asks.then(|| Instant::now() + OVERDUE);
+                    if !asks {
+                        self.shell.overdue();
+                        self.unmarked();
+                    }
                 }
                 () = at(self.question.look) => self.look_for_question().await,
                 () = at(self.waits.look) => self.look_for_ask(false),
@@ -1152,7 +1158,8 @@ impl Task {
         let unrun = self.shell.unrun().filter(|_| self.command.is_none() && self.over.is_none());
         let runs = match self.marked {
             true => self.command.is_some() || unrun.is_some(),
-            false => self.program.is_some(),
+            // The start file may ask by itself, before the first prompt.
+            false => self.program.is_some() || self.asks_first.is_some(),
         };
         let unfollowed = self.over.as_ref().is_some_and(Front::unfollowed);
         let codex = matches!(&self.over, Some(Front::Screen(screen)) if screen.is_codex());
@@ -1335,8 +1342,67 @@ impl Task {
         }
     }
 
+    /// Whether the shell still runs its start file and that asks something, as oh-my-zsh does
+    /// before it updates and `ssh-add` for a passphrase. What is typed then is the answer.
+    async fn start_file_asks(&mut self) -> bool {
+        if self.marked {
+            self.asks_first = None;
+            return false;
+        }
+        // What the question led to runs before the prompt: an update, an editor. tmux has a prompt
+        // of its own. An update may be a script for a shell, and what bash starts here is in its
+        // own group, where it isn't seen, but these shells' own prompts don't read whole lines.
+        let modes = system::modes(&self.tty);
+        let prompts = |name: &str| system::is_shell(name) || name == "tmux";
+        let runs = self.program.as_ref().is_some_and(|program| !prompts(&program.name))
+            || modes.is_some_and(|now| now.lines)
+                && ["bash", "zsh", "fish"].contains(&self.own_shell().as_str());
+        if self.view.full_screen() {
+            return self.asks_first.is_some() && runs;
+        }
+        let line = self.view.text_rows().into_iter().nth(self.view.cursor().0.into());
+        let line = line.unwrap_or_default().trim_end().to_owned();
+        // A shell's prompt ends in a ":" now and then, or has a "[dev/main]" in it.
+        let edits = self.view.reads_lines() || modes.is_some_and(|now| !now.lines && !now.echo);
+        let question = |asked: waits::Asked| {
+            let names = |one: &str, all: &str| asked.typed.iter().any(|a| a == one || a == all);
+            match edits {
+                true => {
+                    names("y", "yes") && names("n", "no") && line.ends_with([']', ')', '?', ':'])
+                }
+                false if line.ends_with('>') => false,
+                false => !asked.unsure || modes.is_some_and(|now| now.lines),
+            }
+        };
+        if self.asker().await.is_some()
+            || waits::asked_on(&self.view, &self.tty).is_some_and(question)
+        {
+            if self.asks_first.replace(line).is_none() {
+                self.waits.look = Some(Instant::now());
+            }
+            return true;
+        }
+        let Some(asked) = &self.asks_first else { return false };
+        // An answer without its Enter yet stands behind the question. More than a word there is a
+        // prompt.
+        let answer = line.strip_prefix(asked.as_str()).filter(|_| !asked.is_empty());
+        let answers = answer.is_some_and(|rest| rest.trim().chars().all(char::is_alphanumeric));
+        if !answers && !runs {
+            self.asks_first = None;
+            // The card goes too.
+            self.waits.look = Some(Instant::now());
+            return false;
+        }
+        true
+    }
+
     /// Types the program that this session was started for.
     async fn start_program(&mut self) {
+        if self.start_file_asks().await {
+            // An answer that prints nothing leads here again too.
+            self.startup_at = Some(Instant::now() + PROMPT);
+            return;
+        }
         self.startup_at = None;
         let Some(line) = self.startup.take() else { return };
         self.await_codex(&line);

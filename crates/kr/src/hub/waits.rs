@@ -8,7 +8,8 @@ use crate::agents::codex::menus;
 use crate::agents::terminal_card::{Offer, TerminalCard};
 use crate::hub::Cx;
 use crate::system;
-use crate::term::{Asked, Seen, View, asked, read_as_line};
+pub use crate::term::Asked;
+use crate::term::{Seen, View, asked, read_as_line};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -134,7 +135,7 @@ impl Waits {
             return;
         }
         self.card.menu = None;
-        let (row, column) = view.cursor();
+        let (row, _) = view.cursor();
         let unrun = front.as_ref().and_then(|front| front.unrun.clone());
         if let Some((since, _)) = unrun
             && since.elapsed() < UNRUN
@@ -142,18 +143,8 @@ impl Waits {
             self.look = Some(since + UNRUN);
             return;
         }
-        let found = front.as_ref().filter(|_| unrun.is_none()).and_then(|front| {
-            asked(&Seen {
-                rows: &rows,
-                wraps: &view.wraps(),
-                cols: view.cols(),
-                cursor: (row.into(), column.into()),
-                end: view.row_end(row).into(),
-                cursor_shown: view.cursor_shown(),
-                reads_lines: view.reads_lines(),
-                modes: system::modes(front.tty),
-            })
-        });
+        let front_asks = front.as_ref().filter(|_| unrun.is_none());
+        let found = front_asks.and_then(|front| asked_on(view, front.tty));
         let found = unrun.map(|(_, why)| not_run(row.into(), why)).or(found);
         // A line above the cursor that a key was typed at, with nothing printed since, is a line
         // that somebody has answered.
@@ -204,4 +195,19 @@ fn not_run(from: usize, why: Option<String>) -> Asked {
     let text = why.map_or_else(more, |why| format!("Not run: {why}"));
     let keys = vec!["enter".to_owned(), "ctrl+c".to_owned()];
     Asked { text, keys, from, own: true, ..Asked::default() }
+}
+
+/// What the screen asks for now.
+pub fn asked_on(view: &View, tty: &str) -> Option<Asked> {
+    let (row, column) = view.cursor();
+    asked(&Seen {
+        rows: &view.text_rows(),
+        wraps: &view.wraps(),
+        cols: view.cols(),
+        cursor: (row.into(), column.into()),
+        end: view.row_end(row).into(),
+        cursor_shown: view.cursor_shown(),
+        reads_lines: view.reads_lines(),
+        modes: system::modes(tty),
+    })
 }

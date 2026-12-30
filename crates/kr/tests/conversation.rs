@@ -454,6 +454,14 @@ fn start_files(home: &Path) {
 
 /// A machine with a phone that follows a new session in it, in the folder `work`.
 async fn start(machine: &mut Machine) -> (Shell, Arc<Conversation>, Box<dyn std::any::Any>) {
+    start_app(machine, None).await
+}
+
+/// The same with this app started in it.
+async fn start_app(
+    machine: &mut Machine,
+    app: Option<&str>,
+) -> (Shell, Arc<Conversation>, Box<dyn std::any::Any>) {
     let folder = machine.home.join("phone").to_string_lossy().into_owned();
     let setup = CoreSetup {
         folder,
@@ -472,7 +480,8 @@ async fn start(machine: &mut Machine) -> (Shell, Arc<Conversation>, Box<dyn std:
     let work = machine.home.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let folder = Some(work.to_string_lossy().into_owned());
-    let session = core.start(id.clone(), None, folder, false).await.expect("started");
+    let app = app.map(str::to_owned);
+    let session = core.start(id.clone(), app, folder, false).await.expect("started");
     machine.sessions.push(session.clone());
     let talk = core.watch_conversation(id.clone(), session.clone(), phone.clone());
     let mut shell = Shell { core, phone, machine: id, session, name: String::new() };
@@ -1971,4 +1980,65 @@ async fn a_line_waits_for_the_command_that_runs() {
     wait("held", || said("echo behind").filter(|row| row.2)).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!ran("echo behind"), "a held line ran");
+}
+
+/// A prompt without our lines that reads like a question gets the program all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_with_a_choice_in_it_is_no_question() {
+    let mut machine = Machine::start();
+    std::fs::create_dir_all(machine.home.join(".config/fish")).unwrap();
+    let fish = "function fish_prompt; printf '[dev/main] $ '; end\n";
+    for (file, prompt) in [
+        (".zshrc", "PROMPT='[dev/main] $ '\n"),
+        (".bashrc", "PS1='[dev/main] $ '\n"),
+        (".bash_profile", "PS1='[dev/main] $ '\n"),
+        (".config/fish/config.fish", fish),
+    ] {
+        std::fs::write(machine.home.join(file), prompt).unwrap();
+    }
+    let (shell, _talk, _watch) = start_app(&mut machine, Some("python")).await;
+    shell.shows(">>>").await;
+    assert!(shell.card().is_none());
+}
+
+/// oh-my-zsh asks every 13 days whether to update, and `ssh-add` in a start file asks for a
+/// passphrase. What the phone starts is typed at the prompt, and answers neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_waits_for_what_the_start_file_asks() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    // One is asked by the shell itself and one by a program.
+    let key = "bash -c 'read -rsp \"Passphrase for the key: \" key; \
+               printf %s \"$key\" > ~/passphrase; echo'\n";
+    let asks = "printf 'Would you like to update? [Y/n] '\nread -r update\n\
+                printf %s \"$update\" > ~/update\nbash ~/upgrade.sh\n";
+    let fish = "read -P 'Would you like to update? [Y/n] ' update\n\
+                printf %s $update > ~/update\nbash ~/upgrade.sh\n";
+    // The update is quiet for a while, and then for a while on a screen of its own.
+    let upgrade = "echo updating\nsleep 3\nprintf '\\033[?1049h'\nsleep 3\n\
+                   printf '\\033[?1049l'\nread -rt 1 stray\nprintf %s \"$stray\" > ~/stray\n";
+    std::fs::write(machine.home.join("upgrade.sh"), upgrade).unwrap();
+    for (file, asks) in [(".zshrc", asks), (".bashrc", asks), (".config/fish/config.fish", fish)] {
+        let file = machine.home.join(file);
+        let rest = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, asks.to_owned() + key + &rest).unwrap();
+    }
+    let (shell, _talk, _watch) = start_app(&mut machine, Some("python")).await;
+    let card = shell.carded("Would you like to update? [Y/n]").await;
+    // Long enough for the program to be typed, and for the advice to a shell without our lines.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert!(!shell.screen().contains("doesn't tell"), "{}", shell.screen());
+    shell.tap(&card, "y").await;
+    // fish reads this with its line editor, where a key is not yet an answer.
+    if shell.name == "fish" {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        shell.press("enter");
+    }
+    let question = wait("the passphrase", || shell.now().password).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    shell.password(question, "correct horse").await.expect("sent");
+    shell.open("python3").await;
+    let read = |name| std::fs::read_to_string(machine.home.join(name)).unwrap();
+    let answers = [read("update"), read("stray"), read("passphrase")];
+    assert_eq!(answers, ["y", "", "correct horse"]);
 }
