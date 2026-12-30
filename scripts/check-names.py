@@ -30,12 +30,13 @@ OTHERS = """
     ssh mosh su sudo doas run0 podman kubectl gdb irb mysql
     npm npx bun deno tsx nodejs starship
 """.split()
-# These are ordinary words too, so they count only as a whole string: "less", "/usr/bin/less".
+# These are ordinary words too, so they count only as a whole string: "less", "/usr/bin/less". So does
+# each name of two letters.
 ORDINARY = """
-    amp ash cmd dash git hx ion less man mc micro node nu sh sk ssh su sudo tig vi
+    amp ash cmd dash git iex ion less man micro node script ssh sudo tig top
 """.split()
-# Two pagers, whose names are strings of ours.
-OURS = ["more", "most"]
+# Two pagers and the language R, whose names are strings of ours.
+OURS = ["more", "most", "r"]
 # How the names of a shell's scripts end.
 SCRIPTS = {".sh": "sh", ".ps1": "powershell"}
 
@@ -69,15 +70,17 @@ def names():
             manifest = tomllib.loads((ROOT / file).read_text())
             program = manifest.get("program", manifest)
             shells = [kind["name"] for kind in manifest.get("shell", {}).get("kinds", [])]
-            for name in program.get("commands", []) + program.get("called", []) + shells:
-                # `python3` is found as `python`.
-                known.add(name.rstrip("0123456789"))
+            known |= {
+                name.lower()
+                for name in program.get("commands", []) + program.get("called", []) + shells
+            }
     return known - set(OURS)
 
 
 class Finder:
     def __init__(self, known):
-        sure = known - set(ORDINARY)
+        ordinary = {name for name in known if name in ORDINARY or len(name) < 3}
+        sure = known - ordinary
         # Also inside a longer word: `codexes`. A short one only as a word, or in the name of a file
         # such as `.bashrc`: `nanos` isn't about nano.
         long = sorted((name for name in sure if len(name) > 4), key=len, reverse=True)
@@ -85,7 +88,7 @@ class Finder:
         self.long = re.compile("|".join(long))
         self.short = re.compile(r"(?<![a-z])(%s)(?:rc|env)?(?![a-z])" % "|".join(short))
         # Not `/bin/sh`, which every Unix has for its own use, whatever anybody's shell is.
-        whole = "|".join(sorted(known & set(ORDINARY)))
+        whole = "|".join(sorted(ordinary))
         self.whole = re.compile(r'b?r?#*"(?!/bin/sh")(?:[^"]*[/\\])?(%s)(?:\.exe)?"#*' % whole)
 
     def words(self, text):
