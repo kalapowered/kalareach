@@ -23,6 +23,8 @@ pub struct Saved {
     pub recent: Vec<String>,
     /// Sessions of windows that have taken the place of one from before a reboot.
     pub stood_for: Vec<String>,
+    /// A window has said since this start of the computer which sessions wait for one.
+    pub told: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

@@ -252,6 +252,7 @@ const CHANCES: u32 = 3;
 pub fn due(hub: &Hub, mut saved: list::Saved) -> Vec<list::Entry> {
     if saved.boot != system::boot_id() {
         saved.boot = system::boot_id();
+        saved.told = false;
         // What nobody has looked at since it came back gets two more chances: updates that
         // restart the computer come in rounds.
         saved.sessions.retain_mut(|entry| {

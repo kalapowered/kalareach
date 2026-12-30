@@ -142,6 +142,11 @@ pub fn run(args: &[String]) -> ExitCode {
             crate::hub::client::start_for_window(record(&wanted))
         }
     };
+    // A window that the lines in a start file opened, whose shell hasn't shown its first prompt.
+    // What is printed here is the window's own: no phone sees it.
+    if back.is_some() {
+        say_what_waits();
+    }
     match attach(&session, new, back.as_ref()) {
         Ok(code) => over(code),
         Err(why) => match back {
@@ -149,6 +154,37 @@ pub fn run(args: &[String]) -> ExitCode {
             None => complain(&why),
         },
     }
+}
+
+/// The first new window after a restart of the computer says which sessions from before still wait
+/// for a window.
+fn say_what_waits() {
+    // Windows that the system opens again take their places by themselves.
+    if crate::system::windows_coming_back() {
+        return;
+    }
+    let Ok(folder) = std::env::current_dir() else { return };
+    let within = Duration::from_secs(2);
+    let numbers = crate::hub::client::waiting(&folder.to_string_lossy(), within);
+    if let Some(line) = waiting_line(&numbers) {
+        let _ = writeln!(std::io::stdout(), "{line}");
+    }
+}
+
+fn waiting_line(numbers: &[u32]) -> Option<String> {
+    let (last, rest) = numbers.split_last()?;
+    let count = numbers.len();
+    Some(match count {
+        1 => format!("1 session from before the restart is waiting: kr open {last}"),
+        2..=4 => {
+            let rest: Vec<String> = rest.iter().map(u32::to_string).collect();
+            let rest = rest.join(", ");
+            format!(
+                "{count} sessions from before the restart are waiting: kr open {rest} or {last}"
+            )
+        }
+        _ => format!("{count} sessions from before the restart are waiting. Type kr to see them."),
+    })
 }
 
 /// The session is over, so the window that it was is over too.
@@ -329,4 +365,25 @@ fn as_the_shell(how: Ended) -> ExitCode {
 fn complain(why: &str) -> ExitCode {
     eprintln!("{why}");
     ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::waiting_line;
+
+    #[test]
+    fn what_waits_after_a_restart_is_said_in_one_line() {
+        let said = |numbers: &[u32]| waiting_line(numbers).unwrap_or_default();
+        assert_eq!(said(&[]), "");
+        assert_eq!(said(&[3]), "1 session from before the restart is waiting: kr open 3");
+        assert_eq!(said(&[3, 4]), "2 sessions from before the restart are waiting: kr open 3 or 4");
+        assert_eq!(
+            said(&[3, 4, 5]),
+            "3 sessions from before the restart are waiting: kr open 3, 4 or 5"
+        );
+        assert_eq!(
+            said(&[2, 3, 4, 5, 6, 7, 8]),
+            "7 sessions from before the restart are waiting. Type kr to see them."
+        );
+    }
 }

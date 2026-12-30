@@ -34,6 +34,11 @@ pub enum ToMain {
     Snapshot {
         session: String,
     },
+    /// From a window that has just been opened, before it shows its session: which sessions from
+    /// before a restart it is to say are still waiting for a window.
+    Waiting {
+        folder: String,
+    },
     /// From `kr hook <agent>`. `id` is the ask's and stays the same when it connects again.
     Hook {
         agent: String,
@@ -93,6 +98,10 @@ pub enum FromMain {
         offset: u64,
         size: TermSize,
         len: usize,
+    },
+    /// The numbers of the sessions that wait, to be said.
+    Waiting {
+        numbers: Vec<u32>,
     },
     /// What the hook prints for its agent.
     Print {

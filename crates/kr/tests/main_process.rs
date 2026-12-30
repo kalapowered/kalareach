@@ -634,6 +634,58 @@ fn windows_opened_after_a_restart_take_the_places_of_sessions_that_had_one() {
     }
 }
 
+/// The first window that opens after a restart is told which sessions from before still wait for
+/// one, but not the one that it takes by itself, and no other window after it.
+#[test]
+fn the_first_window_after_a_restart_is_told_what_waits() {
+    for (name, folder) in [("told", "/"), ("own", "")] {
+        let home = Home::new(name);
+        let folder = if folder.is_empty() { home.work() } else { folder.to_owned() };
+        let main = Main::start(&home);
+        // One from a phone, which never had a window, and two that did.
+        let phones = start(&home, name);
+        for id in ["desk01", "desk02"] {
+            home.window_session(id);
+            Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
+        }
+        until("all are listed", || home.list()["sessions"].as_array().map_or(0, Vec::len) == 3);
+        let desk: Vec<u64> = status(&home)
+            .iter()
+            .filter(|one| one["session"]["id"] != phones.as_str())
+            .filter_map(|one| one["number"].as_u64())
+            .collect();
+        drop(main);
+        for socket in std::fs::read_dir(home.0.join("run/s")).unwrap().flatten() {
+            Conn::connect(&socket.path(), "test", false).unwrap().close().unwrap();
+            until("the holder is gone", || !socket.path().exists());
+        }
+        let mut list = home.list();
+        list["boot"] = json!("an earlier one");
+        std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+
+        let main = Main::start(&home);
+        until("all are back", || status(&home).len() == 3);
+        let ask = || {
+            Socket::open(&home).ask(json!({ "to": "waiting", "folder": folder }))["numbers"].clone()
+        };
+        // In the folder of one of them, the window takes that one.
+        let said = ask();
+        if folder == home.work() {
+            let numbers = said.as_array().unwrap();
+            assert_eq!(numbers.len(), 1, "{said}");
+            assert!(desk.contains(&numbers[0].as_u64().unwrap()), "{said}");
+        } else {
+            assert_eq!(said, json!(desk), "{name}");
+        }
+        assert_eq!(ask(), json!([]), "{name}: once");
+        until("that is written down", || home.list()["told"] == true);
+        drop(main);
+        let _main = Main::start(&home);
+        until("they are found again", || status(&home).len() == 3);
+        assert_eq!(ask(), json!([]), "{name}: once, also for a new main process");
+    }
+}
+
 /// Ten terminals that are opened again all at once while the main process isn't up, as after a
 /// restart of a slow computer. Five windows open right away, one more that is closed at once, two
 /// only seconds later, as with a slow start file, and the lines of two have stopped waiting for

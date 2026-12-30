@@ -103,6 +103,8 @@ struct State {
     ended: Vec<String>,
     /// Sessions of windows that have taken the place of a restored one. Each takes one.
     stood_for: BTreeSet<String>,
+    /// A window has said since this start of the computer which sessions wait for one.
+    told: bool,
 }
 
 /// The window's session takes over the number of the one it stands for, so that it is the same
@@ -299,6 +301,7 @@ impl Hub {
             ended: Vec::new(),
             awake: Staying::default(),
             stood_for: BTreeSet::new(),
+            told: false,
         };
         Arc::new(Hub {
             state: Mutex::new(state),
@@ -584,6 +587,7 @@ impl Hub {
         // Ids of an earlier start of the computer may come again, on new sessions.
         if saved.boot == system::boot_id() {
             state.stood_for = saved.stood_for.iter().cloned().collect();
+            state.told = saved.told;
         }
     }
 
@@ -598,7 +602,7 @@ impl Hub {
     /// The list of sessions as it is to be written.
     fn listed(&self) -> list::Saved {
         let mut state = self.state();
-        let State { sessions, recent, lost, stood_for, .. } = &mut *state;
+        let State { sessions, recent, lost, stood_for, told, .. } = &mut *state;
         let mut open: Vec<list::Entry> = sessions
             .values()
             .map(|live| list::Entry {
@@ -619,7 +623,8 @@ impl Hub {
         recent.truncate(30);
         open.extend(lost.iter().cloned());
         let stood_for = stood_for.iter().cloned().collect();
-        list::Saved { boot: system::boot_id(), sessions: open, recent: recent.clone(), stood_for }
+        let (boot, recent, told) = (system::boot_id(), recent.clone(), *told);
+        list::Saved { boot, sessions: open, recent, stood_for, told }
     }
 
     fn pending(&self, session: &str, pending: attach::Pending) {
@@ -720,6 +725,40 @@ impl Hub {
     }
 
     /// A session that is still to start, or didn't, stays in the list.
+    /// The numbers of the sessions from before a restart that still wait for a window, for the
+    /// window that has just been opened in `folder` to say: once for each restart. The one that
+    /// this window takes by itself, in its folder, is left out.
+    async fn waiting_for_a_window(&self, folder: &str) -> Vec<u32> {
+        let waiting: Vec<(String, String, u32)> = {
+            let state = self.state();
+            if state.told {
+                return Vec::new();
+            }
+            let running = state.sessions.values().filter(|live| live.restored && live.had_window);
+            let running =
+                running.map(|live| (live.info.id.clone(), live.info.folder.clone(), live.number));
+            let later = state.lost.iter().filter(|entry| entry.restored && entry.had_window);
+            let later = later.map(|entry| (entry.id.clone(), entry.folder.clone(), entry.number));
+            running.chain(later).collect()
+        };
+        let places = waiting.iter().map(|(id, theirs, _)| (id.clone(), theirs.clone())).collect();
+        let own = same_place(folder, places).await;
+        let mut numbers: Vec<u32> = waiting
+            .into_iter()
+            .filter(|(id, ..)| Some(id) != own.as_ref())
+            .map(|(.., number)| number)
+            .collect();
+        numbers.sort_unstable();
+        // Two windows may have asked at the same moment.
+        if !numbers.is_empty() {
+            if std::mem::replace(&mut self.state().told, true) {
+                return Vec::new();
+            }
+            self.list.notify_one();
+        }
+        numbers
+    }
+
     fn keep_for_later(&self, entry: list::Entry) {
         self.state().lost.push(entry);
         self.list.notify_one();

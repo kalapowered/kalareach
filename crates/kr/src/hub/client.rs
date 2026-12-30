@@ -137,6 +137,20 @@ pub fn announce(session: &str) {
     }
 }
 
+/// The sessions from before a restart that a window just opened in `folder` is to say are waiting.
+/// None if the main process doesn't answer in this time.
+pub fn waiting(folder: &str, within: Duration) -> Vec<u32> {
+    let ask = || {
+        let mut main = Main::connect()?;
+        main.wait_for(Some(within))?;
+        main.ask(&ToMain::Waiting { folder: folder.to_owned() })
+    };
+    match ask() {
+        Ok(FromMain::Waiting { numbers }) => numbers,
+        _ => Vec::new(),
+    }
+}
+
 /// What draws a session in an empty terminal, and the offset where the output goes on. Nothing if
 /// the main process doesn't answer in this time.
 pub fn snapshot(session: &str, within: Duration) -> Option<(u64, TermSize, Vec<u8>)> {

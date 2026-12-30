@@ -151,6 +151,14 @@ pub fn system_version() -> String {
     return windows::system_version();
 }
 
+/// Whether terminal windows from before a restart are on their way back by themselves.
+pub fn windows_coming_back() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::windows_coming_back();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// Changes with every start of the computer.
 pub fn boot_id() -> String {
     #[cfg(target_os = "macos")]

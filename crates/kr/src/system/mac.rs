@@ -220,6 +220,21 @@ pub fn boot_id() -> String {
     sysctl_text("kern.bootsessionuuid")
 }
 
+/// In the first minutes after a start macOS opens the windows from before again, where "Reopen
+/// windows when logging back in" is ticked, as it is unless somebody unticked it.
+pub fn windows_coming_back() -> bool {
+    let mut up = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: fills in the time since the computer started.
+    unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut up) };
+    if up.tv_sec >= 180 {
+        return false;
+    }
+    let said = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "com.apple.loginwindow", "TALLogoutSavesState"])
+        .output();
+    said.map_or(true, |said| said.stdout.trim_ascii() != b"0")
+}
+
 pub fn system_version() -> String {
     format!("macOS {}", sysctl_text("kern.osproductversion"))
 }
