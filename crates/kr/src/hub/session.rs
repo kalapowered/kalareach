@@ -270,11 +270,14 @@ impl Cx {
     }
 
     pub(super) fn reopen_at_prompt(&self, reopen: plugin::Reopen) {
-        *self.reopens() = Some(reopen);
+        let before = self.reopens().replace(reopen);
+        // It may have an answer for a person, for which nothing may be locked.
+        drop(before);
     }
 
     pub(super) fn forget_reopen(&self) {
-        *self.reopens() = None;
+        let before = self.reopens().take();
+        drop(before);
     }
 
     fn take_reopen(&self) -> Option<plugin::Reopen> {

@@ -5,9 +5,10 @@
 //! one, and the person who waits.
 
 use super::{Follower, lock};
-use crate::{shells, system};
+use crate::{agents, shells, system};
 use kr_engine::Asked;
 use kr_plugin_api::{self as api, AtPrompt, Error};
+use kr_wire::Why;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -38,6 +39,20 @@ pub struct Parcel {
     from: Arc<Follower>,
 }
 
+impl Drop for Parcel {
+    /// Nobody took it, so the person hears that, unless the one that left it is still there to say.
+    fn drop(&mut self) {
+        let mut state = self.from.state();
+        let was_left = state.leaves.take_if(|id| *id == self.person).is_some();
+        let gone = !state.runs;
+        drop(state);
+        if was_left && gone {
+            let why = format!("{} didn't start again.", self.from.module.name());
+            self.from.answer(self.person, agents::no(Why::NotNow, &why));
+        }
+    }
+}
+
 impl super::Plugins {
     /// This is for the program that comes to the front of this session now. None takes it back if
     /// nobody took it.
@@ -53,6 +68,7 @@ impl super::Plugins {
 impl Follower {
     pub(super) fn at_prompt(self: &Arc<Self>, with: Option<AtPrompt>, asked: Asked) {
         let Some(AtPrompt { file, parcel, person }) = with else {
+            self.state().leaves = None;
             self.cx.forget_reopen();
             return asked.done();
         };
@@ -61,6 +77,7 @@ impl Follower {
         };
         let parcel = Parcel { text: parcel, person, from: Arc::clone(self) };
         self.cx.reopen_at_prompt(Reopen { command, file, parcel, since: Instant::now() });
+        self.state().leaves = Some(person);
         asked.done();
     }
 
@@ -78,13 +95,17 @@ impl Follower {
     /// Takes what the last instance left, with the person who waits for it.
     pub(super) fn gets_parcel(self: &Arc<Self>) {
         let parcel = lock(&self.cx.hub.plugins.parcels).remove(&self.cx.session);
-        let Some(Parcel { text, person: id, from }) = parcel else { return };
-        if from.module.id != self.module.id {
+        let Some(parcel) = parcel.filter(|parcel| parcel.from.module.id == self.module.id) else {
             return;
-        }
-        let person = from.state().people.remove(&id);
+        };
+        let id = parcel.person;
+        let person = {
+            let mut from = parcel.from.state();
+            from.leaves = None;
+            from.people.remove(&id)
+        };
         let mut state = self.state();
-        state.parcel = Some(api::Parcel { text, person: id });
+        state.parcel = Some(api::Parcel { text: parcel.text.clone(), person: id });
         let by = person.as_ref().map(|person| person.by);
         state.people.extend(person.map(|person| (id, person)));
         drop(state);

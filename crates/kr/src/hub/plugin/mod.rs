@@ -111,6 +111,8 @@ struct State {
     early: Vec<u64>,
     /// What the instance before it left for it.
     parcel: Option<api::Parcel>,
+    /// The wish that it leaves to the next instance, which may come only after its end.
+    leaves: Option<u64>,
     hooks: HashMap<String, hooks::Waiting>,
     /// How many hooks have come.
     hooked: u64,
@@ -449,6 +451,7 @@ impl Follower {
     /// Nobody answers any more what is open, so it is answered here. `over`: its process is gone.
     fn closes(&self, over: bool) {
         let mut state = self.state();
+        state.runs = false;
         state.typing = None;
         state.wanted.clear();
         let asks = std::mem::take(&mut state.asks);

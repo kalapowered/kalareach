@@ -174,7 +174,7 @@ impl Follower {
     }
 
     /// What became of what a person wanted. Only the first word counts.
-    fn answer(&self, id: u64, got: Got) {
+    pub(super) fn answer(&self, id: u64, got: Got) {
         let Some(person) = self.state().people.remove(&id) else { return };
         if let Got::No { failure } = &got
             && matches!(person.wish, Wish::Say { .. })
@@ -196,9 +196,11 @@ impl Follower {
     /// The module has ended, and what people still wait for gets an answer.
     pub(super) fn nobody_answers(&self, over: bool) {
         let mut state = self.state();
+        let next = state.leaves;
         // A Stop that nobody was at is pressed by whoever waits for that.
-        let left =
-            |_: &u64, person: &mut Person| over || person.has || !matches!(person.wish, Wish::Stop);
+        let left = |id: &u64, person: &mut Person| {
+            Some(*id) != next && (over || person.has || !matches!(person.wish, Wish::Stop))
+        };
         let people: Vec<Person> = state.people.extract_if(left).map(|(_, one)| one).collect();
         drop(state);
         for person in people {
