@@ -80,18 +80,25 @@ impl InFront {
         &self.follower
     }
 
-    fn is_plain(&self) -> bool {
+    /// An agent whose module leaves everything to the host.
+    pub fn unfollowed(&self) -> bool {
+        self.follower.module.is_agent() && self.is_plain()
+    }
+
+    pub fn is_plain(&self) -> bool {
         self.follower.is_plain()
     }
 
     /// How Conversation shows the session.
     pub fn kind(&self) -> SessionKind {
-        let rows = matches!(self.follower.state().show.screen, Some(Shown::Rows { .. }));
-        match self.is_plain() {
+        let shown = self.follower.state().show.screen.clone();
+        match (self.is_plain(), shown) {
             // A shell with our lines inside it shows its commands.
-            true if !self.plain.shows() => SessionKind::Shell,
-            false if self.follower.module.is_agent() && !rows => SessionKind::Agent,
-            _ => SessionKind::Screen,
+            (true, _) if !self.plain.shows() => SessionKind::Shell,
+            (true, _) | (_, Some(Shown::Rows { .. })) => SessionKind::Screen,
+            // Its module hasn't said yet that it has messages.
+            (_, None) if !self.follower.module.is_agent() => SessionKind::Screen,
+            _ => SessionKind::Agent,
         }
     }
 
@@ -397,6 +404,9 @@ impl Follower {
         // Before the state: phones ring for a turn that has ended, and show its last line.
         if let Some(line) = &show.line {
             cx.line(line.clone());
+        }
+        if let Some(state) = show.state {
+            cx.state(talk::state(state));
         }
         // Those of another program are for its own screen. The host has some for any other.
         let own = self.module.is_agent() || !self.is_plain();
