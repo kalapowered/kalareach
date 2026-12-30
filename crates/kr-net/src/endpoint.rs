@@ -14,6 +14,10 @@ use std::time::Duration;
 
 /// How often a quiet connection sends a packet that the other side has to answer.
 pub const KEEP_ALIVE: Duration = Duration::from_secs(5);
+/// A direct path on which nothing arrives for this long is given up, and the data goes by the
+/// relay. A path can be found good and then carry nothing, as when a VPN comes up. iroh tries each
+/// path after [`KEEP_ALIVE`] of quiet, so this has to be longer. A slow link gets longer by itself.
+const PATH_SILENT: Duration = Duration::from_secs(7);
 /// What one stream takes before the reader has read it. iroh's own 1.25 MB would hold terminal
 /// output and files to about 5 MB/s across an ocean.
 const STREAM_WINDOW: u32 = 4 * 1024 * 1024;
@@ -39,6 +43,7 @@ pub async fn relayed_endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoi
 pub(crate) fn builder(key: SecretKey, accept: &[&[u8]]) -> Builder {
     let transport = QuicTransportConfig::builder()
         .keep_alive_interval(KEEP_ALIVE)
+        .default_path_max_idle_timeout(PATH_SILENT)
         .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
         // Every stream goes both ways.
         .max_concurrent_uni_streams(VarInt::from_u32(0));
