@@ -332,6 +332,7 @@ async fn a_terminal_types_once_and_comes_back_where_it_was() {
 
 /// Reads a frame of a terminal, says that it is drawn as a phone does, and returns its bytes and
 /// whether they are a whole screen.
+#[cfg(unix)]
 async fn drawn(to: &mut SendStream, from: &mut Frames) -> (Vec<u8>, bool) {
     loop {
         let frame = timeout(SOON, from.term()).await.unwrap().unwrap().unwrap();
