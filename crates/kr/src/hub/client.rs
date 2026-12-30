@@ -58,12 +58,12 @@ impl Main {
     }
 
     pub fn send(&mut self, to: &ToMain) -> io::Result<()> {
-        self.stream.get_mut().write_all(&kr_wire::frame(to))
+        self.stream.get_mut().write_all(&kr_wire::frame(to)).map_err(went_away)
     }
 
     pub fn recv(&mut self) -> io::Result<FromMain> {
         let mut len = [0; 4];
-        self.stream.read_exact(&mut len)?;
+        self.stream.read_exact(&mut len).map_err(went_away)?;
         let len = u32::from_be_bytes(len) as usize;
         if len > kr_wire::MAX_FRAME {
             return Err(io::Error::other("a frame that is too big"));
@@ -74,7 +74,7 @@ impl Main {
 
     pub fn bytes(&mut self, len: usize) -> io::Result<Vec<u8>> {
         let mut bytes = vec![0; len];
-        self.stream.read_exact(&mut bytes)?;
+        self.stream.read_exact(&mut bytes).map_err(went_away)?;
         Ok(bytes)
     }
 }
@@ -112,6 +112,18 @@ impl Main {
             FromMain::Got { got } => Ok(got),
             _ => Err(io::Error::other("an answer that makes no sense")),
         }
+    }
+}
+
+/// In words, where the main process went away in the middle: it may be restarted or updated at any
+/// moment, and "failed to fill whole buffer" says nothing to a person.
+fn went_away(error: io::Error) -> io::Error {
+    use io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+    match error.kind() {
+        kind @ (BrokenPipe | ConnectionReset | UnexpectedEof) => {
+            io::Error::new(kind, "KalaReach restarted in the middle of this. Type it again.")
+        }
+        _ => error,
     }
 }
 
