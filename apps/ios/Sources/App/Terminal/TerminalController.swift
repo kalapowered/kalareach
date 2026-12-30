@@ -63,6 +63,8 @@ final class TerminalController {
         view.inputAccessoryView = nil
         view.keyboardAppearance = .default
         view.allowMouseReporting = true
+        // PhoneTerminalView says what a hardware keyboard's Option sends.
+        view.optionAsMetaKey = false
         // A blinking cursor is motion that never stops.
         view.getTerminal().setCursorStyle(.steadyBlock)
         view.accessibilityIdentifier = "terminal"
@@ -154,7 +156,7 @@ final class TerminalController {
         if alt == .once { alt = .off }
     }
 
-    private static func control(_ byte: UInt8) -> UInt8 {
+    static func control(_ byte: UInt8) -> UInt8 {
         switch byte {
         case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"): byte & 0x1F
         case UInt8(ascii: " "), UInt8(ascii: "@"), UInt8(ascii: "2"): 0
@@ -272,42 +274,4 @@ final class TerminalController {
             controller?.open(url)
         }
     }
-}
-
-/// The system's own Paste goes the same way as the key row's. A tap on an address opens it: SwiftTerm
-/// only does so for an address a program marked as a link, or one a pointer rests on.
-final class PhoneTerminalView: TerminalView, UIGestureRecognizerDelegate {
-    var pasting: () -> Void = {}
-    var tapped: (URL) -> Void = { _ in }
-    override func paste(_ sender: Any?) { pasting() }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        let tap = UITapGestureRecognizer(target: self, action: #selector(address))
-        tap.cancelsTouchesInView = false
-        tap.delegate = self
-        addGestureRecognizer(tap)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    @objc private func address(_ tap: UITapGestureRecognizer) {
-        let terminal = getTerminal()
-        let all = getOptimalFrameSize().size
-        guard all.width > 0, all.height > 0 else { return }
-        let point = tap.location(in: self)
-        let cell = Position(
-            col: Int(point.x / (all.width / CGFloat(terminal.cols))),
-            row: Int(point.y / (all.height / CGFloat(terminal.rows))))
-        // Marked links are SwiftTerm's own to open.
-        guard let found = terminal.link(at: .buffer(cell), mode: .explicitAndImplicit),
-              found != terminal.link(at: .buffer(cell), mode: .explicitOnly),
-              let url = URL(string: found.contains("://") ? found : "http://\(found)")
-        else { return }
-        tapped(url)
-    }
-
-    func gestureRecognizer(
-        _ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
-    ) -> Bool { true }
 }
