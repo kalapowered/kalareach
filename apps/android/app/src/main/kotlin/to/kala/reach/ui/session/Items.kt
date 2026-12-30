@@ -551,7 +551,7 @@ private fun Output(store: ConversationStore, item: String, rev: ULong, output: S
                 style = Type.monoSmall, color = p.inkSecond, softWrap = false,
             )
         }
-        if (folded || more && full == null) {
+        if (folded || more && (full == null || failed != null)) {
             TextAction(
                 // Only the end is here when there is more, and its count would be wrong.
                 if (folded && !more) pluralStringResource(R.plurals.lines_show_all, lines.size, lines.size)
