@@ -596,10 +596,13 @@ impl Holder {
                 thread::sleep(Duration::from_millis(1));
             } else if rest.is_empty() {
                 break true;
-            } else if self.refuses(only, &bytes[..bytes.len() - rest.len()]) {
-                part = lines;
+            } else if let before = &bytes[..bytes.len() - rest.len()]
+                && self.refuses(only, before)
+            {
+                // Nothing is unread, so what ends a line has been read.
+                part = lines || before.last() == Some(&b'\r');
                 // The start of a long line would become the start of the secret.
-                if rest.len() < bytes.len() && !ends_line(&bytes[..bytes.len() - rest.len()]) {
+                if !before.is_empty() && !ends_line(before) {
                     self.pty.drop_unread();
                     self.state().half = false;
                 }

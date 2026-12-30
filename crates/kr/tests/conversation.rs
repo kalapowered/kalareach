@@ -2852,3 +2852,38 @@ async fn a_stop_that_comes_too_late_holds_what_waits() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!machine.home.join("work/three").exists(), "a held line ran");
 }
+
+/// A message of two lines comes while a loop of the shell's own runs, which ends a moment later.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_lines_that_come_as_a_loop_ends_run_once() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run("echo zero").await;
+    let work = machine.home.join("work");
+    let busy = match shell.name.as_str() {
+        "fish" => "while not test -e go; end",
+        _ => "while [ ! -e go ]; do :; done",
+    };
+    for round in 0..10u64 {
+        shell.say(busy, Vec::new());
+        wait("it runs", || matches!(shell.now().state, SessionState::Working { .. }).then_some(()))
+            .await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        shell.say(&format!("echo a-{round} >> two\necho b-{round} >> two"), Vec::new());
+        tokio::time::sleep(Duration::from_millis(20 + round * 35)).await;
+        std::fs::write(work.join("go"), "").unwrap();
+        wait("both", || {
+            let text = std::fs::read_to_string(work.join("two")).unwrap_or_default();
+            text.contains(&format!("b-{round}")).then_some(())
+        })
+        .await;
+        shell.back().await;
+        std::fs::remove_file(work.join("go")).unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
+    let text = std::fs::read_to_string(work.join("two")).unwrap();
+    let expected: String = (0..10).map(|at| format!("a-{at}\nb-{at}\n")).collect();
+    assert_eq!(text, expected);
+}

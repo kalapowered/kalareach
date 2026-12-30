@@ -63,6 +63,14 @@ pub struct Reader {
     pub blind: bool,
 }
 
+impl Reader {
+    /// The shell may be back at its prompt at any moment, where it runs the first of several lines
+    /// at once: they wait for the prompt together, unless it asks something.
+    fn takes(self, text: &str) -> bool {
+        !self.shell || self.may_ask || !text.contains('\n')
+    }
+}
+
 /// What came of a line that was offered to the program in front.
 pub enum Told {
     /// It has neither read it nor left it yet.
@@ -152,7 +160,8 @@ impl Shell {
         // Whoever sent it need not wait for the program: Stop must not queue up behind this.
         let _ = done.send(Got::Done);
         let free = self.waiting.offered.is_none();
-        match reader.filter(|reader| free && self.waiting.listens(*reader)) {
+        let listens = |reader: &Reader| self.waiting.listens(*reader) && reader.takes(text);
+        match reader.filter(|reader| free && listens(reader)) {
             Some(reader) if reader.blind => {
                 show(cx, &line);
                 keep_from(cx, &line.id, MAY_ASK);
@@ -263,15 +272,18 @@ impl Shell {
             let next = cx.queued(SHELL_LINES).into_iter().find(|next| next.as_str() > id);
             if secret {
                 self.hold_waiting(cx);
-            } else if same
-                && !taken_back
+            } else if let Some(now) = now.filter(|_| same && !taken_back)
                 && let Some(next) = next
                 && let Some(message) = cx.waiting(&next)
             {
-                if now.is_some_and(|now| now.blind) {
+                // What was sent after an answer is no command for the shell either.
+                let reader = Reader { asks: offered.reader.asks, ..now };
+                if reader.blind {
                     keep_from(cx, &next, MAY_ASK);
-                } else {
-                    self.offer(cx, line(next, &message), offered.reader, true);
+                } else if reader.takes(&message.text) {
+                    self.offer(cx, line(next, &message), reader, true);
+                } else if reader.asks {
+                    keep(cx, &next);
                 }
             }
             return;
