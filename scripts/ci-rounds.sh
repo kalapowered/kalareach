@@ -1,9 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 # Plays the rounds with this kr and with agents that need no account: `test-agents` of the plugins.
-# usage: ci-rounds.sh <kr>
+# usage: ci-rounds.sh <kr> [<opencode>]
+# OpenCode is the real one, which is free software and takes any model: 2.7.0 or later.
 set -eu
 kr=$(realpath "$1")
+opencode=${2:-$(command -v opencode || true)}
 cd "$(dirname "$0")/.."
 
 work=$(mktemp -d)
@@ -26,3 +28,16 @@ HOME="$work/home" KR_ROUND_DISPOSABLE=1 python3 scripts/claude-round.py "$kr" \
     talk allow deny deny_say desk_yes desk_no question edits no_main interrupt queue \
     queue_while_asked queue_after no_pushary attach restart plan resume stream pickers compact \
     own_command printed init new_and_back suspend print_mode quit
+
+if [ ! -x "$opencode" ]; then
+    echo "There is no OpenCode here, so its round is left out."
+    [ -z "${CI:-}" ] || exit 1
+    exit
+fi
+"$target/debug/model" >"$work/providers.json" &
+model=$!
+trap 'kill "$model"; rm -rf "${work:?}"' EXIT
+until [ -s "$work/providers.json" ]; do sleep 0.1; done
+PATH="$(dirname "$(realpath "$opencode")"):$PATH" KR_ROUND_OPENCODE_PROVIDERS="$work/providers.json" \
+    python3 scripts/opencode-round.py "$kr" --model test/asks --only \
+    talk,thinks,told,phone_allows,phone_denies,desk_allows,desk_shell,question,own_words,files,made,queue,queue_while_asked,stop,held,interrupt_compact,model,dialog,restart_while_asked,new_and_resume,server_dies,quit,plain,left_from_phone,started_from_phone,killed,long_one,computer_restarts
