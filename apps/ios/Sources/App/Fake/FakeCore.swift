@@ -8,9 +8,14 @@ import UIKit
 
 final class FakeCore: CoreProtocol, @unchecked Sendable {
     let world: FakeWorld
+    private let scenario: String
+    private weak var shown: FakeTerminal?
 
     @MainActor
-    init(_ scenario: String) { world = FakeWorld(scenario) }
+    init(_ scenario: String) {
+        self.scenario = scenario
+        world = FakeWorld(scenario)
+    }
 
     @MainActor
     static func fromArguments() -> FakeCore? {
@@ -80,7 +85,10 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
     func terminal(machine: String, session: String, fits: TermSize, screen: any TerminalScreen) -> RemoteTerminal {
         let terminal = FakeTerminal(noHandle: .init())
         terminal.screen = screen
-        DispatchQueue.main.async { screen.draw(bytes: Data(FakeData.terminal.utf8)) }
+        shown = terminal
+        // In "full-screen" the program draws the whole screen, where nothing scrolls off.
+        let drawn = scenario == "full-screen" ? "\u{1B}[?1049h\u{1B}[HDraws the whole screen\r\n" : FakeData.terminal
+        DispatchQueue.main.async { screen.draw(bytes: Data(drawn.utf8)) }
         return terminal
     }
 
@@ -102,7 +110,11 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
         main { $0.cursor(session, row, col) }
     }
 
-    func scroll(machine: String, session: String, front: UInt64, rows: Int32) {}
+    /// In "full-screen" each step is written out, so that a picture shows what was sent.
+    func scroll(machine: String, session: String, front: UInt64, rows: Int32) {
+        guard scenario == "full-screen" else { return }
+        shown?.screen?.draw(bytes: Data((rows < 0 ? "up " : "down ").utf8))
+    }
 
     func answer(machine: String, ask: String, answer: Answer) async throws {
         try await world.answer(machine, ask, answer)

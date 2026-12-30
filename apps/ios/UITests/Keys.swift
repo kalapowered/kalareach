@@ -33,6 +33,18 @@ extension Screens {
 
     /// Dictation puts lines and their ends in at once. They go as a paste, and an armed Ctrl goes
     /// with them: the next letter is just the letter.
+    func testSwipeScrollsAnAgentThatDrawsTheWholeScreen() {
+        open("full-screen")
+        notNow()
+        tap("session-claude")
+        tap("pane-terminal")
+        XCTAssertTrue(exists("terminal"))
+        let terminal = app.descendants(matching: .any).matching(identifier: "terminal").firstMatch
+        terminal.swipeDown(velocity: .slow)
+        terminal.swipeUp(velocity: .slow)
+        shot("k6-wheel")
+    }
+
     func testDictatedLinesLetGoOfCtrl() {
         open("demo", extra: ["-dictate", "echo one\necho two\n"])
         notNow()

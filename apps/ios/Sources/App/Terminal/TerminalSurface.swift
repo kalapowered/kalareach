@@ -28,7 +28,7 @@ struct TerminalSurface: UIViewRepresentable {
         container.controller.stop()
     }
 
-    final class Container: UIView {
+    final class Container: UIView, UIGestureRecognizerDelegate {
         let controller: TerminalController
         var sessionSize: TermSize?
         var textSize = TerminalText.usual {
@@ -37,6 +37,9 @@ struct TerminalSurface: UIViewRepresentable {
 
         private let pan = UIScrollView()
         private var pinched = 0.0
+        private let swipe = UIPanGestureRecognizer()
+        /// How far the finger has gone that has not yet made a step of the wheel.
+        private var pulled = 0.0
 
         init(controller: TerminalController) {
             self.controller = controller
@@ -47,6 +50,9 @@ struct TerminalSurface: UIViewRepresentable {
             addSubview(pan)
             pan.addSubview(controller.view)
             addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinch)))
+            swipe.addTarget(self, action: #selector(turnWheel))
+            swipe.delegate = self
+            addGestureRecognizer(swipe)
             applyFont()
             colours()
             controller.resized = { [weak self] size in
@@ -125,6 +131,31 @@ struct TerminalSurface: UIViewRepresentable {
             controller.view.center = CGPoint(x: shown.width / 2, y: top + shown.height / 2)
             pan.frame = bounds.insetBy(dx: margin, dy: 0)
             pan.contentSize = CGSize(width: shown.width, height: room.height)
+        }
+
+        override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard gesture === swipe else { return super.gestureRecognizerShouldBegin(gesture) }
+            let speed = swipe.velocity(in: self)
+            return abs(speed.y) > abs(speed.x) && controller.wheel != nil
+        }
+
+        /// The terminal's own pans wait for this one, which gives way at once where it has nothing to do.
+        func gestureRecognizer(
+            _ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
+        ) -> Bool {
+            gesture === swipe && other is UIPanGestureRecognizer && other.view?.isDescendant(of: self) == true
+        }
+
+        /// One step of the wheel for each line the finger goes over. Downwards brings what was above.
+        @objc private func turnWheel() {
+            pulled += swipe.translation(in: self).y
+            swipe.setTranslation(.zero, in: self)
+            let line = max(cell.height, 8)
+            while abs(pulled) >= line, let wheel = controller.wheel {
+                wheel(pulled > 0 ? -1 : 1)
+                pulled -= pulled > 0 ? line : -line
+            }
+            if swipe.state == .ended || swipe.state == .cancelled { pulled = 0 }
         }
 
         @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {

@@ -30,6 +30,12 @@ struct TerminalPane: View {
             if terminal == nil {
                 terminal = TerminalController(core: model.core, ref: ref) { model.problem = $0 } open: { openURL($0) }
                 terminal?.reachable = { [model, ref] in model.card(ref.machine)?.link.isConnected == true }
+                terminal?.agentScroll = { [model, ref] in
+                    let sessions = model.card(ref.machine)?.sessions
+                    guard let front = sessions?.first(where: { $0.id == ref.session && $0.isAgent })?.front
+                    else { return nil }
+                    return { model.core.scroll(machine: ref.machine, session: ref.session, front: front, rows: $0) }
+                }
             }
         }
         .onDisappear { terminal?.stop() }
