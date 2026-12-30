@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -62,6 +64,7 @@ import to.kala.reach.design.Space
 import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
+import to.kala.reach.design.sign
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.SessionRef
 import uniffi.kr_core.Trouble
@@ -342,6 +345,10 @@ private fun PaletteRow(commands: Commands, entry: PaletteEntry, pinned: List<Pal
                 .padding(start = Space.page, end = Space.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // The place of the picture stays free where there is none, so that the names stand in one line.
+            Box(Modifier.padding(end = Space.s).size(20.dp)) {
+                sign(command.icon)?.let { Icon(it, null, Modifier.fillMaxSize(), tint = if (free) p.sageText else p.inkThird) }
+            }
             Column(Modifier.weight(1f).padding(vertical = Space.xs)) {
                 Text(command.name, style = Type.bodyStrong, color = if (free) p.ink else p.inkThird)
                 val more = command.hint.isNotBlank() && !isKey(command.hint) && !command.hint.equals(command.name, ignoreCase = true)

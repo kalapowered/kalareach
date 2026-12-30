@@ -5,12 +5,10 @@
 
 package to.kala.reach.ui.session
 
+import to.kala.reach.design.sign
 import to.kala.reach.design.startBar
 import to.kala.reach.ui.asks.wanted
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.rounded.Check
@@ -556,7 +553,7 @@ private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, asked: Run
     val running = ran.state == RunState.RUNNING && asked == null
     ToolRow(
         // "Ran npm test" has said "npm test": the title gets the room.
-        sign(ran.icon), ran.title, ran.detail.takeIf { !" ${ran.title} ".contains(" $it ") },
+        sign(ran.icon) ?: Icons.Outlined.CheckCircle, ran.title, ran.detail.takeIf { !" ${ran.title} ".contains(" $it ") },
         running = running,
         trailing = { if (asked != null) AskMark(asked) else if (!running) RunMark(ran.state, ran.exit, ran.took) },
         content = if (ran.output.isBlank() && !ran.more) null else {
@@ -564,18 +561,6 @@ private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, asked: Run
         },
         under = true,
     )
-}
-
-/** The sign of what was done, by the name that the computer gives it. */
-private fun sign(icon: String): ImageVector = when (icon) {
-    "command" -> Icons.Outlined.Terminal
-    "file" -> Icons.Outlined.Description
-    "edit" -> Icons.Outlined.Edit
-    "folder" -> Icons.Outlined.Folder
-    "search" -> Icons.Outlined.Search
-    "web" -> Icons.Outlined.Language
-    "help" -> Icons.AutoMirrored.Outlined.HelpOutline
-    else -> Icons.Outlined.CheckCircle
 }
 
 /** A command and what it printed. */
