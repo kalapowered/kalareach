@@ -264,7 +264,7 @@ impl Hub {
             match open.to.take() {
                 Some(asker) => {
                     open.from.clone_from(&from);
-                    (Some(asker), None)
+                    (Some((asker, secrets(&open.ask.what))), None)
                 }
                 // The same answer again, while the first is on its way: it ends the same way.
                 None if from.is_some() && open.from == from => {
@@ -276,8 +276,8 @@ impl Hub {
         if let Some(changes) = again {
             let _ = timeout(TAKE, ended(changes, id)).await;
         }
-        let Some(asker) = asker else { return self.too_late(id, &from) };
-        let how = AskOver::Answered { by, reply: in_words(&answer) };
+        let Some((asker, secret)) = asker else { return self.too_late(id, &from) };
+        let how = AskOver::Answered { by, reply: in_words(&answer, &secret) };
         let mut ending = Ending { hub: self, id, how: AskOver::Gone, from: None, unsure: false };
         let (told, wait) = oneshot::channel();
         if asker.send(Reply { answer, told }).is_err() {
@@ -342,15 +342,29 @@ async fn ended(mut changes: broadcast::Receiver<Event>, id: &str) {
     }
 }
 
-fn in_words(answer: &Answer) -> String {
+/// The questions whose answers nobody else is to see.
+fn secrets(what: &AskWhat) -> Vec<String> {
+    let AskWhat::Question { questions } = what else { return Vec::new() };
+    questions
+        .iter()
+        .filter(|question| question.secret)
+        .map(|question| question.id.clone())
+        .collect()
+}
+
+/// What the other phones are told was answered.
+fn in_words(answer: &Answer, secret: &[String]) -> String {
     match answer {
         Answer::Allow { always: None } => "Allowed".into(),
         Answer::Allow { always: Some(_) } => "Always allowed".into(),
         Answer::Deny { .. } => "Denied".into(),
         Answer::Replies { replies } => replies
             .iter()
-            .flat_map(|reply| reply.choices.iter().chain(&reply.text))
-            .cloned()
+            .flat_map(|reply| {
+                let shown = !secret.contains(&reply.question);
+                let said = reply.choices.iter().chain(&reply.text).cloned();
+                said.map(move |said| if shown { said } else { "•••".to_owned() })
+            })
             .collect::<Vec<_>>()
             .join(", "),
         Answer::Key { .. } | Answer::Unknown => String::new(),
@@ -360,7 +374,7 @@ fn in_words(answer: &Answer) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kr_wire::{AskWhat, Machine, MachineSettings, Os};
+    use kr_wire::{AskWhat, Machine, MachineSettings, Os, QuestionReply};
 
     fn hub() -> Arc<Hub> {
         Hub::new(Machine {
@@ -452,6 +466,17 @@ mod tests {
             _ => None,
         });
         assert_eq!(over, Some(AskOver::Answered { by: None, reply: "Allowed".into() }));
+    }
+
+    #[test]
+    fn keeps_a_secret_answer_from_the_other_phones() {
+        let reply = |question: &str, text: &str| QuestionReply {
+            question: question.into(),
+            choices: Vec::new(),
+            text: Some(text.into()),
+        };
+        let answer = Answer::Replies { replies: vec![reply("name", "x"), reply("token", "hush")] };
+        assert_eq!(in_words(&answer, &["token".to_owned()]), "x, •••");
     }
 
     #[tokio::test(flavor = "current_thread")]
