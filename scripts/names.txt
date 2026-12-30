@@ -40,8 +40,6 @@ crates/kr/src/change.rs claude codex opencode
 # What a shell reads and does: its scripts, start files, quoting and aliases. It belongs in the plugin
 # of each shell.
 crates/kr/src/agents/aliases.rs claude codex opencode
-crates/kr/src/setup/next.rs *
-crates/kr/src/shell/scripts/ *
 
 # How a shell is started and what its window is called. The record that a session starts with has to
 # say it.
