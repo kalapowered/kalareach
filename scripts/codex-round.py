@@ -85,6 +85,16 @@ for line in sys.stdin:
 """
 
 
+# Starts a server that goes on without whoever started it.
+SERVE = """import os, subprocess, sys
+apart = {"creationflags": 0x208} if os.name == "nt" else {"start_new_session": True}
+quiet = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
+words = [sys.executable, "-m", "http.server", sys.argv[1], "--bind", "127.0.0.1"]
+with open("server.pid", "w") as file:
+    file.write(str(subprocess.Popen(words, **apart, **quiet).pid))
+"""
+
+
 def prepare():
     real = shutil.which("codex")
     if not real or not shutil.which("pwsh" if WINDOWS else "tmux"):
@@ -1029,6 +1039,36 @@ def made_files(r):
     leave_codex(r)
 
 
+def server_goes_on(r):
+    """A server that Codex started can go on without it, and its card says what is so."""
+    keys("clear && codex", "Enter")
+    wait("Codex's buttons", lambda: r.button("codex/quit"), 60)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    cards = lambda: [i for i in r.items() if i["is"] == "link" and i["port"] == port]
+    # Codex ends what a command leaves behind, except what has a session of its own.
+    with open(os.path.join(work, "serve.py"), "w") as file:
+        file.write(SERVE)
+    r.say(f"Ask to run exactly `{PYTHON} serve.py {port}` outside the sandbox. Then reply: STARTED")
+
+    def up():
+        for ask in r.main.status()["asks"]:
+            r.main.call(do="answer", ask=ask["id"], answer={"is": "allow"})
+        return cards() and cards()[-1]["up"]
+
+    wait("the web app", up, 90)
+    r.settle()
+    leave_codex(r)
+    time.sleep(5)
+    assert [card["up"] for card in cards()] == [True], cards()
+    with open(os.path.join(work, "server.pid")) as file:
+        os.kill(int(file.read()), KILL)
+    # Without a phone that looks, kr looks once a minute.
+    wait("the card to say that it stopped", lambda: not cards()[-1]["up"], 75)
+    assert len(cards()) == 1, cards()
+
+
 def own_reviewer(r):
     """What Codex does when nothing is set shows on the phone, and it asks once told to there."""
     own = os.path.join(base, "nothing-set")
@@ -1351,7 +1391,7 @@ STEPS = [
     held, send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     mid_menus,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
-    made_files, phone_quits, own_reviewer, tool_approval, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, script,
+    made_files, phone_quits, server_goes_on, own_reviewer, tool_approval, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, script,
     started_from_phone, server_dies,
     killed,
 ]

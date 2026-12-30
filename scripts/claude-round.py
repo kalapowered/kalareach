@@ -1198,7 +1198,8 @@ def web_app(r):
     r.finished()
     ask = r.ask_for(f"Run exactly this with {TOOL}: {stop}")
     r.answer(ask, **{"is": "allow"})
-    r.wait("the link to go", down(port), 30)
+    # Without a phone that looks, kr looks once a minute.
+    r.wait("the link to go", down(port), 75)
     check(link(port)[-1]["title"] == "Round & page", link(port)[-1])
     r.finished()
     # One that Claude Code keeps as its own background work, and stops as it leaves.
@@ -1209,7 +1210,7 @@ def web_app(r):
     r.wait("the link", up(port), 30)
     r.finished()
     r.quit_claude_with_work()
-    r.wait("the link to go", down(port), 15)
+    r.wait("the link to go", down(port), 75)
     r.claude(" --continue")
 
 

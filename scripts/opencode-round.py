@@ -38,6 +38,15 @@ asking_tool = os.path.join(base, "pushary")  # a stand-in for another way of ask
 tmux = ["tmux", "-L", os.path.basename(base), "-f", "/dev/null"]
 
 
+# Starts a server that goes on without whoever started it, and says where it is.
+SERVE = """import subprocess, sys
+quiet = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
+words = [sys.executable, "-m", "http.server", sys.argv[1], "--bind", "127.0.0.1"]
+with open("server.pid", "w") as file:
+    file.write(str(subprocess.Popen(words, start_new_session=True, **quiet).pid))
+print(f"http://localhost:{sys.argv[1]}/")
+"""
+
 # A tool server that does nothing, but answers like one.
 ASKING_TOOL = """#!/usr/bin/env python3
 import json, sys
@@ -641,6 +650,40 @@ def plain(r):
     wait("the shell", lambda: r.session()["app"] == "shell", 30)
 
 
+def server_goes_on(r):
+    """A server that OpenCode started can go on without it and over a restart of kr, and its card
+    says what is so."""
+    keys("clear && opencode", "Enter")
+    wait("OpenCode's buttons", lambda: r.button("opencode/command/review"), 60)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    cards = lambda: [i for i in r.items() if i["is"] == "link" and i["port"] == port]
+    with open(os.path.join(work, "serve.py"), "w") as file:
+        file.write(SERVE)
+    r.say(f"Run the command: python3 serve.py {port}. Then reply with exactly one word: SERVED")
+    r.answer(r.asked(), {"is": "allow"})
+    wait("the web app", lambda: cards() and cards()[-1]["up"], 30)
+    r.wrote("SERVED")
+    r.idle()
+    keys("C-c")
+    time.sleep(0.5)
+    keys("C-c")
+    wait("the shell", lambda: r.session()["app"] == "shell", 20)
+    time.sleep(5)
+    assert [card["up"] for card in cards()] == [True], cards()
+    r.main.stop()
+    r.main.start()
+    wait("the session", lambda: r.session(), 30)
+    time.sleep(3)
+    assert [card["up"] for card in cards()] == [True], cards()
+    with open(os.path.join(work, "server.pid")) as file:
+        os.kill(int(file.read()), signal.SIGKILL)
+    # Without a phone that looks, kr looks once a minute.
+    wait("the card to say that it stopped", lambda: not cards()[-1]["up"], 75)
+    assert len(cards()) == 1, cards()
+
+
 def left_from_phone(r):
     """The Quit button and a typed /exit or /quit leave OpenCode, also with a draft at the desk."""
     for leave in [lambda: r.press("opencode/quit"), lambda: r.say("/exit"), lambda: r.say("/quit")]:
@@ -743,7 +786,7 @@ def computer_restarts(r):
 STEPS = [
     talk, thinks, told, phone_allows, phone_denies, desk_allows, desk_shell, question, own_words, files, made,
     queue, stop, held, interrupt_compact, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
-    left_from_phone, started_from_phone, killed, long_one, computer_restarts,
+    server_goes_on, left_from_phone, started_from_phone, killed, long_one, computer_restarts,
 ]
 
 
