@@ -15,7 +15,7 @@ mod waiting;
 use typing::{Of, Typing, answer};
 pub use waiting::{Reader, SHELL_LINES, Told};
 
-use crate::agents::aliases::Alias;
+use crate::agents::aliases::{self, Alias};
 use crate::agents::{self, NAME_THE_FILE, apps, quoter, screen, to_run, unnamed};
 use crate::hub::{Cx, Done};
 use crate::paths;
@@ -690,9 +690,7 @@ impl Shell {
             }
         };
         let start = start.ok_or_else(agents::not_now)?;
-        // The same goes for one that has the program's own name, which the shell would take.
-        let hides = |alias: &Alias| alias.name == start && !alias.only_starts(&agent.app);
-        let past = if aliases.iter().any(hides) { "command " } else { "" };
+        let past = aliases::past(aliases, &start, &agent.app, &reads);
         Ok(format!("{past}{start} {}", agent.opens))
     }
 

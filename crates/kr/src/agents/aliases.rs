@@ -85,6 +85,16 @@ impl Alias {
     }
 }
 
+/// What to type before an agent's own name, so that the shell takes no alias of that name which
+/// does more than start it. One that we can't read stays: it may hold a setting without which the
+/// agent doesn't find the conversation. In PowerShell `command` is something else.
+pub fn past(aliases: &[Alias], name: &str, app: &str, shell: &str) -> &'static str {
+    let read = |alias: &Alias| !alias.means.contains(['"', '\'', '…']);
+    let more = |alias: &Alias| alias.name == name && read(alias) && !alias.only_starts(app);
+    let known = matches!(shell, "bash" | "zsh" | "fish");
+    if known && aliases.iter().any(more) { "command " } else { "" }
+}
+
 /// What the shell's start script printed, and the end of its history.
 pub fn read(shell: &str, printed: &str, history: &str) -> Vec<Alias> {
     let defined: HashMap<String, String> = defined(shell, printed)
@@ -397,6 +407,28 @@ mod tests {
         let zsh = "proj\0cd ~/work/claude-app\0clc\0claude --verbose\0";
         let start = read("zsh", zsh, "").into_iter().filter(|alias| alias.only_starts("claude"));
         assert_eq!(start.map(|alias| alias.name).collect::<Vec<_>>(), ["clc"]);
+    }
+
+    #[test]
+    fn an_alias_of_the_agents_own_name_stays_unless_it_says_more() {
+        let past = |means: &str, shell: &str| {
+            let alias = Alias { name: "codex".into(), means: means.into(), uses: 0, agent: true };
+            past(&[alias], "codex", "codex", shell)
+        };
+        for shell in ["bash", "zsh", "fish"] {
+            assert_eq!(past("codex --yolo", shell), "command ");
+        }
+        assert_eq!(past("codex.cmd --yolo @args", "powershell"), "");
+        assert_eq!(past("codex.cmd --yolo @args", "pwsh"), "");
+        for stays in [
+            "codex --search",
+            "CODEX_HOME=\"$HOME/.codex-work\" codex",
+            "codex -c model_reasoning_effort='high'",
+            "codex -c a_setting_that_is_longer_than_what_stands_under_a_button…",
+        ] {
+            assert_eq!(past(stays, "zsh"), "", "{stays}");
+        }
+        assert_eq!(super::past(&[], "codex", "codex", "zsh"), "");
     }
 
     #[test]
