@@ -9,9 +9,10 @@
 //! - `args.rs`: what the arguments of a program mean.
 //! - `keys.rs`: how it writes keys.
 //! - `list.rs`: the signed list.
-//! - `module.rs`: the plugins that are code.
+//! - `module.rs`: the plugins that are code. `embedded.rs`: those that `kr` was built with.
 
 mod args;
+mod embedded;
 mod file;
 mod keys;
 mod known;

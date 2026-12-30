@@ -2,7 +2,7 @@
 
 //! Plugins that are code: one WebAssembly module each, with its manifest inside.
 
-use super::{Plugin, own_folder};
+use super::{Plugin, embedded, own_folder};
 use kr_engine::Code;
 use kr_plugin_api::manifest::{Manifest, SECTION};
 use std::path::Path;
@@ -19,9 +19,8 @@ pub struct Module {
 static LOADED: OnceLock<Vec<Arc<Module>>> = OnceLock::new();
 
 impl Module {
-    /// Reads and checks one. What is wrong with it is in the words for its author.
-    pub fn new(id: &str, bytes: &[u8]) -> Result<Module, String> {
-        let code = Code::new(bytes).map_err(|error| error.to_string())?;
+    /// Reads what its code brings with it. What is wrong is in the words for its author.
+    pub fn new(id: &str, code: Code) -> Result<Module, String> {
         let manifest = code.section(SECTION).ok_or("it has no manifest in it")?;
         let manifest = str::from_utf8(manifest).map_err(|error| error.to_string())?;
         let manifest: Manifest = toml::from_str(manifest).map_err(|error| error.to_string())?;
@@ -51,25 +50,24 @@ impl Module {
 pub fn all() -> &'static [Arc<Module>] {
     LOADED.get_or_init(|| {
         // A person's own code runs only after they have allowed it, which nothing asks yet.
-        if cfg!(debug_assertions) { in_folder(&own_folder()) } else { Vec::new() }
+        let own = if cfg!(debug_assertions) { in_folder(&own_folder()) } else { Vec::new() };
+        let own = own.into_iter().map(|(id, bytes)| (id, Code::new(&bytes)));
+        // Those of this build were checked when it was made, and a start has no time for that.
+        let ours = embedded::modules().map(|(id, bytes)| (id.to_owned(), Code::quick(&bytes)));
+        let read = |(id, code): (String, Result<Code, String>)| {
+            let module = code.and_then(|code| Module::new(&id, code));
+            module.inspect_err(|error| tracing::warn!("{id}.wasm isn't loaded: {error}")).ok()
+        };
+        own.chain(ours).filter_map(read).map(Arc::new).collect()
     })
 }
 
-fn in_folder(folder: &Path) -> Vec<Arc<Module>> {
+/// The ids and the bytes of the modules there.
+fn in_folder(folder: &Path) -> Vec<(String, Vec<u8>)> {
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
     let files = files.map(|entry| entry.path());
     let modules = files.filter(|path| path.extension().is_some_and(|end| end == "wasm"));
-    let read = |path: std::path::PathBuf| {
-        let bytes = std::fs::read(&path).ok()?;
-        match Module::new(&super::name_of(&path), &bytes) {
-            Ok(module) => Some(Arc::new(module)),
-            Err(error) => {
-                tracing::warn!("{} isn't loaded: {error}", path.display());
-                None
-            }
-        }
-    };
-    modules.filter_map(read).collect()
+    modules.filter_map(|path| Some((super::name_of(&path), std::fs::read(&path).ok()?))).collect()
 }
 
 /// The module of the plugin with this id, if it has one.

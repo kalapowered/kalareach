@@ -21,13 +21,6 @@ kr-hold.workspace = true
 kr-net = { workspace = true, features = ["portmapper"] }
 kr-plugin-api.workspace = true
 kr-plugins.workspace = true
-# The code of the shells, linked in until `kr` runs their modules.
-kr-bash = { path = "../../plugins/bash" }
-kr-cmd = { path = "../../plugins/cmd" }
-kr-fish = { path = "../../plugins/fish" }
-kr-powershell = { path = "../../plugins/powershell" }
-kr-sh = { path = "../../plugins/sh" }
-kr-zsh = { path = "../../plugins/zsh" }
 kr-vt.workspace = true
 kr-wire.workspace = true
 qrcodegen = "1.8"
@@ -79,6 +72,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [build-dependencies]
+flate2 = "1"
 kr-brand.workspace = true
 winresource = { version = "0.1", default-features = false }
 
