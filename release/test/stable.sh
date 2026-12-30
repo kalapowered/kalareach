@@ -21,6 +21,8 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 : "${BUILD_HOST:?}" "${BUILD_DIR:?}" "${ZIG:?}"
 
 remote=$BUILD_DIR/stable-test
+# Somebody else may run this at the same time.
+boxes=kr-stable-$$
 # Not on a removable volume: the server reads from here, and macOS would ask about that.
 work=$(mktemp -d /private/tmp/kr-stable.XXXXXX)
 server='' tunnel=''
@@ -30,7 +32,7 @@ cleanup() {
     # Quietly: the shell would report the server it just ended.
     wait 2>/dev/null || :
     # shellcheck disable=SC2029
-    ssh "$BUILD_HOST" "docker=\$(command -v podman || command -v docker); \$docker rm -f -t 0 kr-stable-asked kr-stable-installed kr-stable-later kr-stable-ahead >/dev/null 2>&1; rm -rf '${remote:?}'" || :
+    ssh "$BUILD_HOST" "docker=\$(command -v podman || command -v docker); \$docker rm -f -t 0 $boxes-asked $boxes-installed $boxes-later $boxes-ahead >/dev/null 2>&1; rm -rf '${remote:?}'" || :
     rm -rf "${work:?}"
 }
 trap cleanup EXIT
@@ -114,7 +116,7 @@ promote() { KR_RELEASE_CONFIG=$work/config "$src/release/release.sh" --promote "
 
 engine=$(ssh "$BUILD_HOST" 'command -v podman || command -v docker')
 # shellcheck disable=SC2029
-in_box() { ssh "$BUILD_HOST" "$engine exec kr-stable-$1 sh -c '$2'"; }
+in_box() { ssh "$BUILD_HOST" "$engine exec $boxes-$1 sh -c '$2'"; }
 kr=/root/.kalareach/bin/kr
 fail() { echo "FAILED: $*"; exit 1; }
 install() { # box what-the-person-sets
@@ -122,7 +124,7 @@ install() { # box what-the-person-sets
 }
 start() { # box
     # shellcheck disable=SC2029
-    ssh "$BUILD_HOST" "$engine rm -f -t 0 kr-stable-$1 >/dev/null 2>&1; $engine run -d --init --name kr-stable-$1 --platform linux/amd64 --network host -e KR_DOWNLOADS=$downloads docker.io/library/alpine:3.22 sleep 900 >/dev/null"
+    ssh "$BUILD_HOST" "$engine rm -f -t 0 $boxes-$1 >/dev/null 2>&1; $engine run -d --init --name $boxes-$1 --platform linux/amd64 --network host -e KR_DOWNLOADS=$downloads docker.io/library/alpine:3.22 sleep 900 >/dev/null"
 }
 # Has it look for a newer version now, as the main process does by itself every few hours.
 look() { in_box "$1" "$kr update >/dev/null" || fail "kr update in $1 didn't work"; }

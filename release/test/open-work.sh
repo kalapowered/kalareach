@@ -144,7 +144,8 @@ rm -f ./*-*.log
 trap 'for box in \$boxes; do "\$engine" rm -f -t 0 "\$box" >/dev/null 2>&1 || :; done' EXIT
 boxes=''
 run() { # system name program words...
-    system=\$1 box=kr-open-work-\$1-\$2
+    # Somebody else may run this at the same time.
+    system=\$1 box=kr-open-work-\$\$-\$1-\$2
     boxes="\$boxes \$box"
     log=\$1-\$2.log
     shift 2

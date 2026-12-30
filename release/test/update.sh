@@ -84,7 +84,8 @@ ssh "$BUILD_HOST" bash -s <<EOF
 set -euo pipefail
 cd '$remote'
 engine=\$(command -v podman || command -v docker)
-box=kr-update-test
+# Somebody else may run this at the same time.
+box=kr-update-test-\$\$
 python3 serve.py dl >port & server=\$!
 trap 'kill \$server; "\$engine" rm -f -t 0 \$box >/dev/null 2>&1' EXIT
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s port ] && break; sleep 0.3; done
