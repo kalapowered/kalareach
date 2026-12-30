@@ -2075,7 +2075,10 @@ async fn a_question_that_both_answer_is_over_once() {
     // it or, after a no, ends the hook.
     let claude = machine.home.join("claude");
     let script = r#"#!/usr/bin/env python3
-import json, os, subprocess, time
+import json, os, subprocess, sys, time
+# Started once more for the list of its commands.
+if len(sys.argv) > 1:
+    sys.exit()
 home = os.environ["HOME"]
 def hook(name, **more):
     event = {"hook_event_name": name, "session_id": "a", "cwd": home + "/work", "tool_name": "Edit",

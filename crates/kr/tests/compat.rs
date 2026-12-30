@@ -220,6 +220,9 @@ fn computer(first: &Path) -> (Machine, PathBuf) {
         format!(
             r#"#!/usr/bin/env python3
 import json, os, subprocess, sys
+# Started once more for the list of its commands.
+if len(sys.argv) > 1:
+    sys.exit()
 for line in sys.stdin:
     n = line.strip()
     if n == "quit":
