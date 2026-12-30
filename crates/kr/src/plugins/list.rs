@@ -65,7 +65,7 @@ const LARGEST_MODULE: u64 = 16 << 20;
 const LONGEST: Duration = Duration::from_secs(60);
 
 impl List {
-    /// The module of this plugin, if this `kr` can take it.
+    /// The module of this plugin, if there is one for this `kr` that is newer than its own.
     pub fn module(&self, id: &str) -> Option<&Listed> {
         self.modules.get(id).filter(|listed| {
             suits(id, listed) && !is_left_out(&listed.sha256) && path(&listed.sha256).is_file()
@@ -163,16 +163,13 @@ async fn bring(
         if !suits(id, listed) || is_left_out(hash) || bytes(hash).is_ok() {
             continue;
         }
-        // The one in this `kr`, if nothing changed.
-        let inside = super::module::bytes_inside(id).filter(|inside| hash_of(inside) == *hash);
-        let module = match inside {
-            Some(inside) => inside,
-            None => {
-                let packed = get(&listed.path, listed.size as usize).await?;
-                let packed = packed.context("A plugin is missing on the download server.")?;
-                unpack(&packed, listed)?
-            }
-        };
+        // It didn't change since this `kr` was made.
+        if super::module::bytes_inside(id).is_some_and(|inside| hash_of(&inside) == *hash) {
+            continue;
+        }
+        let packed = get(&listed.path, listed.size as usize).await?;
+        let packed = packed.context("A plugin is missing on the download server.")?;
+        let module = unpack(&packed, listed)?;
         // It is what was signed. If this `kr` can't run it all the same, the one that it has stays.
         if let Err(why) = check(id, listed, &module, list.plugins.get(&format!("{id}.toml"))) {
             tracing::warn!("the newer plugin {id} is left out: {why}");
@@ -307,10 +304,14 @@ pub fn left_out_file() -> PathBuf {
     folder().join("left-out")
 }
 
-/// This module isn't used any more by this version of `kr`.
-pub fn leave_out(hash: &str) {
-    // Also where it can't be written down.
+/// This process doesn't use this module any more.
+pub fn pass_over(hash: &str) {
     LEFT_OUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(hash.to_owned());
+}
+
+/// No process of this version of `kr` uses this module any more.
+pub fn leave_out(hash: &str) {
+    pass_over(hash);
     let before = std::fs::read_to_string(left_out_file()).unwrap_or_default();
     let ours = before.lines().filter(|line| line.starts_with(&format!("{VERSION} ")));
     let mut lines: String = ours.map(|line| format!("{line}\n")).collect();

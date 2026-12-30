@@ -78,9 +78,12 @@ pub fn with_id(id: &str) -> Option<Arc<Module>> {
         (Some(own), _) => Some(own),
         (None, Some(listed)) => match from_list(id, &listed.sha256) {
             Ok(module) => Some(module),
-            // Its manifest came from the list too, so all of it goes back to the one in this `kr`.
+            // Its manifest came from the list too, so all of it goes back to the one in this `kr`. Its
+            // file may only have been damaged since, and then it comes again.
             Err(error) => {
-                leave_out(id, &listed.sha256, &error);
+                tracing::warn!("the newer plugin {id} can't be read: {error}");
+                list::pass_over(&listed.sha256);
+                super::reload();
                 return with_id(id);
             }
         },
@@ -121,7 +124,9 @@ pub fn readable(allow: &Allow, configs: &BTreeMap<String, String>) -> Vec<PathBu
 /// whatever comes next. False if there is no other.
 pub fn went_wrong(module: &Module) -> bool {
     let Some(hash) = &module.listed else { return false };
-    leave_out(&module.id, hash, "it failed");
+    tracing::warn!("the newer plugin {} is left out, because it failed", module.id);
+    list::leave_out(hash);
+    super::reload();
     true
 }
 
@@ -151,12 +156,6 @@ pub fn hashes() -> BTreeMap<String, String> {
         listed.map(|listed| listed.sha256.clone()).or_else(inside)
     };
     ids.filter_map(|id| Some((id.to_owned(), hash(id)?))).collect()
-}
-
-fn leave_out(id: &str, hash: &str, why: &str) {
-    tracing::warn!("the newer plugin {id} is left out: {why}");
-    list::leave_out(hash);
-    super::reload();
 }
 
 /// Forgets those that this list doesn't have, or has in another form.

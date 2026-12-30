@@ -51,7 +51,7 @@ pub async fn small(
     ensure!(response.status().is_success(), "The download server answered {}.", response.status());
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.context("The connection broke off.")? {
-        ensure!(bytes.len() + chunk.len() <= most, "A list from the download server is too big.");
+        ensure!(bytes.len() + chunk.len() <= most, "A file on the download server is too big.");
         bytes.extend_from_slice(&chunk);
     }
     Ok(Some(bytes))
