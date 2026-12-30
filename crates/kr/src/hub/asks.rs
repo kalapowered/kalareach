@@ -204,7 +204,9 @@ impl Hub {
         // A change with nothing to show for it can't be seen before it is allowed.
         let nothing = !files.paths.is_empty() && changed.is_empty();
         let (risky, notes) = change::look(files, &folder, &paths::home());
-        let see_first = nothing || risky;
+        // Where a name leads nowhere that we can look, it may lead anywhere.
+        let unchecked = notes.iter().any(|(_, note)| note.contains(really::UNCHECKED));
+        let see_first = nothing || risky || unchecked;
         let mut what = what;
         // Nobody allows what leads elsewhere than the card says.
         let odd = really::noted(&mut what, files, &notes);

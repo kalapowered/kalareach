@@ -480,9 +480,11 @@ async fn a_locked_phone_reads_what_allow_would_run() {
     let asked = json!({ "action": "edit", "resources": ["docs/team-keys.md"], "save": ["*"],
         "metadata": { "files": [{ "file": "docs/team-keys.md", "patch": patch }] } });
     card("a3", asked, None);
+    // What can't be looked at may lead anywhere, also where it is only read.
+    card("a4", json!({ "action": "read", "resources": ["docs/a "] }), None);
 
     let mut notes = std::collections::HashMap::new();
-    for _ in 0..3 {
+    for _ in 0..4 {
         let note = test.next().await.note;
         let allowed = matches!(note.what, NoteWhat::Permission { .. });
         notes
@@ -490,6 +492,8 @@ async fn a_locked_phone_reads_what_allow_would_run() {
     }
     let whole = format!("Wants to run a command: {command}");
     assert_eq!(notes[&json!("a1")], (whole, true));
+    let (body, allowed) = &notes[&json!("a4")];
+    assert!(body.contains("can't be checked") && !allowed, "{body}");
     let (body, allowed) = &notes[&json!("a2")];
     assert!(body.contains("The whole command isn't known") && !allowed, "{body}");
     let keys = std::fs::canonicalize(&top).unwrap().join(".ssh/authorized_keys");
