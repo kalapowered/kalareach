@@ -27,20 +27,14 @@ const WIDE: usize = 36;
 /// Words of screens where a key buys something or agrees to terms, as they read without spaces. A
 /// phone may only back out of one: what it costs or says is answered in the terminal. A program's
 /// own words come on top of them, from its plugin.
-const BUYS: [&str; 15] = [
+const BUYS: [&str; 9] = [
     "acceptterms",
     "consumerterms",
     "youagreeto",
-    "youacceptallresponsibility",
-    "detectedacustomapikey",
-    "usagecredits",
-    "extrausage",
-    "billingnotice",
     "addfunds",
     "addcredits",
     "buycredits",
     "upgradeyourplan",
-    "upgradetomax",
     "upgradetopro",
     "upgradetoplus",
 ];
@@ -429,7 +423,7 @@ fn of_command(rows: &[String], stamp: u64) -> u64 {
 }
 
 fn spins(c: char) -> bool {
-    matches!(c, '✻' | '✽' | '✶' | '✳' | '✢' | '·' | '\u{2800}'..='\u{28ff}')
+    matches!(c, '\u{2800}'..='\u{28ff}')
 }
 
 /// The same for two screens that differ only in what moves by itself: spinners, what they count,
@@ -539,9 +533,9 @@ mod tests {
 
     #[test]
     fn counts_and_spinners_don_t_make_another_picture() {
-        let one = rows("✻ Waiting 9 (12s · 800 tokens)\n Closes in 5s\n❯ 1. Yes");
-        let same = rows("✽ Waiting 10 (13s · 950 tokens)\n Closes in 14s\n❯ 1. Yes");
-        let moved = rows("✻ Waiting 9 (12s · 800 tokens)\n  1. Yes\n❯ 2. No");
+        let one = rows("⠋ Waiting 9 (12s · 800 tokens)\n Closes in 5s\n❯ 1. Yes");
+        let same = rows("⠙ Waiting 10 (13s · 950 tokens)\n Closes in 14s\n❯ 1. Yes");
+        let moved = rows("⠋ Waiting 9 (12s · 800 tokens)\n  1. Yes\n❯ 2. No");
         assert_eq!(picture(&one), picture(&same));
         assert_ne!(picture(&one), picture(&moved));
         for (one, other) in [
