@@ -2001,6 +2001,43 @@ async fn a_line_waits_for_the_command_that_runs() {
     assert!(!ran("echo behind"), "a held line ran");
 }
 
+/// What comes from the phone is typed at the prompt, where the desk may have left a half-typed line,
+/// a key that waits for the next one, vi keys with letters for commands, or a search.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_runs_as_written_however_the_desk_left_the_keys() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let size = TermSize { cols: 80, rows: 24 };
+    let (machine_id, session) = (shell.machine.clone(), shell.session.clone());
+    let terminal = shell.core.terminal(machine_id, session, size, shell.phone.clone());
+    let vi_keys = match shell.name.as_str() {
+        "zsh" => "bindkey -v",
+        "fish" => "fish_vi_key_bindings",
+        _ => "set -o vi",
+    };
+    let mut expected = Vec::new();
+    for (keys, name) in [("true", "usual"), (vi_keys, "vi")] {
+        shell.run(keys).await;
+        expected.push(keys.to_owned());
+        // A lone Esc, a vi command that waits for a letter, and an open search of the history.
+        for (at, left) in ["echo half\x1b", "echo half\x1br", "\x12ech"].into_iter().enumerate() {
+            terminal.type_in(left.into());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let said = format!("{name}-{at}");
+            let line = format!("echo {said}");
+            assert_eq!(shell.run(&line).await.output.trim(), said);
+            expected.push(line);
+        }
+    }
+    let ran = shell.items().into_iter().map(|item| match item.what {
+        What::Ran { title, .. } => title,
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(ran.collect::<Vec<_>>(), expected);
+}
+
 /// A prompt without our lines that reads like a question gets the program all the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prompt_with_a_choice_in_it_is_no_question() {

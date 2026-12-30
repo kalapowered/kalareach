@@ -3,7 +3,7 @@
 # shell is in (OSC 7), so that the phone can follow. Nothing that you see changes.
 
 (( ${+__kr_marks} )) && return 0
-typeset -g __kr_marks=1 __kr_ran=0 __kr_pwd=
+typeset -g __kr_marks=1 __kr_ran=0 __kr_pwd= __kr_esc_was=
 # A shell started inside this one finds it set, and hands nothing over as the session's own.
 [[ ${KR_SHELL-} == $KR_SESSION:* ]] || export KR_SHELL=$KR_SESSION:$$
 typeset -ga __kr_kept=()
@@ -85,6 +85,29 @@ __kr_path() {
   [[ $path[1] == "$shims" || ! -d $shims ]] || path=("$shims" ${path:#"$shims"})
 }
 
+# Puts the half-typed line aside until the next prompt, for a command that comes from the phone. That
+# one is typed letter by letter, so vi keys must not be left where letters are commands.
+__kr_aside() {
+  zle -K main
+  zle push-input
+}
+
+# With the usual keys, a lone Esc waits for the key after it. When that is the phone's, its first byte
+# and the Esc are read as one key, which is this one. The rest is still to be read.
+__kr_esc_esc() {
+  local key rest= ours='[57999u'
+  while (( PENDING )) && [[ $rest != "$ours" && $ours == "$rest"* ]]; do
+    read -k key
+    rest+=$key
+  done
+  if [[ $rest == "$ours" ]]; then
+    __kr_aside
+  else
+    [[ -z $rest ]] || zle -U "$rest"
+    zle $__kr_esc_was
+  fi
+}
+
 __kr_return() { return $1 }
 
 # At the first prompt, when everything in the person's start files has run.
@@ -94,11 +117,20 @@ __kr_first_prompt() {
   add-zsh-hook precmd __kr_precmd
   add-zsh-hook preexec __kr_preexec
   autoload -Uz add-zle-hook-widget && add-zle-hook-widget line-init __kr_line_ready
-  # Puts the half-typed line aside until the next prompt, for a command that comes from the phone.
+  zle -N __kr_aside
+  zle -N __kr_esc_esc
   local map
   for map in emacs viins vicmd; do
-    bindkey -M $map '\e[57999u' push-input
+    bindkey -M $map '\e[57999u' __kr_aside
   done
+  # Behind a vi command that waits for a movement: that is cancelled first. zsh 5.0 has no such keys.
+  bindkey -M viopp -s '\e[57999u' '\e\e[57999u' 2>/dev/null
+  # And behind one that waits for a letter, which takes the Esc.
+  bindkey -M vicmd -s '[57999u' '\e[57999u'
+  typeset -g __kr_esc_was="${$(bindkey -M emacs '\e\e')##* }"
+  [[ $__kr_esc_was != undefined-key ]] || typeset -g __kr_esc_was=beep
+  # One that types a text has no name to go on with, and stays.
+  [[ $__kr_esc_was == *'"' ]] || bindkey -M emacs '\e\e' __kr_esc_esc
   # Where installed programs are found from: this shell's PATH, without our own folder.
   local file=@ROOT@/path found= old= inner=
   [[ $KR_SHELL == $KR_SESSION:$$ ]] || inner=inner

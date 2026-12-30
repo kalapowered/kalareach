@@ -161,9 +161,17 @@ __kr_bind() {
   local map
   if [[ -n $__kr_new ]]; then
     for map in emacs vi-insert vi-command; do
-      bind -m "$map" -x '"\e[57999u": __kr_aside'
+      bind -m "$map" -x '"\e[57998u": __kr_aside'
       bind -m "$map" -x '"\e[0n": __kr_back'
+      # Through a key of its own, as bash finds no function for one that ended a history search.
+      bind -m "$map" '"\e[57999u": "\e[57998u"'
     done
+    # What comes behind it is typed letter by letter, so vi keys must not be left where letters are
+    # commands. And with the usual keys, a lone Esc still waits for the key after it.
+    bind -m emacs '"\e\e[57999u": "\e[57998u"'
+    bind -m vi-command '"\e[57999u": "i\e[57998u"'
+    # Behind a vi command that waits for a movement, which takes the Esc.
+    bind -m vi-command '"[57999u": "i\e[57998u"'
   else
     # bash 3.2 can't change the line from a function: it goes through the kill ring, with a letter
     # behind it so that an empty line kills something too. It runs functions only for keys of two
@@ -172,7 +180,12 @@ __kr_bind() {
     bind -x '"\C-x\C-]": __kr_unbind'
     bind -m emacs '"\e[57999u": "\C-e#\C-u\C-x\C-^"'
     bind -m vi-insert '"\e[57999u": kill-whole-line'
-    bind -m vi-command '"\e[57999u": "0Di"'
+    # Not "D", which takes the letter after it here for where to delete to.
+    bind -m vi-command '"\e[57999u": "0d$i"'
+    # The same behind a lone Esc, which still waits for the key after it.
+    bind -m emacs '"\e\e[57999u": "\C-e#\C-u\C-x\C-^"'
+    bind -m vi-command '"\e\e[57999u": "0d$i"'
+    bind -m vi-command '"[57999u": "0d$i"'
   fi
 } 2>/dev/null
 

@@ -167,6 +167,7 @@ fn check(shell: &Path) {
     // The window ends as the shell in the session does.
     phone.type_in(b"exit 7\r");
     assert_eq!(window.ended(), 7);
+    vi_keys(&machine, shell, &load);
 
     // A window that is opened to run something runs it, also where PowerShell 5.1 is given it without
     // a switch. (7 takes that for a file.)
@@ -228,6 +229,44 @@ fn check(shell: &Path) {
             assert_eq!(sessions(&machine), before, "the late session stays");
         }
     }
+}
+
+/// With vi keys, what comes from the phone is typed as text also when the last key at the desk was
+/// Esc, after which letters are commands.
+fn vi_keys(machine: &Machine, shell: &Path, load: &str) {
+    let before = sessions(machine);
+    let mut window = Terminal::open(&machine.home, shell, &["-NoLogo", "-NoProfile"]);
+    prompt(&mut window);
+    window.type_in(load);
+    prompt(&mut window);
+    window.type_in("Set-PSReadLineOption -EditMode Vi; 'v' + 'i'\r");
+    window.until("vi");
+    prompt(&mut window);
+    window.type_in(load);
+    prompt(&mut window);
+    window.type_in("'mar' + 'ked'\r");
+    window.until("marked");
+    let session = sessions(machine).into_iter().find(|session| !before.contains(session));
+    let session = session.expect("a session");
+    let root = machine.home.join(".kalareach");
+    let mut phone = Watcher::of(&root, &session);
+    phone.type_in(b"'be' + 'fore'\r");
+    phone.until(&format!("\x1b]133;D;0;aid={session}\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session}\x07"));
+    phone.type_in(b"'ha' + 'lf'");
+    // By itself, as from a keyboard: inside other text it is no key on Windows.
+    std::thread::sleep(Duration::from_secs(1));
+    phone.type_in(b"\x1b");
+    std::thread::sleep(Duration::from_secs(1));
+    phone.type_in(SET_ASIDE);
+    phone.type_in(b"'from' + 'phone'\r");
+    phone.until("133;C;cmdline_url=");
+    phone.until("fromphone");
+    phone.until(&format!("\x1b]133;D;0;aid={session}\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session}\x07"));
+    phone.type_in(SET_ASIDE);
+    phone.type_in(b"exit 0\r");
+    window.ended();
 }
 
 /// Git's own prompt runs programs while it is drawn, and on Windows those count as being in front.

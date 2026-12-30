@@ -119,11 +119,15 @@ if not set -q __kr_marks
     end
 
     # Puts the half-typed line aside until the next prompt, for a command that comes from the phone.
+    # That one is typed letter by letter, so vi keys must not be left where letters are commands.
     function __kr_aside
         set -g __kr_saved (commandline | string collect)
         set -g __kr_cursor (commandline -C)
         commandline -r ''
+        # Only vi keys type in a mode of that name.
+        bind -M insert '' >/dev/null 2>&1; and set fish_bind_mode insert
     end
-    bind \e\[57999u __kr_aside
-    bind -M insert \e\[57999u __kr_aside
+    for mode in default insert visual replace replace_one operator
+        bind -M $mode \e\[57999u __kr_aside
+    end
 end

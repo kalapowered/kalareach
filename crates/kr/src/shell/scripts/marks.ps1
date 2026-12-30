@@ -115,7 +115,7 @@ function global:__kr_hook {
     }
 
     # The phone sends this key, which no keyboard has, before a command of its own.
-    Set-PSReadLineKeyHandler -Chord F24 -ScriptBlock {
+    $aside = {
         $line = $null
         $cursor = $null
         [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
@@ -124,6 +124,17 @@ function global:__kr_hook {
             $global:__kr.Cursor = $cursor
             [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
         }
+        # What comes behind it is typed letter by letter, so vi keys must not be left where letters
+        # are commands.
+        if ((Get-PSReadLineOption).EditMode -eq 'Vi') {
+            [Microsoft.PowerShell.PSConsoleReadLine]::ViInsertMode()
+        }
+    }
+    Set-PSReadLineKeyHandler -Chord F24 -ScriptBlock $aside
+    switch ((Get-PSReadLineOption).EditMode) {
+        Vi { Set-PSReadLineKeyHandler -Chord F24 -ViMode Command -ScriptBlock $aside }
+        # There a lone Esc waits for the key after it.
+        Emacs { Set-PSReadLineKeyHandler -Chord 'Escape,F24' -ScriptBlock $aside }
     }
     # The line comes back at the next prompt, once that one waits for keys.
     $null = Register-EngineEvent -SourceIdentifier PowerShell.OnIdle -Action {
