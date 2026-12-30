@@ -172,7 +172,7 @@
     <string name="open_terminal">Open Terminal</string>
     <string name="open_window">Open a window on the computer</string>
     <string name="window_opens">It opens on %1$s\'s screen</string>
-    <string name="window_stays_out">It stays out of sight on %1$s</string>
+    <string name="window_stays_out">It runs on %1$s without a window</string>
     <string name="show_source">Show the source</string>
     <string name="show_page">Show the page</string>
     <string name="open_with">Open with</string>

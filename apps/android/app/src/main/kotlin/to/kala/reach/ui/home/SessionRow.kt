@@ -163,8 +163,10 @@ fun SessionRow(
                     session.line.trim(),
                     style = Type.secondary, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
+                // The end of a command often says which one it was, unless the computer has cut that off.
                 before != null -> Text(
-                    before, style = Type.monoSmall, color = p.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    before, style = Type.monoSmall, color = p.inkThird, maxLines = 1,
+                    overflow = if (before.endsWith('…')) TextOverflow.Ellipsis else TextOverflow.MiddleEllipsis,
                 )
             }
         }
