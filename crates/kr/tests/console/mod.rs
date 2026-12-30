@@ -5,7 +5,7 @@
 use crate::machine::{Machine, SOON, read, write};
 use kr_hold::windows::conpty::Pseudoconsole;
 use kr_wire::TermSize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -142,9 +142,19 @@ impl Drop for Terminal {
 
 /// The sessions as `kr main` lists them.
 pub fn sessions(machine: &Machine) -> Vec<String> {
+    let of = |session: &Value| session["session"]["id"].as_str().unwrap().to_owned();
+    status(machine).iter().map(of).collect()
+}
+
+/// What the phone calls it.
+pub fn title(machine: &Machine, id: &str) -> String {
+    let all = status(machine);
+    let session = all.iter().find(|session| session["session"]["id"] == id).expect("the session");
+    session["session"]["title"].as_str().unwrap().to_owned()
+}
+
+fn status(machine: &Machine) -> Vec<Value> {
     let mut socket = machine.socket();
     write(&mut socket, &json!({"to": "status"}));
-    let status = read(&mut socket).unwrap();
-    let sessions = status["status"]["sessions"].as_array().unwrap();
-    sessions.iter().map(|session| session["session"]["id"].as_str().unwrap().to_owned()).collect()
+    read(&mut socket).unwrap()["status"]["sessions"].as_array().unwrap().clone()
 }

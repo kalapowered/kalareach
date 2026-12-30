@@ -32,6 +32,8 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, sleep_until, timeout};
 
+/// How often to look at a program beside the prompt.
+const BESIDE: Duration = Duration::from_secs(2);
 /// After a mark or a pause in the output, this long until it looks which program is in front.
 const LOOK: Duration = Duration::from_millis(80);
 /// Output after this long without any means that something new may have started.
@@ -578,8 +580,8 @@ impl Cx {
             return Ok(hold::TypedIf::Refused { failed: "stops".into() });
         }
         let (keys, stops) = (Some(since.keys), Some(since.stops));
-        let only_if = hold::If { program: self.to, keys, stops, ..hold::If::default() };
-        match self.hold.type_if(&only_if, bytes, TAKES).await? {
+        let only_if = hold::If { program: self.to, keys, stops, reads, ..hold::If::default() };
+        match self.hold.type_if(&only_if, bytes, Instant::now() + TAKES).await? {
             // A session that an earlier version holds: remove this once none of those is open.
             hold::TypedIf::Unsupported => Ok(match self.type_in(bytes).await? {
                 true => hold::TypedIf::Done,
@@ -698,9 +700,10 @@ impl Cx {
         if !stops(bytes)
             && let Some(stops) = self.stops_so_far().await?
         {
-            let (program, printed, stops) = (Some(program), Some(printed), Some(stops));
-            let only_if = hold::If { program, printed, stops, ..hold::If::default() };
-            let typed = self.hold.type_if(&only_if, bytes, TAKES).await?;
+            let (program, printed) = (Some(program), Some(printed));
+            let (keys, stops) = (Some(typed), Some(stops));
+            let only_if = hold::If { program, printed, keys, stops, reads: None };
+            let typed = self.hold.type_if(&only_if, bytes, Instant::now() + TAKES).await?;
             // Unsupported: a session that an earlier version holds.
             if typed != hold::TypedIf::Unsupported {
                 return Ok(typed);
@@ -2095,18 +2098,21 @@ impl Task {
 
     /// Whom the line is for that a session starts with, and how that reads: the shell at its prompt,
     /// or what its start file ended in. None while something else reads.
-    async fn reads_first(&mut self) -> Option<(u32, Option<hold::Reads>)> {
+    async fn reads_first(&mut self) -> Option<(hold::Program, Option<hold::Reads>)> {
         self.look_in_front().await;
         let edits = system::edits(&self.tty);
         let reader = match self.program.as_ref().filter(|_| !self.marked) {
-            None => self.shell_pid,
+            None => {
+                let started = hold::started(self.shell_pid)?;
+                hold::Program { pid: self.shell_pid, started }
+            }
             // Such as another shell, tmux, or an ssh, which has the prompt of another computer.
             Some(program)
                 if plugins::is_shell(&program.name)
                     || plugins::has_panes(&program.name)
                     || edits == Some(true) && !self.view.full_screen() =>
             {
-                program.pid
+                program.id()
             }
             Some(_) => return None,
         };
@@ -2172,6 +2178,11 @@ impl Task {
             self.tries -= 1;
             let wait = [2000, 500, 200][usize::from(self.tries)];
             self.look = Some(Instant::now() + Duration::from_millis(wait));
+        }
+        // On Windows also a program that was started beside the prompt, which shares its console. It
+        // may end without a word.
+        if cfg!(windows) && self.marked && self.command.is_none() && program.is_some() {
+            self.look = Some(Instant::now() + BESIDE);
         }
         // After a restart of the main process, what was in front may still be there. It keeps its
         // number, and what is known about it stays. If it has ended since, that is a change too.
@@ -3068,6 +3079,12 @@ async fn at(when: Option<Instant>) {
 
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+/// Whether that was less than so long ago. A time that is still to come says that the clock went back,
+/// and nothing about when it was.
+pub fn within(time: Duration, at: u64) -> bool {
+    now().checked_sub(at).is_some_and(|since| u128::from(since) < time.as_millis())
 }
 
 #[cfg(test)]

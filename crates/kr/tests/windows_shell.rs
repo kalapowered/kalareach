@@ -14,7 +14,7 @@ mod machine;
 #[allow(dead_code)]
 mod console;
 
-use console::{Terminal, sessions};
+use console::{Terminal, sessions, title};
 use kr_hold::{Conn, From, proto::Msg};
 use machine::{Machine, SOON};
 use std::fs;
@@ -163,6 +163,22 @@ fn check(shell: &Path) {
     phone.type_in(b"exit\r");
     phone.until(&format!("\x1b]133;D;0;aid={session}\x07"));
     phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
+
+    // What runs beside the prompt is in front of the shell in its console, until it ends without a
+    // word.
+    phone.type_in(
+        b"Start-Process ping '-n 6 127.0.0.1' -NoNewWindow -RedirectStandardOutput \"$env:TEMP\\ping.txt\"\r",
+    );
+    phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
+    let named = |name: bool| {
+        let since = Instant::now();
+        while title(&machine, &session).eq_ignore_ascii_case("ping") != name {
+            assert!(since.elapsed() < Duration::from_secs(20), "{}", title(&machine, &session));
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    named(true);
+    named(false);
 
     // A half-typed line makes way for a command from the phone, and comes back after it.
     phone.type_in(b"'ha' + 'lf'");
