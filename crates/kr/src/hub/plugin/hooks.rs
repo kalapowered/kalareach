@@ -31,6 +31,8 @@ pub struct Waiting {
     event: Value,
     /// The way to its process, if that waits for an answer.
     order: Option<oneshot::Sender<Order>>,
+    /// The instance that there is now has been told.
+    pub heard: bool,
 }
 
 enum Order {
@@ -45,8 +47,8 @@ enum Order {
 // Remove this once none of those waits any more: they do for a day at most.
 fn before(module: &Module, id: &str, event: &Value) -> api::Hook {
     let text = |name: &str| event[name].as_str().map(str::to_owned);
-    let name = text("hook_event_name").unwrap_or_default();
     let rules = module.manifest.hooks.as_ref();
+    let name = rules.and_then(|rules| text(&rules.name)).unwrap_or_default();
     let config = rules.and_then(|rules| rules.env.first()).cloned().zip(text("kr_config"));
     api::Hook {
         id: id.to_owned(),
@@ -124,15 +126,27 @@ impl Follower {
         let order = reply.is_some().then_some(order);
         let runs = {
             let mut state = self.state();
+            if !state.hears {
+                // Nobody will ever answer it, and dropping the reply lets its program go on.
+                return;
+            }
             state.hooked += 1;
-            let waiting =
-                Waiting { number: state.hooked, told: told.clone(), event: event.clone(), order };
+            let waiting = Waiting {
+                number: state.hooked,
+                told: told.clone(),
+                event: event.clone(),
+                order,
+                heard: state.runs,
+            };
             state.hooks.insert(id.clone(), waiting);
             state.runs
         };
         // An instance that is about to start is told of all that wait by then.
-        if runs || reply.is_none() {
-            self.tell_with(Event::Hook(told), event.to_string().as_bytes());
+        if (runs || reply.is_none())
+            && !self.tell_with(Event::Hook(told), event.to_string().as_bytes())
+        {
+            // It is too long for the instance, so its program goes on without us.
+            self.state().hooks.remove(&id);
         }
         let follower = Arc::clone(self);
         self.runtime.spawn(async move {
@@ -149,13 +163,19 @@ impl Follower {
 
     /// Tells a new instance of the hooks that still wait.
     pub(super) fn tells_hooks(&self) {
-        let state = self.state();
-        let mut hooks: Vec<&Waiting> = state.hooks.values().collect();
-        hooks.retain(|hook| hook.order.is_some());
+        let mut state = self.state();
+        let mut hooks: Vec<&mut Waiting> = state.hooks.values_mut().collect();
+        hooks.retain(|hook| hook.order.is_some() && !hook.heard);
         hooks.sort_by_key(|hook| hook.number);
+        let mut too_long = Vec::new();
         for hook in hooks {
-            self.tell_with(Event::Hook(hook.told.clone()), hook.event.to_string().as_bytes());
+            hook.heard = true;
+            let told = Event::Hook(hook.told.clone());
+            if !self.tell_with(told, hook.event.to_string().as_bytes()) {
+                too_long.push(hook.told.id.clone());
+            }
         }
+        state.hooks.retain(|id, _| !too_long.contains(id));
     }
 
     async fn waits_for(

@@ -80,7 +80,13 @@ impl Follower {
 
     fn tells_of(&self, id: u64, by: Instant, wish: Wish) {
         let left = by.saturating_duration_since(Instant::now());
-        self.tell(Event::Person { id, by: now() + left.as_millis() as u64, wish });
+        let event = Event::Person { id, by: now() + left.as_millis() as u64, wish };
+        if !self.tell_with(event, &[]) {
+            self.answer(
+                id,
+                no(Why::Other, &format!("This is too long for {}.", self.module.name())),
+            );
+        }
     }
 
     /// Words that wait for the program go to the instance, or back to the person after a Stop and

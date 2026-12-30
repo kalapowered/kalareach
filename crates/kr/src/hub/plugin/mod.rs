@@ -41,7 +41,7 @@ use crate::system;
 use kr_engine::Instance;
 use kr_plugin_api::{self as api, Event, Show};
 use screen::Picture;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -297,6 +297,8 @@ impl Cx {
         drop(instance);
         if !started {
             follower.state().hears = false;
+            // What came for it in the meantime.
+            follower.closes(false);
         }
         tokio::spawn(typing::type_all(Arc::downgrade(&follower), typed));
         tokio::spawn(card::show(Arc::downgrade(&follower), card));
@@ -344,10 +346,9 @@ impl Follower {
         self.tell_with(event, &[]);
     }
 
-    fn tell_with(&self, event: Event, tail: &[u8]) {
-        if let Some(instance) = &*lock(&self.instance) {
-            instance.tell(&event, tail);
-        }
+    /// False if it is too long for the instance, which then hears nothing of it.
+    fn tell_with(&self, event: Event, tail: &[u8]) -> bool {
+        lock(&self.instance).as_ref().is_none_or(|instance| instance.tell(&event, tail))
     }
 
     fn phones(&self) -> api::Phones {
@@ -415,6 +416,7 @@ impl Follower {
         let mut state = self.state();
         state.typing = None;
         state.wanted.clear();
+        state.hooks.values_mut().for_each(|hook| hook.heard = false);
         drop(state);
         self.leaves_asks();
         self.cards.send_modify(|wanted| wanted.card = None);
