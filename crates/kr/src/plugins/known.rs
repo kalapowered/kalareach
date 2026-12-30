@@ -54,8 +54,9 @@ pub fn for_shell(name: &str) -> Option<Arc<Plugin>> {
 pub fn around() -> Vec<Arc<Plugin>> {
     let is_set = |rule: &String| {
         let (name, value) = rule.split_once('=').map_or((&**rule, None), |(n, v)| (n, Some(v)));
-        let is = std::env::var(name).unwrap_or_default();
-        match value.map(|value| value.strip_suffix('*').ok_or(value)) {
+        let is = std::env::var(name).unwrap_or_default().to_lowercase();
+        let value = value.map(str::to_lowercase);
+        match value.as_deref().map(|value| value.strip_suffix('*').ok_or(value)) {
             Some(Ok(start)) => is.starts_with(start),
             Some(Err(value)) => is == value,
             None => !is.is_empty(),
@@ -230,7 +231,7 @@ mod tests {
         for line in ["codex", "codex resume --last", "/x/shims/codex -m o"] {
             assert!(slow(line), "{line}");
         }
-        for line in ["codex exec hello", "git status", "codexx", ""] {
+        for line in ["codex exec hello", "codex login", "git status", "codexx", ""] {
             assert!(!slow(line), "{line}");
         }
     }

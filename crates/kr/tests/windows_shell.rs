@@ -213,6 +213,17 @@ fn check(shell: &Path) {
         assert_eq!(sessions(&machine), before);
     }
 
+    // A window in an editor stays as it is, and the lines don't say a word about it.
+    for name in ["TERM_PROGRAM='VSCode'", "VSAPPIDNAME='devenv.exe'"] {
+        let mut window = Terminal::open(&machine.home, shell, &["-NoLogo", "-NoProfile"]);
+        prompt(&mut window);
+        window.type_in(&format!("$env:{name}; $said = {} *>&1; \"said=$said.\"\r", load.trim()));
+        window.until("said=.");
+        window.type_in("\"in=$env:KR_SESSION.\"\r");
+        window.until("in=.");
+        assert_eq!(sessions(&machine), before, "{name}");
+    }
+
     // A `kr` that waits for something leaves the prompt after a moment. `cmd` waits for a line.
     let kr = root.join(r"bin\kr.exe");
     fs::rename(&kr, root.join(r"bin\kr.old")).unwrap();
@@ -322,7 +333,7 @@ fn a_git_bash_window_is_at_rest_from_its_first_prompt_on() {
     set_up(&root);
     let start = root.join(r"shell\start.bash").display().to_string().replace('\\', "/");
     let profile = format!(". '{start}'\nPS1='$(sleep 1)in-$KR_SESSION\\$ '\n");
-    fs::write(machine.home.join(".bash_profile"), profile).unwrap();
+    fs::write(machine.home.join(".bash_profile"), &profile).unwrap();
 
     let mut window = Terminal::open(&machine.home, &bash, &["--login", "-i"]);
     let start = Instant::now();
@@ -349,6 +360,12 @@ fn a_git_bash_window_is_at_rest_from_its_first_prompt_on() {
         assert!(start.elapsed() < Duration::from_secs(60), "the closed window's session stays");
         std::thread::sleep(Duration::from_secs(1));
     }
+
+    // One that can't draw stays as it is.
+    fs::write(machine.home.join(".bash_profile"), format!("TERM=\n{profile}")).unwrap();
+    let mut window = Terminal::open(&machine.home, &bash, &["--login", "-i"]);
+    window.until("in-$");
+    assert!(sessions(&machine).is_empty() && !window.text().contains("KalaReach"));
 }
 
 #[test]

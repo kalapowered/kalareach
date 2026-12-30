@@ -272,7 +272,7 @@ pub fn new(args: &[String]) -> ExitCode {
 /// Whether the lines in a start file leave this terminal alone: it is in an editor or in a pane of
 /// tmux and its like, or it can't draw. In all of them, typing `kr` still starts a session.
 pub fn left_alone() -> bool {
-    let term = std::env::var("TERM").unwrap_or_default();
+    let term = std::env::var("TERM").unwrap_or_default().to_lowercase();
     let cant_draw = match &*term {
         "dumb" => true,
         "" => cfg!(unix),

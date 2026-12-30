@@ -94,11 +94,19 @@ impl Start {
 
     /// What a person types in a window that is open already, to get what a new one gets.
     pub fn read_again(&self) -> Option<String> {
-        // Of two with the lines the last is the one for a window that is open.
+        // An open window reads the last one.
         let paths = self.files.last()?.paths.iter().map(Path::new);
         let there = paths.clone().find(|path| path.exists()).or_else(|| paths.clone().next())?;
         self.shell.read_again(&typed(there, &self.shell))
     }
+}
+
+/// Whether this shell loads our lines, so that it says when it is at its prompt.
+pub fn has_lines(shell: &Shell) -> bool {
+    // On Windows nothing tells a prompt from a question before it, so this can't be relied on.
+    let files = if cfg!(unix) && shell.joins() { ask(shell).ok() } else { None };
+    let paths = files.iter().flat_map(|(files, _)| files).flat_map(|file| &file.paths);
+    paths.map(Path::new).any(|path| block::is_in(path).unwrap_or(false))
 }
 
 /// What the shell's plugin says of its start files, and of what tells that a person uses it.
