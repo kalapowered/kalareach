@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
  * a name that this app doesn't know.
  */
 fun sign(name: String): ImageVector? = when (name) {
+    "boost" -> Icons.Outlined.Bolt
     "clear" -> Icons.Outlined.CleaningServices
     "command" -> Icons.Outlined.Terminal
     "compact" -> Icons.Outlined.CloseFullscreen
@@ -58,7 +59,6 @@ fun sign(name: String): ImageVector? = when (name) {
     "search" -> Icons.Outlined.Search
     "start" -> Icons.Outlined.PlayCircle
     "stop" -> Icons.Rounded.Stop
-    "ultracode" -> Icons.Outlined.Bolt
     "undo" -> Icons.AutoMirrored.Outlined.Undo
     "usage" -> Icons.Outlined.BarChart
     "web" -> Icons.Outlined.Language
