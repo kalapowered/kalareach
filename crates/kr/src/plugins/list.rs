@@ -172,7 +172,7 @@ pub async fn fetch(client: &reqwest::Client, channel: &str) -> anyhow::Result<()
     // Also if it is the one that is here: a module may have gone since.
     bring(&list, get).await?;
     if list.serial > stored {
-        keep(&file(channel), &bytes)?;
+        system::write_whole(&file(channel), &bytes).map_err(download::disk)?;
     }
     tidy(&list);
     Ok(())
@@ -199,7 +199,7 @@ async fn bring(
                 let module = unpack(&packed, listed)?;
                 std::fs::create_dir_all(folder()).map_err(download::disk)?;
                 system::make_private(&folder())?;
-                keep(&path(hash), &module)?;
+                system::write_whole(&path(hash), &module).map_err(download::disk)?;
                 module
             }
         };
@@ -329,17 +329,6 @@ pub fn pack(from: &Path, out: &Path) -> anyhow::Result<String> {
     let body = json!({ "plugins": list.plugins, "modules": list.modules }).to_string();
     ensure!(is_plain(&list) && body.len() < LARGEST - 1024, "no kr takes a list as large as this");
     Ok(body)
-}
-
-/// Written whole and then put in its place.
-fn keep(file: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let new = file.with_extension("new");
-    let mut out = std::fs::File::create(&new).map_err(download::disk)?;
-    out.write_all(bytes).map_err(download::disk)?;
-    out.sync_all().map_err(download::disk)?;
-    system::make_private(&new)?;
-    system::replace(&new, file)?;
-    Ok(())
 }
 
 /// What the list doesn't name goes, and what a version noted that has gone. An instance that runs has

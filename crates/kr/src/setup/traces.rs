@@ -5,7 +5,7 @@
 //! on Windows the entry in PATH and what the check of a shell changed. It is written down, so that
 //! uninstall can put it back.
 
-use crate::paths;
+use crate::{paths, system};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ const LINES: &str = "lines ";
 
 /// Says that the folder is ours, which is what allows uninstall to delete it.
 pub fn mark() -> io::Result<()> {
-    crate::system::private_folder(&paths::root())?;
+    system::private_folder(&paths::root())?;
     File::options().create(true).append(true).open(file()).map(drop)
 }
 
@@ -94,16 +94,36 @@ pub fn note_check(program: &Path) {
 }
 
 fn note(what: &str) {
-    let mut said = read();
-    if !said.lines().any(|line| line == what) {
-        said.push_str(what);
-        said.push('\n');
-        let _ = std::fs::write(file(), said);
+    if let Err(error) = note_in(&file(), what) {
+        tracing::warn!("couldn't note for uninstall '{what}': {error}");
     }
 }
 
+fn note_in(file: &Path, what: &str) -> io::Result<()> {
+    // What can't be read now is not written over.
+    let mut said = read_from(file)?;
+    if said.lines().any(|line| line == what) {
+        return Ok(());
+    }
+    // The last line of a damaged one can be cut short.
+    if !said.is_empty() && !said.ends_with('\n') {
+        said.push('\n');
+    }
+    said.push_str(what);
+    said.push('\n');
+    system::write_whole(file, said.as_bytes())
+}
+
 pub fn read() -> String {
-    std::fs::read_to_string(file()).unwrap_or_default()
+    read_from(&file()).unwrap_or_default()
+}
+
+/// Every line that still reads counts, whatever became of the others.
+fn read_from(file: &Path) -> io::Result<String> {
+    match std::fs::read(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        said => Ok(String::from_utf8_lossy(&said?).into_owned()),
+    }
 }
 
 /// Takes back what `said` lists. A folder that the person has put something in stays.
@@ -135,4 +155,27 @@ pub fn undo(said: &str) {
 
 fn file() -> PathBuf {
     paths::root().join("made")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{note_in, read_from};
+
+    #[test]
+    fn a_damaged_one_keeps_what_still_reads() {
+        let folder = std::env::temp_dir().join(format!("kr-made-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("made");
+        for what in ["linger", "/home/sam/.config", "linger"] {
+            note_in(&file, what).expect("noted");
+        }
+        assert_eq!(read_from(&file).expect("read"), "linger\n/home/sam/.config\n");
+
+        std::fs::write(&file, b"linger\n\xff\xfe\n/home/sam/.co").expect("damaged");
+        note_in(&file, "path").expect("noted");
+        let said = read_from(&file).expect("read");
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!((lines[0], lines[2], lines[3]), ("linger", "/home/sam/.co", "path"));
+        std::fs::remove_dir_all(&folder).expect("removed");
+    }
 }

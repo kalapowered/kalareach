@@ -20,6 +20,7 @@ mod terminal;
 pub mod tools;
 #[cfg(unix)]
 mod unix;
+mod whole;
 #[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]
@@ -63,6 +64,7 @@ pub use unix::{
     private_folder, process, program, random, replace, room_for_files, same_terminal, sudo_asks,
     unshown,
 };
+pub use whole::write_whole;
 #[cfg(windows)]
 pub use windows::{
     alive, append_private, ask, asked, end, end_with_us, environment, exe, folder_of, forget_typed,

@@ -5,7 +5,6 @@
 use super::Hub;
 use crate::{paths, system};
 use serde::{Deserialize, Serialize};
-use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -85,13 +84,7 @@ pub fn load() -> Saved {
 }
 
 pub fn write(saved: &Saved) -> std::io::Result<()> {
-    let file = paths::sessions();
-    let new = file.with_extension("new");
-    let mut out = std::fs::File::create(&new)?;
-    out.write_all(&serde_json::to_vec_pretty(saved)?)?;
-    out.sync_all()?;
-    system::make_private(&new)?;
-    system::replace(&new, &file)
+    system::write_whole(&paths::sessions(), &serde_json::to_vec_pretty(saved)?)
 }
 
 /// Writes the list as it is now. One at a time, so that an older one never lands on a newer one.

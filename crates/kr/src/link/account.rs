@@ -11,8 +11,7 @@ use kr_net::{AccountError, Accounts, Answer, SignedIn, removal_is_sound};
 use kr_wire::{Removal, Why};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -110,14 +109,7 @@ impl Account {
     fn set(&self, new: Option<Kept>) -> io::Result<()> {
         let mut kept = self.kept();
         match &new {
-            Some(new) => {
-                let beside = self.file.with_extension("new");
-                let mut file = File::create(&beside)?;
-                system::make_private(&beside)?;
-                file.write_all(&serde_json::to_vec_pretty(new)?)?;
-                file.sync_all()?;
-                system::replace(&beside, &self.file)?;
-            }
+            Some(new) => system::write_whole(&self.file, &serde_json::to_vec_pretty(new)?)?,
             None => match std::fs::remove_file(&self.file) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
