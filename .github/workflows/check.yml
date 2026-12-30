@@ -100,6 +100,11 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast ${{ matrix.tests }}
       - if: contains(matrix.tests, '--lib')
         run: cargo test --workspace --locked --no-fail-fast --doc
+      # Whole sessions with each agent, played by programs of ours that behave as it does and need no
+      # account.
+      - if: matrix.do == 'main-process-tests' && runner.os == 'Linux'
+        timeout-minutes: 5
+        run: scripts/ci-rounds.sh target/debug/kr
 
   # The iPhone app is built here, on the Intel Mac, which GitHub has to give at once. `iphone` builds
   # it on an Apple silicon Mac and starts it, for a release.
