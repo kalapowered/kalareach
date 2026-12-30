@@ -10,7 +10,7 @@ mod sync;
 
 pub use card::{AccountCard, AccountDevice, HowCut, Waiting};
 pub use join::{JoinListener, JoinStep, Joining};
-pub(crate) use sync::{deliver, heed, keep_fresh};
+pub(crate) use sync::{heed, keep_fresh, refresh, send};
 
 use crate::core::Core;
 use crate::mailbox::{Mailbox, News};
@@ -130,6 +130,9 @@ struct Written {
     unwanted: bool,
     /// When a wrong number was last tapped to let a new phone in.
     guessed: Millis,
+    /// Removals of computers that had signed in again since, by key and when each was made. They
+    /// stay without effect, also once such a computer is off the account.
+    rejoined: Vec<(String, Millis)>,
     /// "That wasn't me" found this phone signed out already, so others may still be signed in to
     /// this address. Said until the person puts it away: it is often found while nobody is
     /// looking.
@@ -161,6 +164,7 @@ impl Written {
             removals: std::mem::take(&mut self.removals),
             dropped: std::mem::take(&mut self.dropped),
             guessed: self.guessed,
+            rejoined: std::mem::take(&mut self.rejoined),
             unsure: self.unsure.clone(),
             kept: std::mem::take(&mut self.kept),
             ..Written::default()

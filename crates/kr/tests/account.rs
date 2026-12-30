@@ -1282,6 +1282,7 @@ async fn a_phone_removed_on_the_account_is_cut_off_and_cannot_undo_it() {
 
     // The computer is off while the new phone removes the lost one once more, and the account
     // loses the computer too. The phone says what is still to come.
+    lost.sign_in_as(OWNER).await;
     let mut pair = add(&lost, &machine, &computer.id).await;
     assert_eq!(paired(&mut pair)["back"], json!(true));
     drop(pair);
@@ -1464,6 +1465,15 @@ async fn a_computer_that_is_added_again_stays_on_a_new_phone() {
         assert!(here(phone), "the computer was dropped: {:?}", phone.account());
     }
     wait("the computer on the iPad again", || away.connected()).await;
+
+    // Nor once it is off the account again, and the old removal is all that says anything of it.
+    ask(&machine, json!({"to": "sign_out"}));
+    for phone in [&away, &new] {
+        phone.core.refresh_account().await.expect("looked");
+        phone.core.refresh_account().await.expect("looked again");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(phone.connected(), "the computer was dropped: {:?}", phone.account());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

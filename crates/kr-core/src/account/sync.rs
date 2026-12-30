@@ -103,7 +103,7 @@ async fn say(shared: &Shared, server: &Accounts, signed: &Signed) -> bool {
 }
 
 /// Brings this phone up to date with the account.
-pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
+pub(crate) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
     let _one = shared.account.one.lock().await;
     let Some(signed) = shared.account.signed() else { return Ok(()) };
     // Nothing else while somebody is in the account who shouldn't be.
@@ -218,15 +218,28 @@ pub(crate) async fn heed(
             .mine
             .iter()
             .any(|phone| phone.key == removal.removed && phone.compared > removal.made + CLOCKS);
-        // A computer that signed in again since: a new phone would drop it otherwise. Only on our
-        // server's word, so only for a computer: it can as well leave the removal out.
+        // A computer that signed in again since: a phone that joined after the removal would
+        // drop it otherwise. One that was there before drops it all the same, as a sign-in by
+        // mail is all that the list shows. Only on our server's word, so only for a computer:
+        // it can as well leave the removal out.
         let rejoined = !written.mine.iter().any(|phone| phone.key == removal.removed)
-            && listed.unwrap_or(&written.devices).iter().any(|device| {
-                device.key == removal.removed
-                    && device.kind == "machine"
-                    && device.added > removal.made
+            && listed.is_some_and(|devices| {
+                let after =
+                    |key: &str| devices.iter().find(|d| d.key == key && d.added > removal.made);
+                after(&me).is_some() && after(&removal.removed).is_some_and(|d| d.kind == "machine")
             });
-        if done || compared || rejoined {
+        let seen = (removal.removed.clone(), removal.made);
+        if done || compared || written.rejoined.contains(&seen) {
+            return false;
+        }
+        if rejoined {
+            drop(written);
+            change(shared, |written| {
+                written.rejoined.push(seen);
+                if written.rejoined.len() > MOST_DROPPED {
+                    written.rejoined.remove(0);
+                }
+            });
             return false;
         }
         if !trusted {
@@ -421,7 +434,7 @@ pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Tro
 }
 
 /// Delivers in the background. What the computers answered is on the account then.
-fn send(shared: &Arc<Shared>) {
+pub(crate) fn send(shared: &Arc<Shared>) {
     let shared = shared.clone();
     shared.handle.clone().spawn(async move {
         if deliver(&shared).await {

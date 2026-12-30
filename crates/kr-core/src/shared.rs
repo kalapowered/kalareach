@@ -462,10 +462,16 @@ impl Shared {
         let shared = self.clone();
         self.handle.spawn(async move {
             // What was removed there, and what that computer still has to hear from here.
+            // A fresh list says whether a computer that was removed has signed in again.
+            let has =
+                |removal: &kr_wire::Removal| shared.model().machine(&removal.removed).is_some();
+            if removals.iter().any(has) {
+                let _ = account::refresh(&shared).await;
+            }
             for removal in &removals {
                 account::heed(&shared, removal, None).await;
             }
-            account::deliver(&shared).await;
+            account::send(&shared);
         });
         info.name = plain_name(&info.name, "Computer");
         once(&mut sessions, |session| &session.id);
