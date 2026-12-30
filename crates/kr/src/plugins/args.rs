@@ -58,8 +58,10 @@ impl<'a> Args<'a> {
     }
 
     fn word(&mut self, word: &'a str, at: usize, leads: bool) {
-        // `sudo LANG=C make`
-        if leads && word.contains('=') && self.command.is_none() {
+        // `sudo LANG=C make`, `timeout 5m make`
+        let time = word.trim_end_matches(['s', 'm', 'h', 'd']);
+        let time = !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        if leads && self.command.is_none() && (word.contains('=') || time) {
             return;
         }
         self.words.push(word);

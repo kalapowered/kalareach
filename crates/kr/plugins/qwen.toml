@@ -1,9 +1,0 @@
-# SPDX-License-Identifier: Apache-2.0
-version = 2
-name = 'Qwen Code'
-order = 5
-
-[program]
-commands = ['qwen']
-agent = true
-packages = ['@qwen-code/qwen-code']

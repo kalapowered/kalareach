@@ -34,10 +34,15 @@ pub fn called(name: &str) -> Option<String> {
 
 /// A shell, by the name of what runs. A program that took a shell's place with `exec` is none.
 pub fn is_shell(name: &str) -> bool {
-    let kinds = |one: &Arc<Plugin>| {
+    for_shell(name).is_some()
+}
+
+/// The plugin of the shell of this name.
+pub fn for_shell(name: &str) -> Option<Arc<Plugin>> {
+    let named = |one: &&Arc<Plugin>| {
         one.shell.as_ref().is_some_and(|shell| shell.kinds.iter().any(|kind| kind.name == name))
     };
-    all().iter().any(kinds)
+    all().iter().find(named).cloned()
 }
 
 /// Shows a page of something and waits for the person to leaf on or leave.
@@ -90,7 +95,7 @@ fn with_args(what: Does, name: &str, args: &[String]) -> bool {
     if what != Does::Stay
         && let Some(command) = args.command()
     {
-        return led(what, command);
+        return runs(what, command);
     }
     let stays = || program.stays && !program.leaves.iter().any(|rule| holds(rule, &args));
     let or = |when: &Option<When>, other: bool| when.as_ref().map_or(other, |it| hold(it, &args));
@@ -101,8 +106,22 @@ fn with_args(what: Does, name: &str, args: &[String]) -> bool {
     }
 }
 
+/// Past `sudo`, `env -u NAME` and whatever else only starts another program: the words of the
+/// command that runs in the end, with its program first.
+pub fn led(words: &[String]) -> &[String] {
+    let mut words = words;
+    while let Some(first) = words.first()
+        && let Some(plugin) =
+            for_command(plain_name(first.rsplit(['/', '\\']).next().unwrap_or(first)))
+        && let Some(command) = Args::read(&words[1..], &plugin.program).command()
+    {
+        words = command;
+    }
+    words
+}
+
 /// The same for a command that another program runs.
-fn led(what: Does, command: &[String]) -> bool {
+fn runs(what: Does, command: &[String]) -> bool {
     let path = Path::new(&command[0]);
     let name = program_name(path, command);
     // A shell of the session's own person has our lines, or says nothing. This one is somebody
@@ -116,6 +135,22 @@ fn led(what: Does, command: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_command_leads_to() {
+        for (line, leads_to) in [
+            ("env -u DISPLAY A=b nohup claude -p x", "claude -p x"),
+            ("timeout -k 5 1.5h nice -n 5 /usr/bin/make all", "/usr/bin/make all"),
+            ("sudo -u joe -- bash", "bash"),
+            ("nice 7z a x", "7z a x"),
+            ("npx -p a b --c", "b --c"),
+            ("git status", "git status"),
+            ("sudo -k", "sudo -k"),
+        ] {
+            let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            assert_eq!(led(&words).join(" "), leads_to);
+        }
+    }
 
     #[test]
     fn a_shell_as_somebody_else_or_somewhere_else_waits_for_the_person() {

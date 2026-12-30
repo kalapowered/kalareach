@@ -1993,8 +1993,11 @@ dependencies = [
  "futures-util",
  "kr-brand",
  "kr-core",
+ "kr-engine",
  "kr-hold",
  "kr-net",
+ "kr-plugin-api",
+ "kr-plugins",
  "kr-vt",
  "kr-wire",
  "libc",
@@ -2104,6 +2107,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "kr-plugins"
+version = "0.1.0"
 
 [[package]]
 name = "kr-vt"

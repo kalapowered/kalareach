@@ -3,10 +3,10 @@
 //! What a holder has to be told about the shell that it starts. It knows none by name.
 
 use super::Start;
-use crate::system;
+use crate::plugins;
 
 pub fn describe(start: &mut Start) {
-    start.shells = system::SHELLS.iter().map(|&name| name.to_owned()).collect();
+    start.shells = plugins::shells();
     #[cfg(windows)]
     windows::describe(start);
 }

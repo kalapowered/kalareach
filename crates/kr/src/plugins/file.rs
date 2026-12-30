@@ -45,6 +45,25 @@ pub fn read(id: &str, text: &str) -> Result<Plugin, String> {
     Ok(plugin)
 }
 
+/// What a person's own file may say. Any program of theirs can write one, an agent too, so it says
+/// how a program is found, started and typed into, and nothing that is done without a tap.
+const OWN: &[&str] = &["version", "name", "icon", "order", "program", "start", "button", "screen"];
+
+/// The same for a file in the person's own folder.
+pub fn read_own(id: &str, text: &str) -> Result<Plugin, String> {
+    let plugin = read(id, text)?;
+    if plugin.version > 1 {
+        let table = parse::<toml::Table>(text)?;
+        let program = table.get("program").and_then(Value::as_table);
+        let inside = program.is_some_and(|program| program.contains_key("checkouts"));
+        let odd = table.keys().map(String::as_str).find(|key| !OWN.contains(key));
+        if let Some(key) = odd.or(inside.then_some("program.checkouts")) {
+            return Err(format!("{key} counts only in the files that come with KalaReach"));
+        }
+    }
+    Ok(plugin)
+}
+
 fn version(text: &str) -> Result<Option<i64>, String> {
     Ok(parse::<toml::Table>(text)?.get("version").and_then(Value::as_integer))
 }
@@ -135,12 +154,21 @@ fn check(plugin: &Plugin) -> Result<(), String> {
         let name = name.to_ascii_lowercase();
         [".exe", ".cmd", ".bat"].iter().any(|end| name.ends_with(end))
     };
+    if plugin.stand_in.as_ref().is_some_and(|it| !program.commands.contains(&it.command)) {
+        return Err("stand_in needs one of the program's commands".into());
+    }
+    let waits = plugin.hooks.iter().flat_map(|hooks| {
+        hooks.fixed.iter().map(|fixed| &fixed.event).filter(|event| hooks.wait.contains(event))
+    });
+    if let Some(event) = waits.into_iter().next() {
+        return Err(format!("{event} can't both wait for an answer and have a fixed one"));
+    }
     if names.any(ending) {
         return Err("write the name of a Windows program without .exe".into());
     }
     // They are looked for in the whole path of what runs, where a short word may be anywhere.
     if program.packages.iter().any(|part| !part.contains(['/', '-']) || part.contains('\\')) {
-        return Err("packages needs the names of folders, as in @openai/codex".into());
+        return Err("packages needs the names of folders, as in @maker/program".into());
     }
     let buttons = plugin.buttons.iter();
     let shown = [&plugin.name, &plugin.icon, &start.line]
@@ -234,6 +262,16 @@ mod tests {
         for (text, expected) in cases {
             let error = read("x", text).unwrap_err();
             assert!(error.contains(expected), "{text}: {error}");
+        }
+        // In a person's own folder.
+        let own = |more: &str| read_own("x", &format!("version = 2\nname = 'X'\n{more}")).err();
+        assert_eq!(own("order = 3\n[program]\ncommands = ['x']\n[screen]\nquit = 'q'"), None);
+        for more in [
+            "[program]\ncommands = ['x']\n[allow]\nhttp = true",
+            "[program]\ncommands = ['x']\ncheckouts = ['.x']",
+            "[program]\ncommands = ['x']\n[session.env]\nA = 'b'",
+        ] {
+            assert!(own(more).unwrap().contains("counts only in the files"), "{more}");
         }
         assert!(read("Screen", "version = 1\nname = 'X'\ncommands = ['x']").is_err());
         let button = "[[button]]\nid = 'a'\nname = 'A'\nkeys = 'a'\nkey = 'b'";

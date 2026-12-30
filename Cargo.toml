@@ -2,7 +2,7 @@
 [workspace]
 resolver = "3"
 members = ["brand", "crates/*"]
-# Plugins depend on nothing of this and are built for WebAssembly.
+# What plugins are made of is a workspace of its own: another licence, and another target.
 exclude = ["plugins"]
 
 [workspace.package]
@@ -18,6 +18,7 @@ kr-engine = { path = "crates/kr-engine" }
 kr-hold = { path = "crates/kr-hold" }
 kr-net = { path = "crates/kr-net" }
 kr-plugin-api = { path = "plugins/api" }
+kr-plugins = { path = "plugins/all" }
 kr-vt = { path = "crates/kr-vt" }
 kr-wire = { path = "crates/kr-wire" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }

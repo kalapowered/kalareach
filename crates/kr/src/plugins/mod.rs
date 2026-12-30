@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! What KalaReach knows about programs, one plugin file each. The files come with `kr`
-//! (`crates/kr/plugins`, a copy of the plugins repository), a signed list brings newer ones
-//! between releases, and a person's own files in `~/.kalareach/plugins` win over both.
+//! What KalaReach knows about programs, one plugin file each. The files come with `kr`, through
+//! the crate `kr-plugins`, a signed list brings newer ones between releases, and a person's own files in `~/.kalareach/plugins` win over both.
 //!
 //! - `file.rs`: reads and checks a plugin file. `kr_plugin_api::manifest` says what one holds.
 //! - `old.rs`: version 1 of such a file, as people have written some.
@@ -17,22 +16,24 @@ mod file;
 mod keys;
 mod known;
 pub mod list;
+pub mod module;
 mod old;
 
 pub use file::Plugin;
 pub use keys::bytes as key_bytes;
-pub use known::{called, in_package, is_pager, is_picker, is_shell, shows, stays, waits};
+pub use known::{
+    called, in_package, is_pager, is_picker, is_shell, led, shells, shows, stays, waits,
+};
+pub use module::Module;
 
 use crate::{paths, update};
 use kr_plugin_api::Os;
 use kr_plugin_api::manifest::{StandInRules, Where};
+use kr_plugins::{MANIFESTS, SERIAL};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
-
-// `EMBEDDED` and `SERIAL`, from `build.rs`.
-include!(concat!(env!("OUT_DIR"), "/plugins.rs"));
 
 /// A plugin file is a page of text.
 const LARGEST_FILE: u64 = 64 * 1024;
@@ -113,17 +114,26 @@ pub fn own_folder() -> PathBuf {
     paths::root().join("plugins")
 }
 
-/// What is wrong in a folder of plugins, where every slip counts, and how many files it has.
-pub fn check(folder: &Path) -> std::io::Result<(usize, Vec<(PathBuf, String)>)> {
+/// How many files a folder of plugins has, and what is wrong in which, by id.
+pub fn check(folder: &Path) -> std::io::Result<(usize, Vec<(String, String)>)> {
     let files = toml_files(folder)?;
+    let own = std::fs::canonicalize(own_folder()).ok() == std::fs::canonicalize(folder).ok();
+    let texts = files.iter().map(|path| (name_of(path), text_of(path)));
+    Ok((files.len(), slips(texts, if own { file::read_own } else { file::read })))
+}
+
+/// Every slip in these files counts, by id.
+fn slips(
+    files: impl Iterator<Item = (String, Result<String, String>)>,
+    read_one: fn(&str, &str) -> Result<Plugin, String>,
+) -> Vec<(String, String)> {
     let mut wrong = Vec::new();
-    let coded = coded(&read(EMBEDDED.iter().copied()));
+    let coded = coded(&read(MANIFESTS.iter().copied()));
     // Which file names each command.
     let mut taken: BTreeMap<String, String> = BTreeMap::new();
-    for path in &files {
-        let id = name_of(path);
-        let checked = text_of(path).and_then(|text| {
-            let plugin = file::read(&id, &text)?;
+    for (id, text) in files {
+        let checked = text.and_then(|text| {
+            let plugin = read_one(&id, &text)?;
             let odd = file::unknown(&text);
             if !odd.is_empty() {
                 return Err(format!("nothing reads {}", odd.join(", ")));
@@ -133,25 +143,24 @@ pub fn check(folder: &Path) -> std::io::Result<(usize, Vec<(PathBuf, String)>)> 
         let plugin = match checked {
             Ok(plugin) => plugin,
             Err(error) => {
-                wrong.push((path.clone(), error));
+                wrong.push((id, error));
                 continue;
             }
         };
         if coded.values().any(|owner| *owner == id) && !plugin.buttons.is_empty() {
-            wrong.push((path.clone(), format!("KalaReach makes the buttons of {id} itself")));
+            wrong.push((id.clone(), format!("KalaReach makes the buttons of {id} itself")));
         }
         for command in &plugin.program.commands {
             if let Some(owner) = coded.get(command).filter(|owner| **owner != id) {
-                let error = format!("{command} belongs in {owner}.toml");
-                wrong.push((path.clone(), error));
+                wrong.push((id.clone(), format!("{command} belongs in {owner}.toml")));
             } else if let Some(other) = taken.insert(command.clone(), id.clone())
                 && other != id
             {
-                wrong.push((path.clone(), format!("{command} is in {other}.toml already")));
+                wrong.push((id.clone(), format!("{command} is in {other}.toml already")));
             }
         }
     }
-    Ok((files.len(), wrong))
+    wrong
 }
 
 fn name_of(path: &Path) -> String {
@@ -181,26 +190,23 @@ fn text_of(path: &Path) -> Result<String, String> {
 }
 
 fn load() -> Vec<Arc<Plugin>> {
-    let mut all = read(EMBEDDED.iter().copied());
+    let mut all = read(MANIFESTS.iter().copied());
     // A newer list changes and adds. What it leaves out, or writes in a way that this `kr` can't
     // read, stays as it came with `kr`. A list of the other channel no longer counts.
     let channel = update::state::load().channel();
     let newer = |list: &list::List| list.serial > SERIAL && list.channel == channel;
     if let Some(list) = list::stored().filter(newer) {
-        let list = read(list.plugins.iter().map(|(name, text)| (&**name, &**text)));
+        let files = list.plugins.iter();
+        let list =
+            read(files.filter_map(|(name, text)| Some((name.strip_suffix(".toml")?, &**text))));
         let list: Vec<_> = list.into_iter().map(|(id, one)| (id, over(&all, one))).collect();
         all.extend(list);
     }
     for module in module::all() {
         all.insert(module.id.clone(), module.plugin());
     }
-    let own: Vec<(String, String)> = toml_files(&own_folder())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|path| Some((format!("{}.toml", name_of(path)), text_of(path).ok()?)))
-        .collect();
-    let own = read(own.iter().map(|(name, text)| (&**name, &**text)));
-    let own: BTreeMap<_, _> = own.into_iter().map(|(id, one)| (id, over(&all, one))).collect();
+    let own = own().into_iter().filter_map(|(id, read)| Some((id, over(&all, read.ok()?))));
+    let own: BTreeMap<_, _> = own.collect();
     let coded = coded(&all);
     // A command that the person's own file names is that file's, whatever it is called.
     let theirs: BTreeSet<String> =
@@ -228,6 +234,22 @@ fn load() -> Vec<Arc<Plugin>> {
     let mut all: Vec<Arc<Plugin>> = left.map(Arc::new).collect();
     all.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     all
+}
+
+/// The person's own files, by id.
+fn own() -> Vec<(String, Result<Plugin, String>)> {
+    let files = toml_files(&own_folder()).unwrap_or_default();
+    let read = |path: &PathBuf| {
+        let id = name_of(path);
+        let plugin = text_of(path).and_then(|text| file::read_own(&id, &text));
+        (id, plugin)
+    };
+    files.iter().map(read).collect()
+}
+
+/// Which of the person's own files aren't used, and why.
+pub fn unread() -> Vec<(String, String)> {
+    own().into_iter().filter_map(|(id, read)| Some((id, read.err()?))).collect()
 }
 
 /// The commands of the programs that have code of their own, each with the id of its file.
@@ -270,12 +292,7 @@ fn over(shipped: &BTreeMap<String, Plugin>, new: Plugin) -> Plugin {
 
 /// The plugins of some files, those that can be read, by id.
 fn read<'a>(files: impl Iterator<Item = (&'a str, &'a str)>) -> BTreeMap<String, Plugin> {
-    files
-        .filter_map(|(name, text)| {
-            let id = name.strip_suffix(".toml")?;
-            Some((id.to_owned(), file::read(id, text).ok()?))
-        })
-        .collect()
+    files.filter_map(|(id, text)| Some((id.to_owned(), file::read(id, text).ok()?))).collect()
 }
 
 #[cfg(test)]
@@ -285,9 +302,8 @@ mod tests {
     // Every file that comes with kr, checked strictly: a slip in one must not reach a machine.
     #[test]
     fn every_file_that_comes_with_kr_reads() {
-        assert!(SERIAL > 0 && !EMBEDDED.is_empty());
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
-        let (count, wrong) = check(&folder).unwrap();
-        assert_eq!((count, wrong), (EMBEDDED.len(), Vec::new()));
+        assert!(SERIAL > 0 && !MANIFESTS.is_empty());
+        let texts = MANIFESTS.iter().map(|(id, text)| ((*id).to_owned(), Ok((*text).to_owned())));
+        assert_eq!(slips(texts, file::read), Vec::new());
     }
 }

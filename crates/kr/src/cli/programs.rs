@@ -37,6 +37,9 @@ fn list(details: bool) -> ExitCode {
         println!("{}.", names.join(", "));
     }
     println!("\nTo try your own, put a file in {}.", plugins::own_folder().display());
+    for (id, why) in plugins::unread() {
+        println!("{}.toml there isn't used: {}.", out::clean(&id), out::clean(why.trim()));
+    }
     ExitCode::SUCCESS
 }
 
@@ -48,9 +51,8 @@ fn check(folder: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    for (path, why) in &wrong {
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        println!("{}: {}", out::clean(&file), out::clean(why.trim()));
+    for (id, why) in &wrong {
+        println!("{}.toml: {}", out::clean(id), out::clean(why.trim()));
     }
     let files = if count == 1 { "file" } else { "files" };
     if count == 0 || !wrong.is_empty() {

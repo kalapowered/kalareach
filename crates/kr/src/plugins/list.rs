@@ -60,7 +60,7 @@ pub async fn fetch(client: &reqwest::Client, channel: &str) -> anyhow::Result<()
     ensure!(list.channel == channel, "The list of plugins is for another channel.");
     ensure!(!list.plugins.is_empty(), "The list of plugins is empty.");
     // An old list that is served again changes nothing.
-    let here = stored().map_or(super::SERIAL, |stored| stored.serial.max(super::SERIAL));
+    let here = stored().map_or(kr_plugins::SERIAL, |stored| stored.serial.max(kr_plugins::SERIAL));
     if list.serial > here {
         let new = file().with_extension("new");
         let mut out = std::fs::File::create(&new).map_err(update::fetch::disk)?;
