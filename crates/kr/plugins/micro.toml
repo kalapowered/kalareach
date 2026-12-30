@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'micro'
-commands = ['micro']
 order = 23
-submit = "text"
+
+[program]
+commands = ['micro']
+
+[screen]
+text = true
+edits = true
 quit = '<ctrl+q>'
 
 [[button]]

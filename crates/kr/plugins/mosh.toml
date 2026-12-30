@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 2
+name = 'Mosh'
+
+[program]
+commands = ['mosh', 'mosh-client', 'telnet']
+stays = false
+gives_terminal = 'away'
+shows = true
+
+[start]
+offer = false

@@ -4,6 +4,7 @@
 
 use crate::hub::Hub;
 use crate::{paths, plugins, system};
+use kr_plugin_api::manifest::Skip;
 use kr_wire::InstalledApp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,11 +23,9 @@ static AGAIN: Notify = Notify::const_new();
 /// Where installers put programs without the folder always being in the PATH.
 const EXTRA: &[&str] = &[
     ".local/bin",
-    ".claude/local",
     ".cargo/bin",
     ".bun/bin",
     ".deno/bin",
-    ".opencode/bin",
     ".npm-global/bin",
     ".volta/bin",
     ".local/share/mise/shims",
@@ -107,9 +106,10 @@ pub fn seen(hub: &Hub, app: &str) {
 fn look(hub: &Hub, path: &[PathBuf], all: &[PathBuf]) {
     let mut commands = BTreeMap::new();
     let known = plugins::all();
-    for app in known.iter() {
-        let found = app.commands.iter().find_map(|command| {
-            let dir = all.iter().find(|dir| runnable(dir, command))?;
+    for app in known.iter().filter(|app| app.start.offer) {
+        let skip = &app.program.skip;
+        let found = app.program.commands.iter().find_map(|command| {
+            let dir = all.iter().find(|dir| runnable(dir, command) && !is_other(dir, skip))?;
             Some(match path.contains(dir) {
                 true => (*command).to_owned(),
                 false => dir.join(command).to_string_lossy().into_owned(),
@@ -134,7 +134,7 @@ fn look(hub: &Hub, path: &[PathBuf], all: &[PathBuf]) {
             id: app.id.clone(),
             name: app.name.clone(),
             new: !seen.seen.contains(&app.id),
-            agent: app.agent,
+            agent: app.program.agent,
             hint: String::new(),
         })
         .collect();
@@ -145,7 +145,10 @@ fn look(hub: &Hub, path: &[PathBuf], all: &[PathBuf]) {
 /// Where this program is, looking in the person's own PATH and where installers put programs.
 pub fn program(name: &str) -> Option<PathBuf> {
     let (_, all) = folders();
-    all.into_iter().find(|dir| runnable(dir, name)).map(|dir| dir.join(name))
+    let app = plugins::for_command(name);
+    let skip = app.as_ref().map_or(&[][..], |app| &app.program.skip);
+    let found = |dir: &PathBuf| runnable(dir, name) && !is_other(dir, skip);
+    all.into_iter().find(found).map(|dir| dir.join(name))
 }
 
 /// The folders of the person's PATH, and all the folders to look in.
@@ -170,7 +173,10 @@ fn folders() -> (Vec<PathBuf>, Vec<PathBuf>) {
 /// Where installers put programs without the folder always being in the PATH.
 pub fn usual_folders() -> impl Iterator<Item = PathBuf> {
     let home = paths::home();
-    let extra = EXTRA.iter().map(move |dir| home.join(dir));
+    let own = plugins::all();
+    let own = own.iter().flat_map(|app| &app.program.folders).map(|dir| home.join(dir));
+    let own: Vec<PathBuf> = own.collect();
+    let extra = EXTRA.iter().map(move |dir| home.join(dir)).chain(own);
     #[cfg(unix)]
     let system = SYSTEM.iter().map(PathBuf::from);
     // An installer adds its folder to the PATH, and only what starts after that has it.
@@ -196,22 +202,22 @@ fn runnable(dir: &Path, command: &str) -> bool {
 
 #[cfg(windows)]
 fn runnable(dir: &Path, command: &str) -> bool {
-    // Windows comes with a `python3.exe` that only opens the Store. A Python from there has a
-    // folder of its own beside it.
-    let real = |entry: std::io::Result<std::fs::DirEntry>| {
-        entry.is_ok_and(|it| it.file_name().as_encoded_bytes().starts_with(b"PythonSoftware"))
-    };
-    if command.starts_with("python")
-        && dir.ends_with("WindowsApps")
-        && !std::fs::read_dir(dir).is_ok_and(|mut entries| entries.any(real))
-    {
-        return false;
-    }
-    // Git for Windows brings one along. Nobody chose it.
-    if command == "tig" && dir.join("git.exe").is_file() {
-        return false;
-    }
     ["exe", "cmd", "bat", "ps1"].iter().any(|end| dir.join(command).with_extension(end).is_file())
+}
+
+/// What lies in this folder by the name of a program isn't that one, as its plugin says.
+fn is_other(dir: &Path, skip: &[Skip]) -> bool {
+    let there = |start: &str| {
+        let begins = |entry: std::io::Result<std::fs::DirEntry>| {
+            entry.is_ok_and(|it| it.file_name().as_encoded_bytes().starts_with(start.as_bytes()))
+        };
+        std::fs::read_dir(dir).is_ok_and(|mut entries| entries.any(begins))
+    };
+    skip.iter().any(|skip| {
+        skip.folder.as_ref().is_none_or(|folder| dir.ends_with(folder))
+            && skip.beside.as_ref().is_none_or(|file| dir.join(file).is_file())
+            && !skip.unless.as_deref().is_some_and(there)
+    })
 }
 
 fn seen_file() -> PathBuf {
@@ -232,24 +238,31 @@ fn write_seen(seen: &Seen) {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::runnable;
+    use super::{is_other, runnable};
+    use crate::plugins;
+    use std::path::Path;
+
+    fn runs(dir: &Path, command: &str) -> bool {
+        let app = plugins::for_command(command).unwrap();
+        runnable(dir, command) && !is_other(dir, &app.program.skip)
+    }
 
     #[test]
     fn what_windows_and_git_bring_along_is_not_offered() {
         let root = std::env::temp_dir().join(format!("kr-store-{}", std::process::id()));
         let apps = root.join("WindowsApps");
         std::fs::create_dir_all(&apps).unwrap();
-        for name in ["python3.exe", "winget.exe"] {
+        for name in ["python3.exe", "nano.exe"] {
             std::fs::write(apps.join(name), "").unwrap();
         }
-        assert!(runnable(&apps, "winget") && !runnable(&apps, "python3"));
+        assert!(runs(&apps, "nano") && !runs(&apps, "python3"));
         std::fs::create_dir(apps.join("PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0"))
             .unwrap();
-        assert!(runnable(&apps, "python3"));
+        assert!(runs(&apps, "python3"));
         std::fs::write(apps.join("tig.exe"), "").unwrap();
-        assert!(runnable(&apps, "tig"));
+        assert!(runs(&apps, "tig"));
         std::fs::write(apps.join("git.exe"), "").unwrap();
-        assert!(!runnable(&apps, "tig"));
+        assert!(!runs(&apps, "tig"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

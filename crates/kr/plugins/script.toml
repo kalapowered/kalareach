@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 2
+name = 'script'
+
+[program]
+commands = ['script']
+stays = false
+gives_terminal = 'here'
+
+[start]
+offer = false

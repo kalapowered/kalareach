@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'Cursor Agent'
-commands = ['cursor-agent']
 order = 9
+
+[program]
+commands = ['cursor-agent']
 agent = true
+checkouts = ['.cursor/worktrees']

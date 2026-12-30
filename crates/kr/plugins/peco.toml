@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 2
+name = 'peco'
+
+[program]
+commands = ['peco']
+stays = false
+role = 'picker'
+shows = true
+
+[start]
+offer = false
+
+[screen]
+quit = '<esc>'

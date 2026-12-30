@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 2
+name = 'run0'
+
+[program]
+commands = ['run0']
+stays = false
+gives_terminal = 'here'
+
+[start]
+offer = false

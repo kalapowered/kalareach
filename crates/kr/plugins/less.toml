@@ -1,12 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'less'
-commands = ['less', 'man', 'more', 'most']
 order = 26
+
+[program]
+commands = ['less', 'more', 'most']
 # What shows a page for git or man is no session of its own.
 stays = false
-start = '{command} {value}'
+role = 'pager'
+shows = true
+
+[start]
+line = '{command} {value}'
 ask = 'File to read'
+
+[screen]
 quit = 'q'
 
 [[button]]

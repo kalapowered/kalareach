@@ -1,8 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'Python'
-commands = ['python3', 'python']
 order = 40
+
+[program]
+commands = ['python3', 'python']
+# The Python of macOS.
+called = ['Python']
+leaves = [{ has = ['-c'] }]
+scripts = { endings = ['.py'], code = ['-c'] }
+# Windows comes with one that only opens the Store. A real one from there has a folder beside it.
+skip = [{ folder = 'WindowsApps', unless = 'PythonSoftware' }]
 
 [[button]]
 id = 'help'

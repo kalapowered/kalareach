@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'lazydocker'
-commands = ['lazydocker']
 order = 32
+
+[program]
+commands = ['lazydocker']
+
+[screen]
 quit = 'q'
 
 [[button]]

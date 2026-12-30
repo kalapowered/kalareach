@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'Copilot CLI'
-commands = ['copilot']
 order = 8
+
+[program]
+commands = ['copilot']
 agent = true
+packages = ['@github/copilot']

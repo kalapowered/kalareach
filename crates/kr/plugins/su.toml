@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 2
+name = 'su'
+
+[program]
+commands = ['su']
+stays = false
+shows = [{ no = ['-c*', '--command*', '--session-command*'] }]
+gives_terminal = 'here'
+as_somebody = true
+
+[start]
+offer = false

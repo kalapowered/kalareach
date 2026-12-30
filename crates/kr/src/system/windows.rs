@@ -80,7 +80,7 @@ pub fn program(front: u32) -> Option<Program> {
     let mut first = None;
     for pid in members {
         let Some(program) = process(pid) else { continue };
-        if apps::known(&program).is_some_and(|app| app.agent) {
+        if apps::known(&program).is_some_and(|app| app.program.agent) {
             return Some(program);
         }
         first.get_or_insert(program);

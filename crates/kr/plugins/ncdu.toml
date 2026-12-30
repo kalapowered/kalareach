@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'ncdu'
-commands = ['ncdu']
 order = 37
+
+[program]
+commands = ['ncdu']
+
+[screen]
 quit = 'q'
 
 [[button]]

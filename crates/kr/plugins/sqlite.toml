@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'SQLite'
-commands = ['sqlite3']
 order = 43
+
+[program]
+commands = ['sqlite3']
 
 [[button]]
 id = 'tables'

@@ -1,9 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'tmux'
-commands = ['tmux']
 order = 39
-start = '{command} new-session -A -s main'
+
+[program]
+commands = ['tmux']
+panes = true
+
+[start]
+line = '{command} new-session -A -s main'
+
+[screen]
 quit = '<ctrl+b>d'
 
 # A phone is narrow: one pane at its full width reads best.

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 2
+name = 'sudoedit'
+
+[program]
+commands = ['sudoedit']
+stays = false
+asks_password = true
+
+[start]
+offer = false

@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'git'
-commands = ['git']
 order = 29
+
+[program]
+commands = ['git']
 stays = false
-start = '{command} {value}'
-quit = 'q'
+
+[start]
+line = '{command} {value}'
 pick = ['status', 'diff', 'log --oneline -20', 'branch', 'pull']
+
+[screen]
+quit = 'q'

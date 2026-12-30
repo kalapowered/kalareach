@@ -2,126 +2,70 @@
 
 //! What a program is called, when the command that started it says something else.
 
+use crate::plugins;
+use kr_plugin_api::manifest::Scripts;
 use std::path::Path;
-
-/// Runtimes whose name says nothing about the program they run.
-const RUNTIMES: &[&str] = &["node", "nodejs", "bun", "deno", "python", "python3", "tsx"];
-
-/// Folders that only one program lives in, whatever the script in them is called.
-const PACKAGES: &[(&str, &str)] = &[
-    ("@anthropic-ai/claude-code", "claude"),
-    ("claude/versions/", "claude"),
-    ("@openai/codex", "codex"),
-    ("opencode-ai", "opencode"),
-    ("@google/gemini-cli", "gemini"),
-    ("@qwen-code/qwen-code", "qwen"),
-    ("@github/copilot", "copilot"),
-    ("@sourcegraph/amp", "amp"),
-];
-
-/// Shells, by the name of what runs. A program that took a shell's place with `exec` is none.
-pub const SHELLS: &[&str] = &[
-    "sh",
-    "bash",
-    "rbash",
-    "zsh",
-    "fish",
-    "dash",
-    "ash",
-    "ksh",
-    "mksh",
-    "csh",
-    "tcsh",
-    "nu",
-    "xonsh",
-    "elvish",
-    "pwsh",
-    "powershell",
-    "cmd",
-    "busybox",
-];
-
-pub fn shell(name: &str) -> bool {
-    SHELLS.contains(&name)
-}
-
-/// Shows a page of something and waits for the person to leaf on or leave.
-pub fn pager(name: &str) -> bool {
-    matches!(name, "less" | "more" | "most")
-}
 
 /// `kr open`: the terminal that it runs in shows another session, and has nothing of its own.
 pub fn shows_another(name: &str, args: &[String]) -> bool {
     name.eq_ignore_ascii_case("kr") && args.get(1).is_some_and(|word| word == "open")
 }
 
-/// Has shells of its own inside, so what is typed into it goes to a prompt.
-pub fn multiplexer(name: &str) -> bool {
-    matches!(name, "tmux" | "screen" | "zellij")
-}
-
-/// Has the person pick a line from a list, as fzf does.
-pub fn picker(name: &str, args: &[String]) -> bool {
-    let has = |wanted: &[&str]| args.iter().any(|arg| wanted.contains(&arg.as_str()));
-    // With these they ask nothing: they filter by themselves, or write what a shell loads.
-    let filters = || args.iter().any(|arg| arg.starts_with("-f") || arg.starts_with("--filter"));
-    match name {
-        "fzf" => !filters() && !has(&["--bash", "--zsh", "--fish"]),
-        "sk" => !filters(),
-        "hstr" => !has(&["-n", "--non-interactive"]),
-        "peco" => true,
-        // A search of its history runs by itself too, for what a shell suggests while you type.
-        "atuin" => has(&["search"]) && has(&["-i", "--interactive"]),
-        "mcfly" => has(&["search"]),
-        _ => false,
-    }
-}
-
 /// The command without the folder, also when a runtime runs it.
 pub fn name(path: &Path, args: &[String]) -> String {
+    read(path, args).0
+}
+
+/// The arguments of the program that [`name`] names: behind its own name, and not those of the
+/// runtime that runs it.
+pub fn own_args<'a>(path: &Path, args: &'a [String]) -> &'a [String] {
+    args.get(read(path, args).1..).unwrap_or_default()
+}
+
+fn read(path: &Path, args: &[String]) -> (String, usize) {
     let first = args.first().map(String::as_str).unwrap_or_default();
-    // A login shell starts its name with "-". The Python of macOS frameworks calls itself "Python".
+    // A login shell starts its name with "-".
     let first = plain(base(first.trim_start_matches('-')));
-    let first = if first == "Python" { "python3" } else { first };
-    // Debian's stand-ins for whatever pager or editor is set up say nothing: the file does.
+    let called = plugins::called(first);
+    let first = called.as_deref().unwrap_or(first);
+    // Debian's stand-ins for whatever pager or editor is set up say nothing: the file does. They
+    // are no programs, so no plugin can say it.
     let first = if matches!(first, "pager" | "editor") { "" } else { first };
     let exe = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
     let exe = plain(&exe);
-    if let Some(known) = package(path.to_string_lossy().as_ref()) {
-        return known.to_owned();
+    if let Some(known) = package(&path.to_string_lossy()) {
+        return (known, 1);
     }
-    // `kr codex` and `kr opencode` stand in for the program that they name.
-    if (first == "kr" || first == "kr.exe")
-        && let Some(word) = args.get(1).filter(|word| *word == "codex" || *word == "opencode")
+    // `kr codex` stands in for the program that it names.
+    if first == "kr"
+        && let Some(word) = args.get(1).filter(|word| plugins::stands_in(word))
     {
-        return word.clone();
+        return (word.clone(), 2);
     }
-    let runtime = RUNTIMES.iter().any(|runtime| first == *runtime || *exe == **runtime);
-    if runtime && let Some(script) = script(args) {
-        if let Some(known) = package(script) {
-            return known.to_owned();
+    // A runtime's name says nothing about the program that it runs.
+    let scripts = |name| plugins::for_command(name).and_then(|one| one.program.scripts.clone());
+    if let Some(scripts) = scripts(first).or_else(|| scripts(exe))
+        && let Some(at) = script(args, &scripts)
+    {
+        if let Some(known) = package(&args[at]) {
+            return (known, at + 1);
         }
-        let script = base(script);
-        let stem = [".js", ".mjs", ".cjs", ".ts", ".py"]
-            .iter()
-            .find_map(|end| script.strip_suffix(end))
-            .unwrap_or(script);
-        return stem.to_owned();
+        let script = base(&args[at]);
+        let stem = scripts.endings.iter().find_map(|end| script.strip_suffix(end.as_str()));
+        return (stem.unwrap_or(script).to_owned(), at + 1);
     }
-    if first.is_empty() { exe.to_owned() } else { first.to_owned() }
+    (if first.is_empty() { exe.to_owned() } else { first.to_owned() }, 1)
 }
 
-/// The first argument that isn't an option, unless the program is given on the command line.
-fn script(args: &[String]) -> Option<&String> {
-    args.iter()
-        .skip(1)
-        .take_while(|arg| !matches!(arg.as_str(), "-c" | "-e" | "--eval" | "-p" | "--print"))
-        .find(|arg| !arg.starts_with('-'))
+/// The place of the first argument that isn't an option, unless the program is given on the command
+/// line.
+fn script(args: &[String], scripts: &Scripts) -> Option<usize> {
+    let code = args.iter().position(|arg| scripts.code.contains(arg)).unwrap_or(args.len());
+    (1..code).find(|&at| !args[at].starts_with('-'))
 }
 
-fn package(path: &str) -> Option<&'static str> {
-    let path = path.replace('\\', "/");
-    PACKAGES.iter().find(|(part, _)| path.contains(part)).map(|(_, name)| *name)
+fn package(path: &str) -> Option<String> {
+    plugins::in_package(path)?.program.commands.first().cloned()
 }
 
 /// A program's name without the ending that Windows gives it.

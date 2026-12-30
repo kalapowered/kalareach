@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'Vim'
-commands = ['vim', 'vi']
 order = 21
-submit = "text"
+
+[program]
+commands = ['vim', 'vi']
+
+[screen]
+text = true
+edits = true
 quit = '<esc>:q<enter>'
 
 [[button]]

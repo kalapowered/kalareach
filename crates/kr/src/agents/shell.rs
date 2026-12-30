@@ -189,7 +189,7 @@ impl Shell {
     pub fn runs_in(&mut self, process: u32) {
         // Also what that shell has turned into since, as after `exec fish`.
         if let Some(program) = system::program(process)
-            && (self.cmd.is_none() || system::is_shell(&program.name))
+            && (self.cmd.is_none() || plugins::is_shell(&program.name))
         {
             self.name = program.name.to_ascii_lowercase();
             self.cmd = Some(self.name == "cmd");
@@ -840,7 +840,7 @@ fn remember(list: &mut VecDeque<String>, entry: &str, most: usize) {
 fn is_agent(line: &str) -> bool {
     let first = line.split_whitespace().next().unwrap_or_default();
     let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
-    plugins::for_command(name).is_some_and(|app| app.agent)
+    plugins::for_command(name).is_some_and(|app| app.program.agent)
 }
 
 #[cfg(test)]

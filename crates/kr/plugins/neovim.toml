@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'Neovim'
-commands = ['nvim']
 order = 22
-submit = "text"
+
+[program]
+commands = ['nvim']
+
+[screen]
+text = true
+edits = true
 quit = '<esc>:q<enter>'
 
 [[button]]

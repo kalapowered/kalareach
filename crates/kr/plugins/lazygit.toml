@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'lazygit'
-commands = ['lazygit']
 order = 31
+
+[program]
+commands = ['lazygit']
+
+[screen]
 quit = 'q'
 
 [[button]]

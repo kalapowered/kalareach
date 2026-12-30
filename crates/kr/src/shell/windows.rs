@@ -165,7 +165,7 @@ fn shims(root: &Path) -> io::Result<()> {
     let folder = root.join("shims");
     std::fs::create_dir_all(&folder)?;
     let kr = paths::this_kr();
-    for name in super::SHIMS {
+    for name in crate::plugins::stand_ins() {
         let shim = folder.join(format!("{name}.exe"));
         if crate::system::same_file(&kr, &shim) {
             continue;

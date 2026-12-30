@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'htop'
-commands = ['htop']
 order = 33
+
+[program]
+commands = ['htop']
+
+[screen]
 cursor = false
 quit = 'q'
 

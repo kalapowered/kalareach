@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'Midnight Commander'
-commands = ['mc']
 order = 38
+
+[program]
+commands = ['mc']
+
+[screen]
 quit = '<f10>'
 
 [[button]]

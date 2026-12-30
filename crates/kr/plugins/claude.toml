@@ -1,6 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'Claude Code'
-commands = ['claude']
 order = 1
+interface = 1
+
+[program]
+commands = ['claude']
 agent = true
+packages = ['@anthropic-ai/claude-code', 'claude/versions/']
+folders = ['.claude/local']
+checkouts = ['.claude/worktrees']
+leaves = [
+    { has = ['-p', '--print', '-v', '--version', '-h', '--help'] },
+    { first = ['mcp', 'update', 'doctor', 'install', 'plugin', 'auth', 'setup-token'] },
+]
+
+[stand_in]
+# Windows connects it by its environment, however it is started.
+command = 'claude'
+only_env = true
+not_on = ['windows']

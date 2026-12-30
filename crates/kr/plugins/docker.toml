@@ -1,8 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'Docker'
-commands = ['docker']
 order = 30
+
+[program]
+commands = ['docker']
 stays = false
-start = "{command} {value}"
+gives_terminal = 'away'
+shows = [
+    { has = ['compose'], also = ['exec', 'run'] },
+    { has = ['exec', 'run', 'attach'], also = ['-it', '-ti', '-i', '-t', '--interactive', '--tty', '--stdin'] },
+]
+waits = [
+    { has = ['exec', 'run'], shell_after = ['--', '-i', '-t', '-it', '-ti', '--interactive', '--tty', '--rm', '-l', '--latest'] },
+]
+
+[start]
+line = '{command} {value}'
 pick = ['ps', 'ps -a', 'images', 'compose up', 'compose up -d', 'compose down', 'compose logs -f']

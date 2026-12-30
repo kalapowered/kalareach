@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'k9s'
-commands = ['k9s']
 order = 35
+
+[program]
+commands = ['k9s']
+
+[screen]
 quit = ':q<enter>'
 
 [[button]]

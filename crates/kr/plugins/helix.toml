@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'Helix'
-commands = ['hx', 'helix']
 order = 24
-submit = "text"
+
+[program]
+commands = ['hx', 'helix']
+
+[screen]
+text = true
+edits = true
 quit = '<esc>:q<enter>'
 
 [[button]]

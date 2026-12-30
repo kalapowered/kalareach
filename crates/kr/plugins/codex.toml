@@ -1,6 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'Codex'
-commands = ['codex']
 order = 2
+interface = 1
+
+[program]
+commands = ['codex']
 agent = true
+packages = ['@openai/codex']
+checkouts = ['.codex/worktrees']
+leaves = [{ has = ['exec'] }]
+slow = true
+
+[stand_in]
+command = 'codex'

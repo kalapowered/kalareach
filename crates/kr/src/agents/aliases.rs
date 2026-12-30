@@ -337,7 +337,7 @@ fn starts_agent(means: &str, all: &HashMap<String, String>, depth: u32) -> bool 
     let Some(program) = program else { return false };
     let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
     let name = name.trim_end_matches(".exe").trim_end_matches(".cmd");
-    if plugins::for_command(name).is_some_and(|app| app.agent)
+    if plugins::for_command(name).is_some_and(|app| app.program.agent)
         || ["claude", "codex", "opencode", "gemini", "aider"].iter().any(|at| name.contains(at))
     {
         return true;

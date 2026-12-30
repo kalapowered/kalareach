@@ -18,8 +18,6 @@ use tokio::time::Instant;
 const STILL: Duration = Duration::from_millis(1200);
 /// Longer where only a ":" says so: a line of a log or a script stops like that for a moment too.
 const UNSURE: Duration = Duration::from_secs(5);
-/// Programs that give what they run a terminal of its own, and keep this one raw.
-const RELAYS: [&str; 6] = ["sudo", "su", "ssh", "docker", "podman", "run0"];
 /// While the card is up, how soon the screen is looked at after new output.
 const AGAIN: Duration = Duration::from_millis(300);
 
@@ -183,7 +181,9 @@ impl Waits {
                 let offer = Offer {
                     keys: asked.keys,
                     typed: asked.typed,
-                    enter: asked.enter || whole,
+                    // What gives its program a terminal of its own keeps this one raw.
+                    enter: asked.enter
+                        || plugins::terminal_of(name).is_some() && read_as_line(&asked.text),
                     answer,
                     stamp: self.stamp,
                     from: asked.from,

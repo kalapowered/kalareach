@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'Emacs'
-commands = ['emacs']
 order = 25
-submit = "text"
+
+[program]
+commands = ['emacs']
+
+[screen]
+text = true
+edits = true
 quit = '<ctrl+x><ctrl+c>'
 
 [[button]]

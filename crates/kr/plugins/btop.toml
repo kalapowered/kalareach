@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'btop'
-commands = ['btop']
 order = 34
+
+[program]
+commands = ['btop']
+
+[screen]
 cursor = false
 quit = 'q'
 

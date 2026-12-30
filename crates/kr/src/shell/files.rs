@@ -45,7 +45,7 @@ pub fn write_files() -> io::Result<()> {
         fs::write(&new, &text)?;
         fs::rename(&new, &file)?;
     }
-    for name in super::SHIMS {
+    for name in crate::plugins::stand_ins() {
         match symlink("../bin/kr", shims.join(name)) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}

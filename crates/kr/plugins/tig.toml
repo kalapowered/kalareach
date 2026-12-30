@@ -1,8 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'tig'
-commands = ['tig']
 order = 36
+
+[program]
+commands = ['tig']
+# Git for Windows brings one along. Nobody chose it.
+skip = [{ beside = 'git.exe' }]
+
+[screen]
 quit = 'q'
 
 [[button]]

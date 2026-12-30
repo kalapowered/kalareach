@@ -4,21 +4,28 @@
 //! (`crates/kr/plugins`, a copy of the plugins repository), a signed list brings newer ones
 //! between releases, and a person's own files in `~/.kalareach/plugins` win over both.
 //!
-//! - `file.rs`: what a plugin file says.
+//! - `file.rs`: reads and checks a plugin file. `kr_plugin_api::manifest` says what one holds.
+//! - `old.rs`: version 1 of such a file, as people have written some.
+//! - `known.rs`: which program runs, and what it does with the terminal.
+//! - `args.rs`: what the arguments of a program mean.
 //! - `keys.rs`: how it writes keys.
 //! - `list.rs`: the signed list.
 //! - `module.rs`: the plugins that are code.
 
+mod args;
 mod file;
 mod keys;
+mod known;
 pub mod list;
-pub mod module;
+mod old;
 
-pub use file::{Plugin, Submit};
+pub use file::Plugin;
 pub use keys::bytes as key_bytes;
-pub use module::Module;
+pub use known::{Does, called, does, does_by_line, in_package, is_pager, is_picker, is_shell};
 
 use crate::{paths, update};
+use kr_plugin_api::Os;
+use kr_plugin_api::manifest::{StandInRules, Where};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -27,10 +34,6 @@ use std::time::SystemTime;
 // `EMBEDDED` and `SERIAL`, from `build.rs`.
 include!(concat!(env!("OUT_DIR"), "/plugins.rs"));
 
-/// The agents that KalaReach follows by itself. A command of theirs is theirs in every file.
-const AGENTS: [&str; 3] = ["claude", "codex", "opencode"];
-/// Those whose buttons are built into `kr`, which a file can't add to.
-const OWN_BUTTONS: [&str; 4] = ["claude", "codex", "opencode", "nano"];
 /// A plugin file is a page of text.
 const LARGEST_FILE: u64 = 64 * 1024;
 
@@ -59,7 +62,37 @@ pub fn with_id(id: &str) -> Option<Arc<Plugin>> {
 
 /// The plugin for a program that runs under this name.
 pub fn for_command(command: &str) -> Option<Arc<Plugin>> {
-    all().iter().find(|plugin| plugin.commands.iter().any(|one| same(one, command))).cloned()
+    let has = |one: &&Arc<Plugin>| one.program.commands.iter().any(|name| same(name, command));
+    all().iter().find(has).cloned()
+}
+
+/// The commands that `kr` stands in front of on this system, to connect them.
+pub fn stand_ins() -> Vec<String> {
+    let rules = |one: &Arc<Plugin>| one.stand_in.clone();
+    let here = |rules: &StandInRules| !rules.not_on.contains(&here());
+    all().iter().filter_map(rules).filter(here).map(|rules| rules.command).collect()
+}
+
+/// `kr <word>` runs this program with `kr` in its place.
+pub fn stands_in(word: &str) -> bool {
+    let is_it = |rules: &StandInRules| rules.command == word && !rules.only_env;
+    all().iter().any(|one| one.stand_in.as_ref().is_some_and(is_it))
+}
+
+/// What this program gives a terminal of its own to, if it does.
+pub fn terminal_of(name: &str) -> Option<Where> {
+    for_command(name)?.program.gives_terminal
+}
+
+/// This system, as the files name it.
+fn here() -> Os {
+    if cfg!(windows) {
+        Os::Windows
+    } else if cfg!(target_os = "macos") {
+        Os::Mac
+    } else {
+        Os::Linux
+    }
 }
 
 /// Windows doesn't mind how a program's name is written.
@@ -84,6 +117,7 @@ pub fn own_folder() -> PathBuf {
 pub fn check(folder: &Path) -> std::io::Result<(usize, Vec<(PathBuf, String)>)> {
     let files = toml_files(folder)?;
     let mut wrong = Vec::new();
+    let coded = coded(&read(EMBEDDED.iter().copied()));
     // Which file names each command.
     let mut taken: BTreeMap<String, String> = BTreeMap::new();
     for path in &files {
@@ -103,12 +137,12 @@ pub fn check(folder: &Path) -> std::io::Result<(usize, Vec<(PathBuf, String)>)> 
                 continue;
             }
         };
-        if OWN_BUTTONS.contains(&id.as_str()) && !plugin.buttons.is_empty() {
+        if coded.values().any(|owner| *owner == id) && !plugin.buttons.is_empty() {
             wrong.push((path.clone(), format!("KalaReach makes the buttons of {id} itself")));
         }
-        for command in plugin.commands {
-            if AGENTS.contains(&command.as_str()) && command != id {
-                let error = format!("{command} belongs in {command}.toml");
+        for command in &plugin.program.commands {
+            if let Some(owner) = coded.get(command).filter(|owner| **owner != id) {
+                let error = format!("{command} belongs in {owner}.toml");
                 wrong.push((path.clone(), error));
             } else if let Some(other) = taken.insert(command.clone(), id.clone())
                 && other != id
@@ -153,7 +187,9 @@ fn load() -> Vec<Arc<Plugin>> {
     let channel = update::state::load().channel();
     let newer = |list: &list::List| list.serial > SERIAL && list.channel == channel;
     if let Some(list) = list::stored().filter(newer) {
-        all.extend(read(list.plugins.iter().map(|(name, text)| (&**name, &**text))));
+        let list = read(list.plugins.iter().map(|(name, text)| (&**name, &**text)));
+        let list: Vec<_> = list.into_iter().map(|(id, one)| (id, over(&all, one))).collect();
+        all.extend(list);
     }
     for module in module::all() {
         all.insert(module.id.clone(), module.plugin());
@@ -164,30 +200,72 @@ fn load() -> Vec<Arc<Plugin>> {
         .filter_map(|path| Some((format!("{}.toml", name_of(path)), text_of(path).ok()?)))
         .collect();
     let own = read(own.iter().map(|(name, text)| (&**name, &**text)));
+    let own: BTreeMap<_, _> = own.into_iter().map(|(id, one)| (id, over(&all, one))).collect();
+    let coded = coded(&all);
     // A command that the person's own file names is that file's, whatever it is called.
     let theirs: BTreeSet<String> =
-        own.values().flat_map(|plugin| plugin.commands.iter().cloned()).collect();
+        own.values().flat_map(|plugin| plugin.program.commands.iter().cloned()).collect();
     for plugin in all.values_mut() {
-        plugin.commands.retain(|command| !theirs.iter().any(|one| same(one, command)));
+        plugin.program.commands.retain(|command| !theirs.iter().any(|one| same(one, command)));
     }
     all.extend(own);
-    // Without its command, or if it didn't stay, an agent's session would lose its Conversation.
+    // Without its commands, a session of a program that has code would lose what that code does.
     for plugin in all.values_mut() {
         let id = plugin.id.clone();
-        let other = |command: &str| AGENTS.iter().any(|agent| *agent != id && same(command, agent));
-        plugin.commands.retain(|command| !other(command));
-        if AGENTS.contains(&id.as_str()) {
-            (plugin.agent, plugin.stays) = (true, true);
-            if !plugin.commands.contains(&id) {
-                plugin.commands.push(id);
+        let others =
+            |command: &String| coded.iter().any(|(one, owner)| *owner != id && same(one, command));
+        plugin.program.commands.retain(|command| !others(command));
+        for (command, _) in coded.iter().filter(|(_, owner)| **owner == id) {
+            if !plugin.program.commands.contains(command) {
+                plugin.program.commands.push(command.clone());
             }
         }
     }
     // One whose every command another file has taken has no program left.
-    let left = all.into_values().filter(|plugin| !plugin.commands.is_empty());
+    let left = all
+        .into_values()
+        .filter(|plugin| !plugin.program.commands.is_empty() || plugin.shell.is_some());
     let mut all: Vec<Arc<Plugin>> = left.map(Arc::new).collect();
     all.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     all
+}
+
+/// The commands of the programs that have code of their own, each with the id of its file.
+fn coded(all: &BTreeMap<String, Plugin>) -> BTreeMap<String, String> {
+    let with = all.values().filter(|plugin| plugin.interface.is_some());
+    with.flat_map(|plugin| {
+        plugin.program.commands.iter().map(|command| (command.clone(), plugin.id.clone()))
+    })
+    .collect()
+}
+
+/// A newer file, together with what it leaves as it was. One for a program that has code changes
+/// only how that is offered. One of version 1 can't say what kind of program it is for, so that
+/// stays as the shipped file for the same program says it.
+fn over(shipped: &BTreeMap<String, Plugin>, new: Plugin) -> Plugin {
+    let same_program = |one: &&Plugin| {
+        let commands = &new.program.commands;
+        one.program.commands.iter().any(|name| commands.iter().any(|command| same(name, command)))
+    };
+    let before = shipped.get(&new.id);
+    let coded = before.is_some_and(|before| before.interface.is_some());
+    if new.version > 1 && (new.interface.is_some() || !coded) {
+        return new;
+    }
+    let Some(before) = before.or_else(|| shipped.values().find(same_program)) else { return new };
+    let mut merged = before.manifest.clone();
+    let Plugin { id, manifest: new } = new;
+    (merged.name, merged.icon, merged.order) = (new.name, new.icon, new.order);
+    (merged.start, merged.program.commands) = (new.start, new.program.commands);
+    if !coded {
+        (merged.version, merged.interface) = (new.version, None);
+        merged.buttons = new.buttons;
+        (merged.program.agent, merged.program.stays) = (new.program.agent, new.program.stays);
+        let screen = &mut merged.screen;
+        (screen.text, screen.edits) = (new.screen.text, new.screen.edits);
+        (screen.cursor, screen.quit) = (new.screen.cursor, new.screen.quit);
+    }
+    Plugin { id, manifest: merged }
 }
 
 /// The plugins of some files, those that can be read, by id.

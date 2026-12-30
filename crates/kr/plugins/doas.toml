@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 2
+name = 'doas'
+
+[program]
+commands = ['doas']
+stays = false
+leads = true
+takes_value = ['-auC']
+shows = [{ has = ['-s'] }]
+as_somebody = true
+asks_password = true
+
+[start]
+offer = false

@@ -326,7 +326,8 @@ fn wanted(title: &str, detail: &str) -> String {
 /// What a phone can start a new session with: everything that starts without a question first.
 fn offered(apps: &[InstalledApp]) -> Vec<InstalledApp> {
     let asks = |app: &&InstalledApp| {
-        plugins::with_id(&app.id).is_some_and(|app| app.ask.is_some() || app.pick.is_some())
+        plugins::with_id(&app.id)
+            .is_some_and(|app| app.start.ask.is_some() || app.start.pick.is_some())
     };
     apps.iter().filter(|app| !asks(app)).cloned().collect()
 }

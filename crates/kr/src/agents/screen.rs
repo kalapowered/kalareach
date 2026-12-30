@@ -12,7 +12,7 @@ use crate::agents::{
     self, NAME_THE_FILE, button, choice, codex, fill, pick, plain, quoter, typed, unnamed,
 };
 use crate::hub::{Cx, Done};
-use crate::plugins::{self, Plugin, Submit};
+use crate::plugins::{self, Plugin};
 use crate::system;
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_wire::{Got, PaletteCommand, SessionKind, Spot, When, Why};
@@ -198,7 +198,7 @@ impl Screen {
             None => {
                 self.nano = None;
                 self.waiting = None;
-                if system::is_pager(&self.program) { text::paged(view) } else { text::of(view) }
+                if plugins::is_pager(&self.program) { text::paged(view) } else { text::of(view) }
             }
         };
         let status = screen.status.clone();
@@ -281,7 +281,7 @@ impl Screen {
     /// nano opens every file and an agent is given their paths. Anything else would lose those
     /// that the text doesn't name.
     pub fn takes_files(&self) -> bool {
-        self.nano.is_some() || self.plugin().is_some_and(|plugin| plugin.agent)
+        self.nano.is_some() || self.plugin().is_some_and(|plugin| plugin.program.agent)
     }
 
     fn palette(&self) -> Vec<PaletteCommand> {
@@ -316,7 +316,7 @@ impl Screen {
             return only_in_the_terminal();
         }
         let plugin = self.plugin();
-        let agent = plugin.as_ref().is_some_and(|plugin| plugin.agent);
+        let agent = plugin.as_ref().is_some_and(|plugin| plugin.program.agent);
         let mut bytes = Vec::new();
         match self.nano {
             // pico, which macOS calls nano, can only pour a file into the one that is open, so it
@@ -359,7 +359,7 @@ impl Screen {
                 }
                 let words = self.words(text, files, agent);
                 bytes.extend(typed(&words, self.paste));
-                if plugin.is_none_or(|plugin| plugin.submit == Submit::Line) {
+                if plugin.is_none_or(|plugin| !plugin.screen.text) {
                     // Enter goes by itself a moment later, as from a person: Codex and others
                     // take one that comes with the words for a line of a paste.
                     // Where the terminal keeps typing until a line ends, nothing says before
@@ -648,10 +648,10 @@ impl Screen {
     pub async fn move_cursor(&mut self, cx: &Cx, view: &View, to: Spot) -> Got {
         self.way = None;
         // A pager's page has no cursor: a tap that hits no address does nothing.
-        if system::is_pager(&self.program) || self.busy() {
+        if plugins::is_pager(&self.program) || self.busy() {
             return Got::Done;
         }
-        if self.plugin().is_some_and(|plugin| !plugin.cursor) {
+        if self.plugin().is_some_and(|plugin| !plugin.screen.cursor) {
             return agents::no(Why::NotNow, "This program has no cursor to move.");
         }
         // The small vi of a plain Debian takes an arrow for Escape and two letters while text is
@@ -791,7 +791,7 @@ impl Screen {
             }
             // What only reads lines has nothing above to scroll, and an arrow would bring back an
             // old command. A pager scrolls wherever it draws.
-            None if !view.full_screen() && !system::is_pager(&self.program) => return Got::Done,
+            None if !view.full_screen() && !plugins::is_pager(&self.program) => return Got::Done,
             None if page => key(if back { "pageup" } else { "pagedown" }),
             _ => key(if back { "up" } else { "down" }).repeat(count),
         };
@@ -832,10 +832,11 @@ fn own(plugin: &Arc<Plugin>) -> impl Iterator<Item = PaletteCommand> {
 fn leave_first(plugin: &Plugin, all: &mut [PaletteCommand]) {
     // An agent is there to be told things. A container's shell, which says nothing about how it
     // is left, is a shell.
-    if plugin.agent || (plugin.quit.is_none() && !plugin.stays) {
+    if plugin.program.agent || (plugin.screen.quit.is_none() && !plugin.program.stays) {
         return;
     }
-    let own = plugin.buttons.iter().find(|button| plugin.quit.as_ref() == Some(&button.keys));
+    let own =
+        plugin.buttons.iter().find(|button| plugin.screen.quit.as_ref() == Some(&button.keys));
     if own.is_none() && plugin.buttons.iter().any(|button| button.icon == "exit") {
         return;
     }
@@ -938,17 +939,13 @@ pub fn screen_keys(command: &str, program: &str, app_cursor: bool) -> Option<Vec
     key_bytes(key, app_cursor).map(|all| vec![all])
 }
 
-/// How a program is left: its plugin says, and these few need no plugin of their own.
+/// How a program is left. Where no plugin says it, by the end of input, which shells and REPLs take
+/// as leaving.
 fn quit(program: &str, app_cursor: bool) -> Option<Vec<Vec<u8>>> {
-    if let Some(keys) = plugins::for_command(program).and_then(|plugin| plugin.quit.clone()) {
-        return plugins::key_bytes(&keys, "", app_cursor);
+    match plugins::for_command(program).and_then(|plugin| plugin.screen.quit.clone()) {
+        Some(keys) => plugins::key_bytes(&keys, "", app_cursor),
+        None => Some(vec![b"\x04".to_vec()]),
     }
-    Some(vec![match program {
-        "top" => b"q".to_vec(),
-        "fzf" | "sk" | "hstr" | "peco" | "atuin" | "mcfly" => b"\x1b".to_vec(),
-        // End of input, which shells and REPLs take as leaving.
-        _ => b"\x04".to_vec(),
-    }])
 }
 
 /// pico shows any bytes as they are, so a picture would fill the screen with noise.

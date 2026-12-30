@@ -25,12 +25,6 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{add, forget_policy, has_lines, refresh, remove, shells, write_files};
 
-/// The programs that `kr` stands in front of, to connect them. A name goes in here only together
-/// with `kr` acting as that program when it is run by it, or the program stops working. On Windows
-/// Claude Code is connected by its environment, which reaches it however it is started.
-pub const SHIMS: &[&str] =
-    if cfg!(windows) { &["codex", "opencode"] } else { &["claude", "codex", "opencode"] };
-
 /// Typed into the shell's prompt, this puts what is on the line aside until the next prompt. It is
 /// a key that no keyboard has: one from the private range, in the one form that fish reads too. On
 /// Windows it is F24 for PowerShell, going down and up as a pseudoconsole is told a key, and for

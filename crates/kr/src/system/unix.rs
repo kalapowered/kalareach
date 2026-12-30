@@ -56,9 +56,9 @@ pub fn program(front: u32) -> Option<Program> {
             None => continue,
         };
         let program = Program { pid, name: names::name(&path, &args), path, args };
-        if apps::known(&program).is_some_and(|app| app.agent)
-            || names::pager(&program.name)
-            || names::picker(&program.name, &program.args)
+        if apps::known(&program).is_some_and(|app| app.program.agent)
+            || plugins::is_pager(&program.name)
+            || plugins::is_picker(&program)
         {
             return Some(program);
         }
@@ -83,7 +83,7 @@ pub fn picking(shell: u32) -> Option<Program> {
     os::members(shell)
         .into_iter()
         .filter(|&pid| pid != shell)
-        .find_map(|pid| process(pid).filter(|program| names::picker(&program.name, &program.args)))
+        .find_map(|pid| process(pid).filter(plugins::is_picker))
 }
 
 /// Whether tmux or the like runs in this group, which in a start file of bash or fish is the
@@ -121,7 +121,8 @@ pub fn alive(pid: u32) -> bool {
 }
 
 fn changes_person(program: &Path) -> bool {
-    matches!(program.file_name().and_then(|name| name.to_str()), Some("sudo" | "su" | "doas"))
+    let name = program.file_name().unwrap_or_default().to_string_lossy();
+    plugins::for_command(&name).is_some_and(|one| one.program.as_somebody)
 }
 
 /// The folder that a process is in.
@@ -281,11 +282,12 @@ pub fn member(front: u32) -> Option<u32> {
     members.into_iter().find(|pid| alive(*pid))
 }
 
-/// `sudo` or `doas` in front is what reads itself: it has started nothing yet. What it runs later
+/// A `sudo` in front is what reads itself: it has started nothing yet. What it runs later
 /// may have the terminal the same way, and that is no question for a password.
 pub fn sudo_asks(front: u32) -> bool {
     os::all(front).into_iter().any(|pid| {
         let name = names::name(&os::exe(pid).unwrap_or_default(), &os::args(pid));
-        matches!(name.as_str(), "sudo" | "doas" | "sudoedit") && os::childless(pid)
+        plugins::for_command(&name).is_some_and(|one| one.program.asks_password)
+            && os::childless(pid)
     })
 }

@@ -38,10 +38,7 @@ pub use folders::{aside, ask_for_folders, why_no_folder};
 pub use linux::{listening, local_ports, name_process, new_groups, parents, variable};
 #[cfg(target_os = "macos")]
 pub use mac::{in_front, listeners, name_window, rename, variable, window_name};
-pub use names::{
-    SHELLS, pager as is_pager, picker as is_picker, plain as plain_name, shell as is_shell,
-    shows_another,
-};
+pub use names::{name as program_name, own_args, plain as plain_name, shows_another};
 pub use ports::{below, of as ports_of, of_all as ports_of_all};
 #[cfg(windows)]
 pub use service::replace_main;

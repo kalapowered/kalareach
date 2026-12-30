@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 2
+name = 'JavaScript runtimes'
+
+[program]
+commands = ['bun', 'deno', 'tsx']
+stays = false
+scripts = { endings = ['.js', '.mjs', '.cjs', '.ts'], code = ['-c', '-e', '--eval', '-p', '--print'] }
+
+[start]
+offer = false

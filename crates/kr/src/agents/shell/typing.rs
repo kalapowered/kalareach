@@ -83,7 +83,7 @@ impl Shell {
         let key = set_aside(&self.reads());
         // A program that the shell runs to pick something has no such key. And a shell that an
         // earlier version set up doesn't answer it: remove `asides` once none of those is open.
-        let shell = |pid| system::program(pid).is_some_and(|it| system::is_shell(&it.name));
+        let shell = |pid| system::program(pid).is_some_and(|it| plugins::is_shell(&it.name));
         if self.asides == Some(false) || !cx.program().is_none_or(shell) {
             return self.type_line(cx, line, &key, None).await;
         }

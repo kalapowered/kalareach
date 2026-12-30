@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 2
+name = 'skim'
+
+[program]
+commands = ['sk']
+stays = false
+role = 'picker'
+shows = [{ no = ['-f*', '--filter*'] }]
+
+[start]
+offer = false
+
+[screen]
+quit = '<esc>'

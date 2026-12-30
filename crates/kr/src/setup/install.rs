@@ -284,7 +284,7 @@ fn programs() -> Vec<String> {
     let here = |command: &String| apps::program(command).is_some();
     plugins::all()
         .iter()
-        .filter(|app| app.agent && app.commands.iter().any(here))
+        .filter(|app| app.program.agent && app.program.commands.iter().any(here))
         .map(|app| app.name.clone())
         .collect()
 }

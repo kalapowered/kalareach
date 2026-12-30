@@ -24,12 +24,16 @@ fn list(details: bool) -> ExitCode {
     let all = plugins::all();
     println!("Phones get a button for each of these that is installed:");
     if details {
-        for plugin in all.iter() {
-            let commands = plugin.commands.join(", ");
+        for plugin in all.iter().filter(|plugin| plugin.start.offer) {
+            let commands = plugin.program.commands.join(", ");
             println!("  {}: {} ({commands})", plugin.id, out::clean(&plugin.name));
         }
     } else {
-        let names: Vec<String> = all.iter().map(|plugin| out::clean(&plugin.name)).collect();
+        let names: Vec<String> = all
+            .iter()
+            .filter(|plugin| plugin.start.offer)
+            .map(|plugin| out::clean(&plugin.name))
+            .collect();
         println!("{}.", names.join(", "));
     }
     println!("\nTo try your own, put a file in {}.", plugins::own_folder().display());

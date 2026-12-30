@@ -686,13 +686,6 @@ impl Cx {
     }
 }
 
-/// How long a program may take to read what is typed for it.
-const TAKES: Duration = Duration::from_secs(5);
-
-/// Programs that run another one on this computer in a terminal of its own, and hand on at once
-/// what is typed.
-const LOCAL_RELAYS: [&str; 4] = ["sudo", "su", "run0", "script"];
-
 /// The emulator's answer to a program that asks what terminal this is.
 const WHAT_WE_ARE: &[u8] = b"\x1b[?6c";
 
@@ -1650,7 +1643,7 @@ impl Task {
         let shell = info.as_ref().ok().and_then(|info| system::program(info.shell));
         let alone = info.as_ref().is_ok_and(|info| {
             // With anything else in it, or a program that took the shell's place, it stays.
-            info.alone && shell.as_ref().is_some_and(|shell| system::is_shell(&shell.name))
+            info.alone && shell.as_ref().is_some_and(|shell| plugins::is_shell(&shell.name))
         });
         // As the holder has it now: a window may have come, typed and gone since the task heard.
         let desk_typed = info.as_ref().map_or(self.desk.typed, |info| info.desk.typed);
@@ -1763,7 +1756,11 @@ impl Task {
         }
         // What the question led to runs before the prompt: an update, an editor.
         let modes = system::modes(&self.tty);
-        let runs = self.start_file_runs();
+        let panes = |name| plugins::for_command(name).is_some_and(|one| one.program.panes);
+        let prompts = |name: &str| plugins::is_shell(name) || panes(name);
+        let runs = self.program.as_ref().is_some_and(|program| !prompts(&program.name))
+            || modes.is_some_and(|now| now.lines)
+                && ["bash", "zsh", "fish"].contains(&self.own_shell().as_str());
         if self.view.full_screen() {
             return self.asks_first.is_some() && runs;
         }
@@ -1848,7 +1845,7 @@ impl Task {
             }
         }
         // A command of a shell inside the session's shell leaves that shell the one to type into.
-        let inner = program.as_ref().filter(|program| system::is_shell(&program.name));
+        let inner = program.as_ref().filter(|program| plugins::is_shell(&program.name));
         if (info.front == info.shell || inner.is_some())
             && self.shell.at_shell(inner.map(|program| program.name.as_str()))
             && self.over.is_none()
@@ -2018,14 +2015,7 @@ impl Task {
 
     /// The state after another program came in front. An agent's module says more itself.
     fn settle(&mut self) {
-        let known = self.program.as_ref().and_then(agents::apps::known);
-        // A pager or a list to pick from: there for the person alone.
-        let reads = self.program.as_ref().is_some_and(|program| {
-            system::is_pager(&program.name) || system::is_picker(&program.name, &program.args)
-        });
         let waits_for_person = self.is_agent()
-            || known.is_some()
-            || reads
             || self.shows_another()
             || self.program.as_ref().is_some_and(|program| {
                 let line = self.command.as_ref().map(|command| command.line.as_str());
@@ -2646,8 +2636,9 @@ impl Task {
         let secret = cfg!(windows) && on_row(&names_secret);
         let may_ask = asks || question.is_some() || edits || secret;
         let sure = asks || question.is_some_and(|asked| !asked.unsure);
-        let blind =
-            LOCAL_RELAYS.contains(&name) && !sure && !on_row(&|row| is_prompt(row, column.into()));
+        let blind = plugins::terminal_of(name) == Some(Where::Here)
+            && !sure
+            && !on_row(&|row| is_prompt(row, column.into()));
         let (front, shell) = (self.number, program == self.shell_pid);
         // A program that takes the keys one by one may look for them between two sleeps.
         let rests = !may_ask && system::line_mode(&self.tty) && system::front_rests(program);

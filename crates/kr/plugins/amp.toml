@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-version = 1
+version = 2
 name = 'Amp'
-commands = ['amp']
 order = 4
+
+[program]
+commands = ['amp']
 agent = true
+packages = ['@sourcegraph/amp']

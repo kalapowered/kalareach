@@ -4,92 +4,53 @@
 //! what each line means. It is data only: nothing in it runs but what a button types.
 
 use super::keys;
-use serde::Deserialize;
+use super::old::Old;
+use kr_plugin_api::manifest::Manifest;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::collections::BTreeSet;
+use std::ops::{Deref, DerefMut};
+use toml::Value;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct Plugin {
     /// The name of its file.
-    #[serde(skip)]
     pub id: String,
-    pub name: String,
-    /// The names the program runs under.
-    pub commands: Vec<String>,
-    /// The picture on its Start button.
-    #[serde(default = "start_icon")]
-    pub icon: String,
-    /// A coding agent, so it comes first.
-    #[serde(default)]
-    pub agent: bool,
-    /// While it runs, the session is this program. `docker` only runs commands.
-    #[serde(default = "yes")]
-    pub stays: bool,
-    /// What the Start button types. `{command}` is the program.
-    #[serde(default = "plain_start")]
-    pub start: String,
-    /// The Start button asks for a line first, or offers choices, which go where `{value}` is.
-    pub ask: Option<String>,
-    pub pick: Option<Vec<String>>,
-    #[serde(default)]
-    pub submit: Submit,
-    /// A tap may move the cursor.
-    #[serde(default = "yes")]
-    pub cursor: bool,
-    /// The keys that leave the program.
-    pub quit: Option<String>,
-    /// Where its button stands. Lower comes first.
-    #[serde(default = "last")]
-    pub order: u32,
-    #[serde(default, rename = "button")]
-    pub buttons: Vec<Button>,
+    pub manifest: Manifest,
 }
 
-/// What happens to the text that a person sends.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Submit {
-    /// It is typed and Enter is pressed.
-    #[default]
-    Line,
-    /// It is typed as it is, for editors and programs that take single keys.
-    Text,
+impl Deref for Plugin {
+    type Target = Manifest;
+    fn deref(&self) -> &Manifest {
+        &self.manifest
+    }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct Button {
-    /// Phones keep what a person pinned by it, so it never changes.
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub hint: String,
-    #[serde(default)]
-    pub icon: String,
-    pub keys: String,
-    pub ask: Option<String>,
-    pub pick: Option<Vec<String>>,
+impl DerefMut for Plugin {
+    fn deref_mut(&mut self) -> &mut Manifest {
+        &mut self.manifest
+    }
 }
-
-fn start_icon() -> String {
-    "start".to_owned()
-}
-
-fn yes() -> bool {
-    true
-}
-
-fn plain_start() -> String {
-    "{command}".to_owned()
-}
-
-fn last() -> u32 {
-    100
-}
-
-const VERSION: u32 = 1;
 
 /// Reads and checks one file. The error says in plain words what is wrong.
 pub fn read(id: &str, text: &str) -> Result<Plugin, String> {
-    let said = |error: toml::de::Error| {
+    // Looked at first, because a later format may not even have the same names.
+    let manifest = match version(text)? {
+        Some(1) => parse::<Old>(text)?.into(),
+        Some(2) => parse(text)?,
+        _ => return Err("this KalaReach reads files that say version = 1 or version = 2".into()),
+    };
+    let plugin = Plugin { id: id.to_owned(), manifest };
+    check(&plugin)?;
+    Ok(plugin)
+}
+
+fn version(text: &str) -> Result<Option<i64>, String> {
+    Ok(parse::<toml::Table>(text)?.get("version").and_then(Value::as_integer))
+}
+
+fn parse<T: DeserializeOwned>(text: &str) -> Result<T, String> {
+    toml::from_str(text).map_err(|error| {
         let before = error.span().and_then(|span| text.get(..span.start));
         match before {
             Some(before) => {
@@ -97,35 +58,47 @@ pub fn read(id: &str, text: &str) -> Result<Plugin, String> {
             }
             None => error.message().to_owned(),
         }
-    };
-    // Looked at first, because a later format may not even have the same names.
-    let version = text.parse::<toml::Table>().map_err(said)?.remove("version");
-    if version != Some(toml::Value::Integer(VERSION.into())) {
-        return Err(format!("this KalaReach reads files that say version = {VERSION}"));
-    }
-    let mut plugin: Plugin = toml::from_str(text).map_err(said)?;
-    plugin.id = id.to_owned();
-    check(&plugin)?;
-    Ok(plugin)
+    })
 }
 
 /// The keys in a file that nothing reads. A later KalaReach may know more of them, so they don't
 /// stop a plugin from loading, but a person writing one wants to hear about a slip.
 pub fn unknown(text: &str) -> Vec<String> {
-    const TOP: &[&str] = &[
-        "version", "name", "commands", "icon", "agent", "stays", "start", "ask", "pick", "submit",
-        "cursor", "quit", "order", "button",
-    ];
-    const BUTTON: &[&str] = &["id", "name", "hint", "icon", "keys", "ask", "pick"];
-    let Ok(table) = text.parse::<toml::Table>() else { return Vec::new() };
-    let mut unknown: Vec<String> =
-        table.keys().filter(|key| !TOP.contains(&key.as_str())).cloned().collect();
-    let buttons = table.get("button").and_then(toml::Value::as_array);
-    for button in buttons.into_iter().flatten().filter_map(toml::Value::as_table) {
-        let odd = button.keys().filter(|key| !BUTTON.contains(&key.as_str()));
-        unknown.extend(odd.map(|key| format!("button.{key}")));
+    let mut unknown = Vec::new();
+    if version(text) == Ok(Some(1)) {
+        compare::<Old>(text, &mut unknown);
+    } else {
+        compare::<Manifest>(text, &mut unknown);
     }
     unknown
+}
+
+/// What was read is written again: a key that is gone then was read by nothing.
+fn compare<T: Serialize + DeserializeOwned>(text: &str, unknown: &mut Vec<String>) {
+    let read = parse::<T>(text).ok().and_then(|read| Value::try_from(read).ok());
+    if let (Ok(written), Some(read)) = (parse::<Value>(text), read) {
+        lost(&written, &read, "", unknown);
+    }
+}
+
+fn lost(written: &Value, read: &Value, at: &str, unknown: &mut Vec<String>) {
+    match (written, read) {
+        (Value::Table(written), Value::Table(read)) => {
+            for (key, value) in written {
+                let name = format!("{at}{key}");
+                match read.get(key) {
+                    Some(read) => lost(value, read, &format!("{name}."), unknown),
+                    None => unknown.push(name),
+                }
+            }
+        }
+        (Value::Array(written), Value::Array(read)) => {
+            for (written, read) in written.iter().zip(read) {
+                lost(written, read, at, unknown);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Ids go into the names of buttons and files.
@@ -146,38 +119,48 @@ fn check(plugin: &Plugin) -> Result<(), String> {
     if plugin.name.trim().is_empty() || plugin.name.chars().count() > 40 {
         return Err("name is empty or longer than 40 letters".into());
     }
-    // Their names are typed into shells and compared with what runs.
-    let odd = |command: &String| {
+    // Their names are typed into shells, compared with what runs, and one becomes the name of a file.
+    let odd = |name: &String| {
         let plain = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
-        command.is_empty() || !command.chars().all(plain)
+        name.is_empty() || name.starts_with('.') || !name.chars().all(plain)
     };
-    if plugin.commands.is_empty() || plugin.commands.iter().any(odd) {
+    let (program, start, screen) = (&plugin.program, &plugin.start, &plugin.screen);
+    let kinds = plugin.shell.iter().flat_map(|shell| &shell.kinds);
+    let stands_for = plugin.stand_in.iter().map(|rules| &rules.command);
+    let mut names = program.commands.iter().chain(kinds.map(|kind| &kind.name)).chain(stands_for);
+    if program.commands.is_empty() && plugin.shell.is_none() || names.clone().any(odd) {
         return Err("commands needs the plain names that the program runs under".into());
     }
-    let ending = |command: &String| {
-        let command = command.to_ascii_lowercase();
-        [".exe", ".cmd", ".bat"].iter().any(|end| command.ends_with(end))
+    let ending = |name: &String| {
+        let name = name.to_ascii_lowercase();
+        [".exe", ".cmd", ".bat"].iter().any(|end| name.ends_with(end))
     };
-    if plugin.commands.iter().any(ending) {
+    if names.any(ending) {
         return Err("write the name of a Windows program without .exe".into());
     }
+    // They are looked for in the whole path of what runs, where a short word may be anywhere.
+    if program.packages.iter().any(|part| !part.contains(['/', '-']) || part.contains('\\')) {
+        return Err("packages needs the names of folders, as in @openai/codex".into());
+    }
     let buttons = plugin.buttons.iter();
-    let shown = [&plugin.name, &plugin.icon, &plugin.start]
+    let shown = [&plugin.name, &plugin.icon, &start.line]
         .into_iter()
-        .chain(plugin.ask.iter().chain(plugin.pick.iter().flatten()))
-        .chain(plugin.quit.iter())
+        .chain(start.ask.iter().chain(start.pick.iter().flatten()))
+        .chain(screen.quit.iter())
         .chain(buttons.flat_map(|button| {
             let own = [&button.name, &button.hint, &button.icon, &button.keys];
-            own.into_iter().chain(button.ask.iter().chain(button.pick.iter().flatten()))
+            let picks = button.pick.iter().flatten().flat_map(|one| [&one.id, &one.name]);
+            own.into_iter().chain(button.ask.iter()).chain(picks)
         }));
     if shown.into_iter().any(|one| one.contains(char::is_control)) {
         return Err("a line in it has a control character: keys are written as <enter>".into());
     }
     // A start line is typed as it is, with no other braces to read.
-    if input("start", &plugin.ask, &plugin.pick)? != plugin.start.contains("{value}") {
+    let picks = start.pick.as_ref().map(|pick| pick.iter().collect());
+    if input("start", &start.ask, picks)? != start.line.contains("{value}") {
         return Err("start needs {value} together with ask or pick".into());
     }
-    if plugin.quit.as_ref().is_some_and(|quit| keys::bytes(quit, "", false).is_none()) {
+    if screen.quit.as_ref().is_some_and(|quit| keys::bytes(quit, "", false).is_none()) {
         return Err("quit names a key that doesn't exist".into());
     }
     let mut ids = BTreeSet::new();
@@ -195,7 +178,8 @@ fn check(plugin: &Plugin) -> Result<(), String> {
         if keys::bytes(&button.keys, "", false).is_none() {
             return Err(format!("button {id} names a key that doesn't exist"));
         }
-        if input(id, &button.ask, &button.pick)? != keys::takes_value(&button.keys) {
+        let picks = button.pick.as_ref().map(|pick| pick.iter().map(|one| &one.id).collect());
+        if input(id, &button.ask, picks)? != keys::takes_value(&button.keys) {
             return Err(format!("button {id} needs {{value}} together with ask or pick"));
         }
     }
@@ -203,7 +187,7 @@ fn check(plugin: &Plugin) -> Result<(), String> {
 }
 
 /// Whether something is asked for.
-fn input(of: &str, ask: &Option<String>, pick: &Option<Vec<String>>) -> Result<bool, String> {
+fn input(of: &str, ask: &Option<String>, pick: Option<Vec<&String>>) -> Result<bool, String> {
     match (ask, pick) {
         (Some(_), Some(_)) => Err(format!("{of} has both ask and pick")),
         (_, Some(pick)) if pick.is_empty() => Err(format!("{of} has nothing to pick")),
@@ -223,7 +207,8 @@ mod tests {
     fn says_what_is_wrong() {
         let cases = [
             ("name = 'X'\ncommands = ['x']", "version = 1"),
-            ("version = 2\nname = 'X'\ncommands = ['x']", "version = 1"),
+            ("version = 3\nname = 'X'\ncommands = ['x']", "version = 1"),
+            ("version = 2\nname = 'X'", "commands"),
             ("version = 1\nname = 'X'", "commands"),
             ("version = 1\nname = 'X'\ncommands = ['/bin/x']", "plain names"),
             ("version = 1\nname = 'X'\ncommands = ['x']\nquit = '<nokey>'", "quit"),
@@ -237,15 +222,30 @@ mod tests {
                 "version = 1\nname = 'X'\ncommands = ['x']\n[[button]]\nid = 'a'\nname = 'A'\nkeys = '<up'",
                 "key",
             ),
+            (
+                "version = 2\nname = 'X'\n[program]\ncommands = ['x']\nleaves = [{ hass = ['-c'] }]",
+                "hass",
+            ),
+            (
+                "version = 2\nname = 'X'\nstand_in = { command = '../x' }\n[program]\ncommands = ['x']",
+                "plain names",
+            ),
         ];
         for (text, expected) in cases {
             let error = read("x", text).unwrap_err();
             assert!(error.contains(expected), "{text}: {error}");
         }
         assert!(read("Screen", "version = 1\nname = 'X'\ncommands = ['x']").is_err());
+        let button = "[[button]]\nid = 'a'\nname = 'A'\nkeys = 'a'\nkey = 'b'";
         assert_eq!(
-            unknown("name = 'X'\ncurser = true\n[[button]]\nkey = 'a'"),
-            ["curser", "button.key"]
+            unknown(&format!("version = 1\nname = 'X'\ncommands = ['x']\ncurser = true\n{button}")),
+            ["button.key", "curser"]
+        );
+        assert_eq!(
+            unknown(&format!(
+                "version = 2\nname = 'X'\nquit = 'q'\n[program]\ncommands = ['x']\nstay = true\n{button}"
+            )),
+            ["button.key", "program.stay", "quit"]
         );
     }
 }

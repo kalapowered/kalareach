@@ -2,7 +2,7 @@
 [workspace]
 resolver = "3"
 members = ["brand", "crates/*"]
-# What plugins are made of is a workspace of its own: another licence, and another target.
+# Plugins depend on nothing of this and are built for WebAssembly.
 exclude = ["plugins"]
 
 [workspace.package]

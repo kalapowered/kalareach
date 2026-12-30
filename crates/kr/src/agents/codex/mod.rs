@@ -62,7 +62,7 @@ pub fn asked() -> Option<Vec<OsString>> {
         return Some(args.collect());
     }
     // `kr codex`, but not `opencode codex`, where it is a folder.
-    let shim = crate::shell::SHIMS.iter().any(|shim| named(shim));
+    let shim = crate::plugins::stand_ins().iter().any(|shim| named(shim));
     (!shim && args.next()? == "codex").then(|| args.collect())
 }
 
