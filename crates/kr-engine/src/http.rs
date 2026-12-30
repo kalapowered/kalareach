@@ -9,10 +9,10 @@ use crate::life::{Lasts, Room};
 use crate::streams::OVER;
 use reqwest::{Client, Method, Response, Url};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, OwnedSemaphorePermit};
-use tokio::time::timeout;
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::time::timeout_at;
 
 /// If the plugin names no limit.
 const WITHIN: Duration = Duration::from_secs(15);
@@ -30,32 +30,51 @@ pub struct Local {
     client: Client,
     serves: Arc<dyn Fn(u16) -> bool + Send + Sync>,
     known: Arc<Mutex<HashMap<u16, (bool, Instant)>>>,
+    /// Whoever looks for a port.
+    looks: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Local {
     /// `serves` says whether the program, or something below it, listens on a port. It may block.
     /// The client may follow no redirect and use no proxy.
     pub fn new(client: Client, serves: impl Fn(u16) -> bool + Send + Sync + 'static) -> Local {
-        Local { client, serves: Arc::new(serves), known: Arc::default() }
+        let (known, looks) = (Arc::default(), Arc::default());
+        Local { client, serves: Arc::new(serves), known, looks }
     }
 
     async fn is_its(&self, port: u16) -> bool {
+        if let Some(its) = self.known(port) {
+            return its;
+        }
         // One look at a time: the others then know what it found.
-        let mut known = self.known.lock().await;
-        if let Some((its, seen)) = known.get(&port)
-            && seen.elapsed() < if *its { ITS } else { NOT_ITS }
-        {
-            return *its;
+        let _turn = self.looks.lock().await;
+        if let Some(its) = self.known(port) {
+            return its;
         }
         let serves = self.serves.clone();
         let its = tokio::task::spawn_blocking(move || serves(port)).await.unwrap_or(false);
-        known.insert(port, (its, Instant::now()));
+        self.all_known().insert(port, (its, Instant::now()));
         its
+    }
+
+    fn known(&self, port: u16) -> Option<bool> {
+        let (its, seen) = *self.all_known().get(&port)?;
+        (seen.elapsed() < if its { ITS } else { NOT_ITS }).then_some(its)
+    }
+
+    fn all_known(&self) -> MutexGuard<'_, HashMap<u16, (bool, Instant)>> {
+        self.known.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Sends a request, if what it is for still lasts then, and gives the answer as soon as its head
     /// is there.
-    pub async fn send(&self, asked: Http, body: Vec<u8>, lasts: Lasts) -> Result<Response, Failed> {
+    pub async fn send(
+        &self,
+        asked: Http,
+        body: Vec<u8>,
+        lasts: Lasts,
+        until: tokio::time::Instant,
+    ) -> Result<Response, Failed> {
         let refused = |words: &str| (Error::NotAllowed, format!("{}: {words}", asked.url));
         let url = Url::parse(&asked.url).map_err(|_| refused("not an address"))?;
         let here = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
@@ -63,8 +82,10 @@ impl Local {
             return Err(refused("not on this computer"));
         }
         let port = url.port_or_known_default().unwrap_or(80);
-        if !self.is_its(port).await {
-            return Err(refused("not served by its program"));
+        match timeout_at(until, self.is_its(port)).await {
+            Ok(true) => {}
+            Ok(false) => return Err(refused("not served by its program")),
+            Err(_) => return Err((Error::NotSent, "nobody knows yet whose port it is".into())),
         }
         let method = Method::from_bytes(asked.method.as_bytes());
         let method = method.map_err(|_| refused("not a method"))?;
@@ -78,12 +99,12 @@ impl Local {
         if !lasts() {
             return Err((Error::NotSent, OVER.into()));
         }
-        match timeout(within(&asked), request.send()).await {
+        match timeout_at(until, request.send()).await {
             Ok(Ok(answer)) => Ok(answer),
             // It never got there, so it can be asked again.
             Ok(Err(why)) if why.is_connect() || why.is_builder() => {
                 // Whoever listens there next may be somebody else.
-                self.known.lock().await.remove(&port);
+                self.all_known().remove(&port);
                 Err((Error::NotSent, why.to_string()))
             }
             Ok(Err(why)) => Err((Error::Unsure, why.to_string())),
@@ -100,7 +121,7 @@ pub fn within(asked: &Http) -> Duration {
 /// The whole body, at most so many bytes of it once its strings are cut, and its room.
 pub async fn body(
     mut answer: Response,
-    within: Duration,
+    until: tokio::time::Instant,
     cut: Option<u32>,
     most: usize,
     room: &Room,
@@ -122,7 +143,9 @@ pub async fn body(
         }
         Ok(())
     };
-    timeout(within, all).await.unwrap_or(Err((Error::Unsure, "no whole answer in time".into())))?;
+    timeout_at(until, all)
+        .await
+        .unwrap_or(Err((Error::Unsure, "no whole answer in time".into())))?;
     if let Some(longest) = cut {
         let mut short = Vec::new();
         cut::strings(&bytes, longest as usize, &mut short);

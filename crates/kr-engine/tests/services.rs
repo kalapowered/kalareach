@@ -4,45 +4,12 @@
 
 mod support;
 
-use kr_engine::api::{Error, Http, On, Piece, Reply, Run, Want};
-use kr_engine::{Program, Stream};
+use kr_engine::api::{Error, Http, On, Reply, Want};
+use kr_engine::{Limits, Stream, Wrong};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
-use support::{Heard, Plugin, limits, local, runtime};
-
-fn failed(reply: &Reply) -> Error {
-    match reply {
-        Reply::Failed { error, .. } => *error,
-        other => panic!("{other:?} is no failure"),
-    }
-}
-
-fn stream(reply: &Reply) -> u64 {
-    match reply {
-        Reply::Stream { stream, .. } => *stream,
-        other => panic!("{other:?} is no stream"),
-    }
-}
-
-fn next(plugin: &Plugin, of: u64, most: u32, lines: bool) -> (Piece, String) {
-    match plugin.get(Want::Next { of, most, lines, now: false }, &[]) {
-        (Reply::Piece(piece), bytes) => (piece, String::from_utf8(bytes).unwrap()),
-        (other, _) => panic!("{other:?} is no piece"),
-    }
-}
-
-/// All that comes until the end, and the exit code.
-fn all(plugin: &Plugin, of: u64) -> (String, Option<i32>) {
-    let mut text = String::new();
-    loop {
-        let (piece, more) = next(plugin, of, 1 << 20, false);
-        text += &more;
-        if piece.over {
-            return (text, piece.exit);
-        }
-    }
-}
+use support::{Heard, Plugin, failed, limits, local, next, runtime, stream};
 
 #[test]
 fn it_reads_its_files_and_no_others() {
@@ -200,106 +167,24 @@ fn what_a_given_up_request_would_have_taken_comes_with_the_next() {
     let mut came = vec![0; 100 * 100];
     let read = tokio::io::AsyncReadExt::read_exact(&mut from, &mut came);
     runtime().block_on(read).unwrap();
+    for _ in 0..100 {
+        assert!(matches!(plugin.reply().0, Reply::Done));
+        assert_eq!(failed(&plugin.reply().0), Error::NotSent);
+    }
+    // And one whose wish ends while the other side takes nothing.
+    plugin.ask(Want::Tell { to: of, on: On::Nobody }, &vec![1; 1 << 16]);
+    assert!(matches!(plugin.reply().0, Reply::Done));
+    plugin.ask(Want::Tell { to: of, on: On::Person { person: 1 } }, b"late");
+    std::thread::sleep(Duration::from_millis(200));
+    plugin.kept.over.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(failed(&plugin.reply().0), Error::NotSent);
+    // Nothing of what wasn't sent has come.
+    plugin.get(Want::Close { of }, &[]);
+    let mut rest = Vec::new();
+    let read = tokio::io::AsyncReadExt::read_to_end(&mut from, &mut rest);
+    runtime().block_on(tokio::time::timeout(Duration::from_secs(30), read)).unwrap().unwrap();
+    assert_eq!(rest, vec![1; 1 << 16]);
     assert!(came.chunks(100).enumerate().all(|(n, part)| part == [n as u8; 100]));
-}
-
-/// Prints its input and two variables, and ends with 7.
-#[cfg(unix)]
-const SHORT: &str = "cat; echo a$KR_A-$KR_B; exit 7";
-#[cfg(windows)]
-const SHORT: &str = "[Console]::In.ReadToEnd(); 'a' + $env:KR_A + '-' + $env:KR_B; exit 7";
-/// Starts something, prints its number and waits.
-#[cfg(unix)]
-const LONG: &str = "sleep 300 & echo $!; wait";
-#[cfg(windows)]
-const LONG: &str = "$p = Start-Process ping -ArgumentList '-n 300 127.0.0.1' -WindowStyle Hidden \
-                    -PassThru; $p.Id; Wait-Process $p.Id";
-
-fn shell(plugin: &str) -> Plugin {
-    let run = |may: &mut kr_engine::May| {
-        let (path, before): (_, &[&str]) = if cfg!(windows) {
-            ("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command"])
-        } else {
-            ("/bin/sh", &["-c", "eval \"$1\"", "sh"])
-        };
-        may.run = Some(Program {
-            path: path.into(),
-            before: before.iter().map(Into::into).collect(),
-            lines: vec![vec![SHORT.into()], vec![LONG.into()]],
-        });
-    };
-    Plugin::with(plugin, limits(), run, Default::default())
-}
-
-#[test]
-fn it_starts_its_own_program_and_no_other() {
-    // SAFETY: nothing else here looks at these.
-    unsafe {
-        std::env::set_var("KR_A", "secret");
-        std::env::set_var("KR_B", "secret");
-    }
-    let plugin = shell("runs");
-    let folder = plugin.theirs("");
-    let run = |line: &str, within| {
-        let (args, unset) = (vec![line.into()], vec!["KR_*".into()]);
-        let run = Run { args, folder: folder.clone(), unset, within };
-        plugin.get(Want::Run(run), b"its input\n").0
-    };
-    let of = stream(&run(SHORT, 0));
-    let (text, exit) = all(&plugin, of);
-    let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
-    assert_eq!((lines, exit), (vec!["its input", "a-"], Some(7)));
-    assert_eq!(failed(&run("rm -rf x", 0)), Error::NotAllowed);
-    // It has a limit, and what it started ends with it.
-    let of = stream(&run(LONG, 5000));
-    let (text, exit) = all(&plugin, of);
-    assert_eq!(exit, Some(137));
-    gone(&text);
-}
-
-#[test]
-fn a_program_ends_with_its_plugin() {
-    let plugin = shell("ends");
-    let run = Run { args: vec![LONG.into()], folder: plugin.theirs(""), ..Run::default() };
-    let of = stream(&plugin.get(Want::Run(run), &[]).0);
-    let (_, pid) = next(&plugin, of, 100, true);
-    assert!(runs(pid.trim().parse().unwrap()));
-    plugin.fault("panic", &[]);
-    gone(&pid);
-}
-
-/// Waits until a process has ended.
-fn gone(pid: &str) {
-    let pid = pid.trim().parse().unwrap();
-    let since = Instant::now();
-    while runs(pid) {
-        assert!(since.elapsed() < Duration::from_secs(20), "{pid} still runs");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-#[cfg(unix)]
-fn runs(pid: i32) -> bool {
-    // SAFETY: takes no pointer.
-    unsafe { libc::kill(pid, 0) == 0 }
-}
-
-#[cfg(windows)]
-fn runs(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-    };
-    // SAFETY: the handle is closed once, right after its use.
-    unsafe {
-        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-        if process.is_null() {
-            return false;
-        }
-        let runs = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
-        CloseHandle(process);
-        runs
-    }
 }
 
 /// Serves one answer after the other, each in a connection of its own.
@@ -361,9 +246,77 @@ fn it_talks_http_to_its_own_program_and_to_nobody_else() {
 
     let events = Want::HttpStream(http(format!("http://localhost:{port}/events")));
     let of = stream(&plugin.get(events, &[]).0);
-    assert_eq!(next(&plugin, of, 100, true).1, "data: 1\n");
-    assert_eq!(next(&plugin, of, 100, true).1, "data: 2\n");
+    // Each line alone, also if they came at once.
+    assert_eq!(next(&plugin, of, 8, true).1, "data: 1\n");
+    assert_eq!(next(&plugin, of, 8, true).1, "data: 2\n");
     assert!(next(&plugin, of, 100, true).0.over);
+}
+
+#[test]
+fn with_too_many_streams_open_nothing_is_begun() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let may = move |may: &mut kr_engine::May| may.http = Some(local(move |asked| asked == port));
+    let limits = Limits { streams: 1, ..limits() };
+    let plugin = Plugin::with("streams", limits, may, Default::default());
+    let follow = Want::Follow { path: plugin.theirs("a"), from: 0, every: 20, cut: None };
+    let of = stream(&plugin.get(follow, &[]).0);
+    let post =
+        Http { method: "POST".into(), url: format!("http://127.0.0.1:{port}/"), ..Http::default() };
+    assert_eq!(failed(&plugin.get(Want::HttpStream(post), &[]).0), Error::NotAllowed);
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "it was sent");
+    plugin.get(Want::Close { of }, &[]);
+    let follow = Want::Follow { path: plugin.theirs("a"), from: 0, every: 20, cut: None };
+    stream(&plugin.get(follow, &[]).0);
+}
+
+#[test]
+fn what_waits_to_be_sent_counts_also_when_nobody_waits_for_it() {
+    let limits = Limits { answer: Duration::from_millis(50), ..limits() };
+    let plugin = Plugin::start("stuck", limits);
+    plugin.ask(forget("a"), &[]);
+    plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
+    let asked = plugin.kept.asked.lock().unwrap().pop().unwrap();
+    let (_stuck, ours) = tokio::io::duplex(10);
+    let (reads, writes) = tokio::io::split(ours);
+    let _runs = runtime().enter();
+    asked.stream(Stream::new(Box::new(reads), Some(Box::new(writes))));
+    let to = stream(&plugin.reply().0);
+    let tell = || {
+        plugin.ask(Want::Tell { to, on: On::Nobody }, &vec![0; 8 << 20]);
+        plugin.fault("give-up", &[]);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    (0..9).for_each(|_| tell());
+    assert_eq!(plugin.down().why, Some(Wrong::Flood));
+}
+
+#[test]
+fn a_file_that_takes_the_place_of_one_begins_at_its_start() {
+    let plugin = Plugin::start("replaced", limits());
+    let path = plugin.theirs("log");
+    std::fs::write(&path, "12345678").unwrap();
+    let follow = Want::Follow { path: path.clone(), from: 8, every: 20, cut: None };
+    let of = stream(&plugin.get(follow, &[]).0);
+    let look = || match plugin.get(Want::Next { of, most: 100, lines: false, now: true }, &[]) {
+        (Reply::Piece(piece), bytes) => (piece.again, bytes),
+        (other, _) => panic!("{other:?}"),
+    };
+    assert_eq!(look(), (false, Vec::new()));
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(plugin.theirs("new"), "abcdefghijkl").unwrap();
+    std::fs::rename(plugin.theirs("new"), &path).unwrap();
+    assert_eq!(look(), (true, b"abcdefghijkl".to_vec()));
+}
+
+#[test]
+fn a_write_that_fails_leaves_nothing_behind() {
+    let plugin = Plugin::start("no-write", limits());
+    std::fs::create_dir_all(plugin.folder.join("own/taken/by")).unwrap();
+    let want = Want::Write { name: "taken".into() };
+    failed(&plugin.get(want, b"x").0);
+    assert_eq!(std::fs::read_dir(plugin.folder.join("own")).unwrap().count(), 1);
 }
 
 #[test]
@@ -372,11 +325,21 @@ fn closed_streams_and_given_up_requests_are_told_apart() {
     let path = plugin.theirs("never");
     let of = stream(&plugin.get(Want::Follow { path, from: 0, every: 20, cut: None }, &[]).0);
     plugin.ask(Want::Next { of, most: 10, lines: false, now: false }, &[]);
+    // Another one at the same time gets nothing.
+    let more = Want::Next { of, most: 10, lines: false, now: true };
+    assert_eq!(failed(&plugin.get(more, &[]).0), Error::NotAllowed);
     plugin.ask(Want::Close { of }, &[]);
-    let answers = [plugin.reply().0, plugin.reply().0];
-    assert!(answers.iter().any(|reply| matches!(reply, Reply::Done)), "{answers:?}");
-    let gone = |reply: &Reply| matches!(reply, Reply::Failed { error: Error::Gone, .. });
-    assert!(answers.iter().any(gone), "{answers:?}");
+    let answer = || {
+        plugin.hear("an answer", |heard| match heard {
+            Heard::Reply(id, reply, _) => Some((*id, reply.clone())),
+            _ => None,
+        })
+    };
+    let mut answers = [answer(), answer()];
+    // It asked for the first of them earlier.
+    answers.sort_by_key(|(id, _)| *id);
+    assert_eq!(failed(&answers[0].1), Error::Gone);
+    assert!(matches!(answers[1].1, Reply::Done), "{answers:?}");
     assert_eq!(
         failed(&plugin.get(Want::Next { of, most: 1, lines: false, now: false }, &[]).0),
         Error::Gone

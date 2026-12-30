@@ -5,9 +5,10 @@
 mod support;
 
 use kr_engine::api::call::{Answer, Call};
-use kr_engine::api::{Error, Event, Reply, Row, Screen, Want, unpack};
-use kr_engine::{Asked, Code, Level, Limits, Wrong};
+use kr_engine::api::{Error, Event, Reply, Row, Screen, Want, Wish, unpack};
+use kr_engine::{Asked, Code, Down, Level, Limits, Wrong};
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use support::{Heard, Kept, Plugin, code, folder, limits, may, module};
 
@@ -170,6 +171,50 @@ fn one_that_goes_wrong_too_often_stays_down() {
 }
 
 #[test]
+fn one_that_has_gone_well_may_go_wrong_as_often_as_before() {
+    let plugin = Plugin::start("well", Limits { well: Duration::from_millis(300), ..limits() });
+    let starts = || plugin.hear("a start", |heard| matches!(heard, Heard::Told(..)).then_some(()));
+    for _ in 0..3 {
+        plugin.fault("panic", &[]);
+        assert!(plugin.down().again);
+        starts();
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    plugin.instance.as_ref().unwrap().renew();
+    starts();
+    plugin.fault("panic", &[]);
+    let again = plugin.hear("its end", |heard| match heard {
+        Heard::Down(Down { why: Some(_), again }) => Some(*again),
+        _ => None,
+    });
+    assert!(again);
+}
+
+#[test]
+fn one_that_is_down_when_its_program_ends_comes_back_for_that_at_once() {
+    const AGAIN: [Duration; 1] = [Duration::from_secs(60)];
+    let mut plugin = Plugin::start("down-end", Limits { again: &AGAIN, ..limits() });
+    plugin.fault("panic", &[]);
+    assert!(plugin.down().again);
+    let since = Instant::now();
+    plugin.instance.take().unwrap().end();
+    plugin.told("start 2");
+    plugin.told("ended");
+    assert!(!plugin.down().again);
+    assert!(since.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn one_that_never_rests_ends_soon_after_its_program() {
+    let mut plugin = Plugin::start("spin-end", limits());
+    plugin.fault("spin", &[]);
+    let since = Instant::now();
+    plugin.instance.take().unwrap().end();
+    assert!(plugin.down().why.is_none());
+    assert!((4..30).contains(&since.elapsed().as_secs()), "{:?}", since.elapsed());
+}
+
+#[test]
 fn what_it_is_told_before_its_first_start_comes_to_it() {
     let (kept, folder) = (Arc::<Kept>::default(), folder("early"));
     let start = kept.saved.lock().unwrap();
@@ -233,7 +278,8 @@ fn one_that_never_rests_is_slowed_down_and_still_answers() {
     let before = rounds();
     std::thread::sleep(Duration::from_secs(2));
     let done = rounds() - before;
-    assert!((1..1000).contains(&done), "{done} rounds in two seconds");
+    // The second look is one of them.
+    assert!((2..1000).contains(&done), "{done} rounds in two seconds");
 }
 
 #[test]
@@ -372,34 +418,38 @@ fn it_starts_again_only_when_nobody_waits_for_it_and_misses_nothing() {
 }
 
 #[test]
+fn a_wish_that_is_over_doesnt_hold_up_a_new_start() {
+    let plugin = Plugin::start("renews-over", limits());
+    plugin.tell(&Event::Person { id: 1, by: 0, wish: Wish::Stop });
+    plugin.instance.as_ref().unwrap().renew();
+    plugin.fault("saved", b"it waits");
+    plugin.told("saved");
+    plugin.kept.over.store(true, Relaxed);
+    plugin.fault("saved", b"");
+    plugin.told("start 2");
+}
+
+#[test]
 fn of_many_screens_it_gets_the_last_with_all_rows_that_changed() {
-    let plugin = Plugin::start("screens", limits());
+    let (kept, folder) = (Arc::<Kept>::default(), folder("screens"));
+    let start = kept.saved.lock().unwrap();
+    let plugin = Plugin::early("screens", code(), limits(), may(&folder), kept.clone(), folder);
     let row = |text: &str| Row { text: text.into(), ..Row::default() };
     let screen = |picture, rows: Vec<(u16, Row)>| {
         let rows = rows.into_iter().collect();
-        plugin.tell(&Event::Screen(Screen {
-            picture,
-            cols: 80,
-            lines: 24,
-            rows,
-            ..Default::default()
-        }));
+        let screen = Screen { picture, cols: 80, lines: 24, rows, ..Screen::default() };
+        plugin.tell(&Event::Screen(screen));
     };
-    plugin.fault("work", &3_000_000_u64.to_le_bytes());
     screen(1, vec![(0, row("a")), (1, row("b"))]);
     screen(2, vec![(1, row("c"))]);
     screen(3, vec![(2, row("d"))]);
-    let mut rows = std::collections::BTreeMap::new();
-    loop {
-        let told = plugin.told("screen");
-        let (heard, _) = unpack::<Screen>(&told).unwrap();
-        rows.extend(heard.rows.into_iter().map(|(at, row)| (at, row.text)));
-        if heard.picture == 3 {
-            break;
-        }
-    }
-    assert_eq!(rows, [(0, "a".into()), (1, "c".into()), (2, "d".into())].into());
     plugin.fault("saved", &[]);
+    drop(start);
+    let told = plugin.told("screen");
+    let (heard, _) = unpack::<Screen>(&told).unwrap();
+    assert_eq!(heard.picture, 3);
+    let rows: Vec<_> = heard.rows.into_iter().map(|(at, row)| (at, row.text)).collect();
+    assert_eq!(rows, [(0, "a".into()), (1, "c".into()), (2, "d".into())]);
     plugin.hear("what comes behind", |heard| match heard {
         Heard::Told(told, _) => {
             assert_ne!(told, "screen", "one more than there is");

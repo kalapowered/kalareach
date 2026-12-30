@@ -33,12 +33,19 @@ pub(crate) struct Running {
     child: Child,
     output: Option<ChildStdout>,
     tree: Arc<Tree>,
-    ended: Option<ExitStatus>,
+    /// Its exit code, if anybody knows it.
+    ended: Option<Option<i32>>,
     limit: Option<AbortHandle>,
 }
 
-/// Starts it with these bytes as its input. The stream has what it prints.
-pub fn start(may: &May, run: &Run, input: Vec<u8>) -> Result<Stream, Failed> {
+/// Starts it with these bytes as its input, if somebody still waits for it then. The stream has what
+/// it prints.
+pub fn start(
+    may: &May,
+    run: &Run,
+    input: Vec<u8>,
+    still: impl Fn() -> bool,
+) -> Result<Stream, Failed> {
     let program = may.run.as_ref().filter(|program| program.lines.contains(&run.args));
     let program = program.ok_or_else(|| {
         let line = run.args.join(" ");
@@ -63,8 +70,15 @@ pub fn start(may: &May, run: &Run, input: Vec<u8>) -> Result<Stream, Failed> {
     }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     Tree::apart(&mut command);
+    if !still() {
+        return Err((Error::TimedOut, "the disk took too long".into()));
+    }
     let mut child = command.spawn().map_err(|why| failed(&why))?;
     let tree = Arc::new(Tree::of(&child));
+    if !tree.holds() && matches!(child.try_wait(), Ok(None)) {
+        let _ = child.start_kill();
+        return Err((Error::Failed, "nothing would end what it starts".into()));
+    }
     if let Some(mut stdin) = child.stdin.take() {
         // It ends when the program does, or has read all of it.
         tokio::spawn(async move { stdin.write_all(&input).await });
@@ -109,13 +123,13 @@ impl Running {
             let ended = self.child.wait().await.ok();
             self.end(ended);
         }
-        Some(self.ended.and_then(code))
+        Some(self.ended.flatten())
     }
 
     /// What it started ends with it.
     fn end(&mut self, ended: Option<ExitStatus>) {
         self.tree.end();
-        self.ended = Some(ended.unwrap_or_default());
+        self.ended = Some(ended.and_then(code));
     }
 }
 
@@ -159,6 +173,11 @@ mod tree {
             Tree(AtomicI32::new(child.id().and_then(|id| id.try_into().ok()).unwrap_or(0)))
         }
 
+        /// Whether it can end anything.
+        pub fn holds(&self) -> bool {
+            self.0.load(Ordering::Relaxed) > 0
+        }
+
         /// Ends all of it, once: later its number may be another's.
         pub fn end(&self) {
             let group = self.0.swap(0, Ordering::Relaxed);
@@ -173,7 +192,7 @@ mod tree {
 #[cfg(windows)]
 mod tree {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::sync::Mutex;
+    use std::sync::{Mutex, MutexGuard};
     use tokio::process::{Child, Command};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -195,9 +214,18 @@ mod tree {
             Tree(Mutex::new(job(child)))
         }
 
+        fn job(&self) -> MutexGuard<'_, Option<OwnedHandle>> {
+            self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
+
+        /// Whether it can end anything.
+        pub fn holds(&self) -> bool {
+            self.job().is_some()
+        }
+
         /// Ends all of it, with the code that one ended by force has elsewhere.
         pub fn end(&self) {
-            let job = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+            let job = self.job().take();
             if let Some(job) = job {
                 // SAFETY: the job is ours and still open.
                 unsafe { TerminateJobObject(job.as_raw_handle(), 137) };

@@ -131,6 +131,8 @@ impl Instance {
     pub fn end(mut self) {
         self.tell(&Event::Ended, &[]);
         let _ = self.post.mail.send(Mail::End);
+        self.post.shared.ends.store(true, Relaxed);
+        self.thread.unpark();
         self.ends = true;
     }
 }
@@ -194,7 +196,11 @@ impl Keeper {
                 fresh = !started;
                 finish
             };
+            self.post.shared.life.store(0, Relaxed);
             self.post.shared.memory.store(0, Relaxed);
+            if began.elapsed() > self.limits.well {
+                fails = 0;
+            }
             let behind = self.post.shared.behind.load(Relaxed);
             let why = match finish {
                 Ok(Finish::Over) => break,
@@ -210,16 +216,13 @@ impl Keeper {
                 Err(_) if self.last.is_some() => break,
                 Err(why) => why,
             };
-            if began.elapsed() > self.limits.well {
-                fails = 0;
-            }
-            let again = self.limits.again.get(fails).copied();
-            fails += 1;
-            wait = again.unwrap_or_default();
             // What the host tells it after this is for the next life.
             if !self.forget() {
                 break;
             }
+            let again = self.limits.again.get(fails).copied().filter(|_| self.last.is_none());
+            fails += 1;
+            wait = again.unwrap_or_default();
             self.host.down(Down { why: Some(why), again: again.is_some() });
             if again.is_none() {
                 return;
@@ -249,10 +252,14 @@ impl Keeper {
         true
     }
 
-    /// Does nothing for a while. False: it is to stop.
+    /// Does nothing for a while, unless its process has ended. False: it is to stop.
     fn pause(&self, time: Duration) -> bool {
         let until = Instant::now() + time;
-        while !self.post.shared.stop.load(Relaxed) || self.post.shared.behind.load(Relaxed) {
+        let shared = &self.post.shared;
+        while !shared.stop.load(Relaxed) || shared.behind.load(Relaxed) {
+            if shared.ends.load(Relaxed) {
+                return true;
+            }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return true;
@@ -263,15 +270,16 @@ impl Keeper {
     }
 
     fn live(&mut self, number: u32, start: &[u8], started: &mut bool) -> Result<Finish, Wrong> {
+        self.post.shared.life.store(number, Relaxed);
         let mut life = Life::new(&self.code, &self.limits, number)?;
         let left = life.machine.start(start, &self.post.shared.stop);
         life.after(self, left)?;
         *started = true;
         loop {
-            if self.renew && self.last.is_none() && life.at_rest() {
+            if self.renew && self.last.is_none() && life.at_rest(&*self.host) {
                 return Ok(Finish::Renew);
             }
-            if self.last.is_some() && life.is_through() {
+            if self.last.is_some_and(|until| Instant::now() >= until || life.is_through()) {
                 return Ok(Finish::Over);
             }
             let Some(mail) = self.next(life.is_busy(&self.limits))? else {
@@ -395,6 +403,6 @@ impl Credit {
         self.left =
             self.left.saturating_add(earned).min(Credit::most(steady)).saturating_sub(work as i64);
         let owes = self.left.min(0).unsigned_abs();
-        Duration::from_secs_f64((owes as f64 / steady.max(1) as f64).min(1.0))
+        Duration::from_secs_f64((owes as f64 / steady.max(1) as f64).min(60.0))
     }
 }

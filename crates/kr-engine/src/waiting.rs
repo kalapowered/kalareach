@@ -8,6 +8,8 @@ use crate::cut;
 /// A line whose strings are cut can be this long before that. A longer one is passed over, so that
 /// one line can't fill the memory.
 const LONGEST: usize = 64 << 20;
+/// So many lines come at once: the place of each one is told too, which can be more than the line.
+const LINES: usize = 10_000;
 /// Room that is kept while nothing waits.
 const KEPT: usize = 1 << 20;
 
@@ -121,7 +123,7 @@ impl Waiting {
     /// behind each other in the stream, so it ends before one that is too long.
     fn lines(&mut self, most: usize, starts: &mut Vec<u64>, to: &mut Vec<u8>) -> usize {
         let mut taken = 0;
-        while taken < self.bytes.len() {
+        while taken < self.bytes.len() && starts.len() < LINES {
             let rest = &self.bytes[taken..];
             let end = rest.iter().position(|&byte| byte == b'\n').map(|end| end + 1);
             // The last line of all needs no end.
@@ -166,5 +168,15 @@ mod tests {
         let (piece, lines) = waiting.take(100, true);
         assert_eq!((piece.at, lines), (3 + 22, b"cdef\n".to_vec()));
         assert!(!waiting.enough(true));
+    }
+
+    #[test]
+    fn many_short_lines_come_in_parts() {
+        let mut waiting = Waiting::new(0, Some(100));
+        waiting.add(&b"0\n".repeat(LINES + 5));
+        let (piece, lines) = waiting.take(1 << 20, true);
+        assert_eq!((piece.starts.len(), lines.len()), (LINES, LINES * 2));
+        let (piece, _) = waiting.take(1 << 20, true);
+        assert_eq!((piece.at, piece.starts.len()), (LINES as u64 * 2, 5));
     }
 }

@@ -7,7 +7,7 @@ use crate::api::{self, Error, Event, Http, On, Reply, Request, Want};
 use crate::code::{Code, Left, Machine};
 use crate::files::{self, Failed, May, failed};
 use crate::http;
-use crate::instance::Keeper;
+use crate::instance::{Host, Keeper};
 use crate::mail::{Asked, Given, Shared, Wish};
 use crate::processes;
 use crate::streams::{Grows, Source, Stream};
@@ -15,6 +15,7 @@ use crate::{Limits, Wrong};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{AbortHandle, spawn_blocking};
@@ -24,6 +25,7 @@ use tokio::time::{sleep, timeout};
 const DISK: Duration = Duration::from_secs(10);
 /// Looks at the disk, and requests over HTTP, that a plugin has at the same time.
 const AT_ONCE: usize = 16;
+const MANY: &str = "too many streams are open";
 /// A look at the disk that takes longer counts as this much work.
 const COUNTS: Duration = Duration::from_millis(200);
 
@@ -52,11 +54,15 @@ struct Open {
     what: What,
     /// The bytes that came with it.
     bytes: usize,
+    /// It was given up, and its bytes are still here.
+    unwanted: bool,
 }
 
 enum What {
     /// It can be given up.
     Task(AbortHandle),
+    /// The same, and it opens a stream.
+    Opens(AbortHandle),
     /// The same, and nobody else waits for it.
     Sleep(AbortHandle),
     Next(Takes, AbortHandle),
@@ -97,8 +103,11 @@ impl Drop for Life {
 
 impl What {
     fn give_up(&self) {
-        if let What::Task(task) | What::Sleep(task) | What::Next(_, task) = self {
-            task.abort();
+        match self {
+            What::Task(task) | What::Opens(task) | What::Sleep(task) | What::Next(_, task) => {
+                task.abort();
+            }
+            What::Sent | What::Host => {}
         }
     }
 }
@@ -119,8 +128,10 @@ impl Life {
     }
 
     /// Nobody waits for it, and it waits for nothing but time and streams.
-    pub fn at_rest(&self) -> bool {
+    pub fn at_rest(&mut self, host: &dyn Host) -> bool {
         let rests = |open: &Open| matches!(open.what, What::Sleep(_) | What::Next(..));
+        // It may never say what came of one that is over.
+        self.wishes.retain(|wish| host.lasts(&wish.on()));
         self.wishes.is_empty() && self.open.values().all(rests)
     }
 
@@ -158,15 +169,21 @@ impl Life {
         given: Given,
     ) -> Result<Option<Next>, Wrong> {
         let Some(open) = self.open.get(&id) else { return Ok(None) };
+        if open.unwanted {
+            self.open.remove(&id);
+            return Ok(None);
+        }
         let (reply, tail, room) = match given {
             Given::Reply(_, tail, _) if tail.len() > keeper.limits.message() => {
                 let words = "the answer is too long".to_owned();
                 (Reply::Failed { error: Error::TooLarge, words }, Vec::new(), None)
             }
             Given::Reply(reply, tail, room) => (reply, tail, room),
-            Given::Stream(..) if self.streams.len() >= keeper.limits.streams => {
-                let words = "too many streams are open".to_owned();
-                (Reply::Failed { error: Error::NotAllowed, words }, Vec::new(), None)
+            // One of the host's: ours were counted before they were opened.
+            Given::Stream(..)
+                if matches!(open.what, What::Host) && self.streams() >= keeper.limits.streams =>
+            {
+                (Reply::Failed { error: Error::NotAllowed, words: MANY.into() }, Vec::new(), None)
             }
             Given::Stream(stream, status) => {
                 let number = self.next;
@@ -179,12 +196,6 @@ impl Life {
                 let What::Next(takes, _) = open.what else { return Ok(None) };
                 let Some(stream) = stream.upgrade() else { return Ok(None) };
                 let (piece, bytes) = stream.take(takes.most, takes.lines);
-                if bytes.is_empty() && !piece.over && !piece.again && !takes.now {
-                    // Another request took it first.
-                    let what = self.next(keeper, id, &stream, takes);
-                    self.open.insert(id, Open { what, bytes: 0 });
-                    return Ok(None);
-                }
                 (Reply::Piece(piece), bytes, None)
             }
         };
@@ -200,11 +211,17 @@ impl Life {
         };
         let want = api::unpack::<Request>(message).map_or(Want::Unknown, |(asked, _)| asked.want);
         if let Want::Cancel { id } = want {
-            if let Some(open) = self.open.remove(&id) {
-                open.what.give_up();
-                if let What::Host = open.what {
-                    keeper.host.cancelled(id);
+            match self.open.get_mut(&id) {
+                // They wait to be sent, whoever wants to hear of it.
+                Some(Open { what: What::Sent, bytes: 1.., unwanted }) => *unwanted = true,
+                Some(_) => {
+                    let open = self.open.remove(&id);
+                    open.iter().for_each(|open| open.what.give_up());
+                    if let Some(Open { what: What::Host, .. }) = open {
+                        keeper.host.cancelled(id);
+                    }
                 }
+                None => {}
             }
             return Ok(());
         }
@@ -217,7 +234,7 @@ impl Life {
         }
         let bytes = tail.len();
         let what = self.begin(keeper, id, want, tail.to_vec());
-        self.open.insert(id, Open { what, bytes });
+        self.open.insert(id, Open { what, bytes, unwanted: false });
         Ok(())
     }
 
@@ -233,6 +250,10 @@ impl Life {
                 What::Sleep(keeper.runtime.spawn(done).abort_handle())
             }
             Want::Next { of, most, lines, now } => match self.streams.get(&of).cloned() {
+                Some(_) if self.takes_from(of) => {
+                    asked.failed(Error::NotAllowed, "it already waits for this stream");
+                    What::Sent
+                }
                 Some(stream) => {
                     asked.forget();
                     let most = (most as usize).min(keeper.limits.message());
@@ -252,9 +273,10 @@ impl Life {
             }
             Want::Close { of } => {
                 self.streams.remove(&of);
-                for (&other, open) in &self.open {
+                for (&other, open) in &mut self.open {
                     if matches!(&open.what, What::Next(takes, _) if takes.of == of) {
                         open.what.give_up();
+                        open.what = What::Sent;
                         let next = Asked::by(keeper.post.clone(), self.number, other);
                         next.failed(Error::Gone, "the stream is closed");
                     }
@@ -265,7 +287,7 @@ impl Life {
             Want::Read { path, from, most } => {
                 let (all, limit) = (self.room.clone(), keeper.limits.message() as u64);
                 let shared = keeper.post.shared.clone();
-                self.look(keeper, asked, async move |turn| {
+                What::Task(self.look(keeper, asked, async move |turn| {
                     let most = u64::from(most).min(limit);
                     let length = move || {
                         let path = may.read(&path)?;
@@ -278,7 +300,7 @@ impl Life {
                     let read = move || files::read(&path, from, length).map_err(|why| failed(&why));
                     let (bytes, reply) = disk(&shared, turn, read).await?;
                     Ok(Given::Reply(reply, bytes, room))
-                })
+                }))
             }
             Want::LineBefore { path, at, lines } => self.quick_look(keeper, asked, move || {
                 let at = files::line_before(&may.read(&path)?, at, lines);
@@ -290,13 +312,19 @@ impl Life {
             Want::List { path } => self.quick_look(keeper, asked, move || {
                 files::list(&may.read(&path)?).map_err(|why| failed(&why))
             }),
+            Want::Follow { .. } | Want::Run(_) | Want::HttpStream(_)
+                if self.streams() >= keeper.limits.streams =>
+            {
+                asked.failed(Error::NotAllowed, MANY);
+                What::Sent
+            }
             Want::Follow { path, from, every, cut } => {
                 let shared = keeper.post.shared.clone();
-                self.look(keeper, asked, async move |turn| {
+                What::Opens(self.look(keeper, asked, async move |turn| {
                     let path = disk(&shared, turn, move || may.read(&path)).await?;
                     let source = Source::Grows(Grows::new(path, from, every, cut));
                     Ok(Given::Stream(Arc::new(Stream::of(source, None)), 0))
-                })
+                }))
             }
             // Here and now, so that two of them are written in their order.
             Want::Write { name } => {
@@ -315,32 +343,37 @@ impl Life {
             }
             Want::Run(run) => {
                 let shared = keeper.post.shared.clone();
-                self.look(keeper, asked, async move |turn| {
-                    let start = move || processes::start(&may, &run, tail);
+                What::Opens(self.look(keeper, asked, async move |turn| {
+                    // A look at the disk can end long after nobody waits for it any more.
+                    let waits = Arc::new(());
+                    let still = Arc::downgrade(&waits);
+                    let still = move || still.strong_count() > 0;
+                    let start = move || processes::start(&may, &run, tail, still);
                     let stream = disk(&shared, turn, start).await?;
+                    drop(waits);
                     Ok(Given::Stream(Arc::new(stream), 0))
-                })
+                }))
             }
             Want::Http(http) => {
                 let (all, most) = (self.room.clone(), keeper.limits.message());
                 let lasts = lasts(keeper, http.on.clone());
-                self.http(keeper, asked, async move {
-                    let (within, cut) = (http::within(&http), http.cut);
-                    let answer = local(&may, http, tail, lasts).await?;
+                What::Task(self.http(keeper, asked, http::within(&http), async move |until| {
+                    let cut = http.cut;
+                    let answer = local(&may, http, tail, lasts, until).await?;
                     let (status, headers) = (answer.status().as_u16(), http::headers(&answer));
-                    let (body, room) = http::body(answer, within, cut, most, &all).await?;
+                    let (body, room) = http::body(answer, until, cut, most, &all).await?;
                     Ok(Given::Reply(Reply::Http { status, headers }, body, room))
-                })
+                }))
             }
             Want::HttpStream(http) => {
                 let lasts = lasts(keeper, http.on.clone());
-                self.http(keeper, asked, async move {
+                What::Opens(self.http(keeper, asked, http::within(&http), async move |until| {
                     let cut = http.cut;
-                    let answer = local(&may, http, tail, lasts).await?;
+                    let answer = local(&may, http, tail, lasts, until).await?;
                     let status = answer.status().as_u16();
                     let stream = Stream::of(Source::Http(answer, cut), None);
                     Ok(Given::Stream(Arc::new(stream), status))
-                })
+                }))
             }
             Want::Unknown => {
                 asked.failed(Error::NotAllowed, "kr doesn't know this request");
@@ -360,6 +393,18 @@ impl Life {
         }
     }
 
+    /// Whether it waits for something from this stream.
+    fn takes_from(&self, stream: u64) -> bool {
+        let is = |open: &Open| matches!(&open.what, What::Next(takes, _) if takes.of == stream);
+        self.open.values().any(is)
+    }
+
+    /// Streams that are open or about to be.
+    fn streams(&self) -> usize {
+        let opens = self.open.values().filter(|open| matches!(open.what, What::Opens(_)));
+        self.streams.len() + opens.count()
+    }
+
     fn next(&self, keeper: &Keeper, id: u64, stream: &Arc<Stream>, takes: Takes) -> What {
         let (stream, post, life) = (stream.clone(), keeper.post.clone(), self.number);
         let ready = async move {
@@ -377,10 +422,10 @@ impl Life {
         look: impl FnOnce() -> Result<Reply, Failed> + Send + 'static,
     ) -> What {
         let shared = keeper.post.shared.clone();
-        self.look(keeper, asked, async move |turn| {
+        What::Task(self.look(keeper, asked, async move |turn| {
             let reply = disk(&shared, turn, look).await?;
             Ok(Given::Reply(reply, Vec::new(), None))
-        })
+        }))
     }
 
     fn look<Looks: Future<Output = Result<Given, Failed>> + Send + 'static>(
@@ -388,18 +433,20 @@ impl Life {
         keeper: &Keeper,
         asked: Asked,
         look: impl FnOnce(Turn) -> Looks + Send + 'static,
-    ) -> What {
-        limited(keeper, asked, &self.looks, look)
+    ) -> AbortHandle {
+        limited(keeper, asked, &self.looks, (DISK, Error::TimedOut), look)
     }
 
-    fn http(
+    /// The time counts from when it has its turn.
+    fn http<Asks: Future<Output = Result<Given, Failed>> + Send + 'static>(
         &self,
         keeper: &Keeper,
         asked: Asked,
-        http: impl Future<Output = Result<Given, Failed>> + Send + 'static,
-    ) -> What {
-        limited(keeper, asked, &self.asks, async move |turn| {
-            let answer = http.await;
+        within: Duration,
+        http: impl FnOnce(tokio::time::Instant) -> Asks + Send + 'static,
+    ) -> AbortHandle {
+        limited(keeper, asked, &self.asks, (within, Error::NotSent), async move |turn| {
+            let answer = http(tokio::time::Instant::now() + within).await;
             drop(turn);
             answer
         })
@@ -409,22 +456,32 @@ impl Life {
 /// One of the places for those that go on at the same time.
 type Turn = Arc<OwnedSemaphorePermit>;
 
-/// Only some at the same time.
+/// Only some at the same time, in the order in which they were asked for. One that waits longer than
+/// this for its turn fails so.
 fn limited<Works: Future<Output = Result<Given, Failed>> + Send + 'static>(
     keeper: &Keeper,
     mut asked: Asked,
     turns: &Arc<Semaphore>,
+    (most, error): (Duration, Error),
     work: impl FnOnce(Turn) -> Works + Send + 'static,
-) -> What {
-    let turns = turns.clone();
+) -> AbortHandle {
+    let mut turn = Box::pin(turns.clone().acquire_owned());
+    // It stands in line from here on, whenever its task begins.
+    let first = turn.as_mut().poll(&mut Context::from_waker(Waker::noop()));
     let task = async move {
-        let Ok(turn) = turns.acquire_owned().await else { return };
+        let turn = match first {
+            Poll::Ready(turn) => Ok(turn),
+            Poll::Pending => timeout(most, turn).await,
+        };
+        let Ok(Ok(turn)) = turn else {
+            return asked.failed(error, "those before it take too long");
+        };
         match work(Arc::new(turn)).await {
             Ok(given) => asked.give(given),
             Err((error, words)) => asked.failed(error, words),
         }
     };
-    What::Task(keeper.runtime.spawn(task).abort_handle())
+    keeper.runtime.spawn(task).abort_handle()
 }
 
 /// Room for what was read and that the plugin doesn't have yet.
@@ -465,9 +522,10 @@ async fn local(
     http: Http,
     tail: Vec<u8>,
     lasts: Lasts,
+    until: tokio::time::Instant,
 ) -> Result<reqwest::Response, Failed> {
     match &may.http {
-        Some(local) => local.send(http, tail, lasts).await,
+        Some(local) => local.send(http, tail, lasts, until).await,
         None => Err((Error::NotAllowed, "it may use no HTTP".into())),
     }
 }

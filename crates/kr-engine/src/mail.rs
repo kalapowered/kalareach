@@ -3,9 +3,9 @@
 //! The way into a plugin that runs: what it is told, and the answers to what it asked for. Nobody
 //! who sends something here ever waits.
 
-use crate::api::{self, Error, Event, Reply, Screen};
+use crate::api::{self, Error, Event, On, Reply, Screen};
 use crate::streams::Stream;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::OwnedSemaphorePermit;
@@ -26,6 +26,11 @@ pub struct Shared {
     pub stop: AtomicBool,
     /// It is stopped because it doesn't keep up.
     pub behind: AtomicBool,
+    /// Its process has ended.
+    pub ends: AtomicBool,
+    /// The number of the life that runs. Nobody hears an answer for another one, and what comes with
+    /// it, such as a program, ends at once.
+    pub life: AtomicU32,
     /// Events that wait for it, their bytes, and how many it may have.
     messages: AtomicUsize,
     bytes: AtomicUsize,
@@ -65,6 +70,15 @@ pub enum Wish {
     Answer(String),
 }
 
+impl Wish {
+    pub fn on(&self) -> On {
+        match self {
+            Wish::Person(person) => On::Person { person: *person },
+            Wish::Answer(ask) => On::Answer { ask: ask.clone() },
+        }
+    }
+}
+
 /// An answer.
 pub enum Given {
     /// The room that it takes is free again once the plugin has it.
@@ -76,7 +90,9 @@ pub enum Given {
 
 impl Post {
     pub fn answer(&self, life: u32, id: u64, given: Given) {
-        let _ = self.mail.send(Mail::Answer { life, id, given });
+        if self.shared.life.load(Relaxed) == life {
+            let _ = self.mail.send(Mail::Answer { life, id, given });
+        }
     }
 
     /// Tells it something, and notes when too much waits. False: it is too long.

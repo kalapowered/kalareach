@@ -5,11 +5,13 @@
 
 #![allow(dead_code)]
 
-use kr_engine::api::{self, Event, Hook, Host as HostInfo, On, Os, Reply, Role, Start, Want};
+use kr_engine::api::{
+    self, Error, Event, Hook, Host as HostInfo, On, Os, Piece, Reply, Role, Start, Want,
+};
 use kr_engine::{Asked, Code, Down, Host, Instance, Level, Limits, Local, May};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -58,6 +60,8 @@ pub enum Heard {
 pub struct Kept {
     pub saved: Mutex<Vec<u8>>,
     pub asked: Mutex<Vec<Asked>>,
+    /// What person 1 wished for is over.
+    pub over: AtomicBool,
     starts: AtomicU32,
 }
 
@@ -123,7 +127,7 @@ impl Host for Notes {
     }
 
     fn lasts(&self, on: &On) -> bool {
-        *on == On::Person { person: 1 }
+        *on == On::Person { person: 1 } && !self.kept.over.load(Ordering::Relaxed)
     }
 
     fn log(&self, level: Level, line: String) {
@@ -298,6 +302,39 @@ impl Plugin {
     /// The path of a file that it may read.
     pub fn theirs(&self, name: &str) -> String {
         self.folder.join("theirs").join(name).to_str().unwrap().to_owned()
+    }
+}
+
+pub fn failed(reply: &Reply) -> Error {
+    match reply {
+        Reply::Failed { error, .. } => *error,
+        other => panic!("{other:?} is no failure"),
+    }
+}
+
+pub fn stream(reply: &Reply) -> u64 {
+    match reply {
+        Reply::Stream { stream, .. } => *stream,
+        other => panic!("{other:?} is no stream"),
+    }
+}
+
+pub fn next(plugin: &Plugin, of: u64, most: u32, lines: bool) -> (Piece, String) {
+    match plugin.get(Want::Next { of, most, lines, now: false }, &[]) {
+        (Reply::Piece(piece), bytes) => (piece, String::from_utf8(bytes).unwrap()),
+        (other, _) => panic!("{other:?} is no piece"),
+    }
+}
+
+/// All that comes until the end, and the exit code.
+pub fn all(plugin: &Plugin, of: u64) -> (String, Option<i32>) {
+    let mut text = String::new();
+    loop {
+        let (piece, more) = next(plugin, of, 1 << 20, false);
+        text += &more;
+        if piece.over {
+            return (text, piece.exit);
+        }
     }
 }
 

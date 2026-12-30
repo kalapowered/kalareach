@@ -208,15 +208,18 @@ pub fn write(own: &Path, name: &str, bytes: &[u8]) -> Result<(), Failed> {
     if others + bytes.len() as u64 > OWN {
         return Err((Error::TooLarge, "its folder is full".into()));
     }
+    let new = own.join(format!("{NEW}{}", std::process::id()));
     let whole = || -> io::Result<()> {
         private(own)?;
-        let new = own.join(format!("{NEW}{}", std::process::id()));
         let mut file = File::create(&new)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         std::fs::rename(&new, own.join(name))
     };
-    whole().map_err(|why| failed(&why))
+    whole().map_err(|why| {
+        let _ = std::fs::remove_file(&new);
+        failed(&why)
+    })
 }
 
 /// Takes one away. None there is as good.
