@@ -816,6 +816,16 @@ pub(super) struct Task {
     /// How many keys had gone in when that was answered. What came after them may stand at the
     /// prompt.
     keys_before: u64,
+    /// Something was typed into the terminal since the session began, so a program that runs before
+    /// the shell's first mark may be what that started.
+    fed: bool,
+    /// The person has seen what is there in place of the shell's first prompt, and sent a line for it.
+    looked: bool,
+    /// The shell whose start file was looked at for our lines, and whether they are there, so that
+    /// it says when it is at its prompt. A start file can end in another shell.
+    our_lines: Option<(Shell, bool)>,
+    /// When lines that wait for the first prompt wait for the person instead, unless it has come.
+    asks_to_look: Option<Instant>,
     /// A program that takes seconds to start, was typed here and hasn't come to the front yet, and
     /// until when that is waited for.
     due: Option<(Arc<Plugin>, Instant)>,
@@ -962,6 +972,10 @@ impl Task {
             waited: None,
             asks_first: None,
             keys_before: 0,
+            fed,
+            looked: false,
+            our_lines: None,
+            asks_to_look: None,
             due: None,
             last_output: now,
             look: Some(now),
@@ -1014,6 +1028,7 @@ impl Task {
             if let Front::Shell(shell) = &mut self.shell {
                 // Its name is said from the first word on.
                 shell.runs_in(info.shell);
+                shell.started_as(&info.started_as);
             }
             // A question may have been open before this task came, whoever typed before that.
             self.question.over();
@@ -1184,10 +1199,9 @@ impl Task {
         self.waits.printed();
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.
-        let followed =
-            self.over.as_ref().map(|it| matches!(it, Front::Plugin(plugin) if !plugin.is_plain()));
-        self.shell.under(self.is_agent(), followed);
-        let another = self.draws_another();
+        let followed = self.over.is_some().then(|| self.is_followed());
+        self.shell.under(self.is_followed() || self.unfollowed(), followed);
+        let another = self.draws_another(false);
         if let Some(over) = &mut self.over {
             match another {
                 true => over.shown(&self.cx, &self.view),

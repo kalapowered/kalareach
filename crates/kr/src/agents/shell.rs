@@ -60,6 +60,8 @@ pub struct Shell {
     asking: Option<typing::Asking>,
     /// The session's own shell. Once it is known.
     own: Option<shells::Shell>,
+    /// The one that the session was started with, whatever its start file has made of it.
+    first: Option<shells::Shell>,
     /// By now a shell with our lines would have printed a mark.
     overdue: bool,
     /// It isn't at its first prompt yet, so a line waits for that.
@@ -167,6 +169,11 @@ impl Shell {
         self.own.as_ref()
     }
 
+    /// The program that the session was started with.
+    pub fn started_as(&mut self, program: &str) {
+        self.first = shells::Shell::called(plugins::command_name(program));
+    }
+
     /// `process` is the shell that runs in this session.
     pub fn runs_in(&mut self, process: u32) {
         // Also what that shell has turned into since, as after `exec fish`.
@@ -186,6 +193,11 @@ impl Shell {
     /// What the shell said about the line that it didn't run.
     fn refused(&self, line: &Unrun) -> Option<String> {
         line.reads.refused(&line.said.text())
+    }
+
+    /// The command that runs has taken the keyboard, so what a phone sends is for it.
+    pub fn is_open(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| run.command().interactive)
     }
 
     /// Said before the output that an agent in front of the shell prints. `followed`: whether the
@@ -332,7 +344,8 @@ impl Shell {
         let from = shells::Shell::reading(from);
         if !inner {
             // A new session is one with the person's own shell, and another one's mean nothing there.
-            if from == shells::Shell::login() {
+            // Its start file may end in another shell, as `exec fish` does, and then it is that one's.
+            if *self.first.as_ref().unwrap_or(&from) == shells::Shell::login() {
                 cx.offer_aliases(aliases.clone());
             }
         } else if Some(&from) == self.own.as_ref() {

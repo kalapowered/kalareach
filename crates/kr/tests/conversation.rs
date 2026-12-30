@@ -4162,6 +4162,27 @@ async fn lines_go_on_waiting_when_the_main_process_starts_again() {
     }
 }
 
+/// The person's start file ends in another shell, whose aliases are then what a new session can start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_that_turns_into_another_offers_its_aliases() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let login = kr_hold::user().expect("an account").shell;
+    let (file, next) = match login.file_name().and_then(|name| name.to_str()) {
+        Some("fish") => (".config/fish/config.fish", "bash"),
+        Some("zsh") => (".zshrc", "fish"),
+        _ => (".bashrc", "fish"),
+    };
+    let file = machine.home.join(file);
+    let lines = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{lines}\nexec {next}\n")).unwrap();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let offered =
+        || shell.phone.cards.lock().unwrap()[0].apps.iter().any(|app| app.id == "alias/greet");
+    wait("the alias", || offered().then_some(())).await;
+}
+
 /// A line is deleted, or held by a Stop, and then the main process is killed. The command before it
 /// goes on, and nothing comes behind it.
 #[tokio::test(flavor = "multi_thread")]

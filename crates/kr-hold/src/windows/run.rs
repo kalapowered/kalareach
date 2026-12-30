@@ -83,6 +83,7 @@ fn hold(start: Start) -> io::Result<()> {
         session: start.session.clone(),
         version: crate::VERSION.into(),
         shell: pid,
+        started_as: start.shell.to_string_lossy().into_owned(),
         tty: String::new(),
         started: holder::now(),
         from_window: start.from_window,

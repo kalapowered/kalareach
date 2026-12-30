@@ -238,6 +238,9 @@ pub struct Info {
     pub session: String,
     pub holder: u32,
     pub shell: u32,
+    /// The program that was started as its shell, which may have turned into another one since.
+    /// Empty from an earlier version.
+    pub started_as: String,
     /// The process group in front of the terminal. Zero if the system doesn't say.
     pub front: u32,
     /// Milliseconds since 1970.
