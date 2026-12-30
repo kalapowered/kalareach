@@ -103,7 +103,8 @@ class Handover:
                 continue
             if "error" in one or "Failure" in str(one.get("unsent")):
                 return f"the phone: {str(one.get('error') or one['unsent'])[-120:]}"
-            if "unsent" in one:
+            # Without a picture of the terminal, a phone still has what was typed into it.
+            if "unsent" in one or one.get("terminal") == "":
                 return STILL
         for row in self.of.rows():
             if row["is"] == "said" and f"echo {number} " in row["text"]:
