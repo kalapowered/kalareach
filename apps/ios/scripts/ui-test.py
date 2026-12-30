@@ -98,7 +98,7 @@ def desk(kr, results):
         except subprocess.TimeoutExpired:
             running.kill()
         for log in glob.glob(os.path.join(DESK, "**", "*.log"), recursive=True):
-            shutil.copy(log, os.path.join(results, "kr-" + os.path.basename(log)))
+            shutil.copy(log, results)
 
 
 def outcome(bundle):
@@ -124,6 +124,8 @@ def pictures(bundle, results):
             tests = json.load(file)
         for one in (one for test in tests for one in test["attachments"]):
             name = re.sub(r"_\d+_[0-9A-F-]{36}(?=\.|$)", "", one["suggestedHumanReadableName"]).replace("/", "-")
+            if name.startswith("Synthesized Event"):
+                continue
             stem, kind = os.path.splitext(name)
             again = 1
             while os.path.exists(os.path.join(results, name)):
