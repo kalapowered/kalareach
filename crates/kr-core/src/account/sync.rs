@@ -11,7 +11,7 @@ use crate::model::{Record, now};
 use crate::push;
 use crate::shared::Shared;
 use crate::trouble::Trouble;
-use kr_net::iroh::{Endpoint, EndpointId};
+use kr_net::iroh::EndpointId;
 use kr_net::{
     AccountError, Accounts, CLOCKS, CanGetIn, Listed, address, ask_to_look, grant_is_sound,
     plain_name, removal_is_sound, show_grant, sign_grant, sign_removal,
@@ -113,7 +113,7 @@ pub(crate) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
     if lock(&shared.account.written).unwanted {
         return super::sign_everybody_out(shared).await;
     }
-    let (endpoint, server) = server(shared).await?;
+    let (_endpoint, server) = server(shared).await?;
     let mut news = say(shared, &server, &signed).await;
     let name = plain_name(&shared.setup.phone, "Phone");
     let listing = match server.list(shared.net.key(), &signed.at, &name).await {
@@ -172,7 +172,7 @@ pub(crate) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
         let there = shared.clone();
         send(&there);
     }
-    take(shared, &endpoint, &listing.grants).await;
+    take(shared, &listing.grants).await;
     give(shared, &server, &signed).await;
     Ok(())
 }
@@ -663,7 +663,7 @@ async fn give(shared: &Shared, server: &Accounts, signed: &Signed) {
 }
 
 /// Goes to the computers that a phone of this one's signed it into, and shows them the grant.
-pub(super) async fn take(shared: &Arc<Shared>, endpoint: &Endpoint, grants: &[Grant]) {
+pub(super) async fn take(shared: &Arc<Shared>, grants: &[Grant]) {
     let Some(signed) = shared.account.signed() else { return };
     let me = shared.net.key().public().to_string();
     let mut wanted: Vec<&Grant> = Vec::new();
@@ -686,15 +686,24 @@ pub(super) async fn take(shared: &Arc<Shared>, endpoint: &Endpoint, grants: &[Gr
     // A computer may turn one approval down and take another, so each is tried until one works.
     for grant in wanted {
         if shared.model().machine(&grant.computer).is_none() {
-            show(shared, endpoint, grant).await;
+            show(shared, grant).await;
         }
     }
 }
 
-async fn show(shared: &Arc<Shared>, endpoint: &Endpoint, grant: &Grant) -> Option<()> {
+async fn show(shared: &Arc<Shared>, grant: &Grant) -> Option<()> {
     let computer: EndpointId = grant.computer.parse().ok()?;
-    let connection = timeout(STEP, endpoint.connect(address(computer), JOIN_ALPN)).await;
-    let connection = connection.ok()?.ok()?;
+    // The endpoint closes when nobody has it any more, so it is kept until the answer is there.
+    let (_endpoint, connection) = loop {
+        let endpoint = shared.net.endpoint().await.ok()?;
+        tokio::select! {
+            connection = timeout(STEP, endpoint.connect(address(computer), JOIN_ALPN)) => {
+                break (endpoint, connection.ok()?.ok()?);
+            }
+            // Again from the new one.
+            () = shared.net.renewed(&endpoint) => {}
+        }
+    };
     let answer = timeout(STEP * 2, show_grant(&connection, grant.clone())).await;
     connection.close(0u32.into(), b"");
     let (pairing, name) = answer.ok()?.ok()?;
@@ -756,10 +765,10 @@ mod tests {
             let shared = shared.clone();
             async move { look(&shared, &off).await }
         });
-        sleep(Duration::from_millis(500)).await;
+        sleep(Duration::from_millis(1200)).await;
 
         // The network changes while the dial waits for the computer.
-        shared.net.changed().await;
+        shared.net.moved();
         shared.net.renew().await;
         assert_ne!(*shared.net.renewals().borrow(), old.number(), "the old endpoint stayed");
         // The dial lets go of the old one, which would otherwise go back to the relay, and goes on.

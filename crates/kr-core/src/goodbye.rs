@@ -36,10 +36,17 @@ pub(crate) async fn say(shared: Arc<Shared>, machine: String, pairing: String) {
         if let Ok(endpoint) = shared.net.endpoint().await {
             let deadline = Instant::now() + TRY;
             let leave = request.clone();
-            match deliver(&endpoint, id, "the computer", &hello, leave, None, deadline).await {
-                // It heard, or doesn't know this phone anyway.
-                Ok(()) | Err(Trouble::NotPaired { .. }) => return shared.left(&machine, &pairing),
-                Err(_) => {}
+            let said = deliver(&endpoint, id, "the computer", &hello, leave, None, deadline);
+            tokio::select! {
+                said = said => match said {
+                    // It heard, or doesn't know this phone anyway.
+                    Ok(()) | Err(Trouble::NotPaired { .. }) => {
+                        return shared.left(&machine, &pairing);
+                    }
+                    Err(_) => {}
+                },
+                // The network changed: again at once, from the new endpoint.
+                () = shared.net.renewed(&endpoint) => continue,
             }
         }
         tokio::select! {

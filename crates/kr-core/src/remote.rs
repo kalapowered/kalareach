@@ -6,7 +6,7 @@
 use crate::calls::{Calls, Done, Waiting};
 use crate::machines::MachineLink;
 use crate::model::now;
-use crate::net::Bound;
+use crate::net::{Bound, GROWN};
 use crate::shared::Shared;
 use crate::trouble::Trouble;
 use kr_net::iroh::endpoint::{Connection, SendStream};
@@ -239,6 +239,8 @@ impl Actor {
         self.shared.net.renew_unused().await;
         let mut renewals = self.shared.net.renewals();
         let began = Instant::now();
+        // Set by a change of the network that this try outlives.
+        let mut doubtful = None;
         let attempt = connect(self.shared.clone(), self.machine);
         tokio::pin!(attempt);
         loop {
@@ -255,7 +257,10 @@ impl Actor {
                     // What is being tried may be on a network that is gone.
                     Some(Tell::Moved) => {
                         self.changed = Instant::now();
-                        return Err(End::Restart);
+                        if self.shared.net.is_old() {
+                            return Err(End::Restart);
+                        }
+                        doubtful = Some(self.changed + GROWN);
                     }
                     tell => match self.offline(tell) {
                         Told::Gone => return Err(End::Forget),
@@ -267,6 +272,12 @@ impl Actor {
                         Told::Hurry | Told::Kept => {}
                     },
                 },
+                () = until(doubtful) => {
+                    doubtful = None;
+                    if self.shared.net.is_old() && self.shared.net.off_relay() {
+                        return Err(End::Restart);
+                    }
+                }
                 () = until(deadline) => self.expire(),
             }
         }

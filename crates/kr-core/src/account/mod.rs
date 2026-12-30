@@ -413,10 +413,10 @@ fn confirm_let_in(shared: &Arc<Shared>) {
     // The computers come by themselves: some may be off.
     let shared = shared.clone();
     shared.handle.clone().spawn(async move {
-        if let Ok(endpoint) = shared.net.endpoint().await {
+        {
             // Not beside a refresh, which takes them too.
             let _one = shared.account.one.lock().await;
-            sync::take(&shared, &endpoint, &let_in.grants).await;
+            sync::take(&shared, &let_in.grants).await;
         }
         let _ = sync::refresh(&shared).await;
     });

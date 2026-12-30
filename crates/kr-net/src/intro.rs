@@ -82,7 +82,7 @@ impl Intro {
             .tls_backend_preconfigured(endpoint.tls_config().clone())
             // Our server sends nobody elsewhere, so what it names is not asked.
             .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(SystemResolver)
+            .dns_resolver(SystemResolver::default())
             .timeout(TIMEOUT);
         let api = test_value("KR_TEST_API").unwrap_or_else(|| kr_brand::API.to_owned());
         // A server on this computer is never behind a proxy.

@@ -427,8 +427,9 @@ impl Fake {
         loop {
             let output = self.state.lock().unwrap().output[next..].to_vec();
             if !output.is_empty() {
-                let frame = Term::Output { offset: next as u64, bytes: output };
-                next = self.state.lock().unwrap().output.len().max(next);
+                let offset = next as u64;
+                next += output.len();
+                let frame = Term::Output { offset, bytes: output };
                 if send_term(&mut to, &frame).await.is_err() {
                     return;
                 }

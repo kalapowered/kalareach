@@ -3,7 +3,7 @@
 //! The one way to make an endpoint. Our relays and nothing else that is public: no address lookup,
 //! no published addresses, no other DNS servers. Direct paths and hole punching stay on.
 
-use crate::dns::SystemResolver;
+use crate::dns::{Retired, SystemResolver};
 use crate::relays::{map, relays};
 use iroh::dns::DnsResolver;
 use iroh::endpoint::{
@@ -34,8 +34,16 @@ pub async fn endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, Bind
     builder(key, accept).bind().await
 }
 
-/// The same without direct paths: it has no sockets of its own, so everything goes through the
-/// relay and nothing is ever sent to the local network.
+/// An endpoint of a phone, which makes a newer one when the network changes, and what keeps it from
+/// the relays from then on.
+pub async fn replaceable(key: SecretKey) -> Result<(Endpoint, Retired), BindError> {
+    let retired = Retired::default();
+    let resolver = DnsResolver::custom(SystemResolver(retired.clone()));
+    Ok((builder(key, &[]).dns_resolver(resolver).bind().await?, retired))
+}
+
+/// The same as [`endpoint`] without direct paths: it has no sockets of its own, so everything goes
+/// through the relay and nothing is ever sent to the local network.
 pub async fn relayed_endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, BindError> {
     builder(key, accept).clear_ip_transports().bind().await
 }
@@ -64,7 +72,7 @@ pub(crate) fn builder(key: SecretKey, accept: &[&[u8]]) -> Builder {
         .relay_mode(RelayMode::Custom(map(&relays)))
         // The older handshake can be replayed by a hostile relay to push a device off another one.
         .min_relay_protocol_version(RelayProtocolVersion::V3)
-        .dns_resolver(DnsResolver::custom(SystemResolver))
+        .dns_resolver(DnsResolver::custom(SystemResolver::default()))
         .transport_config(transport.build())
 }
 

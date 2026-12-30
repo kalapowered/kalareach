@@ -4,23 +4,35 @@
 //! the back. After a change of the network a connection that no longer replies is made anew on a
 //! new one: fresh sockets and a fresh line to the relay are there in a second, while the old ones
 //! can sit dead for many seconds. The relay knows only the newest endpoint of a key, so then every
-//! connection goes over to it, and an old one closes once nothing is connected on it. A computer
+//! connection goes over to it. An old one is kept from coming back to the relay, where it would
+//! take the new one's place, and closes once nothing is connected on it. A computer
 //! that is off says nothing about the endpoint: while another is connected, it is that one's
 //! replies that count.
 
 use crate::trouble::Trouble;
-use kr_net::iroh::{Endpoint, SecretKey};
+use kr_net::Retired;
+use kr_net::iroh::{Endpoint, SecretKey, Watcher};
 use std::ops::Deref;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as Lock, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard, watch};
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
+
+/// An endpoint this young stays when the network changes. An app hears what network it is on when it
+/// starts to listen, which is no change, and two endpoints that start together race for the relay:
+/// the older one may come last, and then the other hears nothing for seconds.
+const FRESH: Duration = Duration::from_secs(1);
+/// How long after such a change an endpoint has to be on its relay, which takes it three round
+/// trips. One that isn't was on a network that is gone.
+pub(crate) const GROWN: Duration = Duration::from_secs(2);
 
 pub(crate) struct Net {
     key: SecretKey,
-    endpoint: Mutex<Option<Held>>,
+    endpoint: Mutex<Option<Arc<Bound>>>,
+    /// Apart from the endpoint, which stays locked while it is made.
+    times: Lock<Times>,
     /// Read while something needs the endpoint from its start to its end.
     held: RwLock<()>,
     /// How many endpoints have given way to a newer one.
@@ -38,15 +50,18 @@ impl Drop for Connected {
     }
 }
 
-struct Held {
-    endpoint: Arc<Bound>,
-    /// The network has changed since it was made.
-    stale: bool,
+#[derive(Default)]
+struct Times {
+    /// When the endpoint was begun.
+    made: Option<Instant>,
+    /// When the network last changed, or the app came to the front.
+    moved: Option<Instant>,
 }
 
 /// An endpoint, which closes once nothing uses it any more.
 pub(crate) struct Bound {
     endpoint: Endpoint,
+    retired: Retired,
     runtime: Handle,
     /// What `renewals` said when it was made.
     number: u64,
@@ -77,8 +92,8 @@ impl Drop for Bound {
 impl Net {
     pub(crate) fn new(key: SecretKey) -> Net {
         let renewals = watch::Sender::new(0);
-        let lines = Arc::default();
-        Net { key, endpoint: Mutex::new(None), held: RwLock::new(()), renewals, lines }
+        let (times, lines) = Default::default();
+        Net { key, endpoint: Mutex::new(None), times, held: RwLock::new(()), renewals, lines }
     }
 
     /// Keeps the endpoint from being thrown away for as long as the result is held. Pairing does:
@@ -97,25 +112,51 @@ impl Net {
 
     pub(crate) async fn endpoint(&self) -> Result<Arc<Bound>, Trouble> {
         let mut held = self.endpoint.lock().await;
-        if let Some(held) = held.as_ref() {
-            return Ok(held.endpoint.clone());
+        if let Some(endpoint) = held.as_ref() {
+            return Ok(endpoint.clone());
         }
-        let endpoint = kr_net::endpoint(self.key.clone(), &[])
+        self.times().made = Some(Instant::now());
+        let (endpoint, retired) = kr_net::replaceable(self.key.clone())
             .await
             .map_err(|_| Trouble::here("This phone couldn't open a connection."))?;
         let number = *self.renewals.borrow();
-        let endpoint = Arc::new(Bound { endpoint, runtime: Handle::current(), number });
-        *held = Some(Held { endpoint: endpoint.clone(), stale: false });
+        let endpoint = Arc::new(Bound { endpoint, retired, runtime: Handle::current(), number });
+        *held = Some(endpoint.clone());
         Ok(endpoint)
     }
 
-    /// The network changed. On Android only the app hears of that, so the endpoint is told: it
-    /// then looks for its sockets, its relay and its paths again.
+    /// The network changed, or the app came to the front. This is noted before anybody is told, so
+    /// that an endpoint which is made because of it doesn't count as one from before.
+    pub(crate) fn moved(&self) {
+        self.times().moved = Some(Instant::now());
+    }
+
+    fn times(&self) -> MutexGuard<'_, Times> {
+        self.times.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the endpoint is from before a change of the network, as far as its age tells.
+    pub(crate) fn is_old(&self) -> bool {
+        let times = self.times();
+        times.made.zip(times.moved).is_some_and(|(made, moved)| {
+            moved > made + FRESH || (moved > made && made.elapsed() >= GROWN)
+        })
+    }
+
+    /// Whether the endpoint has chosen its relay and isn't connected to it. Where a network lets no
+    /// UDP through, choosing takes it seconds, and it connects to a computer all the same.
+    pub(crate) fn off_relay(&self) -> bool {
+        // Locked, it is only being made.
+        let Ok(endpoint) = self.endpoint.try_lock() else { return false };
+        let Some(endpoint) = endpoint.as_ref() else { return false };
+        let relays = endpoint.home_relay_status().get();
+        !relays.is_empty() && !relays.iter().any(|relay| relay.is_connected())
+    }
+
+    /// On Android only the app hears of a change, so the endpoint is told: it then looks for its
+    /// sockets, its relay and its paths again.
     pub(crate) async fn changed(&self) {
-        let endpoint = self.endpoint.lock().await.as_mut().map(|held| {
-            held.stale = true;
-            held.endpoint.clone()
-        });
+        let endpoint = self.endpoint.lock().await.clone();
         if let Some(endpoint) = endpoint {
             endpoint.network_change().await;
         }
@@ -129,17 +170,22 @@ impl Net {
     /// Before a computer is dialled: renews only while no other is connected. One that replies
     /// stays where it is, and one that doesn't renews for all of them.
     pub(crate) async fn renew_unused(&self) {
-        if self.lines.load(Ordering::SeqCst) == 0 {
+        if self.lines.load(Ordering::SeqCst) == 0 && self.is_old() {
             self.renew().await;
         }
     }
 
     /// Has the next use make a new endpoint, if the network changed since this one was made and
-    /// nothing holds it.
+    /// nothing holds it. For a connection that doesn't reply after a change, so its age is no matter.
     pub(crate) async fn renew(&self) {
+        let changed = |_: &mut Arc<Bound>| {
+            let times = self.times();
+            times.made.zip(times.moved).is_some_and(|(made, moved)| moved > made)
+        };
         if let Ok(_free) = self.held.try_write()
-            && self.endpoint.lock().await.take_if(|held| held.stale).is_some()
+            && let Some(old) = self.endpoint.lock().await.take_if(changed)
         {
+            old.retired.retire();
             self.renewals.send_modify(|renewals| *renewals += 1);
         }
     }
@@ -197,5 +243,20 @@ mod tests {
         assert!(timeout(soon, net.hold()).await.is_ok(), "an answer was kept out");
         drop(pairing);
         closing.await;
+    }
+
+    #[tokio::test]
+    async fn an_app_that_comes_to_the_front_makes_one_endpoint() {
+        let net = Net::new(SecretKey::generate());
+        net.moved();
+        let first = net.endpoint().await.expect("bound");
+        // The app hears what network it is on.
+        net.moved();
+        net.renew_unused().await;
+        assert!(Arc::ptr_eq(&first, &net.endpoint().await.expect("bound")), "it made another");
+        // It may have been a real change, so it isn't forgotten.
+        sleep(GROWN).await;
+        net.renew_unused().await;
+        assert!(!Arc::ptr_eq(&first, &net.endpoint().await.expect("bound")), "it kept an old one");
     }
 }

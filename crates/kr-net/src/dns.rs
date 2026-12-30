@@ -11,6 +11,8 @@ use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
@@ -22,7 +24,23 @@ const LATE: Duration = Duration::from_secs(1);
 static SECOND: Semaphore = Semaphore::const_new(8);
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct SystemResolver;
+pub(crate) struct SystemResolver(pub(crate) Retired);
+
+/// Keeps an endpoint from its relays once a newer one with the same key has its place. The relay
+/// knows only the one that came last, and an old one that has lost its connection would come back
+/// after the new one and leave that without a word.
+#[derive(Debug, Clone, Default)]
+pub struct Retired(Arc<AtomicBool>);
+
+impl Retired {
+    pub fn retire(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if self.0.load(Ordering::SeqCst) { Err(io::ErrorKind::NotConnected.into()) } else { Ok(()) }
+    }
+}
 
 type Lookup<T> = Pin<Box<dyn Future<Output = Result<BoxIter<T>, DnsError>> + Send>>;
 
@@ -52,8 +70,14 @@ async fn lookup(host: &str) -> io::Result<Vec<IpAddr>> {
     }
 }
 
-async fn addresses(host: String) -> Result<Vec<IpAddr>, DnsError> {
-    lookup(&host).await.map_err(|error| DnsError::from(n0_error::AnyError::from_std(error)))
+async fn addresses(host: String, retired: Retired) -> Result<Vec<IpAddr>, DnsError> {
+    let found = async {
+        retired.check()?;
+        let found = lookup(&host).await?;
+        retired.check()?;
+        Ok(found)
+    };
+    found.await.map_err(|error: io::Error| DnsError::from(n0_error::AnyError::from_std(error)))
 }
 
 /// The same for requests to our server.
@@ -69,8 +93,9 @@ impl reqwest::dns::Resolve for SystemResolver {
 
 impl Resolver for SystemResolver {
     fn lookup_ipv4(&self, host: String) -> Lookup<Ipv4Addr> {
+        let retired = self.0.clone();
         Box::pin(async move {
-            let found = addresses(host).await?.into_iter().filter_map(|ip| match ip {
+            let found = addresses(host, retired).await?.into_iter().filter_map(|ip| match ip {
                 IpAddr::V4(ip) => Some(ip),
                 IpAddr::V6(_) => None,
             });
@@ -79,8 +104,9 @@ impl Resolver for SystemResolver {
     }
 
     fn lookup_ipv6(&self, host: String) -> Lookup<Ipv6Addr> {
+        let retired = self.0.clone();
         Box::pin(async move {
-            let found = addresses(host).await?.into_iter().filter_map(|ip| match ip {
+            let found = addresses(host, retired).await?.into_iter().filter_map(|ip| match ip {
                 IpAddr::V6(ip) => Some(ip),
                 IpAddr::V4(_) => None,
             });
@@ -95,6 +121,20 @@ impl Resolver for SystemResolver {
     fn clear_cache(&self) {}
 
     fn reset(&self) -> Box<dyn Resolver> {
-        Box::new(Self)
+        Box::new(self.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_retired_endpoint_finds_nothing() {
+        let retired = Retired::default();
+        let resolver = SystemResolver(retired.clone()).reset();
+        assert!(resolver.lookup_ipv4("localhost".into()).await.is_ok());
+        retired.retire();
+        assert!(resolver.lookup_ipv4("localhost".into()).await.is_err());
     }
 }

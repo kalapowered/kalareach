@@ -141,6 +141,9 @@ impl Core {
 
     /// The app came to the front (connect to every machine) or went away (close cleanly).
     pub fn active(&self, active: bool) {
+        if active && !*self.shared.active.borrow() {
+            self.shared.net.moved();
+        }
         if self.shared.active.send_replace(active) == active {
             return;
         }
@@ -163,6 +166,7 @@ impl Core {
 
     /// Wi-Fi and mobile data changed places.
     pub fn network_changed(&self) {
+        self.shared.net.moved();
         self.changed_network.notify_one();
     }
 
