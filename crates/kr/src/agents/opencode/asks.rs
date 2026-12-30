@@ -64,7 +64,8 @@ pub fn permission(
     let does = || tool.map(|(name, input)| runs::does(name, input, works, folder));
     // All of it: the hub cuts what is too long, and says so beside Allow.
     let files = asked["metadata"]["files"].as_array().into_iter().flatten();
-    let mut diff: String = files.clone().filter_map(|file| file["patch"].as_str()).collect();
+    let mut diff: String =
+        files.clone().filter_map(|file| file["patch"].as_str()).map(hunked).collect();
     let mut changes = Files::default();
     // The files that the card names are said to lead elsewhere where they do.
     let full = |path: &str| resolved(path, works);
@@ -127,6 +128,8 @@ pub fn permission(
         // A file that changes without a patch, such as one that moves, is in none of the lines.
         changes.unshown =
             !patched.is_empty() && resources.iter().any(|path| !patched.contains(path));
+        // An empty file that goes has no line to say so.
+        changes.deleted = files.clone().filter(|file| file["status"] == "deleted").count();
         let named = files.filter_map(|file| file["file"].as_str()).map(full);
         changes.paths = resources.into_iter().chain(named).collect();
         changes.paths.sort();
@@ -166,6 +169,16 @@ pub fn permission(
         always: always(action, &list("save")),
     };
     (what, Wanted::Permission(changes))
+}
+
+/// An empty file that comes or goes has a patch without a hunk, whose two names would be counted
+/// as lines.
+fn hunked(patch: &str) -> String {
+    let mut patch = patch.to_owned();
+    if !patch.starts_with("@@") && !patch.contains("\n@@") {
+        patch.push_str("@@ -0,0 +0,0 @@\n");
+    }
+    patch
 }
 
 /// The yes that OpenCode remembers, in words that say all that it covers from then on.
@@ -483,6 +496,32 @@ mod tests {
         assert_eq!(detail, "/w/a.txt -> /w/.git/hooks/pre-commit");
         // The card says all of a plain move.
         assert!(!unsaid);
+    }
+
+    // As OpenCode 2.7.0 asks, its empty file in the project being "/w/empty2".
+    #[test]
+    fn an_empty_file_that_goes_is_said_to_be_deleted() {
+        let patch = |file: &str, lines: &str| {
+            format!("Index: /w/{file}\n{}\n--- /w/{file}\n+++ /w/{file}\n{lines}", "=".repeat(67))
+        };
+        let one = json!({ "file": "x1", "patch": patch("x1", "@@ -0,0 +1,1 @@\n+one\n"),
+            "status": "added", "additions": 1, "deletions": 0 });
+        let gone = json!({ "file": "empty2", "patch": patch("empty2", ""), "status": "deleted",
+            "additions": 0, "deletions": 0 });
+        let size = |resources: &[&str], files: Value| {
+            let asked = json!({ "action": "edit", "resources": resources, "save": ["*"],
+                "metadata": { "files": files } });
+            let (AskWhat::Permission { diff: Some(diff), .. }, Wanted::Permission(files)) =
+                permission(&asked, "/w", "/w", None)
+            else {
+                panic!("no change")
+            };
+            crate::change::size(&diff, &files)
+        };
+        assert_eq!(size(&["empty2"], json!([gone])), "No lines change, 1 file deleted");
+        assert_eq!(size(&["x1", "empty2"], json!([one, gone])), "1 line added, 1 file deleted");
+        let new = json!({ "file": "new", "patch": patch("new", ""), "status": "added" });
+        assert_eq!(size(&["new"], json!([new])), "No lines change");
     }
 
     #[test]
