@@ -87,7 +87,7 @@ We use iroh 1.x with two relay names of our own built in, but no public relays o
 
 Each computer has a single connection to the phone, with a stream for each type of traffic: control (JSON messages), a terminal, an upload, a download, a forwarded port. Types live in `crates/kr-wire`. Messages only gain fields; unrecognized fields are ignored. A new `kr` can talk to both the store version of the app and the previous one, regardless of how many versions of `kr` have been released in the meantime.
 
-A `localhost:5173` link inside a session is opened in the app, which listens on the phone for that port and proxies connections to the computer.
+A `localhost:5173` link inside a session is opened in the app, which listens on the phone for that port and proxies connections to the computer. On Android, other localhost ports that the page asks for reach the computer too. On the iPhone they are blocked; the app offers the one asked for and opens one that the page goes to.
 
 ## Plugins
 

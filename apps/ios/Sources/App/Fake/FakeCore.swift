@@ -249,7 +249,11 @@ private final class FakeWebApp: WebApp, @unchecked Sendable {
         let encoded = page.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         return "data:text/html;charset=utf-8," + encoded
     }
-    override func cut() async -> Bool { false }
+    // Nothing ever breaks here.
+    override func cut() async -> Bool {
+        try? await Task.sleep(for: .seconds(86_400))
+        return false
+    }
     override func stop() {}
 }
 #endif
