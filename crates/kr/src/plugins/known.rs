@@ -5,7 +5,7 @@
 
 use super::args::{Args, hold, holds};
 use super::{Plugin, all, for_command, same};
-use crate::system::{Program, own_args, plain_name, program_meant, program_name};
+use crate::system::{Program, own_args, plain_name, program, program_meant, program_name};
 use kr_plugin_api::manifest::{Role, When};
 use std::path::Path;
 use std::sync::Arc;
@@ -22,7 +22,19 @@ enum Does {
 /// there.
 pub fn in_package(path: &str, name: &str) -> Option<Arc<Plugin>> {
     let path = path.replace('\\', "/");
-    by_another_name(&all(), name, |one| one.program.packages.iter().any(|part| path.contains(part)))
+    by_another_name(&all(), name, |one| {
+        one.program.packages.iter().any(|part| lies_in(&path, part))
+    })
+}
+
+/// Whether a path leads through these folders. `opencode-ai-tools` is no `opencode-ai`, and
+/// `codex@0.1.0` in a cache is `codex`.
+fn lies_in(path: &str, folders: &str) -> bool {
+    path.match_indices(folders).any(|(at, found)| {
+        let after = &path[at + found.len()..];
+        (at == 0 || path[..at].ends_with('/'))
+            && (after.is_empty() || found.ends_with('/') || after.starts_with(['/', '@']))
+    })
 }
 
 /// The command of the program that calls itself this.
@@ -95,10 +107,21 @@ pub fn around() -> Vec<Arc<Plugin>> {
     all().iter().filter(around).cloned().collect()
 }
 
+/// Such a program opens terminals that are left alone, and sets no variable in them.
+#[cfg(target_os = "linux")]
+pub fn is_parent(name: &str) -> bool {
+    all().iter().any(|one| one.program.parents.iter().any(|parent| parent == name))
+}
+
 /// The program that this process runs in a pane of, whose panes can outlive the session that they
 /// name, by its id.
 pub fn panes_of() -> Option<String> {
     Some(around().iter().find(|one| one.program.panes)?.id.clone())
+}
+
+/// Has shells of its own inside, so what is typed into it goes to a prompt.
+pub fn has_panes(name: &str) -> bool {
+    for_command(name).is_some_and(|one| one.program.panes)
 }
 
 /// Shows a page of something and waits for the person to leaf on or leave.
@@ -216,16 +239,14 @@ pub fn led_to(program: &Program) -> Option<String> {
 }
 
 /// What stands in front of a program's own arguments: nothing if this file is the program itself, and
-/// for `node --no-warnings codex.js` all that Node needs to run it. None if neither can be told, so
-/// that it isn't started again as something else.
-pub fn started_as<'a>(path: &str, args: &'a [String], id: &str) -> Option<&'a [String]> {
-    let is_it = |one: Option<Arc<Plugin>>| one.is_some_and(|one| one.id == id);
-    let exe = command_name(path);
-    if is_it(for_command(exe)) || is_it(in_package(path, exe)) {
-        return Some(&[]);
+/// for `node --no-warnings codex.js` all that Node needs to run it. None if the script can't be told,
+/// so that Node isn't started in its place.
+pub fn started_as<'a>(path: &str, args: &'a [String]) -> Option<&'a [String]> {
+    let rest = args.get(1..).unwrap_or_default();
+    match script_of(command_name(path), rest) {
+        Some(script) => rest.get(..=script.at?),
+        None => Some(&[]),
     }
-    let rest = args.get(1..)?;
-    rest.get(..=script_of(exe, rest)?.at?)
 }
 
 /// What a program does that runs scripts, with these arguments.
@@ -326,11 +347,11 @@ mod tests {
 
     #[test]
     fn a_program_starts_again_as_it_was_started() {
-        let as_codex = |path: &str, args: &str| {
+        let before = |path: &str, args: &str| {
             let args: Vec<String> = args.split(' ').map(str::to_owned).collect();
-            started_as(path, &args, "codex").map(|before| before.join(" "))
+            started_as(path, &args).map(|before| before.join(" "))
         };
-        for (path, args, before) in [
+        for (path, args, expected) in [
             ("/x/bin/codex", "codex resume", Some("")),
             (
                 "/usr/bin/node",
@@ -339,9 +360,10 @@ mod tests {
             ),
             ("/usr/bin/node", "node --no-warnings codex.js resume", Some("--no-warnings codex.js")),
             ("/usr/bin/node", "node -r ./hook.js codex.js", Some("-r ./hook.js codex.js")),
-            ("/usr/bin/git", "git commit", None),
+            ("/x/codex-aarch64-apple-darwin", "codex -m x", Some("")),
+            ("/usr/bin/node", "node", None),
         ] {
-            assert_eq!(as_codex(path, args).as_deref(), before, "{args}");
+            assert_eq!(before(path, args).as_deref(), expected, "{args}");
         }
     }
 

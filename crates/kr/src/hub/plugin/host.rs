@@ -6,8 +6,8 @@
 use super::{Follower, lock, wants};
 use crate::link::files_folder;
 use crate::plugins::{self, module};
-use crate::{paths, stand_in, system};
-use kr_engine::{Asked, Down, Instance, Level, Limits, May};
+use crate::{really, stand_in, system};
+use kr_engine::{Asked, Down, Instance, Level, May};
 use kr_plugin_api::manifest::Where;
 use kr_plugin_api::{Event, On, Program, Role, Start, Want};
 use std::collections::BTreeMap;
@@ -188,7 +188,7 @@ fn own_program(follower: &Follower) -> Option<kr_engine::Program> {
         let path = stand_in::real_program(&rules.command)?;
         return Some(kr_engine::Program { path, before: Vec::new(), lines });
     }
-    let before = plugins::started_as(&process.path, &process.args, &follower.module.id)?;
+    let before = plugins::started_as(&process.path, &process.args)?;
     let before = before.iter().map(OsString::from).collect();
     Some(kr_engine::Program { path: PathBuf::from(&process.path), before, lines })
 }
