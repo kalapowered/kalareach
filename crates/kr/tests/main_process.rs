@@ -1566,6 +1566,8 @@ fn an_answer_stands_below_its_message_however_quick_it_is() {
     until("the fourth begins", || texts() == ["Q1", "A1", "A2", "Q3", "A3", "A"]);
     claude.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Hi" }));
     piece(1, "");
+    // This hook doesn't wait until kr has it, and it has to be there before the reply is whole.
+    std::thread::sleep(Duration::from_millis(300));
     claude.write(&[wrote("a4", "A4"), asked("u5", "Q5")]);
     let all = ["Q1", "A1", "A2", "Q3", "A3", "A4", "Q5"];
     until("the fourth is whole", || texts() == all);
