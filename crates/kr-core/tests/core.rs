@@ -797,6 +797,30 @@ async fn a_phone_removed_at_the_computer_keeps_none_of_its_conversations() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_removal_heard_while_the_app_is_away_keeps_none_either() {
+    let fake = Fake::start().await;
+    let phone = paired("removed-away", &fake).await;
+    let kept = || {
+        let talks = std::fs::read_dir(format!("{}/talk", phone.folder)).into_iter().flatten();
+        talks.filter(|file| file.is_ok()).count()
+    };
+    let _talk =
+        phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    phone.say(&fake, "private");
+    wait("the item", || said(&phone.screen) == ["private"]).await;
+    wait("the conversation to be written down", || kept() == 1).await;
+
+    phone.core.active(false);
+    wait("idle", || phone.core.machines()[0].link != MachineLink::Connected).await;
+    fake.remove_phones();
+    // A button that goes over a connection of its own is what hears of it.
+    let refused = phone.core.remove_phone(fake.id.clone(), "another".into()).await;
+    assert!(matches!(refused, Err(Trouble::NotPaired { .. })), "{refused:?}");
+    assert_eq!(kept(), 0);
+    assert_eq!(phone.core.machines()[0].link, MachineLink::Removed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_growing_conversation_is_written_now_and_then_and_when_the_app_goes_away() {
     let fake = Fake::start().await;
     let phone = paired("written", &fake).await;

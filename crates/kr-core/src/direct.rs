@@ -44,6 +44,10 @@ pub(crate) async fn alone(
     let begin = Some(deadline - BACK.min(limit));
     let result = deliver(&endpoint, id, &name, &hello, request, begin, deadline).await;
     drop(hold);
+    // Not left for the next connection: what the phone keeps of the machine goes now.
+    if let Err(Trouble::NotPaired { .. }) = result {
+        shared.removed_there(machine);
+    }
     push::settle(shared).await;
     result
 }

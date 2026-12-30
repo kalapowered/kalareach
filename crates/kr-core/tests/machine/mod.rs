@@ -132,6 +132,7 @@ impl Fake {
 
     /// The person removes the phone at the computer, which says so as it closes.
     pub fn remove_phones(&self) {
+        self.state.lock().unwrap().phones.clear();
         for connection in self.connections.lock().unwrap().drain(..) {
             connection.close(closed::NOT_PAIRED.into(), b"");
         }

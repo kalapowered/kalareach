@@ -513,7 +513,7 @@ pub async fn answer_from_push(
     // Two endpoints with one key take each other's place at the relay, so where the app has a
     // core, this goes over the core's, also when the app comes to the front meanwhile.
     if let Some(shared) = core.filter(|core| core.net.key().public() == key.public()) {
-        let work = shared.clone();
+        let (work, from) = (shared.clone(), note.machine.clone());
         let result = shared.handle.spawn(async move {
             let held = async { (work.net.hold().await, work.net.endpoint().await) };
             let Ok((hold, endpoint)) = timeout_at(deadline, held).await else {
@@ -522,6 +522,10 @@ pub async fn answer_from_push(
             let endpoint = endpoint?;
             let result = deliver(&endpoint, machine, &name, &hello, request, begin, deadline).await;
             drop(hold);
+            // As in `direct::alone`.
+            if let Err(Trouble::NotPaired { .. }) = result {
+                work.removed_there(&from);
+            }
             settle(&work).await;
             result
         });
