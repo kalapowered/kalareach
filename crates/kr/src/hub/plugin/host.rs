@@ -5,7 +5,7 @@
 
 use super::{Follower, lock, wants};
 use crate::link::files_folder;
-use crate::plugins::{self, module};
+use crate::plugins::{self, Module, module};
 use crate::{really, stand_in, system};
 use kr_engine::{Asked, Down, Instance, Level, May};
 use kr_plugin_api::manifest::Where;
@@ -15,7 +15,7 @@ use kr_wire::What;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 
 /// Folders above the session's that are looked at.
 const ABOVE: usize = 32;
@@ -23,8 +23,8 @@ const ABOVE: usize = 32;
 struct Host(Arc<Follower>);
 
 /// Starts the module for this process. None if the system has no thread left for it.
-pub fn start(follower: &Arc<Follower>) -> Option<Instance> {
-    let module = &follower.module;
+fn start(follower: &Arc<Follower>) -> Option<Instance> {
+    let module = follower.module();
     let host = Host(Arc::clone(follower));
     let (code, runtime) = (Arc::clone(&module.code), follower.runtime.clone());
     match Instance::new(&module.id, code, module.limits(), may(follower), runtime, host) {
@@ -54,7 +54,7 @@ impl kr_engine::Host for Host {
     }
 
     fn log(&self, level: Level, line: String) {
-        let id = &self.0.module.id;
+        let id = &self.0.module().id;
         match level {
             Level::Error => tracing::error!("{id}: {line}"),
             Level::Warn => tracing::warn!("{id}: {line}"),
@@ -69,33 +69,72 @@ impl kr_engine::Host for Host {
             self.0.leaves_open();
             return;
         }
+        let mut another = None;
         if let Some(why) = &down.why {
-            tracing::warn!("the plugin {} ended: {why}", self.0.module.id);
+            let module = self.0.module();
+            tracing::warn!("the plugin {} ended: {why}", module.id);
             if !down.again {
-                // For the next process. This one goes on without.
-                module::went_wrong(&self.0.module, &why.to_string());
+                module::went_wrong(&module, &why.to_string());
             }
+            // Also before it is given up here, if it was somewhere else.
+            another = module::instead_of(&module);
         }
+        let again = down.again || another.is_some();
         {
             let mut state = self.0.state();
-            (state.runs, state.down, state.hears) = (false, true, down.again);
+            (state.runs, state.down, state.hears) = (false, true, again);
+            if !down.again {
+                // Whatever comes next begins without it.
+                state.saved = None;
+            }
         }
-        match down.again {
+        match again {
             true => self.0.pauses(),
             false => self.0.is_lost(),
+        }
+        if let Some(module) = another {
+            self.0.goes_on_with(module);
         }
         self.0.shows_another_way();
     }
 }
 
 impl Follower {
+    /// This module takes the place of the one that failed.
+    pub(super) fn goes_on_with(self: &Arc<Self>, module: Arc<Module>) {
+        let newer = if module.is_newer() { "a newer one" } else { "the one in this kr" };
+        tracing::info!("the plugin {} goes on as {newer}", module.id);
+        *lock(&self.module) = module;
+        let was_lost = !std::mem::replace(&mut self.state().hears, true);
+        let instance = lock(&self.instance);
+        // Whoever waits for the end of its process takes the instance away once, and that may be over.
+        if !self.is_there() {
+            return;
+        }
+        if was_lost {
+            self.notes_loss("KalaReach shows this conversation again.".to_owned(), false);
+        }
+        self.begins(instance);
+    }
+
+    /// Starts its module. Until that is done, whoever has news for it waits for `instance`.
+    pub(super) fn begins(self: &Arc<Self>, mut instance: MutexGuard<'_, Option<Instance>>) {
+        *instance = start(self);
+        let started = instance.is_some();
+        drop(instance);
+        if !started {
+            self.is_lost();
+            self.shows_another_way();
+        }
+    }
+
     /// No instance follows its program any more. What was open ends, and nothing waits for one: the
     /// program is shown as any screen is from now on.
     pub(super) fn is_lost(&self) {
         {
             let mut state = self.state();
             (state.down, state.hears) = (true, false);
-            if self.module.is_agent() {
+            if self.module().is_agent() {
                 // Nobody hears when it has finished.
                 if matches!(state.show.state, Some(SessionState::Working { .. })) {
                     (state.show.state, state.show.line) =
@@ -106,15 +145,22 @@ impl Follower {
         }
         self.closes(false);
         self.holds_all();
-        if self.module.is_agent() && self.state().was_front && self.is_there() {
-            let (id, text) = (format!("lost-{}", self.process.pid), self.lost_words());
-            self.cx.put(id, What::Note { text, bad: true });
+        if self.is_there() {
+            self.notes_loss(self.lost_words(), true);
+        }
+    }
+
+    /// Says in the conversation of an agent whether it goes on, in one row.
+    fn notes_loss(&self, text: String, bad: bool) {
+        if self.module().is_agent() && self.state().was_front {
+            self.cx.put(format!("lost-{}", self.process.pid), What::Note { text, bad });
         }
     }
 
     /// Why the conversation stops, and why a question that was open is gone.
     pub(super) fn lost_words(&self) -> String {
-        let name = self.module.name();
+        let module = self.module();
+        let name = module.name();
         format!(
             "KalaReach can't show this conversation any more. {name} keeps running: go on in \
              Terminal. Start it again to get the conversation back."
@@ -161,7 +207,7 @@ impl Follower {
         self.shows_another_way();
         (
             Start {
-                host: module::host(&self.module.id, configs(self)),
+                host: module::host(&self.module().id, configs(self)),
                 role: Role::Program(program),
                 can: Vec::new(),
             },
@@ -176,7 +222,7 @@ impl Follower {
         let state = self.state();
         if let Some(number) = state.front {
             self.tell(Event::Front { number });
-            if self.module.manifest.screen.events && state.picture.now().picture > 0 {
+            if self.module().manifest.screen.events && state.picture.now().picture > 0 {
                 self.tell(Event::Screen(state.picture.now().clone()));
             }
         }
@@ -194,12 +240,12 @@ fn config(follower: &Follower, variable: &str) -> Option<String> {
 /// The folders of its program, as they are for this process.
 fn configs(follower: &Follower) -> BTreeMap<String, String> {
     let set = |variable: &str| config(follower, variable).or_else(|| std::env::var(variable).ok());
-    module::configs(&follower.module.manifest.allow, set)
+    module::configs(&follower.module().manifest.allow, set)
 }
 
 /// What the instance may reach, from its manifest, its process and its session.
 fn may(follower: &Arc<Follower>) -> May {
-    let allow = &follower.module.manifest.allow;
+    let allow = &follower.module().manifest.allow;
     let mut read = vec![files_folder()];
     let folders = [follower.cx.info().map(|info| info.folder), follower.process.folder.clone()];
     for folder in folders.into_iter().flatten().filter(|folder| !folder.is_empty()) {
@@ -214,7 +260,7 @@ fn may(follower: &Arc<Follower>) -> May {
     follower.reads.add(read);
     May {
         read: follower.reads.clone(),
-        own: module::files(&follower.module.id),
+        own: module::files(&follower.module().id),
         elsewhere: really::away,
         run: program,
         http: allow.http.then(|| module::serves(follower.process.pid)).flatten(),
@@ -224,12 +270,12 @@ fn may(follower: &Arc<Follower>) -> May {
 /// The program that the process runs, as it can be started once more.
 fn own_program(follower: &Follower) -> Option<kr_engine::Program> {
     let process = &follower.process;
-    let allow = &follower.module.manifest.allow;
+    let allow = &follower.module().manifest.allow;
     let lines = allow.run.clone();
     // It answers for the settings of this process, which need not be those of the main process.
     let set = |name: &String| Some((name.clone(), config(follower, name)?));
     let set = allow.config.keys().filter_map(set).collect();
-    if let Some(rules) = follower.module.manifest.stand_in.as_ref().filter(|_| process.stand_in) {
+    if let Some(rules) = follower.module().manifest.stand_in.as_ref().filter(|_| process.stand_in) {
         let path = stand_in::real_program(&rules.command)?;
         return Some(kr_engine::Program { path, before: Vec::new(), set, lines });
     }

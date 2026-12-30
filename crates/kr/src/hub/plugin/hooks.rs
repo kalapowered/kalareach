@@ -92,7 +92,7 @@ pub fn arrives(
 ) {
     // One without an instance can answer only for its own process, and that is that nobody does.
     let hears = |one: &Arc<Follower>| one.state().hears;
-    let front = front.filter(|front| front.module.id == module.id && hears(front));
+    let front = front.filter(|front| front.module().id == module.id && hears(front));
     let Hook { id, event, about, reply, .. } = hook;
     let mut told = about.unwrap_or_else(|| before(module, &id, &event));
     // One that waits: dropping this lets the program go on without us. The others have their word
@@ -110,7 +110,7 @@ pub fn arrives(
     let (pid, started) = (told.pid, kr_hold::started(told.pid));
     let is_it = |of: u32, since: u64| of == pid && started.is_none_or(|started| started == since);
     let whose = all.iter().find(|one| {
-        one.module.id == module.id
+        one.module().id == module.id
             && (is_it(one.process.pid, one.process.started)
                 || hears(one) && one.state().also.get(&pid).is_some_and(|since| is_it(pid, *since)))
     });
@@ -190,7 +190,7 @@ impl Follower {
     /// A hook runs with the variables of its program, so it knows where that keeps its files. The
     /// instance may read there what its manifest names, and nothing else.
     fn learns(&self, told: &api::Hook) {
-        let allow = &self.module.manifest.allow;
+        let allow = &self.module().manifest.allow;
         let mut named = told.env.clone();
         named.retain(|name, folder| allow.config.contains_key(name) && !folder.is_empty());
         self.reads.add(module::readable(allow, &named));
@@ -317,7 +317,7 @@ impl Follower {
                 };
                 all.push((told, event, reply));
             }
-            to_its_own(&follower.cx, &follower.module, follower.shell, all);
+            to_its_own(&follower.cx, &follower.module(), follower.shell, all);
         });
     }
 }

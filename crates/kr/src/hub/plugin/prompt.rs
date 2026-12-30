@@ -47,7 +47,7 @@ impl Drop for Parcel {
         let gone = !state.runs;
         drop(state);
         if was_left && gone {
-            let why = format!("{} didn't start again.", self.from.module.name());
+            let why = format!("{} didn't start again.", self.from.module().name());
             self.from.answer(self.person, agents::no(Why::NotNow, &why));
         }
     }
@@ -100,7 +100,7 @@ impl Follower {
         self.state().front?;
         let starts = self.cx.hub.live(&self.cx.session, |live| live.starts.clone())?;
         let word = starts.split_once(' ').is_none().then_some(starts)?;
-        let commands = &self.module.manifest.program.commands;
+        let commands = &self.module().manifest.program.commands;
         (shells::plain(&word) && commands.iter().any(|name| *name == system::program_meant(&word)))
             .then_some(word)
     }
@@ -109,7 +109,8 @@ impl Follower {
     /// meanwhile, it is nobody's.
     pub(super) fn gets_parcel(self: &Arc<Self>) {
         let parcel = lock(&self.cx.hub.plugins.parcels).remove(&self.cx.session);
-        let Some(parcel) = parcel.filter(|parcel| parcel.from.module.id == self.module.id) else {
+        let Some(parcel) = parcel.filter(|parcel| parcel.from.module().id == self.module().id)
+        else {
             return;
         };
         let id = parcel.person;

@@ -4,8 +4,9 @@
 # A newer plugin reaches an installed kr through the signed list, without a new kr, and answers for
 # its shell from then on. Lists that must change nothing: signed by another key, with a damaged
 # module, with a lower number, with a module for a newer kr, or with one that doesn't work. A module
-# that fails later, or never ends, or is gone from the disk, gives way to the one in kr. And the list
-# goes on under the next kr, until one comes that has newer plugins itself.
+# that fails later gives way to the one in kr, also for a program that is open, and a program whose
+# plugin was given up gets a newer one. And the list goes on under the next kr, until one comes that
+# has newer plugins itself.
 #
 #   release/test/plugins.sh [<commit> [<plugins folder>]]
 #
@@ -76,14 +77,38 @@ text = text.replace(was, "\nfn answer(call: Call) -> Answer {\n")
 open(path, "w").write(text + "\nfn call(call: Call) -> Answer {\n" + sys.argv[1] + "\n}\n")
 PY
 }
+# The plugin of this program starts and works, and fails with the first thing that it hears of one.
+fails_in() { # id
+    cp "plugins/\$1/src/lib.rs" "\$1.rs"
+    python3 - "\$1" <<'PY'
+import sys
+path = "plugins/%s/src/lib.rs" % sys.argv[1]
+text = open(path).read()
+was = "\nasync fn start(started: Started) {\n"
+assert text.count(was) == 1
+text = text.replace(was, "\nasync fn goes_on(started: Started) {\n")
+open(path, "w").write(text + """
+async fn start(mut started: Started) {
+    if matches!(started.start.role, kr_plugin::api::Role::Program(_)) {
+        assert!(started.events.next().await.is_none(), "as this test wants");
+    }
+    goes_on(started).await;
+}
+""")
+PY
+}
 mkdir -p dl
+fails_in nano
 modules ours
+mv nano.rs plugins/nano/src/lib.rs
 bash_answers 'let again = matches!(call, Call::ReadAgain { .. }); match answer(call) { Answer::Text { text } if again => Answer::Text { text: text + " # newer" }, other => other }'
 modules newer
 mv lib.rs plugins/bash/src/lib.rs
 # Nothing asks this before it is in use.
 bash_answers 'assert!(!matches!(call, Call::ReadAgain { .. }), "as this test wants"); answer(call)'
+fails_in claude
 modules failing
+mv claude.rs plugins/claude/src/lib.rs
 mv lib.rs plugins/bash/src/lib.rs
 bash_answers 'while matches!(call, Call::ReadAgain { .. }) { std::hint::black_box(()); } answer(call)'
 modules hanging
@@ -172,21 +197,44 @@ a_window_opens() {
         fail "a new window doesn't work"
 }
 
+# In a window that stays: a program of this name that takes the whole screen and waits.
+opens() { # program
+    in_box "printf '#!/bin/bash\\ntput smcup\\nread -r line\\n' >/usr/local/bin/\$1 && chmod +x /usr/local/bin/\$1"
+    id=\$(in_box "cd /root && \$kr new --shell /bin/bash")
+    "\$engine" exec -d \$box sh -c "(sleep 2; printf '\$1\r'; sleep 900) | script -qfec '\$kr window \$id' /tmp/\$1 >/dev/null 2>&1" >/dev/null
+}
+logs() { # within seconds, text
+    in_box "timeout \$1 sh -c 'until grep -q \"\$2\" /root/.kalareach/kr.log; do sleep 0.5; done'" || fail "the log doesn't say '\$2'"
+}
+failed() { in_box "grep -c 'the plugin \$1 ended: .*as this test wants' /root/.kalareach/kr.log"; }
+given_up() { # program: it fails five times, 36 seconds in all
+    for _ in \$(seq 90); do [ "\$(failed "\$1")" != 5 ] || return 0; sleep 1; done
+    fail "the plugin of \$1 failed \$(failed "\$1") times"
+}
+# The one that took its place doesn't fail.
+goes_well() { sleep 5; [ "\$(failed "\$1")" = 5 ] || fail "the plugin of \$1 fails again"; }
+
 say "Installing"
 in_box "cd /root && cp /kr kr && ./kr setup --test >/dev/null && rm kr"
 uses ours "after setup"
 says ''
 a_window_opens
 echo "  the plugin in kr answers for bash"
+opens nano
+given_up nano
+echo "  the one of an open program was given up"
 
 say "A newer plugin"
 offer newer 10
 in_box "\$kr update --details" >said || { cat said; fail "kr update"; }
 uses newer "after kr update"
-[ "\$(in_box 'ls /root/.kalareach/modules/*.wasm | wc -l')" = 1 ] || fail "it fetched more than the one that changed"
+[ "\$(in_box 'ls /root/.kalareach/modules/*.wasm | wc -l')" = 2 ] || fail "it fetched more than the two that changed"
 says ' # newer'
 a_window_opens
 echo "  the newer one answers for bash, without a new kr"
+logs 30 "the plugin nano goes on as a newer one"
+goes_well nano
+echo "  the open program has the newer one of its own"
 
 say "Lists that change nothing"
 unchanged() { in_box "\$kr update" >said 2>&1 || true; uses newer "\$1"; echo "  \$1"; }
@@ -223,14 +271,12 @@ a_window_opens
 in_box "timeout 70 sh -c 'until grep -q \"a newer plugin is left out, bash: .*as this test wants\" /root/.kalareach/kr.log; do sleep 1; done'" ||
     fail "the log doesn't say it"
 echo "  the one in kr answers in its place"
-offer hanging 25
-in_box "\$kr update" >/dev/null
-uses hanging "after kr update"
-SECONDS=0
-says ''
-uses ours "after one that never ends"
-echo "  the same for one that never ends, after \$SECONDS s"
-offer newer 26
+opens claude
+given_up claude
+logs 5 "the plugin claude goes on as the one in this kr"
+goes_well claude
+echo "  and goes on with a program that is open"
+offer newer 25
 in_box "\$kr update" >/dev/null
 says ' # newer'
 uses newer "after a better one came"

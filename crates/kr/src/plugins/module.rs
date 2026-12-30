@@ -253,6 +253,11 @@ pub fn went_wrong(module: &Module, why: &str) {
     }
 }
 
+/// The module that counts now for what this one follows, if that is another one.
+pub fn instead_of(module: &Module) -> Option<Arc<Module>> {
+    follows(&module.id).filter(|now| now.listed != module.listed)
+}
+
 /// This one failed on what somebody sent it, which can happen to any. One that the list brought gives
 /// way the second time.
 pub fn stumbled(module: &Module, why: &str) {

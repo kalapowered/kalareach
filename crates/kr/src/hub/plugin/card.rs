@@ -75,9 +75,10 @@ impl Follower {
             card.turn_away();
             return None;
         };
-        let only_back = asks.only_back || terminal_card::buys(&rows, Some(&self.module.manifest));
+        let only_back = asks.only_back || terminal_card::buys(&rows, Some(&self.module().manifest));
         (card.given, card.says, card.types) = (asks.keys, asks.says, asks.types);
-        let name = self.module.name();
+        let module = self.module();
+        let name = module.name();
         let key = card.look(&self.cx, &rows, app_cursor, name, Some(&asks.text), only_back);
         self.state().card = card.kept();
         key.map(|key| (key, asks.rows.into_iter().zip(rows).collect()))
@@ -85,7 +86,8 @@ impl Follower {
 
     /// What a phone hears of a key on a card.
     fn pressed(&self, typed: Typed) -> Got {
-        let name = self.module.name();
+        let module = self.module();
+        let name = module.name();
         let (why, text) = match typed {
             Typed::Read => return Got::Done,
             Typed::No { why: Not::Screen } => {

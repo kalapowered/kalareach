@@ -21,7 +21,7 @@ pub fn stand_in(module: &Module, program: &system::Program) -> Option<u32> {
 
 impl Follower {
     pub fn joins(&self, asked: Asked) {
-        let (module, pid) = (self.module.clone(), self.process.pid);
+        let (module, pid) = (self.module(), self.process.pid);
         let started = self.process.started;
         self.runtime.spawn(async move {
             // The program itself may have come in the place of the stand-in, as the same process.

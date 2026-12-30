@@ -120,7 +120,7 @@ impl Follower {
             && ask.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
         match ready {
             true => ask.to_owned(),
-            false => name(&[self.module.id.as_bytes(), ask.as_bytes()]),
+            false => name(&[self.module().id.as_bytes(), ask.as_bytes()]),
         }
     }
 
@@ -188,7 +188,7 @@ impl Follower {
         // Nobody allows what they haven't seen: a question that reads differently is another, also
         // when a file changed while no `kr` was there to see it. One that reads the same has the
         // same name after a restart, so that a notification from before that still answers it.
-        let mut phones = name(&[self.module.id.as_bytes(), ask.id.as_bytes(), &shown]);
+        let mut phones = name(&[self.module().id.as_bytes(), ask.id.as_bytes(), &shown]);
         let row = self.phones_ask(&ask.id);
         // It is asked once more because its answer didn't arrive, and that answer is over.
         if self.state().asks.get(&ask.id).is_some_and(|before| before.shown == shown) {
@@ -292,9 +292,10 @@ impl Follower {
         if let (AskWhat::Permission { diff, .. }, false) = (&mut what, edits.is_empty()) {
             *diff = Some(edited(&edits, folder.as_deref().unwrap_or_default(), &mut files));
         }
-        let name = ask.name.as_deref().unwrap_or(self.module.name());
+        let module = self.module();
+        let name = ask.name.as_deref().unwrap_or(module.name());
         let mut card = self.cx.change_ask(name, what, &files);
-        self.module.id.clone_into(&mut card.app);
+        module.id.clone_into(&mut card.app);
         card.partly_shown |= partly;
         if let Some(folder) = &ask.folder {
             card.folder.clone_from(folder);

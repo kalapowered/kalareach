@@ -61,7 +61,8 @@ const RENEWS: Duration = Duration::from_secs(600);
 /// One instance, as its session has it.
 pub struct Follower {
     cx: Cx,
-    module: Arc<Module>,
+    /// Another one takes its place when it is given up.
+    module: Mutex<Arc<Module>>,
     pub process: api::Process,
     /// The process is another program's, and this one draws in it.
     drawn: bool,
@@ -235,6 +236,16 @@ impl Plugins {
         }
     }
 
+    /// The plugins changed. A program whose module was given up gets the one that counts now.
+    pub fn changed(&self) {
+        let all = lock(&self.all).clone();
+        for follower in all.into_iter().filter(|one| !one.state().hears) {
+            if let Some(module) = module::instead_of(&follower.module()) {
+                follower.goes_on_with(module);
+            }
+        }
+    }
+
     /// Something else than the instances changed what waits.
     pub fn waits(&self, session: &str) {
         for follower in self.of(session) {
@@ -245,7 +256,7 @@ impl Plugins {
     /// This one took up a message that the others could have had.
     fn waits_but(&self, session: &str, but: &Follower) {
         let others = self.of(session).into_iter().filter(|one| !std::ptr::eq(&**one, but));
-        for other in others.filter(|other| other.module.id == but.module.id) {
+        for other in others.filter(|other| other.module().id == but.module().id) {
             // Not from here, where the one that took it has its own messages locked.
             let runtime = other.runtime.clone();
             runtime.spawn(async move { other.tell_waits() });
@@ -268,7 +279,7 @@ impl Cx {
         let mut all = lock(&plugins.all);
         let same = |one: &&Arc<Follower>| {
             one.cx.session == self.session
-                && one.module.id == module.id
+                && one.module().id == module.id
                 && (one.process.pid, one.process.started) == (process.pid, process.started)
         };
         if let Some(one) = all.iter().find(same) {
@@ -289,7 +300,7 @@ impl Cx {
         };
         let follower = Arc::new(Follower {
             cx: self.for_nobody(),
-            module: Arc::clone(module),
+            module: Mutex::new(Arc::clone(module)),
             process,
             drawn,
             shell,
@@ -309,16 +320,9 @@ impl Cx {
             follower.gets_parcel();
         }
         all.push(Arc::clone(&follower));
-        // Whoever has news for it waits until it is there.
-        let mut instance = lock(&follower.instance);
+        let instance = lock(&follower.instance);
         drop(all);
-        *instance = host::start(&follower);
-        let started = instance.is_some();
-        drop(instance);
-        if !started {
-            follower.is_lost();
-            follower.shows_another_way();
-        }
+        follower.begins(instance);
         tokio::spawn(typing::type_all(Arc::downgrade(&follower), typed));
         tokio::spawn(card::show(Arc::downgrade(&follower), card));
         tokio::spawn(Arc::clone(&follower).watch());
@@ -361,6 +365,10 @@ impl Follower {
         lock(&self.state)
     }
 
+    fn module(&self) -> Arc<Module> {
+        Arc::clone(&lock(&self.module))
+    }
+
     fn tell(&self, event: Event) {
         self.tell_with(event, &[]);
     }
@@ -382,7 +390,7 @@ impl Follower {
         }
         let (format, blob) = state.saved.clone().unwrap_or_default();
         Some(stash::Left {
-            plugin: self.module.id.clone(),
+            plugin: self.module().id.clone(),
             pid: self.process.pid,
             started: self.process.started,
             card: state.card.clone(),

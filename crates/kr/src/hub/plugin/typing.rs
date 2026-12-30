@@ -68,7 +68,7 @@ pub async fn press(follower: &Follower, key: &str) -> Got {
 
 /// Presses the program's own Stop, if it has one. It waits for no other typing.
 pub async fn stop(follower: &Follower) -> Got {
-    match plugins::stop_key(Some(&follower.module.manifest)) {
+    match plugins::stop_key(Some(&follower.module().manifest)) {
         None => agents::no(Why::NotNow, "It couldn't be stopped. Look at the terminal."),
         Some(key) => press(follower, key).await,
     }
@@ -272,7 +272,8 @@ impl Follower {
     /// The key that stops its program, which is all that may be typed for a Stop of before.
     fn is_stop_key(&self, bytes: &[u8]) -> bool {
         let app_cursor = self.state().picture.now().app_cursor;
-        let key = plugins::stop_key(Some(&self.module.manifest));
+        let module = self.module();
+        let key = plugins::stop_key(Some(&module.manifest));
         key.and_then(|key| key_bytes(key, app_cursor)).is_some_and(|key| key == bytes)
     }
 

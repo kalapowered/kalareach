@@ -39,7 +39,7 @@ impl Follower {
 
     fn me(&self) -> Owner {
         let (pid, started) = (self.process.pid, self.process.started);
-        Owner { plugin: self.module.id.clone(), pid, started }
+        Owner { plugin: self.module().id.clone(), pid, started }
     }
 
     /// Whether this message is this process's, or was one's of the same program that has ended.
@@ -47,7 +47,7 @@ impl Follower {
         message
             .of
             .as_ref()
-            .is_some_and(|of| *of == self.me() || of.plugin == self.module.id && !of.is_there())
+            .is_some_and(|of| *of == self.me() || of.plugin == self.module().id && !of.is_there())
     }
 
     /// Takes this message up, so that no other instance does. False if it is another's.

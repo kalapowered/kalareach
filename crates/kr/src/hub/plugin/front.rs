@@ -87,7 +87,7 @@ impl InFront {
 
     /// An agent whose module leaves everything to the host.
     pub fn unfollowed(&self) -> bool {
-        self.follower.module.is_agent() && self.is_plain()
+        self.follower.module().is_agent() && self.is_plain()
     }
 
     pub fn is_plain(&self) -> bool {
@@ -102,7 +102,7 @@ impl InFront {
 
     /// Its module does more than show its screen.
     pub fn speaks(&self) -> bool {
-        !self.is_plain() && (self.follower.module.is_agent() || self.kind() == SessionKind::Agent)
+        !self.is_plain() && (self.follower.module().is_agent() || self.kind() == SessionKind::Agent)
     }
 
     /// It draws in another program's process.
@@ -113,7 +113,7 @@ impl InFront {
     /// How Conversation shows the session.
     pub fn kind(&self) -> SessionKind {
         let shown = self.follower.state().show.screen.clone();
-        let agent = self.follower.module.is_agent();
+        let agent = self.follower.module().is_agent();
         match (self.is_plain(), shown) {
             (true, _) if agent && self.comes_back() => SessionKind::Agent,
             // A shell with our lines inside it shows its commands.
@@ -126,7 +126,7 @@ impl InFront {
     }
 
     pub fn takes_files(&self) -> bool {
-        match self.is_plain() && !self.follower.module.is_agent() {
+        match self.is_plain() && !self.follower.module().is_agent() {
             true => self.plain.takes_files(),
             false => self.follower.state().show.takes_files.unwrap_or(false),
         }
@@ -171,7 +171,7 @@ impl InFront {
         if !plain && show.commands.is_none() {
             cx.commands(Vec::new());
         }
-        if plain && self.follower.module.is_agent() {
+        if plain && self.follower.module().is_agent() {
             // Enter could allow something that its screen asks.
             cx.commands(agents::numbered(self.ways_out()));
         }
@@ -179,7 +179,7 @@ impl InFront {
 
     /// The keys that dismiss something or leave, for an agent that no module follows.
     fn ways_out(&self) -> Vec<PaletteCommand> {
-        let plugin = &self.follower.module.manifest;
+        let plugin = &self.follower.module().manifest;
         let ways = agents::screen::keys_palette(Some(plugin)).into_iter();
         ways.filter(|key| ["screen/escape", "screen/stop"].contains(&key.id.as_str())).collect()
     }
@@ -224,7 +224,7 @@ impl InFront {
             state.drawn = Some((picture, text::of(view)));
         }
         drop(state);
-        if let Some(screen) = news.filter(|_| self.follower.module.manifest.screen.events) {
+        if let Some(screen) = news.filter(|_| self.follower.module().manifest.screen.events) {
             self.follower.tell(Event::Screen(screen));
         }
         self.follower.cards.send_if_modified(|wanted| wanted.card.is_some());
@@ -242,12 +242,14 @@ impl InFront {
 
     /// Whether these keys only dismiss something or stop it.
     pub fn leaves(&self, keys: &[String]) -> bool {
-        let stop = plugins::stop_key(Some(&self.follower.module.manifest));
+        let module = self.follower.module();
+        let stop = plugins::stop_key(Some(&module.manifest));
         matches!(keys, [key] if key == "esc" || Some(key.as_str()) == stop)
     }
 
     pub fn not_followed(&self) -> Got {
-        let name = self.follower.module.name();
+        let module = self.follower.module();
+        let name = module.name();
         agents::no(Why::NotNow, &format!("KalaReach can't follow this {name}. Use the terminal."))
     }
 
@@ -262,7 +264,7 @@ impl InFront {
             return self.follower.send_held(value.unwrap_or_default(), read, done);
         }
         let value = value.map(str::to_owned);
-        let own = command.strip_prefix(&self.follower.module.id);
+        let own = command.strip_prefix(&self.follower.module().id);
         match own.and_then(|rest| rest.strip_prefix('/')) {
             Some("stop") => self.follower.stops(read, done).await,
             Some(button) => {
@@ -279,7 +281,7 @@ impl InFront {
 
     /// Whether it takes these keys itself, and then it answers.
     pub fn takes(&self, keys: &[String]) -> bool {
-        let takes = &self.follower.module.manifest.screen.takes;
+        let takes = &self.follower.module().manifest.screen.takes;
         matches!(keys, [key] if takes.contains(key)) && !self.is_plain()
     }
 
@@ -312,10 +314,10 @@ impl InFront {
 
     /// Does what the module left to the host.
     pub async fn plainly(&mut self, cx: &Cx, view: &View, wish: Wish, done: Done) {
-        let agent = self.follower.module.is_agent();
+        let agent = self.follower.module().is_agent();
         let own = |button: &str| match button.contains('/') {
             true => button.to_owned(),
-            false => format!("{}/{button}", self.follower.module.id),
+            false => format!("{}/{button}", self.follower.module().id),
         };
         let got = match wish {
             Wish::Stop => typing::stop(&self.follower).await,
@@ -360,7 +362,7 @@ impl InFront {
 
     /// The plugins changed, and with them the buttons that the host makes from them.
     pub fn new_buttons(&self, cx: &Cx) {
-        if self.is_plain() && !self.follower.module.is_agent() {
+        if self.is_plain() && !self.follower.module().is_agent() {
             self.plain.new_buttons(cx);
         }
     }
@@ -388,7 +390,7 @@ impl Follower {
             _ if state.down => true,
             Some(Shown::Plain) => true,
             Some(_) => false,
-            None => !self.module.is_agent() && !state.quiet,
+            None => !self.module().is_agent() && !state.quiet,
         }
     }
 
@@ -438,9 +440,9 @@ impl Follower {
             cx.state(talk::state(state));
         }
         // Those of another program are for its own screen. The host has some for any other.
-        let own = self.module.is_agent() || !self.is_plain();
+        let own = self.module().is_agent() || !self.is_plain();
         if let Some(commands) = show.commands.as_ref().filter(|_| own) {
-            cx.commands(talk::commands(&self.module.id, commands));
+            cx.commands(talk::commands(&self.module().id, commands));
         }
         if let Some(can_queue) = show.can_queue {
             cx.can_queue(can_queue);
@@ -454,7 +456,7 @@ impl Follower {
             if let Some((_, whole)) = drawn
                 && let Some(mut rows) = show.screen.as_ref().and_then(|shown| rows(shown, whole))
             {
-                rows.edits = self.module.manifest.screen.edits;
+                rows.edits = self.module().manifest.screen.edits;
                 cx.show_screen(self.process.pid, rows);
             }
         }

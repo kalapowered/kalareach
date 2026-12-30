@@ -44,7 +44,7 @@ impl Plugins {
     pub fn stopped_by(&self, session: &str, front: u64, button: &str) -> Option<Arc<Follower>> {
         let plugin = button.strip_suffix("/stop")?;
         let is_it =
-            |one: &Arc<Follower>| one.module.id == plugin && one.state().front == Some(front);
+            |one: &Arc<Follower>| one.module().id == plugin && one.state().front == Some(front);
         self.of(session).into_iter().find(is_it)
     }
 }
@@ -64,7 +64,7 @@ impl Follower {
         }
         state.wished = id;
         state.people.insert(id, Person { done, read, by, wish: wish.clone(), has: false });
-        let ready = state.show.ready.unwrap_or(!self.module.manifest.program.slow);
+        let ready = state.show.ready.unwrap_or(!self.module().manifest.program.slow);
         if words && !ready {
             state.early.push(id);
         }
@@ -95,7 +95,7 @@ impl Follower {
         if !self.tell_with(event, &[]) {
             self.answer(
                 id,
-                no(Why::Other, &format!("This is too long for {}.", self.module.name())),
+                no(Why::Other, &format!("This is too long for {}.", self.module().name())),
             );
         }
     }
@@ -118,7 +118,8 @@ impl Follower {
             now
         };
         for (id, read, by, wish) in early {
-            let name = self.module.name();
+            let module = self.module();
+            let name = module.name();
             let text = match self.cx.stopped_since(read) {
                 true => format!("{name} was stopped before it took this."),
                 false if ready => {
@@ -136,7 +137,7 @@ impl Follower {
         let follower = Arc::clone(self);
         self.runtime.spawn(async move {
             sleep_until(by).await;
-            let text = format!("{} didn't answer. Look at the terminal.", follower.module.name());
+            let text = format!("{} didn't answer. Look at the terminal.", follower.module().name());
             follower.answer(id, no(Why::Unsure, &text));
         });
     }
@@ -226,7 +227,8 @@ impl Follower {
         let people: Vec<Person> = state.people.extract_if(left).map(|(_, one)| one).collect();
         drop(state);
         for person in people {
-            let name = self.module.name();
+            let module = self.module();
+            let name = module.name();
             let got = match over {
                 true => no(Why::Gone, &format!("{name} isn't there any more.")),
                 false => {
@@ -246,7 +248,8 @@ impl Follower {
         }
         let order = lock(&self.messages);
         if self.cx.waiting(item).is_some() && !self.takes_up(item) {
-            let name = self.module.name();
+            let module = self.module();
+            let name = module.name();
             let text = format!("That was for another {name} in this session, which still runs.");
             let _ = done.send(no(Why::NotNow, &text));
             return;

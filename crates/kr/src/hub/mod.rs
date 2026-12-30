@@ -569,6 +569,7 @@ impl Hub {
 
     /// A plugin changed, so open sessions say their buttons again.
     pub fn new_buttons(&self) {
+        self.plugins.changed();
         let apps = {
             let state = self.state();
             for live in state.sessions.values() {

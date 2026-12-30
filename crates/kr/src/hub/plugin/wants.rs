@@ -89,7 +89,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
             follower.state().typing = None;
             asked.done();
         }
-        Want::Type(_) if !follower.module.manifest.allow.types => {
+        Want::Type(_) if !follower.module().manifest.allow.types => {
             asked.failed(Error::NotAllowed, "its manifest says nothing of typing");
         }
         Want::Type(what) => {
@@ -131,7 +131,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
 
         Want::Made(made) if made.until.is_some() => follower.finds(made, asked),
         Want::Made(made) => {
-            let turn = format!("{}-{}", follower.module.id, made.since);
+            let turn = format!("{}-{}", follower.module().id, made.since);
             made::show(cx, &turn, move || turn_of(made));
             asked.done();
         }
@@ -174,7 +174,7 @@ impl Follower {
         let words: Option<Vec<String>> = with.args.iter().map(word).collect();
         let Some(words) = words else { return self.cx.nothing_to_open() };
         let folder = Some(with.folder.as_str()).filter(|folder| !folder.is_empty());
-        self.cx.goes_on_in(folder, &self.module.id, &with.name, &words.join(" "));
+        self.cx.goes_on_in(folder, &self.module().id, &with.name, &words.join(" "));
     }
 
     fn keyboard(self: &Arc<Self>, wait: u32, asked: Asked) {
@@ -209,7 +209,7 @@ impl Follower {
     fn look_up(self: &Arc<Self>, pid: u32, asked: Asked) {
         let mut ours = vec![self.process.pid];
         ours.extend(self.state().also.keys());
-        let (module, shell) = (self.module.clone(), self.shell);
+        let (module, shell) = (self.module(), self.shell);
         self.runtime.spawn_blocking(move || {
             if !ours.contains(&pid) && !ours.iter().any(|of| system::below(*of).contains(&pid)) {
                 return asked.failed(Error::NotAllowed, "not a process of its program");
