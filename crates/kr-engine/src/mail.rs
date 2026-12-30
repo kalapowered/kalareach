@@ -30,7 +30,7 @@ pub struct Shared {
     /// Events that wait for it, their bytes, and how many it may have.
     messages: AtomicUsize,
     bytes: AtomicUsize,
-    pub most: usize,
+    most: usize,
     /// The newest screen that it hasn't seen, and its number.
     screen: Mutex<(u64, Option<Screen>)>,
     /// What its memory has grown to.
@@ -102,6 +102,11 @@ impl Post {
 }
 
 impl Shared {
+    /// For so many bytes of events that wait.
+    pub fn new(most: usize) -> Shared {
+        Shared { most, ..Shared::default() }
+    }
+
     pub fn took(&self, message: &[u8]) {
         self.messages.fetch_sub(1, Relaxed);
         self.bytes.fetch_sub(message.len(), Relaxed);
@@ -174,6 +179,11 @@ impl Asked {
     /// Gives it a stream, which it reads and closes like its own.
     pub fn stream(mut self, stream: Stream) {
         self.give(Given::Stream(Arc::new(stream), 0));
+    }
+
+    /// It is answered in another way.
+    pub(crate) fn forget(mut self) {
+        self.to = None;
     }
 
     pub(crate) fn give(&mut self, given: Given) {

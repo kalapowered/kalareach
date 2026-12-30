@@ -26,7 +26,7 @@ fn stream(reply: &Reply) -> u64 {
 }
 
 fn next(plugin: &Plugin, of: u64, most: u32, lines: bool) -> (Piece, String) {
-    match plugin.get(Want::Next { of, most, lines }, &[]) {
+    match plugin.get(Want::Next { of, most, lines, now: false }, &[]) {
         (Reply::Piece(piece), bytes) => (piece, String::from_utf8(bytes).unwrap()),
         (other, _) => panic!("{other:?} is no piece"),
     }
@@ -81,10 +81,16 @@ fn it_writes_only_into_its_own_folder() {
     for name in ["../out", "a/b", "", ".new", "C:x", "a\\b", "nul\0"] {
         assert_eq!(failed(&write(name, b"x")), Error::NotAllowed, "{name}");
     }
-    let large = vec![0; 40 << 20];
-    assert!(matches!(write("large", &large), Reply::Done));
-    assert_eq!(failed(&write("larger", &large)), Error::TooLarge);
-    assert!(!plugin.folder.join("own/larger").exists());
+    let large = vec![0; 10 << 20];
+    for name in ["1", "2", "3", "4", "5", "6", "1", "2"] {
+        assert!(matches!(write(name, &large), Reply::Done), "{name}");
+    }
+    assert_eq!(failed(&write("7", &large)), Error::TooLarge);
+    assert!(!plugin.folder.join("own/7").exists());
+    let remove = |name: &str| plugin.get(Want::Remove { name: name.into() }, &[]).0;
+    assert!(matches!(remove("6"), Reply::Done) && matches!(remove("6"), Reply::Done));
+    assert_eq!(failed(&remove("../theirs")), Error::NotAllowed);
+    assert!(matches!(write("7", &large), Reply::Done));
 }
 
 #[test]
@@ -115,13 +121,15 @@ fn it_follows_a_file_that_grows() {
     let want = Want::Follow { path: path.clone(), from: 0, every: 20, cut: Some(20) };
     let of = stream(&plugin.get(want, &[]).0);
     // It isn't there yet, and then half a line is.
-    plugin.ask(Want::Next { of, most: 1000, lines: true }, &[]);
+    let nothing = plugin.get(Want::Next { of, most: 1000, lines: true, now: true }, &[]);
+    assert!(matches!(nothing, (Reply::Piece(piece), bytes) if bytes.is_empty() && !piece.over));
+    plugin.ask(Want::Next { of, most: 1000, lines: true, now: false }, &[]);
     std::thread::sleep(Duration::from_millis(100));
     let mut file = std::fs::File::create(&path).unwrap();
     file.write_all(b"{\"a\":1}\n{\"pict").unwrap();
     let (Reply::Piece(piece), bytes) = plugin.reply() else { panic!() };
     assert_eq!((piece.at, piece.starts, bytes), (0, vec![0], b"{\"a\":1}\n".to_vec()));
-    plugin.ask(Want::Next { of, most: 1000, lines: true }, &[]);
+    plugin.ask(Want::Next { of, most: 1000, lines: true, now: false }, &[]);
     std::thread::sleep(Duration::from_millis(100));
     let picture = "x".repeat(3 << 20);
     file.write_all(format!("ure\":\"{picture}\"}}\n{{\"b\":2}}\n").as_bytes()).unwrap();
@@ -166,9 +174,9 @@ fn what_a_given_up_request_would_have_taken_comes_with_the_next() {
     // Each second request is given up, some of them in the moment in which they get something.
     let mut text = String::new();
     while text.len() < lines.len() {
-        plugin.ask(Want::Next { of, most: 60, lines: true }, &[]);
+        plugin.ask(Want::Next { of, most: 60, lines: true, now: false }, &[]);
         plugin.fault("give-up", &[]);
-        plugin.ask(Want::Next { of, most: 60, lines: true }, &[]);
+        plugin.ask(Want::Next { of, most: 60, lines: true, now: false }, &[]);
         plugin.fault("saved", &[]);
         plugin.hear("the last answer", |heard| {
             if let Heard::Reply(_, _, bytes) = heard {
@@ -271,6 +279,7 @@ fn it_talks_http_to_its_own_program_and_to_nobody_else() {
         "HTTP/1.1 201 Created\r\nX-A: b\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
         // Half an answer.
         "HTTP/1.1 200 OK\r\nContent-Length: 500\r\nConnection: close\r\n\r\nhel",
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n[\"0123456789\",|\"a\"]",
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ndata: 1\n|data: |2\n",
     ]);
     let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -290,6 +299,9 @@ fn it_talks_http_to_its_own_program_and_to_nobody_else() {
         assert_eq!(failed(&get(url.into()).0), Error::NotAllowed, "{url}");
     }
 
+    let cut = Http { cut: Some(4), ..http(format!("http://127.0.0.1:{port}/c")) };
+    assert_eq!(plugin.get(Want::Http(cut), &[]).1, b"[\"0123\",\"a\"]");
+
     let events = Want::HttpStream(http(format!("http://localhost:{port}/events")));
     let of = stream(&plugin.get(events, &[]).0);
     assert_eq!(next(&plugin, of, 100, true).1, "data: 1\n");
@@ -302,13 +314,17 @@ fn closed_streams_and_given_up_requests_are_told_apart() {
     let plugin = Plugin::start("closes", limits());
     let path = plugin.theirs("never");
     let of = stream(&plugin.get(Want::Follow { path, from: 0, every: 20, cut: None }, &[]).0);
-    plugin.ask(Want::Next { of, most: 10, lines: false }, &[]);
+    plugin.ask(Want::Next { of, most: 10, lines: false, now: false }, &[]);
     plugin.ask(Want::Close { of }, &[]);
     let answers = [plugin.reply().0, plugin.reply().0];
     assert!(answers.iter().any(|reply| matches!(reply, Reply::Done)), "{answers:?}");
     let gone = |reply: &Reply| matches!(reply, Reply::Failed { error: Error::Gone, .. });
     assert!(answers.iter().any(gone), "{answers:?}");
-    assert_eq!(failed(&plugin.get(Want::Next { of, most: 1, lines: false }, &[]).0), Error::Gone);
+    assert_eq!(
+        failed(&plugin.get(Want::Next { of, most: 1, lines: false, now: false }, &[]).0),
+        Error::Gone
+    );
+    assert_eq!(failed(&plugin.get(Want::Tell { to: of }, b"x").0), Error::Gone);
     // The host hears that nobody waits for its answer any more.
     plugin.ask(Want::Forget { item: "a".into() }, &[]);
     let id = plugin.hear("the request", |heard| match heard {
@@ -322,7 +338,28 @@ fn closed_streams_and_given_up_requests_are_told_apart() {
 #[test]
 fn what_it_asks_for_at_its_end_is_still_done() {
     let mut plugin = Plugin::start("end", limits());
+    let since = Instant::now();
     plugin.instance.take().unwrap().end();
     plugin.told("ended");
     assert_eq!(std::fs::read(plugin.folder.join("own/last")).unwrap(), b"the last words");
+    // The answers still come, and then it is over.
+    assert!(matches!([plugin.reply().0, plugin.reply().0], [Reply::Done, Reply::Done]));
+    let down = plugin.down();
+    assert!(down.why.is_none() && !down.again, "{down:?}");
+    assert!(since.elapsed() < Duration::from_secs(4));
+
+    // One that still waits for something gets five seconds.
+    let mut plugin = Plugin::start("end-late", limits());
+    let path = plugin.theirs("log");
+    let want = Want::Follow { path: path.clone(), from: 0, every: 20, cut: None };
+    let of = stream(&plugin.get(want, &[]).0);
+    plugin.ask(Want::Next { of, most: 1000, lines: true, now: false }, &[]);
+    plugin.instance.take().unwrap().end();
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(&path, "the last line\n").unwrap();
+    plugin.hear("the last line", |heard| match heard {
+        Heard::Reply(_, Reply::Piece(_), bytes) => (bytes == b"the last line\n").then_some(()),
+        _ => None,
+    });
+    assert!(!plugin.down().again);
 }

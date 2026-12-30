@@ -20,6 +20,8 @@ use tokio::runtime::Handle;
 
 /// A new version that goes wrong in this time gives way to the one before it.
 const PROVEN: Duration = Duration::from_secs(60);
+/// What a plugin has after the end of its process, for the last lines of a file.
+const LAST: Duration = Duration::from_secs(5);
 
 /// Where a plugin runs: it answers what needs a session, a phone or the terminal. All of this is
 /// called on the plugin's own thread, one after the other.
@@ -42,8 +44,9 @@ pub trait Host: Send + Sync + 'static {
 pub struct Down {
     /// It went wrong. What it was told and didn't get to is forgotten.
     ///
-    /// None: the host wanted a new one, see [`Instance::renew`]. That gets what this one didn't
-    /// get to, and nobody waits for anything from this one.
+    /// None and `again`: the host wanted a new one, see [`Instance::renew`]. That gets what this
+    /// one didn't get to, and nobody waits for anything from this one. None and not `again`: its
+    /// process had ended.
     pub why: Option<Wrong>,
     /// It starts again soon. Otherwise it went wrong too often and stays down.
     pub again: bool,
@@ -70,8 +73,7 @@ impl Instance {
         host: impl Host,
     ) -> io::Result<Instance> {
         let (sender, mail) = mpsc::channel();
-        let shared = Shared { most: limits.waiting, ..Shared::default() };
-        let post = Post { mail: sender, shared: Arc::new(shared) };
+        let post = Post { mail: sender, shared: Arc::new(Shared::new(limits.waiting)) };
         let keeper = Keeper {
             code,
             newer: None,
@@ -81,6 +83,7 @@ impl Instance {
             host: Box::new(host),
             mail,
             post: post.clone(),
+            last: None,
             lines: (Instant::now(), 0),
             credit: Credit { left: limits.steady as i64, seen: Instant::now() },
             limits,
@@ -106,7 +109,8 @@ impl Instance {
         self.post.shared.memory.load(Relaxed)
     }
 
-    /// Its process has ended: it hears [`Event::Ended`], and what it asks for then is still done.
+    /// Its process has ended: it hears [`Event::Ended`], and has five more seconds for what is
+    /// left.
     pub fn end(mut self) {
         self.tell(&Event::Ended, &[]);
         let _ = self.post.mail.send(Mail::End);
@@ -137,6 +141,8 @@ pub(crate) struct Keeper {
     pub host: Box<dyn Host>,
     pub mail: Receiver<Mail>,
     pub post: Post,
+    /// Its process has ended, and it has until then.
+    last: Option<Instant>,
     /// Lines in the log since then.
     lines: (Instant, usize),
     credit: Credit,
@@ -153,7 +159,7 @@ impl Keeper {
         let (mut fails, mut wait, mut fresh, mut renewed) = (0, Duration::ZERO, false, false);
         for number in 1.. {
             if !self.pause(wait) || !renewed && !self.forget() {
-                return;
+                break;
             }
             if let Some(newer) = self.newer.take() {
                 let new = !Arc::ptr_eq(&newer, &self.code);
@@ -169,7 +175,7 @@ impl Keeper {
             renewed = matches!(finish, Ok(Finish::Renew));
             let behind = self.post.shared.behind.load(Relaxed);
             let why = match finish {
-                Ok(Finish::Over) => return,
+                Ok(Finish::Over) => break,
                 Ok(Finish::Renew) => {
                     (wait, fresh) = (Duration::ZERO, false);
                     self.host.down(Down { why: None, again: true, back: false });
@@ -177,7 +183,9 @@ impl Keeper {
                 }
                 // The same flag ends its work in both cases.
                 Err(Wrong::Stopped) if behind => Wrong::Behind,
-                Err(Wrong::Stopped) => return,
+                Err(Wrong::Stopped) => break,
+                // It was nearly through.
+                Err(_) if self.last.is_some() => break,
                 Err(why) => why,
             };
             let ran = began.elapsed();
@@ -197,6 +205,9 @@ impl Keeper {
                 return;
             }
         }
+        if self.last.is_some() {
+            self.host.down(Down { why: None, again: false, back: false });
+        }
     }
 
     /// Forgets what came before a start: the first message has it all. False: it is to stop.
@@ -207,8 +218,12 @@ impl Keeper {
                 Mail::Screen(number) => drop(self.post.shared.screen(number)),
                 Mail::Renew(code) => self.newer = Some(code),
                 Mail::Answer { .. } => {}
-                Mail::End | Mail::Stop => return false,
+                Mail::End => self.last = Some(Instant::now()),
+                Mail::Stop => return false,
             }
+        }
+        if self.last.is_some() {
+            return false;
         }
         if self.post.shared.behind.swap(false, Relaxed) {
             // A stop that came meanwhile is in the mail too.
@@ -236,10 +251,18 @@ impl Keeper {
         life.after(self, left)?;
         *started = true;
         loop {
-            if self.newer.is_some() && life.at_rest() {
+            if self.newer.is_some() && self.last.is_none() && life.at_rest() {
                 return Ok(Finish::Renew);
             }
-            let Ok(mail) = self.mail.recv() else { return Ok(Finish::Over) };
+            if self.last.is_some() && life.is_through() {
+                return Ok(Finish::Over);
+            }
+            let wait = self.last.map(|until| until.saturating_duration_since(Instant::now()));
+            let mail = match wait {
+                Some(wait) => self.mail.recv_timeout(wait).ok(),
+                None => self.mail.recv().ok(),
+            };
+            let Some(mail) = mail else { return Ok(Finish::Over) };
             let next = match mail {
                 Mail::Event { message, wish } => {
                     life.wishes.extend(wish);
@@ -261,8 +284,8 @@ impl Keeper {
                     continue;
                 }
                 Mail::End => {
-                    life.last(self);
-                    return Ok(Finish::Over);
+                    self.last = Some(Instant::now() + LAST);
+                    continue;
                 }
                 Mail::Stop => return Ok(Finish::Over),
             };
@@ -272,6 +295,7 @@ impl Keeper {
             if next.event {
                 self.post.shared.took(&next.message);
             }
+            drop(next.room);
             after?;
         }
     }

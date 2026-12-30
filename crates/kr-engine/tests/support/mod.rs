@@ -47,7 +47,7 @@ pub enum Heard {
     Told(String, Vec<u8>),
     /// The answer to one of its requests.
     Reply(u64, Reply, Vec<u8>),
-    Want(u64, Want, Vec<u8>),
+    Want(u64, Box<Want>, Vec<u8>),
     Cancelled(u64),
     Log(Level, String),
     Down(Down),
@@ -86,12 +86,15 @@ impl Host for Notes {
         };
         let stand_in = api::stand_in::StandIn {
             args: Vec::new(),
+            folders: Default::default(),
             folder: String::new(),
             session: None,
             terminal: false,
             env: Default::default(),
             program: String::new(),
-            sockets: Default::default(),
+            real: String::new(),
+            screen: String::new(),
+            proxy: None,
             group: 0,
         };
         let saved = if fresh { Vec::new() } else { self.kept.saved.lock().unwrap().clone() };
@@ -100,8 +103,9 @@ impl Host for Notes {
 
     fn want(&self, asked: Asked, want: Want, tail: Vec<u8>) {
         let Want::Written { start } = want else {
-            self.note(Heard::Want(asked.id(), want, tail));
-            return self.kept.asked.lock().unwrap().push(asked);
+            let id = asked.id();
+            self.kept.asked.lock().unwrap().push(asked);
+            return self.note(Heard::Want(id, Box::new(want), tail));
         };
         match start.strip_prefix("reply ") {
             Some(id) => {
@@ -213,9 +217,14 @@ impl Plugin {
             name: name.to_owned(),
             pid: 0,
             env: Default::default(),
+            since: 0,
             waits: false,
         };
         self.instance.as_ref().unwrap().tell(&Event::Hook(hook), tail);
+    }
+
+    pub fn tell(&self, event: &Event) {
+        self.instance.as_ref().unwrap().tell(event, &[]);
     }
 
     /// Has it ask for something.
@@ -252,5 +261,6 @@ pub fn local(serves: impl Fn(u16) -> bool + Send + Sync + 'static) -> Local {
     // It is never used, but no client can be made without one.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    Local::new(reqwest::Client::builder().no_proxy().build().unwrap(), serves)
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none());
+    Local::new(client.build().unwrap(), serves)
 }

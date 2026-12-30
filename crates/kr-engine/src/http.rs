@@ -3,44 +3,50 @@
 //! HTTP to what a plugin's own program serves on this computer, and to nothing else.
 
 use crate::api::{Error, Http};
+use crate::cut;
 use crate::files::Failed;
+use crate::life::kib;
 use reqwest::{Client, Method, Response, Url};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
 /// If the plugin names no limit.
 const WITHIN: Duration = Duration::from_secs(15);
-/// A longer answer is none.
+/// A longer answer is none, also if its strings are cut.
 const LARGEST: usize = 64 << 20;
-/// How long we trust that a port is still the program's. To look costs much on a Mac.
-const KNOWN: Duration = Duration::from_secs(60);
+/// How long we trust that a port is the program's, or isn't. To look costs much on a Mac.
+const ITS: Duration = Duration::from_secs(60);
+const NOT_ITS: Duration = Duration::from_millis(500);
 
 /// What the program serves here.
 #[derive(Clone)]
 pub struct Local {
     client: Client,
     serves: Arc<dyn Fn(u16) -> bool + Send + Sync>,
-    known: Arc<Mutex<HashMap<u16, Instant>>>,
+    known: Arc<Mutex<HashMap<u16, (bool, Instant)>>>,
 }
 
 impl Local {
     /// `serves` says whether the program, or something below it, listens on a port. It may block.
+    /// The client may follow no redirect and use no proxy.
     pub fn new(client: Client, serves: impl Fn(u16) -> bool + Send + Sync + 'static) -> Local {
         Local { client, serves: Arc::new(serves), known: Arc::default() }
     }
 
     async fn is_its(&self, port: u16) -> bool {
-        let lock = || self.known.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if lock().get(&port).is_some_and(|seen| seen.elapsed() < KNOWN) {
-            return true;
+        // One look at a time: the others then know what it found.
+        let mut known = self.known.lock().await;
+        if let Some((its, seen)) = known.get(&port)
+            && seen.elapsed() < if *its { ITS } else { NOT_ITS }
+        {
+            return *its;
         }
         let serves = self.serves.clone();
         let its = tokio::task::spawn_blocking(move || serves(port)).await.unwrap_or(false);
-        if its {
-            lock().insert(port, Instant::now());
-        }
+        known.insert(port, (its, Instant::now()));
         its
     }
 
@@ -81,23 +87,48 @@ pub fn within(asked: &Http) -> Duration {
     if asked.within == 0 { WITHIN } else { Duration::from_millis(u64::from(asked.within)) }
 }
 
-/// The whole body.
-pub async fn body(mut answer: Response, within: Duration) -> Result<Vec<u8>, Failed> {
+/// The whole body, at most so many bytes of it once its strings are cut, and its room.
+pub async fn body(
+    mut answer: Response,
+    within: Duration,
+    cut: Option<u32>,
+    most: usize,
+    room: &Arc<Semaphore>,
+) -> Result<(Vec<u8>, Option<OwnedSemaphorePermit>), Failed> {
+    let too_large = || (Error::TooLarge, "the answer is too large".to_owned());
+    let largest = if cut.is_some() { LARGEST } else { most };
     let mut bytes = Vec::new();
+    let mut has = None::<OwnedSemaphorePermit>;
     let all = async {
-        loop {
-            match answer.chunk().await {
-                Ok(Some(more)) if bytes.len() + more.len() <= LARGEST => {
-                    bytes.extend_from_slice(&more);
+        while let Some(more) =
+            answer.chunk().await.map_err(|why| (Error::Unsure, why.to_string()))?
+        {
+            if bytes.len() + more.len() > largest {
+                return Err(too_large());
+            }
+            bytes.extend_from_slice(&more);
+            let needs = kib(bytes.len() as u64) as usize;
+            let missing = needs - has.as_ref().map_or(0, |has| has.num_permits());
+            if let Ok(more) = room.clone().acquire_many_owned(missing as u32).await {
+                match &mut has {
+                    Some(has) => has.merge(more),
+                    None => has = Some(more),
                 }
-                Ok(Some(_)) => return Err((Error::TooLarge, "the answer is too large".into())),
-                Ok(None) => return Ok(()),
-                Err(why) => return Err((Error::Unsure, why.to_string())),
             }
         }
+        Ok(())
     };
     timeout(within, all).await.unwrap_or(Err((Error::Unsure, "no whole answer in time".into())))?;
-    Ok(bytes)
+    if let Some(longest) = cut {
+        let mut short = Vec::new();
+        cut::strings(&bytes, longest as usize, &mut short);
+        bytes = short;
+        if bytes.len() > most {
+            return Err(too_large());
+        }
+        has = has.and_then(|mut has| has.split(kib(bytes.len() as u64) as usize));
+    }
+    Ok((bytes, has))
 }
 
 /// The headers that are text.

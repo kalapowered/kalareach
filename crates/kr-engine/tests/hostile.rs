@@ -4,7 +4,8 @@
 
 mod support;
 
-use kr_engine::api::{Error, Reply, Want, call::Answer, call::Call};
+use kr_engine::api::call::{Answer, Call};
+use kr_engine::api::{Error, Event, Reply, Row, Screen, Want, unpack};
 use kr_engine::{Code, Level, Limits, Wrong};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -60,6 +61,7 @@ fn what_is_no_request_or_has_a_number_twice_ends_it() {
 #[test]
 fn its_log_has_a_limit() {
     let plugin = Plugin::start("log", limits());
+    plugin.fault("flood-log", &[]);
     plugin.fault("flood-log", &[]);
     plugin.fault("saved", b"");
     let mut lines = 0;
@@ -180,6 +182,13 @@ fn an_answer_for_a_life_before_goes_nowhere() {
 }
 
 #[test]
+fn a_request_that_only_a_newer_kr_knows_is_refused() {
+    let plugin = Plugin::start("newer", limits());
+    plugin.fault("unknown", &[]);
+    assert!(matches!(plugin.reply().0, Reply::Failed { error: Error::NotAllowed, .. }));
+}
+
+#[test]
 fn a_request_that_the_host_forgets_fails() {
     let plugin = Plugin::start("forgets", limits());
     plugin.ask(Want::Forget { item: "a".into() }, &[]);
@@ -202,7 +211,7 @@ fn a_new_version_that_goes_wrong_at_once_gives_way_to_the_old_one() {
     assert_eq!(plugin.down().why, None);
     plugin.told("start 2");
     let since = Instant::now();
-    while instance.memory() > 8 << 20 || !instance.at_rest() {
+    while instance.memory() > 8 << 20 {
         assert!(since.elapsed() < Duration::from_secs(20));
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -214,6 +223,81 @@ fn a_new_version_that_goes_wrong_at_once_gives_way_to_the_old_one() {
     plugin.told("start 4");
     plugin.fault("panic", &[]);
     assert!(!plugin.down().back, "there is no other one");
+}
+
+#[test]
+fn it_starts_again_only_when_nobody_waits_for_it_and_misses_nothing() {
+    let plugin = Plugin::start("renews", limits());
+    let instance = plugin.instance.as_ref().unwrap();
+    plugin.ask(Want::Forget { item: "a".into() }, &[]);
+    plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
+    instance.renew(code());
+    for n in 0..100_u8 {
+        plugin.fault("saved", &[n]);
+        if n == 50 {
+            std::thread::sleep(Duration::from_millis(200));
+            plugin.kept.asked.lock().unwrap().pop().unwrap().done();
+        }
+    }
+    let (mut next, mut ended) = (0, None);
+    plugin.hear("the last event", |heard| {
+        match heard {
+            Heard::Told(told, tail) if told == "saved" => {
+                assert_eq!(tail, &[next]);
+                next += 1;
+            }
+            Heard::Down(down) => {
+                assert_eq!((&down.why, down.again), (&None, true));
+                ended = Some(next);
+            }
+            _ => {}
+        }
+        (next == 100).then_some(())
+    });
+    if ended.is_none() {
+        plugin.down();
+    }
+    assert!(ended.is_none_or(|at| at > 50), "it ended at {ended:?} while somebody waited");
+    plugin.fault("saved", b"after");
+    assert_eq!(plugin.told("saved"), b"after");
+}
+
+#[test]
+fn of_many_screens_it_gets_the_last_with_all_rows_that_changed() {
+    let plugin = Plugin::start("screens", limits());
+    let row = |text: &str| Row { text: text.into(), ..Row::default() };
+    let screen = |picture, rows: Vec<(u16, Row)>| {
+        let rows = rows.into_iter().collect();
+        plugin.tell(&Event::Screen(Screen {
+            picture,
+            cols: 80,
+            lines: 24,
+            rows,
+            ..Default::default()
+        }));
+    };
+    plugin.fault("work", &20_000_000_u64.to_le_bytes());
+    screen(1, vec![(0, row("a")), (1, row("b"))]);
+    screen(2, vec![(1, row("c"))]);
+    screen(3, vec![(2, row("d"))]);
+    let mut rows = std::collections::BTreeMap::new();
+    loop {
+        let told = plugin.told("screen");
+        let (heard, _) = unpack::<Screen>(&told).unwrap();
+        rows.extend(heard.rows.into_iter().map(|(at, row)| (at, row.text)));
+        if heard.picture == 3 {
+            break;
+        }
+    }
+    assert_eq!(rows, [(0, "a".into()), (1, "c".into()), (2, "d".into())].into());
+    plugin.fault("saved", &[]);
+    plugin.hear("what comes behind", |heard| match heard {
+        Heard::Told(told, _) => {
+            assert_ne!(told, "screen", "one more than there is");
+            (told == "saved").then_some(())
+        }
+        _ => None,
+    });
 }
 
 #[test]
@@ -239,7 +323,7 @@ fn what_isnt_a_plugin_is_refused_with_a_reason() {
     println!("{}", why(half));
     // One that wants something else than we have: the name of an import is changed.
     let mut other = module().to_vec();
-    let at = other.windows(7).position(|part| part == b"\x02kr\x04send").unwrap();
+    let at = other.windows(8).position(|part| part == b"\x02kr\x04send").unwrap();
     other[at + 4..at + 8].copy_from_slice(b"exec");
     assert_eq!(why(&other), "it wants kr.exec, which kr doesn't have");
 }

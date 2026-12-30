@@ -22,12 +22,12 @@ const ENTRIES: usize = 50_000;
 /// session.
 #[derive(Clone)]
 pub struct May {
-    /// Files, and folders with all that is in them. In full.
+    /// Files, and folders with all that is in them. In full, and they need not be there.
     pub read: Vec<PathBuf>,
     /// The folder that it writes in.
     pub own: PathBuf,
-    /// Whether a path leads to another computer: even to look there would hand that one the
-    /// person's login.
+    /// Whether a path leads to another computer, also through a link: even to look there would hand
+    /// that one the person's login.
     pub elsewhere: fn(&Path) -> bool,
     /// Its own program, if it may start that again.
     pub run: Option<Program>,
@@ -107,8 +107,7 @@ pub fn line_before(path: &Path, at: u64, lines: u32) -> io::Result<u64> {
     let (mut file, about) = open(path)?;
     let mut chunk = vec![0; 64 * 1024];
     let (mut end, mut left) = (at.min(about.len()), u64::from(lines) + 1);
-    let from = end;
-    while end > 0 && from - end < MOST {
+    while end > 0 {
         let start = end.saturating_sub(chunk.len() as u64);
         let part = &mut chunk[..(end - start) as usize];
         file.seek(SeekFrom::Start(start))?;
@@ -199,6 +198,17 @@ pub fn write(own: &Path, name: &str, bytes: &[u8]) -> Result<(), Failed> {
         std::fs::rename(&new, own.join(name))
     };
     whole().map_err(|why| failed(&why))
+}
+
+/// Takes one away. None there is as good.
+pub fn remove(own: &Path, name: &str) -> Result<(), Failed> {
+    if !plain(name) {
+        return Err((Error::NotAllowed, format!("{name} can't be the name of a file")));
+    }
+    match std::fs::remove_file(own.join(name)) {
+        Err(why) if why.kind() != io::ErrorKind::NotFound => Err(failed(&why)),
+        _ => Ok(()),
+    }
 }
 
 /// A name that is one file in a folder, on every system.

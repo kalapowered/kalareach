@@ -10,7 +10,7 @@
 //! - `life.rs`: what it has open from one start to the next.
 //! - `mail.rs`: what it is told, and answers.
 //! - `files.rs`, `processes.rs`, `http.rs`: what it can ask for that needs nothing of a session.
-//! - `streams.rs`: what goes on, from all of these.
+//! - `streams.rs`: what goes on, from all of these, and `waiting.rs`: what of it wasn't taken yet.
 //!
 //! What needs the screen, the keyboard, a phone or the terminal goes to the [`Host`].
 
@@ -22,6 +22,7 @@ mod life;
 mod mail;
 mod processes;
 mod streams;
+mod waiting;
 mod wasm;
 
 pub use files::May;

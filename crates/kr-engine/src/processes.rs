@@ -47,7 +47,18 @@ pub fn start(may: &May, run: &Run, input: Vec<u8>) -> Result<Stream, Failed> {
     let mut command = Command::new(&program.path);
     command.args(&program.before).args(&run.args).current_dir(folder).envs(&run.set);
     for name in &run.unset {
-        command.env_remove(name);
+        match name.strip_suffix('*') {
+            Some(start) => {
+                let named = |name: &OsString| name.to_string_lossy().starts_with(start);
+                let all = std::env::vars_os().map(|(name, _)| name);
+                for name in all.filter(named) {
+                    command.env_remove(name);
+                }
+            }
+            None => {
+                command.env_remove(name);
+            }
+        }
     }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     Tree::apart(&mut command);
