@@ -36,9 +36,9 @@ xcodegen generate
 # Swift names for the assets, which the app doesn't use, its code doesn't wait for them.
 app() {
     xcodebuild -project KalaReach.xcodeproj -scheme KalaReach -destination 'generic/platform=iOS Simulator' \
-        -derivedDataPath "$derived" -skipPackagePluginValidation -quiet ARCHS="$(uname -m)" \
+        -derivedDataPath "$derived" -skipPackagePluginValidation ARCHS="$(uname -m)" \
         COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule \
-        ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS=NO build
+        ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS=NO -showBuildTimingSummary build
 }
 # Xcode ends with 74 when it could not fetch a package, and the next try often can.
 app && exit
