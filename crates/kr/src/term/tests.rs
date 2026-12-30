@@ -388,6 +388,34 @@ fn names_that_hide_keys_are_refused() {
     assert_eq!(marks[0].mark, Mark::Started { line: Some("for x\ndo".into()) });
 }
 
+/// cmd's prompt says where it ends, and nothing of commands. It also stands in front of each line
+/// that a batch file shows, where what follows says that it isn't at rest.
+#[test]
+fn a_prompt_that_something_was_shown_behind_is_left() {
+    let prompt = b"\x1b]133;A;aid=here\x07C:\\>\x1b]133;B;aid=here;said=no\x07";
+    let mut view = View::new(SIZE, 0, "here");
+    assert!(!view.left_prompt());
+    for step in [1, prompt.len()] {
+        let marks: Vec<_> = prompt.chunks(step).flat_map(|piece| view.output(piece)).collect();
+        // Not the `Ready` of a shell that marks its commands.
+        assert_eq!(marks.iter().map(|m| &m.mark).collect::<Vec<_>>(), [&Mark::Prompt]);
+        assert!(!view.left_prompt());
+        view.output(b"set /p x=name: \r\nname: ");
+        assert!(view.left_prompt());
+        view.output(b"\r\n\r\n");
+    }
+    // A window of another height moves the row of a prompt at rest.
+    view.output(&b"\r\n".repeat(30));
+    view.output(prompt);
+    view.size(TermSize { cols: 80, rows: 10 });
+    assert!(!view.left_prompt());
+    // Behind a prompt that ends with a new line, only the row says that a line was shown.
+    view.output(b"\x1b]133;A;aid=here\x07C:\\\r\n\x1b]133;B;aid=here;said=no\x07");
+    assert!(!view.left_prompt());
+    view.output(b"pause >nul\r\n");
+    assert!(view.left_prompt());
+}
+
 #[test]
 fn a_windows_folder_is_written_as_windows_writes_it() {
     let mut view = View::new(SIZE, 0, "here");

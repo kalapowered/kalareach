@@ -143,17 +143,19 @@ fn shell(console: &Pseudoconsole, start: &Start) -> io::Result<(OwnedHandle, u32
     console.spawn(&start.shell, args, &env, &folder)
 }
 
-/// cmd draws its prompt from `PROMPT`, so that says where a prompt is (OSC 133 A), in front of what
-/// the person has there. cmd can't say when a command starts.
+/// cmd draws its prompt from `PROMPT`, so that says where a prompt starts and ends (OSC 133 A and
+/// B), around what the person has there. cmd can't say when a command starts.
 fn mark_prompts(env: &mut Vec<(OsString, OsString)>, session: &str) {
     const MARK: &str = "$E]133;A;aid=";
+    const END: &str = "$E]133;B;aid=";
     let at = env.iter().position(|(name, _)| name.eq_ignore_ascii_case("PROMPT"));
     let own = at.map(|at| env.remove(at).1);
     let own = own.as_deref().and_then(OsStr::to_str).unwrap_or("$P$G");
-    // Inherited from a session, the mark of that one is in front.
+    // Inherited from a session, the marks of that one are around it.
     let marked = own.strip_prefix(MARK).and_then(|rest| rest.split_once(r"$E\"));
-    let own = marked.map_or(own, |(_, own)| own);
-    env.push(("PROMPT".into(), format!(r"{MARK}{session}$E\{own}").into()));
+    let own = marked.map_or(own, |(_, rest)| rest.rsplit_once(END).map_or(rest, |(own, _)| own));
+    let marked = format!(r"{MARK}{session}$E\{own}{END}{session};said=no$E\");
+    env.push(("PROMPT".into(), marked.into()));
 }
 
 struct System {

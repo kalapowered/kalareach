@@ -8,6 +8,7 @@ use super::emu::{Emulator, sane};
 use super::marks::{self, Mark, Marked};
 use super::scan::{Found, Scanner, Sequence};
 use super::snapshot;
+use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use kr_wire::TermSize;
@@ -70,6 +71,10 @@ pub struct View {
     session: String,
     /// Reading a snapshot of its own.
     restoring: bool,
+    /// Where the cursor stood at the end of the last prompt of a shell that says nothing of its
+    /// commands, line (from the top of the scrollback) and column, and what was on that line
+    /// before it.
+    pub prompt_end: Option<(usize, u16, String)>,
 }
 
 impl View {
@@ -84,6 +89,7 @@ impl View {
             size: sane(size),
             session: session.to_owned(),
             restoring: false,
+            prompt_end: None,
         }
     }
 
@@ -187,6 +193,10 @@ impl View {
                         mark(Mark::Gave(gift));
                     }
                 }
+                Sequence::Osc(osc) if self.ends_prompt(&osc) => {
+                    self.feed(bytes, &mut fed, end);
+                    self.prompt_end = Some(self.before_cursor());
+                }
                 Sequence::Osc(osc) => self.osc(&osc, &mut mark),
                 Sequence::Csi { params, last } => {
                     let paste = |params: &[u8]| params.split(|&b| b == b';').any(|n| n == b"2004");
@@ -218,6 +228,40 @@ impl View {
         self.feed(bytes, &mut fed, bytes.len());
         self.emulator.answers(&mut self.replies);
         marked
+    }
+
+    /// The end of a prompt of a shell that says nothing of its commands, as cmd's is (OSC 133 B
+    /// with `said=no`). It is not the `Ready` of a shell that does.
+    fn ends_prompt(&self, osc: &[u8]) -> bool {
+        std::str::from_utf8(osc).is_ok_and(|text| {
+            text.ends_with(";said=no")
+                && marks::shell(text).is_some_and(|shell| {
+                    shell.mark == Mark::Ready && shell.aid == Some(self.session.as_str())
+                })
+        })
+    }
+
+    /// The cursor, and what stands on its line before it.
+    fn before_cursor(&self) -> (usize, u16, String) {
+        let (row, column) = self.cursor();
+        let cells = self.row(row);
+        let text = cells[..usize::from(column).min(cells.len())]
+            .iter()
+            .filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
+            .map(|cell| cell.c)
+            .collect();
+        (self.emulator.term.grid().history_size() + usize::from(row), column, text)
+    }
+
+    /// Something has been shown since the last such prompt: cmd shows each line of a batch file
+    /// behind its prompt, and then works or asks there.
+    pub fn left_prompt(&self) -> bool {
+        self.prompt_end.as_ref().is_some_and(|(line, column, text)| {
+            let now = self.before_cursor();
+            // A change of size may move the line of a prompt at rest, so that only counts where
+            // the line says nothing, as behind a prompt that ends with a new line.
+            (*column, text) != (now.1, &now.2) || (text.trim().is_empty() && *line != now.0)
+        })
     }
 
     /// Gives the emulator the bytes up to `end` that it doesn't have yet.

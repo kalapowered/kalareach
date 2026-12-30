@@ -22,6 +22,8 @@ pub struct Parts {
     pub program: u32,
     pub marked: bool,
     pub prompted_at: u64,
+    /// Where the view had the end of the last prompt, for a shell that says nothing of commands.
+    pub prompt_end: Option<(usize, u16, String)>,
     /// The command that runs, and since when.
     pub command: Option<(String, u64)>,
     pub snapshot: Vec<u8>,
@@ -74,6 +76,8 @@ struct Head {
     marked: bool,
     #[serde(default)]
     prompted_at: u64,
+    #[serde(default)]
+    prompt_end: Option<(usize, u16, String)>,
     command: Option<(String, u64)>,
     state: SessionState,
     line: String,
@@ -108,6 +112,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         program: parts.program,
         marked: parts.marked,
         prompted_at: parts.prompted_at,
+        prompt_end: parts.prompt_end.clone(),
         command: parts.command.clone(),
         state: kept.state,
         line: kept.line,
@@ -150,6 +155,7 @@ pub struct Unpacked {
     pub offset: u64,
     pub size: TermSize,
     pub snapshot: Vec<u8>,
+    pub prompt_end: Option<(usize, u16, String)>,
     pub kept: Kept,
     pub resumed: Resumed,
 }
@@ -178,6 +184,7 @@ pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
         offset: head.offset,
         size: TermSize { cols: head.cols, rows: head.rows },
         snapshot,
+        prompt_end: head.prompt_end,
         kept: Kept {
             talk: head.talk,
             state: head.state,

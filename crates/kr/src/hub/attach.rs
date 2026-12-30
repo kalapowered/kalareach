@@ -141,8 +141,10 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         Some(mut left) => {
             left.kept.talk.resume();
             let lost = info.first > left.offset;
+            let mut view = View::restore(left.size, left.offset, &left.snapshot, id);
+            view.prompt_end = left.prompt_end;
             (
-                View::restore(left.size, left.offset, &left.snapshot, id),
+                view,
                 left.kept.talk,
                 Some((
                     left.kept.state,

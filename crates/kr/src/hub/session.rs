@@ -44,6 +44,9 @@ const LEAVE: Duration = Duration::from_secs(30);
 const UNOPENED: Duration = Duration::from_secs(60);
 /// And again after this long, if something else still ran in it.
 const LEAVE_AGAIN: Duration = Duration::from_secs(600);
+/// How long a prompt of a shell that says nothing of its commands is too new to tell that it rests,
+/// in milliseconds: what follows it may still be on its way.
+const NEW_PROMPT: u64 = 10_000;
 /// A command that ran longer than this is "finished" until somebody has looked.
 const FINISHED: Duration = Duration::from_secs(5);
 /// A command that ran longer than this may have had a person answer what it asked.
@@ -1318,7 +1321,15 @@ impl Task {
                 matches!(shell.name.as_str(), "bash" | "zsh" | "fish" | "pwsh" | "powershell")
             });
         let typed = desk_typed.max(self.cx.hub.phone_typed(&self.cx.session));
-        let busy = self.command.is_some() || (!says && typed > self.prompted_at);
+        // Where cmd's screen can tell, it says more than when something was typed last: a terminal
+        // sends bytes of its own just after a prompt is drawn, and cmd shows each line of a batch
+        // file behind its prompt and then works or asks there. So it rests only where nothing
+        // follows the prompt, and that isn't new.
+        let at_work = match self.view.prompt_end {
+            Some(_) => self.view.left_prompt() || now() < self.prompted_at + NEW_PROMPT,
+            None => typed > self.prompted_at,
+        };
+        let busy = self.command.is_some() || (!says && at_work);
         if !alone || unseen || busy || self.cx.hold.close().await.is_err() {
             self.leave = Some(Instant::now() + LEAVE_AGAIN);
         }
@@ -1605,6 +1616,7 @@ impl Task {
             program: self.program.as_ref().map_or(0, |program| program.pid),
             marked: self.marked,
             prompted_at: self.prompted_at,
+            prompt_end: self.view.prompt_end.clone(),
             command,
             snapshot: self.view.snapshot(),
             shell: self.shell.stash(),
