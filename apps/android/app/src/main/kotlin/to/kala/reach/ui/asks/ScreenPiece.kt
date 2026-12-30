@@ -323,7 +323,15 @@ private fun Keys(
 @Composable
 private fun Choice(choice: MenuChoice, enabled: Boolean, follow: (String) -> Unit, choose: () -> Unit) {
     // An address or a code said about a choice stands beside its button: a tap on it answers nothing.
+    // One in the choice's own words stands above it, and the button says only what it does.
     val apart = addresses(choice.detail).isNotEmpty() || oneTimeCode(choice.detail) != null
+    val aside = addresses(choice.label).isNotEmpty() || oneTimeCode(choice.label) != null
+    if (aside) {
+        ScreenRows(
+            listOf(choice.label), Type.secondaryStrong, kala.ink, follow,
+            Modifier.padding(horizontal = Space.s), color = kala.ink,
+        )
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -334,7 +342,8 @@ private fun Choice(choice: MenuChoice, enabled: Boolean, follow: (String) -> Uni
             .padding(horizontal = Space.s, vertical = Space.xs),
         Arrangement.Center,
     ) {
-        Text(choice.label, style = Type.secondaryStrong, color = if (enabled) kala.ink else kala.inkThird)
+        val says = if (aside) stringResource(R.string.choose_this) else choice.label
+        Text(says, style = Type.secondaryStrong, color = if (enabled) kala.ink else kala.inkThird)
         if (choice.detail.isNotEmpty() && !apart) Text(choice.detail, style = Type.footnote, color = kala.inkSecond)
     }
     if (apart) {

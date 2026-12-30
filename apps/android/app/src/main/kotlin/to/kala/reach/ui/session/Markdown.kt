@@ -180,6 +180,7 @@ private fun Inline(node: Node, style: TextStyle, onLink: (String) -> Unit) {
 /** A web address written out, or one on the machine itself without the http. */
 private val ADDRESS = Regex(
     """https?://[^\s<>"'`]+|(?<![\w/.:@-])(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?]):\d{2,5}(?:[/?#][^\s<>"'`]*)?""",
+    RegexOption.IGNORE_CASE,
 )
 
 /** Without the full stop, comma or bracket that only follows it in the sentence. */
@@ -194,7 +195,10 @@ private fun address(found: String): String {
     return found.take(end)
 }
 
-private fun url(shown: String) = if (shown.startsWith("http")) shown else "http://$shown"
+private fun url(shown: String) =
+    // Android knows a scheme only in small letters.
+    if (shown.startsWith("http", ignoreCase = true)) shown.substringBefore(':').lowercase() + ":" + shown.substringAfter(':')
+    else "http://$shown"
 
 /** The web addresses in a line of plain text, where each is and what it opens. */
 fun addresses(line: String): List<Pair<IntRange, String>> = ADDRESS.findAll(line).map {

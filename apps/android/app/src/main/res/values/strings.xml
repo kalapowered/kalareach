@@ -82,6 +82,7 @@
     <string name="eight_characters">The 8 characters on your computer\'s screen.</string>
     <string name="end_session">End session</string>
     <string name="end_session_stops">%1$s stops.</string>
+    <string name="choose_this">Choose this</string>
     <string name="end_session_title">End this session?</string>
     <string name="failed">Failed</string>
     <string name="failed_after">Failed after %1$s</string>
