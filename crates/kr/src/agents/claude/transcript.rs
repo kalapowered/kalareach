@@ -7,6 +7,7 @@ use super::tools;
 use crate::agents::shell::links::plain;
 use crate::link::file_ref;
 use kr_wire::{FileRef, RunState, TodoEntry, TodoState, What};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ pub struct Entry {
 }
 
 /// A message from a phone that was typed and that Claude Code hasn't written down yet.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Typed {
     pub serial: u64,
     /// The row that it goes back to, for a message that a stop had held.
@@ -33,6 +35,9 @@ pub struct Typed {
     pub words: String,
     pub files: Vec<String>,
     pub at: u64,
+    /// A command that Claude Code took. It may write that down under another name, or not at all.
+    #[serde(default)]
+    pub taken: bool,
 }
 
 impl Typed {
@@ -80,7 +85,7 @@ pub const STOPPED: &str = "Stopped.";
 
 /// What Claude Code writes under the person's name for itself.
 const ITS_OWN: [&str; 4] =
-    ["<local-command-stdout>", "<local-command-caveat>", "<system-reminder>", "<agent-message"];
+    ["<local-command-stdout>", "<local-command-caveat>", "<system-reminder>", "<agent-message "];
 
 #[derive(Default)]
 pub struct Reading {
@@ -108,7 +113,17 @@ pub struct Reading {
     /// What phones have typed that isn't written down yet.
     pub typed: Vec<Typed>,
     /// The items of messages that phones sent.
-    ours: BTreeSet<String>,
+    pub ours: BTreeSet<String>,
+    /// For a held message that was sent: its row, by the item that its record would be.
+    pub rows: BTreeMap<String, String>,
+    /// A turn has begun, and nothing says yet that it is over. One that was stopped before its
+    /// answer has no end.
+    pub turn: bool,
+    /// No person asked for the newest turn: work in the background has ended, or another agent
+    /// said something.
+    pub news: bool,
+    /// Claude has given its answer. Hooks may still run before the turn is over.
+    pub answered: bool,
     /// When the person's last message was written.
     pub asked_at: u64,
     /// The last message of the person, which an attached picture's record comes after.
@@ -136,7 +151,21 @@ impl Reading {
             Some("user") if record["isCompactSummary"] != true => {
                 self.user(&record, place, id, at, &mut out);
             }
-            Some("assistant") => self.assistant(&record, id, at, &mut out),
+            Some("assistant") => {
+                // An error of the service ends it.
+                self.turn = record["isApiErrorMessage"] != true;
+                self.answered = record["message"]["stop_reason"] == "end_turn";
+                self.assistant(&record, id, at, &mut out);
+            }
+            Some("api-request") => (self.turn, self.answered) = (true, false),
+            Some("system")
+                if matches!(
+                    record["subtype"].as_str(),
+                    Some("stop_hook_summary" | "turn_duration")
+                ) =>
+            {
+                self.turn = false;
+            }
             Some("system") if record["subtype"] == "compact_boundary" => {
                 let text = "Older messages were summarised to make room.".to_owned();
                 out.push(entry(id, at, What::Note { text, bad: false }));
@@ -216,6 +245,8 @@ impl Reading {
     fn said(&mut self, text: &str, id: &str, at: u64, out: &mut Vec<Entry>) {
         let text = text.trim();
         if text.starts_with("<task-notification>") {
+            self.begins();
+            self.news = true;
             return self.background_ended(text, at, out);
         }
         if text.starts_with("<local-command-stdout>") {
@@ -223,6 +254,10 @@ impl Reading {
         }
         if text.starts_with("<bash-stdout>") {
             return self.shell_printed(text, out);
+        }
+        if text.starts_with("<agent-message ") {
+            self.begins();
+            self.news = true;
         }
         if text.is_empty() || ITS_OWN.iter().any(|own| text.starts_with(own)) {
             return;
@@ -239,8 +274,13 @@ impl Reading {
             return out.push(entry(id, at, tools::ran(title, String::new(), RunState::Good)));
         }
         if text.starts_with("[Request interrupted") {
+            self.turn = false;
             let what = What::Note { text: STOPPED.to_owned(), bad: false };
             return out.push(entry(id, at, what));
+        }
+        // Many a command of Claude Code's own begins no turn.
+        if command.is_none() {
+            self.begins();
         }
         let text = command.unwrap_or_else(|| as_written(text));
         // Of two with the same words, the one that has left the queue.
@@ -253,16 +293,36 @@ impl Reading {
         if let Some(id) = &again {
             self.ours.insert(id.clone());
         }
-        let id = again.or(waited).unwrap_or_else(|| id.to_owned());
+        let id = self.row(waited.unwrap_or_else(|| id.to_owned()), again);
         self.asked_at = at;
         self.last = Some((id.clone(), text.clone(), Vec::new()));
         out.push(said(&id, at, text, false));
+    }
+
+    fn begins(&mut self) {
+        self.turn = true;
+        self.answered = false;
+        self.news = false;
     }
 
     /// The message of a phone's that a record with these words is.
     fn phone(&mut self, text: &str, at: u64) -> Option<Typed> {
         let found = self.typed.iter().position(|typed| typed.written(text, at))?;
         Some(self.typed.remove(found))
+    }
+
+    /// The row of the message that this item is: `again` for one that was held and sent just now.
+    fn row(&mut self, item: String, again: Option<String>) -> String {
+        if let Some(row) = again {
+            self.rows.insert(item, row.clone());
+            return row;
+        }
+        self.rows.get(&item).cloned().unwrap_or(item)
+    }
+
+    /// Of the messages that wait, those that phones sent.
+    pub fn ours_waiting(&self) -> BTreeSet<String> {
+        self.waiting_rows().filter(|id| self.is_ours(id)).map(str::to_owned).collect()
     }
 
     /// Whether this item is a message that a phone sent.
@@ -275,16 +335,22 @@ impl Reading {
         self.queued.iter().map(|(_, text)| text.clone()).collect()
     }
 
-    /// The rows of what waits, and whether each carries a picture.
-    pub fn waiting_rows(&self) -> impl Iterator<Item = (&str, bool)> {
-        self.queued.iter().map(|(id, _)| (id.as_str(), self.pictured.contains(id)))
+    /// The rows of what waits.
+    pub fn waiting_rows(&self) -> impl Iterator<Item = &str> {
+        self.queued.iter().map(|(id, _)| id.as_str())
     }
 
-    /// Nothing waits any more, whatever the transcript says. Gives the rows of what did.
-    pub fn forget_waiting(&mut self, since: u64) -> Vec<String> {
+    /// Whether this message carries a picture.
+    pub fn is_pictured(&self, id: &str) -> bool {
+        self.pictured.contains(id)
+    }
+
+    /// Nothing waits any more, whatever the transcript says. Gives the rows of what did, and
+    /// their words.
+    pub fn forget_waiting(&mut self, since: u64) -> Vec<(String, String)> {
         self.began = since;
         self.dequeued.clear();
-        std::mem::take(&mut self.queued).into_iter().map(|(id, _)| id).collect()
+        std::mem::take(&mut self.queued)
     }
 
     /// What a command of Claude Code's own printed under the prompt, such as /context: a phone
@@ -502,6 +568,7 @@ impl Reading {
         self.background = before.background;
         self.typed = before.typed;
         self.ours = before.ours;
+        self.rows = before.rows;
         self.began = before.began;
     }
 
@@ -574,7 +641,7 @@ impl Reading {
                 let time = record["timestamp"].as_str().unwrap_or_default();
                 let typed = self.phone(&text, at);
                 let again = typed.as_ref().and_then(|typed| typed.id.clone());
-                let id = again.unwrap_or_else(|| format!("queued:{time}"));
+                let id = self.row(format!("queued:{time}"), again);
                 if typed.is_some() {
                     self.ours.insert(id.clone());
                 }
@@ -764,6 +831,33 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_is_open_until_something_says_that_it_is_over() {
+        let user = |text: &str| json!({"type": "user", "message": {"content": text}});
+        let mut reading = Reading::default();
+        let mut open = |record: Value| {
+            reading.line(0, &record.to_string());
+            reading.turn
+        };
+        assert!(!open(user("<command-name>/model</command-name>")));
+        assert!(open(user("Do it")));
+        assert!(!open(user("[Request interrupted by user]")));
+        // A command of the person's own, once Claude reads it.
+        assert!(!open(user("<command-name>/hello</command-name>")));
+        assert!(open(json!({"type": "api-request"})));
+        assert!(open(json!({"type": "assistant", "message": {"content": []}})));
+        assert!(!open(json!({"type": "system", "subtype": "stop_hook_summary"})));
+        assert!(!open(json!({"type": "system", "subtype": "turn_duration"})));
+        assert!(open(user("<task-notification>done</task-notification>")));
+        assert!(!open(json!({"type": "assistant", "isApiErrorMessage": true,
+                             "message": {"content": []}})));
+        assert!(open(user("<agent-message from=\"a\">Done</agent-message>")));
+        // Nobody asked for that one, and somebody for the next.
+        assert!(reading.news);
+        reading.line(0, &user("Go on").to_string());
+        assert!(reading.turn && !reading.news);
+    }
+
+    #[test]
     fn a_queued_message_is_one_item() {
         let at = "2026-12-29T13:53:54.417Z";
         let text = "Also say the word banana";
@@ -846,6 +940,7 @@ mod tests {
             words: words.to_owned(),
             files: files.iter().map(|file| (*file).to_owned()).collect(),
             at,
+            taken: false,
         };
         let mut reading = Reading::default();
         // One that was written before it was typed is not it.
@@ -855,6 +950,9 @@ mod tests {
         assert_eq!(reading.line(0, &user("new", "go on"))[0].id, "queued:held");
         assert!(reading.is_ours("queued:held") && reading.typed.is_empty());
         assert_eq!(reading.line(0, &user("later", "go on"))[0].id, "later");
+        // Also when the transcript is read again, by the next main process too.
+        let mut again = Reading { rows: reading.rows.clone(), ..Reading::default() };
+        assert_eq!(again.line(0, &user("new", "go on"))[0].id, "queued:held");
 
         // Its files go with it into the queue, also where one stands in the words as its path.
         reading.typed.push(typed(None, "review", &["/tmp/a/notes.txt"], time));
@@ -875,7 +973,8 @@ mod tests {
         reading.typed.push(typed(None, "", &["/tmp/a/red.png"], time));
         let waits = reading.line(0, &operation("enqueue", "[Image #1]")).remove(0);
         assert_eq!(waits.phone, Some((String::new(), vec!["/tmp/a/red.png".to_owned()])));
-        assert_eq!(reading.waiting_rows().collect::<Vec<_>>(), [(waits.id.as_str(), true)]);
+        assert_eq!(reading.waiting_rows().collect::<Vec<_>>(), [&waits.id]);
+        assert!(reading.is_pictured(&waits.id));
 
         // What is taken from the queue is the oldest, never a later picture that had no words.
         let mut reading = Reading::default();
@@ -898,7 +997,8 @@ mod tests {
         // transcript is read again.
         let mut reading = Reading::default();
         let old = reading.line(0, &operation("enqueue", "old")).remove(0);
-        assert_eq!(reading.forget_waiting(time + 1), [old.id]);
+        let forgotten = reading.forget_waiting(time + 1);
+        assert_eq!(forgotten.iter().map(|(id, _)| id).collect::<Vec<_>>(), [&old.id]);
         assert!(reading.line(0, &operation("enqueue", "old")).is_empty());
         assert!(reading.waiting().is_empty());
     }

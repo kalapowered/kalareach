@@ -38,13 +38,14 @@ impl Follow {
     /// Whether a hook of this process belongs to our conversation. One that runs below ours
     /// doesn't, and neither does another conversation from the list.
     pub(super) fn takes(&mut self, pid: u32, config: PathBuf) -> bool {
-        self.moved.config = config;
         if self.owner == Some(pid) {
+            self.moved.config = config;
             return true;
         }
         if self.moved.strangers.get(&pid).is_some_and(|since| since.elapsed() < AGAIN) {
             return false;
         }
+        let before = std::mem::replace(&mut self.moved.config, config);
         let of = |pid| sessions::of(&self.moved.config, pid).unwrap_or_default();
         let viewer = self.moved.viewer.or(self.owner);
         let ours = match viewer.and_then(|viewer| of(viewer).parked_job_id) {
@@ -72,6 +73,7 @@ impl Follow {
             self.owner = Some(pid);
             self.moved.strangers.clear();
         } else {
+            self.moved.config = before;
             self.moved.strangers.insert(pid, Instant::now());
         }
         ours
@@ -100,6 +102,11 @@ impl Follow {
             }
         }
         self.moved.away.map(|(why, ..)| why)
+    }
+
+    /// Something else is on the screen, as it was seen last.
+    pub(super) fn is_away(&self) -> bool {
+        self.moved.away.is_some()
     }
 
     fn is_called(&mut self, shown: &str) -> bool {

@@ -3,6 +3,7 @@
 //! The buttons while Claude Code is in front, and what each does.
 
 use super::follow::{Changed, Follow, Msg};
+use super::held::By;
 use super::{drive, screen};
 use crate::agents::no;
 use crate::hub::{Cx, Done, now};
@@ -131,7 +132,7 @@ impl Follow {
     /// the keys are in, or why they are not.
     fn press_button(&mut self, command: &str, value: &str, done: Done) {
         if command == "claude/stop" {
-            return self.stop(done);
+            return self.stop(By::Button, done);
         }
         let own = ["claude/cmd/", "claude/skill/"].iter().find_map(|id| command.strip_prefix(id));
         let typed = match command {

@@ -4,19 +4,22 @@
 //! still there.
 
 use super::follow::{Follow, Msg};
-use super::{first_start, links, screen, sessions, trust};
+use super::held::By;
+use super::{first_start, links, screen, trust};
 use crate::hub::now;
 use crate::system;
 use kr_wire::{SessionState, What};
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 
 /// How long without a single hook before Conversation says that it can't follow.
 const SILENT: Duration = Duration::from_secs(20);
 /// A Claude Code that hasn't asked for pastes after this long shows something else than its own
 /// screens, and that may wait for a key too.
 const SLOW: Duration = Duration::from_secs(5);
-/// How long it has to be written down as idle: the word changes a moment after a prompt's hook.
+/// How long it has to be written down as idle, or as busy: the word changes a moment after a hook.
 const AT_REST: Duration = Duration::from_secs(3);
+const AT_WORK: Duration = Duration::from_secs(1);
 
 impl Follow {
     /// Returns false once Claude Code is gone.
@@ -24,9 +27,10 @@ impl Follow {
         if !system::alive(self.program.pid) {
             self.left_behind();
             self.close_asks();
-            self.drop_waiting();
+            self.drop_waiting("Claude Code was closed before it took this.");
             self.hold_unsent();
             if !(self.moved.viewer.is_some() && self.owner.is_some_and(system::alive)) {
+                self.hold_waiting();
                 for entry in self.reading.stop_background(now()) {
                     self.cx.put(entry.id, entry.what);
                 }
@@ -45,7 +49,7 @@ impl Follow {
         self.watch_sign_in(&rows);
         self.watch_summary(&rows);
         self.watch_shown();
-        self.watch_rest();
+        self.watch_work();
         // While a picker goes round the modes, the footer shows those on the way.
         if self.keyboard.try_lock().is_ok()
             && let Some(mode) = screen::mode(&rows)
@@ -114,19 +118,46 @@ impl Follow {
         }
     }
 
-    /// A hook can get lost, one that fires while the main process is away for one. What Claude Code
-    /// writes down about itself then says that it has stopped.
-    fn watch_rest(&mut self) {
-        let working = self.cx.info().is_some_and(|info| {
-            matches!(info.state, SessionState::Working { .. }) && self.asks.is_empty()
-        });
-        let written = self.owner.and_then(|pid| sessions::of(&self.moved.config, pid));
-        if !working || written.and_then(|written| written.status).as_deref() != Some("idle") {
-            self.resting_since = None;
-        } else if self.resting_since.get_or_insert_with(Instant::now).elapsed() > AT_REST {
-            self.resting_since = None;
-            let done = SessionState::Finished { at: now(), failed: false };
-            self.turn_over(if self.stopped { SessionState::Idle } else { done });
+    /// A hook can get lost, one that fires while the main process is away for one, and a long reply
+    /// or a turn that follows an Esc at the desk has none. What Claude Code says below its prompt
+    /// and writes down about itself then tells that it works, or that it has stopped.
+    fn watch_work(&mut self) {
+        // Only the last main process knew that turn, and it may have ended since.
+        let left = self.working.is_none()
+            && self
+                .cx
+                .info()
+                .is_some_and(|info| matches!(info.state, SessionState::Working { .. }));
+        let asks = !self.asks.is_empty();
+        // After its answer only hooks run.
+        let begins = !asks
+            && self.working.is_none()
+            && !self.reading.answered
+            && !self.is_away()
+            && self.runs();
+        let rests = self.status() == Some(false);
+        let ends = !asks && (rests && self.working.is_some() || left && (rests || !self.runs()));
+        if !begins && !ends {
+            self.differs_since = None;
+            return;
+        }
+        let since = *self.differs_since.get_or_insert_with(Instant::now);
+        if since.elapsed() <= if begins { AT_WORK } else { AT_REST } {
+            return;
+        }
+        self.differs_since = None;
+        if begins && self.halted && self.reading.news {
+            // It waited in the queue when the person stopped the turn, or began while the main
+            // process was away, so no hook told of it.
+            self.stop(By::Itself, oneshot::channel().0);
+        } else if begins {
+            self.work();
+        } else {
+            let done = (rests || self.reading.answered) && !self.stopped;
+            self.turn_over(match done {
+                true => SessionState::Finished { at: now(), failed: false },
+                false => SessionState::Idle,
+            });
         }
     }
 

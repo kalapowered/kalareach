@@ -16,8 +16,11 @@ pub struct Process {
     pub parked_job_id: Option<String>,
     /// What the conversation is called, in the list and on the line above the prompt.
     pub name: Option<String>,
-    /// "busy", "waiting" or "idle".
+    /// "busy", "waiting", "shell" for a command in the background, or "idle". It is "busy" at rest
+    /// too while a subagent works in the background.
     pub status: Option<String>,
+    /// The conversation that it is in.
+    pub session_id: Option<String>,
 }
 
 pub fn of(config: &Path, pid: u32) -> Option<Process> {

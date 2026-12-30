@@ -65,9 +65,7 @@ pub async fn message(
     // under the message, or lose it for a line that stands there. So bring it back first, and it
     // is theirs like any other line.
     if !clear && stashed(&rows) {
-        // While messages wait, an empty prompt says how to take them back.
-        let empty = |held: &String| held == "❯" || held.contains("pressuptoeditqueued");
-        if !there.as_ref().is_some_and(empty) {
+        if !there.as_deref().is_some_and(empty) {
             return Ok(Said::Occupied);
         }
         if !screen.type_in(cx, b"\x13").await? {
@@ -215,7 +213,7 @@ pub async fn code(cx: &Cx, screen: &Screen, code: &str) -> Got {
 }
 
 /// Looks at the screen until it says so, for no longer than `most`.
-async fn until(screen: &Screen, most: Duration, so: impl Fn(&[String]) -> bool) -> bool {
+pub(super) async fn until(screen: &Screen, most: Duration, so: impl Fn(&[String]) -> bool) -> bool {
     let end = Instant::now() + most;
     while !so(&screen.rows()) {
         if Instant::now() > end {
@@ -228,9 +226,18 @@ async fn until(screen: &Screen, most: Duration, so: impl Fn(&[String]) -> bool) 
 
 /// The last words of a message, as the screen is read: enough to know it by.
 pub(super) fn tail(words: &str) -> String {
-    let packed: Vec<char> =
-        words.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    let packed: Vec<char> = packed(words).chars().collect();
     packed[packed.len().saturating_sub(24)..].iter().collect()
+}
+
+/// A message as the prompt is read.
+pub(super) fn packed(words: &str) -> String {
+    words.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
+
+/// Whether nothing stands in the prompt. While messages wait, it says there how to take them back.
+pub(super) fn empty(held: &str) -> bool {
+    held == "❯" || held.contains("pressuptoeditqueued")
 }
 
 /// Whether the prompt shows the sign of a paste or a picture, which stands for more than it shows.
@@ -260,9 +267,13 @@ pub(super) fn stashed(rows: &[String]) -> bool {
     above || footer(rows).contains("draftstashed")
 }
 
-/// Whether the footer says that a turn runs.
-fn turns(rows: &[String]) -> bool {
-    footer(rows).contains("esctointerrupt")
+/// Whether the footer says that a turn runs. A narrow terminal cuts these words.
+pub(super) fn turns(rows: &[String]) -> bool {
+    let (footer, words) = (footer(rows), "esctointerrupt");
+    let cut = |part: &str| {
+        part.split_once('…').is_some_and(|(cut, _)| !cut.is_empty() && words.starts_with(cut))
+    };
+    footer.contains(words) || footer.split('·').any(cut)
 }
 
 /// The text as keys that only write it.
@@ -328,6 +339,8 @@ mod tests {
                 .map(str::to_owned)
         };
         assert!(turns(&rows("  manual mode on \u{b7} esc to interrupt")));
+        assert!(turns(&rows("  bypass permissions on \u{b7} esc to i\u{2026}")));
+        assert!(!turns(&rows("  bypass permissions on \u{b7} \u{2193} to man\u{2026}")));
         // Only the footer says it, not what the conversation shows above the prompt.
         assert!(!turns(&rows("  manual mode on")));
         assert!(stashed(&rows("  ? for shortcuts      draft stashed ")));

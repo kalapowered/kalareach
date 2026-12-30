@@ -224,22 +224,27 @@ impl Talk {
         self.queued.remove(id);
     }
 
+    pub fn is_held(&self, id: &str) -> bool {
+        self.item(id).is_some_and(is_held)
+    }
+
     /// The messages whose rows say that they wait their turn in this conversation.
     pub fn queued(&self, conversation: &str) -> Vec<String> {
-        let waits = |id| {
-            let what = self.item(id).map(|item| &item.what);
-            matches!(what, Some(What::Said { queued: true, held: false, .. }))
-        };
-        let queued = self.queued.iter();
-        let here = queued.filter(|(id, message)| message.conversation == conversation && waits(id));
-        here.map(|(id, _)| id.clone()).collect()
+        let waits = self.queued.keys().filter(|id| self.waits(conversation, id).is_some());
+        waits.cloned().collect()
+    }
+
+    fn waits(&self, conversation: &str, id: &str) -> Option<&Queued> {
+        let what = self.item(id).map(|item| &item.what);
+        let waits = matches!(what, Some(What::Said { queued: true, held: false, .. }));
+        self.queued.get(id).filter(|message| waits && message.conversation == conversation)
     }
 
     /// Whether a stop can hold the message of this row with all that it says and carries: a
     /// picture attached at the computer is in Claude Code's own memory only.
     pub fn keeps(&self, conversation: &str, id: &str, pictured: bool) -> bool {
-        let has_files = || self.queued.get(id).is_some_and(|message| !message.files.is_empty());
-        self.queued(conversation).iter().any(|waits| waits == id) && (!pictured || has_files())
+        let waits = self.waits(conversation, id);
+        waits.is_some_and(|message| !pictured || !message.files.is_empty())
     }
 
     /// `at` is for a row that moves. Any other keeps its time.

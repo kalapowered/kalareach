@@ -1257,11 +1257,17 @@ struct StandIn {
 impl StandIn {
     /// `records`: what the conversation holds when the hook names it.
     fn start(name: &str, records: &[Value]) -> (StandIn, Main) {
+        StandIn::run(name, "read -r line; :", records)
+    }
+
+    /// `script`: what it does in the terminal, in bash.
+    fn run(name: &str, script: &str, records: &[Value]) -> (StandIn, Main) {
         let home = Home::new(name);
         let main = Main::start(&home);
         let id = start(&home, "one");
         std::os::unix::fs::symlink("/bin/bash", Path::new(&home.work()).join("claude")).unwrap();
-        home.type_into(&id, "./claude -c 'read -r line; :'\r");
+        std::fs::write(Path::new(&home.work()).join("script"), script).unwrap();
+        home.type_into(&id, "./claude script\r");
         until("it is in front", || status(&home)[0]["session"]["app"] == "claude");
         let transcript = home.0.join("conversation.jsonl");
         let claude = StandIn { home, id, transcript };
@@ -1284,6 +1290,7 @@ impl StandIn {
         let mut hook = self.home.kr(&["hook", "claude"]);
         hook.env("KR_SESSION", &self.id);
         hook.env_remove("CLAUDE_PID").env_remove("CLAUDE_CODE_ENTRYPOINT");
+        hook.env("CLAUDE_CONFIG_DIR", &self.home.0);
         let mut hook = hook.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         hook.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
         assert!(hook.wait().unwrap().success());
@@ -1293,6 +1300,23 @@ impl StandIn {
     fn shown(&self) -> Vec<Value> {
         let older = json!({ "do": "older", "session": self.id, "before": 1u64 << 62, "limit": 50 });
         call(&self.home, older, None)["items"].as_array().cloned().unwrap_or_default()
+    }
+
+    /// What Claude Code writes down about itself. Its hooks say this process.
+    fn says_it_is(&self, status: &str) {
+        let folder = self.home.0.join("sessions");
+        std::fs::create_dir_all(&folder).unwrap();
+        let process = json!({ "status": status, "sessionId": "conversation" });
+        let file = folder.join(format!("{}.json", std::process::id()));
+        std::fs::write(file, process.to_string()).unwrap();
+    }
+
+    /// Whether the phones see that it works, and whether they have a Stop.
+    fn works(&self) -> (bool, bool) {
+        let session = &status(&self.home)[0]["session"];
+        let commands = session["commands"].as_array().unwrap();
+        let stop = commands.iter().any(|command| command["id"] == "claude/stop");
+        (session["state"]["is"] == "working", stop)
     }
 
     fn until_shown(&self, what: &str, text: &str) {
@@ -1350,10 +1374,6 @@ fn a_message_that_waited_while_the_main_process_was_away_stands_where_it_was_tak
     claude.until_shown("the first message is shown", "Do both");
 
     main.stop();
-    let queue = |operation: &str, text: Value| {
-        json!({ "type": "queue-operation", "operation": operation, "content": text,
-                "timestamp": "2030-01-01T10:00:00.000Z" })
-    };
     claude.write(&[
         queue("enqueue", json!("and the docs")),
         wrote("a1", "Tests pass"),
@@ -1366,6 +1386,110 @@ fn a_message_that_waited_while_the_main_process_was_away_stands_where_it_was_tak
     let texts: Vec<Value> =
         claude.shown().iter().map(|item| item["what"]["text"].clone()).collect();
     assert_eq!(texts, ["Do both", "Tests pass", "and the docs", "Docs done"]);
+}
+
+fn queue(operation: &str, text: Value) -> Value {
+    json!({ "type": "queue-operation", "operation": operation, "content": text,
+            "timestamp": "2030-01-01T10:00:00.000Z" })
+}
+
+/// A question is open and a message waits behind it. Claude Code would run the message after the
+/// Esc of Stop, and puts it back into its box once it is stopped again.
+#[test]
+fn a_message_that_waits_behind_a_question_does_not_run_after_stop() {
+    let script = r#"
+        stty raw -echo
+        rule=$(printf '─%.0s' {1..40})
+        box() {
+            printf '\e[H\e[2JStopped\r\n%s\r\n❯ %s\r\n%s\r\n  manual mode on\r\n' "$rule" "$1" "$rule"
+        }
+        printf '\e[H\e[2J Do you want to proceed?\r\n 1. Yes\r\n 2. No\r\n'
+        while key=$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' ') && [ -n "$key" ]; do
+            printf '%s ' "$key" >> keys
+            case $key$ran in
+                1b) ran=1; cat after-esc >> ../conversation.jsonl; box "" ;;
+                1b1) box "and the docs" ;;
+                03*) box "" ;;
+            esac
+        done
+    "#;
+    let (claude, main) = StandIn::run("behind", script, &[asked("u1", "Do both")]);
+    let interrupted = asked("u2", "[Request interrupted by user for tool use]");
+    let after = [queue("dequeue", Value::Null), interrupted, asked("u3", "and the docs")];
+    let after: Vec<String> = after.iter().map(|record| format!("{record}\n")).collect();
+    let work = PathBuf::from(claude.home.work());
+    std::fs::write(work.join("after-esc"), after.concat()).unwrap();
+    claude.write(&[queue("enqueue", json!("and the docs"))]);
+    claude.until_shown("it waits", "and the docs");
+
+    let front = status(&claude.home)[0]["session"]["front"].clone();
+    let stop = json!({ "do": "run", "session": claude.id, "front": front,
+                       "command": "claude/stop" });
+    assert_eq!(call(&claude.home, stop, Some("stop"))["got"], "done");
+    let held = || {
+        let shown = claude.shown();
+        let mut rows = shown.iter().filter(|item| item["what"]["text"] == "and the docs");
+        rows.next().is_some_and(|row| row["what"]["held"] == true) && rows.next().is_none()
+    };
+    until("it is held", held);
+    // Esc twice, and Ctrl+C on the words in the box.
+    assert_eq!(std::fs::read_to_string(work.join("keys")).unwrap().trim(), "1b 1b 03");
+    main.stop();
+    let _main = Main::start(&claude.home);
+    until("it is held after a restart too", held);
+}
+
+/// A long reply has no hooks before its end, so only what Claude Code says below its prompt tells
+/// that it works. What it writes down about itself is busy too while only a subagent works.
+#[test]
+fn a_new_main_process_knows_whether_claude_code_works() {
+    let script = r#"
+        rule=$(printf '\342\224\200%.0s' $(seq 40))
+        prompt() {
+            printf '\033[2J\033[H%s\r\n\342\235\257\r\n%s\r\n' "$rule" "$rule"
+            printf '  \342\217\270 manual mode on \302\267 %s\r\n' "$1"
+        }
+        prompt 'esc to interrupt'; read -r line
+        prompt '? for shortcuts'; read -r line
+    "#;
+    let (claude, main) = StandIn::run("works", script, &[asked("u1", "Write a long text")]);
+    let hook = |name: &str| {
+        let pid = std::process::id().to_string();
+        claude.hook(json!({ "hook_event_name": name, "kr_pid": pid }));
+    };
+    claude.says_it_is("busy");
+    hook("UserPromptSubmit");
+    until("it works", || claude.works() == (true, true));
+
+    main.stop();
+    let main = Main::start(&claude.home);
+    until("it still works", || claude.works() == (true, true));
+
+    // It has answered, and somebody's own hook takes its time.
+    let mut answer = wrote("a1", "That was it");
+    answer["message"]["stop_reason"] = "end_turn".into();
+    claude.write(&[answer]);
+    claude.until_shown("the answer is there", "That was it");
+    hook("Stop");
+    let rests = |claude: &StandIn, why: &str| {
+        until("it has finished", || claude.works() == (false, false));
+        let looks = Instant::now();
+        while looks.elapsed() < Duration::from_secs(3) {
+            assert_eq!(claude.works(), (false, false), "{why}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    rests(&claude, "only a hook runs");
+
+    // The next turn ends while the main process is away, and its subagent goes on.
+    claude.write(&[asked("u2", "And another")]);
+    hook("UserPromptSubmit");
+    until("it works again", || claude.works() == (true, true));
+    claude.home.type_into(&claude.id, "\r");
+    main.stop();
+    let _main = Main::start(&claude.home);
+    claude.until_shown("the conversation is there", "And another");
+    rests(&claude, "only a subagent works");
 }
 
 /// A reply with the same words as one that was shown while it was written is another reply.

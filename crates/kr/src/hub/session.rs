@@ -295,6 +295,10 @@ impl Cx {
         self.hub.shows_held()
     }
 
+    pub fn is_held(&self, id: &str) -> bool {
+        self.hub.talk(&self.session, |talk| (talk.is_held(id), None)) == Some(true)
+    }
+
     /// A stop holds this message back, and only a person sends it now.
     pub fn hold(&self, id: &str) {
         let session = &self.session;
