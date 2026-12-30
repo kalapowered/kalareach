@@ -59,13 +59,7 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
             let done = DispatchSemaphore(value: 0)
             Task.detached {
                 try? await Task.sleep(for: .seconds(2))
-                let center = UNUserNotificationCenter.current()
-                let waiting = Set(await center.deliveredNotifications().map(\.request.identifier))
-                for request in requests where waiting.contains(request.identifier) {
-                    center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
-                    try? await center.add(UNNotificationRequest(
-                        identifier: request.identifier, content: request.content, trigger: nil))
-                }
+                await Delivered.post(requests)
                 done.signal()
             }
             done.wait()
