@@ -16,6 +16,7 @@ private struct Showing: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .holdsBackSheet(file != nil)
             .quickLookPreview(Binding(get: { file.flatMap { isPage($0) ? nil : $0 } }, set: { file = $0 }))
             .fullScreenCover(isPresented: Binding(get: { file.map(isPage) ?? false }, set: { if !$0 { file = nil } })) {
                 if let file { FilePreview(url: file, name: file.lastPathComponent) }

@@ -36,6 +36,8 @@ struct OpenAsk: Identifiable, Equatable {
     var id: String { Self.key(machine.id, ask.id) }
     static func key(_ machine: String, _ ask: String) -> String { "\(machine)/\(ask)" }
     var ref: SessionRef { SessionRef(machine: machine.id, session: ask.session) }
+    /// A computer may use an ask's number again, so what outlasts the app also keeps since when.
+    var mark: String { "\(id)/\(ask.since)" }
 }
 
 @MainActor @Observable
@@ -58,6 +60,12 @@ final class AppModel {
 
     /// Asks the person put aside; they stay on their session's row and in its conversation.
     private(set) var putAside: Set<String> = []
+    /// The marks of what was answered with "Not now". It comes after the rest, also after the app
+    /// was closed.
+    private(set) var later = UserDefaults.standard.stringArray(forKey: AppModel.laterKey) ?? []
+    private static let laterKey = "asks.later"
+    /// What the person has opened over a screen: a file, a page, a picker. The sheet waits.
+    var covers: Set<UUID> = []
     /// Asks that are answered or void, until the machine takes them off its list.
     var withdrawn: Set<String> = []
     /// Answers on their way, or confirmed a moment ago.
@@ -146,14 +154,18 @@ final class AppModel {
         }
     }
 
-    /// Every ask that waits, the one that has waited longest first.
+    /// Every ask that waits, the one that has waited longest first, those answered "Not now" last.
     var openAsks: [OpenAsk] {
-        machines.filter(\.live).flatMap { card in
+        let later = Set(later)
+        return machines.filter(\.live).flatMap { card in
             card.asks.filter { !withdrawn.contains(OpenAsk.key(card.machine.id, $0.id)) }.map { ask in
                 OpenAsk(machine: card.machine, session: card.sessions.first { $0.id == ask.session }, ask: ask)
             }
         }
-        .sorted { ($0.ask.since, $0.id) < ($1.ask.since, $1.id) }
+        .sorted {
+            (later.contains($0.mark) ? 1 : 0, $0.ask.since, $0.id)
+                < (later.contains($1.mark) ? 1 : 0, $1.ask.since, $1.id)
+        }
     }
 
     /// The asks that should come up by themselves.
@@ -162,6 +174,12 @@ final class AppModel {
     }
 
     func putAside(_ ask: String) { putAside.insert(ask) }
+    func notNow(_ open: OpenAsk) {
+        putAside(open.id)
+        guard !later.contains(open.mark) else { return }
+        later = Array((later + [open.mark]).suffix(100))
+        UserDefaults.standard.set(later, forKey: Self.laterKey)
+    }
     func bringBack(_ ask: String) { putAside.remove(ask) }
     /// Coming back to the app shows again what was put aside.
     func bringBackAll() { putAside = [] }

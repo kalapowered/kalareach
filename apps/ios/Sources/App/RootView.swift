@@ -86,6 +86,14 @@ struct RootView: View {
                     if let shown = model.onScreen { PushHooks.seen(shown) }
                 }
             }
+            .onChange(of: model.covers.isEmpty) { _, free in
+                // What covered the screen is still leaving, and nothing can be presented yet.
+                guard free else { return }
+                Task {
+                    try? await Task.sleep(for: .milliseconds(600))
+                    showAsks()
+                }
+            }
             .onChange(of: model.pairing) { _, _ in
                 showAsks()
                 model.offerIfNew()

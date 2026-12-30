@@ -364,6 +364,7 @@ private struct ToolLine: View {
             }
         }
         .sheet(isPresented: $full) { OutputSheet(title: title, item: item, store: store) }
+        .holdsBackSheet(full)
     }
 
     /// The command of a step whose title says what it is for, as its first line.
@@ -521,6 +522,7 @@ private struct CommandBlockItem: View {
         }
         .hairline(.bottom, color: .line)
         .sheet(isPresented: $full) { OutputSheet(title: title, item: item, store: store) }
+        .holdsBackSheet(full)
         .accessibilityElement(children: .contain)
     }
 

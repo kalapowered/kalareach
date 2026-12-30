@@ -17,7 +17,9 @@ final class NeedsYouPresenter {
               !model.justPaired, !model.offerNotifications, !model.comparing,
               // A sheet that is asked for and not up yet would never come: this one is in its way.
               model.join == nil || model.joinUp,
-              model.asksToShow.contains(where: { !model.hasCard($0) }), let top = Self.top()
+              model.asksToShow.contains(where: { !model.hasCard($0) }), let top = Self.top(),
+              // With nothing presented there is nothing left to cover.
+              model.covers.isEmpty || top.presentingViewController == nil
         else { return }
         let host = UIHostingController(rootView: AnyView(EmptyView()))
         host.rootView = AnyView(
@@ -68,6 +70,8 @@ private struct NeedsYouView: View {
 
     @Environment(AppModel.self) private var model
     @State private var shown: OpenAsk?
+    /// The sheet goes because the person went somewhere from it, which isn't "Not now".
+    @State private var leaving = false
     /// Somebody else answered what was on screen.
     @State private var faster: String?
 
@@ -89,7 +93,7 @@ private struct NeedsYouView: View {
                         AskCard(open: now, roomy: true, openTerminal: { openSession(now, terminal: true) })
                             .id(shown.id)
                         Button("Not now") {
-                            model.putAside(shown.id)
+                            model.notNow(shown)
                             advance()
                         }
                         .buttonStyle(.plainLink)
@@ -106,7 +110,9 @@ private struct NeedsYouView: View {
         .onChange(of: model.openAsks.map(\.id)) { _, _ in check() }
         .onChange(of: model.answering) { _, _ in check() }
         // Swiped away: the same as "Not now" for all of them.
-        .onDisappear { for open in queue { model.putAside(open.id) } }
+        .onDisappear {
+            for open in queue { if leaving { model.putAside(open.id) } else { model.notNow(open) } }
+        }
     }
 
     private func header(_ open: OpenAsk) -> some View {
@@ -154,6 +160,7 @@ private struct NeedsYouView: View {
 
     private func openSession(_ open: OpenAsk, terminal: Bool = false) {
         model.putAside(open.id)
+        leaving = true
         close()
         if terminal { model.openTerminal(open.ref) } else { model.open(open.ref) }
     }
@@ -188,5 +195,22 @@ private struct NeedsYouView: View {
             return
         }
         advance()
+    }
+}
+
+extension View {
+    /// While this is up, "Needs you" doesn't rise: never over a file, a page or a picker.
+    func holdsBackSheet(_ up: Bool) -> some View { modifier(HoldingBack(up: up)) }
+}
+
+private struct HoldingBack: ViewModifier {
+    let up: Bool
+    @Environment(AppModel.self) private var model
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content.onChange(of: up, initial: true) { _, up in
+            if up { model.covers.insert(id) } else { model.covers.remove(id) }
+        }
     }
 }

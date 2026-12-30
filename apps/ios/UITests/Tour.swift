@@ -446,6 +446,36 @@ class Screens: XCTestCase {
         XCTAssertTrue(exists("file-tides.html"))
     }
 
+    /// The sheet waits under a file, and one answered "Not now" comes after one that wasn't.
+    func testSheetWaitsAndOrders() {
+        open("demo")
+        let question = app.staticTexts["Which branch should the release be cut from?"]
+        XCTAssertTrue(question.waitForExistence(timeout: 6), "the longest wait isn't first")
+        tap("not-now")
+        // Going to the session from the sheet is not "Not now".
+        XCTAssertTrue(exists("ask-card"))
+        app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "shop")).firstMatch.tap()
+        XCTAssertTrue(exists("back"))
+        tap("back")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        // Coming back brings both again, and the newer one is now first.
+        XCTAssertTrue(app.staticTexts["1 of 2"].waitForExistence(timeout: 6))
+        XCTAssertFalse(question.exists, "the one put aside came first")
+        shot("16-order")
+        notNow()
+        notNow()
+        tap("session-claude")
+        tap("file-discount-flow.png")
+        Thread.sleep(forTimeInterval: 3)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertFalse(exists("not-now", timeout: 4), "the sheet rose over a file")
+        shot("17-under-a-file")
+        button("Close")
+        XCTAssertTrue(exists("not-now"), "the sheet did not come after the file")
+    }
+
     func testCards() {
         open("demo")
         notNow()

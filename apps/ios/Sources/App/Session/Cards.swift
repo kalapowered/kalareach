@@ -172,6 +172,7 @@ struct WebCard: View {
         .buttonStyle(PressStyle(scale: 0.99))
         .disabled(!up)
         .fullScreenCover(isPresented: $open) { WebAppView(machine: machine, port: port, address: url) }
+        .holdsBackSheet(open)
         .accessibilityIdentifier("web-card")
     }
 }

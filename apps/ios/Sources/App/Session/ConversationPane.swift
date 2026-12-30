@@ -50,6 +50,7 @@ struct ConversationPane: View {
             if let commands {
                 Color.clear
                     .sheet(isPresented: Bindable(commands).listOpen) { PaletteSheet(commands: commands) }
+                    .holdsBackSheet(commands.listOpen)
                     // While the whole list is open, it asks for the line itself.
                     .fillAlert(commands, when: !commands.listOpen)
             }
