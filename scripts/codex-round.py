@@ -51,6 +51,8 @@ parser.add_argument("kr")
 parser.add_argument("--model", default="gpt-6-luna")
 parser.add_argument("--keep", action="store_true", help="leave the folder for a look")
 parser.add_argument("--old-powershell", action="store_true", help="PowerShell 5.1 at the desk")
+parser.add_argument("--from", dest="older", metavar="KR",
+                    help="Codex is started by this older kr, and then goes on under the new one")
 parser.add_argument("--only", help="the steps to run, after the first one")
 args = parser.parse_args()
 
@@ -104,7 +106,7 @@ def prepare():
         sys.exit("This needs codex and tmux (Windows: codex and pwsh).")
     for folder in (os.path.dirname(kr), os.path.join(kr_home, "shims"), codex_home, work, other):
         os.makedirs(folder, mode=0o700, exist_ok=True)
-    shutil.copy2(args.kr, kr)
+    shutil.copy2(args.older or args.kr, kr)
     if not WINDOWS:
         # On Windows `kr` puts its own there.
         os.symlink("../bin/kr", os.path.join(kr_home, "shims", "codex"))
@@ -788,6 +790,16 @@ def compact_and_review(r):
     new = r.items()[before:]
     assert not [i for i in new if i["is"] == "said"], new
     assert len([i for i in new if i["is"] == "wrote"]) == 1, new
+
+
+def update(r):
+    """A new `kr` takes the place of the one that Codex was started with, and still runs in."""
+    r.main.stop()
+    new = kr + ".new"
+    shutil.copy2(args.kr, new)
+    os.replace(new, kr)
+    r.main.start()
+    wait("Codex again", lambda: r.session() and r.button("codex/new"), 60)
 
 
 def restart_while_asked(r):
@@ -1514,8 +1526,9 @@ def main():
         only = args.only.split(",") if args.only else None
         unknown = set(only or []) - {step.__name__ for step in STEPS}
         assert not unknown, f"no such step: {', '.join(sorted(unknown))}"
-        for step in [start, *STEPS]:
-            if only and step is not start and step.__name__ not in only:
+        first = [start, update] if args.older else [start]
+        for step in [*first, *STEPS]:
+            if only and step not in first and step.__name__ not in only:
                 continue
             began = time.time()
             try:
@@ -1536,7 +1549,7 @@ def main():
                         print("    ask", json.dumps(ask)[:300])
                 except Exception:
                     pass
-                if step is start:
+                if step in first:
                     break
                 # So that one failure doesn't become all the ones after it.
                 for undo in (
