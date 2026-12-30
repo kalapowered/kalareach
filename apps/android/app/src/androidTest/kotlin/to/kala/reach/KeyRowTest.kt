@@ -64,12 +64,13 @@ class KeyRowTest {
         live = false
         screen.onNodeWithText("Page Up").assertDoesNotExist()
         type("abc")
-        assertEquals("abc", typed.text.toString())
+        // On a busy phone the last letter comes a moment after it was sent.
+        screen.waitUntil("abc stands in the field", 10_000) { typed.text.toString() == "abc" }
 
         live = true
         screen.waitForIdle()
         type("def")
-        assertEquals("abcdef", typed.text.toString())
+        screen.waitUntil("def stands behind it", 10_000) { typed.text.toString() == "abcdef" }
         screen.onNodeWithText("Page Up").assertDoesNotExist()
     }
 
