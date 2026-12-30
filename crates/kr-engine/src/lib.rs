@@ -53,8 +53,10 @@ pub struct Limits {
     pub work_per_byte: u64,
     /// Instructions a second in the long run. One that does more is slowed down.
     pub steady: u64,
-    /// Requests that wait for their answer.
+    /// Requests that wait for their answer. With half of them open, it first hears answers.
     pub open: usize,
+    /// How long it then waits for one before it hears of something else.
+    pub answer: Duration,
     /// Bytes on their way, in each direction.
     pub waiting: usize,
     /// Streams that are open.
@@ -83,6 +85,7 @@ impl Default for Limits {
             work_per_byte: 500,
             steady: 800_000_000,
             open: 1024,
+            answer: Duration::from_secs(30),
             waiting: 64 << 20,
             streams: 32,
             lines: 60,

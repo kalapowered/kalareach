@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Longer than anything here takes on a busy computer.
 const LONG: Duration = Duration::from_secs(60);
@@ -195,12 +195,24 @@ impl Plugin {
         kept: Arc<Kept>,
         folder: PathBuf,
     ) -> Plugin {
+        let plugin = Plugin::early(name, code, limits, may, kept, folder);
+        plugin.told("start 1");
+        plugin
+    }
+
+    /// It may not have started yet.
+    pub fn early(
+        name: &str,
+        code: Arc<Code>,
+        limits: Limits,
+        may: May,
+        kept: Arc<Kept>,
+        folder: PathBuf,
+    ) -> Plugin {
         let (heard, hears) = mpsc::channel();
         let notes = Notes { heard: Mutex::new(heard), kept: kept.clone() };
         let instance = Instance::new(name, code, limits, may, runtime(), notes).unwrap();
-        let plugin = Plugin { instance: Some(instance), heard: hears, kept, folder };
-        plugin.told("start 1");
-        plugin
+        Plugin { instance: Some(instance), heard: hears, kept, folder }
     }
 
     /// The next thing that this finds something in.
@@ -233,6 +245,10 @@ impl Plugin {
 
     /// Has it do one of its faults.
     pub fn fault(&self, name: &str, tail: &[u8]) {
+        assert!(self.told_fault(name, tail));
+    }
+
+    pub fn told_fault(&self, name: &str, tail: &[u8]) -> bool {
         let hook = Hook {
             id: String::new(),
             name: name.to_owned(),
@@ -241,7 +257,7 @@ impl Plugin {
             since: 0,
             waits: false,
         };
-        self.instance.as_ref().unwrap().tell(&Event::Hook(hook), tail);
+        self.instance.as_ref().unwrap().tell(&Event::Hook(hook), tail)
     }
 
     pub fn tell(&self, event: &Event) {
@@ -264,6 +280,19 @@ impl Plugin {
             Heard::Reply(_, reply, tail) => Some((reply.clone(), tail.clone())),
             _ => None,
         })
+    }
+
+    /// Whether it asks the host for something in this time.
+    pub fn wants(&self, within: Duration) -> bool {
+        let until = Instant::now() + within;
+        loop {
+            match self.heard.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Heard::Want(..)) => return true,
+                Ok(Heard::Down(down)) => panic!("{down:?}"),
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
     }
 
     /// The path of a file that it may read.

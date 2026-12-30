@@ -124,6 +124,16 @@ impl Life {
         self.wishes.is_empty() && self.open.values().all(rests)
     }
 
+    /// It has asked for so much that few more events would end it.
+    pub fn is_busy(&self, limits: &Limits) -> bool {
+        self.open.len() >= limits.open / 2 || self.bytes() >= limits.waiting / 2
+    }
+
+    /// The bytes that came with what is open.
+    fn bytes(&self) -> usize {
+        self.open.values().map(|open| open.bytes).sum()
+    }
+
     /// It waits for nothing at all.
     pub fn is_through(&self) -> bool {
         self.wishes.is_empty() && self.open.is_empty()
@@ -149,6 +159,10 @@ impl Life {
     ) -> Result<Option<Next>, Wrong> {
         let Some(open) = self.open.get(&id) else { return Ok(None) };
         let (reply, tail, room) = match given {
+            Given::Reply(_, tail, _) if tail.len() > keeper.limits.message() => {
+                let words = "the answer is too long".to_owned();
+                (Reply::Failed { error: Error::TooLarge, words }, Vec::new(), None)
+            }
             Given::Reply(reply, tail, room) => (reply, tail, room),
             Given::Stream(..) if self.streams.len() >= keeper.limits.streams => {
                 let words = "too many streams are open".to_owned();
@@ -197,8 +211,7 @@ impl Life {
         if self.open.contains_key(&id) {
             return Err(Wrong::Broke("it used a number twice".into()));
         }
-        let waiting: usize = self.open.values().map(|open| open.bytes).sum();
-        let flood = waiting + tail.len() > keeper.limits.waiting;
+        let flood = self.bytes() + tail.len() > keeper.limits.waiting;
         if flood || self.open.len() >= keeper.limits.open {
             return Err(Wrong::Flood);
         }

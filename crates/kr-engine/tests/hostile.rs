@@ -6,10 +6,10 @@ mod support;
 
 use kr_engine::api::call::{Answer, Call};
 use kr_engine::api::{Error, Event, Reply, Row, Screen, Want, unpack};
-use kr_engine::{Code, Level, Limits, Wrong};
+use kr_engine::{Asked, Code, Level, Limits, Wrong};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use support::{Heard, Kept, Plugin, code, limits, module};
+use support::{Heard, Kept, Plugin, code, folder, limits, may, module};
 
 /// Has it do this, and gives the reason why it was ended. It has to be back after that.
 fn ends(name: &str, fault: &str) -> Wrong {
@@ -70,6 +70,69 @@ fn a_flood_ends_it() {
 }
 
 #[test]
+fn a_burst_waits_until_the_host_has_answered() {
+    let plugin = Plugin::start("burst", limits());
+    for number in 0..3_000 {
+        plugin.ask(forget(&number.to_string()), &[]);
+    }
+    let most = limits().open / 2;
+    for number in 0..3_000 {
+        if number > 0 && number % most == 0 {
+            // The rest waits for this.
+            assert!(!plugin.wants(Duration::from_millis(200)));
+            let asked = std::mem::take(&mut *plugin.kept.asked.lock().unwrap());
+            assert_eq!(asked.len(), most);
+            asked.into_iter().for_each(Asked::done);
+        }
+        let item = plugin.hear("the next", |heard| match heard {
+            Heard::Want(_, want, _) => match &**want {
+                Want::Forget { item, .. } => Some(item.clone()),
+                other => panic!("{other:?}"),
+            },
+            Heard::Down(down) => panic!("{down:?}"),
+            _ => None,
+        });
+        assert_eq!(item, number.to_string());
+    }
+}
+
+#[test]
+fn a_burst_that_nobody_answers_ends_it() {
+    let limits = Limits { answer: Duration::from_millis(50), ..limits() };
+    let plugin = Plugin::start("burst-alone", limits);
+    for number in 0..2_000 {
+        plugin.ask(forget(&number.to_string()), &[]);
+    }
+    assert_eq!(plugin.down().why, Some(Wrong::Flood));
+}
+
+#[test]
+fn much_that_the_host_still_holds_makes_room_before_more_comes() {
+    let plugin = Plugin::start("burst-bytes", limits());
+    let ask = |times| (0..times).for_each(|_| plugin.ask(forget("a"), &vec![0; 8 << 20]));
+    let wants = |times| (0..times).all(|_| plugin.wants(Duration::from_secs(60)));
+    let answer = || plugin.kept.asked.lock().unwrap().drain(..).for_each(Asked::done);
+    ask(4);
+    assert!(wants(4));
+    // All nine at the same time would be more than may be on its way.
+    ask(5);
+    assert!(!plugin.wants(Duration::from_millis(200)));
+    answer();
+    assert!(wants(4));
+    assert!(!plugin.wants(Duration::from_millis(200)));
+    answer();
+    assert!(wants(1));
+}
+
+#[test]
+fn one_that_is_told_too_much_at_once_hears_nothing_of_it_and_lives_on() {
+    let plugin = Plugin::start("long-event", limits());
+    assert!(!plugin.told_fault("saved", &vec![0; limits().memory / 4 + 1]));
+    plugin.fault("saved", b"short");
+    assert_eq!(plugin.told("saved"), b"short");
+}
+
+#[test]
 fn what_is_no_request_or_has_a_number_twice_ends_it() {
     assert!(matches!(ends("garbage", "garbage"), Wrong::Broke(_)));
     assert!(matches!(ends("twice", "twice"), Wrong::Broke(_)));
@@ -104,6 +167,30 @@ fn one_that_goes_wrong_too_often_stays_down() {
             plugin.hear("another start", |heard| matches!(heard, Heard::Told(..)).then_some(()));
         }
     }
+}
+
+#[test]
+fn what_it_is_told_before_its_first_start_comes_to_it() {
+    let (kept, folder) = (Arc::<Kept>::default(), folder("early"));
+    let start = kept.saved.lock().unwrap();
+    let plugin = Plugin::early("early", code(), limits(), may(&folder), kept.clone(), folder);
+    plugin.fault("saved", b"early");
+    drop(start);
+    plugin.told("start 1");
+    assert_eq!(plugin.told("saved"), b"early");
+}
+
+#[test]
+fn more_than_it_can_take_before_its_start_is_told_to_the_host() {
+    let (kept, folder) = (Arc::<Kept>::default(), folder("early-much"));
+    let start = kept.saved.lock().unwrap();
+    let plugin = Plugin::early("much", code(), limits(), may(&folder), kept.clone(), folder);
+    for _ in 0..80 {
+        plugin.fault("saved", &vec![0; 1 << 20]);
+    }
+    drop(start);
+    assert_eq!(plugin.down().why, Some(Wrong::Behind));
+    plugin.told("start 2");
 }
 
 #[test]

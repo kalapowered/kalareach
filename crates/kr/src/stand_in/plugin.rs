@@ -71,7 +71,9 @@ async fn stand_in(
         .map_err(|why| why.to_string())?;
     let instance = Rc::new(instance);
     let told = Rc::clone(&instance);
-    let tell = move |happened, tail: &[u8]| told.tell(&Event::StandIn(happened), tail);
+    let tell = move |happened, tail: &[u8]| {
+        told.tell(&Event::StandIn(happened), tail);
+    };
     let keeps_up = Box::new(move || instance.keeps_up());
     let driven = Driven { tell: Box::new(tell), keeps_up, asks: asked };
     drive(&place, &folder, proxy, driven).await.map(ExitCode::from)

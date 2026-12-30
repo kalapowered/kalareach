@@ -11,6 +11,8 @@
 //! [`Place`].
 
 mod about;
+#[cfg(test)]
+mod burst_tests;
 mod drive;
 mod json;
 mod kept;

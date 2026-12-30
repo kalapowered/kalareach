@@ -30,6 +30,8 @@ pub struct Shared {
     messages: AtomicUsize,
     bytes: AtomicUsize,
     most: usize,
+    /// The bytes that one of them may have.
+    longest: usize,
     /// The newest screen that it hasn't seen, and its number.
     screen: Mutex<(u64, Option<Screen>)>,
     /// What its memory has grown to.
@@ -77,13 +79,23 @@ impl Post {
         let _ = self.mail.send(Mail::Answer { life, id, given });
     }
 
-    /// Tells it something, and notes when too much waits.
-    pub fn tell(&self, event: &Event, tail: &[u8]) {
+    /// Tells it something, and notes when too much waits. False: it is too long.
+    pub fn tell(&self, event: &Event, tail: &[u8]) -> bool {
         if let Event::Screen(screen) = event {
             let _ = self.mail.send(Mail::Screen(self.shared.newer(screen)));
-            return;
+            return true;
         }
-        let Ok(message) = api::pack(event, tail) else { return };
+        if tail.len() > self.shared.longest {
+            return false;
+        }
+        // It is about to end, and forgets all that it was told before that.
+        if self.shared.behind.load(Relaxed) {
+            return true;
+        }
+        let Ok(message) = api::pack(event, tail) else { return false };
+        if message.len() > self.shared.longest {
+            return false;
+        }
         let wish = match event {
             Event::Person { id, .. } => Some(Wish::Person(*id)),
             Event::Answer { ask, .. } => Some(Wish::Answer(ask.clone())),
@@ -92,18 +104,19 @@ impl Post {
         let shared = &self.shared;
         let messages = shared.messages.fetch_add(1, Relaxed) + 1;
         let bytes = shared.bytes.fetch_add(message.len(), Relaxed) + message.len();
-        if messages > MESSAGES || bytes > shared.most.max(message.len()) {
+        if messages > MESSAGES || bytes > shared.most {
             shared.behind.store(true, Relaxed);
             shared.stop.store(true, Relaxed);
         }
         let _ = self.mail.send(Mail::Event { message, wish });
+        true
     }
 }
 
 impl Shared {
-    /// For so many bytes of events that wait.
-    pub fn new(most: usize) -> Shared {
-        Shared { most, ..Shared::default() }
+    /// For so many bytes of events that wait, and in one of them.
+    pub fn new(most: usize, longest: usize) -> Shared {
+        Shared { most: most.max(longest), longest, ..Shared::default() }
     }
 
     /// Whether far less waits than would end it.

@@ -10,6 +10,7 @@ use crate::files::May;
 use crate::life::{Life, Next};
 use crate::mail::{Asked, Mail, Post, Shared};
 use crate::{Level, Limits, Wrong};
+use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -79,7 +80,8 @@ impl Instance {
             return Err(io::Error::other("this plugin only answers questions"));
         }
         let (sender, mail) = mpsc::channel();
-        let post = Post { mail: sender, shared: Arc::new(Shared::new(limits.waiting)) };
+        let shared = Shared::new(limits.waiting, limits.message());
+        let post = Post { mail: sender, shared: Arc::new(shared) };
         let keeper = Keeper {
             code,
             renew: false,
@@ -88,6 +90,8 @@ impl Instance {
             host: Arc::new(host),
             mail,
             post: post.clone(),
+            late: VecDeque::new(),
+            heard: None,
             last: None,
             lines: (Instant::now(), 0),
             credit: Credit::new(limits.steady),
@@ -99,8 +103,10 @@ impl Instance {
     }
 
     /// Tells it something, and never waits. A screen takes the place of one that it hasn't seen.
-    pub fn tell(&self, event: &Event, tail: &[u8]) {
-        self.post.tell(event, tail);
+    /// False: it is more than a plugin can take in one piece, a quarter of its memory, and it
+    /// hears nothing of it.
+    pub fn tell(&self, event: &Event, tail: &[u8]) -> bool {
+        self.post.tell(event, tail)
     }
 
     /// Starts it again as soon as nobody waits for anything from it. That is the only way to get
@@ -149,6 +155,10 @@ pub(crate) struct Keeper {
     pub runtime: Handle,
     pub host: Arc<dyn Host>,
     pub mail: Receiver<Mail>,
+    /// What stood before an answer that it had to hear first.
+    late: VecDeque<Mail>,
+    /// It has much open. The time of its last answer, or since when that is so.
+    heard: Option<Instant>,
     pub post: Post,
     /// Its process has ended, and it has until then.
     last: Option<Instant>,
@@ -170,22 +180,26 @@ impl Keeper {
             if self.last.is_some() || !self.pause(wait) {
                 break;
             }
-            // Too much can come also in a pause.
-            if self.post.shared.behind.load(Relaxed) && !self.forget() {
-                break;
-            }
             self.renew = false;
-            let (start, saved) = self.host.start(fresh);
-            let Ok(start) = api::pack(&start, &saved) else { return };
             let began = Instant::now();
-            let mut started = false;
-            let finish = self.live(number, &start, &mut started);
+            // Too much can come also in a pause.
+            let finish = if self.post.shared.behind.load(Relaxed) {
+                Err(Wrong::Behind)
+            } else {
+                let (start, saved) = self.host.start(fresh);
+                let Ok(start) = api::pack(&start, &saved) else { return };
+                let mut started = false;
+                let finish = self.live(number, &start, &mut started);
+                // What was saved may be what breaks it.
+                fresh = !started;
+                finish
+            };
             self.post.shared.memory.store(0, Relaxed);
             let behind = self.post.shared.behind.load(Relaxed);
             let why = match finish {
                 Ok(Finish::Over) => break,
                 Ok(Finish::Renew) => {
-                    (wait, fresh) = (Duration::ZERO, false);
+                    wait = Duration::ZERO;
                     self.host.down(Down { why: None, again: true });
                     continue;
                 }
@@ -201,7 +215,7 @@ impl Keeper {
             }
             let again = self.limits.again.get(fails).copied();
             fails += 1;
-            (wait, fresh) = (again.unwrap_or_default(), !started);
+            wait = again.unwrap_or_default();
             // What the host tells it after this is for the next life.
             if !self.forget() {
                 break;
@@ -218,7 +232,8 @@ impl Keeper {
 
     /// Forgets what it was told and didn't get to. False: it is to stop.
     fn forget(&mut self) -> bool {
-        while let Ok(mail) = self.mail.try_recv() {
+        let late = std::mem::take(&mut self.late);
+        for mail in late.into_iter().chain(self.mail.try_iter()) {
             match mail {
                 Mail::Event { message, .. } => self.post.shared.took(&message),
                 Mail::Screen(number) => drop(self.post.shared.screen(number)),
@@ -259,12 +274,9 @@ impl Keeper {
             if self.last.is_some() && life.is_through() {
                 return Ok(Finish::Over);
             }
-            let wait = self.last.map(|until| until.saturating_duration_since(Instant::now()));
-            let mail = match wait {
-                Some(wait) => self.mail.recv_timeout(wait).ok(),
-                None => self.mail.recv().ok(),
+            let Some(mail) = self.next(life.is_busy(&self.limits))? else {
+                return Ok(Finish::Over);
             };
-            let Some(mail) = mail else { return Ok(Finish::Over) };
             let next = match mail {
                 Mail::Event { message, wish } => {
                     life.wishes.extend(wish);
@@ -300,6 +312,39 @@ impl Keeper {
             drop(next.room);
             after?;
         }
+    }
+
+    /// The next thing for it. None: its time is over. All comes in its order, unless it is busy:
+    /// each event can make it ask for more, so then the answers go first.
+    fn next(&mut self, busy: bool) -> Result<Option<Mail>, Wrong> {
+        self.heard = busy.then(|| self.heard.unwrap_or_else(Instant::now));
+        loop {
+            if self.post.shared.stop.load(Relaxed) {
+                return Err(Wrong::Stopped);
+            }
+            let Some(heard) = self.heard else { break };
+            let until = heard + self.limits.answer;
+            let until = self.last.map_or(until, |last| last.min(until));
+            match self.mail.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(mail @ Mail::Answer { .. }) => {
+                    self.heard = Some(Instant::now());
+                    return Ok(Some(mail));
+                }
+                Ok(mail) => self.late.push_back(mail),
+                // Nobody answers, so its limit has to end this.
+                Err(_) => break,
+            }
+        }
+        if let Some(mail) = self.late.pop_front() {
+            return Ok(Some(mail));
+        }
+        Ok(match self.last {
+            Some(until) => {
+                let left = until.saturating_duration_since(Instant::now());
+                self.mail.recv_timeout(left).ok()
+            }
+            None => self.mail.recv().ok(),
+        })
     }
 
     pub fn log(&mut self, lines: Vec<(Level, String)>) {
