@@ -523,6 +523,9 @@ impl Shared {
                     over: AskOver::Gone,
                 });
             }
+            for session in &sessions {
+                model.note_front(machine, session);
+            }
             let Some(record) = model.machine(machine) else { return };
             let fronts: HashMap<String, u64> =
                 record.sessions.iter().map(|s| (s.id.clone(), s.front)).collect();
@@ -534,6 +537,9 @@ impl Shared {
             record.unsure = false;
             record.removed = false;
             record.seen = now();
+            for (machine, id) in model.talks.keys().filter(|key| key.0 == machine) {
+                model.tell_unsent(machine, id);
+            }
             for ((_, id), talk) in model.talks.iter_mut().filter(|(key, _)| key.0 == machine) {
                 match sessions.iter().find(|s| &s.id == id) {
                     Some(session) => {
@@ -616,11 +622,13 @@ impl Shared {
             }),
             Event::Session { mut session } => self.update(|model| {
                 session.size = drawable(session.size);
+                model.note_front(machine, &session);
                 let Some(record) = model.machine(machine) else { return };
                 match record.session(&session.id) {
                     Some(old) => *old = session.clone(),
                     None => record.sessions.push(session.clone()),
                 }
+                model.tell_unsent(machine, &session.id);
                 if let Some(talk) = model.talks.get_mut(&(machine.to_owned(), session.id.clone())) {
                     talk.tell(|| TalkNews::Session(Box::new(session.clone())));
                     if session.kind != SessionKind::Screen && talk.screen.take().is_some() {

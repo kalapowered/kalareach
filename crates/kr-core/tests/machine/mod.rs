@@ -162,6 +162,15 @@ impl Fake {
 
     pub fn another_program(&self) {
         self.front.fetch_add(1, Ordering::SeqCst);
+        self.say_program();
+    }
+
+    /// The phone doesn't hear of it yet.
+    pub fn another_program_quietly(&self) {
+        self.front.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn say_program(&self) {
         let _ = self.events.send(Event::Session { session: self.session() });
     }
 
@@ -227,11 +236,13 @@ impl Fake {
     }
 
     fn session(&self) -> Session {
+        let front = self.front.load(Ordering::SeqCst);
         Session {
             id: SESSION.into(),
             title: "Claude Code".into(),
-            app: Some("claude".into()),
-            front: self.front.load(Ordering::SeqCst),
+            // Claude Code comes and goes, over the shell.
+            app: Some(if front % 2 == 1 { "claude" } else { "shell" }.into()),
+            front,
             folder: "/home/me".into(),
             state: SessionState::Idle,
             line: String::new(),

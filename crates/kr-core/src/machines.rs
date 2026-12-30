@@ -32,6 +32,9 @@ pub struct MachineCard {
     pub asks: Vec<Ask>,
     /// The programs that can be started there.
     pub apps: Vec<InstalledApp>,
+    /// The sessions with something said that failed or still waits here: it goes when they end.
+    #[uniffi(default = [])]
+    pub unsent: Vec<String>,
 }
 
 #[uniffi::export(with_foreign)]

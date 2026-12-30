@@ -5,7 +5,7 @@
 
 use crate::model::now;
 use crate::session::{Attachment, Sending};
-use kr_wire::{Failure, When, Why};
+use kr_wire::{Failure, Session, SessionState, When, Why};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -24,6 +24,9 @@ pub(crate) struct Outgoing {
     pub key: String,
     /// The program it was said to.
     pub front: u64,
+    /// It was written at the shell's prompt, which gets a new number with every command.
+    #[serde(default)]
+    pub prompt: bool,
     pub text: String,
     pub files: Vec<Attachment>,
     pub when: When,
@@ -61,12 +64,26 @@ impl Outgoing {
         text
     }
 
+    /// Whether what is in front now is what it was for. The same name is not enough: a psql that
+    /// was started again may be on another database.
+    pub(crate) fn fits(&self, now: Option<&Session>) -> bool {
+        self.text.len() <= LONGEST
+            && now.is_some_and(|now| now.front == self.front || self.prompt && at_prompt(now))
+    }
+
     /// Gives up on it: it went out, and nobody knows whether it arrived.
     pub(crate) fn unsure(&mut self) {
         let text = "This may or may not have arrived. Look before you send it again.".into();
         self.failed = Some(Failure { why: Why::Other, text });
         self.shown = false;
     }
+}
+
+/// A shell that waits for a command, and doesn't ask anything itself.
+pub(crate) fn at_prompt(session: &Session) -> bool {
+    let busy =
+        matches!(session.state, SessionState::Working { .. } | SessionState::NeedsYou { .. });
+    session.app.as_deref() == Some("shell") && !busy
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -95,7 +112,13 @@ impl Outbox {
     }
 
     /// What shows as "sending" in a conversation, or as failed.
-    pub(crate) fn sending(&self, machine: &str, session: &str, connected: bool) -> Vec<Sending> {
+    pub(crate) fn sending(
+        &self,
+        machine: &str,
+        session: &str,
+        connected: bool,
+        now: Option<&Session>,
+    ) -> Vec<Sending> {
         self.0
             .iter()
             .filter(|out| out.machine == machine && out.session == session && !out.shown)
@@ -105,6 +128,7 @@ impl Outbox {
                 files: out.files.clone(),
                 failed: out.failed.clone(),
                 waiting: !connected && out.sent.is_none(),
+                again: out.fits(now),
             })
             .collect()
     }
@@ -150,6 +174,7 @@ mod tests {
             session: "s".into(),
             key: "k".into(),
             front: 1,
+            prompt: false,
             text: "cat [a.txt] [a-2.txt] [b] [".into(),
             files: vec![file("a.txt", "a-2.txt"), file("a-2.txt", "a-2-2.txt")],
             when: When::Queue,

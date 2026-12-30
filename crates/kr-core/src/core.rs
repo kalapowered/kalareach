@@ -390,12 +390,15 @@ impl Core {
     ) {
         let failed = (text.len() > LONGEST)
             .then(|| Failure { why: Why::TooBig, text: "That is too long to send.".into() });
+        let mut model = self.shared.model();
+        let prompt = model.was_prompt(&machine, &session, front);
         let out = Outgoing {
             id: random_name(),
             key: random_name(),
             machine,
             session,
             front,
+            prompt,
             text,
             files,
             when,
@@ -405,7 +408,6 @@ impl Core {
             taken: false,
         };
         let (id, machine, session) = (out.id.clone(), out.machine.clone(), out.session.clone());
-        let mut model = self.shared.model();
         // The screen's conversation, so that this shows in it at once.
         self.shared.talk(&mut model, &machine, &session);
         model.outbox.0.push(out);

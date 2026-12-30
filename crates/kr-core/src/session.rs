@@ -97,6 +97,8 @@ impl Conversation {
     /// program that came to the front without the person seeing it.
     pub fn retry(&self, sending: String, front: u64) {
         let mut model = self.shared.model();
+        let now = model.machine(&self.machine).and_then(|record| record.session(&self.session));
+        let now = now.filter(|now| now.front == front).cloned();
         let Some(out) = model.outbox.get(&sending) else { return };
         // What was too long to send still is.
         if out.text.len() > LONGEST || out.failed.take().is_none() {
@@ -104,7 +106,10 @@ impl Conversation {
         }
         // A new key: the machine remembers what it replied to the old one.
         out.key = random_name();
-        out.front = front;
+        // For anything else it keeps the number that it had, and the machine refuses it.
+        if out.fits(now.as_ref()) {
+            out.front = front;
+        }
         (out.sent, out.shown, out.taken) = (None, false, false);
         model.tell_sending(&self.machine, &self.session);
         self.shared.say(&model, &sending);
@@ -172,6 +177,10 @@ pub struct Sending {
     /// It waits for the computer to be reached: nothing of it has left this phone, so it can still
     /// be taken back.
     pub waiting: bool,
+    /// What it was for is in front, so "Send again" makes sense: that very program, or the shell's
+    /// prompt. Another one would take the words for something else: a shell would run them.
+    #[uniffi(default = true)]
+    pub again: bool,
 }
 
 /// A file from this phone that is on the machine now.

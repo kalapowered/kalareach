@@ -544,12 +544,64 @@ async fn a_message_never_goes_to_a_program_the_person_did_not_see() {
         phone.screen.sending.lock().unwrap().first().is_some_and(|s| s.failed.is_some())
     })
     .await;
-    assert!(fake.done(|d| d.said.is_empty()));
-    // Sent again on purpose, to what the screen shows now.
-    let id = phone.screen.sending.lock().unwrap()[0].id.clone();
+    // An app that sends it again all the same doesn't give the shell a sentence to run.
+    let sending = || phone.screen.sending.lock().unwrap().clone();
+    let id = sending()[0].id.clone();
     talk.retry(id, 2);
-    wait("sent", || said(&phone.screen) == ["for the agent"]).await;
-    assert_eq!(fake.done(|d| d.said.clone()), ["for the agent"]);
+    wait("under way", || sending().first().is_none_or(|s| s.failed.is_none())).await;
+    wait("refused again", || sending().first().is_some_and(|s| s.failed.is_some())).await;
+    assert!(fake.done(|d| d.said.is_empty()));
+    // What was written at the shell's prompt goes to its prompt, whatever ran since.
+    talk.cancel(sending()[0].id.clone());
+    fake.another_program_quietly();
+    let (machine, text) = (fake.id.clone(), "make".to_owned());
+    phone.core.say(machine, SESSION.into(), 2, text, Vec::new(), When::Queue);
+    wait("refused", || sending().first().is_some_and(|s| s.failed.is_some())).await;
+    fake.another_program();
+    wait("the prompt again", || phone.core.machines()[0].sessions[0].front == 4).await;
+    assert!(sending()[0].again);
+    talk.retry(sending()[0].id.clone(), 4);
+    wait("sent", || said(&phone.screen) == ["make"]).await;
+    assert_eq!(fake.done(|d| d.said.clone()), ["make"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_can_be_sent_again_only_while_its_program_is_there() {
+    let fake = Fake::start().await;
+    let phone = paired("again", &fake).await;
+    let _talk =
+        phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    let failed = |phone: &Phone| {
+        let sending = phone.screen.sending.lock().unwrap();
+        sending.first().filter(|s| s.failed.is_some()).map(|s| s.again)
+    };
+    let front = |phone: &Phone| phone.core.machines()[0].sessions[0].front;
+    // Claude Code has left, and the phone doesn't know.
+    fake.another_program_quietly();
+    phone.say(&fake, "for the agent");
+    wait("refused", || failed(&phone).is_some()).await;
+    fake.say_program();
+    wait("the shell", || failed(&phone) == Some(false)).await;
+    // It is known at the next start of the app, too.
+    let phone = restart(phone).await;
+    let _talk =
+        phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    wait("the shell, later", || failed(&phone) == Some(false)).await;
+    assert_eq!(phone.core.machines()[0].unsent, [SESSION]);
+    phone.core.active(true);
+    fake.another_program();
+    // Another Claude Code may hold another conversation.
+    wait("the number of the next one", || front(&phone) == 3).await;
+    assert_eq!(failed(&phone), Some(false));
+    // Written over Claude Code, and sent when the phone knew already that it had left.
+    let phone = paired("again-2", &fake).await;
+    let _talk =
+        phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    fake.another_program();
+    wait("the shell again", || front(&phone) == 4).await;
+    let text = "for the agent".to_owned();
+    phone.core.say(fake.id.clone(), SESSION.into(), 3, text, Vec::new(), When::Queue);
+    wait("refused again", || failed(&phone) == Some(false)).await;
 }
 
 /// Ends the app as the system does, and starts it again with what it kept.

@@ -5,7 +5,7 @@
 
 use crate::machines::{MachineCard, MachineLink, MachinesNews};
 use crate::mailbox::Mailbox;
-use crate::outbox::Outbox;
+use crate::outbox::{Outbox, at_prompt};
 use crate::palette::Order;
 use crate::session::Sending;
 use crate::talk::{Talk, TalkNews};
@@ -101,6 +101,7 @@ impl Record {
             sessions,
             asks,
             apps: self.apps.clone(),
+            unsent: Vec::new(),
         }
     }
 }
@@ -139,6 +140,8 @@ pub(crate) struct Model {
     pub talks: HashMap<(String, String), Talk>,
     pub order: Order,
     pub outbox: Outbox,
+    /// The number that a session had before the one now, and whether that was its shell's prompt.
+    before: HashMap<String, (u64, bool)>,
     watchers: Vec<Weak<Mailbox<MachinesNews>>>,
 }
 
@@ -171,7 +174,8 @@ impl Model {
         let record = self.machines.iter().find(|record| record.machine.id == machine);
         let connected =
             record.is_some_and(|record| matches!(record.link, Some(MachineLink::Connected)));
-        self.outbox.sending(machine, session, connected)
+        let now = record.and_then(|record| record.sessions.iter().find(|s| s.id == session));
+        self.outbox.sending(machine, session, connected, now)
     }
 
     /// Tells the screens of a conversation what of it is still on its way.
@@ -179,6 +183,33 @@ impl Model {
         if let Some(talk) = self.talks.get(&(machine.to_owned(), session.to_owned())) {
             let sending = self.sending(machine, session);
             talk.tell(|| TalkNews::Sending(sending.clone()));
+        }
+    }
+
+    /// Notes what was in front, before news of the session takes its place.
+    pub(crate) fn note_front(&mut self, machine: &str, new: &Session) {
+        let old = self.machine(machine).and_then(|record| record.session(&new.id));
+        if let Some(old) = old.filter(|old| old.front != new.front) {
+            let was = (old.front, at_prompt(old));
+            self.before.insert(new.id.clone(), was);
+        }
+    }
+
+    /// Whether that number is or was the shell's prompt, as far back as this phone knows.
+    pub(crate) fn was_prompt(&mut self, machine: &str, session: &str, front: u64) -> bool {
+        let now = self.machine(machine).and_then(|record| record.session(session));
+        match now.filter(|now| now.front == front) {
+            Some(now) => at_prompt(now),
+            None => self.before.get(session).is_some_and(|was| *was == (front, true)),
+        }
+    }
+
+    /// Before a screen hears that another program is in front: what wasn't sent may no longer be
+    /// sent again then, and its button must be gone first.
+    pub(crate) fn tell_unsent(&self, machine: &str, session: &str) {
+        let mut unsent = self.outbox.0.iter().filter(|out| out.failed.is_some());
+        if unsent.any(|out| out.machine == machine && out.session == session) {
+            self.tell_sending(machine, session);
         }
     }
 
@@ -202,6 +233,10 @@ impl Model {
             card.machine.name = self.shown_name(record);
             // What was started most comes first; the machine's own order stays among equals.
             card.apps.sort_by_key(|app| std::cmp::Reverse(self.order.count(&button_of(&app.id))));
+            let here = self.outbox.0.iter().filter(|out| out.machine == card.machine.id);
+            // What went out has probably arrived, and arrives by itself if it hasn't.
+            let unsent = here.filter(|out| out.failed.is_some() || out.sent.is_none());
+            card.unsent = unsent.map(|out| out.session.clone()).collect();
             card
         };
         self.machines.iter().map(card).collect()
