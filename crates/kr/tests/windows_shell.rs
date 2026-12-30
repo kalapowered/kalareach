@@ -28,10 +28,10 @@ fn set_up(root: &Path) -> PathBuf {
     fs::create_dir_all(&folder).unwrap();
     fs::create_dir_all(root.join("bin")).unwrap();
     let scripts = [
-        ("start.ps1", include_str!("../../../plugins/powershell/scripts/start.ps1")),
-        ("window.ps1", include_str!("../../../plugins/powershell/scripts/window.ps1")),
-        ("join.ps1", include_str!("../../../plugins/powershell/scripts/join.ps1")),
-        ("marks.ps1", include_str!("../../../plugins/powershell/scripts/marks.ps1")),
+        ("start.ps1", script("powershell", "start.ps1")),
+        ("window.ps1", script("powershell", "window.ps1")),
+        ("join.ps1", script("powershell", "join.ps1")),
+        ("marks.ps1", script("powershell", "marks.ps1")),
     ];
     let quote = |path: &str| format!("'{}'", path.replace('\'', "''"));
     for (name, script) in scripts {

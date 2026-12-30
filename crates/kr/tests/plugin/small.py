@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 """The program that the plugin `small` is for. It says what it did in a file, asks before it runs
 something, and shows what was typed behind ">" until an Enter."""
 
