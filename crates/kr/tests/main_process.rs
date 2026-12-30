@@ -1207,9 +1207,43 @@ fn words_for_the_prompt_never_reach_what_the_desk_has_just_started() {
 
     let at_prompt = front();
     assert_eq!(call(&home, say(at_prompt, "cat > mine"), None)["got"], "done");
-    until("it is in front", || work.join("mine").exists());
-    assert_eq!(call(&home, say(at_prompt, "for it"), None)["got"], "done");
+    // At once: the prompt's number is still good until the main process looks.
+    let mine = work.join("mine");
+    let began = Instant::now();
+    while !mine.exists() {
+        assert!(began.elapsed() < Duration::from_secs(20), "it didn't start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let mut got = call(&home, say(at_prompt, "for it"), None);
+    if got["got"] == "no" {
+        got = call(&home, say(front(), "for it"), None);
+    }
+    assert_eq!(got["got"], "done", "{got}");
     until("it has them", || std::fs::read_to_string(work.join("mine")).unwrap() == "for it\n");
+}
+
+/// A program that ends while no main process runs takes its number with it: what a phone sends to
+/// it afterwards must not reach the shell behind it.
+#[test]
+fn words_for_a_program_that_left_while_the_main_process_was_away_reach_nothing() {
+    let home = Home::new("left");
+    let main = Main::start(&home);
+    let id = start(&home, "one");
+    home.type_into(&id, "cat > given\r");
+    until("it is in front", || status(&home)[0]["session"]["title"] == "cat");
+    let front = status(&home)[0]["session"]["front"].clone();
+    // What it knows is saved with the session in a moment.
+    std::thread::sleep(Duration::from_millis(300));
+    main.stop();
+    home.type_into(&id, "\u{4}");
+    std::thread::sleep(Duration::from_millis(300));
+
+    let _main = Main::start(&home);
+    until("the session is back", || !status(&home).is_empty());
+    let say = json!({ "do": "say", "session": id, "front": front, "text": "touch stray" });
+    assert_eq!(call(&home, say, None)["got"], "no");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!Path::new(&home.work()).join("stray").exists());
 }
 
 /// A stand-in for Claude Code in a session of its own, a shell that goes by its name, whose

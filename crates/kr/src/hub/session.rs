@@ -1376,9 +1376,13 @@ impl Task {
                 && self.command.is_none()
                 && program.is_some()
                 && info.front != info.shell;
-            let moved = !one_program(&self.program, &program);
+            // This main process has seen no program yet, so only what the last one saw can tell.
+            let moved = match kept {
+                Some(kept) => kept != pid,
+                None => !one_program(&self.program, &program),
+            };
             self.program = program;
-            if moved && !as_before {
+            if moved {
                 self.number += 1;
             }
             // The shell's palette stays while the shell runs a command, but not under a program that
