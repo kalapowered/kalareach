@@ -1636,3 +1636,106 @@ input()
     })
     .await;
 }
+
+/// The desk and the phone answer in the same moment, while the file changes under the question. It
+/// is over once, on both sides, and a yes from the phone never counts for what it didn't show.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_both_answer_is_over_once() {
+    const ROUNDS: usize = 24;
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    let price = machine.home.join("work/price");
+    let costs = |money: &str| std::fs::write(&price, format!("price = 10 {money}\n")).unwrap();
+    costs("euros");
+    // Claude Code's part: it says what it will do, asks, and at the desk's answer either has done
+    // it or, after a no, ends the hook.
+    let claude = machine.home.join("claude");
+    let script = r#"#!/usr/bin/env python3
+import json, os, subprocess, time
+home = os.environ["HOME"]
+def hook(name, **more):
+    event = {"hook_event_name": name, "session_id": "a", "cwd": home + "/work", "tool_name": "Edit",
+             "permission_mode": "default", "tool_input": edit, **more}
+    process = subprocess.Popen([home + "/.kalareach/bin/kr", "hook", "claude"], text=True,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    process.stdin.write(json.dumps(event))
+    process.stdin.close()
+    return process
+def until(file):
+    while not os.path.exists(f"{home}/{file}"):
+        time.sleep(0.0005)
+for n in range(ROUNDS):
+    until(f"round-{n}")
+    call = f"call-{n}"
+    edit = {"file_path": home + "/work/price", "old_string": "10", "new_string": f"2{n:02}"}
+    hook("PreToolUse", tool_use_id=call).wait()
+    asks = hook("PermissionRequest")
+    until(f"desk-{n}")
+    if n % 2:
+        asks.kill()
+    else:
+        hook("PostToolUse", tool_use_id=call, tool_response={}).wait()
+        asks.kill()
+    with open(f"{home}/part-{n}", "w") as f:
+        f.write(asks.stdout.read())
+    os.rename(f"{home}/part-{n}", f"{home}/said-{n}")
+input()
+"#;
+    std::fs::write(&claude, script.replace("ROUNDS", &ROUNDS.to_string())).unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    shell.start_program(claude.to_str().unwrap()).await;
+
+    // Without the box of the real one, its screen looks as if it asked something there.
+    let asks = || -> Option<Vec<kr_wire::Ask>> {
+        let asks = shell.phone.cards.lock().unwrap().first()?.asks.clone();
+        Some(
+            asks.into_iter()
+                .filter(|ask| !matches!(ask.what, AskWhat::InTerminal { .. }))
+                .collect(),
+        )
+    };
+    for n in 0..ROUNDS {
+        std::fs::write(machine.home.join(format!("round-{n}")), "").unwrap();
+        let new = format!("2{n:02}");
+        let ask = wait("the question", || {
+            asks()?.into_iter().find(|ask| format!("{:?}", ask.what).contains(&new))
+        })
+        .await;
+        let changes = n % 4 < 2;
+        costs(if changes { "pounds" } else { "euros" });
+        // From well before the phone's answer to well after it.
+        let desk = Duration::from_micros(1_000 * (n as u64 / 2));
+        let answers = {
+            let (core, machine) = (shell.core.clone(), shell.machine.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(4)).await;
+                core.answer(machine, ask.id, Answer::Allow { always: None }).await
+            })
+        };
+        tokio::time::sleep(desk).await;
+        std::fs::write(machine.home.join(format!("desk-{n}")), "").unwrap();
+        let answered = answers.await.unwrap();
+        let said = machine.home.join(format!("said-{n}"));
+        let said = wait("what Claude Code heard", || std::fs::read_to_string(&said).ok()).await;
+        if changes {
+            assert!(answered.is_err() && said.is_empty(), "round {n}: {answered:?}, {said}");
+        }
+        wait("the end of the question", || asks().filter(Vec::is_empty)).await;
+        let row = format!("call-{n}/ask");
+        let reply = wait("the answer in the conversation", || {
+            let mut rows = shell.items().into_iter().filter(|item| item.id == row);
+            match (rows.next()?.what, rows.next()) {
+                (What::Asked { reply, .. }, None) => reply,
+                other => panic!("round {n}: {other:?}"),
+            }
+        })
+        .await;
+        let known = ["Allowed", "Denied at the computer", "Answered at the computer"];
+        assert!(known.contains(&reply.as_str()), "round {n}: {reply}");
+        // It must not come back.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(asks(), Some(Vec::new()), "round {n}");
+        costs("euros");
+    }
+}

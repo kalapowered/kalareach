@@ -329,6 +329,7 @@ async fn with_reason(
 }
 
 const CHANGED: &str = "The file changed. Look again.";
+const MORE: &str = "There is more to read now. Look again.";
 
 /// What a phone is shown of a request for permission now, under an id that says so. `back` is the
 /// permission mode before a plan.
@@ -396,6 +397,25 @@ fn waited_out(event: &Value) -> bool {
     event["kr_asked"].as_u64().is_some_and(|asked| now().saturating_sub(asked) >= limit)
 }
 
+enum End {
+    Phone(Option<Reply>),
+    /// Claude Code has the phone's answer, in these words.
+    Taken(String),
+    HookGone,
+    Over(Option<String>),
+    Why(String),
+}
+
+impl From<Option<News>> for End {
+    fn from(news: Option<News>) -> End {
+        match news {
+            Some(News::Why(why)) => End::Why(why),
+            Some(News::Over(how)) => End::Over(how),
+            None => End::Over(None),
+        }
+    }
+}
+
 /// Waits for whoever decides first: a phone, or somebody at the desk.
 async fn wait(
     mut ticket: AskTicket,
@@ -405,74 +425,77 @@ async fn wait(
     id: String,
     me: mpsc::WeakUnboundedSender<Msg>,
 ) {
-    enum End {
-        Phone(Option<Reply>),
-        HookGone,
-        Over(Option<String>),
-        Why(String),
-    }
+    let Asking { cx, from, event, back } = asking;
+    // The question reads differently now, so it is another one. It says so itself where a phone had
+    // answered: the old one is gone before what became of that answer is read. It stands where the
+    // size of the change does, which every view shows.
+    let again = |mut event: Value, hook: HookReply, why: Option<String>, say: &str| {
+        if let Some(why) = why {
+            event[WHY] = why.into();
+        }
+        let mut card = card(&cx, &from, &event, &back);
+        card.changed = format!("{say} {}", card.changed).trim().to_owned();
+        if let Some(me) = me.upgrade() {
+            let (old, card, from) = (id.clone(), Box::new(card), from.clone());
+            let _ = me.send(Msg::AskAgain { old, card, from, event, hook });
+        }
+    };
     let end = tokio::select! {
         biased;
-        news = heard.recv() => match news {
-            Some(News::Why(why)) => End::Why(why),
-            Some(News::Over(how)) => End::Over(how),
-            None => End::Over(None),
-        },
+        news = heard.recv() => news.into(),
         reply = ticket.reply() => End::Phone(reply),
         () = hook.gone() => End::HookGone,
     };
-    let reply = match end {
+    let end = match end {
         End::Phone(Some(reply)) => {
-            let Asking { cx, from, event, back } = asking;
             // A yes is for what was on the screen: a file may have changed under it since.
-            if matches!(reply.answer, Answer::Allow { .. } | Answer::Replies { .. }) {
-                let mut card = card(&cx, &from, &event, &back);
-                if card.id != id {
-                    reply.refused(CHANGED);
-                    // The new card says so too: the old one is gone before its answer is read.
-                    // It stands where the size of the change does, which every view shows.
-                    card.changed = format!("{CHANGED} {}", card.changed).trim_end().to_owned();
-                    if let Some(me) = me.upgrade() {
-                        let _ = me.send(Msg::AskAgain {
-                            old: id,
-                            card: Box::new(card),
-                            from,
-                            event,
-                            hook,
-                        });
-                    }
-                    return;
-                }
-            }
+            let yes = matches!(reply.answer, Answer::Allow { .. } | Answer::Replies { .. });
+            let changed = yes && card(&cx, &from, &event, &back).id != id;
+            // Reading the files takes a moment, in which the desk may have decided.
+            let news = tokio::select! {
+                biased;
+                news = heard.recv() => Some(news.into()),
+                () = hook.gone() => Some(End::HookGone),
+                () = std::future::ready(()) => None,
+            };
             let tool = event["tool_name"].as_str().unwrap_or_default();
             let (input, suggestions) = (&event["tool_input"], &event["permission_suggestions"]);
-            match ask::output(&reply.answer, tool, input, suggestions, &back) {
-                Some(output) => {
-                    let words = ask::in_words(&reply.answer);
-                    if hook.send(output).await {
-                        reply.taken();
-                        Some(words)
-                    } else {
-                        None
-                    }
+            match news {
+                Some(end @ (End::Over(_) | End::HookGone)) => end,
+                Some(End::Why(why)) if yes => {
+                    reply.refused(MORE);
+                    return again(event, hook, Some(why), MORE);
                 }
-                None => None,
+                _ if changed => {
+                    reply.refused(CHANGED);
+                    return again(event, hook, None, CHANGED);
+                }
+                _ => match ask::output(&reply.answer, tool, input, suggestions, &back) {
+                    Some(output) => {
+                        let words = ask::in_words(&reply.answer);
+                        if hook.send(output).await {
+                            reply.taken();
+                            End::Taken(words)
+                        } else if let Ok(News::Over(how)) = heard.try_recv() {
+                            // Too late by a moment: it was the desk.
+                            End::Over(how)
+                        } else {
+                            End::HookGone
+                        }
+                    }
+                    None => End::Phone(None),
+                },
             }
         }
-        End::Phone(None) | End::Over(None) => None,
-        // The question reads differently now, so it is another one.
-        End::Why(why) => {
-            let Asking { cx, from, mut event, back } = asking;
-            event[WHY] = why.into();
-            let card = Box::new(card(&cx, &from, &event, &back));
-            if let Some(me) = me.upgrade() {
-                let _ = me.send(Msg::AskAgain { old: id, card, from, event, hook });
-            }
-            return;
-        }
-        // Claude Code also ends a hook that has waited as long as it may. Its dialog is still
-        // open then, and nobody has decided.
-        End::HookGone if waited_out(&asking.event) => None,
+        End::Why(why) => return again(event, hook, Some(why), ""),
+        end => end,
+    };
+    let reply = match end {
+        End::Taken(words) => Some(words),
+        End::Phone(_) | End::Over(None) | End::Why(_) => None,
+        // Claude Code also ends a hook that has waited as long as it may. Its dialog is still open
+        // then, and nobody has decided.
+        End::HookGone if waited_out(&event) => None,
         // Claude Code ends the hook when the person says no, or presses Esc.
         End::HookGone => {
             ticket.answered_here("Denied");
