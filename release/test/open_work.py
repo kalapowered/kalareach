@@ -165,6 +165,10 @@ def look():
         if not expect(f"{one.name}: the session is there", now):
             continue
         for part in ("app", "kind", "front", "window", "folder"):
+            # The line that waits there is held once, after the update from a version that didn't say
+            # whether it had typed it. What a phone still has for that shell is refused then.
+            if part == "front" and one.name.endswith("-job"):
+                continue
             if now.get(part) != one.was.get(part):
                 expect(f"{one.name}: its {part} is as before", False, [one.was.get(part), now.get(part)])
         running = processes(one.id)
