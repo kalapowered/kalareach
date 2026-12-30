@@ -36,8 +36,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        // Its theme says see-through only so that the system shows no start picture; see no_start_picture.
-        if (resources.getBoolean(R.bool.no_start_picture)) setTranslucent(false)
         // Nothing of another app's is drawn over Allow.
         window.setHideOverlayWindows(true)
         unsent = savedInstanceState?.getBundle(UNSENT)
@@ -53,6 +51,12 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContentView(KeysFirst(this).apply { addView(screens) })
+        // Its theme says see-through only so that the system shows no start picture; see no_start_picture.
+        // Solid before its first page is drawn, it would be black until then.
+        if (resources.getBoolean(R.bool.no_start_picture)) {
+            val page = window.decorView
+            page.viewTreeObserver.registerFrameCommitCallback { page.post { setTranslucent(false) } }
+        }
         begin()
     }
 
