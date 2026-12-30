@@ -329,21 +329,6 @@ pub fn pack(from: &Path, out: &Path) -> anyhow::Result<String> {
     Ok(body)
 }
 
-/// Written whole and then put in its place.
-fn keep(file: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let new = file.with_extension("new");
-    let kept = || {
-        let mut out = std::fs::File::create(&new).map_err(download::disk)?;
-        out.write_all(bytes).map_err(download::disk)?;
-        out.sync_all().map_err(download::disk)?;
-        system::make_private(&new)?;
-        system::replace(&new, file)?;
-        Ok(())
-    };
-    // On a full disk, what there is of it would take the room that the next try needs.
-    kept().inspect_err(|_| drop(std::fs::remove_file(&new)))
-}
-
 /// What the list doesn't name goes, and what a version noted that has gone. An instance that runs has
 /// its own copy in memory.
 fn tidy(list: &List) {
@@ -419,11 +404,15 @@ fn counts(hash: &str) -> bool {
         && !passed_over().contains(hash)
 }
 
-/// It failed on what somebody sent it. True if that is the second time.
+/// It failed on what somebody sent it. True if that is the second time, also where two processes say
+/// so at the same time.
 pub fn failed_again(id: &str, hash: &str, why: &str) -> bool {
-    let again = note(hash, FAILED).exists();
+    let first = std::fs::File::create_new(note(hash, FAILED));
+    if first.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::AlreadyExists) {
+        return true;
+    }
     write_note(id, hash, FAILED, why);
-    again
+    false
 }
 
 /// It was too slow. True if that is the second time within a day.
