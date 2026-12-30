@@ -2064,6 +2064,16 @@ async fn stop_overtakes_keys_that_nothing_reads() {
     shell.prompt().await;
     std::fs::write(machine.home.join("work/ticks.py"), TICKS).unwrap();
     shell.start_program("python3 ticks.py").await;
+    // Python can be slow to start, and a Stop before the script runs ends it without a word.
+    wait("the first tick", || {
+        shell.items().into_iter().find_map(|item| match item.what {
+            What::Ran { title, output, .. } if title == "python3 ticks.py" => {
+                output.contains("tick").then_some(())
+            }
+            _ => None,
+        })
+    })
+    .await;
     for key in ["enter", "y", "enter"] {
         shell.press(key);
     }
