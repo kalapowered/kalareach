@@ -34,6 +34,8 @@ const UNREAD: &str = "Not sent: what runs now asks something but didn't read you
                       and it is typed when this command is over.";
 const PART: &str = "What runs now read only the first part of your message. Tap Send, and all of it \
                     is typed when this command is over.";
+const BUSY: &str = "Not sent: what runs now didn't read your message. Write it again if it was for \
+                    that program. Tap Send, and it is typed as a command when this one is over.";
 const MAY_HAVE: &str = "Your message may have gone in as the answer to a password question. Tap Send \
                         if it is still to run when this command is over.";
 /// A prompt whose editor never says that it reads, as where a start file writes over the mark, is
@@ -104,6 +106,9 @@ pub struct Waiting {
     /// The number of the program that let a line lie, and whether it has printed since: until it
     /// has, it isn't offered another.
     deaf: Option<(u64, bool)>,
+    /// The number of the last program that has read a line without a question for one. What is sent
+    /// to it after that may be more of the same, and no command for the shell.
+    read: Option<u64>,
     /// Goes up when the person takes the terminal back: no line from before that is typed by itself.
     taken_back: u64,
     /// The row and the words of a line that waited and is typed at the prompt now. The command that
@@ -177,8 +182,12 @@ impl Shell {
                 self.show_offered(cx);
                 show(cx, &line);
                 // An answer to a program that doesn't read is no command for the shell.
-                if free && reader.is_some_and(|reader| reader.asks) {
-                    keep(cx, &line.id);
+                match reader.filter(|_| free) {
+                    Some(reader) if reader.asks => keep(cx, &line.id),
+                    Some(reader) if self.waiting.read == Some(reader.front) => {
+                        keep_from(cx, &line.id, BUSY);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -253,6 +262,9 @@ impl Shell {
         }
         if let Told::Read { late } = told {
             self.waiting.deaf = None;
+            if !offered.reader.shell && !offered.reader.may_ask {
+                self.waiting.read = Some(offered.reader.front);
+            }
             if secret && late && !offered.reader.asks {
                 // It may be what the password question read.
                 if !offered.shown {
@@ -310,6 +322,8 @@ impl Shell {
             keep_from(cx, id, UNREAD);
         } else if matches!(told, Told::Unsure) || gone || taken_back {
             keep(cx, id);
+        } else if self.waiting.read == Some(offered.reader.front) {
+            keep_from(cx, id, BUSY);
         }
     }
 
