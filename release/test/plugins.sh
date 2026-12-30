@@ -241,20 +241,28 @@ goes_well nano
 echo "  the open program has the newer one of its own"
 
 say "Lists that change nothing"
-unchanged() { in_box "\$kr update" >said 2>&1 || true; uses newer "\$1"; echo "  \$1"; }
+unchanged() { # why, and how it begins what it says of that, or nothing
+    in_box "\$kr update --details" >said || { cat said; fail "kr update ends with an error, \$1"; }
+    case \$(sed -n 's/^No new plugins: //p' said) in
+        "\$2" | "\${2:-nothing}"*) ;;
+        *) cat said; fail "it says something else, \$1" ;;
+    esac
+    uses newer "\$1"
+    echo "  \$1"
+}
 offer failing 20 other.pem
-unchanged "signed by another key"
+unchanged "signed by another key" "The list of plugins can't be trusted"
 offer ours 9
-unchanged "a lower number"
+unchanged "a lower number" ''
 offer failing 21
 file=dl/\$(python3 -c 'import json; print(json.load(open("failing.list"))["modules"]["bash"]["path"])')
 mv "\$file" whole
 head -c 50000 whole >"\$file"
-unchanged "a module cut in half"
+unchanged "a module cut in half" "A plugin doesn't match what was published."
 cp "dl/\$(python3 -c 'import json; print(json.load(open("ours.list"))["modules"]["zsh"]["path"])')" "\$file"
-unchanged "another module in its place"
+unchanged "another module in its place" "A "
 rm "\$file"
-unchanged "no module there"
+unchanged "no module there" "A plugin is missing on the download server."
 mv whole "\$file"
 offer newer 22 key.pem 'list["modules"]["bash"]["interface"] = 1000'
 in_box "\$kr update" >/dev/null
