@@ -4,6 +4,7 @@
 //! answered, before this returns, so that a plugin's requests take effect in the order in which it
 //! sent them. Files, streams, programs and HTTP are the engine's.
 
+use super::front::in_another_terminal;
 use super::typing::Job;
 use super::{Follower, process, talk};
 use crate::agents::{self, made};
@@ -12,7 +13,7 @@ use crate::hub::session::now;
 use crate::shells::{self, Shell};
 use crate::system;
 use kr_engine::Asked;
-use kr_plugin_api::{Error, FileInfo, Made, Reopens, Reply, Want};
+use kr_plugin_api::{self as api, Error, FileInfo, Made, Reopens, Reply, Want};
 use kr_wire::What;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -208,13 +209,16 @@ impl Follower {
     fn look_up(self: &Arc<Self>, pid: u32, asked: Asked) {
         let mut ours = vec![self.process.pid];
         ours.extend(self.state().also.keys());
-        let module = self.module.clone();
+        let (module, shell) = (self.module.clone(), self.shell);
         self.runtime.spawn_blocking(move || {
             if !ours.contains(&pid) && !ours.iter().any(|of| system::below(*of).contains(&pid)) {
                 return asked.failed(Error::NotAllowed, "not a process of its program");
             }
             let found = system::process(pid).filter(|_| system::alive(pid));
-            let process = found.map(|program| process(&module, &program));
+            let process = found.map(|program| api::Process {
+                elsewhere: in_another_terminal(pid, shell),
+                ..process(&module, &program)
+            });
             asked.reply(Reply::Process { process }, Vec::new());
         });
     }
