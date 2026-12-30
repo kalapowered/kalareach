@@ -6,7 +6,7 @@
 use super::drive::{Answer, Asks, Module as Driven, drive};
 use super::{Place, Proxy, Wraps};
 use crate::plugins::{Module, Plugin, module};
-use crate::{plugins, system};
+use crate::{plugins, really, system};
 use kr_engine::{Asked, Down, Instance, Level, Limits, May};
 use kr_plugin_api::manifest::StandInRules;
 use kr_plugin_api::stand_in::StandIn;
@@ -189,7 +189,7 @@ fn may(module: &Module, place: &Place, folder: &Path, config: &BTreeMap<String, 
     May {
         read: read.into(),
         own,
-        elsewhere: system::elsewhere,
+        elsewhere: really::away,
         run: (!allow.run.is_empty()).then(program),
         // The server that we start, and the way through us to it.
         http: allow.http.then(|| module::serves(std::process::id())).flatten(),

@@ -6,7 +6,7 @@
 use super::{Follower, lock, wants};
 use crate::link::files_folder;
 use crate::plugins::module;
-use crate::{stand_in, system};
+use crate::{really, stand_in, system};
 use kr_engine::{Asked, Down, Instance, Level, May};
 use kr_plugin_api::{Event, On, Program, Role, Start, Want};
 use std::collections::BTreeMap;
@@ -173,7 +173,7 @@ fn may(follower: &Arc<Follower>) -> May {
     May {
         read: follower.reads.clone(),
         own: module::files(&follower.module.id),
-        elsewhere: system::elsewhere,
+        elsewhere: really::away,
         run: program,
         http: allow.http.then(|| module::serves(follower.process.pid)).flatten(),
     }
