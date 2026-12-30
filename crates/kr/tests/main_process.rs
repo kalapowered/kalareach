@@ -14,7 +14,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const KR: &str = env!("CARGO_BIN_EXE_kr");
 
@@ -1676,6 +1676,10 @@ impl StandIn {
         let mut file =
             std::fs::OpenOptions::new().create(true).append(true).open(&self.transcript).unwrap();
         for record in records {
+            let mut record = record.clone();
+            if record["timestamp"].is_null() {
+                record["timestamp"] = stamp().into();
+            }
             writeln!(file, "{record}").unwrap();
         }
     }
@@ -1717,6 +1721,33 @@ impl StandIn {
     fn until_shown(&self, what: &str, text: &str) {
         until(what, || self.shown().iter().any(|item| item["what"]["text"] == text));
     }
+}
+
+/// Waits until these are the texts of the conversation.
+fn until_shown(texts: &dyn Fn() -> Vec<String>, wanted: &[&str]) {
+    let began = Instant::now();
+    while texts() != wanted {
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}, not {wanted:?}", texts());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// This moment, as Claude Code writes it.
+fn stamp() -> String {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    let (days, rest) = (now.as_secs() / 86400, now.as_secs() % 86400);
+    // The years of the calendar begin in March here, so that the odd day is their last.
+    let days = days + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let march = (5 * day + 2) / 153;
+    let day = day - (153 * march + 2) / 5 + 1;
+    let month = if march < 10 { march + 3 } else { march - 9 };
+    let year = year + era * 400 + u64::from(month < 3);
+    let (hours, minutes, seconds) = (rest / 3600, rest / 60 % 60, rest % 60);
+    let ms = now.subsec_millis();
+    format!("{year}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}.{ms:03}Z")
 }
 
 fn wrote(uuid: &str, text: &str) -> Value {
@@ -1829,13 +1860,13 @@ fn an_answer_stands_below_its_message_however_quick_it_is() {
     };
     answers("m1", "A1");
     claude.write(&[asked("u1", "Q1"), wrote("a1", "A1")]);
-    until("the first is there", || texts() == ["Q1", "A1"]);
+    until_shown(&texts, &["Q1", "A1"]);
     // One that is never written down doesn't keep the answer back.
     answers("m2", "A2");
-    until("the second is there", || texts() == ["Q1", "A1", "A2"]);
+    until_shown(&texts, &["Q1", "A1", "A2"]);
     answers("m3", "A3");
     claude.write(&[asked("u3", "Q3")]);
-    until("the third is there", || texts() == ["Q1", "A1", "A2", "Q3", "A3"]);
+    until_shown(&texts, &["Q1", "A1", "A2", "Q3", "A3"]);
     // The person interrupts a reply with the next message, and the transcript has more of it than
     // the hooks have told.
     let piece = |index: u64, text: &str| {
@@ -1843,14 +1874,14 @@ fn an_answer_stands_below_its_message_however_quick_it_is() {
                             "index": index, "delta": text, "final": false }));
     };
     piece(0, "A");
-    until("the fourth begins", || texts() == ["Q1", "A1", "A2", "Q3", "A3", "A"]);
+    until_shown(&texts, &["Q1", "A1", "A2", "Q3", "A3", "A"]);
     claude.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Hi" }));
     piece(1, "");
     // This hook doesn't wait until kr has it, and it has to be there before the reply is whole.
     std::thread::sleep(Duration::from_millis(300));
     claude.write(&[wrote("a4", "A4"), asked("u5", "Q5")]);
     let all = ["Q1", "A1", "A2", "Q3", "A3", "A4", "Q5"];
-    until("the fourth is whole", || texts() == all);
+    until_shown(&texts, &all);
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(texts(), all);
 }
@@ -1929,7 +1960,7 @@ fn a_reply_with_the_words_of_the_one_before_shows_once() {
     };
     claude.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Q1" }));
     claude.write(&[asked("u1", "Q1"), wrote("a1", "OK")]);
-    until("the first is there", || texts() == ["Q1", "OK"]);
+    until_shown(&texts, &["Q1", "OK"]);
     told("m1");
     ends();
     claude.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Q2" }));
