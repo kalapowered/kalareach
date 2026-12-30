@@ -2,12 +2,12 @@
 
 //! What macOS and Linux do the same way.
 
+#[cfg(target_os = "linux")]
 use super::linux as os;
 #[cfg(target_os = "macos")]
 use super::mac as os;
 use super::{Program, names};
 use crate::agents::apps;
-#[cfg(target_os = "linux")]
 use crate::plugins;
 use std::io::Read;
 use std::os::fd::AsRawFd;
