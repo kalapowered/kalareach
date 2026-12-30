@@ -3,9 +3,10 @@
 //! What the parts of the module share: the way to OpenCode, and what it does right now.
 
 use super::api::Api;
+use super::held::Held;
 use super::link::Down;
 use serde_json::Value;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -46,6 +47,11 @@ pub struct State {
     pub model: Option<(String, String)>,
     /// The conversations that are working right now.
     pub busy: HashSet<String>,
+    /// What a stop took out of OpenCode's queue, by item id.
+    pub held: HashMap<String, Held>,
+    /// The conversations that "Interrupt and send" stops: what waits there stays for after the
+    /// new message.
+    pub replacing: HashSet<String>,
     /// The commands and skills that the server listed.
     pub commands: Vec<Value>,
     pub skills: Vec<Value>,
@@ -64,6 +70,14 @@ impl Shared {
         let until = Instant::now() + STOPS;
         while self.state().busy.contains(session) && Instant::now() < until {
             sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// "Interrupt and send" is about to stop this conversation.
+    pub fn replaces(&self, session: &str) {
+        let mut state = self.state();
+        if state.busy.contains(session) {
+            state.replacing.insert(session.to_owned());
         }
     }
 

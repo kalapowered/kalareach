@@ -444,6 +444,53 @@ def stop(r):
     wait("the dialog to close", lambda: "Permission required" not in screen(), 10)
 
 
+def held(r):
+    """A stop holds what waited: nothing sends it until the person does, from the phone."""
+    def held_one(word):
+        r.say("Run the command: sleep 40. Then reply with one word.")
+        r.answer(r.asked(), {"is": "allow"})
+        r.working()
+        r.say(f"Reply with exactly one word: {word}")
+        waiting = lambda item: word in item["text"] and item.get("queued")
+        wait("the queued message", lambda: r.find("said", waiting), 15)
+
+    def held_row(word):
+        kept = lambda item: word in item["text"] and item.get("held") and item.get("queued")
+        return wait("the held message", lambda: r.find("said", kept), 20)
+
+    def never(word):
+        time.sleep(3)
+        assert not r.find("wrote", lambda item: word in item["text"]), f"{word} was sent"
+
+    held_one("FIG")
+    r.press("opencode/stop")
+    row = held_row("FIG")
+    r.idle(20)
+    wait("the desk to forget it", lambda: "queued" not in screen(), 10)
+    r.say("Reply with exactly one word: DATE")
+    r.wrote("DATE")
+    r.idle()
+    never("FIG")
+    r.press("held/send", row["id"])
+    r.wrote("FIG")
+    r.idle()
+    sent = next(item for item in r.items() if item["id"] == row["id"])
+    assert sent["is"] == "said" and not sent.get("held") and not sent.get("queued"), sent
+
+    # Escape at the desk is a stop too.
+    held_one("PEAR")
+    keys("Escape")
+    time.sleep(0.5)
+    keys("Escape")
+    row = held_row("PEAR")
+    r.press("held/delete", row["id"])
+    wait("the note", lambda: r.find("note", lambda i: "was deleted" in i["text"]), 10)
+    r.say("Reply with exactly one word: KIWI")
+    r.wrote("KIWI")
+    r.idle()
+    never("PEAR")
+
+
 def interrupt_compact(r):
     """"Interrupt and send" with /compact stops the turn and then compacts."""
     r.say("Write a long story of about two thousand words.")
@@ -617,7 +664,7 @@ def killed(r):
 
 STEPS = [
     talk, told, phone_allows, phone_denies, desk_allows, desk_shell, question, own_words, files, made,
-    queue, stop, interrupt_compact, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
+    queue, stop, held, interrupt_compact, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
     left_from_phone, started_from_phone, killed,
 ]
 

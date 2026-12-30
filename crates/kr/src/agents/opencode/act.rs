@@ -4,6 +4,7 @@
 //! server's API, so the screen at the desk shows it as it happens.
 
 use super::api::{Api, Refused};
+use super::held;
 use super::link::Down;
 use super::shared::Shared;
 use crate::agents::no;
@@ -15,7 +16,7 @@ use std::path::Path;
 /// Somebody who typed into OpenCode this recently is at the desk, and may have a draft there.
 const AT_DESK: u64 = 2 * 60 * 1000;
 
-fn gone() -> Got {
+pub fn gone() -> Got {
     no(Why::Gone, "OpenCode isn't reachable right now.")
 }
 
@@ -27,7 +28,7 @@ fn got(result: Result<Value, Refused>) -> Got {
 }
 
 /// A phone never hears that something didn't happen when it may have.
-fn failed(refused: Refused) -> Got {
+pub fn failed(refused: Refused) -> Got {
     match refused.unsure {
         true => no(Why::Other, "OpenCode didn't answer. Check before you try again."),
         false => no(Why::Other, &refused.words),
@@ -69,6 +70,10 @@ pub async fn say(cx: &Cx, shared: &Shared, text: &str, files: &[String], when: W
         }
         let known = shared.state().commands.iter().any(|command| command["name"] == name);
         if when == When::Now && (known || name == "new" || name == "compact") {
+            let working = shared.state().session.clone();
+            if let Some(session) = &working {
+                shared.replaces(session);
+            }
             let stopped = run(cx, shared, "opencode/stop", None).await;
             if stopped != Got::Done {
                 return stopped;
@@ -205,10 +210,11 @@ async fn send(cx: &Cx, shared: &Shared, mut body: Value, when: When) -> Got {
     };
     // Whether it works right now is for OpenCode to say: what we heard may be a moment behind. A
     // queued prompt runs at once when it is idle, and there is nothing to interrupt then.
-    if when == When::Now
-        && let Err(refused) = stop(&api, &session).await
-    {
-        return no(Why::Other, &refused.words);
+    if when == When::Now {
+        shared.replaces(&session);
+        if let Err(refused) = stop(&api, &session).await {
+            return no(Why::Other, &refused.words);
+        }
     }
     body["delivery"] = if when == When::Queue { "queue" } else { "steer" }.into();
     got(api.post(&format!("/api/session/{session}/prompt"), &body).await)
@@ -216,6 +222,12 @@ async fn send(cx: &Cx, shared: &Shared, mut body: Value, when: When) -> Got {
 
 /// A button of the palette.
 pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -> Got {
+    // The buttons of a message that a stop held back.
+    match command {
+        "held/send" => return held::send(cx, shared, value.unwrap_or_default()).await,
+        "held/delete" => return held::delete(cx, shared, value.unwrap_or_default()),
+        _ => {}
+    }
     // Also while the server can't be reached: leaving doesn't need it.
     if command == "opencode/quit" {
         return quit(shared).await;

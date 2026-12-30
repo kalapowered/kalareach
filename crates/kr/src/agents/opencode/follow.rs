@@ -4,6 +4,7 @@
 //! and the palette of the session.
 
 use super::api::Api;
+use super::held;
 use super::items::{self, Shown, Tool};
 use super::link::{Down, Up};
 use super::palette::{self, Catalog, Now};
@@ -507,6 +508,15 @@ impl Follow {
                 self.said(id, &waiting["payload"], waiting["delivery"] == "queue");
             }
         }
+        // What a stop held back isn't in OpenCode any more.
+        let held: Vec<(String, What)> = {
+            let state = self.shared.state();
+            let of_this = state.held.iter().filter(|(_, held)| held.session == session);
+            of_this.map(|(id, held)| (id.clone(), held.shown(true))).collect()
+        };
+        for (id, what) in held {
+            self.cx.put(id, what);
+        }
         self.replay(session);
         self.publish();
     }
@@ -578,6 +588,16 @@ impl Follow {
         self.cx.put_at(shown.id, shown.what, at);
     }
 
+    /// A turn was stopped. Unless something is said in its place, what waits is held back.
+    fn stopped(&mut self, session: &str) {
+        if self.shared.state().replacing.remove(session) {
+            return;
+        }
+        if let Some(api) = self.api.clone() {
+            self.tasks.spawn(held::hold(api, self.shared.clone(), session.to_owned()));
+        }
+    }
+
     /// Something that the person said, which may still wait.
     fn said(&mut self, id: &str, payload: &Value, queued: bool) {
         let text = payload["text"].as_str().unwrap_or_default().to_owned();
@@ -606,6 +626,13 @@ impl Follow {
         let session = data["sessionID"].as_str().unwrap_or_default();
         let shown = self.shared.state().session.as_deref() == Some(session);
         self.turns.folder = self.folder();
+        match kind {
+            "session.execution.started" => {
+                self.shared.state().replacing.remove(session);
+            }
+            "session.execution.interrupted" => self.stopped(session),
+            _ => {}
+        }
         if self.turns.event(kind, data) {
             if shown && kind.starts_with("session.execution.") {
                 match &mut self.loading {
@@ -644,13 +671,18 @@ impl Follow {
             }
             "session.inbox.delivered" => {
                 let id = data["inboxID"].as_str().unwrap_or_default();
+                self.shared.state().held.remove(id);
                 if let Some(What::Said { text, files, .. }) = self.queued.remove(id) {
                     self.cx.put(id, What::Said { text, files, queued: false, held: false });
                 }
             }
             "session.inbox.cancelled" => {
                 let id = data["inboxID"].as_str().unwrap_or_default();
-                if self.queued.remove(id).is_some() {
+                let held = self.shared.state().held.get(id).map(|held| held.shown(true));
+                if let Some(what) = held {
+                    self.queued.remove(id);
+                    self.cx.put(id, what);
+                } else if self.queued.remove(id).is_some() {
                     let text = "A queued message was taken back.".to_owned();
                     self.cx.put(id, What::Note { text, bad: false });
                 }
