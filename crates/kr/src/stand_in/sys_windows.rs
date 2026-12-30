@@ -10,7 +10,7 @@ use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{ExitCode, ExitStatus};
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::signal::windows::{CtrlBreak, CtrlC, CtrlClose, CtrlLogoff, CtrlShutdown};
@@ -22,7 +22,7 @@ use windows_sys::Win32::System::Console::{
     ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_HANDLE, STD_INPUT_HANDLE,
     STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode,
 };
-use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
 use windows_sys::core::BOOL;
 
 /// Windows ends a job, with all that is in it, when we end. So nothing has to watch over us.
@@ -116,9 +116,10 @@ pub fn own_group(command: &mut Command) {
     command.as_std_mut().creation_flags(CREATE_NEW_PROCESS_GROUP);
 }
 
-/// Windows has no sessions of a terminal.
+/// It has a console of its own that nobody sees, and so has what it runs. Ctrl+Break and the end of
+/// the person's window go to all that share a console, whatever group they are in.
 pub fn own_session(command: &mut Command) {
-    own_group(command);
+    command.as_std_mut().creation_flags(CREATE_NO_WINDOW);
 }
 
 /// What a process of ours started, in a job that ends with us.
@@ -154,16 +155,30 @@ pub fn code_of(status: &ExitStatus) -> u8 {
     killed_by(status).unwrap_or_else(code)
 }
 
-/// Ends the screen. What we started may be a script, and the job takes what it started too.
-pub async fn stop(screen: &mut Child, _drawing: u32, tree: &mut Tree, leave: Duration) {
+/// Ends the screen, at once: a console program that reads its own keys can't be asked. What we
+/// started may be a script, and the job takes what it started too.
+pub async fn stop(screen: &mut Child, drawing: u32, tree: &mut Tree, leave: Duration) {
+    if tree.0.is_none() {
+        system::kill(drawing);
+    }
     tree.end();
     if timeout(leave, screen.wait()).await.is_err() {
         let _ = screen.kill().await;
     }
 }
 
-/// The job does it.
-pub fn end_on_panic(_screen: &'static AtomicU32) {}
+/// The job ends the screen when we are gone, but nobody would put the console right after that.
+pub fn end_on_panic(screen: &'static AtomicU32) {
+    let (saved, broke) = (Terminal::save(), std::panic::take_hook());
+    std::panic::set_hook(Box::new(move |info| {
+        let drawing = screen.load(Ordering::Relaxed);
+        if drawing != 0 && !crate::term::is_contained() {
+            system::kill(drawing);
+            saved.undo(crate::term::SCREEN_UNDO);
+        }
+        broke(info);
+    }));
+}
 
 /// What tells us to end.
 pub struct Stops {

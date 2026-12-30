@@ -140,7 +140,9 @@ pub async fn stop(screen: &mut Child, drawing: u32, _tree: &mut Tree, leave: Dur
 pub fn end_on_panic(screen: &'static AtomicU32) {
     let broke = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        end(screen.load(Ordering::Relaxed), libc::SIGTERM);
+        if !crate::term::is_contained() {
+            end(screen.load(Ordering::Relaxed), libc::SIGTERM);
+        }
         broke(info);
     }));
 }
