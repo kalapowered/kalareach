@@ -53,16 +53,17 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
         // Before the runtime, which may start threads.
         let watch = sys::watch(UNDO.as_bytes(), &[&sockets.screen, &sockets.main]);
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            match runtime.block_on(stand_in(&codex, plan, sockets, watch.as_ref())) {
+            let ran = runtime.block_on(stand_in(&codex, plan, sockets, watch.as_ref()));
+            // On Windows a read of a pipe that a slow server still holds would be waited for, and
+            // with it the way out or plain Codex.
+            runtime.shutdown_background();
+            match ran {
                 Ok(code) => return code,
                 Err(why) => {
                     crate::hub::log::start();
                     tracing::warn!("codex runs without KalaReach: {why}");
                 }
             }
-            // On Windows a read of a pipe that a slow server still holds would be waited for, and
-            // plain Codex with it.
-            runtime.shutdown_background();
         }
     }
     sys::plain(&codex, &args)

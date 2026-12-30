@@ -16,6 +16,7 @@ use tokio::process::{Child, Command};
 use tokio::signal::windows::{CtrlBreak, CtrlC, CtrlClose, CtrlLogoff, CtrlShutdown};
 use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
 use tokio::time::timeout;
+use windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT;
 use windows_sys::Win32::System::Console::{
     CONSOLE_MODE, CTRL_BREAK_EVENT, CTRL_C_EVENT, ENABLE_PROCESSED_OUTPUT,
     ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_HANDLE, STD_INPUT_HANDLE,
@@ -140,9 +141,10 @@ impl Tree {
     }
 }
 
-/// Windows has no signals that a process is killed by.
-pub fn killed_by(_status: &ExitStatus) -> Option<u8> {
-    None
+/// Windows has no signals. Ctrl+C that reaches a screen before it takes the keys ends it with a
+/// code of its own, which reads here as the signal does elsewhere.
+pub fn killed_by(status: &ExitStatus) -> Option<u8> {
+    (status.code() == Some(STATUS_CONTROL_C_EXIT)).then_some(130)
 }
 
 /// Ends the screen. `codex` may be a script, and the job takes what it started too.

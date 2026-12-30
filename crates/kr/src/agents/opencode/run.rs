@@ -388,6 +388,13 @@ impl<'a> Run<'a> {
                         running(0);
                         tree.leave();
                         let status = status.ok()?;
+                        // On Windows the person who pressed Ctrl+C before the screen took the keys
+                        // left, which is no reason to start plain OpenCode.
+                        if cfg!(windows) && let Some(code) = sys::killed_by(&status) {
+                            self.signalled = true;
+                            saved.undo(UNDO);
+                            return Some(code);
+                        }
                         let code = status.code().and_then(|code| u8::try_from(code).ok());
                         return code.or_else(|| sys::killed_by(&status)).or(Some(1));
                     }
