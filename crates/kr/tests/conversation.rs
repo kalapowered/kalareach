@@ -529,7 +529,8 @@ fn start_files(home: &Path) {
     // `only_nested` as well, so that it would count if it were taken for the session's own.
     write(".zsh_history", ": 1:0;greet\n: 1:0;only_nested\n".repeat(3));
     write(".bash_history", "greet\nonly_nested\n".repeat(3));
-    std::fs::create_dir_all(home.join(".local/share/fish")).unwrap();
+    // fish 3 would have Python read all manual pages at its first start where the second is missing.
+    std::fs::create_dir_all(home.join(".local/share/fish/generated_completions")).unwrap();
     write(".local/share/fish/fish_history", "- cmd: greet\n- cmd: only_nested\n".repeat(3));
     // What the lines call to hand the aliases over.
     std::fs::create_dir_all(root.join("bin")).unwrap();
