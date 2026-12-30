@@ -106,7 +106,8 @@ fun attach(context: Context, store: ConversationStore, uris: List<Uri>, photos: 
 
 private suspend fun attach(context: Context, store: ConversationStore, uri: Uri, photos: Boolean) {
     // What was chosen as a file goes byte for byte. A photo from the library goes as a taken one does.
-    val photo = photos && withContext(Dispatchers.IO) { context.contentResolver.getType(uri) } in PHOTOS
+    val type = withContext(Dispatchers.IO) { context.contentResolver.getType(uri) }.orEmpty()
+    val photo = photos && type in PHOTOS
     var name = withContext(Dispatchers.IO) {
         runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -114,6 +115,10 @@ private suspend fun attach(context: Context, store: ConversationStore, uri: Uri,
                 ?.takeIf { it.isNotBlank() }
                 ?: ("file." + context.contentResolver.getType(uri).orEmpty().substringAfter('/', "bin"))
         }.getOrDefault("file")
+    }
+    // The library hands a picture over under a number, which says nothing to anybody.
+    if (photos && name.substringBeforeLast('.').all(Char::isDigit)) {
+        name = (if (type.startsWith("video/")) "video." else "photo.") + name.substringAfterLast('.', "jpg")
     }
     if (photo) name = name.substringBeforeLast('.') + ".jpg"
     store.attach(name, context.getString(R.string.file_unreadable)) {
