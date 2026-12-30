@@ -16,16 +16,24 @@ pub fn tool<'a>(call: &'a Value, action: &str) -> Option<(&'a str, &'a Value)> {
     let inner = call["state"]["metadata"]["toolCalls"].as_array()?;
     let mut running = inner
         .iter()
-        .filter(|one| one["status"] == "running" && (action != "shell" || one["tool"] == "shell"));
+        .filter(|one| {
+            one["status"] == "running"
+                && (action != "shell" || one["tool"].as_str().is_some_and(shell))
+        });
     let one = running.next()?;
     let only = running.next().is_none();
     only.then_some((one["tool"].as_str()?, &one["input"]))
 }
 
+/// OpenCode runs a call of "bash" as one of its shell.
+fn shell(name: &str) -> bool {
+    name.eq_ignore_ascii_case("shell") || name.eq_ignore_ascii_case("bash")
+}
+
 /// The command of a call of the shell, and the folder that it runs in where that isn't the
 /// session's. `works` is where the conversation works.
 pub fn command(name: &str, input: &Value, works: &str, folder: &str) -> Option<String> {
-    let command = input["command"].as_str().filter(|_| name == "shell")?;
+    let command = input["command"].as_str().filter(|_| shell(name))?;
     let at = input["workdir"].as_str().map(|at| resolved(at, works));
     let at = at.as_deref().unwrap_or(works);
     Some(match at == folder || at.is_empty() {
@@ -45,7 +53,9 @@ pub fn does(name: &str, input: &Value, works: &str, folder: &str) -> String {
     let field = |key: &str| input[key].as_str();
     let at = || path(input, works);
     let said = match name {
-        "shell" => command(name, input, works, folder).map(|command| format!("to run: {command}")),
+        _ if shell(name) => {
+            command(name, input, works, folder).map(|command| format!("to run: {command}"))
+        }
         "read" => at().map(|path| format!("to read {path}")),
         "write" | "edit" => at().map(|path| format!("to change {path}")),
         "glob" | "grep" => field("pattern").map(|pattern| {
