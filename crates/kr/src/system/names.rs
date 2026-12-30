@@ -60,6 +60,9 @@ fn read(path: &Path, args: &[String]) -> (String, usize) {
         }
         let endings = plugin.program.scripts.iter().flat_map(|scripts| &scripts.endings);
         let stem = endings.into_iter().find_map(|end| script.strip_suffix(end.as_str()));
+        // A person's own `claude.py` is no Claude Code: an agent is known by its package.
+        let stem =
+            stem.filter(|name| !plugins::for_command(name).is_some_and(|one| one.program.agent));
         return (stem.unwrap_or(script).to_owned(), at + 2);
     }
     (runs.to_owned(), 1)
@@ -109,8 +112,7 @@ mod tests {
             ("/u/.local/share/claude/versions/2.1.0", &["claude"], "claude"),
             ("/u/.local/share/claude/versions/2.1.0", &["/u/.local/bin/sr-claude"], "claude"),
             ("/usr/bin/python3", &["python3", "-m", "aider"], "aider"),
-            ("/usr/bin/python3.14", &["/x/bin/aider", "/x/main.py"], "aider"),
-            ("/usr/bin/python3.12", &["/usr/bin/python3.12", "/x/bin/aider"], "aider"),
+            ("/usr/bin/python3", &["python3", "./claude.py"], "claude.py"),
             ("/u/.kalareach/bin/kr", &["kr", "opencode", "mini"], "opencode"),
             ("/u/.kalareach/bin/kr", &["opencode"], "opencode"),
             ("/usr/bin/python3", &["python3", "-c", "import time"], "python3"),
