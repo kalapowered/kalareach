@@ -243,7 +243,8 @@ impl Cx {
             *title = self.hub.link_title(&self.session, &id).unwrap_or_else(|| "Web app".into());
             listens = up.then_some(*port);
         }
-        self.hub.put(&self.session, Item { id: id.clone(), rev: 0, place: 0, at, what });
+        self.hub
+            .put(&self.session, Item { id: id.clone(), rev: 0, place: 0, at, what, from: None });
         if let Some(port) = listens {
             let (hub, session) = (self.hub.clone(), self.session.clone());
             tokio::spawn(async move {

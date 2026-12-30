@@ -13,6 +13,11 @@ pub struct Item {
     pub place: u64,
     pub at: Millis,
     pub what: What,
+    /// Where the links of a reply start, if it has some that name no folder: whoever follows one
+    /// later may find the session somewhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub from: Option<String>,
 }
 
 /// Text fields marked "styled" may hold colour and weight as SGR escape sequences and nothing else.

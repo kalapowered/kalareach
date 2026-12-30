@@ -239,7 +239,7 @@ impl Talk {
     /// `at` is for a row that moves. Any other keeps its time.
     fn set_row(&mut self, session: &str, id: &str, what: What, at: Option<u64>) -> Event {
         let at = at.or_else(|| self.item(id).map(|item| item.at)).unwrap_or_default();
-        self.put(session, Item { id: id.to_owned(), rev: 0, place: 0, at, what })
+        self.put(session, Item { id: id.to_owned(), rev: 0, place: 0, at, what, from: None })
     }
 
     /// A stop holds the message back: its row says so.
@@ -355,6 +355,7 @@ impl Talk {
                 rev: first.rev,
                 at: first.at,
                 what: What::Note { text, bad: false },
+                from: None,
             },
         );
     }
@@ -436,7 +437,7 @@ mod tests {
         };
         for id in ["words", "picture", "desk"] {
             let what = message(Vec::new()).row(true, false);
-            talk.put("s", Item { id: id.into(), place: 0, rev: 0, at: 0, what });
+            talk.put("s", Item { id: id.into(), place: 0, rev: 0, at: 0, what, from: None });
         }
         // A row from before an update has nothing behind it.
         assert!(!talk.keeps("one", "words", false));
@@ -451,7 +452,8 @@ mod tests {
     #[test]
     fn a_waiting_message_moves_to_where_it_was_taken() {
         let mut talk = Talk::new("e".to_owned());
-        let item = |id: &str, what| Item { id: id.to_owned(), place: 0, rev: 0, at: 0, what };
+        let item =
+            |id: &str, what| Item { id: id.to_owned(), place: 0, rev: 0, at: 0, what, from: None };
         let said =
             |queued| What::Said { text: "also".into(), files: Vec::new(), queued, held: false };
         let note = |text: &str| What::Note { text: text.into(), bad: false };
@@ -475,7 +477,7 @@ mod tests {
         let message = Queued { conversation, text: id.to_owned(), files: Vec::new(), send };
         let what = message.row(true, false);
         talk.queue(id, message);
-        talk.put("s", Item { id: id.to_owned(), rev: 0, place: 0, at: 0, what });
+        talk.put("s", Item { id: id.to_owned(), rev: 0, place: 0, at: 0, what, from: None });
     }
 
     fn row(talk: &Talk, id: &str) -> Option<(bool, bool)> {
@@ -522,7 +524,7 @@ mod tests {
             let large = Queued { conversation, text: id.into(), files: Vec::new(), send };
             talk.queue(id, large.clone());
             let what = large.row(true, false);
-            talk.put("s", Item { id: id.into(), rev: 0, place: 0, at: 0, what });
+            talk.put("s", Item { id: id.into(), rev: 0, place: 0, at: 0, what, from: None });
         };
         large(&mut talk, "kr-2", 13 << 20);
         large(&mut talk, "kr-3", 3 << 20);
@@ -557,7 +559,7 @@ mod tests {
         talk.hold("s", "kr-1");
         for n in 0..10 {
             let what = What::Note { text: n.to_string(), bad: false };
-            talk.put("s", Item { id: n.to_string(), rev: 0, place: 0, at: 0, what });
+            talk.put("s", Item { id: n.to_string(), rev: 0, place: 0, at: 0, what, from: None });
         }
         let mut talk = talk.smaller(1).unwrap();
         assert_eq!(row(&talk, "kr-1"), Some((true, true)));
@@ -576,7 +578,10 @@ mod tests {
         let mut talk = Talk::new("e".to_owned());
         for number in 0..KEEP + 2 {
             let what = What::Note { text: "note".into(), bad: false };
-            talk.put("s", Item { id: number.to_string(), place: 0, rev: 0, at: 0, what });
+            talk.put(
+                "s",
+                Item { id: number.to_string(), place: 0, rev: 0, at: 0, what, from: None },
+            );
         }
         let start = |before: u64| {
             let (items, older) = talk.before(before, 2);
@@ -601,7 +606,7 @@ mod tests {
         let note = |text: &str| What::Note { text: text.into(), bad: false };
         for number in (0..300).chain([0]) {
             let id = number.to_string();
-            talk.put("s", Item { id, place: 0, rev: 0, at: 0, what: note("note") });
+            talk.put("s", Item { id, place: 0, rev: 0, at: 0, what: note("note"), from: None });
         }
         let talk = talk.smaller(1).unwrap();
         let Event::Items { fresh, .. } = talk.after("s", "e", 300) else { panic!() };
@@ -634,7 +639,10 @@ mod tests {
         for number in 0..12 {
             let text = "x".repeat(1024 * 1024);
             let what = What::Note { text, bad: false };
-            talk.put("s", Item { id: number.to_string(), place: 0, rev: 0, at: 0, what });
+            talk.put(
+                "s",
+                Item { id: number.to_string(), place: 0, rev: 0, at: 0, what, from: None },
+            );
         }
         // It missed everything, which is more than one answer carries.
         let Event::Items { fresh, older, items, .. } = talk.after("s", "e", 0) else { panic!() };

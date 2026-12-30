@@ -206,7 +206,7 @@ impl Fake {
     pub fn put(&self, what: What) {
         let mut state = self.state.lock().unwrap();
         let place = state.items.len() as u64 + 1;
-        let item = Item { id: format!("i{place}"), rev: place, place, at: place, what };
+        let item = Item { id: format!("i{place}"), rev: place, place, at: place, what, from: None };
         state.items.push(item.clone());
         let _ = self.events.send(Event::Items {
             session: SESSION.into(),

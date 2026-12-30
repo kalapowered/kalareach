@@ -165,7 +165,7 @@ fun ItemView(
     val p = kala
     // A path is written from where it was said: a shell may be in another folder by now. An agent
     // names a folder only where it isn't its own, so there the one before says nothing.
-    val from = (item.what as? What.Ran)?.folder ?: before.takeUnless { store.session?.isAgent == true }
+    val from = item.from ?: (item.what as? What.Ran)?.folder ?: before.takeUnless { store.session?.isAgent == true }
     val open: (String) -> Unit = { url -> openLink(model, store.ref, url, from) }
     Box(Modifier.fillMaxWidth().padding(horizontal = Space.page)) {
         when (val what = item.what) {

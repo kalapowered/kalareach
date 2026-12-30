@@ -924,9 +924,14 @@ impl Hub {
         }
     }
 
-    fn put(&self, session: &str, item: Item) {
+    fn put(&self, session: &str, mut item: Item) {
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session) else { return };
+        if matches!(&item.what, What::Wrote { text, .. } if text.contains("](")) {
+            // What it said once stays where it was said.
+            let known = live.talk.item(&item.id).and_then(|known| known.from.clone());
+            item.from = known.or_else(|| Some(live.info.folder.clone()));
+        }
         let event = live.talk.put(session, item);
         live.dirty = true;
         live.wake.notify_one();
