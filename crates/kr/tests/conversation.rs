@@ -4065,42 +4065,46 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
     let work = machine.home.join("work");
     std::fs::write(work.join("talks"), "printf '>> '; read a; sleep 2; printf '>> '; read b\n")
         .unwrap();
-    shell.begin("sh ./talks").await;
-    let asked = || {
+    let printed = |command: &str, text: &str| {
         let output = shell.items().into_iter().rev().find_map(|item| match item.what {
-            What::Ran { title, output, .. } if title == "sh ./talks" => Some(plain(&output)),
+            What::Ran { title, output, .. } if title == command => Some(plain(&output)),
             _ => None,
         });
-        output.map_or(0, |output| output.matches(">>").count())
+        output.map_or(0, |output| output.matches(text).count())
     };
-    wait("the first question", || (asked() == 1).then_some(())).await;
-    shell.say("touch one", Vec::new());
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    // One is tried, and the other comes behind it.
-    shell.say("touch two", Vec::new());
-    shell.say("touch three", Vec::new());
     let held = |text: &'static str| {
         let shell = &shell;
         async move { wait("held", || shell.waits(text).filter(|row| row.2)).await.0 }
     };
-    let (two, three) = (held("touch two").await, held("touch three").await);
-    wait("the second question", || (asked() == 2).then_some(())).await;
-    shell.say("touch four", Vec::new());
-    shell.done("sh ./talks").await;
-    shell.back().await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    for name in ["one", "two", "three", "four"] {
-        assert!(!work.join(name).exists(), "{name}");
+    // While the line before is still on its way, and after that.
+    for gap in [100, 600] {
+        shell.begin("sh ./talks").await;
+        wait("the first question", || (printed("sh ./talks", ">>") == 1).then_some(())).await;
+        shell.say("touch one", Vec::new());
+        tokio::time::sleep(Duration::from_millis(gap)).await;
+        // One is tried, and the other comes behind it.
+        shell.say("touch two", Vec::new());
+        shell.say("touch three", Vec::new());
+        let (two, three) = (held("touch two").await, held("touch three").await);
+        wait("the second question", || (printed("sh ./talks", ">>") == 2).then_some(())).await;
+        shell.say("touch four", Vec::new());
+        shell.done("sh ./talks").await;
+        shell.back().await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        for name in ["one", "two", "three", "four"] {
+            assert!(!work.join(name).exists(), "{name}");
+        }
+        shell.row("held/delete", &three).await;
+        shell.row("held/send", &two).await;
+        wait("what the person sent", || work.join("two").exists().then_some(())).await;
+        shell.back().await;
+        std::fs::remove_file(work.join("two")).unwrap();
     }
-    shell.row("held/delete", &three).await;
-    shell.row("held/send", &two).await;
-    wait("what the person sent", || work.join("two").exists().then_some(())).await;
-    shell.back().await;
 
     // After the answer to its question, a program needs no more: the next line is a command.
     let asks = r#"bash -c 'read -p "Name: " x; sleep 3; echo "hi $x"'"#;
     shell.begin(asks).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    wait("its question", || (printed(asks, "Name:") == 1).then_some(())).await;
     shell.say("Riley", Vec::new());
     tokio::time::sleep(Duration::from_secs(1)).await;
     shell.say("touch after", Vec::new());
@@ -4114,7 +4118,7 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
     for more in ["0.2", "0.8"] {
         let asks = format!(r#"bash -c 'read -p "Name: " x; sleep {more}; echo "hello $x"'"#);
         shell.begin(&asks).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        wait("its question", || (printed(&asks, "Name:") == 1).then_some(())).await;
         shell.say("Riley", Vec::new());
         shell.say("touch both", Vec::new());
         let done = shell.done(&asks).await;

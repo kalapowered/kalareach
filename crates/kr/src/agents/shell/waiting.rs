@@ -403,6 +403,9 @@ impl Shell {
                     self.offer(cx, line(next, &message), reader, true);
                 } else if answered {
                     keep_rest(cx, &next);
+                } else if self.waiting.read == Some(now.front) {
+                    // As for one that is sent a moment later.
+                    keep_from(cx, &next, BUSY);
                 }
             } else if offered.reader.for_it() {
                 // The one that asked has gone.
