@@ -920,6 +920,22 @@ def held(r):
     check(run("held/delete", second) == "done", "delete the other")
     check("COCONUT" not in r.said_by_claude(mark), "the deleted one never ran")
 
+    # Behind a card, where Claude Code begins what waits after the Esc and is stopped again.
+    mark = r.place()
+    r.say("Write one short sentence. Then run this with Bash and nothing else: touch behind-a-card")
+    r.wait("working", lambda: r.state() == "working", 15)
+    r.say(ask)
+    r.wait("the card", r.asks, 60)
+    time.sleep(2)
+    check(r.call(do="run", session=r.session, front=r.info().get("front", 0),
+                 command="claude/stop")["got"] == "done", "stop")
+    first, = r.wait("held", lambda: waiting(1), 15)
+    time.sleep(8)
+    check(waiting(1) and "PINEAPPLE" not in r.said_by_claude(mark), "nothing sent it by itself")
+    check(r.state() == "idle" and not r.asks(), "at rest")
+    check(not r.exists("behind-a-card"), "the command didn't run")
+    check(run("held/delete", first) == "done", "delete it")
+
     # Up at the desk takes a waiting message into the box there, so no phone can send it too.
     mark = r.place()
     r.say(long)
