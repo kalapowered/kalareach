@@ -57,7 +57,7 @@ final class AppModel {
     private static let offeredKey = "notifications.offered"
     /// iOS says that it has never asked. Looked up ahead: on a busy phone that can take a minute, and
     /// the end of pairing would stand still for it.
-    private(set) var canOffer = false
+    private var canOffer = false
     /// A line that tells what went wrong with the last action.
     var problem: String?
 
@@ -422,12 +422,14 @@ final class AppModel {
     /// Notifications are offered at the end of pairing, on that screen. This is for everybody who got
     /// past it: the app was ended first, the screen was closed before the computer had answered, or the
     /// computers come from the account.
-    var owesOffer: Bool { canOffer && !offered && (hasMachines || signedIn) }
+    var owesOffer: Bool { mayOffer && (hasMachines || signedIn) }
+
+    /// Neither iOS nor the app has asked: after "Not now" a further computer brings no offer.
+    var mayOffer: Bool { canOffer && !offered }
 
     func offerAnswered() {
         offered = true
         UserDefaults.standard.set(true, forKey: Self.offeredKey)
-        Task { canOffer = await Notifications.status() == .notDetermined }
     }
 
     /// Opened from a `kalareach:` link. The person confirms before anything happens.

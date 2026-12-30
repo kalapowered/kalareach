@@ -381,7 +381,7 @@ struct PairView: View {
         guard !closed, model.pairing?.id == request.id else { return }
         model.tab = .machines
         model.path = [.machine(machine)]
-        guard model.canOffer else { return dismiss() }
+        guard model.mayOffer else { return dismiss() }
         withAnimation(Motion.either(Motion.quick, reduce: reduce)) { offering = true }
     }
 }
