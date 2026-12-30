@@ -37,16 +37,31 @@ pub fn hides(c: char) -> bool {
     )
 }
 
-/// Whether these words hold something that nobody sees. The two characters that hold an emoji
-/// together may stand behind one, and nowhere else.
+/// Whether these words hold something that nobody sees. What makes one emoji of several characters,
+/// or says how a sign is drawn, may stand where it does that, and nowhere else.
 pub fn hidden(words: &str) -> bool {
     let holds = |c| matches!(c, '\u{fe0f}' | '\u{200d}');
     let mut before = ' ';
-    words.chars().any(|c| {
-        let unseen = if holds(c) { before.is_ascii() || holds(before) } else { hides(c) };
+    let mut rest = words.chars().peekable();
+    while let Some(c) = rest.next() {
+        let unseen = match c {
+            // A key such as 1️⃣ is a digit, this and a frame.
+            '\u{fe0f}' if matches!(before, '0'..='9' | '#' | '*') => {
+                rest.peek() != Some(&'\u{20e3}')
+            }
+            // ❤️‍🔥 is a heart, drawn as an emoji, and a flame.
+            '\u{200d}' if before == '\u{fe0f}' => false,
+            c if holds(c) => before.is_ascii() || holds(before),
+            // Arrows, stars, telephones and the like, drawn as text.
+            '\u{fe0e}' => !matches!(before, '\u{2190}'..='\u{2bff}'),
+            c => hides(c),
+        };
+        if unseen {
+            return true;
+        }
         before = c;
-        unseen
-    })
+    }
+    false
 }
 
 #[cfg(test)]
@@ -65,7 +80,16 @@ mod tests {
 
     #[test]
     fn what_nobody_sees_is_found_and_emoji_are_left_alone() {
-        for fine in ["echo ok", "👩\u{200d}💻 ❤\u{fe0f}", "日本語 é"] {
+        for fine in [
+            "echo ok",
+            "日本語 é",
+            "👩\u{200d}💻 ❤\u{fe0f}",
+            "## 1\u{fe0f}\u{20e3} Install, #\u{fe0f}\u{20e3} and *\u{fe0f}\u{20e3}",
+            "🏳\u{fe0f}\u{200d}🌈",
+            "Add ❤\u{fe0f}\u{200d}🔥",
+            "🕵\u{fe0f}\u{200d}♂\u{fe0f}",
+            "☎\u{fe0e} ▶\u{fe0e} ⚠\u{fe0e} ✔\u{fe0e}",
+        ] {
             assert!(!hidden(fine), "{fine:?}");
         }
         let unseen: String =
@@ -75,6 +99,13 @@ mod tests {
             "a\u{fe01}",
             "a\u{fe0f}",
             "1\u{fe0f}",
+            "1\u{fe0f}2",
+            "a\u{fe0f}\u{20e3}",
+            "a\u{fe0e}",
+            "1\u{fe0e}",
+            "☎\u{fe0e}\u{fe0e}",
+            "❤\u{fe0f}\u{200d}\u{fe0f}",
+            "❤\u{fe0f}\u{200d}\u{200d}",
             "\u{fe0f}",
             "❤\u{fe0f}\u{fe0f}",
             "👩\u{200d}\u{fe0f}",
