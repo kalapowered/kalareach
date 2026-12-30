@@ -40,7 +40,7 @@ use crate::system;
 use kr_engine::{Instance, Readable};
 use kr_plugin_api::{self as api, Event, Show};
 use screen::Picture;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -270,7 +270,7 @@ impl Cx {
             front,
             was_front: front.is_some(),
             card: left.as_ref().and_then(|left| left.card.clone()),
-            saved: left.map(|left| (left.format, left.blob)),
+            saved: left.map(|left| (left.format, left.blob)).filter(|(_, blob)| !blob.is_empty()),
             hears: true,
             desk: desk(&self.desk()),
             ..State::default()
@@ -364,7 +364,11 @@ impl Follower {
 
     fn stash(&self) -> Option<stash::Left> {
         let state = self.state();
-        let (format, blob) = state.saved.clone()?;
+        // It may have a card up and nothing to save yet.
+        if state.saved.is_none() && state.card.is_none() {
+            return None;
+        }
+        let (format, blob) = state.saved.clone().unwrap_or_default();
         Some(stash::Left {
             plugin: self.module.id.clone(),
             pid: self.process.pid,
