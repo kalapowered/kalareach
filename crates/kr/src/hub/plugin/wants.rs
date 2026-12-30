@@ -200,7 +200,7 @@ impl Follower {
     /// below those.
     fn look_up(self: &Arc<Self>, pid: u32, asked: Asked) {
         let mut ours = vec![self.process.pid];
-        ours.extend(self.state().also.iter());
+        ours.extend(self.state().also.keys());
         let module = self.module.clone();
         self.runtime.spawn_blocking(move || {
             if !ours.contains(&pid) && !ours.iter().any(|of| system::below(*of).contains(&pid)) {

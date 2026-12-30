@@ -81,6 +81,8 @@ const LOGIN: Duration = Duration::from_secs(180);
 const GOES_DOWN: Duration = Duration::from_secs(30);
 /// macOS takes no longer line.
 const LONGEST_PASSWORD: usize = 1000;
+/// Is no process, and not the shell.
+const NO_PROCESS: u32 = u32::MAX;
 
 /// What reaches a session's task.
 pub enum Mail {
@@ -910,7 +912,10 @@ impl Task {
         let mut left_full = false;
         let hidden = cx.hub.live(&cx.session, |live| live.hidden).unwrap_or_default();
         if let Some(resumed) = start.resumed {
-            kept = Some(resumed.program);
+            // The number of one that has ended may be another's by now, and that one is new.
+            let started = || kr_hold::started(resumed.program).unwrap_or_default();
+            let another = resumed.started != 0 && resumed.started != started();
+            kept = Some(if another { NO_PROCESS } else { resumed.program });
             if let Some(blob) = resumed.shell {
                 shell.restore(&cx, &blob);
             }
@@ -2209,11 +2214,13 @@ impl Task {
             // Not looked yet: keep what was left for it.
             _ => self.resume.clone(),
         };
+        let program = self.program.as_ref().map_or(0, |program| program.pid);
         let parts = stash::Parts {
             offset: self.view.offset(),
             size: self.view.dimensions(),
             front: self.number,
-            program: self.program.as_ref().map_or(0, |program| program.pid),
+            program,
+            started: kr_hold::started(program).unwrap_or_default(),
             marked: self.marked,
             prompted_at: self.prompted_at,
             prompt_end: self.view.prompt_end.clone(),

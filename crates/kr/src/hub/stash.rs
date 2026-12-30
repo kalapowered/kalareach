@@ -82,6 +82,8 @@ pub struct Parts {
     pub front: u64,
     /// The process id of the program in front, or zero when it is the shell.
     pub program: u32,
+    /// When that process started.
+    pub started: u64,
     pub marked: bool,
     pub prompted_at: u64,
     /// Where the view had the end of the prompt.
@@ -126,6 +128,8 @@ pub struct Kept {
 pub struct Resumed {
     pub front: u64,
     pub program: u32,
+    /// Zero from a version that didn't keep this.
+    pub started: u64,
     pub marked: bool,
     pub prompted_at: u64,
     pub command: Option<(String, u64)>,
@@ -145,6 +149,8 @@ struct Head {
     rows: u16,
     front: u64,
     program: u32,
+    #[serde(default)]
+    started: u64,
     marked: bool,
     #[serde(default)]
     prompted_at: u64,
@@ -196,6 +202,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         rows: parts.size.rows,
         front: parts.front,
         program: parts.program,
+        started: parts.started,
         marked: parts.marked,
         prompted_at: parts.prompted_at,
         prompt_end: parts.prompt_end.clone(),
@@ -296,6 +303,7 @@ fn unpack(blob: &[u8]) -> Option<Unpacked> {
         resumed: Resumed {
             front: head.front,
             program: head.program,
+            started: head.started,
             marked: head.marked,
             prompted_at: head.prompted_at,
             command: head.command,

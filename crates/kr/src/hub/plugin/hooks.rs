@@ -81,14 +81,18 @@ pub fn arrives(
         return;
     }
     let all = cx.hub.plugins.of(&cx.session);
-    let pid = told.pid;
+    // One that says goodbye may be gone by now.
+    let (pid, started) = (told.pid, kr_hold::started(told.pid));
+    let is_it = |of: u32, since: u64| of == pid && started.is_none_or(|started| started == since);
     let whose = all.iter().find(|one| {
-        one.module.id == module.id && (one.process.pid == pid || one.state().also.contains(&pid))
+        one.module.id == module.id
+            && (is_it(one.process.pid, one.process.started)
+                || one.state().also.get(&pid).is_some_and(|since| is_it(pid, *since)))
     });
     match whose.or(front) {
         Some(one) => {
             if one.process.pid != pid {
-                one.state().also.insert(pid);
+                one.state().also.insert(pid, started.unwrap_or_default());
             }
             one.hook(told, event, reply);
         }

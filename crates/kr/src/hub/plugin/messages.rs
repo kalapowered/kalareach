@@ -43,17 +43,12 @@ impl Follower {
         Owner { plugin: self.module.id.clone(), pid, started }
     }
 
-    /// Whether this message is this process's, or nobody's any more.
+    /// Whether this message is this process's, or was one's of the same program that has ended.
     fn may_have(&self, message: &Queued) -> bool {
-        match &message.of {
-            // The shell's lines are its own.
-            None => message.conversation != SHELL_LINES,
-            Some(of) if *of == self.me() => true,
-            Some(of) => {
-                let there = kr_hold::started(of.pid).is_some_and(|started| started == of.started);
-                of.plugin == self.module.id && !there
-            }
-        }
+        message.of.as_ref().is_some_and(|of| {
+            let there = || kr_hold::started(of.pid).is_some_and(|started| started == of.started);
+            *of == self.me() || of.plugin == self.module.id && !there()
+        })
     }
 
     /// Takes this message up, so that no other instance does. False if it is another's.

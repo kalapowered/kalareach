@@ -107,8 +107,8 @@ struct State {
     hooks: HashMap<String, hooks::Waiting>,
     /// How many hooks have come.
     hooked: u64,
-    /// Other processes whose hooks this instance takes.
-    also: HashSet<u32>,
+    /// Other processes whose hooks this instance takes, and when each started.
+    also: HashMap<u32, u64>,
     /// By the hook: why a phone's answer to its question didn't count. The question that takes its
     /// place says so.
     refused: HashMap<String, String>,

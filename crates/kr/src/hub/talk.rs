@@ -826,4 +826,57 @@ mod tests {
         let Event::Items { fresh, items, .. } = talk.after("s", "e", 11) else { panic!() };
         assert_eq!((fresh, items.len()), (false, 1));
     }
+
+    fn owner(pid: u32) -> Owner {
+        Owner { plugin: "small".into(), pid, started: 1 }
+    }
+
+    #[test]
+    fn a_message_goes_out_once_and_from_its_own_process_only() {
+        let mut talk = Talk::new("e".into());
+        message(&mut talk, "one");
+        assert!(!talk.begins("one", &owner(1)), "it is nobody's yet");
+        // Two want it at the same time, and both have seen that it was nobody's.
+        assert!(talk.owned("one", None, &owner(1)));
+        assert!(!talk.owned("one", None, &owner(2)) && !talk.begins("one", &owner(2)));
+        assert!(talk.begins("one", &owner(1)) && !talk.begins("one", &owner(1)));
+        assert_eq!(talk.sent(), ["one"]);
+        // The program has it. What the holder keeps may still say that it waits.
+        talk.took("s", "one", 1);
+        assert_eq!((talk.sent(), talk.taken()), (vec!["one".to_owned()], 1));
+        talk.taken_kept(1);
+        assert!(talk.sent().is_empty());
+
+        message(&mut talk, "two");
+        talk.owned("two", None, &owner(1));
+        talk.hold("s", "two");
+        assert!(!talk.begins("two", &owner(1)), "a stop holds it");
+    }
+
+    #[test]
+    fn a_stop_before_a_message_has_its_row_holds_it() {
+        let mut talk = Talk::new("e".into());
+        let conversation = "a".to_owned();
+        let send = Value::String("x".to_owned());
+        let queued = Queued { conversation, send, shows: Some(7), ..Queued::default() };
+        talk.queue("one", queued);
+        talk.hold("s", "one");
+        assert!(talk.show_waiting("s", "one").is_none());
+        let waits: Vec<_> = talk.waiting().into_iter().map(|(id, held, _)| (id, held)).collect();
+        assert_eq!(waits, [("one".to_owned(), true)]);
+        assert_eq!(talk.item("one").map(|item| item.at), Some(7));
+    }
+
+    #[test]
+    fn a_message_from_before_plugins_may_be_with_its_program() {
+        let mut talk = Talk::new("e".into());
+        ["waits", "held", "line"].iter().for_each(|id| message(&mut talk, id));
+        talk.hold("s", "held");
+        let line = Queued { conversation: SHELL_LINES.into(), ..Queued::default() };
+        talk.queue("line", line);
+        talk.all_owned(&owner(1));
+        assert_eq!(talk.sent(), ["waits"]);
+        let of = |id: &str| talk.queued[id].of.as_ref().map(|of| of.pid);
+        assert_eq!((of("waits"), of("held"), of("line")), (Some(1), Some(1), None));
+    }
 }

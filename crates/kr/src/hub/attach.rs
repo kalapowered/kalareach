@@ -101,6 +101,15 @@ pub async fn attach(hub: &Arc<Hub>, id: &str) -> bool {
     hub.session(id).is_some() || take_in(hub, id).await
 }
 
+/// The process whose module a version from before plugins kept.
+fn was_in_front(left: &stash::Resumed) -> Option<Owner> {
+    let (name, _) = left.over.as_ref()?;
+    let plugin = plugins::for_command(name)?.id.clone();
+    let still = system::process(left.program).is_some_and(|program| program.name == *name);
+    let started = kr_hold::started(left.program).filter(|_| still).unwrap_or_default();
+    Some(Owner { plugin, pid: left.program, started })
+}
+
 async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     if hub.has_ended(id) {
         return false;
