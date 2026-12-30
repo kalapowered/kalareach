@@ -569,6 +569,23 @@ enum FakeData {
 
                 """, more: false, exit: 0, took: 19_000, folder: nil))]
         }
+        // A shell once more, after an agent in it has ended.
+        if scenario == "ended", session == "shell" {
+            let shell = { (n: Int, title: String, output: String) in
+                item(n, .ran(title: title, detail: "", state: .good, output: output, more: false, exit: 0,
+                             took: 90, folder: home + "/work/shop"))
+            }
+            return [
+                shell(1, "git status", "nothing to commit, working tree clean\n"),
+                item(2, .said(text: "Say when the tide is high.", files: [], queued: false, held: false)),
+                item(3, .ran(title: "Read tides.py", detail: "", state: .good, output: "", more: false, exit: nil,
+                             took: 200, folder: nil, icon: "file")),
+                item(4, .ran(title: "Ran python3 tides.py", detail: "python3 tides.py", state: .good,
+                             output: "High at 14:20\n", more: false, exit: 0, took: 1400, folder: nil)),
+                item(5, .wrote(text: "High tide is at 14:20.", writing: false)),
+                shell(6, "git log --oneline", "4f2a91c Read the tides from a file\n"),
+            ]
+        }
         // An empty shell, where the big buttons are.
         if scenario == "aliases", session == "shell" { return [] }
         // A long conversation: a hundred things, with code, tables and two very long answers.

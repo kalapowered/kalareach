@@ -587,7 +587,7 @@ private struct ItemList: View {
                 rows.append(.sending(failed))
                 previous = false
             }
-            let tool = session?.kind != .shell && item.isToolLine
+            let tool = item.isToolLine && !item.isCommand(in: session)
             rows.append(.item(item, tight: tool && previous, asked: asks[item.id]))
             previous = tool
         }

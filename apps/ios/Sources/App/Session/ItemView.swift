@@ -33,7 +33,7 @@ struct ItemView: View {
         case .thought(let text):
             ThoughtLine(text: text)
         case .ran(let title, let detail, let state, let output, let more, let exit, let took, let folder, let icon):
-            if session?.kind == .shell {
+            if item.isCommand(in: session) {
                 CommandBlockItem(
                     title: title, state: state, output: output, more: more, exit: exit, took: took,
                     folder: folder.map { Words.folder($0, home: home) }, at: item.at, item: item.id, store: store)
@@ -80,6 +80,13 @@ extension Item {
 
     var isOpenRun: Bool {
         if case .ran(_, _, .open, _, _, _, _, _, _) = what { true } else { false }
+    }
+
+    /// A command of the shell's own. What an agent did here says more, a picture or what it was about,
+    /// and keeps its look in the shell once the agent has ended.
+    func isCommand(in session: Session?) -> Bool {
+        guard case .ran(_, let detail, _, _, _, _, _, _, let icon) = what else { return false }
+        return session?.kind == .shell && detail.isEmpty && icon.isEmpty
     }
 
     var isRun: Bool {

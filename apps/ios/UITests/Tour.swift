@@ -1068,6 +1068,28 @@ class Screens: XCTestCase {
         XCTAssertTrue(next.isHittable, "the next question is above the screen, and its answers are on it")
     }
 
+    /// What an agent did keeps its look once the agent has ended and the session is a shell again.
+    func testStepsOfAnEndedAgent() {
+        defer { XCUIDevice.shared.appearance = .light }
+        for (name, size) in [("usual", "L"), ("dark", "L"), ("largest", "AccessibilityXXXL")] {
+            XCUIDevice.shared.appearance = name == "dark" ? .dark : .light
+            open("ended", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"])
+            pull("not-now")
+            tap("not-now")
+            pull("session-shell")
+            tap("session-shell")
+            // A step is a row to tap, and a command of the shell stands there as words.
+            let named = { (words: String) in NSPredicate(format: "label CONTAINS %@", words) }
+            let last = app.staticTexts["git log --oneline"].firstMatch
+            XCTAssertTrue(last.waitForExistence(timeout: 6), "\(name): the shell's command isn't a block")
+            shot("81-ended-\(name)")
+            XCTAssertFalse(app.buttons.matching(named("git log --oneline")).firstMatch.exists)
+            pull(app.buttons.matching(named("Ran python3 tides.py")).firstMatch, "the step with a detail", down: true)
+            pull(app.buttons.matching(named("Read tides.py")).firstMatch, "the step with a picture", down: true)
+            if name == "largest" { shot("81-ended-largest-steps") }
+        }
+    }
+
     /// The second of two questions may be out of sight, and the button leads to it.
     func testNextOfTwoQuestions() {
         for (name, size) in [("usual", "L"), ("largest", "AccessibilityXXXL")] {
