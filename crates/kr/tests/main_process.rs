@@ -827,6 +827,8 @@ for n in $(seq 500); do
     printf '\\033]133;D;0;aid=long01\\007\\033]133;A;aid=long01\\007'
     sleep 0.05
 done
+# The session has no window, and the main process ends one of those once nothing runs in it.
+sleep 600
 ";
     std::fs::write(Path::new(&home.work()).join("long.sh"), script).unwrap();
     std::thread::sleep(Duration::from_secs(1));
@@ -839,7 +841,8 @@ done
             let before = all.first().map_or(1 << 62, |item| item["place"].as_u64().unwrap());
             let older = json!({ "do": "older", "session": id, "before": before, "limit": 500 });
             let mut got = call(&home, older, None);
-            let mut items = got["items"].as_array_mut().map(std::mem::take).unwrap_or_default();
+            let Some(items) = got["items"].as_array_mut() else { panic!("no items: {got}") };
+            let mut items = std::mem::take(items);
             items.append(&mut all);
             all = items;
             if got["older"] != true {
@@ -851,9 +854,16 @@ done
         let ran = items.iter().filter(|item| item["what"]["is"] == "ran");
         ran.map(|item| item["what"].clone()).collect::<Vec<_>>()
     };
-    let done = |ran: &Value| ran["title"] == "step500" && ran["state"] == "good";
+    // Only the newest ones, as reading them all keeps a slow main process from reading on.
+    let done = || {
+        let newest = json!({ "do": "older", "session": id, "before": 1_u64 << 62, "limit": 1 });
+        let got = call(&home, newest, None);
+        let Some(items) = got["items"].as_array() else { panic!("no items: {got}") };
+        let ran = ran(items);
+        ran.last().is_some_and(|ran| ran["title"] == "step500" && ran["state"] == "good")
+    };
     let started = Instant::now();
-    while !ran(&all()).last().is_some_and(done) {
+    while !done() {
         assert!(started.elapsed() < Duration::from_secs(120), "the commands didn't run");
         std::thread::sleep(Duration::from_millis(500));
     }
