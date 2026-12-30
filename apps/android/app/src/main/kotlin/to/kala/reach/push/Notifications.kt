@@ -349,14 +349,27 @@ object Notifications {
         if (memory.getString("ask.$push", null) == ask) cancel(context, push)
     }
 
-    /** An ask was answered from its notification, which now shows the outcome and stays. */
+    /** What became of a tap, in place of the ask it was about. */
     @Synchronized
-    fun answeredHere(context: Context, machine: String, id: String) {
-        val ask = OpenAsk.key(machine, id)
-        val memory = memory(context)
-        done(context, ask)
-        val push = memory.getString("of.$ask", null) ?: return
-        if (memory.getString("ask.$push", null) == ask) memory.edit { remove("ask.$push") }
+    internal fun outcome(context: Context, push: String, opened: OpenedNote?, outcome: Outcome) {
+        val note = opened?.note
+        val settled = outcome.end == End.SETTLED
+        val ask = note?.let(::askOf)
+        if (ask != null) {
+            // Not one that was refused: the machine can show something new under the same number.
+            if (settled) done(context, ask)
+            // The word from the machine that this ask is over must not take the outcome away.
+            if (outcome.end != End.UNKNOWN) memory(context).edit { remove("ask.$push") }
+        }
+        val result = builder(context)
+            .setContentTitle(note?.title ?: context.getString(R.string.app_name))
+            .setContentText(outcome.words)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(outcome.words))
+            .setOnlyAlertOnce(settled)
+            .setAutoCancel(true)
+        if (settled) result.setTimeoutAfter(10_000)
+        if (note != null) result.setContentIntent(open(context, note.machine, note.session.ifEmpty { null }))
+        post(context, id(push), result.build())
     }
 
     private fun done(context: Context, ask: String) {

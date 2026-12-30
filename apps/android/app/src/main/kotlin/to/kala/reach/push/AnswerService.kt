@@ -30,8 +30,8 @@ import uniffi.kr_core.Trouble
 import uniffi.kr_core.answerFromPush
 import uniffi.kr_core.openNote
 import uniffi.kr_wire.Answer
-import uniffi.kr_wire.NoteWhat
 import uniffi.kr_wire.QuestionReply
+import uniffi.kr_wire.Why
 
 /** How long connecting and hearing back may take. */
 private const val SECONDS = 15u
@@ -39,8 +39,28 @@ private const val SECONDS = 15u
 /** The foreground's own notification. An outcome never goes there: the system would take it along. */
 private const val WORKING = 1
 
-/** What became of a tap. Not [final] means that the person should open the app. */
-private data class Outcome(val words: String, val final: Boolean)
+/** What became of a tap. */
+internal data class Outcome(val words: String, val end: End)
+
+internal enum class End {
+    /** This answer counts, or somebody else's does. It is said without a sound and goes by itself. */
+    SETTLED,
+
+    /**
+     * The machine said no. It is said aloud and stays: the word that the ask is over mostly comes
+     * along with the refusal, and says nothing about the agent that may still wait.
+     */
+    REFUSED,
+
+    /** The machine didn't say. It is said aloud and stays until the ask is over. */
+    UNKNOWN,
+}
+
+/** Only when somebody was faster is there nothing left to do. */
+internal fun refused(e: Trouble.Refused) = when (e.why) {
+    Why.ALREADY_ANSWERED -> Outcome(e.text.removeSuffix("."), End.SETTLED)
+    else -> Outcome(e.text, End.REFUSED)
+}
 
 /**
  * It stays in the foreground until every tap has its outcome, so that the system neither blocks its
@@ -117,7 +137,7 @@ class AnswerService : Service() {
             if (tap.act == Tap.REMOVE) {
                 val model = withContext(Dispatchers.Main) { app.model(null) }
                 model.core.removePhone(opened.note.machine, tap.value!!)
-                Outcome(getString(R.string.removed), true)
+                Outcome(getString(R.string.removed), End.SETTLED)
             } else {
                 val answer = when (tap.act) {
                     Tap.ALLOW -> Answer.Allow(null)
@@ -132,13 +152,12 @@ class AnswerService : Service() {
                             Tap.ALLOW -> R.string.allowed
                             Tap.DENY -> R.string.denied
                             else -> R.string.sent
-                        }), true)
+                        }), End.SETTLED)
             }
         } catch (e: Trouble.Refused) {
-            // Somebody was faster, or the question is gone: the machine says which.
-            Outcome(e.text.removeSuffix("."), true)
+            refused(e)
         } catch (e: Trouble.NotPaired) {
-            Outcome(e.text, true)
+            Outcome(e.text, End.REFUSED)
         } catch (e: Trouble.NoAnswer) {
             unconfirmed(opened)
         } catch (e: Exception) {
@@ -147,24 +166,24 @@ class AnswerService : Service() {
     }
 
     private fun didNotReach(note: OpenedNote?) =
-        Outcome(getString(R.string.didnt_reach, note?.machine ?: getString(R.string.your_computer)), false)
+        Outcome(getString(R.string.didnt_reach, note?.machine ?: getString(R.string.your_computer)), End.UNKNOWN)
 
     /** It may have arrived: the machine just didn't say. */
     private fun unconfirmed(note: OpenedNote?) =
-        Outcome(getString(R.string.answer_unconfirmed, note?.machine ?: getString(R.string.your_computer)), false)
+        Outcome(getString(R.string.answer_unconfirmed, note?.machine ?: getString(R.string.your_computer)), End.UNKNOWN)
 
     private fun finish(push: String, outcome: Outcome?) {
         val done = sending.remove(push) ?: return
         done.release()
         Log.i("kalareach", "tap ${done.tap.act}: " + when {
             outcome == null -> "still locked"
-            outcome.final -> "answered"
-            else -> "did not reach"
+            outcome.end == End.SETTLED -> "answered"
+            else -> "not answered"
         })
         if (outcome == null) {
             Notifications.again(this, done.tap, R.string.unlock_to_answer, ownPrompt = true)
         } else {
-            post(push, done.note, outcome)
+            Notifications.outcome(this, push, done.note, outcome)
         }
         Unanswered.remove(this, push)
         rest()
@@ -175,28 +194,6 @@ class AnswerService : Service() {
         if (sending.isNotEmpty()) return
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelfResult(latest)
-    }
-
-    private fun post(push: String, note: OpenedNote?, outcome: Outcome) {
-        // A later word from the machine that this ask is over must not take the outcome away.
-        if (outcome.final && note != null) {
-            when (val what = note.note.what) {
-                is NoteWhat.Permission -> Notifications.answeredHere(applicationContext, note.note.machine, what.ask)
-                is NoteWhat.Question -> Notifications.answeredHere(applicationContext, note.note.machine, what.ask)
-                else -> {}
-            }
-        }
-        val result = Notifications.builder(applicationContext)
-            .setContentTitle(note?.note?.title ?: getString(R.string.app_name))
-            .setContentText(outcome.words)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(outcome.words))
-            .setOnlyAlertOnce(outcome.final)
-            .setAutoCancel(true)
-        if (outcome.final) result.setTimeoutAfter(10_000)
-        note?.let {
-            result.setContentIntent(Notifications.open(applicationContext, it.note.machine, it.note.session.ifEmpty { null }))
-        }
-        Notifications.post(applicationContext, Notifications.id(push), result.build())
     }
 
     /** A short service may run a few minutes; what has no outcome by then says so. */

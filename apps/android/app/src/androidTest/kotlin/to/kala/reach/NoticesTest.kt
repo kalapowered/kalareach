@@ -22,7 +22,9 @@ import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import to.kala.reach.model.Prefs
+import to.kala.reach.push.End
 import to.kala.reach.push.Notifications
+import to.kala.reach.push.Outcome
 import uniffi.kr_core.OpenedNote
 import uniffi.kr_wire.Note
 import uniffi.kr_wire.NoteWhat
@@ -35,12 +37,26 @@ class NoticesTest {
     private val app = ApplicationProvider.getApplicationContext<ReachApp>()
     private val notices = app.getSystemService(NotificationManager::class.java)
 
-    /** A permission as that computer's push brings it, under a title of its own. */
-    private fun push(machine: String, title: String) {
+    /** A permission as that computer's push brings it, under a title of its own. Gives its ask, and its push's name. */
+    private fun push(machine: String, title: String): Pair<OpenedNote, String> {
         val id = "$title-${System.nanoTime()}"
         val note = Note(machine, "claude", System.currentTimeMillis().toULong(), title, "Run: make", NoteWhat.Permission(id))
-        Notifications.shows(app, OpenedNote(note, "Studio Mac"), sealed = id, push = id, loud = true, handed = 0)
+        val opened = OpenedNote(note, "Studio Mac")
+        Notifications.shows(app, opened, sealed = id, push = id, loud = true, handed = 0)
+        return opened to id
     }
+
+    /** An Allow from the notification, with what became of it. */
+    private fun tapped(title: String, end: End): String {
+        val (opened, id) = push("studio", title)
+        until { shown(title) != null }
+        Notifications.outcome(app, id, opened, Outcome(end.name, end))
+        until { words(title) == end.name }
+        assertEquals(end.name, words(title))
+        return id
+    }
+
+    private fun words(title: String) = shown(title)?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
 
     private fun shown(title: String): Notification? = notices.activeNotifications.map { it.notification }
         .firstOrNull { it.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == title }
@@ -77,6 +93,40 @@ class NoticesTest {
         push("studio", "once it is left")
         until { shown("once it is left") != null }
         assertNotEquals(Notification.GROUP_ALERT_SUMMARY, shown("once it is left")!!.groupAlertBehavior)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+    }
+
+    @Test
+    fun anAnswerThatWasRefusedStaysWhenItsAskIsOver() = open { scenario ->
+        scenario.moveToState(Lifecycle.State.CREATED)
+        val refused = tapped("refused", End.REFUSED)
+        val unknown = tapped("not confirmed", End.UNKNOWN)
+        tapped("answered elsewhere", End.SETTLED)
+        for (title in listOf("refused", "not confirmed")) {
+            assertEquals(0, shown(title)!!.timeoutAfter)
+            assertEquals(0, shown(title)!!.flags and Notification.FLAG_ONLY_ALERT_ONCE)
+        }
+        assertEquals(10_000, shown("answered elsewhere")!!.timeoutAfter)
+
+        // The word that both are over.
+        Notifications.answered(app, "studio", refused)
+        Notifications.answered(app, "studio", unknown)
+        until { shown("not confirmed") == null }
+        assertNull(shown("not confirmed"))
+        assertNotNull(shown("refused"))
+        scenario.moveToState(Lifecycle.State.RESUMED)
+    }
+
+    @Test
+    fun aRefusedAskThatShowsSomethingNewIsPutUpAgain() = open { scenario ->
+        scenario.moveToState(Lifecycle.State.CREATED)
+        val ask = tapped("refused before", End.REFUSED)
+        val note = Note(
+            "studio", "claude", System.currentTimeMillis().toULong(), "the new question", "Run: make", NoteWhat.Permission(ask),
+        )
+        Notifications.shows(app, OpenedNote(note, "Studio Mac"), sealed = "$ask-2", push = "$ask-2", loud = true, handed = 0)
+        until { shown("the new question") != null }
+        assertNotNull(shown("the new question"))
         scenario.moveToState(Lifecycle.State.RESUMED)
     }
 
