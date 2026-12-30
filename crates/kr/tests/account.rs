@@ -1568,14 +1568,16 @@ async fn what_was_signed_on_a_lost_phone_counts_for_nothing_where_it_is_let_back
             new.core.refresh_account().await.expect("looked");
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
-        assert!(new.connected() && third.connected() && phones(&machine) == 2, "{when}");
+        // A Mac cuts all of them once, when phones may come straight to it, and they come back.
+        wait(when, || new.connected() && third.connected()).await;
+        assert_eq!(phones(&machine), 2, "{when}");
         assert!(new.account().waiting.is_empty(), "{when}: {:?}", new.account());
     };
-    stays("after it was let in").await;
+    stays("all to stay after it was let in").await;
 
     // One that this phone hears of only now, from before it was back.
     testing::book().account(OWNER).removals.push(signed(now() - 60_000));
-    stays("after a late one").await;
+    stays("all to stay after a late one").await;
 
     // What it signs from now on counts as before.
     testing::book().account(OWNER).removals.push(signed(now()));
