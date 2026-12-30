@@ -68,6 +68,33 @@ pub fn above() -> impl Iterator<Item = String> {
     })
 }
 
+/// The groups that the person was added to since the main process started. With lingering the
+/// person's systemd stays when they log out, so what it starts gets them after a restart only.
+pub fn new_groups() -> Vec<String> {
+    let Some(user) = kr_hold::user() else { return Vec::new() };
+    let has = crate::update::main_process()
+        .and_then(|pid| fs::read_to_string(format!("/proc/{pid}/status")).ok());
+    match (has, fs::read_to_string("/etc/group")) {
+        (Some(has), Ok(all)) => missing(&user.name.to_string_lossy(), &has, &all),
+        _ => Vec::new(),
+    }
+}
+
+/// The groups of `/etc/group` that name this person and that the process of this status lacks.
+fn missing(user: &str, status: &str, groups: &str) -> Vec<String> {
+    let Some(has) = status.lines().find_map(|line| line.strip_prefix("Groups:")) else {
+        return Vec::new();
+    };
+    let has: Vec<&str> = has.split_ascii_whitespace().collect();
+    let entry = |line: &str| {
+        let mut parts = line.split(':');
+        let (name, id, members) = (parts.next()?, parts.nth(1)?, parts.next()?);
+        (members.split(',').any(|member| member == user) && !has.contains(&id))
+            .then(|| name.to_owned())
+    };
+    groups.lines().filter_map(entry).collect()
+}
+
 /// The name of a process that runs, also of one whose file it doesn't let anybody ask for.
 pub fn called(pid: u32) -> Option<String> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -150,5 +177,19 @@ fn host_name() -> String {
     match pretty {
         Some(name) if !name.trim_matches('"').is_empty() => name.trim_matches('"').to_owned(),
         _ => fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::missing;
+
+    #[test]
+    fn a_group_that_the_main_process_lacks_is_named() {
+        let status = "Name:\tkr\nGid:\t1000\t1000\nGroups:\t27 1000 \nVmPeak:\t9 kB\n";
+        let groups = "root:x:0:\nsudo:x:27:riley\ndocker:x:990:sam,riley\nriley:x:1000:\n\
+                      riley2:x:1001:riley2\n";
+        assert_eq!(missing("riley", status, groups), ["docker"]);
+        assert!(missing("riley", "Name:\tkr\n", groups).is_empty());
     }
 }

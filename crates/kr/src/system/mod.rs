@@ -34,7 +34,7 @@ pub use awake::{Awake, keep_awake, on_battery_now};
 pub use env::environment;
 pub use folders::{aside, ask_for_folders, why_no_folder};
 #[cfg(target_os = "linux")]
-pub use linux::name_process;
+pub use linux::{name_process, new_groups};
 #[cfg(target_os = "macos")]
 pub use mac::{in_front, name_window, rename, window_name};
 pub use names::{pager as is_pager, picker as is_picker, plain as plain_name, shell as is_shell};

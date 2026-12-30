@@ -27,7 +27,14 @@ pub fn run(args: &[String]) -> ExitCode {
         Ok(status) => {
             print!(
                 "{}",
-                draw(&status, login_screen_sleeps(&status), details, now(), out::colours())
+                draw(
+                    &status,
+                    login_screen_sleeps(&status),
+                    &new_groups(),
+                    details,
+                    now(),
+                    out::colours()
+                )
             );
             ExitCode::SUCCESS
         }
@@ -56,9 +63,17 @@ fn login_screen_sleeps(status: &Status) -> Option<Duration> {
     None
 }
 
+fn new_groups() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    return crate::system::new_groups();
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
 fn draw(
     status: &Status,
     sleeps: Option<Duration>,
+    groups: &[String],
     details: bool,
     now: u64,
     colours: bool,
@@ -121,6 +136,15 @@ fn draw(
         let _ = writeln!(
             text,
             "This computer sleeps after {after} at the login screen: reach.kala.to/support",
+        );
+    }
+    if !groups.is_empty() {
+        let (which, them) = if groups.len() == 1 { ("group", "it") } else { ("groups", "them") };
+        let names = clean(&groups.join(", "));
+        let _ = writeln!(
+            text,
+            "You were added to the {which} {names}. Restart this computer so that new sessions get \
+             {them}."
         );
     }
 
@@ -402,10 +426,10 @@ Sessions
 
 Answer on your phone, or type kr open 1.
 ";
-        assert_eq!(draw(&status, None, false, NOW, false), expected);
+        assert_eq!(draw(&status, None, &[], false, NOW, false), expected);
 
         status.reach = Reach::NoNetwork { since: NOW - 180_000 };
-        let text = draw(&status, None, false, NOW, false);
+        let text = draw(&status, None, &[], false, NOW, false);
         assert_eq!(
             text.lines().next().unwrap(),
             "Your phones can't reach this computer right now. It has had no network for 3 min."
