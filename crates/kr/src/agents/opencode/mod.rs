@@ -22,7 +22,7 @@ mod prepare;
 mod proxy;
 mod run;
 mod runs;
-mod screen;
+pub mod screen;
 mod server;
 mod shared;
 mod turns;

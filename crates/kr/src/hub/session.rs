@@ -1185,6 +1185,7 @@ impl Task {
         };
         let unfollowed = self.over.as_ref().is_some_and(Front::unfollowed);
         let codex = matches!(&self.over, Some(Front::Screen(screen)) if screen.is_codex());
+        let opencode = matches!(&self.over, Some(Front::Screen(screen)) if screen.is_opencode());
         let may = runs
             && (unfollowed || !self.is_agent() && !self.view.full_screen())
             && self.question.open().is_none();
@@ -1193,7 +1194,7 @@ impl Task {
             Some(program) => (program.pid, program.name.as_str()),
             None => (self.shell_pid, shell.as_str()),
         };
-        let front = may.then(|| waits::Front { pid, name, tty: &self.tty, codex, unrun });
+        let front = may.then(|| waits::Front { pid, name, tty: &self.tty, codex, opencode, unrun });
         self.waits.look(&self.cx, &self.view, front, answer);
         // Stop on the card means Stop: what waits for the command's end doesn't run by itself.
         if self.waits.take_stopped() {

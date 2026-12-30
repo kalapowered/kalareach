@@ -196,7 +196,11 @@ impl Screen {
             }
         };
         let status = screen.status.clone();
-        self.sender.send(cx, screen);
+        // A phone shows a screen in place of the conversation, where what we say about an
+        // OpenCode that we can't follow would be lost.
+        if !self.is_opencode() {
+            self.sender.send(cx, screen);
+        }
         self.see_out(cx, &status);
         // A Mac's nano starts with an empty "New Buffer": the file is there once its name is.
         let shows_file =
@@ -246,6 +250,10 @@ impl Screen {
         self.plugin().is_some_and(|plugin| plugin.id == "codex")
     }
 
+    pub fn is_opencode(&self) -> bool {
+        self.plugin().is_some_and(|plugin| plugin.id == "opencode")
+    }
+
     /// Looked up each time, so that a newer plugin counts at once.
     fn plugin(&self) -> Option<Arc<Plugin>> {
         plugins::for_command(&self.program)
@@ -281,6 +289,9 @@ impl Screen {
                 if let Some(plugin) = &plugin {
                     leave_first(plugin, &mut all);
                 }
+                if self.is_opencode() {
+                    all.retain(|button| takes_nothing(&button.id));
+                }
                 all
             }
         })
@@ -289,6 +300,9 @@ impl Screen {
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
         if self.busy() {
             return still_opening();
+        }
+        if self.is_opencode() {
+            return only_in_the_terminal();
         }
         let plugin = self.plugin();
         let agent = plugin.as_ref().is_some_and(|plugin| plugin.agent);
@@ -586,6 +600,9 @@ impl Screen {
     }
 
     async fn press(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
+        if self.is_opencode() && !takes_nothing(command) {
+            return only_in_the_terminal();
+        }
         // The message that waited with its file was deleted on a phone.
         if command == "nano/forget" {
             self.waiting = None;
@@ -774,6 +791,18 @@ fn may_hold_tab(view: &View, row: u16, column: u16) -> bool {
     let row = rows.get(usize::from(row)).map(String::as_str).unwrap_or_default();
     let before: Vec<char> = row.chars().take(usize::from(column)).collect();
     before.chunks_exact(4).any(|four| four[2..] == [' ', ' '])
+}
+
+/// A dialog of an OpenCode that we can't follow can open at any moment, and Enter takes what
+/// stands ready there, which for a permission is to allow it. Nothing says in time that one did.
+/// So these alone are offered for one, which dismiss or leave.
+fn takes_nothing(command: &str) -> bool {
+    matches!(command, "screen/escape" | "screen/stop" | "screen/quit")
+}
+
+fn only_in_the_terminal() -> Got {
+    let why = "Nothing was sent: KalaReach can't follow this OpenCode. Type it in the terminal.";
+    agents::no(Why::Unsupported, why)
 }
 
 /// The buttons for any program that is shown as its screen.

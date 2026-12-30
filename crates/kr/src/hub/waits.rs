@@ -5,6 +5,7 @@
 
 use crate::agents::UNRUN;
 use crate::agents::codex::menus;
+use crate::agents::opencode::screen as opencode;
 use crate::agents::terminal_card::{Offer, TerminalCard};
 use crate::hub::Cx;
 use crate::system;
@@ -61,6 +62,8 @@ pub struct Front<'a> {
     /// A Codex that nothing of ours follows: only its menus are cards, as its screen holds lines
     /// that read like questions while it asks nothing.
     pub codex: bool,
+    /// The same of OpenCode: only its dialogs are cards.
+    pub opencode: bool,
     /// Since when a line typed at the shell's prompt hasn't run, and the shell's words if it has
     /// refused it.
     pub unrun: Option<(Instant, Option<String>)>,
@@ -135,6 +138,21 @@ impl Waits {
             return;
         }
         self.card.menu = None;
+        if let Some(front) = front.as_ref().filter(|front| front.opencode) {
+            self.card.offer = None;
+            self.card.confirms = None;
+            let dialog = opencode::dialog(&rows, view.cursor_shown());
+            let waits = dialog.is_some().then_some("");
+            let shown = dialog.unwrap_or_default();
+            // Which choice is taken shows in colour alone, which a card has none of: from there
+            // the dialog can only be dismissed.
+            self.card.look(cx, &shown, (view.app_cursor(), front.pid), "OpenCode", waits, true);
+            self.carded |= self.card.up();
+            if self.card.coming() {
+                self.look = Some(Instant::now() + AGAIN);
+            }
+            return;
+        }
         let (row, _) = view.cursor();
         let unrun = front.as_ref().and_then(|front| front.unrun.clone());
         if let Some((since, _)) = unrun
