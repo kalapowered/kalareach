@@ -324,20 +324,40 @@ final class FakeWorld {
             return
         }
         if command.hasPrefix("held/"), let value {
-            unhold(machine, session, value, send: command == "held/send")
+            try await unhold(machine, session, value, send: command == "held/send")
             return
         }
         add(machine, session, .note(text: "\(command)\(value.map { " \($0)" } ?? "")", bad: false))
     }
 
-    private func unhold(_ machine: String, _ session: String, _ id: String, send: Bool) {
+    /// As the computer does it: a sent one waits for its turn and then stands where it went in, and
+    /// one written in a conversation that the agent has left isn't sent.
+    private func unhold(_ machine: String, _ session: String, _ id: String, send: Bool) async throws {
+        try await Task.sleep(for: .milliseconds(500))
         let key = "\(machine)/\(session)"
-        guard let at = items[key]?.firstIndex(where: { $0.id == id }),
-              case .said(let text, let files, _, true) = items[key]?[at].what, var item = items[key]?[at]
-        else { return }
-        item.what = send ? .said(text: text, files: files, queued: false, held: false)
-            : .note(text: "A message was deleted", bad: false)
-        item.rev += 1
+        guard var item = items[key]?.first(where: { $0.id == id }),
+              case .said(let text, let files, _, true) = item.what
+        else { throw Trouble.Refused(why: .other, text: "That message isn't waiting any more.") }
+        if send, text == "Then tag the release." {
+            let why = "That message was written in another conversation, so it wasn't sent."
+            throw Trouble.Refused(why: .other, text: why)
+        }
+        item.what = send ? .said(text: text, files: files, queued: true, held: false)
+            : .note(text: "A queued message was deleted.", bad: false)
+        put(key, item)
+        guard send else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            item.what = .said(text: text, files: files, queued: false, held: false)
+            item.place = (items[key]?.map(\.place).max() ?? 0) + 1
+            put(key, item)
+        }
+    }
+
+    private func put(_ key: String, _ item: Item) {
+        guard let at = items[key]?.firstIndex(where: { $0.id == item.id }) else { return }
+        var item = item
+        item.rev = (items[key]?[at].rev ?? 0) + 1
         items[key]?[at] = item
         conversations[key]?.items(items: [item], fresh: false, older: false)
     }

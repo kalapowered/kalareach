@@ -35,6 +35,9 @@ final class ConversationStore {
     /// What the person is writing. It stays when they leave and come back.
     var draft = ""
     var files: [PendingFile] = []
+    /// Held messages that the person has answered and the computer hasn't yet: here, so that a row
+    /// drawn again stays deaf.
+    var answeringHeld: Set<String> = []
     /// Words typed while a command ran, which may have asked for a password: they aren't shown.
     private(set) var concealed: Set<String> = []
     /// The number of what was in front when this draft was begun, for as long as there is a draft.

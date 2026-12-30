@@ -21,7 +21,7 @@ struct ItemView: View {
         switch item.what {
         case .said(let text, let files, let queued, let held):
             if held {
-                HeldView(text: text, files: files.map(\.name), item: item.id, ref: store.ref, front: session?.front)
+                HeldView(text: text, files: files.map(\.name), item: item.id, store: store, front: session?.front)
             } else {
                 SaidBubble(text: text, files: files.map(\.name), note: queued ? queuedNote : nil, outlined: queued)
             }
@@ -105,6 +105,8 @@ struct SaidBubble: View {
     var note: String? = nil
     var outlined = false
     var sending = false
+    /// It didn't go, so it isn't read out as said.
+    var unsent = false
 
     /// The room left of my own messages, where "Sending" stands, as large as the person's text.
     @ScaledMetric(relativeTo: .caption) private var gutter: CGFloat = 56
@@ -161,7 +163,7 @@ struct SaidBubble: View {
         .padding(.leading, min(gutter, 104))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
-            "\(sending ? "Sending" : "You said"): \(([text] + files).filter { !$0.isEmpty }.joined(separator: ", "))")
+            "\(sending ? "Sending" : unsent ? "Not sent" : "You said"): \(([text] + files).filter { !$0.isEmpty }.joined(separator: ", "))")
     }
 }
 
@@ -175,7 +177,7 @@ struct SendingView: View {
             SaidBubble(
                 text: store.concealed.contains(sending.text) ? "••••••" : sending.text,
                 files: sending.files.map(\.name), outlined: sending.failed != nil,
-                sending: sending.failed == nil && !sending.waiting)
+                sending: sending.failed == nil && !sending.waiting, unsent: sending.failed != nil)
             if let failed = sending.failed {
                 Text(failed.text)
                     .font(Type.small)
@@ -203,26 +205,32 @@ private struct HeldView: View {
     let text: String
     let files: [String]
     let item: String
-    let ref: SessionRef
+    let store: ConversationStore
     let front: UInt64?
 
     @Environment(AppModel.self) private var model
-    @State private var asking = false
+    @State private var deleting = false
 
     var body: some View {
         VStack(alignment: .trailing, spacing: Space.xxs) {
-            SaidBubble(text: text, files: files, outlined: true)
+            SaidBubble(text: text, files: files, outlined: true, unsent: true)
             HStack(spacing: Space.m) {
                 Text("Not sent").font(Type.small).foregroundStyle(.inkThird)
                 Group {
                     Button { run("held/send") } label: { Text("Send").frame(minHeight: 44) }
                         .accessibilityIdentifier("held-send")
-                    Button { run("held/delete") } label: { Text("Delete").frame(minHeight: 44) }
+                    // The words go with it, so it asks first.
+                    Button { deleting = true } label: { Text("Delete").frame(minHeight: 44) }
                         .accessibilityIdentifier("held-delete")
+                        .confirmationDialog("Delete this message?", isPresented: $deleting, titleVisibility: .visible) {
+                            Button("Delete message", role: .destructive) { run("held/delete") }
+                        } message: {
+                            Text("It wasn't sent, and its words can't be brought back.")
+                        }
                 }
                 .underMessage()
                 // A second tap must not send it twice.
-                .disabled(asking || front == nil)
+                .disabled(front == nil || store.answeringHeld.contains(item))
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -230,15 +238,15 @@ private struct HeldView: View {
 
     private func run(_ command: String) {
         guard let front else { return }
-        asking = true
+        store.answeringHeld.insert(item)
         Task {
             do {
                 try await model.core.run(
-                    machine: ref.machine, session: ref.session, front: front, command: command, value: item)
+                    machine: store.ref.machine, session: store.ref.session, front: front, command: command, value: item)
             } catch {
                 model.problem = Trouble.words(error)
             }
-            asking = false
+            store.answeringHeld.remove(item)
         }
     }
 }

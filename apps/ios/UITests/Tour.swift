@@ -237,10 +237,25 @@ class Screens: XCTestCase {
         open("demo")
         notNow()
         tap("session-codex")
-        XCTAssertTrue(app.staticTexts["Not sent"].waitForExistence(timeout: 6), "nothing says it was not sent")
+        let unsent = app.staticTexts.matching(identifier: "Not sent")
+        XCTAssertTrue(unsent.firstMatch.waitForExistence(timeout: 6), "nothing says it was not sent")
+        XCTAssertEqual(unsent.count, 2)
         shot("46-held")
-        tap("held-send")
-        XCTAssertTrue(app.staticTexts["Not sent"].waitForNonExistence(timeout: 6), "it stayed held")
+        // The computer refuses one from a conversation that Codex has left, and says why.
+        app.buttons.matching(identifier: "held-send").element(boundBy: 1).tap()
+        let why = "That message was written in another conversation, so it wasn't sent."
+        XCTAssertTrue(app.staticTexts[why].waitForExistence(timeout: 6), "the refusal isn't shown")
+        shot("46b-held-refused")
+        app.buttons.matching(identifier: "held-send").element(boundBy: 0).tap()
+        XCTAssertTrue(unsent.element(boundBy: 1).waitForNonExistence(timeout: 6), "the sent one stayed held")
+        shot("46c-held-sent")
+        app.buttons.matching(identifier: "held-delete").firstMatch.tap()
+        let confirm = app.buttons["Delete message"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 6), "it deleted without asking")
+        shot("46d-held-delete")
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["A queued message was deleted."].waitForExistence(timeout: 6))
+        XCTAssertTrue(unsent.firstMatch.waitForNonExistence(timeout: 6))
     }
 
     func testAliases() {
