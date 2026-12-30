@@ -1608,11 +1608,11 @@ impl Task {
                 // Whether the program that was offered the line is still the one in front, and
                 // whether it asks for a password by now, which the next line must not answer.
                 self.look_in_front().await;
-                let front = self.reader(false).map(|reader| reader.front);
+                let now = self.reader(false);
                 let secret = self.question.open().is_some()
                     || self.asker().await.is_some_and(|asker| asker.prompt.is_some());
                 if let Front::Shell(shell) = &mut self.shell {
-                    shell.tried(&cx, &id, told, front, secret);
+                    shell.tried(&cx, &id, told, now, self.shell_pid, secret);
                 }
             }
             Mail::ToFront { front, by, act, done } => self.act(front, by, act, done).await,
@@ -1869,7 +1869,10 @@ impl Task {
             return;
         }
         let mut cx = self.cx.clone();
-        let reader = self.reader(asked).filter(|_| current);
+        // A phone that has seen the command start and no program of it yet means the command
+        // line, and whatever program that brings in front: its words are offered to it.
+        let unseen = !taken && self.command.as_ref().is_some_and(|line| line.front == front);
+        let reader = self.reader(asked).filter(|_| current || unseen);
         if (for_line || behind)
             && let Act::Say { text, files, .. } = &act
             && let Front::Shell(shell) = &mut self.shell

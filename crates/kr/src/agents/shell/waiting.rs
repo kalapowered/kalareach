@@ -159,9 +159,17 @@ impl Shell {
     }
 
     /// The program in front has read the line that was offered to it, or has not, or not yet.
-    /// `front`: the number of the program that is in front now, where a command still runs.
-    /// `secret`: a password is asked for by now.
-    pub fn tried(&mut self, cx: &Cx, id: &str, told: Told, front: Option<u64>, secret: bool) {
+    /// `now`: the program that is in front now, where a command still runs. `shell`: the session's
+    /// own. `secret`: a password is asked for by now.
+    pub fn tried(
+        &mut self,
+        cx: &Cx,
+        id: &str,
+        told: Told,
+        now: Option<Reader>,
+        shell: u32,
+        secret: bool,
+    ) {
         if self.waiting.offered.as_ref().is_none_or(|offered| offered.line.id != id) {
             return;
         }
@@ -169,8 +177,19 @@ impl Shell {
             return self.show_offered(cx);
         }
         let Some(offered) = self.waiting.offered.take() else { return };
-        let same = front == Some(offered.reader.front);
+        let same = now.is_some_and(|now| now.front == offered.reader.front);
         let taken_back = offered.taken_back != self.waiting.taken_back;
+        // It was offered to the shell itself as the command began, and a program has taken the
+        // shell's place since: that one may read it.
+        if matches!(told, Told::Left)
+            && offered.reader.program == shell
+            && !taken_back
+            && !secret
+            && let Some(now) = now.filter(|now| now.program != shell)
+        {
+            let reader = Reader { asks: offered.reader.asks, ..now };
+            return self.offer(cx, offered.line, reader, offered.shown);
+        }
         if matches!(told, Told::Read) {
             self.waiting.deaf = None;
             if offered.shown
