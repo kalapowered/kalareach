@@ -177,6 +177,12 @@ impl Shell {
         self.text(Call::Quote { shell: self.kind.clone(), word: word.to_owned() })
     }
 
+    /// The same for a script, which then runs without the engine around it.
+    pub fn quote_in_script(&self, word: &str) -> Option<String> {
+        let call = Call::Quote { shell: self.kind.clone(), word: word.to_owned() };
+        text(module::ask_inside(&self.answers()?, &call)?)
+    }
+
     /// The words that start a program, which may be a path.
     pub fn to_run(&self, program: &str) -> Option<String> {
         if plain(program) {
@@ -294,16 +300,12 @@ impl Shell {
 
     /// Words to be typed. A control character in them would be a key.
     fn text(&self, call: Call) -> Option<String> {
-        match self.ask(call)? {
-            Answer::Text { text } if !text.contains(char::is_control) => Some(text),
-            _ => None,
-        }
+        text(self.ask(call)?)
     }
 
     /// Asks its own code, or that of the one that answers for those without.
     fn ask(&self, call: Call) -> Option<Answer> {
-        let usual = || usual().map(|plugin| plugin.id.clone());
-        let id = self.with_code().map(|plugin| plugin.id.clone()).or_else(usual)?;
+        let id = self.answers()?;
         match call {
             // It goes into the person's start files, and what is there runs without the engine around it.
             Call::StartFiles { .. } => module::ask_inside(&id, &call),
@@ -311,8 +313,20 @@ impl Shell {
         }
     }
 
+    fn answers(&self) -> Option<String> {
+        self.with_code().or(usual().as_ref()).map(|plugin| plugin.id.clone())
+    }
+
     fn with_code(&self) -> Option<&Arc<Plugin>> {
         self.plugin.as_ref().filter(|plugin| plugin.interface.is_some())
+    }
+}
+
+/// A line end or another key in it would do something by itself.
+fn text(answer: Answer) -> Option<String> {
+    match answer {
+        Answer::Text { text } if !text.contains(char::is_control) => Some(text),
+        _ => None,
     }
 }
 

@@ -52,12 +52,12 @@ fn filled(shell: &Shell, script: &str, root: &str, kr: &str) -> Option<String> {
     for name in ["{root}", "{kr}", "{bin}", "{hides}"].into_iter().filter(|&it| script.contains(it))
     {
         let word = match name {
-            "{root}" => shell.quote(root)?,
-            "{kr}" => shell.quote(kr)?,
-            "{bin}" => shell.quote(Path::new(kr).parent()?.to_str()?)?,
+            "{root}" => shell.quote_in_script(root)?,
+            "{kr}" => shell.quote_in_script(kr)?,
+            "{bin}" => shell.quote_in_script(Path::new(kr).parent()?.to_str()?)?,
             _ => {
                 let words: Option<Vec<_>> =
-                    plugins::hides().iter().map(|it| shell.quote(it)).collect();
+                    plugins::hides().iter().map(|it| shell.quote_in_script(it)).collect();
                 words?.join(" ")
             }
         };
