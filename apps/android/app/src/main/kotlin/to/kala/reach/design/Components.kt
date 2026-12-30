@@ -422,7 +422,9 @@ fun KalaSheet(
         Column((if (wash != null) Modifier.background(wash) else Modifier).focusRequester(own).focusable()) {
             Box(
                 Modifier.align(Alignment.CenterHorizontally).padding(top = Space.s, bottom = Space.m)
-                    .size(36.dp, 4.dp).clip(CircleShape).background(p.fillStrong),
+                    .size(36.dp, 4.dp).clip(CircleShape)
+                    // Of the ink, so that it is seen on the amber of a question too.
+                    .background(p.ink.copy(alpha = 0.22f)),
             )
             content()
         }

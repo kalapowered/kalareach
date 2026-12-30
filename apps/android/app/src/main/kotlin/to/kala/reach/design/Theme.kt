@@ -41,7 +41,8 @@ fun KalaTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> 
         surface = p.ground, onSurface = p.ink,
         surfaceVariant = p.fill, onSurfaceVariant = p.inkSecond,
         surfaceContainerLowest = p.ground, surfaceContainerLow = p.sheet,
-        surfaceContainer = p.fill, surfaceContainerHigh = p.sheet, surfaceContainerHighest = p.fillStrong,
+        // Menus. In the dark no shadow parts them from what is below, so they are lighter than a card.
+        surfaceContainer = if (dark) p.fillStrong else p.fill, surfaceContainerHigh = p.sheet, surfaceContainerHighest = p.fillStrong,
         surfaceTint = Color.Transparent,
         outline = p.line, outlineVariant = p.lineSoft,
         error = p.danger, onError = p.ground,
