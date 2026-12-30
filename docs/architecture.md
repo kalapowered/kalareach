@@ -67,6 +67,8 @@ The phone displays a per-session feed of items (said, wrote, thought, ran, edite
 
 The host provides the command palette for the program in front, from that program's plugin, and the app sorts it by frequency, with pinned commands kept in place. Whatever the phone sends names the program it is for; if that program is no longer running the host rejects it, preventing a Claude Code prompt being interpreted by the surrounding shell.
 
+Neither `kr` nor an app goes by the words of a program. Its plugin says whether what it asks for is a command, files or a text, and which picture a row of the conversation has.
+
 ## Asks and pushes
 
 A permission or a question is an *ask* with an id of its own, owned by the requesting process (the agent's hook or API), which waits for a response; the main process just relays it. The hook can reconnect with the same ask if the main process restarts. If the main process is not available when the ask is created, the hook exits immediately and the agent displays its normal prompt. The first response is used and everyone else is notified; the phone is only notified that the response was accepted once the agent has processed it. Responses refer to the ask's id, so an outdated notification cannot respond to a newer ask. An ask whose content changes gets a new id, so an Allow for a file that has changed since is refused and asked again.
