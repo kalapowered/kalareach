@@ -44,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -105,6 +107,20 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
     val chosen = card?.apps?.firstOrNull { it.id == app }
 
     val haptics = LocalHapticFeedback.current
+    // A phone held sideways has little height: there only the button stays put.
+    val short = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < 480.dp
+    val windowChoice: @Composable () -> Unit = {
+        if (card != null && card.machine.canShowWindows) {
+            SwitchRow(
+                stringResource(R.string.open_window),
+                stringResource(if (window) R.string.window_opens else R.string.window_stays_out, card.machine.name),
+                window,
+            ) {
+                window = it
+                model.prefs.openWindow = it
+            }
+        }
+    }
     // Never up to the status bar: the sheet stays a sheet.
     KalaSheet(onDismiss = { model.newSession = null }, state = sheet, modifier = Modifier.statusBarsPadding()) {
         Column(Modifier.navigationBarsPadding()) {
@@ -133,20 +149,12 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
                         }
                     }
                 }
+                if (short) windowChoice()
             }
             val id = machine
             if (card != null && id != null) {
                 // The window choice and the button stay in view, however long the list above is.
-                if (card.machine.canShowWindows) {
-                    SwitchRow(
-                        stringResource(R.string.open_window),
-                        stringResource(if (window) R.string.window_opens else R.string.window_stays_out, card.machine.name),
-                        window,
-                    ) {
-                        window = it
-                        model.prefs.openWindow = it
-                    }
-                }
+                if (!short) windowChoice()
                 KalaButton(
                     chosen?.let { stringResource(R.string.start_named, it.name) } ?: stringResource(R.string.new_terminal),
                     {
