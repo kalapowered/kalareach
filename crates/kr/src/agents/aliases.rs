@@ -71,7 +71,7 @@ impl Alias {
         let mut split = shell.split(&format!("{} {BEHIND}", self.means));
         // One that is cut short may have more.
         let [only] = split.commands.as_mut_slice() else { return None };
-        if !split.sure || self.means.ends_with('…') || only.words.pop()? != BEHIND {
+        if self.means.ends_with('…') || only.words.pop()? != BEHIND {
             return None;
         }
         let agent = plugins::with_id(app)?;
@@ -82,12 +82,16 @@ impl Alias {
         let words: Vec<&str> = words.collect();
         // `claude review` says something to it, and `claude-wrapper run` doesn't.
         let wrapped = plugins::for_command(program).is_none_or(|one| one.id != agent.id);
-        let Some(module) = module::with_id(app) else {
+        let only_sets = match module::with_id(app) {
+            Some(module) => module.only_sets(&words, wrapped),
             // The first words are the wrapper's.
-            let own = |word: &&&str| wrapped && !word.starts_with(['-', '/']);
-            return Some(words.iter().skip_while(own).count() > 0);
+            None => words.iter().all(|word| wrapped && !word.starts_with(['-', '/'])),
         };
-        Some(!module.only_sets(&words, wrapped))
+        match only_sets {
+            // Also with a word that only the shell can tell, as in `--model opus[1m]`.
+            true => Some(false),
+            false => split.sure.then_some(true),
+        }
     }
 }
 
@@ -222,6 +226,9 @@ mod tests {
             // Their commands have another name than their plugins, or they have no module.
             ("cursor", "cursor-agent"),
             ("gemini", "gemini-wrapper run"),
+            // What the shell makes of a word doesn't matter where the word only sets something.
+            ("claude", "claude --model opus[1m]"),
+            ("claude", "claude --settings $HOME/work.json"),
         ] {
             assert!(only_starts(app, starts), "{starts}");
         }
@@ -240,6 +247,8 @@ mod tests {
             ("claude", "claude ;"),
             ("claude", "claude # mine"),
             ("claude", "claude 2>"),
+            ("claude", "claude $ASK"),
+            ("claude", "claude --model opus[1m] $ASK"),
             ("claude", "cd ~/shop && claude"),
             ("claude", "claude --append-system-prompt-file a/very/long/path…"),
             ("claude", "codex"),
