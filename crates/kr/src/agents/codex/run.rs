@@ -20,8 +20,6 @@ use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-const CODEX: Wraps = Wraps { name: link::NAME, packages: &["@openai/codex"] };
-
 /// How long our part may take to start before plain Codex runs instead. An old computer just after
 /// a restart is slow, and so is a first start that a virus scanner looks at. A Codex that runs
 /// without us is one that a phone can't talk to.
@@ -30,7 +28,7 @@ const READY: Duration = Duration::from_secs(10);
 const QUIET: Duration = Duration::from_secs(2);
 
 pub fn launch(args: Vec<OsString>) -> ExitCode {
-    stand_in::launch(&CODEX, &args, args::plan, stand_in)
+    stand_in::launch(Wraps::new(link::NAME, &["@openai/codex"]), &args, args::plan, stand_in)
 }
 
 /// The reason, when plain Codex has to run after all.

@@ -10,9 +10,15 @@
 //! Nothing here knows a program. What one needs is in its [`Wraps`] and in what it does with a
 //! [`Place`].
 
+mod about;
+mod drive;
+mod json;
+mod kept;
+mod links;
 #[cfg(any(windows, test))]
 mod npm;
 mod piped;
+pub mod plugin;
 mod proxy;
 mod screen;
 #[cfg_attr(windows, path = "sock_windows.rs")]
@@ -25,8 +31,6 @@ mod sys;
 mod watch;
 mod which;
 
-#[allow(unused_imports)]
-pub use drive::{Answer, Asks, Module, drive};
 pub use piped::{Apart, Piped, Said};
 pub use proxy::{Head, Proxy, Target};
 pub use screen::{Ended, Screen};
@@ -50,9 +54,16 @@ const LEAVE: Duration = Duration::from_secs(2);
 /// A program that `kr` stands in front of.
 pub struct Wraps {
     /// What people type.
-    pub name: &'static str,
+    pub name: String,
     /// The packages of npm that it comes in.
-    pub packages: &'static [&'static str],
+    pub packages: Vec<String>,
+}
+
+impl Wraps {
+    pub fn new(name: &str, packages: &[&str]) -> Wraps {
+        let packages = packages.iter().map(|package| (*package).to_owned()).collect();
+        Wraps { name: name.to_owned(), packages }
+    }
 }
 
 /// Which of `names` this process was started as, through our shim or as `kr <name>`, and the words
@@ -83,13 +94,13 @@ fn asked_as<'a>(
 /// Runs the program in this terminal, with `stand` in between where that works. `plan` reads the
 /// words, and gives nothing for those that the program is to have to itself. `stand` gives the
 /// reason when the program has to run plainly after all.
-pub fn launch<P, S: Future<Output = Result<ExitCode, &'static str>>>(
-    wraps: &'static Wraps,
+pub fn launch<P, S: Future<Output = Result<ExitCode, W>>, W: Display>(
+    wraps: Wraps,
     args: &[OsString],
     plan: impl FnOnce(&[OsString]) -> Option<P>,
     stand: impl FnOnce(Place, P) -> S,
 ) -> ExitCode {
-    let name = wraps.name;
+    let Wraps { name, packages } = &wraps;
     let Some(program) = real_program(name) else {
         eprintln!("{name}: command not found");
         return ExitCode::from(127);
@@ -99,6 +110,7 @@ pub fn launch<P, S: Future<Output = Result<ExitCode, &'static str>>>(
         && crate::window::inside()
         && !crate::system::switched_off()
     {
+        let wraps = Wraps { name: name.clone(), packages: packages.clone() };
         let place = Place::here(wraps, program.clone());
         crate::hub::log::start();
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -112,7 +124,7 @@ pub fn launch<P, S: Future<Output = Result<ExitCode, &'static str>>>(
             }
         }
     }
-    sys::plain(name, sys::command(&program, wraps.packages), args)
+    sys::plain(name, sys::command(&program, packages), args)
 }
 
 /// Where the main process finds the `kr` that stands in front of a terminal's program, by its
@@ -153,7 +165,7 @@ pub async fn join(name: &str, group: u32) -> Option<(ReadHalf<Stream>, WriteHalf
 /// What a stand-in has: the program, the terminal and two sockets, which are removed however it
 /// ends.
 pub struct Place {
-    wraps: &'static Wraps,
+    wraps: Wraps,
     /// Where the program is.
     pub program: PathBuf,
     /// Where the main process reaches us.
@@ -166,20 +178,20 @@ pub struct Place {
 
 impl Place {
     /// Call it only while this process has one thread, so before anything that may start another.
-    fn here(wraps: &'static Wraps, program: PathBuf) -> Place {
-        let main = socket(wraps.name, sys::group());
+    fn here(wraps: Wraps, program: PathBuf) -> Place {
+        let main = socket(&wraps.name, sys::group());
         let beside = main.with_file_name(format!("{}.screen", std::process::id()));
         let watch = sys::watch(SCREEN_UNDO.as_bytes(), &[&beside, &main]);
         Place { wraps, program, main, beside, watch }
     }
 
     pub fn name(&self) -> &str {
-        self.wraps.name
+        &self.wraps.name
     }
 
     /// The program, to be given its words.
     pub fn command(&self) -> Command {
-        Command::from(sys::command(&self.program, self.wraps.packages))
+        Command::from(sys::command(&self.program, &self.wraps.packages))
     }
 
     /// Listens on one of the two sockets. Only this person can reach it.

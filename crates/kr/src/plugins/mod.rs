@@ -17,13 +17,9 @@ mod keys;
 mod known;
 pub mod list;
 pub mod module;
-mod old;
 
 pub use file::Plugin;
 pub use keys::bytes as key_bytes;
-pub use known::{
-    called, in_package, is_pager, is_picker, is_shell, led, shells, shows, stays, waits,
-};
 pub use module::Module;
 
 use crate::{paths, update};

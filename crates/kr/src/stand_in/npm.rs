@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// The file behind the script, as the `package.json` of the package that it belongs to names it.
 /// `packages`: those that the program comes in.
-pub fn behind(script: &Path, packages: &[&str]) -> Option<PathBuf> {
+pub fn behind(script: &Path, packages: &[String]) -> Option<PathBuf> {
     let command = script.file_stem()?.to_str()?;
     let modules = script.parent()?.join("node_modules");
     packages.iter().find_map(|package| {
@@ -39,11 +39,13 @@ mod tests {
         };
         let two = package("@one/two", r#"{"bin":{"two":"./bin/run.js","gone":"bin/gone.js"}}"#);
         let three = package("three", r#"{"bin":"bin/run.js"}"#);
-        let found = |script: &str| behind(&folder.join(script), &["@not/there", "@one/two"]);
+        let found = |script: &str| {
+            behind(&folder.join(script), &["@not/there".to_owned(), "@one/two".to_owned()])
+        };
         assert_eq!(found("two.cmd"), Some(two));
         assert_eq!(found("gone.cmd"), None);
         assert_eq!(found("other.cmd"), None);
-        assert_eq!(behind(&folder.join("three.cmd"), &["three"]), Some(three));
+        assert_eq!(behind(&folder.join("three.cmd"), &["three".to_owned()]), Some(three));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

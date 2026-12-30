@@ -43,9 +43,8 @@ impl Test {
         let (asks, asked) = mpsc::unbounded_channel();
         let at = folder.clone();
         let ran = tokio::task::spawn_local(async move {
-            static WRAPS: Wraps = Wraps { name: "p", npm: "" };
             let place = Place {
-                wraps: &WRAPS,
+                wraps: Wraps::new("p", &[]),
                 program,
                 main: at.join("run").join("main"),
                 beside: at.join("run").join("screen"),

@@ -45,7 +45,7 @@ pub fn watch(undo: &'static [u8], names: &[&Path]) -> Option<Watch> {
     Watch::start(undo, names.collect())
 }
 
-pub fn command(program: &Path, _packages: &[&str]) -> std::process::Command {
+pub fn command(program: &Path, _packages: &[String]) -> std::process::Command {
     std::process::Command::new(program)
 }
 

@@ -58,7 +58,7 @@ pub fn group_runs(process: u32) -> bool {
 }
 
 /// The program, or what npm's script for it runs.
-pub fn command(program: &Path, packages: &[&str]) -> std::process::Command {
+pub fn command(program: &Path, packages: &[String]) -> std::process::Command {
     let ends = |file: &Path, with: &[&str]| {
         let end = file.extension().unwrap_or_default();
         with.iter().any(|one| end.eq_ignore_ascii_case(one))

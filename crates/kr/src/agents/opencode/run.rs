@@ -13,7 +13,6 @@ use super::server::Server;
 use super::version;
 use crate::stand_in::{self, Ended, Place, Proxy, Screen, Stops, Wraps};
 use std::ffi::OsString;
-use std::io::Write as _;
 use std::path::Path;
 use std::pin::Pin;
 use std::process::ExitCode;
@@ -22,8 +21,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
-
-const OPENCODE: Wraps = Wraps { name: link::NAME, packages: &["@opencode/cli"] };
 
 /// A start that takes longer than this is said to take its time.
 const SLOW: Duration = Duration::from_secs(2);
@@ -36,7 +33,12 @@ const LONGEST: Duration = Duration::from_secs(90);
 pub fn launch(args: Vec<OsString>) -> ExitCode {
     // First, while nothing else runs in this process.
     let blind = spare_the_watcher();
-    stand_in::launch(&OPENCODE, &args, args::plan, |place, plan| stand_in(place, plan, blind))
+    stand_in::launch(
+        Wraps::new(link::NAME, &["@opencode/cli"]),
+        &args,
+        args::plan,
+        |place, plan| stand_in(place, plan, blind),
+    )
 }
 
 /// On Linux, OpenCode's file watcher waits for ever, and its server with it, when the person has
@@ -337,8 +339,8 @@ impl<'a> Run<'a> {
                         coming = None;
                         let Ok(server) = server else {
                             screen.stop().await;
-                            let _ = writeln!(std::io::stderr(), "OpenCode's server stopped and \
-                                didn't start again. Type opencode to go on.");
+                            eprintln!("OpenCode's server stopped and didn't start again. \
+                                Type opencode to go on.");
                             return Some(1);
                         };
                         let theirs = &server.password;

@@ -45,17 +45,21 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 use tokio::time::Instant;
 
-type Launch = fn(Vec<OsString>) -> ExitCode;
+type Launch = Box<dyn Fn(Vec<OsString>) -> ExitCode>;
 
 /// The programs that `kr` stands in front of.
-const STAND_INS: [(&str, Launch); 2] =
+const STAND_INS: [(&str, fn(Vec<OsString>) -> ExitCode); 2] =
     [(codex::NAME, codex::launch), (opencode::NAME, opencode::launch)];
 
 /// What runs the program that this process was started as, and the words for it.
 pub fn asked() -> Option<(Launch, Vec<OsString>)> {
     let (name, args) = stand_in::asked(STAND_INS.iter().map(|(name, _)| *name))?;
+    // A plugin that stands in comes first, until the code here has moved into it.
+    if let Some(module) = stand_in::plugin::of(name) {
+        return Some((Box::new(|args| stand_in::plugin::launch(module, args)), args));
+    }
     let (_, launch) = STAND_INS.iter().find(|(one, _)| *one == name)?;
-    Some((*launch, args))
+    Some((Box::new(launch), args))
 }
 
 /// The module for the program in front of one session.
