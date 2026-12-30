@@ -117,6 +117,15 @@ impl Screen {
             plugin.iter().flat_map(|plugin| own(&plugin.id, &plugin.buttons)).collect();
         all.extend(keys_palette());
         if let Some(plugin) = &plugin {
+            match plugin.screen.stop.as_deref() {
+                Some("") => all.retain(|one| one.id != "screen/stop"),
+                Some(_) => {
+                    all.iter_mut()
+                        .filter(|one| one.id == "screen/stop")
+                        .for_each(|one| one.hint.clear());
+                }
+                None => {}
+            }
             leave_first(plugin, &mut all);
         }
         agents::numbered(all)
@@ -234,8 +243,7 @@ impl Screen {
 
     /// An editor shows its file, and arrow keys move the cursor in it.
     fn edits(&self, view: &View) -> bool {
-        view.full_screen()
-            && self.plugin().is_some_and(|own| own.buttons.iter().any(|button| button.id == "save"))
+        view.full_screen() && self.plugin().is_some_and(|own| own.screen.edits)
     }
 
     async fn edit_at(&mut self, cx: &Cx, view: &View, to: Spot) -> Got {
@@ -406,11 +414,19 @@ pub fn screen_keys(command: &str, program: &str, app_cursor: bool) -> Option<Vec
         "down" => "down",
         "left" => "left",
         "right" => "right",
-        "stop" => return Some(vec![vec![0x03]]),
+        "stop" => return stop(program, app_cursor),
         "quit" => return quit(program, app_cursor),
         _ => return None,
     };
     key_bytes(key, app_cursor).map(|all| vec![all])
+}
+
+/// Ctrl+C, unless its plugin says another key.
+fn stop(program: &str, app_cursor: bool) -> Option<Vec<Vec<u8>>> {
+    match plugins::for_command(program).and_then(|plugin| plugin.screen.stop.clone()) {
+        Some(key) => key_bytes(&key, app_cursor).map(|all| vec![all]),
+        None => Some(vec![vec![0x03]]),
+    }
 }
 
 /// How a program is left. Where no plugin says it, by the end of input, which shells and REPLs take
