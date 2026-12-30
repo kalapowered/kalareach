@@ -79,8 +79,8 @@ struct Call {
 pub const STOPPED: &str = "Stopped.";
 
 /// What Claude Code writes under the person's name for itself.
-const ITS_OWN: [&str; 3] =
-    ["<local-command-stdout>", "<local-command-caveat>", "<system-reminder>"];
+const ITS_OWN: [&str; 4] =
+    ["<local-command-stdout>", "<local-command-caveat>", "<system-reminder>", "<agent-message"];
 
 #[derive(Default)]
 pub struct Reading {
@@ -243,10 +243,11 @@ impl Reading {
             return out.push(entry(id, at, what));
         }
         let text = command.unwrap_or_else(|| as_written(text));
-        if self.queued.iter().any(|(_, waiting)| *waiting == text) {
+        // Of two with the same words, the one that has left the queue.
+        let waited = self.dequeued.iter().position(|(_, waiting)| *waiting == text);
+        if waited.is_none() && self.queued.iter().any(|(_, waiting)| *waiting == text) {
             return self.delivered(&text, at, out);
         }
-        let waited = self.dequeued.iter().position(|(_, waiting)| *waiting == text);
         let waited = waited.map(|at| self.dequeued.remove(at).0);
         let again = self.phone(&text, at).and_then(|typed| typed.id);
         if let Some(id) = &again {
@@ -584,24 +585,30 @@ impl Reading {
                 }
                 self.queued.push((id, text));
             }
-            Some(operation @ ("dequeue" | "remove")) if !self.queued.is_empty() => {
-                // A "dequeue" has no words and takes the oldest, never a picture that had none.
-                let named = (!text.is_empty()).then(|| as_written(text));
-                let which =
-                    self.queued.iter().position(|(_, waiting)| named.as_ref() == Some(waiting));
-                let (id, text) = self.queued.remove(which.unwrap_or(0));
+            Some(operation @ ("dequeue" | "remove")) => {
+                let Some(which) = self.leaves(text) else { return };
+                let (id, text) = self.queued.remove(which);
                 if operation == "dequeue" {
                     self.dequeued.push((id.clone(), text.clone()));
                 }
                 out.push(said(&id, at, text, false));
             }
-            Some("popAll") if !self.queued.is_empty() => {
-                let text = as_written(text);
-                let which = self.queued.iter().position(|(_, waiting)| *waiting == text);
-                self.popped.push(self.queued.remove(which.unwrap_or(0)).0);
+            Some("popAll") => {
+                let Some(which) = self.leaves(text) else { return };
+                self.popped.push(self.queued.remove(which).0);
             }
             _ => {}
         }
+    }
+
+    /// Which message leaves the queue. A record without words means the oldest. One that names
+    /// what isn't here is about something that Claude Code told itself.
+    fn leaves(&self, named: &str) -> Option<usize> {
+        if named.is_empty() {
+            return (!self.queued.is_empty()).then_some(0);
+        }
+        let named = as_written(named);
+        self.queued.iter().position(|(_, waiting)| *waiting == named)
     }
 
     fn delivered(&mut self, text: &str, at: u64, out: &mut Vec<Entry>) {
@@ -791,6 +798,31 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), 2, "{ids:?}");
+    }
+
+    /// Claude Code queues what it tells itself too, and a person may say the same twice.
+    #[test]
+    fn what_leaves_the_queue_is_what_was_named() {
+        let mut reading = Reading::default();
+        let mut queue = |operation: &str, text: &str, second: u8| {
+            let at = format!("2026-12-30T07:00:0{second}.000Z");
+            let record = json!({"type": "queue-operation", "operation": operation,
+                                "content": text, "timestamp": at});
+            let entries = reading.line(0, &record.to_string());
+            (entries.into_iter().map(|entry| entry.id).collect::<Vec<_>>(), reading.waiting().len())
+        };
+        let (first, second) =
+            ("queued:2026-12-30T07:00:01.000Z", "queued:2026-12-30T07:00:02.000Z");
+        assert_eq!(queue("enqueue", "go on", 1), (vec![first.to_owned()], 1));
+        assert_eq!(queue("enqueue", "go on", 2), (vec![second.to_owned()], 2));
+        for own in ["<agent-message from=\"a\">go on</agent-message>", "<task-notification>x"] {
+            assert_eq!(queue("enqueue", own, 3), (vec![], 2));
+            assert_eq!(queue("remove", own, 4), (vec![], 2));
+        }
+        assert_eq!(queue("dequeue", "", 5), (vec![first.to_owned()], 1));
+        let user = json!({"type": "user", "uuid": "u", "message": {"content": "go on"}});
+        assert_eq!(reading.line(0, &user.to_string())[0].id, first);
+        assert_eq!(reading.waiting().len(), 1);
     }
 
     /// A message of a phone's is known when it is written down, and one with the same words
