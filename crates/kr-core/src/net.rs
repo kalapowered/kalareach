@@ -215,7 +215,7 @@ impl Net {
         if let Ok(_free) = self.held.try_write() {
             let mut held = self.endpoint.lock().await;
             if still() {
-                *held = None;
+                let_go(&mut held);
             }
         }
     }
@@ -232,8 +232,16 @@ impl Net {
         };
         let mut held = self.endpoint.lock().await;
         if still() {
-            *held = None;
+            let_go(&mut held);
         }
+    }
+}
+
+/// Who still uses the endpoint may finish. It doesn't come back to the relay: when the app is in
+/// front again, a newer one has its place there.
+fn let_go(held: &mut Option<Arc<Bound>>) {
+    if let Some(old) = held.take() {
+        old.retired.retire();
     }
 }
 
