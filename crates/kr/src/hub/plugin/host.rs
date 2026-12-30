@@ -5,8 +5,9 @@
 
 use super::{Follower, wants};
 use crate::link::files_folder;
+use crate::plugins::module;
 use crate::{paths, system};
-use kr_engine::{Asked, Down, Instance, Level, Limits, Local, May};
+use kr_engine::{Asked, Down, Instance, Level, Limits, May};
 use kr_plugin_api::{self as api, Event, On, Program, Role, Start, Want};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -183,7 +184,7 @@ fn may(follower: &Arc<Follower>) -> May {
         own: paths::root().join("plugin-files").join(&follower.module.id),
         elsewhere: system::elsewhere,
         run: program,
-        http: allow.http.then(|| serves(follower.process.pid)).flatten(),
+        http: allow.http.then(|| module::serves(follower.process.pid)).flatten(),
     }
 }
 
@@ -198,14 +199,4 @@ fn own_program(follower: &Follower) -> Option<kr_engine::Program> {
     let script = process.args.get(1).filter(|_| !commands.contains(&name) && name == "node");
     let before = script.map(OsString::from).into_iter().collect();
     Some(kr_engine::Program { path, before, lines })
-}
-
-/// What its process and all below it listen on.
-fn serves(pid: u32) -> Option<Local> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .ok()?;
-    Some(Local::new(client, move |port| system::ports_of(pid).contains(&port)))
 }

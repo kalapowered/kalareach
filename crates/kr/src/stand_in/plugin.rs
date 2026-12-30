@@ -6,12 +6,12 @@
 use super::drive::{Answer, Asks, Module as Driven, drive};
 use super::{Place, Proxy, Wraps};
 use crate::link::files;
-use crate::plugins::Module;
+use crate::plugins::{Module, module};
 use crate::{paths, system};
 use kr_engine::{Asked, Down, Instance, Level, Limits, May};
 use kr_plugin_api::manifest::StandInRules;
 use kr_plugin_api::stand_in::StandIn;
-use kr_plugin_api::{self as api, Error, Event, On, Role, Start, Want};
+use kr_plugin_api::{self as api, Error, Event, On, Reply, Role, Start, Want};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -27,7 +27,7 @@ const ABOVE: usize = 32;
 pub fn of(command: &str) -> Option<&'static Arc<Module>> {
     let is = |rules: &StandInRules| rules.command == command && !rules.only_env;
     let here = |rules: &StandInRules| !rules.not_on.contains(&os());
-    let mut all = crate::plugins::module::all().iter();
+    let mut all = module::all().iter();
     all.find(|module| {
         module.manifest.stand_in.as_ref().is_some_and(|rules| is(rules) && here(rules))
     })
@@ -64,7 +64,7 @@ async fn stand_in(
     if let Some(memory) = module.manifest.allow.memory {
         limits.memory = (memory.min(256) as usize) << 20;
     }
-    let may = may(module, &folder);
+    let may = may(module, &place, &folder);
     let runtime = Handle::current();
     let instance = Instance::new(&module.id, Arc::clone(&module.code), limits, may, runtime, host)
         .map_err(|why| why.to_string())?;
@@ -100,8 +100,16 @@ impl kr_engine::Host for Host {
     }
 
     fn want(&self, asked: Asked, want: Want, tail: Vec<u8>) {
-        let Want::StandIn(act) = want else {
-            return asked.failed(Error::NotAllowed, "there is no session to a stand-in");
+        let act = match want {
+            Want::StandIn(act) => act,
+            // Whether one of its earlier selves is still there, and nothing about anybody else.
+            Want::Process { pid } if !system::alive(pid) => {
+                return asked.reply(Reply::Process { process: None }, Vec::new());
+            }
+            Want::Process { .. } => {
+                return asked.failed(Error::NotAllowed, "a stand-in hears of nobody who is there");
+            }
+            _ => return asked.failed(Error::NotAllowed, "there is no session to a stand-in"),
         };
         let (id, number) = (self.id.clone(), asked.id());
         let answer: Answer = Box::new(move |done| match done {
@@ -147,8 +155,8 @@ fn os() -> api::Os {
     }
 }
 
-/// What the instance may read, from its manifest and the person's folder.
-fn may(module: &Module, folder: &Path) -> May {
+/// What the instance may reach, from its manifest and the person's folder.
+fn may(module: &Module, place: &Place, folder: &Path) -> May {
     let allow = &module.manifest.allow;
     let mut read = vec![folder.to_owned()];
     for above in folder.ancestors().take(ABOVE) {
@@ -167,5 +175,14 @@ fn may(module: &Module, folder: &Path) -> May {
         }
     }
     let own = paths::root().join("plugin-files").join(&module.id);
-    May { read, own, elsewhere: system::elsewhere, run: None, http: None }
+    let lines = allow.run.clone();
+    let program = || kr_engine::Program { path: place.program.clone(), before: Vec::new(), lines };
+    May {
+        read,
+        own,
+        elsewhere: system::elsewhere,
+        run: (!allow.run.is_empty()).then(program),
+        // The server that we start, and the way through us to it.
+        http: allow.http.then(|| module::serves(std::process::id())).flatten(),
+    }
 }

@@ -3,7 +3,8 @@
 //! Plugins that are code: one WebAssembly module each, with its manifest inside.
 
 use super::{Plugin, embedded, own_folder};
-use kr_engine::Code;
+use crate::system;
+use kr_engine::{Code, Local};
 use kr_plugin_api::manifest::{Manifest, SECTION};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -73,4 +74,15 @@ fn in_folder(folder: &Path) -> Vec<(String, Vec<u8>)> {
 /// The module of the plugin with this id, if it has one.
 pub fn with_id(id: &str) -> Option<Arc<Module>> {
     all().iter().find(|module| module.id == id).cloned()
+}
+
+/// What a plugin's program serves on this computer: whatever this process and all below it listen
+/// on.
+pub fn serves(pid: u32) -> Option<Local> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    Some(Local::new(client, move |port| system::ports_of(pid).contains(&port)))
 }
