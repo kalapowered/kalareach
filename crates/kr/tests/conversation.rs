@@ -2146,6 +2146,14 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
     assert_eq!(shell.done("echo half-a-word").await.output.trim(), "half-a-word");
     shell.back().await;
 
+    // What waits behind a message of two lines runs after both, also in a shell that takes them one
+    // by one.
+    shell.say("sleep 1", Vec::new());
+    shell.say("echo o''ne\necho t''wo", Vec::new());
+    shell.say("echo three", Vec::new());
+    assert_eq!(shell.done("echo three").await.output.trim(), "three");
+    shell.back().await;
+
     let nothing = match shell.name.as_str() {
         "zsh" => r"nothing() { :; }; zle -N nothing; bindkey -M emacs '\e[57999u' nothing",
         "fish" => r"bind \e\[57999u true",

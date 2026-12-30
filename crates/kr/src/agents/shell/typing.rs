@@ -196,6 +196,9 @@ impl Shell {
 fn give_back(cx: &Cx, line: Typing, why: Got) {
     match line.of {
         Of::Phone(done) => answer(cx, done, why),
+        // The second line of a message before it, in a shell that takes no paste as one: so this one
+        // goes on waiting for the prompt after that. What the desk starts holds it by itself.
+        Of::Row(_) if why == agents::no(Why::NotNow, STARTED) => {}
         Of::Row(id) => keep(cx, &id),
     }
 }
