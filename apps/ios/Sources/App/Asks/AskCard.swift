@@ -101,7 +101,10 @@ struct AskCard: View {
                     headline(text)
                 } else {
                     headline("\(open.ask.appName) is waiting for you")
-                    if !text.isEmpty { Text(text).font(Type.name).lineLimit(inOnePiece ? nil : 2) }
+                    // The line that asks, whole, however long the path in it is: the keys under it answer it.
+                    if !text.isEmpty {
+                        Text(text).font(Type.name).asWritten().fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 if keys.isEmpty {
                     Text("\(open.ask.appName) can only be answered in the terminal.")

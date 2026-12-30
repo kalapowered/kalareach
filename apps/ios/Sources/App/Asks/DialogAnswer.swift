@@ -24,6 +24,8 @@ struct DialogAnswer: View {
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.verticalSizeClass) private var tall
     @State private var height: CGFloat = 0
+    @State private var menuTop: CGFloat = 0
+    @State private var cursorEnd: CGFloat = 0
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var sending: String?
     @State private var failure: String?
@@ -56,7 +58,8 @@ struct DialogAnswer: View {
                 }
             } else if !rows.isEmpty {
                 // A menu without numbers is read on the screen itself: its choices come into view.
-                screen(menu: cursorMenu, thirds: 1, id: "ask-rows")
+                let shown = unframed
+                screen(shown, wraps: true, menu: cursorMenu(in: shown), thirds: 1, id: "ask-rows")
             }
             ForEach(Array(codes.enumerated()), id: \.offset) { codeRow($1) }
             // Each picture of the screen has buttons of its own: a finger that went down on the one
@@ -69,7 +72,7 @@ struct DialogAnswer: View {
             .allowsHitTesting(still)
             if numbered {
                 if more {
-                    screen(menu: menuRow.map { ($0, $0) }, thirds: 2, id: "ask-screen")
+                    screen(rows, wraps: false, menu: menuRow.map { ($0, $0) }, thirds: 2, id: "ask-screen")
                     keypad(others, menu: true, read: read).id(seen).allowsHitTesting(still)
                 } else {
                     Button("More") { more = true }
@@ -154,12 +157,26 @@ struct DialogAnswer: View {
 
     /// For a menu without numbers, such as a list of themes: the row where the block of
     /// lines with the cursor starts, and the cursor's own.
-    private var cursorMenu: (start: Int, cursor: Int)? {
+    private func cursorMenu(in rows: [String]) -> (start: Int, cursor: Int)? {
         let lines = rows.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " │┃║")) }
         guard let cursor = lines.lastIndex(where: { $0.hasPrefix("❯ ") || $0.hasPrefix("› ") }) else { return nil }
         var start = cursor
         while start > 0, !lines[start - 1].isEmpty { start -= 1 }
         return (start, cursor)
+    }
+
+    /// The screen without the frames drawn around it: a row that wraps would break its frame.
+    private var unframed: [String] {
+        rows.filter { row in
+            let line = row.filter { !" │┃║".contains($0) }
+            return line.isEmpty || !line.allSatisfy { "─━═╌╭╮╰╯┌┐└┘├┤▔▁".contains($0) }
+        }
+        .map { row in
+            let inside = row.drop { $0 == " " }
+            let side = inside.first.map { "│┃║".contains($0) } == true
+            let line = side ? row.prefix(row.count - inside.count) + " " + inside.dropFirst() : row[...]
+            return String(line.reversed().drop { " │┃║".contains($0) }.reversed())
+        }
     }
 
     /// What stands above the menu, as words: the frames and rules drawn around them say nothing.
@@ -207,26 +224,37 @@ struct DialogAnswer: View {
         .accessibilityIdentifier("ask-rows")
     }
 
-    /// The rows line up as they do on the screen, so a long one scrolls sideways and doesn't wrap.
+    /// Where these rows are all that says what is asked, a long one wraps, so that nothing of it is
+    /// off to the side. Behind "More" they line up as on the screen, and a long one scrolls sideways.
     /// `menu` is the row where a menu starts, to stand so many thirds down, and the row that stays in
     /// view however long the menu is.
-    private func screen(menu: (start: Int, cursor: Int)?, thirds: CGFloat, id: String) -> some View {
-        ScrollView([.horizontal, .vertical]) {
+    private func screen(
+        _ rows: [String], wraps: Bool, menu: (start: Int, cursor: Int)?, thirds: CGFloat, id: String
+    ) -> some View {
+        ScrollView(wraps ? .vertical : [.horizontal, .vertical]) {
             Text(Links.linked(Ansi.attributed(rows.joined(separator: "\n"))))
                 .textSelection(.enabled)
+                .fixedSize(horizontal: !wraps, vertical: true)
+                // How far down the menu starts and its cursor stands, whatever wraps above them.
+                .background(alignment: .topLeading) {
+                    if let menu {
+                        part(rows[..<menu.start], wraps: wraps) { menuTop = $0 }
+                        part(rows[...menu.cursor], wraps: wraps) { cursorEnd = $0 }
+                    }
+                }
                 .font(Type.monoNote)
                 .barSize()
                 .foregroundStyle(Color.blockText)
                 .tint(Color.blockText)
-                .fixedSize()
+                .frame(maxWidth: wraps ? .infinity : nil, alignment: .leading)
                 .padding(Space.s)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
         // What is asked stands at the end.
         .defaultScrollAnchor(.bottomLeading)
         .scrollPosition($position)
-        .onChange(of: [height, CGFloat(menu?.start ?? -1), CGFloat(menu?.cursor ?? -1)], initial: true) {
-            reveal(menu, thirds: thirds)
+        .onChange(of: [height, menuTop, cursorEnd], initial: true) {
+            if menu != nil { reveal(thirds: thirds) }
         }
         .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
         .fadingEdges()
@@ -238,12 +266,19 @@ struct DialogAnswer: View {
 
     /// What is asked stands above its menu, so the menu's start goes no higher than that, however
     /// much follows it.
-    private func reveal(_ menu: (start: Int, cursor: Int)?, thirds: CGFloat) {
-        guard let menu, height > window else { return }
-        let row = (height - 2 * Space.s) / CGFloat(rows.count)
-        let placed = CGFloat(menu.start) * row + Space.s - window * thirds / 3
-        let cursorInView = CGFloat(menu.cursor + 1) * row + Space.s - window
+    private func reveal(thirds: CGFloat) {
+        guard height > window else { return }
+        let placed = menuTop + Space.s - window * thirds / 3
+        let cursorInView = cursorEnd + Space.s - window
         position.scrollTo(y: min(max(0, placed, cursorInView), height - window))
+    }
+
+    /// Measures some of the rows where the text of all of them stands.
+    private func part(_ rows: ArraySlice<String>, wraps: Bool, _ found: @escaping (CGFloat) -> Void) -> some View {
+        Text(rows.joined(separator: "\n"))
+            .fixedSize(horizontal: !wraps, vertical: true)
+            .hidden()
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { found(rows.isEmpty ? 0 : $0) }
     }
 
     /// A choice of the menu, by its words; it presses the digit that stands before it on the screen.
