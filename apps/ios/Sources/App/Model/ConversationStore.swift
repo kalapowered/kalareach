@@ -290,14 +290,16 @@ final class ConversationStore {
             (begunOver, begunFor) = (nil, nil)
             return "\(app) isn't running, so nothing was sent. Send again to give this to the terminal."
         }
-        let front = begunOver ?? screen.front
-        (begunOver, begunFor) = (nil, nil)
         let gone = Set(files.filter { goes($0, to: screen) }.map(\.id))
         let attached = files.compactMap { file -> Attachment? in
             if gone.contains(file.id), case .ready(let attachment) = file.state { return attachment }
             return nil
         }
         let text = typed(in: screen)
+        // Another program came to the front with the tap, and it takes no file that the text doesn't name.
+        guard !text.isEmpty || !attached.isEmpty else { return nil }
+        let front = begunOver ?? screen.front
+        (begunOver, begunFor) = (nil, nil)
         if !screen.isAgent, case .working = screen.state { concealed.insert(text) }
         draft = ""
         files.removeAll { gone.contains($0.id) }
