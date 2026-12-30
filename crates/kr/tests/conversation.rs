@@ -1810,8 +1810,14 @@ input()
         assert!(known.contains(&reply.as_str()), "round {n}: {reply}");
         // And every phone hears who it was, the one that was too late among them.
         let over = shell.phone.over.lock().unwrap().take();
-        let Some(AskOver::Answered { by, .. }) = &over else { panic!("round {n}: {over:?}") };
-        assert_eq!(by.is_some(), answered.is_ok(), "round {n}: {reply}, {over:?}, {answered:?}");
+        match &over {
+            Some(AskOver::Answered { by, .. }) => {
+                assert_eq!(by.is_some(), answered.is_ok(), "round {n}: {reply}, {answered:?}");
+            }
+            // It was told to look again, and the desk was faster than the new card.
+            Some(AskOver::Gone) if changes => {}
+            _ => panic!("round {n}: {over:?}"),
+        }
         // It must not come back.
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(asks(), Some(Vec::new()), "round {n}");
