@@ -26,6 +26,9 @@ const ROWS: usize = 8;
 const ACROSS: usize = 32;
 /// An iPhone shows and keeps no more of a notification's words than this, as UTF-16 counts them.
 const KEPT: usize = 256;
+/// The card doesn't draw the title: the notification's own words above it have it, and only their start
+/// shows. A longer title than this may be cut there.
+const MOST_TITLE: usize = 110;
 /// How Codex words a yes to writing under a folder, in place of the files.
 const ANYWHERE: &str = "Write anywhere in ";
 
@@ -59,7 +62,10 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     let (body, mut what) = match &ask.what {
         AskWhat::Permission { title, detail, diff, .. } => {
             // Empty lines and characters that don't show are left out of the words below.
-            partly = ask.partly_shown || detail.chars().count() > BODY || hidden(detail);
+            let unread = ask.partly_shown || hidden(title) || hidden(detail);
+            partly = unread || detail.chars().count() > BODY;
+            // The card draws everything but the title.
+            let held = unread || title.chars().count() > MOST_TITLE;
             let allow = NoteWhat::Permission { ask: ask.id.clone() };
             // A change to files says what changes, as far as it fits.
             let body = match diff.as_deref().filter(|_| !ask.changed.is_empty()) {
@@ -75,9 +81,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
                     // and nothing there would say so: the phone then wants all of it.
                     cut_ok = !ask.see_first && !partly && shows == Shows::Start;
                     if shows != Shows::All {
-                        let held = ask.partly_shown
-                            || hidden(detail)
-                            || ask.see_first && unseen;
+                        let held = held || ask.see_first && unseen;
                         long = Some(whole_change(machine, ask, title, detail, diff, !held));
                     }
                     body
@@ -88,7 +92,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
                     let body = permission(title, detail);
                     partly |= ask.see_first || !on_screen(&body);
                     if !on_screen(&body) {
-                        let held = ask.partly_shown || ask.see_first || hidden(detail);
+                        let held = held || ask.see_first;
                         long = Some(Whole {
                             folder: at_home(&ask.folder, &machine.home),
                             title: wants(title),
@@ -160,9 +164,10 @@ fn whole_change(
     let several = lines.iter().filter(|line| matches!(line, Line::File(_))).count() > 1;
     Whole {
         folder: at_home(&ask.folder, &machine.home),
-        title: if anywhere { wants(&one_line(detail)) } else { wants(title) },
+        title: wants(title),
+        // The card shows no title, so what a yes to a whole folder means has to stand here.
         text: if anywhere {
-            String::new()
+            wants(&one_line(detail))
         } else {
             detail.lines().map(moved).map(|names| one_line(&names)).collect::<Vec<_>>().join("\n")
         },
@@ -849,6 +854,35 @@ mod tests {
         let whole = whole_of(&note);
         assert_eq!((whole.question.as_str(), whole.choices.len(), whole.free), ("q", 3, true));
         assert_eq!(whole.text.trim(), long.text.trim());
+    }
+
+    #[test]
+    fn a_long_title_or_what_nobody_sees_gets_no_allow_on_the_card() {
+        let long = "echo one two three four five six seven eight nine; ".repeat(8);
+        let whole = |name: &str, command: &str| {
+            let mut what = run(command);
+            if let AskWhat::Permission { title, .. } = &mut what {
+                *title = name.to_owned();
+            }
+            whole_of(&ask(&machine(), &waiting(what)))
+        };
+        assert!(whole("Run a command", &long).allow);
+        assert!(!whole(&"Run a command ".repeat(10), &long).allow);
+        assert!(!whole("Run\u{fe01} a command", &long).allow);
+        let unseen: String =
+            "rm -rf ~".chars().map(|c| char::from_u32(c as u32 + 0xe0100).unwrap()).collect();
+        assert!(!whole("Run a command", &format!("{long}'{unseen}'")).allow);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_yes_to_a_whole_folder_names_it_in_full_on_the_card() {
+        let folder = format!("/srv/{}", "a-long-name/".repeat(24));
+        let diff = (0..40).map(|n| format!("+line {n}\n")).collect::<String>();
+        let note = ask(&machine(), &edit(&format!("{ANYWHERE}{folder}"), &diff, false));
+        let whole = whole_of(&note);
+        assert!(whole.text.contains(&folder), "{}", whole.text);
+        assert!(whole.allow);
     }
 
     #[cfg(unix)]

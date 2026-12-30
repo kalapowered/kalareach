@@ -69,7 +69,8 @@ pub struct Whole {
     pub folder: String,
     /// "Wants to run a command".
     pub title: String,
-    /// The command or the question, in full. For a change, the files, one a line.
+    /// The command or the question, in full. For a change, the files, one a line, or the folder that a
+    /// yes counts for.
     pub text: String,
     /// How much a change changes: "30 lines added". Empty for anything else.
     #[serde(default)]
