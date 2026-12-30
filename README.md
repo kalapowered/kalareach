@@ -32,7 +32,7 @@ irm https://reach.kala.to/install.ps1 | iex
 
 ## What works where
 
-You will need a computer with macOS 13 or above, Linux on x86-64 or ARM, or 64-bit Windows 11, and an iPhone with iOS 26 or above, or an Android phone with Android 12 or above. Every session has a Conversation view and a Terminal view. Claude Code, Codex and OpenCode 2 can also ask for permission on your phone.
+You will need a computer with macOS 13 or above, Linux on x86-64 or ARM, or 64-bit Windows 10 (22H2) or 11, and an iPhone with iOS 26 or above, or an Android phone with Android 12 or above. Every session has a Conversation view and a Terminal view. Claude Code, Codex and OpenCode 2 can also ask for permission on your phone.
 
 ## How safe it is
 
