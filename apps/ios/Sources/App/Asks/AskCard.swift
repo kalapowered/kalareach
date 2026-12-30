@@ -340,6 +340,7 @@ private struct PermissionAnswer: View {
                 TextField(asks, text: $say, prompt: type.isAccessibilitySize ? Text("") : nil, axis: .vertical)
                     .lineLimit(1...4)
                     .focused($focused)
+                    .disabled(busy)
                     .padding(.horizontal, Space.s)
                     .padding(.vertical, 10)
                     .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
@@ -514,6 +515,8 @@ private struct QuestionAnswer: View {
                         }
                     }
                 }
+                // What is on its way, or was sent, stays as it stands here.
+                .allowsHitTesting(!busy)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
