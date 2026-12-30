@@ -233,6 +233,16 @@ class Screens: XCTestCase {
         shot("44-nano")
     }
 
+    func testHeldMessage() {
+        open("demo")
+        notNow()
+        tap("session-codex")
+        XCTAssertTrue(app.staticTexts["Not sent"].waitForExistence(timeout: 6), "nothing says it was not sent")
+        shot("46-held")
+        tap("held-send")
+        XCTAssertTrue(app.staticTexts["Not sent"].waitForNonExistence(timeout: 6), "it stayed held")
+    }
+
     func testAliases() {
         open("aliases")
         notNow()

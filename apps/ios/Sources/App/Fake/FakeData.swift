@@ -457,6 +457,7 @@ enum FakeData {
                              more: false, exit: 0, took: 14_000, folder: nil)),
                 item(4, .wrote(text: "Rewriting the retry logic.", writing: true)),
                 item(5, .said(text: "Keep the public API as it is.", files: [], queued: true, held: false)),
+                item(6, .said(text: "Then update the changelog.", files: [], queued: true, held: true)),
             ]
         case "shell":
             [

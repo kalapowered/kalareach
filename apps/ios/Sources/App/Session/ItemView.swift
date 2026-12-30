@@ -19,8 +19,12 @@ struct ItemView: View {
 
     var body: some View {
         switch item.what {
-        case .said(let text, let files, let queued, _):
-            SaidBubble(text: text, files: files.map(\.name), note: queued ? queuedNote : nil, outlined: queued)
+        case .said(let text, let files, let queued, let held):
+            if held {
+                HeldView(text: text, files: files.map(\.name), item: item.id, ref: store.ref, front: session?.front)
+            } else {
+                SaidBubble(text: text, files: files.map(\.name), note: queued ? queuedNote : nil, outlined: queued)
+            }
         case .wrote(let text, let writing):
             MarkdownView(text: text, writing: writing)
         case .thought(let text):
@@ -181,20 +185,68 @@ struct SendingView: View {
                     Button { store.retry(sending.id) } label: { Text("Send again").frame(minHeight: 44) }
                     Button { store.cancel(sending.id) } label: { Text("Delete").frame(minHeight: 44) }
                 }
-                .font(Type.noteStrong)
-                .foregroundStyle(.sageText)
-                .buttonStyle(PressStyle())
+                .underMessage()
             } else if sending.waiting {
                 HStack(spacing: Space.m) {
                     Text("Waiting to send").font(Type.small).foregroundStyle(.inkThird)
                     Button { store.cancel(sending.id) } label: { Text("Delete").frame(minHeight: 44) }
-                        .font(Type.noteStrong)
-                        .foregroundStyle(.sageText)
-                        .buttonStyle(PressStyle())
+                        .underMessage()
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+/// A message that was waiting when the agent was stopped: the computer keeps it until the person says.
+private struct HeldView: View {
+    let text: String
+    let files: [String]
+    let item: String
+    let ref: SessionRef
+    let front: UInt64?
+
+    @Environment(AppModel.self) private var model
+    @State private var asking = false
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: Space.xxs) {
+            SaidBubble(text: text, files: files, outlined: true)
+            HStack(spacing: Space.m) {
+                Text("Not sent").font(Type.small).foregroundStyle(.inkThird)
+                Group {
+                    Button { run("held/send") } label: { Text("Send").frame(minHeight: 44) }
+                        .accessibilityIdentifier("held-send")
+                    Button { run("held/delete") } label: { Text("Delete").frame(minHeight: 44) }
+                        .accessibilityIdentifier("held-delete")
+                }
+                .underMessage()
+                // A second tap must not send it twice.
+                .disabled(asking || front == nil)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func run(_ command: String) {
+        guard let front else { return }
+        asking = true
+        Task {
+            do {
+                try await model.core.run(
+                    machine: ref.machine, session: ref.session, front: front, command: command, value: item)
+            } catch {
+                model.problem = Trouble.words(error)
+            }
+            asking = false
+        }
+    }
+}
+
+private extension View {
+    /// The look of the words under a message that are buttons.
+    func underMessage() -> some View {
+        font(Type.noteStrong).foregroundStyle(.sageText).buttonStyle(PressStyle())
     }
 }
 

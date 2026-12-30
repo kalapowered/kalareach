@@ -321,7 +321,23 @@ final class FakeWorld {
             }
             return
         }
+        if command.hasPrefix("held/"), let value {
+            unhold(machine, session, value, send: command == "held/send")
+            return
+        }
         add(machine, session, .note(text: "\(command)\(value.map { " \($0)" } ?? "")", bad: false))
+    }
+
+    private func unhold(_ machine: String, _ session: String, _ id: String, send: Bool) {
+        let key = "\(machine)/\(session)"
+        guard let at = items[key]?.firstIndex(where: { $0.id == id }),
+              case .said(let text, let files, _, true) = items[key]?[at].what, var item = items[key]?[at]
+        else { return }
+        item.what = send ? .said(text: text, files: files, queued: false, held: false)
+            : .note(text: "A message was deleted", bad: false)
+        item.rev += 1
+        items[key]?[at] = item
+        conversations[key]?.items(items: [item], fresh: false, older: false)
     }
 
     func answer(_ machine: String, _ ask: String, _ answer: Answer) async throws {
