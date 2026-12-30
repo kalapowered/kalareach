@@ -30,6 +30,11 @@ final class FakeWorld {
         cards = FakeData.scenario(scenario)
         if scenario == "account" { account = FakeData.account }
         if scenario == "new-phone" { account = FakeData.asked }
+        // The computer that is offered turns out to have this phone already.
+        if scenario == "added-late" {
+            account = FakeData.account
+            after(12_000) { self.account.devices[0].here = true }
+        }
         if scenario == "took-off" { account = FakeData.tookOff }
         if scenario == "told" { account = FakeData.told }
         // Another dialog takes the first one's place, perhaps under a finger.

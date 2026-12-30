@@ -51,6 +51,12 @@ extension AppModel {
 
     /// A computer or a newer phone that joined rises by itself, once. What needs an answer comes first.
     func offerIfNew() {
+        // A pairing that was still being checked turned out to have worked: nothing is left to offer.
+        if let join, join.asksFirst, case .computer(let shown) = join.kind,
+           account.devices.contains(where: { $0.id == shown.id && $0.here }) {
+            self.join = nil
+            return
+        }
         guard join == nil, !accountShown, pairing == nil, newSession == nil, !offerNotifications, !askUp else { return }
         // Before anything else: nothing that came with it is used until this is answered.
         if account.letIn != nil {

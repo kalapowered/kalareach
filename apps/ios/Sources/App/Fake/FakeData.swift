@@ -317,7 +317,7 @@ enum FakeData {
                     .map { command("alias/\($0.0)", $0.0, $0.1, "") }
                 cards[0].sessions[i].commands += [work, status] + plain
             }
-        case "long-talk", "new-phone":
+        case "long-talk", "new-phone", "added-late":
             cards[0].asks = []
         case "stream", "stream-long", "stream-pause":
             cards[0].asks = []

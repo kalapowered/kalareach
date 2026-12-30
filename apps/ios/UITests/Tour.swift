@@ -182,6 +182,13 @@ class Screens: XCTestCase {
         shot("50-account-delete")
     }
 
+    /// The offer of a computer goes away once the computer turns out to have this phone.
+    func testOfferOfAnAddedComputerGoes() {
+        open("added-late")
+        XCTAssertTrue(exists("offer-add", timeout: 10))
+        XCTAssertTrue(app.buttons["offer-add"].waitForNonExistence(timeout: 20))
+    }
+
     /// An account with no room left, then saying on the new phone that somebody else let it in.
     func testAccountFull() {
         open("empty")
