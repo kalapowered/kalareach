@@ -76,9 +76,14 @@ def open_everything():
     Open("less", "fish").runs("less long.txt", "less/")
     Open("python", "zsh").runs("python3", "python/")
     for agent in AGENTS:
-        for part in ("idle", "asks", "busy", "question"):
+        for part in ("idle", "asks", "busy", "question", "held", "stopped"):
             open_agent(agent, f"{agent}-{part}")
     say(f"{len(Open.every)} sessions are open")
+
+
+def held(one):
+    """The messages of phones that are held there."""
+    return [row for row in one.rows() if row.get("held")]
 
 
 def begin():
@@ -98,6 +103,15 @@ def begin():
                busy.now().get("state"))
         said = phone(second, "say", busy.id, f"do run echo queued >> ~/queued-{agent}", "3")
         say(f"        what the phone says of the message that waits: {json.dumps(said)[-300:]}")
+        # One that a Stop holds before the update, and one that a Stop is to hold after it.
+        for part in ("held", "stopped"):
+            one = Open.every[f"{agent}-{part}"]
+            phone(first, "say", one.id, "\n".join(["do run sh ~/until-go.sh"] * 9), "3")
+            wait(lambda one=one: one.now()["state"]["is"] == "working", 30)
+            phone(second, "say", one.id, f"do run echo {part} >> ~/{part}-{agent}", "3")
+        phone(first, "run", Open.every[f"{agent}-held"].id, f"{agent}/stop")
+        expect(f"{agent}: Stop holds the message that waits", wait(
+            lambda agent=agent: held(Open.every[f"{agent}-held"]), 20), Open.every[f"{agent}-held"].rows()[-4:])
         phone(first, "say", question.id, "do question Which fruit? Apple | Pear", "3")
         expect(f"{agent}: a question is open", wait(question.asks, 30), screen(question.name))
 
@@ -194,6 +208,21 @@ def talk(stage):
         expect(f"{shell}: the person's alias runs once", len(lines(f"alias-{shell}")) == ran + 1, screen(shell))
 
 
+def stops():
+    """Stop on the phone holds what waited through the update, and no later message takes it along."""
+    first, second = PHONES[0], PHONES[-1]
+    for agent in AGENTS:
+        one = Open.every[f"{agent}-stopped"]
+        said = phone(second, "run", one.id, f"{agent}/stop")
+        expect(f"{one.name}: Stop holds the message that waited", wait(lambda one=one: held(one), 20),
+               [said, one.rows()[-4:]])
+        phone(first, "say", one.id, f"do run echo after >> ~/after-{agent}", "5")
+        expect(f"{one.name}: the next message runs", wait(lambda agent=agent: lines(f"after-{agent}"), 30),
+               screen(one.name))
+        time.sleep(3)
+        expect(f"{one.name}: the stopped one doesn't run with it", not lines(f"stopped-{agent}"), screen(one.name))
+
+
 def taps():
     first, second = PHONES[0], PHONES[-1]
 
@@ -233,14 +262,14 @@ def late():
 def send_held(one):
     """0.1.1923 doesn't write down whether it had typed a line that waits. So after the update from it
     such a line is held, and the person is told why and taps Send."""
-    held = [row for row in one.rows() if row.get("held")]
-    if not held:
+    rows = held(one)
+    if not rows:
         return
     words = [row["text"] for row in one.rows() if row["is"] == "note"]
-    expect(f"{one.name}: the phone says why {len(held)} lines are held", any(
+    expect(f"{one.name}: the phone says why {len(rows)} lines are held", any(
         "may have run already" in text for text in words), words)
     must(f"{one.name} at its prompt", lambda: one.now()["state"]["is"] != "working", 60)
-    for row in held:
+    for row in rows:
         said = phone(PHONES[0], "run", one.id, "held/send", row["id"])
         expect(f"{one.name}: Send on what is held", not error(said), said)
 
@@ -269,6 +298,13 @@ def finish(waited):
             said = phone(second, "answer", cards[0]["id"], "choose", choice)
         expect(f"{one.name}: the answer to its question arrives", not error(said) and wait(lambda one=one: any(
             row["is"] == "wrote" and "pple" in row["text"] for row in one.rows()), 30), [said, screen(one.name)])
+    for agent in AGENTS:
+        for part in ("held", "stopped"):
+            one = Open.every[f"{agent}-{part}"]
+            rows = held(one)
+            said = phone(second, "run", one.id, "held/send", rows[-1]["id"]) if rows else "nothing is held"
+            expect(f"{one.name}: Send on the held message runs it", rows and not error(said) and wait(
+                lambda agent=agent, part=part: lines(f"{part}-{agent}"), 30), [said, one.rows()[-4:]])
     write("go", "")
     for name in ("zsh", "bash", "fish", *AGENTS):
         file, one = (f"queued-{name}", f"{name}-busy") if name in AGENTS else (f"waited-{name}", f"{name}-job")
@@ -277,13 +313,18 @@ def finish(waited):
         wait(lambda file=file, name=name: len(lines(file)) >= len(waited[name]), 60)
         expect(f"{one}: what waited has run, once, in its order", lines(file) == waited[name],
                [lines(file), Open.every[one].rows()[-3:], screen(one)])
+    for one in Open.every.values():
+        def waits(one=one):
+            return [row for row in one.rows() if row.get("queued") and not row["held"]]
+
+        expect(f"{one.name}: nothing says that it still waits", wait(lambda: not waits(), 10), waits())
 
 
 def once():
     """Whatever ran wrote a line of its own, so each stands there once."""
     time.sleep(5)
     for name in sorted(os.listdir(HOME)):
-        if name.split("-")[0] in ("said", "waited", "queued", "first"):
+        if name.split("-")[0] in ("said", "waited", "queued", "first", "held", "stopped", "after"):
             found = lines(name)
             expect(f"{name}: {found}, none twice", len(set(found)) == len(found))
 
@@ -330,6 +371,7 @@ def main():
     head(f"On {new}")
     look()
     talk("new")
+    stops()
     late()
     waited = {name: ["queued" if name in AGENTS else "waited"] for name in ("zsh", "bash", "fish", *AGENTS)}
     for name in ("zsh", *AGENTS):
