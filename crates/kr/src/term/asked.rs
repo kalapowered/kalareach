@@ -245,7 +245,8 @@ fn answered(text: &str) -> Option<&str> {
 /// The words alone, without the mark that some put before a question and what a program says
 /// about its keys behind it.
 fn headline(text: &str) -> String {
-    let mut text = text.trim_start_matches(['?', '◆', ' ']);
+    // The terminal shows Ctrl+C where it was pressed, as before cmd's "Terminate batch job (Y/N)?".
+    let mut text = text.trim_start_matches("^C").trim_start_matches(['?', '◆', ' ']);
     // What starts with "[" is a list of answers, with nothing to cut behind it.
     let hint = if text.starts_with('[') { "" } else { "  [" };
     for behind in [hint, " › ", " » "].into_iter().filter(|behind| !behind.is_empty()) {
@@ -270,6 +271,12 @@ pub fn read_as_line(text: &str) -> bool {
     // cmd asks "(Y/N)" after Ctrl+C in a batch file.
     let forms = ["[Y/n]", "[y/N]", "(Y/n)", "(y/N)", "(Y/N)", "yes/no", "[default="];
     forms.iter().any(|form| text.contains(form))
+}
+
+/// The same for a question of cmd, whose `set /p` reads a line, whatever its words. What it runs
+/// counts as cmd too, and `choice` takes one key: it ends in "[Y,N]?".
+pub fn cmd_reads_line(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("(y/n)") && !text.ends_with("]?")
 }
 
 /// Whether the question asks for one of several: "Your choice?", "Pick a number?".
@@ -534,6 +541,8 @@ mod tests {
         // Also under the command that printed it.
         let pressed = see("$ ask 'Press Enter to go on'\nPress Enter to go on", 0, WHOLE);
         assert_eq!(pressed.expect("asks").keys, ["enter"]);
+        let stopped = see("^CTerminate batch job (Y/N)?", 1, WHOLE).expect("asks");
+        assert_eq!(stopped.text, "Terminate batch job (Y/N)?");
         assert!(see("description:", 1, WHOLE).expect("asks").unsure);
         assert!(!see("version: (1.0.0)", 1, WHOLE).expect("asks").unsure);
     }
@@ -595,6 +604,9 @@ mod tests {
         };
         assert!(enter("Start Codex now? [y/N]:"));
         assert!(!enter("Go on? [y,n]"));
+        // Anything else may take one key. cmd's own `set /p` doesn't.
+        assert!(!enter("Go on (y/n)?"));
+        assert!(cmd_reads_line("Go on (y/n)?") && !cmd_reads_line("Go on (y/n) [Y,N]?"));
         // Some that draw their question take the "y" alone, and the next one would get the Enter.
         assert!(!enter("? Can I go on? » (y/N)"));
     }

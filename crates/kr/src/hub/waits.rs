@@ -10,7 +10,7 @@ use crate::agents::terminal_card::{Offer, TerminalCard};
 use crate::hub::Cx;
 use crate::system;
 pub use crate::term::Asked;
-use crate::term::{Seen, View, asked, read_as_line};
+use crate::term::{Seen, View, asked, cmd_reads_line, read_as_line};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -178,10 +178,12 @@ impl Waits {
                     self.look = Some(self.printed + UNSURE);
                     return;
                 }
+                let whole = RELAYS.contains(&name) && read_as_line(&asked.text)
+                    || name == "cmd" && cmd_reads_line(&asked.text);
                 let offer = Offer {
                     keys: asked.keys,
                     typed: asked.typed,
-                    enter: asked.enter || RELAYS.contains(&name) && read_as_line(&asked.text),
+                    enter: asked.enter || whole,
                     answer,
                     stamp: self.stamp,
                     from: asked.from,
