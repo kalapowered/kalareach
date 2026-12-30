@@ -19,24 +19,16 @@ if ! command -v xcodegen >/dev/null; then
     PATH=$derived/xcodegen/bin:$PATH
 fi
 
-# Two things need no core and go on while it compiles. An Intel Mac's Xcode can come without the tool
-# that compiles the terminal's shaders. And Xcode takes up to a minute to start and to read the
-# packages the first time, for which a project without the core will do.
+# An Intel Mac's Xcode can come without the tool that compiles the terminal's shaders. It is
+# fetched while the core compiles.
 metal=
 if [ "$(uname -m)" = x86_64 ]; then
     xcodebuild -downloadComponent MetalToolchain &
     metal=$!
 fi
-mkdir -p apps/ios/Core/Swift
-(cd apps/ios && xcodegen generate -q)
-xcodebuild -resolvePackageDependencies -project apps/ios/KalaReach.xcodeproj -scheme KalaReach \
-    -derivedDataPath "$derived" >/dev/null &
-packages=$!
 
 scripts/core-ios.sh check
 [ -z "$metal" ] || wait "$metal"
-# Without them the build fetches them itself, and says what is wrong if it can't.
-wait "$packages" || true
 cd apps/ios
 xcodegen generate
 # The project builds for Apple silicon only, so an Intel Mac has to say that it is one. A build
