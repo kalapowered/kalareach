@@ -8,7 +8,7 @@ use crate::agents::shell::links::plain;
 use crate::link::file_ref;
 use kr_wire::{FileRef, RunState, TodoEntry, TodoState, What};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The end of a run's output that goes with its item. The rest is asked for.
@@ -20,6 +20,38 @@ pub struct Entry {
     pub what: What,
     /// The place in the transcript of the line that has the whole output of a run.
     pub output_at: Option<u64>,
+    /// The words and files of a message of a phone's, as the phone sent them.
+    pub phone: Option<(String, Vec<String>)>,
+}
+
+/// A message from a phone that was typed and that Claude Code hasn't written down yet.
+pub struct Typed {
+    pub serial: u64,
+    /// The row that it goes back to, for a message that a stop had held.
+    pub id: Option<String>,
+    /// The words as they were typed.
+    pub words: String,
+    pub files: Vec<String>,
+    pub at: u64,
+}
+
+impl Typed {
+    /// Whether a record with these words is this message.
+    fn written(&self, text: &str, at: u64) -> bool {
+        // An older record with the same words is another message, in a conversation that is read
+        // again.
+        if at + 2000 < self.at {
+            return false;
+        }
+        if self.files.is_empty() {
+            return text == self.words;
+        }
+        // A file that isn't a picture stands in the words as its path.
+        let plain = text.replace('\\', "");
+        let names = |file: &String| Path::new(file).file_name()?.to_str().map(str::to_owned);
+        let named = || self.files.iter().filter_map(names).any(|name| plain.contains(&name));
+        text.ends_with(&self.words) && (!self.words.is_empty() || named())
+    }
 }
 
 /// Printed words as the terminal shows them, cut to what a phone takes.
@@ -45,6 +77,10 @@ struct Call {
 /// The note of a turn that the person stopped.
 pub const STOPPED: &str = "Stopped.";
 
+/// What Claude Code writes under the person's name for itself.
+const ITS_OWN: [&str; 3] =
+    ["<local-command-stdout>", "<local-command-caveat>", "<system-reminder>"];
+
 #[derive(Default)]
 pub struct Reading {
     /// Where Claude Code writes its plans. A plan shows as one, not as a change to a file.
@@ -61,8 +97,12 @@ pub struct Reading {
     queued: Vec<(String, String)>,
     /// Those that have left the queue. Their own records follow, and are the same items.
     dequeued: Vec<(String, String)>,
-    /// Those that went back to the box, as after a stop: nothing sends them by itself.
-    held: Vec<(String, String)>,
+    /// Those that went back to the box, one record each: after a stop, or by Up at the desk.
+    pub popped: Vec<String>,
+    /// What phones have typed that isn't written down yet.
+    pub typed: Vec<Typed>,
+    /// The items of messages that phones sent.
+    ours: BTreeSet<String>,
     /// When the person's last message was written.
     pub asked_at: u64,
     /// The last message of the person, which an attached picture's record comes after.
@@ -168,9 +208,6 @@ impl Reading {
     }
 
     fn said(&mut self, text: &str, id: &str, at: u64, out: &mut Vec<Entry>) {
-        /// What Claude Code writes under the person's name for itself.
-        const ITS_OWN: [&str; 3] =
-            ["<local-command-stdout>", "<local-command-caveat>", "<system-reminder>"];
         let text = text.trim();
         if text.starts_with("<task-notification>") {
             return self.background_ended(text, at, out);
@@ -202,16 +239,32 @@ impl Reading {
         if self.queued.iter().any(|(_, waiting)| *waiting == text) {
             return self.delivered(&text, at, out);
         }
-        // All that was held, sent from the box in one go.
-        let held: Vec<&str> = self.held.iter().map(|(_, text)| text.as_str()).collect();
-        if held.len() > 1 && held.join("\n") == text {
-            out.extend(self.held.drain(..).map(|(id, text)| said(&id, at, text, false)));
-            return;
+        let waited = self.dequeued.iter().position(|(_, waiting)| *waiting == text);
+        let waited = waited.map(|at| self.dequeued.remove(at).0);
+        let again = self.phone(&text, at).and_then(|typed| typed.id);
+        if let Some(id) = &again {
+            self.ours.insert(id.clone());
         }
-        let id = self.known(&text).unwrap_or_else(|| id.to_owned());
+        let id = again.or(waited).unwrap_or_else(|| id.to_owned());
         self.asked_at = at;
         self.last = Some((id.clone(), text.clone(), Vec::new()));
         out.push(said(&id, at, text, false));
+    }
+
+    /// The message of a phone's that a record with these words is.
+    fn phone(&mut self, text: &str, at: u64) -> Option<Typed> {
+        let found = self.typed.iter().position(|typed| typed.written(text, at))?;
+        Some(self.typed.remove(found))
+    }
+
+    /// Whether this item is a message that a phone sent.
+    pub fn is_ours(&self, id: &str) -> bool {
+        self.ours.contains(id)
+    }
+
+    /// The words of the messages that wait in Claude Code's queue, oldest first.
+    pub fn waiting(&self) -> Vec<String> {
+        self.queued.iter().map(|(_, text)| text.clone()).collect()
     }
 
     /// What a command of Claude Code's own printed under the prompt, such as /context: a phone
@@ -424,10 +477,11 @@ impl Reading {
         }
     }
 
-    /// What goes on in the background, and what is held, outlast their conversation.
+    /// What goes on in the background, and what phones have sent, outlast their conversation.
     pub fn carry(&mut self, before: Reading) {
         self.background = before.background;
-        self.held = before.held;
+        self.typed = before.typed;
+        self.ours = before.ours;
     }
 
     /// Claude Code is gone, and its background work with it.
@@ -489,12 +543,21 @@ impl Reading {
     /// Messages that the person sent while Claude worked.
     fn queue(&mut self, record: &Value, at: u64, out: &mut Vec<Entry>) {
         let text = record["content"].as_str().unwrap_or_default().trim();
+        // Claude Code queues what it tells itself too.
+        let own = text.starts_with("<task-notification>")
+            || ITS_OWN.iter().any(|own| text.starts_with(own));
         match record["operation"].as_str() {
-            Some("enqueue") if !text.is_empty() && !text.starts_with('<') => {
+            Some("enqueue") if !text.is_empty() && !own => {
                 let text = as_written(text);
                 let time = record["timestamp"].as_str().unwrap_or_default();
-                let id = self.known(&text).unwrap_or_else(|| format!("queued:{time}"));
-                out.push(said(&id, at, text.clone(), true));
+                let typed = self.phone(&text, at);
+                let again = typed.as_ref().and_then(|typed| typed.id.clone());
+                let id = again.unwrap_or_else(|| format!("queued:{time}"));
+                if typed.is_some() {
+                    self.ours.insert(id.clone());
+                }
+                let phone = typed.map(|typed| (typed.words, typed.files));
+                out.push(Entry { phone, ..said(&id, at, text.clone(), true) });
                 self.queued.push((id, text));
             }
             Some(operation @ ("dequeue" | "remove")) if !self.queued.is_empty() => {
@@ -505,55 +568,13 @@ impl Reading {
                 }
                 out.push(said(&id, at, text, false));
             }
-            // The words went back to the box, one record each: after a stop, or by Up at the desk.
             Some("popAll") if !self.queued.is_empty() => {
                 let text = as_written(text);
                 let which = self.queued.iter().position(|(_, waiting)| *waiting == text);
-                let (id, text) = self.queued.remove(which.unwrap_or(0));
-                out.push(self.hold(id, text, at));
+                self.popped.push(self.queued.remove(which.unwrap_or(0)).0);
             }
             _ => {}
         }
-    }
-
-    /// The item of a message that was taken out of the queue or held, if this is one of them.
-    fn known(&mut self, text: &str) -> Option<String> {
-        for list in [&mut self.dequeued, &mut self.held] {
-            if let Some(at) = list.iter().position(|(_, known)| known == text) {
-                return Some(list.remove(at).0);
-            }
-        }
-        None
-    }
-
-    /// Whether messages wait in Claude Code's queue.
-    pub fn waits(&self) -> bool {
-        !self.queued.is_empty()
-    }
-
-    /// The item of a message that nothing sends until the person says so.
-    pub fn hold(&mut self, id: String, text: String, at: u64) -> Entry {
-        self.dequeued.retain(|(known, _)| *known != id);
-        self.held.retain(|(known, _)| *known != id);
-        self.held.push((id.clone(), text.clone()));
-        let what = What::Said { text, files: Vec::new(), queued: true, held: true };
-        entry(&id, at, what)
-    }
-
-    /// Lets a held message be sent, and gives its words. What Claude Code then writes of it is
-    /// the same item.
-    pub fn release(&mut self, id: &str) -> Option<String> {
-        let at = self.held.iter().position(|(held, _)| held == id)?;
-        let (id, text) = self.held.remove(at);
-        self.dequeued.push((id, text.clone()));
-        Some(text)
-    }
-
-    /// Drops a held message. False if there is none by that name.
-    pub fn delete(&mut self, id: &str) -> bool {
-        let before = self.held.len();
-        self.held.retain(|(held, _)| held != id);
-        self.held.len() < before
     }
 
     fn delivered(&mut self, text: &str, at: u64, out: &mut Vec<Entry>) {
@@ -569,7 +590,7 @@ impl Reading {
 }
 
 fn entry(id: &str, at: u64, what: What) -> Entry {
-    Entry { id: id.to_owned(), at, what, output_at: None }
+    Entry { id: id.to_owned(), at, what, output_at: None, phone: None }
 }
 
 fn said(id: &str, at: u64, text: String, queued: bool) -> Entry {
@@ -745,27 +766,49 @@ mod tests {
         assert_eq!(ids.len(), 2, "{ids:?}");
     }
 
-    /// What goes back to the box is held, and sent from there it is the same item again.
+    /// A message of a phone's is known when it is written down, and one with the same words
+    /// later, or from before, is another.
     #[test]
-    fn what_goes_back_to_the_box_is_held() {
+    fn what_a_phone_typed_is_known_once() {
         let at = "2026-12-29T23:42:42.000Z";
-        let text = "what is 8+8?";
-        let operation = |operation: &str| {
+        let time = millis(at).unwrap();
+        let user = |uuid: &str, text: &str| {
+            json!({"type": "user", "uuid": uuid, "timestamp": at, "message": {"content": text}})
+                .to_string()
+        };
+        let operation = |operation: &str, text: &str| {
             json!({"type": "queue-operation", "operation": operation, "content": text,
                    "timestamp": at})
             .to_string()
         };
+        let typed = |id: Option<&str>, words: &str, files: &[&str], at| Typed {
+            serial: 0,
+            id: id.map(str::to_owned),
+            words: words.to_owned(),
+            files: files.iter().map(|file| (*file).to_owned()).collect(),
+            at,
+        };
         let mut reading = Reading::default();
-        let queued = reading.line(0, &operation("enqueue")).remove(0);
-        let held = reading.line(0, &operation("popAll")).remove(0);
-        assert_eq!(held.id, queued.id);
-        assert!(matches!(held.what, What::Said { queued: true, held: true, .. }));
-        assert!(!reading.waits());
-        assert_eq!(reading.release(&held.id).as_deref(), Some(text));
-        assert!(!reading.delete(&held.id));
-        let user = json!({"type": "user", "uuid": "u", "message": {"content": text}});
-        let sent = reading.line(0, &user.to_string()).remove(0);
-        assert_eq!(sent.id, held.id);
-        assert!(matches!(sent.what, What::Said { queued: false, held: false, .. }));
+        // One that was written before it was typed is not it.
+        reading.typed.push(typed(Some("queued:held"), "go on", &[], time + 60_000));
+        assert_eq!(reading.line(0, &user("old", "go on"))[0].id, "old");
+        reading.typed[0].at = time;
+        assert_eq!(reading.line(0, &user("new", "go on"))[0].id, "queued:held");
+        assert!(reading.is_ours("queued:held") && reading.typed.is_empty());
+        assert_eq!(reading.line(0, &user("later", "go on"))[0].id, "later");
+
+        // Its files go with it into the queue, also where one stands in the words as its path.
+        reading.typed.push(typed(None, "review", &["/tmp/a/notes.txt"], time));
+        let waits = reading.line(0, &operation("enqueue", "/tmp/a/notes.txt review")).remove(0);
+        let phone = ("review".to_owned(), vec!["/tmp/a/notes.txt".to_owned()]);
+        assert_eq!(waits.phone, Some(phone));
+        // What goes back to the box leaves the queue without a word of where it went.
+        assert!(reading.line(0, &operation("popAll", "/tmp/a/notes.txt review")).is_empty());
+        assert_eq!(std::mem::take(&mut reading.popped), [waits.id]);
+        assert!(reading.waiting().is_empty());
+
+        // Words that start like a tag are the person's, unless Claude Code writes them itself.
+        assert_eq!(reading.line(0, &operation("enqueue", "<div> is broken")).len(), 1);
+        assert!(reading.line(0, &operation("enqueue", "<task-notification>x")).is_empty());
     }
 }

@@ -851,40 +851,94 @@ def queue_after(r):
 
 def held(r):
     """Stop with messages waiting: nothing sends them until a phone says so."""
+    notes = os.path.join(r.scratch, "notes.txt")
+    with open(notes, "w") as file:
+        file.write("Nothing to do with these notes.\n")
+    long = "Without any tool, write out the numbers from 1 to 1500 as words, one per line."
+    ask = "Reply with the word PINEAPPLE and nothing else."
+    other = "Reply with the word COCONUT."
     mark = r.place()
-    r.say("Without any tool, write out the numbers from 1 to 1500 as words, one per line.")
+    r.say(long)
     r.wait("working", lambda: r.state() == "working", 15)
     time.sleep(3)
-    r.say("Reply with the word PINEAPPLE.")
-    r.say("Reply with the word COCONUT.")
+    r.say(ask, files=[notes])
+    # The same words again, without the file: another message.
+    r.say(ask)
+    r.say(other)
 
-    def mine(word):
-        return [i for i in r.items() if i["place"] > mark and word in json.dumps(i["what"])]
+    def mine():
+        return [i for i in r.items() if i["place"] > mark and i["what"]["is"] == "said"
+                and i["what"]["text"] in (ask, other)]
 
-    r.wait("both queued", lambda: mine("PINEAPPLE") and mine("COCONUT"), 10)
-    check(r.call(do="run", session=r.session, front=r.info().get("front", 0),
-                 command="claude/stop")["got"] == "done", "stop")
+    r.wait("all queued", lambda: len(mine()) == 3, 10)
 
-    def waiting():
-        items = mine("PINEAPPLE") + mine("COCONUT")
-        return items if all(i["what"].get("held") for i in items) else None
+    def restart():
+        r.stop_main()
+        time.sleep(1)
+        r.start_main()
 
-    first, second = r.wait("both held", waiting, 15)
+    # What waits is known to the next main process too.
+    restart()
+    r.wait("still queued", lambda: len(mine()) == 3 and "claude/model" in r.commands(), 20)
+    time.sleep(1)
+
+    def run(command, item=None):
+        return r.call(do="run", session=r.session, front=r.info().get("front", 0),
+                      command=command, **({"value": item["id"]} if item else {}))["got"]
+
+    check(run("claude/stop") == "done", "stop")
+
+    def waiting(count=3):
+        items = mine()
+        return items if len(items) == count and all(i["what"].get("held") for i in items) else None
+
+    first, second, third = r.wait("all held", waiting, 15)
+    names = [[f["name"] for f in i["what"].get("files", [])] for i in (first, second, third)]
+    check(names == [["notes.txt"], [], []], f"each has its own files: {names}")
     time.sleep(8)
     check(waiting() and "PINEAPPLE" not in r.said_by_claude(mark), "nothing sent them by itself")
+    restart()
+    r.wait("still held", waiting, 20)
 
-    def press(command, item):
-        return r.call(do="run", session=r.session, front=r.info().get("front", 0),
-                      command=command, value=item["id"])
-
-    check(press("held/delete", second)["got"] == "done", "delete")
-    check(press("held/send", second)["got"] == "no", "a deleted one can't be sent")
-    check(press("held/send", first)["got"] == "done", "send")
+    check(run("held/delete", third) == "done", "delete")
+    check(run("held/send", third) == "no", "a deleted one can't be sent")
+    check(run("held/send", first) == "done", "send")
+    check(run("held/send", first) == "no", "nor one twice")
     r.wait("the reply", lambda: "PINEAPPLE" in r.said_by_claude(mark), 60)
     r.finished()
-    sent = mine("PINEAPPLE")[0]
-    check(sent["id"] == first["id"] and not sent["what"].get("held"), f"the same item: {sent}")
+    sent = [i for i in r.items() if i["id"] == first["id"]][0]["what"]
+    check(not sent.get("held") and not sent.get("queued"), f"the same item, sent: {sent}")
+    check([f["name"] for f in sent.get("files", [])] == ["notes.txt"], f"with its file: {sent}")
+    check([i["id"] for i in mine() if i["what"].get("held")] == [second["id"]], "one is still held")
+    # A new message with the same words leaves the held one alone.
+    before = r.place()
+    r.say(ask)
+    r.wait("the reply", lambda: "PINEAPPLE" in r.said_by_claude(before), 60)
+    r.finished()
+    check([i["id"] for i in mine() if i["what"].get("held")] == [second["id"]], "still held")
+    check(run("held/delete", second) == "done", "delete the other")
     check("COCONUT" not in r.said_by_claude(mark), "the deleted one never ran")
+
+    # Up at the desk takes a waiting message into the box there, so no phone can send it too.
+    mark = r.place()
+    r.say(long)
+    r.wait("working", lambda: r.state() == "working", 15)
+    time.sleep(3)
+    r.say("Reply with the word MANGO.")
+
+    def note():
+        return [i for i in r.items() if i["place"] > mark and i["what"]["is"] == "note"
+                and i["what"]["text"] == "Taken back at the computer."]
+
+    r.wait("queued", lambda: any("MANGO" in json.dumps(i["what"]) for i in r.items()), 10)
+    r.desk("up")
+    r.wait("the note", note, 15)
+    check(not any(i["what"].get("held") for i in r.items()), "nothing is held for it")
+    # Stops the turn, with the words still in the box, and empties that.
+    r.desk("esc")
+    r.finished()
+    r.desk("ctrl+c")
+    time.sleep(1)
 
 
 def no_pushary(r):

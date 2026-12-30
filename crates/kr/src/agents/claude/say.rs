@@ -31,6 +31,7 @@ pub struct Before {
 }
 
 /// What became of a message.
+#[derive(Clone, Copy)]
 pub enum Said {
     /// Claude Code took it from its prompt.
     Sent,
@@ -177,6 +178,35 @@ pub async fn message(
     Ok(if taken { Said::Sent } else { Said::Kept })
 }
 
+/// What a phone that sent a message hears.
+pub fn got(said: Result<Said, hold::Closed>) -> Got {
+    match said {
+        Ok(Said::Sent) => Got::Done,
+        Ok(Said::Kept) => {
+            no(Why::NotNow, "Your message waits in Claude Code's prompt. Look at the terminal.")
+        }
+        Ok(Said::Occupied) => no(
+            Why::NotNow,
+            "Something unsent stands in Claude Code's prompt, so nothing was typed.",
+        ),
+        Ok(Said::Held) => no(Why::NotNow, "Claude Code asks in the terminal. Answer that first."),
+        Ok(Said::Cut) => {
+            no(Why::Gone, "Claude Code stopped reading. The rest of the message was dropped.")
+        }
+        Err(hold::Closed) => no(Why::Gone, "This session has ended."),
+    }
+}
+
+/// Empties the prompt of the message that was just typed and not taken, where that is sure: the
+/// prompt is exactly what it was at Enter, nothing is in front of it and no turn runs.
+pub async fn take_out(cx: &Cx, screen: &Screen, idle: bool) -> bool {
+    let ours = lock(&screen.last).ours.clone();
+    let rows = screen.rows();
+    let in_front = screen::mode(&rows).is_some() && screen::panel(&rows).is_none();
+    let sure = idle && in_front && !turns(&rows) && ours.is_some() && screen::prompt(&rows) == ours;
+    sure && matches!(screen.type_in(cx, b"\x03").await, Ok(true))
+}
+
 /// Types the sign-in code into the field that asks for it, as a paste, and Enter after it.
 pub async fn code(cx: &Cx, screen: &Screen, code: &str) -> Got {
     if !screen::asks_code(&screen.rows()) {
@@ -199,7 +229,7 @@ pub async fn code(cx: &Cx, screen: &Screen, code: &str) -> Got {
 }
 
 /// Looks at the screen until it says so, for no longer than `most`.
-pub(super) async fn until(screen: &Screen, most: Duration, so: impl Fn(&[String]) -> bool) -> bool {
+async fn until(screen: &Screen, most: Duration, so: impl Fn(&[String]) -> bool) -> bool {
     let end = Instant::now() + most;
     while !so(&screen.rows()) {
         if Instant::now() > end {
@@ -211,14 +241,14 @@ pub(super) async fn until(screen: &Screen, most: Duration, so: impl Fn(&[String]
 }
 
 /// The last words of a message, as the screen is read: enough to know it by.
-fn tail(words: &str) -> String {
+pub(super) fn tail(words: &str) -> String {
     let packed: Vec<char> =
         words.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
     packed[packed.len().saturating_sub(24)..].iter().collect()
 }
 
 /// Whether the prompt shows the sign of a paste or a picture, which stands for more than it shows.
-fn pasted_in(held: &str) -> bool {
+pub(super) fn pasted_in(held: &str) -> bool {
     held.contains("[pastedtext#") || held.contains("[image#")
 }
 
@@ -235,7 +265,7 @@ fn turns(rows: &[String]) -> bool {
 }
 
 /// The text as keys that only write it.
-fn typed(text: &str) -> String {
+pub(super) fn typed(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ");
     let text: String = text.chars().filter(|c| !c.is_control() || *c == '\n').collect();
     let text = text.trim();

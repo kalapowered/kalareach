@@ -89,11 +89,9 @@ impl Follow {
 
     pub(super) fn command(&mut self, command: &str, value: Option<&str>, done: Done) {
         let value = value.unwrap_or_default();
-        // The buttons of a message that a stop held back.
-        match command {
-            "held/send" => return self.send_held(value, done),
-            "held/delete" => return self.delete_held(value, done),
-            _ => {}
+        // "Send" on a message that a stop held back.
+        if command == "held/send" {
+            return self.send_held(value, done);
         }
         let picker = match command {
             "claude/mode" => Some(Self::change_mode as fn(&mut Self, &str, Done)),

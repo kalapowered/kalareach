@@ -10,17 +10,17 @@ use super::links::Links;
 use super::live::Live;
 use super::moved::Moved;
 use super::text::{end_of, first_words, short};
-use super::transcript::{Entry, Reading, STOPPED};
-use super::{Screen, past, say, screen, tools};
+use super::transcript::{Entry, Reading, STOPPED, Typed};
+use super::{Screen, held, past, say, screen, tools};
 use crate::agents::made;
 use crate::agents::no;
 use crate::agents::terminal_card::TerminalCard;
-use crate::hold;
-use crate::hub::{Cx, Done, Hook, HookReply, now};
+use crate::hub::{Cx, Done, Hook, HookReply, Queued, now};
+use crate::link::file_ref;
 use crate::system::{self, Program};
 use kr_wire::{Got, PickChoice, SessionState, What, When, Why};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -94,10 +94,21 @@ pub enum Msg {
     /// Goes on where the follower of an earlier main process was.
     Restore(Vec<u8>),
     Shown,
-    /// A held message that was sent from a phone and not taken: it is held again.
+    /// What a phone sends now, told before it is typed.
+    Typing(Typed, oneshot::Sender<()>),
+    /// Claude Code didn't take it. A held message is held again, unless its words may still be in
+    /// the box at the desk.
     Unsent {
-        id: String,
-        text: String,
+        serial: u64,
+        in_box: bool,
+    },
+    /// What waits in Claude Code's queue, as far as the transcript says by now.
+    Queue(oneshot::Sender<Waiting>),
+    /// Stop takes what waits back into the box from now on, or is done with it: `cleared` if it
+    /// emptied the box of those words.
+    Taking,
+    Took {
+        cleared: bool,
     },
     /// An ask is over, with what it came to if that is known.
     AskOver {
@@ -125,6 +136,14 @@ pub enum Changed {
     Pressed(String),
     /// A button's command did not go in.
     NotTyped(String),
+}
+
+#[derive(Default)]
+pub struct Waiting {
+    /// The words of the messages in the queue, oldest first.
+    pub queued: Vec<String>,
+    /// A phone's message was typed just now and isn't written down yet.
+    pub coming: bool,
 }
 
 /// What a follower of a later main process needs.
@@ -217,8 +236,8 @@ pub struct Follow {
     mode_since: Instant,
     /// The screen alone says that Claude Code works: it summarises the conversation at rest.
     pub(super) summarising: bool,
-    /// The files of a phone's last messages, by their words: a held one is sent with its own.
-    pub(super) sent_files: Vec<(String, Vec<String>)>,
+    /// While Stop takes the queue back: the items that have left it for the box.
+    taking: Option<Vec<String>>,
     pub(super) bypass: bool,
     pub(super) catalog: Catalog,
     asked_catalog: bool,
@@ -275,7 +294,7 @@ impl Follow {
             chosen_mode: String::new(),
             mode_since: Instant::now(),
             summarising: false,
-            sent_files: Vec::new(),
+            taking: None,
             bypass: false,
             catalog: Catalog::default(),
             asked_catalog: false,
@@ -353,12 +372,6 @@ impl Follow {
                 self.send_code(&text, &files, done);
             }
             Msg::Say { text, files, when, done } => {
-                if !files.is_empty() {
-                    self.sent_files.push((text.trim().to_owned(), files.clone()));
-                    if self.sent_files.len() > 32 {
-                        self.sent_files.remove(0);
-                    }
-                }
                 self.waiting.push(Pending { text, files, when, done, since: Instant::now() });
                 self.deliver();
             }
@@ -373,9 +386,30 @@ impl Follow {
             Msg::Restore(blob) => self.restore(&blob),
             Msg::Shown => self.palette(),
             Msg::AskOver { ask, reply } => self.ask_over(ask, reply),
-            Msg::Unsent { id, text } => {
-                let held = self.reading.hold(id, text, now());
-                self.put(held);
+            Msg::Typing(typed, heard) => {
+                // A message that was never written down is forgotten in time.
+                let old = now().saturating_sub(WRITES);
+                self.reading.typed.retain(|typed| typed.id.is_some() || typed.at > old);
+                self.reading.typed.push(typed);
+                let _ = heard.send(());
+            }
+            Msg::Unsent { serial, in_box } => self.unsent(serial, in_box),
+            Msg::Queue(reply) => {
+                self.follow();
+                let fresh = now().saturating_sub(10_000);
+                let coming = self.reading.typed.iter().any(|typed| typed.at > fresh);
+                let _ = reply.send(Waiting { queued: self.reading.waiting(), coming });
+            }
+            Msg::Taking => self.taking = Some(Vec::new()),
+            Msg::Took { cleared } => {
+                self.follow();
+                for id in self.taking.take().unwrap_or_default() {
+                    if cleared {
+                        self.cx.hold(&id);
+                    } else {
+                        self.taken_at_desk(&id);
+                    }
+                }
             }
             Msg::Catalog(catalog) => {
                 self.catalog = catalog;
@@ -715,6 +749,44 @@ impl Follow {
         }
     }
 
+    /// What Claude Code calls the conversation that it is in.
+    pub(super) fn conversation(&self) -> Option<String> {
+        Some(self.path.as_deref()?.file_stem()?.to_str()?.to_owned())
+    }
+
+    /// A message was typed and not taken, unless the transcript has it after all.
+    fn unsent(&mut self, serial: u64, in_box: bool) {
+        self.follow();
+        let Some(at) = self.reading.typed.iter().position(|typed| typed.serial == serial) else {
+            return;
+        };
+        let Some(id) = self.reading.typed.remove(at).id else { return };
+        if in_box {
+            let text = "This wasn't sent. It may still be in the box at the computer.".to_owned();
+            self.cx.put(id, What::Note { text, bad: true });
+        } else {
+            self.cx.hold(&id);
+        }
+    }
+
+    /// A message that waited went back into the box at the desk, where the person has it.
+    fn taken_at_desk(&mut self, id: &str) {
+        let waits = self.conversation().map(|conversation| self.cx.queued(&conversation));
+        if waits.is_some_and(|waits| waits.iter().any(|queued| queued == id)) {
+            let text = "Taken back at the computer.".to_owned();
+            self.cx.put(id, What::Note { text, bad: false });
+        }
+    }
+
+    /// Claude Code is gone: a held message that was sent and never written down is held again.
+    pub(super) fn hold_unsent(&mut self) {
+        for typed in std::mem::take(&mut self.reading.typed) {
+            if let Some(id) = typed.id {
+                self.cx.hold(&id);
+            }
+        }
+    }
+
     /// `done`: hears whether Claude Code took the message from its prompt.
     pub(super) fn type_message(
         &mut self,
@@ -727,32 +799,13 @@ impl Follow {
         let (draft, idle) = (self.draft(), self.working.is_none());
         self.submitted = now();
         let (cx, keyboard) = (self.cx.clone(), Arc::clone(&self.keyboard));
-        let screen = self.screen.clone();
+        let (screen, me) = (self.screen.clone(), self.me.clone());
         tokio::spawn(async move {
             let _turn = keyboard.lock().await;
-            let said = say::message(&cx, &screen, &text, &files, draft, idle, now_too).await;
-            let got = match said {
-                Ok(say::Said::Sent) => Got::Done,
-                Ok(say::Said::Kept) => no(
-                    Why::NotNow,
-                    "Your message waits in Claude Code's prompt. Look at the terminal.",
-                ),
-                Ok(say::Said::Occupied) => {
-                    let text =
-                        "Something unsent stands in Claude Code's prompt, so nothing was typed.";
-                    no(Why::NotNow, text)
-                }
-                Ok(say::Said::Held) => {
-                    no(Why::NotNow, "Claude Code asks in the terminal. Answer that first.")
-                }
-                Ok(say::Said::Cut) => {
-                    let text = "Claude Code stopped reading. The rest of the message was dropped.";
-                    no(Why::Gone, text)
-                }
-                Err(hold::Closed) => no(Why::Gone, "This session has ended."),
-            };
+            let what = (text.as_str(), files.as_slice());
+            let said = held::type_told(&cx, &screen, &me, None, what, (draft, idle, now_too)).await;
             if let Some(done) = done {
-                let _ = done.send(got);
+                let _ = done.send(say::got(said));
             }
         });
     }
@@ -788,6 +841,7 @@ impl Follow {
             back *= 4;
         };
         let mut entries = entries.split_off(entries.len().saturating_sub(HISTORY));
+        self.path = Some(path);
         // Messages that were shown while they were written keep the id that they got then. The
         // newest first: of two with the same words, the older one may be gone.
         let mut streamed: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -812,8 +866,8 @@ impl Follow {
         for entry in entries.into_iter().skip(first.unwrap_or(0)) {
             self.put(entry);
         }
+        self.left_the_queue();
         self.reading.started.clear();
-        self.path = Some(path);
         self.read = end;
         self.keep();
     }
@@ -836,7 +890,12 @@ impl Follow {
                 return (entries, end);
             }
             for (at, line) in lines {
-                for entry in self.reading.line(at, &line) {
+                let read = self.reading.line(at, &line);
+                // What left the queue before the saved place has its row already.
+                if at < shown {
+                    self.reading.popped.clear();
+                }
+                for entry in read {
                     if at < shown {
                         if let Some(output) = entry.output_at {
                             self.outputs.insert(entry.id, output);
@@ -872,10 +931,21 @@ impl Follow {
                 self.put(entry);
             }
         }
+        self.left_the_queue();
         self.read = end;
         let started = std::mem::take(&mut self.reading.started);
         self.settle_started(&started);
         self.keep();
+    }
+
+    /// What went from the queue back into the box: Stop's to hold, or the person's at the desk.
+    fn left_the_queue(&mut self) {
+        for id in std::mem::take(&mut self.reading.popped) {
+            match &mut self.taking {
+                Some(taken) => taken.push(id),
+                None => self.taken_at_desk(&id),
+            }
+        }
     }
 
     /// A button types this command now.
@@ -909,11 +979,34 @@ impl Follow {
         {
             return;
         }
+        let mut what = entry.what;
+        match &what {
+            // Its row may be further on than what is read again: held, sent or deleted.
+            What::Said { queued: true, .. } if self.cx.has(&entry.id) => return,
+            What::Said { text, queued: true, .. } => {
+                if let Some(conversation) = self.conversation() {
+                    // A phone's own words and files, where Claude Code writes a file as its path.
+                    let (text, paths) = entry.phone.unwrap_or_else(|| (text.clone(), Vec::new()));
+                    let files = paths.iter().map(|path| file_ref(path)).collect();
+                    let send = json!({ "files": paths });
+                    let message = Queued { conversation, text, files, send };
+                    what = message.row(true, false);
+                    self.cx.queue(&entry.id, message);
+                }
+            }
+            // What a phone sent waited: its row says what the phone sent, with its files.
+            What::Said { queued: false, .. }
+                if self.reading.is_ours(&entry.id) && self.cx.took(&entry.id) =>
+            {
+                return;
+            }
+            _ => {}
+        }
         if let Some(place) = entry.output_at {
             self.outputs.insert(entry.id.clone(), place);
         }
         let at = if entry.at == 0 { now() } else { entry.at };
-        self.cx.put_at(entry.id, entry.what, at);
+        self.cx.put_at(entry.id, what, at);
     }
 
     fn keep(&self) {
