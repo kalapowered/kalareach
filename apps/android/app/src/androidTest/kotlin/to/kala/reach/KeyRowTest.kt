@@ -64,4 +64,22 @@ class KeyRowTest {
         assertEquals("abcdef", typed.text.toString())
         screen.onNodeWithText("Page Up").assertDoesNotExist()
     }
+
+    @Test
+    fun controlCIsAKeyOfItsOwnAndUsesUpAHeldCtrl() {
+        val sent = mutableListOf<List<Byte>>()
+        val mods = Modifiers()
+        screen.setContent {
+            KalaTheme {
+                KeyRow(
+                    mods, keyboard = true, live = true, send = { sent += it.toList() },
+                    key = { _, _ -> }, hold = { it() }, toggleKeyboard = {},
+                )
+            }
+        }
+        screen.onNodeWithText("ctrl").performScrollTo().performClick()
+        screen.onNodeWithText("^C").performScrollTo().performClick()
+        screen.onNodeWithText("/").performScrollTo().performClick()
+        assertEquals(listOf(listOf<Byte>(3), listOf('/'.code.toByte())), sent)
+    }
 }

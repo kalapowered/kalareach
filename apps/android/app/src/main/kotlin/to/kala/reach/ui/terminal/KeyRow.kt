@@ -173,7 +173,7 @@ fun KeyRow(
         ) {
             Key("esc", { special(VTermKey.ESCAPE) }, modifier = Modifier.wholeIn(row), enabled = live)
             Key("tab", { special(VTermKey.TAB) }, modifier = Modifier.wholeIn(row), enabled = live)
-            // Shift+Tab changes Claude Code's mode and Enter answers a dialog, with no keyboard up.
+            // Shift+Tab changes an agent's mode and Enter answers a dialog, with no keyboard up.
             Key("⇧tab", { special(VTermKey.TAB, 1) }, label = stringResource(R.string.shift_tab), modifier = Modifier.wholeIn(row), enabled = live)
             val now = { System.currentTimeMillis() }
             Key("ctrl", { hold { mods.tapCtrl(now()) } }, held = mods.ctrl, modifier = Modifier.wholeIn(row), enabled = live)
@@ -181,8 +181,9 @@ fun KeyRow(
             Arrows(row, live) { code -> special(code) }
             Key("⏎", { special(VTermKey.ENTER) }, label = stringResource(R.string.enter_key), modifier = Modifier.wholeIn(row), enabled = live)
             Key("alt", { hold { mods.tapAlt(now()) } }, held = mods.alt, modifier = Modifier.wholeIn(row), enabled = live)
-            Key("|", { text("|") }, modifier = Modifier.wholeIn(row), enabled = live)
+            Key("^C", { mods.used(); send(byteArrayOf(3)) }, label = stringResource(R.string.control_c), modifier = Modifier.wholeIn(row), enabled = live)
             Key("/", { text("/") }, modifier = Modifier.wholeIn(row), enabled = live)
+            Key("|", { text("|") }, modifier = Modifier.wholeIn(row), enabled = live)
             Key("~", { text("~") }, modifier = Modifier.wholeIn(row), enabled = live)
             Key("-", { text("-") }, modifier = Modifier.wholeIn(row), enabled = live)
             Box {
@@ -207,7 +208,6 @@ fun KeyRow(
                         "Page Up" to VTermKey.PAGEUP, "Page Down" to VTermKey.PAGEDOWN, "Delete" to VTermKey.DEL,
                     )
                     for ((name, code) in extra) DropdownMenuItem({ Text(name) }, { more = false; special(code) })
-                    DropdownMenuItem({ Text("Ctrl+C") }, { more = false; send(byteArrayOf(3)) })
                     DropdownMenuItem({ Text("Ctrl+D") }, { more = false; send(byteArrayOf(4)) })
                     DropdownMenuItem({ Text("Ctrl+Z") }, { more = false; send(byteArrayOf(26)) })
                     DropdownMenuItem({ Text("Ctrl+R") }, { more = false; send(byteArrayOf(18)) })

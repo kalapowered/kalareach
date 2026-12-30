@@ -251,6 +251,7 @@
     <string name="settings">Settings</string>
     <string name="share">Share</string>
     <string name="shift_tab">Shift Tab</string>
+    <string name="control_c">Control C</string>
     <string name="show">Show</string>
     <string name="show_all">Show all</string>
     <string name="show_all_changes">Show all changes</string>
