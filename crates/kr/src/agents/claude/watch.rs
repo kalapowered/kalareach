@@ -134,7 +134,10 @@ impl Follow {
         let keys = (self.screen.app_cursor(), self.program.pid);
         let shown = screen::below_the_rule(screen::panel(&rows).unwrap_or(&rows));
         let shown = first_start::card(shown, self.screen.link().as_deref());
-        let cut = !screen::top_in_view(&rows);
+        // Before the first conversation, all that is asked stands below the greeting, also where
+        // the shell's rows are still above it.
+        let first = self.connected.is_none() && first_start::greets(&rows);
+        let cut = !(first || screen::top_in_view(&rows));
         self.card.look(&self.cx, &shown, keys, "Claude Code", waits, cut);
     }
 
