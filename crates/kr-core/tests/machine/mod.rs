@@ -76,6 +76,10 @@ pub struct Fake {
     deaf: Mutex<HashSet<usize>>,
     /// How long a new connection waits before it is taken, in milliseconds.
     pub slow: AtomicU64,
+    /// How long a terminal waits before it is there, in milliseconds.
+    pub terminal_after: AtomicU64,
+    /// How many terminals have been asked for.
+    pub terminals: AtomicUsize,
     /// How many items a phone gets at first, the newest ones.
     pub first: AtomicUsize,
     /// What the phone hears while the next page of older items is on its way.
@@ -112,6 +116,8 @@ impl Fake {
             front: AtomicU64::new(1),
             deaf: Mutex::default(),
             slow: AtomicU64::new(0),
+            terminal_after: AtomicU64::new(0),
+            terminals: AtomicUsize::new(0),
             first: AtomicUsize::new(usize::MAX),
             before_page: Mutex::default(),
         });
@@ -554,6 +560,9 @@ impl Fake {
         screen: String,
     ) {
         let mut more = self.output.subscribe();
+        self.terminals.fetch_add(1, Ordering::SeqCst);
+        let after = self.terminal_after.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(after)).await;
         if send(&mut to, &Opened::Terminal { size }).await.is_err() {
             return;
         }

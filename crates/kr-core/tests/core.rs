@@ -840,6 +840,44 @@ async fn what_is_said_offline_is_listed_until_the_computer_has_it() {
     assert_eq!(fake.done(|d| d.said.clone()), ["for later"]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_behind_much_else_on_a_slow_line_is_asked_for_only_once() {
+    let fake = Fake::start().await;
+    let phone = paired("behind", &fake).await;
+    fake.terminal_after.store(10_000, Ordering::SeqCst);
+    let busy = fake.clone();
+    let events = tokio::spawn(async move {
+        loop {
+            busy.put(What::Note { text: "something else ".repeat(20), bad: false });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let _terminal = phone.terminal(&fake);
+    fake.print(b"a");
+    wait("the output", || *phone.screen.drawn.lock().unwrap() == b"a").await;
+    events.abort();
+    assert_eq!(fake.terminals.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_still_brings_something_is_not_given_up_for_a_late_reply() {
+    let fake = Fake::start().await;
+    let phone = paired("late-reply", &fake).await;
+    let _terminal = phone.terminal(&fake);
+    fake.print(b"a");
+    wait("first draw", || fake.done(|d| d.seen == 1)).await;
+    fake.go_deaf();
+    phone.say(&fake, "said on a slow line");
+    for _ in 0..120 {
+        fake.print(&[b'b'; 100]);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(fake.connections(), 1);
+    // Nothing comes any more, so the phone makes a new one and says it there.
+    wait("the message", || fake.done(|d| d.said == ["said on a slow line"])).await;
+    assert_eq!(fake.connections(), 2);
+}
+
 // Holding the lock is what makes the screen slow.
 #[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread")]
