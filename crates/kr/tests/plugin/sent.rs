@@ -5,19 +5,13 @@
 
 use super::*;
 use kr_hold::proto::Request;
-use std::io::{Read, Write};
-use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-
-fn socket(home: &Path, session: &str) -> PathBuf {
-    home.join(".kalareach/run/s").join(session)
-}
 
 /// The rows of the conversation that the holder has, which is all that a version from before
 /// plugins reads.
 fn kept(home: &Path, session: &str) -> Vec<Item> {
-    let mut holder = kr_hold::Conn::connect(&socket(home, session), "test", false).unwrap();
+    let mut holder =
+        kr_hold::Conn::connect(&between::socket(home, session), "test", false).unwrap();
     let (_, blob) = holder.ask(Request::named(0, "stashed", "kr"), &[]).unwrap();
     let head = 8 + u32::from_be_bytes(blob[4..8].try_into().unwrap()) as usize;
     let head: serde_json::Value = serde_json::from_slice(&blob[8..head]).unwrap();
@@ -42,31 +36,13 @@ fn written(home: &Path, words: &str) {
     }
 }
 
-/// Stands before the holder, and loses the first question for what was on its way, as when a holder
-/// has no time for an answer.
+/// Loses the first question for what was on its way, as when a holder has no time for an answer.
 fn loses_a_question(home: &Path, session: &str) {
-    let (socket, holder) = (socket(home, session), home.join("holder"));
-    std::fs::rename(&socket, &holder).unwrap();
-    let listener = UnixListener::bind(&socket).unwrap();
-    let lost: &AtomicBool = Box::leak(Box::default());
-    let passes = move |mut from: UnixStream, mut to: UnixStream| {
-        let mut bytes = vec![0; 1 << 16];
-        while let Ok(len @ 1..) = from.read(&mut bytes) {
-            let asks = String::from_utf8_lossy(&bytes[..len]);
-            let asks = asks.contains("\"stashed\"") && asks.contains("\"sent\"");
-            if asks && !lost.swap(true, Ordering::Relaxed) || to.write_all(&bytes[..len]).is_err() {
-                break;
-            }
-        }
-        let _ = (from.shutdown(Shutdown::Both), to.shutdown(Shutdown::Both));
-    };
-    std::thread::spawn(move || {
-        for main in listener.incoming().flatten() {
-            let Ok(there) = UnixStream::connect(&holder) else { return };
-            let (back, forth) = (there.try_clone().unwrap(), main.try_clone().unwrap());
-            std::thread::spawn(move || passes(main, there));
-            std::thread::spawn(move || passes(back, forth));
-        }
+    let lost = AtomicBool::new(false);
+    between::stand(home, session, move |bytes| {
+        let asks = String::from_utf8_lossy(bytes);
+        let asks = asks.contains("\"stashed\"") && asks.contains("\"sent\"");
+        !asks || lost.swap(true, Ordering::Relaxed)
     });
 }
 

@@ -450,7 +450,7 @@ async fn a_clock_that_went_back_has_nobody_at_the_desk() {
     let mut test = Test::new(&["p1"]).await;
     let info = session(SessionKind::Agent, SessionState::Idle);
     test.pusher.hub.typed_at_desk(info, now() + 60 * 60 * 1000);
-    let _ticket = test.pusher.hub.ask(ask("a1"));
+    let _ticket = test.pusher.hub.ask(own_screen("a1"));
     assert!(test.next().await.loud);
 }
 

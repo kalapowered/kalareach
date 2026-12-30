@@ -2,6 +2,8 @@
 
 //! A program whose plugin is a WebAssembly module, in a real session.
 
+mod between;
+mod clock;
 mod sent;
 
 use super::*;
