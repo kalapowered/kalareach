@@ -76,6 +76,8 @@ pub(crate) struct Shared {
     /// Whether the app draws its terminal dark, once it has said.
     dark: Mutex<Option<bool>>,
     pub account: Account,
+    /// Web app ports that the app is done with, on their way to closing.
+    pub closing: Mutex<Vec<crate::web::Closing>>,
     model: Mutex<Model>,
     remotes: Mutex<HashMap<String, Remote>>,
     leaving: Mutex<Vec<(String, String)>>,
@@ -129,6 +131,7 @@ impl Shared {
             push: Push::new(&folder),
             dark: Mutex::default(),
             account: Account::load(&folder, &secrets),
+            closing: Mutex::default(),
             setup,
             folder,
             secrets,

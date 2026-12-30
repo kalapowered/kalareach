@@ -47,7 +47,7 @@ pub use session::{
 };
 pub use terminal::{RemoteTerminal, TerminalScreen, safe_paste};
 pub use trouble::Trouble;
-pub use web::WebApp;
+pub use web::{WebApp, WebProxy};
 
 uniffi::setup_scaffolding!();
 kr_wire::uniffi_reexport_scaffolding!();

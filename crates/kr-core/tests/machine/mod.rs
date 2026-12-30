@@ -55,6 +55,9 @@ pub struct Fake {
     output: broadcast::Sender<()>,
     /// Drop the connection once the next message or answer has been done, before the reply.
     pub drop_before_reply: AtomicBool,
+    /// A port the phone asks for, and the one that is served for it: both ends of a test are one
+    /// computer, so a port that the phone can have is never the server's own.
+    pub served_at: Mutex<Option<(u16, u16)>>,
     /// Drop the connection once this many bytes of an upload have come.
     pub drop_upload_at: AtomicUsize,
     /// Drop the connection once the next upload is saved, before the reply.
@@ -87,6 +90,7 @@ impl Fake {
             offer: Mutex::new(None),
             state: Mutex::default(),
             connections: Mutex::default(),
+            served_at: Mutex::default(),
             events: broadcast::channel(256).0,
             output: broadcast::channel(256).0,
             drop_before_reply: AtomicBool::new(false),
@@ -545,6 +549,8 @@ impl Fake {
     }
 
     async fn forward(&self, mut to: SendStream, from: Frames, port: u16) {
+        let served = self.served_at.lock().unwrap().filter(|served| served.0 == port);
+        let port = served.map_or(port, |served| served.1);
         let Ok(tcp) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
             let failure = Failure { why: Why::NothingThere, text: "Nothing listens there.".into() };
             let _ = send(&mut to, &Opened::No { failure }).await;

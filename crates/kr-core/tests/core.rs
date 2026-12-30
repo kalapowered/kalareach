@@ -947,7 +947,227 @@ async fn a_page_cut_off_by_its_connection_is_told_to_the_app() {
     let again = tokio::time::timeout(Duration::from_millis(500), web.cut());
     assert!(again.await.is_err());
     web.stop();
-    assert!(!tokio::time::timeout(at_once(), web.cut()).await.expect("told"));
+    // Still ours a moment, so that nobody else gets what the page sends as it goes.
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", local)).await.expect("listens");
+    tcp.write_all(get.as_bytes().strip_suffix(b"\r\n").expect("a head")).await.expect("sent");
+    tcp.write_all(b"\r\n").await.expect("sent");
+    let mut reply = [0; 12];
+    tokio::time::timeout(at_once(), tcp.read_exact(&mut reply))
+        .await
+        .expect("in time")
+        .expect("ok");
+    assert_eq!(&reply, b"HTTP/1.1 200");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_web_app_opened_again_at_once_keeps_its_address() {
+    let fake = Fake::start().await;
+    let phone = paired("web-again", &fake).await;
+    // A port that the phone can have.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a port").local_addr();
+    let port = port.expect("bound").port();
+    *fake.served_at.lock().unwrap() = Some((port, page().await));
+    let open = async || phone.core.open_web_app(fake.id.clone(), port).await.expect("opened");
+    let at = format!("http://localhost:{port}/");
+    let first = open().await;
+    assert!(first.url("/".into()).starts_with(&at), "{}", first.url("/".into()));
+    // The screen is done with it, and the same page is opened before its port is closed: it gets
+    // the same address, so that what the page stored is still there.
+    first.stop();
+    let second = open().await;
+    assert!(second.url("/".into()).starts_with(&at), "{}", second.url("/".into()));
+    assert!(!tokio::time::timeout(at_once(), first.cut()).await.expect("told"));
+    drop(second);
+    assert!(open().await.url("/".into()).starts_with(&at));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_web_view_using_the_door_as_its_proxy_gets_the_machines_ports_and_nothing_else() {
+    let fake = Fake::start().await;
+    let phone = paired("web-proxy", &fake).await;
+    // Two servers on the machine: the page the person opened, and one that the page asks for.
+    let page = page().await;
+    let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let other = api.local_addr().expect("bound").port();
+    let (got, mut heads) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = api.accept().await {
+            let (mut request, mut part) = (Vec::new(), [0; 2048]);
+            loop {
+                let read = socket.read(&mut part).await.unwrap_or(0);
+                request.extend_from_slice(&part[..read]);
+                // A form is read whole: its six bytes follow the head.
+                if read == 0 || !request.starts_with(b"POST ") || request.ends_with(b"abcdef") {
+                    break;
+                }
+            }
+            let _ = got.send(String::from_utf8_lossy(&request).into_owned());
+            let reply = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nfrom the api";
+            let _ = socket.write_all(reply).await;
+        }
+    });
+    let web = phone.core.open_web_app(fake.id.clone(), page).await.expect("opened");
+    let proxy = web.proxy("/admin?tab=2".into());
+    let basic = |name: &str, password: &str| {
+        let password = format!("{name}:{password}");
+        let password = data_encoding::BASE64.encode(password.as_bytes());
+        format!("proxy-authorization: Basic {password}\r\n")
+    };
+    let password = basic(&proxy.name, &proxy.password);
+    let ask = async |request: String| {
+        let mut tcp =
+            tokio::net::TcpStream::connect(("127.0.0.1", proxy.port)).await.expect("listens");
+        tcp.write_all(request.as_bytes()).await.expect("sent");
+        let mut reply = String::new();
+        tokio::time::timeout(at_once(), tcp.read_to_string(&mut reply))
+            .await
+            .expect("closed")
+            .expect("read");
+        reply
+    };
+    let get = |address: &str, headers: &str| {
+        format!("GET {address} HTTP/1.1\r\nhost: localhost:{other}\r\n{headers}\r\n")
+    };
+
+    // The first address's name never goes on to the machine, even with the password.
+    for address in ["http://kalareach.localhost/", "http://KalaReach.Localhost:80/.kalareach/x/"] {
+        let request = format!(
+            "GET {address} HTTP/1.1\r\n{}\r\n",
+            basic(&web.proxy("/".into()).name, &web.proxy("/".into()).password)
+        );
+        let reply = ask(request).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+    }
+    // The web view's first address: asked for the password under a name that only this address
+    // gives, and then sent on to the page.
+    let first = format!("GET {} HTTP/1.1\r\nhost: kalareach.localhost\r\n", proxy.first);
+    let reply = ask(format!("{first}\r\n")).await;
+    assert!(reply.starts_with("HTTP/1.1 407 "), "{reply}");
+    let asks = format!("proxy-authenticate: Basic realm=\"{}\"\r\n", proxy.realm);
+    assert!(reply.contains(&asks), "{reply}");
+    let reply = ask(format!("{first}{password}\r\n")).await;
+    assert!(reply.starts_with("HTTP/1.1 303 "), "{reply}");
+    assert!(
+        reply.contains(&format!("location: http://localhost:{page}/admin?tab=2\r\n")),
+        "{reply}"
+    );
+    assert!(!reply.contains("set-cookie"), "{reply}");
+
+    // Another app on the phone gets nothing, whatever it names, and doesn't learn the name. The
+    // secret of the other way in, the cookie's, is not the password.
+    let url = web.url("/".into());
+    let cookie = url.rsplit('/').nth(1).unwrap();
+    for request in [
+        get(&format!("http://localhost:{other}/"), ""),
+        get(&format!("http://localhost:{other}/"), &basic(&proxy.name, "guess")),
+        get(&format!("http://localhost:{other}/"), &basic(&proxy.name, cookie)),
+        get("http://kalareach.localhost/.kalareach/guess/", ""),
+        format!("CONNECT localhost:{other} HTTP/1.1\r\n\r\n"),
+    ] {
+        let reply = ask(request).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        assert!(!reply.contains(&proxy.realm), "{reply}");
+    }
+    // Nothing but the machine's localhost, even with the password.
+    for address in ["http://example.com/", "http://192.168.1.1/", "http://localhost.example:80/"] {
+        let reply = ask(get(address, &password)).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{address}: {reply}");
+    }
+    let reply = ask(format!("CONNECT example.com:443 HTTP/1.1\r\n{password}\r\n")).await;
+    assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+    assert!(heads.try_recv().is_err());
+
+    // Another port of the machine, by any of this phone's names for itself. The server gets the
+    // request as if it had come to it directly.
+    let names = ["localhost", "127.0.0.1", "[::1]", "0.0.0.0", "shop.localhost", "LocalHost."];
+    for name in names.into_iter().chain(["[::ffff:127.0.0.1]", "[::ffff:0.0.0.0]"]) {
+        let headers = format!(
+            "{password}proxy-connection: keep-alive\r\nconnection: keep-alive\r\ncookie: a=1\r\n"
+        );
+        let reply = ask(get(&format!("http://{name}:{other}/api?q=1"), &headers)).await;
+        assert!(reply.ends_with("from the api"), "{name}: {reply}");
+        let head = heads.recv().await.expect("arrived");
+        assert_eq!(
+            head,
+            format!(
+                "GET /api?q=1 HTTP/1.1\r\nhost: localhost:{other}\r\ncookie: a=1\r\n\
+                 connection: close\r\n\r\n"
+            ),
+        );
+    }
+    // A server that keeps the connection anyway: the next request on it doesn't reach it, so it
+    // can't go to the wrong port, nor the password with it.
+    let keeps = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let kept = keeps.local_addr().expect("bound").port();
+    let (more, mut followed) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let (mut socket, _) = keeps.accept().await.expect("asked");
+        let mut request = [0; 2048];
+        let _ = socket.read(&mut request).await;
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").await;
+        let read = socket.read(&mut request).await.unwrap_or(0);
+        let _ = more.send(read);
+    });
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port)).await.expect("listens");
+    let first = get(&format!("http://localhost:{kept}/"), &password);
+    tcp.write_all(first.as_bytes()).await.expect("sent");
+    let mut reply = [0; 40];
+    tokio::time::timeout(at_once(), tcp.read_exact(&mut reply))
+        .await
+        .expect("in time")
+        .expect("ok");
+    assert!(reply.ends_with(b"\r\n\r\nok"), "{}", String::from_utf8_lossy(&reply));
+    tcp.write_all(get(&format!("http://localhost:{other}/"), &password).as_bytes())
+        .await
+        .expect("sent");
+    let mut rest = Vec::new();
+    let closed = tokio::time::timeout(at_once(), tcp.read_to_end(&mut rest)).await;
+    assert!(closed.is_ok() && rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
+    assert_eq!(followed.recv().await, Some(0), "the next request reached the first server");
+
+    // A form arrives once and whole, however it is cut up on its way.
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port)).await.expect("listens");
+    let form = format!(
+        "POST http://localhost:{other}/form HTTP/1.1\r\n{password}content-length: 6\r\n\r\nab"
+    );
+    tcp.write_all(form.as_bytes()).await.expect("sent");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    tcp.write_all(b"cdef").await.expect("sent");
+    let mut reply = String::new();
+    tokio::time::timeout(at_once(), tcp.read_to_string(&mut reply))
+        .await
+        .expect("in time")
+        .expect("read");
+    assert!(reply.ends_with("from the api"), "{reply}");
+    let got = heads.recv().await.expect("arrived");
+    assert!(
+        got.starts_with("POST /form HTTP/1.1\r\n") && got.ends_with("\r\n\r\nabcdef"),
+        "{got:?}"
+    );
+    // A body that doesn't say how long it is can't be told from a next request.
+    let chunked = format!(
+        "POST http://localhost:{other}/ HTTP/1.1\r\n{password}transfer-encoding: chunked\r\n\r\n"
+    );
+    let reply = ask(chunked).await;
+    assert!(reply.starts_with("HTTP/1.1 411 "), "{reply}");
+
+    // A tunnel, as a WebSocket takes one.
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port)).await.expect("listens");
+    let connect = format!("CONNECT localhost:{other} HTTP/1.1\r\n{password}\r\n");
+    tcp.write_all(connect.as_bytes()).await.expect("sent");
+    let mut reply = [0; 39];
+    tcp.read_exact(&mut reply).await.expect("opened");
+    assert_eq!(&reply, b"HTTP/1.1 200 Connection established\r\n\r\n");
+    tcp.write_all(b"GET /socket HTTP/1.1\r\n\r\n").await.expect("sent");
+    let mut reply = String::new();
+    tcp.read_to_string(&mut reply).await.expect("read");
+    assert!(reply.ends_with("from the api"), "{reply}");
+    assert_eq!(heads.recv().await.expect("arrived"), "GET /socket HTTP/1.1\r\n\r\n");
+    // The page's own port goes the same way, and one that nothing listens on says so.
+    let reply = ask(get(&format!("http://localhost:{page}/"), &password)).await;
+    assert!(reply.ends_with("hello from the machine"), "{reply}");
+    let reply = ask(get("http://localhost:1/", &password)).await;
+    assert!(reply.starts_with("HTTP/1.1 502"), "{reply}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
