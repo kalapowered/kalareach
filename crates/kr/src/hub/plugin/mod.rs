@@ -35,6 +35,7 @@ pub use prompt::{Parcel, Reopen};
 
 use super::{Cx, stash};
 use crate::agents::terminal_card::Known;
+use crate::change;
 use crate::hold;
 use crate::plugins::{Module, module};
 use crate::system;
@@ -65,6 +66,8 @@ pub struct Follower {
     /// Another one takes its place when it is given up.
     module: Mutex<Arc<Module>>,
     pub process: api::Process,
+    /// Where it works, by the name that the session has for that.
+    folder: String,
     /// The process is another program's, and this one draws in it.
     drawn: bool,
     /// The process of the session's own shell.
@@ -321,6 +324,7 @@ impl Cx {
         let follower = Arc::new(Follower {
             cx: self.for_nobody(),
             module: Mutex::new(Arc::clone(module)),
+            folder: works_in(&process, self.info().map(|info| info.folder)),
             process,
             drawn,
             shell,
@@ -372,6 +376,16 @@ fn process(module: &Module, program: &system::Program) -> api::Process {
         folder: folder.map(|folder| folder.to_string_lossy().into_owned()),
         elsewhere: false,
         stand_in: join::stand_in(module, program).is_some(),
+    }
+}
+
+/// Where this process works. That is the session's folder, unless a script went elsewhere first or
+/// the shell did while the process was stopped.
+fn works_in(process: &api::Process, session: Option<String>) -> String {
+    let own = process.folder.as_ref();
+    match (own, session) {
+        (Some(own), Some(session)) if change::same_place(own, &session) => session,
+        (own, session) => own.cloned().or(session).unwrap_or_default(),
     }
 }
 

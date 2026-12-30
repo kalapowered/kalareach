@@ -542,7 +542,7 @@ impl Cx {
         what: AskWhat,
         files: &Files,
     ) -> AskTicket {
-        let mut ask = self.change_ask(app_name, what, files);
+        let mut ask = self.change_ask(app_name, what, files, None);
         ask.id = id.into();
         self.put_ask(ask)
     }
@@ -553,8 +553,15 @@ impl Cx {
     }
 
     /// The ask about a change to these files as a phone will show it, still without an id.
-    pub fn change_ask(&self, app_name: &str, what: AskWhat, files: &Files) -> Ask {
-        self.hub.change_ask(&self.session, app_name, what, files)
+    /// `folder`: where the program works, if that may be elsewhere than its shell.
+    pub fn change_ask(
+        &self,
+        app_name: &str,
+        what: AskWhat,
+        files: &Files,
+        folder: Option<&str>,
+    ) -> Ask {
+        self.hub.change_ask(&self.session, app_name, what, files, folder)
     }
 
     /// Types these bytes into the terminal, once. What is meant for a program in front goes to

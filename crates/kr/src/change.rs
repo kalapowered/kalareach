@@ -334,6 +334,12 @@ fn starts_by_itself(path: &Path) -> bool {
     })
 }
 
+/// Whether two names are of one folder. If that can't be told soon, they aren't.
+pub fn same_place(one: &str, other: &str) -> bool {
+    let both = [PathBuf::from(one), PathBuf::from(other)];
+    one == other || soon(move || real(&both[0]) == real(&both[1])).unwrap_or(false)
+}
+
 /// Where a path leads, through links. What isn't there yet keeps its name. Where we can't tell,
 /// for a link that leads nowhere yet or a folder that is closed to us, it is nowhere.
 fn real(path: &Path) -> PathBuf {

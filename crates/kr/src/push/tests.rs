@@ -517,7 +517,7 @@ async fn a_locked_phone_reads_what_allow_would_run() {
             diff: diff.map(str::to_owned),
             always: Vec::new(),
         };
-        let mut ask = hub.change_ask("s1", "OpenCode", what, &files);
+        let mut ask = hub.change_ask("s1", "OpenCode", what, &files, None);
         ask.id = id.into();
         tickets.push(hub.ask(ask));
     };

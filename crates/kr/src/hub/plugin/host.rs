@@ -171,7 +171,6 @@ impl Follower {
 
     /// The first message of an instance, and what the last one saved.
     fn starts(self: &Arc<Self>, fresh: bool) -> (Start, Vec<u8>) {
-        let info = self.cx.info();
         // From here on whoever wants something from it tells it, and this message has all from before.
         let mut state = self.state();
         let anew = !std::mem::replace(&mut state.runs, true);
@@ -193,7 +192,7 @@ impl Follower {
         let program = Program {
             session: self.cx.session.clone(),
             process: self.process.clone(),
-            folder: info.map(|info| info.folder).unwrap_or_default(),
+            folder: self.folder.clone(),
             front,
             typed: self.cx.typed_word(),
             saved,

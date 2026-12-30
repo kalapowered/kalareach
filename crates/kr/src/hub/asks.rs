@@ -239,9 +239,17 @@ impl Hub {
 
     /// The ask about a change to these files as a phone will show it, still without an id: also
     /// says how much changes, and whether all of it has to be seen before it is allowed.
-    pub fn change_ask(&self, session: &str, app_name: &str, what: AskWhat, files: &Files) -> Ask {
+    pub fn change_ask(
+        &self,
+        session: &str,
+        app_name: &str,
+        what: AskWhat,
+        files: &Files,
+        folder: Option<&str>,
+    ) -> Ask {
         let info = self.session(session);
-        let folder = info.as_ref().map(|info| info.folder.clone()).unwrap_or_default();
+        let folder = folder.or(info.as_ref().map(|info| info.folder.as_str()));
+        let folder = folder.unwrap_or_default().to_owned();
         let changed = match &what {
             AskWhat::Permission { diff: Some(diff), .. } if !files.paths.is_empty() => {
                 change::size(diff, files)

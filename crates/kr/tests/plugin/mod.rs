@@ -329,6 +329,43 @@ async fn a_message_stays_with_the_process_that_it_is_for() {
     shell.wrote("you said for the first").await;
 }
 
+/// The shell can go elsewhere while a program is stopped, which stays where it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_asks_from_the_folder_of_its_program() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    std::fs::create_dir(machine.home.join("other")).unwrap();
+    std::fs::write(machine.home.join("work/tea.txt"), "black tea\n").unwrap();
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    let began = shell.now().folder;
+    shell.say("sleep", Vec::new());
+    shell.prompt().await;
+    shell.run("cd ../other").await;
+    wait("the other folder", || shell.now().folder.ends_with("/other").then_some(())).await;
+    shell.start_program("fg").await;
+    shell.kind(SessionKind::Agent).await;
+
+    shell.say("run make", Vec::new());
+    let first = shell.asked("make").await;
+    let shown = |id: &str| shell.questions().into_iter().find(|ask| ask.id == id).unwrap();
+    assert_eq!(shown(&first).folder, began);
+    let yes = || Answer::Allow { always: None };
+    shell.core.answer(shell.machine.clone(), first, yes()).await.expect("answered");
+    shell.wrote("ran it").await;
+
+    // Its files are still those of the folder that it was started in.
+    shell.say("edit", Vec::new());
+    let path = machine.home.join("work/tea.txt").canonicalize().unwrap().display().to_string();
+    let second = shell.asked(&path).await;
+    assert!(!shown(&second).see_first, "{:?}", shown(&second));
+}
+
 /// A session is saved when its output pauses, and that of this program doesn't.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_stop_held_is_held_after_a_crash_while_the_program_draws() {

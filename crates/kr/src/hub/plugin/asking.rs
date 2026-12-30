@@ -287,19 +287,19 @@ impl Follower {
         let (mut what, partly) = talk::asks(ask.what.clone());
         let given = ask.files.clone().unwrap_or_default();
         let edits = given.edits.clone();
-        let folder = ask.folder.clone().or_else(|| self.cx.info().map(|info| info.folder));
+        let folder = ask.folder.as_ref().unwrap_or(&self.folder);
         let mut files = talk::changes(given);
         if let (AskWhat::Permission { diff, .. }, false) = (&mut what, edits.is_empty()) {
-            *diff = Some(edited(&edits, folder.as_deref().unwrap_or_default(), &mut files));
+            *diff = Some(edited(&edits, folder, &mut files));
         }
         let module = self.module();
         let name = ask.name.as_deref().unwrap_or(module.name());
-        let mut card = self.cx.change_ask(name, what, &files);
+        // A program goes to other folders by itself, so what it changes is looked at from where the
+        // person started it, and a yes is shown under the one where it does its work.
+        let mut card = self.cx.change_ask(name, what, &files, Some(&self.folder));
         module.id.clone_into(&mut card.app);
         card.partly_shown |= partly;
-        if let Some(folder) = &ask.folder {
-            card.folder.clone_from(folder);
-        }
+        card.folder.clone_from(folder);
         // A file that is written whole may be another one by now, or one that wasn't there when the
         // card came. The card can't show it, so its number does.
         let whole = files.whole.is_some();
@@ -308,7 +308,7 @@ impl Follower {
         let all = (&card.what, card.partly_shown, card.see_first, &card.changed);
         let mut shown = serde_json::to_vec(&all).unwrap_or_default();
         // Another hook is another question, even if it reads the same.
-        let rest = (&ask.hook, &ask.name, &ask.folder, &files, stands);
+        let rest = (&ask.hook, &ask.name, folder, &files, stands);
         shown.extend(format!("{rest:?}").as_bytes());
         (card, shown)
     }
