@@ -120,8 +120,10 @@ fun Root(model: AppModel) {
         val calm = model.asksToShow.isEmpty() && !WindowInsets.isImeVisible && !route.startsWith("pair") &&
             model.newSession == null && !model.offerNotifications
         val join = model.join?.takeIf { !it.offered || calm }
-        // No sheet rises over the keyboard. One that is up stays while its own field is typed into.
-        if (!route.startsWith("pair") && join == null) NeedsYouHost(model, mayRise = !WindowInsets.isImeVisible)
+        // No sheet rises over the keyboard, nor over a file or a page that was opened to be looked at:
+        // it comes once that is closed. One that is up stays while its own field is typed into.
+        val looking = route.startsWith("file?") || route.startsWith("web/")
+        if (!route.startsWith("pair") && join == null) NeedsYouHost(model, mayRise = !WindowInsets.isImeVisible && !looking)
         join?.let { JoinSheet(model, it) }
         model.newSession?.let { NewSessionSheet(model, it) }
         if (model.offerNotifications) NotificationOffer(model)
