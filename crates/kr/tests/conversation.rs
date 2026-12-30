@@ -503,6 +503,58 @@ async fn a_shell_without_marks_shows_its_screen() {
     .await;
 }
 
+/// Says where it serves, then prints more than is kept, and then nothing more.
+const SERVED: &str = r#"
+import http.server, socketserver, sys, threading, time
+at = ("127.0.0.1", int(sys.argv[1]))
+server = socketserver.TCPServer(at, http.server.SimpleHTTPRequestHandler)
+time.sleep(2)
+threading.Thread(target=server.serve_forever).start()
+print("http://127.0.0.1:%d/" % at[1])
+time.sleep(3)
+for number in range(100000):
+    print("request", number)
+open("said", "w").close()
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_no_phone_watched_is_whole_when_one_comes() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, talk, _watch) = start(&mut machine).await;
+    let work = machine.home.join("work");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    std::fs::write(work.join("served.py"), SERVED).unwrap();
+    let line = format!("python3 -u served.py {port}");
+    shell.say(&line, Vec::new());
+    wait("the command", || {
+        let ran = |item: &Item| matches!(&item.what, What::Ran { title, .. } if *title == line);
+        shell.items().iter().any(ran).then_some(())
+    })
+    .await;
+
+    // The phone leaves the session before the command prints, and is gone well after it has.
+    drop(talk);
+    wait("all of it printed", || work.join("said").exists().then_some(())).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let back = Arc::new(Phone::default());
+    let (name, session) = (shell.machine.clone(), shell.session.clone());
+    let _back = shell.core.watch_conversation(name, session, back.clone());
+    wait("the newest line and the link", || {
+        let items: Vec<Item> = back.items.lock().unwrap().values().cloned().collect();
+        let newest = items.iter().any(|item| match &item.what {
+            What::Ran { output, .. } => plain(output).contains("request 99999"),
+            _ => false,
+        });
+        let link = items
+            .iter()
+            .any(|item| matches!(item.what, What::Link { port: at, up: true, .. } if at == port));
+        (newest && link).then_some(())
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_follows_a_real_shell() {
     let mut machine = Machine::start();

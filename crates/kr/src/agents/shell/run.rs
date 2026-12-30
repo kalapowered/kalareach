@@ -3,14 +3,15 @@
 //! One command and its output, as the item in the conversation that it becomes.
 
 use super::links::Links;
-use crate::hub::Cx;
+use crate::hub::{Cx, now};
 use crate::term::Settler;
 use kr_wire::{RunState, What};
 use serde::{Deserialize, Serialize};
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::Notify;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep_until, timeout};
 
 /// The raw output kept for one command. The holder keeps the rest of the terminal.
 const KEEP: usize = 1 << 20;
@@ -22,8 +23,10 @@ const LINES: usize = 40;
 const PREVIEW_LINES: usize = 400;
 /// A command that ended sooner than this ran into something, or only printed an answer.
 const QUICK: u64 = 5000;
-/// The item changes at most this often while the command runs.
-const EVERY: Duration = Duration::from_millis(200);
+/// The item changes at most this often while the command runs: nobody reads faster.
+const EVERY: Duration = Duration::from_secs(1);
+/// The first output after a pause shows this soon, with what is printed along with it.
+const SOON: Duration = Duration::from_millis(200);
 /// After this long without output, a preview starts from scratch.
 const QUIET: Duration = Duration::from_secs(5);
 
@@ -100,8 +103,12 @@ pub struct Command {
     pub output: Output,
     /// What still comes is the shell's own.
     over: bool,
+    /// Bytes printed since the output was last searched for addresses.
+    fresh: usize,
+    /// When the newest output came, while the item doesn't have it yet.
+    unshown: Option<u64>,
     /// Reads the preview, and serves again the next time: making one is a row of memory for each
-    /// line of output, and five times a second that is more than the allocator of the static Linux
+    /// line of output, and every time anew that is more than the allocator of the static Linux
     /// program gives back.
     preview: Option<Settler>,
     state: RunState,
@@ -121,6 +128,9 @@ impl Command {
             interactive: false,
             asks: false,
             waits: false,
+            // What a restart kept may have an address that wasn't looked for yet.
+            fresh: output.raw.len(),
+            unshown: None,
             output,
             over: false,
             preview: None,
@@ -137,7 +147,26 @@ impl Command {
         self.agent && self.interactive && self.state != RunState::Failed && !quick
     }
 
+    /// Looks for addresses in what was printed since the last time, shown or not: a server says
+    /// where it is once and then goes on. It also reads again about as far back as the preview,
+    /// as a server may listen only a while after it has said where.
+    fn search(&mut self, cx: &Cx, links: &Links) {
+        if self.fresh == 0 || self.hidden() {
+            return;
+        }
+        let most = std::mem::take(&mut self.fresh) + PREVIEW;
+        let from = self.output.raw.len().saturating_sub(most);
+        links.look(cx, &String::from_utf8_lossy(&self.output.raw[from..]));
+    }
+
     fn put(&mut self, cx: &Cx, links: &Links) {
+        self.put_at(cx, links, now());
+    }
+
+    /// `at` is when it came to be as it is now said.
+    fn put_at(&mut self, cx: &Cx, links: &Links, at: u64) {
+        self.search(cx, links);
+        self.unshown = None;
         let (output, more) = match self.hidden() {
             true => (String::new(), false),
             false => {
@@ -149,9 +178,6 @@ impl Command {
                 settler.clear();
                 let end = self.output.last_lines(PREVIEW, PREVIEW_LINES);
                 settler.feed(end);
-                // Addresses are looked for in more than what shows: a server says where it is
-                // and then goes on.
-                links.look(cx, &settler.tail(usize::MAX).0);
                 let (output, above) = settler.tail(LINES);
                 (output, above || self.output.trimmed || end.len() < self.output.raw.len())
             }
@@ -164,7 +190,7 @@ impl Command {
             RunState::Running if self.interactive || self.asks || self.waits => RunState::Open,
             state => state,
         };
-        cx.put(
+        cx.put_at(
             self.id.clone(),
             What::Ran {
                 title: self.title.clone(),
@@ -176,6 +202,7 @@ impl Command {
                 took: self.took,
                 folder: self.folder.clone(),
             },
+            at,
         );
     }
 }
@@ -206,21 +233,50 @@ impl Run {
         let (weak, woken) = (Arc::downgrade(&shared), changed.clone());
         let (cx, links) = (cx.clone(), links.clone());
         tokio::spawn(async move {
+            let arrived = cx.arrived();
+            let mut comes = pin!(arrived.notified());
+            let mut looked: Option<Instant> = None;
             loop {
-                // A command that has stopped printing keeps no settler for its preview.
-                if timeout(QUIET, woken.notified()).await.is_err() {
-                    let Some(command) = weak.upgrade() else { break };
-                    lock(&command).preview = None;
-                    woken.notified().await;
+                let printed = async {
+                    // A command that has stopped printing keeps no settler for its preview.
+                    if timeout(QUIET, woken.notified()).await.is_err() {
+                        lock(&*weak.upgrade()?).preview = None;
+                        woken.notified().await;
+                    }
+                    let soon = Instant::now() + SOON;
+                    sleep_until(looked.map_or(soon, |looked| soon.max(looked + EVERY))).await;
+                    Some(())
+                };
+                tokio::select! {
+                    // Nothing when the command is gone.
+                    said = printed => if said.is_none() { break },
+                    // A phone that comes is told what is so now.
+                    () = &mut comes => {}
                 }
-                sleep(EVERY).await;
+                // Made before the look, so that a phone that comes in between is not missed.
+                comes.set(arrived.notified());
                 // Gone once the command has ended, and then the last word is said.
                 let Some(command) = weak.upgrade() else { break };
                 let mut command = lock(&command);
                 if command.state != RunState::Running {
                     break;
                 }
-                command.put(&cx, &links);
+                // A turn with nothing to do doesn't make the next output wait.
+                if command.fresh > 0 || command.unshown.is_some() {
+                    looked = Some(Instant::now());
+                }
+                // The preview is made only for a phone that shows the session: nobody else sees
+                // it, and laying it out costs more than everything else about a command.
+                let looked_at = cx.looked_at();
+                if !looked_at {
+                    command.preview = None;
+                }
+                match command.unshown {
+                    Some(at) if looked_at && !command.hidden() => {
+                        command.put_at(&cx, &links, at);
+                    }
+                    _ => command.search(&cx, &links),
+                }
             }
         });
         Run { shared, changed }
@@ -262,6 +318,8 @@ impl Run {
         }
         command.output.cols = cols;
         command.output.add(bytes);
+        command.fresh += bytes.len();
+        command.unshown = Some(now());
         if !command.hidden() {
             self.changed.notify_one();
         }
@@ -293,6 +351,9 @@ impl Run {
         };
         command.exit = exit;
         command.took = Some(command.since.elapsed().as_millis() as u64);
+        // Searched once more, also when nothing is new: a server that it left behind may listen
+        // by now.
+        command.fresh = command.fresh.max(1);
         command.put(cx, links);
         self.changed.notify_one();
         (command.id.clone(), command.output.clone())
