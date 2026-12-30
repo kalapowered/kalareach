@@ -1178,7 +1178,7 @@ def plain_says(r):
     keys(f"clear{THEN} codex --add-dir '{other}'", "Enter")
     wait("its box", lambda: "OpenAI Codex" in screen() and "›" in screen(), 60)
     wait("the keys that leave", lambda: r.button("codex/quit"), 30)
-    wait("Codex to be up", lambda: "gpt" in screen().rsplit("›", 1)[-1], 60)
+    wait("Codex to be up", lambda: " · " in screen().rsplit("›", 1)[-1], 60)
     r.say("Reply with exactly one word: QUINCE")
     wait("the reply", lambda: screen().count("QUINCE") >= 2, 90)
     # Its last word opens a list over the box, which Enter would pick from.
