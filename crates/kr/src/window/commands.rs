@@ -299,7 +299,21 @@ fn may_be_a_session() -> bool {
 #[cfg(windows)]
 pub fn inside() -> bool {
     let here = kr_hold::windows::console::mine();
-    holders().any(|mut holder| holder.info().is_ok_and(|info| here.contains(&info.shell)))
+    may_be_a_session(&here)
+        && holders().any(|mut holder| holder.info().is_ok_and(|info| here.contains(&info.shell)))
+}
+
+/// A holder starts the shell of its console itself, so one of those here then has a `kr` for its
+/// parent. Where none has, there is no holder to ask, and asking all of them takes longer with
+/// every session.
+#[cfg(windows)]
+fn may_be_a_session(here: &[u32]) -> bool {
+    let all = kr_hold::windows::console::processes();
+    // Not to be seen counts as yes.
+    all.is_empty()
+        || here.iter().filter_map(|id| all.get(id)).any(|(parent, _)| {
+            all.get(parent).is_some_and(|(_, name)| name.eq_ignore_ascii_case("kr.exe"))
+        })
 }
 
 /// How many sessions run, asked of their holders, for when there is no main process to ask.

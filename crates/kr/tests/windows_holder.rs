@@ -34,7 +34,9 @@ impl Session {
 
     /// Starts its holder as `kr` does, and says what the holder said.
     fn start(&self) -> String {
-        let env = std::env::vars_os().collect();
+        let mut env: Vec<_> = std::env::vars_os().collect();
+        // A `kr` that is run in the session looks for its holder here.
+        env.push(("KR_HOME".into(), self.home.clone().into()));
         let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap());
         let mut start = Start::new("test", self.socket.clone(), cmd, self.home.clone(), env);
         start.size = TermSize { cols: 80, rows: 25 };
@@ -167,6 +169,10 @@ fn a_session_runs_answers_and_ends() {
     let mut screen = Screen::attach(&session, "one");
     screen.type_in("set /a 1234*1000+5\r");
     screen.until("1234005");
+    // kr knows that this console is a session, so no second one is made in it.
+    let kr = env!("CARGO_BIN_EXE_kr");
+    screen.type_in(&format!("\"{kr}\" new --inside && set /a 77*1000+1\r"));
+    screen.until("77001");
 
     let info = session.wait_for("alone", |info| info.alone);
     assert_eq!(info.front, info.shell);
