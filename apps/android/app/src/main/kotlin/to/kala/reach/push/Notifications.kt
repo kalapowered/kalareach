@@ -171,13 +171,15 @@ object Notifications {
         }
     }
 
-    /** A computer or a phone joined the account. No names: our server has them, a push doesn't. */
-    /** [kind] is "machine", "phone" or "nobody"; [name] is that of a new phone. */
+    /**
+     * Something happened on the account. [kind] is "machine" (a computer joined), "phone" (a new phone
+     * did, and [name] is its name) or "nobody" (everybody was signed out).
+     */
     fun joined(context: Context, kind: String, name: String?, push: String) {
         channels(context)
         val intent = Intent(context, MainActivity::class.java)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            .setData(Uri.Builder().scheme("kr").authority("account").build())
+            .setData(Uri.Builder().scheme("kr").authority("account").appendPath(kind).build())
             .putExtra(MainActivity.OPEN_ACCOUNT, true)
             .putExtra(MainActivity.OPEN_NEW_PHONE, kind == "phone")
         val open = PendingIntent.getActivity(
@@ -189,7 +191,7 @@ object Notifications {
                 when {
                     kind == "machine" -> context.getString(R.string.computer_joined)
                     kind == "nobody" -> context.getString(R.string.signed_everybody_out)
-                    name != null -> context.getString(R.string.phone_wants_in, name)
+                    name != null -> context.getString(R.string.wants_in, name)
                     else -> context.getString(R.string.phone_joined)
                 },
             )

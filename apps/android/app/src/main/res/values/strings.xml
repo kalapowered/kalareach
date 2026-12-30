@@ -333,7 +333,7 @@
     <string name="delete_account_note">Our server forgets your address and your devices. What you added keeps working.</string>
     <string name="email_address">Email address</string>
     <string name="is_added">%1$s is added</string>
-    <string name="let_this_phone_in">Let this phone in from another phone</string>
+    <string name="let_this_phone_in">Ask your other phone to add this one</string>
     <string name="mailed_to">We sent a code to %1$s</string>
     <string name="no_computers_yet">None yet. Type kr sign-in on your computer.</string>
     <string name="not_added">Not added</string>
@@ -379,6 +379,9 @@
     <string name="everybody_out">Everybody is signed out</string>
     <string name="everybody_out_note">Change your email password, then sign in again.</string>
     <string name="wait_minutes">Wait a few minutes</string>
-    <string name="phone_wants_in">%1$s wants into your account</string>
     <string name="signed_everybody_out">Everybody was signed out of your account. Change your email password.</string>
+    <string name="nothing_used">Nothing from that phone is used</string>
+    <string name="signs_out_later">Everybody is signed out as soon as this phone can reach KalaReach. Change your email password.</string>
+    <string name="remove_from_account">Remove it from your account</string>
+    <string name="not_you_change_password">Nothing was let in. If you didn\'t just sign in on another phone, somebody can read your email: change its password.</string>
 </resources>

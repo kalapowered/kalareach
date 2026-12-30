@@ -154,14 +154,32 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
 
     override fun waitToBeAdded(listener: JoinListener) = compare(null, listener)
 
-    /** Shows three numbers, and says yes a moment after one is tapped. */
+    override fun confirmLetIn() = nowAccount(account.copy(letIn = null))
+
+    override suspend fun rejectLetIn() = signOut()
+
+    /**
+     * Shows numbers, three for a computer and six for a new phone, and says yes a moment after one is
+     * tapped. A phone that waits shows one, and is let in a moment later.
+     */
     private fun compare(device: String?, listener: JoinListener): Joining {
         val computer = account.devices.any { it.id == device && it.computer }
         val name = account.devices.firstOrNull { it.id == device }?.name ?: "Riley’s iPad"
         var stopped = false
+        val three = listOf("408 113", "271 828", "930 562")
+        val numbers = if (computer) three else three + listOf("117 394", "605 248", "852 076")
         later { listener.step(JoinStep.Connecting) }
-        later(700) { if (!stopped) listener.step(JoinStep.Pick(listOf("408 113", "271 828", "930 562"))) }
+        later(700) {
+            if (!stopped) listener.step(if (device == null) JoinStep.Show("408 113") else JoinStep.Pick(numbers))
+        }
+        if (device == null) later(3_200) {
+            if (stopped) return@later
+            nowAccount(account.copy(letIn = "Riley’s iPad"))
+            listener.step(JoinStep.Done("Riley’s iPad"))
+        }
         return object : Joining(NoHandle) {
+            override fun notMe() = listener.step(JoinStep.Failed("Nothing was let in.", again = false))
+
             override fun pick(number: String) {
                 listener.step(if (computer) JoinStep.Digits("47") else JoinStep.Confirming)
                 later(if (computer) 3_000 else 1_000) {

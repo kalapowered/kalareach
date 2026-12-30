@@ -187,6 +187,16 @@ fun AccountScreen(model: AppModel) {
             } else {
                 item { PlainRow { TitleAndNote(address, stringResource(R.string.signed_in_as)) } }
                 stillToHear()
+                if (account.signingOut) {
+                    item {
+                        Text(
+                            stringResource(R.string.signs_out_later),
+                            Modifier.padding(horizontal = Space.page, vertical = Space.s),
+                            style = Type.body, color = p.inkSecond,
+                        )
+                    }
+                    return@LazyColumn
+                }
                 val computers = account.devices.filter { it.computer }
                 item { SectionLabel(stringResource(R.string.computers)) }
                 if (computers.isEmpty()) {

@@ -59,8 +59,8 @@ import uniffi.kr_core.JoinStep
 import uniffi.kr_core.Joining
 import uniffi.kr_core.Trouble
 
-/** How the closing screen of a new phone was answered. */
-private enum class Answer { Done, NotMe }
+/** How the closing screen of a new phone was answered. SigningOut: our server has yet to hear it. */
+private enum class Answer { Done, NotMe, SigningOut }
 
 @Composable
 fun JoinSheet(model: AppModel, request: JoinRequest) {
@@ -71,7 +71,10 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
     var tapped by remember(request) { mutableStateOf(false) }
     var answer by remember(request) { mutableStateOf<Answer?>(null) }
     var answering by remember(request) { mutableStateOf(false) }
+    // "Not me" was tapped about a new phone, which is still on the account.
+    var turnedAway by remember(request) { mutableStateOf(false) }
     var problem by remember(request) { mutableStateOf<String?>(null) }
+    var asked by remember(request) { mutableStateOf(false) }
     val newPhone = request.kind == JoinKind.Waiting || request.kind == JoinKind.LetIn
     // The other phone's name, while the closing screen waits for its answer.
     val letIn = if (newPhone) model.account.letIn else null
@@ -98,15 +101,26 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
 
     fun reject() {
         answering = true
+        model.scope.launch {
+            answer = try {
+                model.core.rejectLetIn()
+                Answer.NotMe
+            } catch (e: Trouble) {
+                Answer.SigningOut
+            }
+            answering = false
+        }
+    }
+
+    fun remove(device: String) {
         problem = null
         model.scope.launch {
             try {
-                model.core.rejectLetIn()
-                answer = Answer.NotMe
+                model.core.removeDevice(device)
+                close()
             } catch (e: Trouble) {
                 problem = model.words(e)
             }
-            answering = false
         }
     }
 
@@ -116,6 +130,7 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
     }
 
     LaunchedEffect(request) {
+        if (request.kind == JoinKind.LetIn && model.account.letIn == null) return@LaunchedEffect close()
         // A computer that rose by itself asks first; a new phone is asked about with its numbers up.
         if (request.asksFirst || request.kind == JoinKind.LetIn) return@LaunchedEffect
         // Made again by the system, the screen has lost its comparison, and the computer gives one
@@ -139,6 +154,10 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
             delay(2_200)
             close()
         }
+    }
+    // Gone without an answer here: this phone was signed out meanwhile, or the other one removed.
+    LaunchedEffect(letIn) {
+        if (letIn != null) asked = true else if (asked && answer == null && !answering) close()
     }
     LaunchedEffect(answer) {
         if (answer == Answer.Done) {
@@ -168,10 +187,13 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
                 Title(stringResource(R.string.everybody_out))
                 Note(stringResource(R.string.everybody_out_note))
                 Plain(stringResource(R.string.close), ::close)
+            } else if (answered == Answer.SigningOut) {
+                Title(stringResource(R.string.nothing_used))
+                Note(stringResource(R.string.signs_out_later))
+                Plain(stringResource(R.string.close), ::close)
             } else if (letIn != null) {
                 // Says what the person has just done on the other phone: its name could be a lie.
                 Title(stringResource(R.string.you_let_in, letIn))
-                problem?.let { Text(it, style = Type.secondary, color = kala.danger, textAlign = TextAlign.Center) }
                 val done = remember { Still() }
                 KalaButton(
                     stringResource(R.string.done),
@@ -194,19 +216,24 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
                     kind = ButtonKind.Plain, enabled = !answering,
                 )
             } else if (kind is JoinKind.NewPhone) {
+                val strange = stringResource(R.string.not_you_change_password)
                 NewPhone(
                     kind.device.name, step, tapped,
                     pick = { tapped = true; joining?.pick(it) },
                     notMe = {
                         tapped = true
+                        turnedAway = true
                         model.decline(kind.device.id)
                         joining?.notMe()
                     },
                     tryAgain = ::start,
                     turnAway = {
+                        turnedAway = true
                         model.decline(kind.device.id)
-                        close()
+                        step = JoinStep.Failed(strange, again = false)
                     },
+                    remove = if (turnedAway) ({ remove(kind.device.id) }) else null,
+                    problem = problem,
                     close = ::close,
                 )
             } else {
@@ -290,6 +317,9 @@ private fun NewPhone(
     notMe: () -> Unit,
     tryAgain: () -> Unit,
     turnAway: () -> Unit,
+    /** Takes the phone off the account, once it was turned away. */
+    remove: (() -> Unit)?,
+    problem: String?,
     close: () -> Unit,
 ) {
     when (step) {
@@ -327,7 +357,13 @@ private fun NewPhone(
         is JoinStep.Failed -> {
             Title(stringResource(R.string.not_let_in))
             Note(step.text)
-            if (step.again) {
+            if (remove != null) {
+                problem?.let { Text(it, style = Type.secondary, color = kala.danger, textAlign = TextAlign.Center) }
+                KalaButton(
+                    stringResource(R.string.remove_from_account), remove,
+                    Modifier.fillMaxWidth().testTag("remove-phone"),
+                )
+            } else if (step.again) {
                 Primary(stringResource(R.string.try_again), tryAgain)
                 Plain(stringResource(R.string.not_me), turnAway)
             }
