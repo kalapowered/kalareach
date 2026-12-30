@@ -340,8 +340,8 @@ fi
 
 say "Checking that no folder of a build machine is in them"
 for program in "$out"/bin/*; do
-    # All of it is read: a reader that stops early would fail the pipe, and that would pass.
-    found=$(strings -a "$program" | grep -E "/Users/|/Volumes/|/home/|\\\\Users\\\\|$BUILD_DIR" || true)
+    # All of it is read: a reader that stops early would fail the pipe. grep says 1 if there is none.
+    found=$(strings -a "$program" | { grep -E "/Users/|/Volumes/|/home/|\\\\Users\\\\|$BUILD_DIR" || [ $? = 1 ]; })
     [ -z "$found" ] || die "$(basename "$program") has a build folder in it: $(head -3 <<<"$found")"
 done
 
@@ -378,7 +378,7 @@ done
 run_folder=$(mktemp -d /private/tmp/kr-release.XXXXXX)
 for cpu in aarch64 x86_64; do
     arch=$([ "$cpu" = aarch64 ] && echo arm64 || echo x86_64)
-    arch -"$arch" /usr/bin/true 2>/dev/null || continue
+    arch -"$arch" /usr/bin/true 2>/dev/null || die "this Mac can't run $arch programs: they need Rosetta"
     # A name for each: macOS keeps what it knows of a program that ran, by its file.
     cp "$out/bin/macos-$cpu" "$run_folder/kr-$cpu"
     [ "$(HOME=$run_folder KR_HOME=$run_folder/home "$run_folder/kr-$cpu" --version)" = "kr $version" ] ||
@@ -425,12 +425,15 @@ for program in "$out"/bin/*; do
     system=$(basename "$program")
     packed=$out/dl/$version/kr-$system.gz
     gzip -9 -n -c "$program" >"$packed"
+    # Each on a line of its own, so that nothing is signed without one of them.
     size=$(wc -c <"$packed" | tr -d ' ')
+    unpacked=$(wc -c <"$program" | tr -d ' ')
+    sum=$(sha256 "$packed")
     [ "$size" -lt 10000000 ] || die "$system is $size bytes to download, over 10 MB"
-    files=$(jq -c --arg system "$system" --arg path "$version/kr-$system.gz" --arg sha256 "$(sha256 "$packed")" \
-        --argjson size "$size" --argjson unpacked "$(wc -c <"$program" | tr -d ' ')" \
+    files=$(jq -c --arg system "$system" --arg path "$version/kr-$system.gz" --arg sha256 "$sum" \
+        --argjson size "$size" --argjson unpacked "$unpacked" \
         '.[$system] = {path: $path, sha256: $sha256, size: $size, unpacked: $unpacked}' <<<"$files")
-    printf '  %-16s %s bytes, %s unpacked\n' "$system" "$size" "$(wc -c <"$program" | tr -d ' ')"
+    printf '  %-16s %s bytes, %s unpacked\n' "$system" "$size" "$unpacked"
 done
 # Which plugins are in it, for whoever wants to build them again.
 their_sums=$(jq -Rn --arg commit "$plugins_commit" --argjson serial "$plugins_serial" \
