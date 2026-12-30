@@ -183,7 +183,7 @@ object FakeData {
                     "codex", "Codex", "codex", "$HOME/work/api", SessionState.Working(ago(12 * 60)),
                     "Rewriting the retry logic", SessionKind.AGENT, canQueue = true,
                 ),
-                session("shell", "zsh", null, "$HOME/work/shop", SessionState.Idle, kind = SessionKind.SHELL),
+                session("shell", "", null, "$HOME/work/shop", SessionState.Idle, kind = SessionKind.SHELL),
             ),
             listOf(migration()), apps,
         ),
@@ -203,7 +203,7 @@ object FakeData {
         ),
         MachineCard(
             machine("air", "MacBook Air"), MachineLink.Away(ago(2 * 3600)),
-            listOf(session("old", "zsh", null, HOME, SessionState.Idle, kind = SessionKind.SHELL)),
+            listOf(session("old", "", null, HOME, SessionState.Idle, kind = SessionKind.SHELL)),
             emptyList(), apps,
         ),
     )
@@ -297,7 +297,7 @@ object FakeData {
                     }
                     val agent = n % 4 == 0
                     session(
-                        "m$n", if (agent) "Claude Code" else "zsh", if (agent) "claude" else null, folder, state,
+                        "m$n", if (agent) "Claude Code" else "", if (agent) "claude" else null, folder, state,
                         if (n % 5 == 0) "Running 312 tests" else "", if (agent) SessionKind.AGENT else SessionKind.SHELL,
                     )
                 }

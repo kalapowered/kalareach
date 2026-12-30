@@ -418,7 +418,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         if (app == "held") return held(machine, session, command, value)
         if (app == "start") {
             val started = command.substringAfter('/')
-            val name = mapOf("claude" to "Claude Code", "codex" to "Codex", "nano" to "nano", "docker" to "zsh")[started] ?: started
+            val name = mapOf("claude" to "Claude Code", "codex" to "Codex", "nano" to "nano", "docker" to "")[started] ?: started
             session(machine, session) {
                 it.copy(
                     title = name, app = started.takeIf { s -> s != "docker" }, commands = FakeData.commands(started),
@@ -436,7 +436,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         val name = when (app) {
             "claude" -> "Claude Code"
             "codex" -> "Codex"
-            null -> "zsh"
+            null -> ""
             else -> app
         }
         val card = cards.first { it.machine.id == machine }
