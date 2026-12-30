@@ -14,10 +14,11 @@
 #   back       the same, but the new one fails on trial and the published one returns
 #   handover   the new kr is killed over and over, while a phone hands things to every program
 #
-# and $SYSTEMS on what: ubuntu and fedora by default. It builds everything on $BUILD_HOST and runs it
-# in containers there. That kr trusts only a key that is made for this run. Where $SIGNED names a
-# folder on $BUILD_HOST with a version that a release key signed, as update-from-published.sh takes it,
-# the published program itself updates to that one. It needs $KR_RELEASE_CONFIG, see release.sh.
+# and $SYSTEMS on what: ubuntu and fedora by default. The plugins are those that the commit names, or
+# $PLUGINS, a folder with their sources. It builds everything on $BUILD_HOST and runs it in containers
+# there. That kr trusts only a key that is made for this run. Where $SIGNED names a folder on
+# $BUILD_HOST with a version that a release key signed, as update-from-published.sh takes it, the
+# published program itself updates to that one. It needs $KR_RELEASE_CONFIG, see release.sh.
 
 set -euo pipefail
 
@@ -29,7 +30,7 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 . "$repo/release/linux.sh"
 # shellcheck source=/dev/null
 . "${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}"
-: "${BUILD_HOST:?}" "${BUILD_DIR:?}" "${ZIG:?}"
+: "${BUILD_HOST:?}" "${BUILD_DIR:?}" "${ZIG:?}" "${WORK:?}"
 
 remote=$BUILD_DIR/open-work
 series=$(git -C "$repo" show "$commit:Cargo.toml" | sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"$/\1/p' | head -1)
@@ -46,6 +47,14 @@ for each in "old $published" "new $commit"; do
     # shellcheck disable=SC2029
     git -C "$repo" archive "$of" | ssh "$BUILD_HOST" "mkdir '$remote/src/$name' && tar -xm -C '$remote/src/$name'"
 done
+# shellcheck disable=SC2029
+if [ -n "${PLUGINS:-}" ]; then
+    COPYFILE_DISABLE=1 tar --no-xattrs --exclude ./target -C "$PLUGINS" -cf - .
+else
+    # shellcheck source=release/plugins-pinned.sh
+    . "$repo/release/plugins-pinned.sh"
+    git -C "$plugins" archive "$plugins_commit"
+fi | ssh "$BUILD_HOST" "mkdir '$remote/src/plugins' && tar -xm -C '$remote/src/plugins'"
 apps=
 for app in "$@"; do
     app=$(git -C "$repo" rev-parse --short=9 "$app")
@@ -75,10 +84,8 @@ assert found == 1
 open(sys.argv[1], "w").write(text)
 PY
 done
-# The plugins are in the tree, or where it says that they are.
-plugins=src/new/plugins
-CARGO_TARGET_DIR=\$PWD/target/modules sh "\$plugins/build.sh" "\$PWD/modules" >modules.log 2>&1 || { tail -30 modules.log; exit 1; }
-cp "\$plugins"/programs/*.toml modules/
+CARGO_TARGET_DIR=\$PWD/target/modules sh src/plugins/build.sh "\$PWD/modules" >modules.log 2>&1 || { tail -30 modules.log; exit 1; }
+cp src/plugins/programs/*.toml modules/
 echo 1 >modules/SERIAL
 # The new one is built as for a release, however long that takes. A target folder for each tree: cargo
 # gives a crate one file name in all of them.
@@ -109,7 +116,7 @@ for app in $apps; do
     fi
     ln "phones/\$app" "given/phones/\$app"
 done
-CARGO_TARGET_DIR=\$PWD/target/agents cargo build --quiet --locked --manifest-path "\$plugins/Cargo.toml" -p kr-test-agents
+CARGO_TARGET_DIR=\$PWD/target/agents cargo build --quiet --locked --manifest-path src/plugins/Cargo.toml -p kr-test-agents
 cp target/agents/debug/claude target/agents/debug/codex target/agents/debug/model given/agents/
 [ -x opencode/opencode ] || bash src/new/scripts/ci-opencode.sh "\$PWD/opencode" >/dev/null
 cp opencode/opencode given/agents/
