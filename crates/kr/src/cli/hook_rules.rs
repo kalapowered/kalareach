@@ -51,6 +51,21 @@ pub fn read(rules: &Hooks, id: &str, event: &Value, since: u64) -> Option<(Step,
     Some((step, hook))
 }
 
+/// A question goes on to wait while an update is taken back, and is asked again there. A version from
+/// before plugins reads in the event itself since when it waits, and of one that comes from a pane
+/// also which process asks: without that it leaves it to the desk.
+// Remove this once no computer can go back to a version from before plugins any more.
+pub fn say_as_before(event: &mut Value, about: &Hook, panes_of: Option<&str>) {
+    if !event.is_object() {
+        return;
+    }
+    event["kr_asked"] = about.since.into();
+    if let Some(panes) = panes_of.filter(|_| about.pid != 0) {
+        event["kr_pid"] = about.pid.to_string().into();
+        event["kr_panes_of"] = panes.into();
+    }
+}
+
 fn fits(fixed: &Fixed, name: &str, event: &Value) -> bool {
     let field = |(field, like): (&String, &String)| {
         event[field].as_str().is_some_and(|text| is_like(text, like))
@@ -118,5 +133,18 @@ mod tests {
             let (step, _) = read(json!({"event": "Call", "tool": tool}));
             assert!(matches!(step, Step::Pass { then, .. } if then.is_some() == refused));
         }
+    }
+
+    #[test]
+    fn a_question_also_says_what_a_version_from_before_plugins_reads() {
+        let (id, name) = ("1".to_owned(), "Ask".to_owned());
+        let about = Hook { id, name, pid: 77, env: Default::default(), since: 5, waits: true };
+        let mut event = json!({"tool": "Bash"});
+        say_as_before(&mut event, &about, None);
+        // In front it is known by what is in front.
+        assert_eq!(event, json!({"tool": "Bash", "kr_asked": 5}));
+        say_as_before(&mut event, &about, Some("tmux"));
+        let pane = json!({"tool": "Bash", "kr_asked": 5, "kr_pid": "77", "kr_panes_of": "tmux"});
+        assert_eq!(event, pane);
     }
 }
