@@ -361,3 +361,21 @@ pub fn same_variable(one: &OsStr, other: &str) -> bool {
 pub fn plain(text: &str) -> bool {
     text.chars().all(|c| c.is_ascii_alphanumeric() || "/._+-".contains(c))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Shell;
+
+    #[test]
+    fn a_shell_says_which_questions_are_read_as_a_line() {
+        let line = |shell: &str, question: &str| {
+            let shell = Shell::called(shell).expect("a shell");
+            shell.facts().answers_with_enter.include(question)
+        };
+        assert!(line("cmd", "Go on (y/n)?"));
+        assert!(line("cmd", "Terminate batch job (Y/N)?"));
+        assert!(!line("cmd", "Go on (y/n) [Y,N]?"));
+        assert!(!line("cmd", "What is your name?"));
+        assert!(!line("pwsh", "Go on (y/n)?"));
+    }
+}
