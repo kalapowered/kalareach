@@ -92,15 +92,18 @@ fn line(seen: &Seen) -> Option<Asked> {
     while start > 0 && seen.wraps.contains(&(start as u32 - 1)) {
         start -= 1;
     }
-    let mut text = String::new();
-    for (row, part) in seen.rows[start..=at].iter().enumerate() {
-        text.push_str(part);
-        // A space at the end of a row that goes on isn't part of the row's text.
-        if start + row < at && part.chars().count() < seen.cols {
-            text.push(' ');
-        }
-    }
-    let text = text.trim();
+    // Windows lists its answers as "[Y] Yes  [N] No:", under the question and often over two rows
+    // that the screen doesn't know to be one line.
+    let list = (at.saturating_sub(3)..=at)
+        .find(|&row| seen.rows[row].split_whitespace().next().and_then(letter).is_some())
+        .filter(|&first| seen.rows[first..=at].iter().all(|row| !row.trim().is_empty()))
+        .map(|first| (first, joined(seen, first, at)))
+        .filter(|(_, text)| !lettered(text).is_empty());
+    let (text, question) = match list {
+        Some((first, text)) => (text, Some(asked_over(&seen.rows[..first]))),
+        None => (joined(seen, start, at), None),
+    };
+    let text = text.as_str();
     let named = choices(text);
     // A program that edits lines as a shell does shows its own prompt, and what is half typed
     // there is nobody's question. One that names its answers is not such a prompt.
@@ -109,7 +112,7 @@ fn line(seen: &Seen) -> Option<Asked> {
     }
     let gap = column - seen.end;
     let enter = |text: &str| Asked {
-        text: headline(text),
+        text: question.clone().unwrap_or_else(|| headline(text)),
         keys: vec!["enter".to_owned()],
         ..Asked::default()
     };
@@ -162,7 +165,7 @@ fn line(seen: &Seen) -> Option<Asked> {
         choices = vec!["y".to_owned(), "n".to_owned()];
     }
     let unsure = last == ':' && choices.is_empty();
-    let text = headline(text);
+    let text = question.unwrap_or_else(|| headline(text));
     // "#?" and ">" say nothing to somebody who doesn't see the screen.
     let text = match text.chars().any(char::is_alphabetic) {
         true => text,
@@ -173,6 +176,26 @@ fn line(seen: &Seen) -> Option<Asked> {
     keys.push("enter".to_owned());
     let whole = seen.modes.is_some_and(|modes| modes.lines && modes.echo);
     Some(Asked { text, keys, typed: choices, enter: whole, above: false, unsure })
+}
+
+/// The text of the rows of one line.
+fn joined(seen: &Seen, from: usize, to: usize) -> String {
+    let mut text = String::new();
+    for (row, part) in seen.rows[from..=to].iter().enumerate() {
+        text.push_str(part);
+        // A space at the end of a row that goes on isn't part of the row's text.
+        if from + row < to && part.chars().count() < seen.cols {
+            text.push(' ');
+        }
+    }
+    text.trim().to_owned()
+}
+
+/// The question over a list of answers: the nearest line that ends in "?", else the one right above.
+fn asked_over(above: &[String]) -> String {
+    let near = || above.iter().rev().take(6).take_while(|row| !row.trim().is_empty());
+    let found = near().find(|row| row.trim_end().ends_with('?')).or_else(|| near().next());
+    found.map_or_else(|| "Choose an answer".to_owned(), |row| row.trim().to_owned())
 }
 
 /// The cursor stands under the line that asks: "Press Enter to continue", or "Go on? (y/n)" with
@@ -209,7 +232,9 @@ fn answered(text: &str) -> Option<&str> {
 /// about its keys behind it.
 fn headline(text: &str) -> String {
     let mut text = text.trim_start_matches(['?', '◆', ' ']);
-    for behind in ["  [", " › ", " » "] {
+    // What starts with "[" is a list of answers, with nothing to cut behind it.
+    let hint = if text.starts_with('[') { "" } else { "  [" };
+    for behind in [hint, " › ", " » "].into_iter().filter(|behind| !behind.is_empty()) {
         text = text.split(behind).next().unwrap_or(text);
     }
     text.trim_end().to_owned()
@@ -266,8 +291,33 @@ fn bracket(text: &str) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-/// The answers that the question names itself: "[Y/n]", "(yes/no)", "[y,n,q,/,?]", "y/n".
+/// The letter of "[Y]" or "[?]".
+fn letter(word: &str) -> Option<String> {
+    match word.as_bytes() {
+        [b'[', letter, b']'] if letter.is_ascii_alphabetic() || *letter == b'?' => {
+            Some(char::from(letter.to_ascii_lowercase()).to_string())
+        }
+        _ => None,
+    }
+}
+
+/// The answers of a line that starts with them: "[Y] Yes  [N] No".
+fn lettered(text: &str) -> Vec<String> {
+    let mut words = text.split_whitespace().map(letter).peekable();
+    if words.peek().is_none_or(Option::is_none) {
+        return Vec::new();
+    }
+    let letters: Vec<String> = words.flatten().collect();
+    if letters.len() > 1 { letters } else { Vec::new() }
+}
+
+/// The answers that the question names itself: "[Y/n]", "(yes/no)", "[y,n,q,/,?]", "y/n", or a
+/// list of them, "[Y] Yes  [N] No".
 fn choices(text: &str) -> Vec<String> {
+    let listed = lettered(text);
+    if !listed.is_empty() {
+        return listed;
+    }
     let bare = text.split_whitespace().next_back().map(|word| word.trim_end_matches([':', '?']));
     let inside = match bare {
         Some(word) if ["y/n", "yes/no"].iter().any(|pair| word.eq_ignore_ascii_case(pair)) => word,
@@ -461,6 +511,29 @@ mod tests {
         assert_eq!(pressed.expect("asks").keys, ["enter"]);
         assert!(see("description:", 1, WHOLE).expect("asks").unsure);
         assert!(!see("version: (1.0.0)", 1, WHOLE).expect("asks").unsure);
+    }
+
+    #[test]
+    fn a_list_of_answers_is_asked_with_the_question_over_it() {
+        let question = "Are you sure you want to perform this action?";
+        let above = format!("Confirm\n{question}\nPerforming the operation \"Remove File\".\n");
+        let one = "[Y] Yes  [A] Yes to All  [N] No  [L] No to All  [S] Suspend  [?] Help \
+                   (default is \"Y\"):";
+        // The same on a screen too narrow for one row.
+        let two = one.replace("  [S]", "\n[S]");
+        for list in [one, two.as_str()] {
+            let asked = see(&format!("{above}{list}"), 1, WHOLE).expect("asks");
+            assert_eq!(asked.text, question);
+            assert_eq!(asked.keys, ["y", "a", "n", "l", "s", "?", "enter"]);
+        }
+        let terms = "Do you agree to all the source agreements terms?";
+        let asked = see(&format!("{terms}\n[Y] Yes  [N] No:"), 1, WHOLE).expect("asks");
+        assert_eq!(
+            (asked.text.as_str(), asked.keys),
+            (terms, vec!["y".into(), "n".into(), "enter".into()])
+        );
+        let typed = see(&format!("{terms}\n[Y] Yes  [N] No: y"), 0, WHOLE).expect("asks");
+        assert_eq!((typed.text.as_str(), typed.keys), (terms, vec!["enter".into()]));
     }
 
     #[test]
