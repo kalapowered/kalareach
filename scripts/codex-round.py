@@ -890,7 +890,9 @@ def card(r, says, seconds=30):
 
     ask = wait(f"the card: {says}", open_card, seconds)
     what = ask["what"]
-    assert what["rows"] and "enter" in what["keys"] and "esc" in what["keys"], what
+    # The way to sign in is picked by its number.
+    needed = {"1", "2", "3"} if says == "sign in" else {"enter", "esc"}
+    assert what["rows"] and needed <= set(what["keys"]), what
     assert r.session()["state"]["is"] == "needs_you"
     return ask
 
