@@ -35,8 +35,9 @@ pub struct Missing {
 
 /// Whether Codex's sandbox isn't set up, on Windows, for a conversation that would use one.
 pub async fn missing(shared: &Shared, settings: &Value, folder: &str) -> Option<Missing> {
-    // A person who took the sandbox away chose so.
-    if !cfg!(windows) || settings["sandbox"]["type"] == "dangerFullAccess" {
+    // A person who took the sandbox away chose so. A later change arrives as "sandboxPolicy".
+    let now = settings["sandboxPolicy"]["type"].as_str().or(settings["sandbox"]["type"].as_str());
+    if !cfg!(windows) || now == Some("dangerFullAccess") {
         return None;
     }
     let ready = shared.call("windowsSandbox/readiness", Value::Null).await.ok()?;
@@ -64,7 +65,8 @@ pub fn explanation(missing: Missing) -> String {
     };
     format!(
         "Codex asks before every change until its sandbox is set up. {way} Codex can then change \
-         project files without asking, also in later conversations at this computer."
+         project files and run commands in the sandbox without asking, also in later \
+         conversations at this computer."
     )
 }
 
