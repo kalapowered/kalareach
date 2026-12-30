@@ -37,7 +37,8 @@ impl Home {
     fn kr(&self, args: &[&str]) -> Command {
         let mut command = Command::new(KR);
         command.args(args).env("KR_HOME", &self.0).env("SHELL", "/bin/sh").env("ENV", "/dev/null");
-        command.env_remove("KR_SESSION").env_remove("KR_TTY");
+        // `kr new` leaves a terminal alone that can't draw, as the one of a check that runs over ssh.
+        command.env("TERM", "xterm").env_remove("KR_SESSION").env_remove("KR_TTY");
         command
     }
 
