@@ -12,6 +12,7 @@ struct JoinSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.dynamicTypeSize) private var type
     @State private var joining: Joining?
     @State private var step: JoinStep?
     /// Which try this is, so that a late word of an earlier one is not shown.
@@ -134,7 +135,8 @@ struct JoinSheet: View {
             note("It can then open terminals on your computers.")
             if case .pick(let numbers) = step {
                 note("Tap the number it shows.")
-                choices(numbers, columns: 2)
+                // Two side by side don't fit in large text: a number must be seen whole.
+                choices(numbers, columns: type.isAccessibilitySize ? 1 : 2)
             } else {
                 ProgressView().controlSize(.large)
             }

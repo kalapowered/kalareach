@@ -311,7 +311,11 @@ class Screens: XCTestCase {
     func testNewPhoneNotMe() {
         open("new-phone")
         XCTAssertTrue(exists("number", timeout: 10))
+        // It takes no taps right after it moved, so it is brought up in large text before the tap.
+        let turnAway = app.buttons["not-me"]
+        for _ in 0..<4 where !turnAway.isHittable { app.swipeUp() }
         Thread.sleep(forTimeInterval: 1.4)
+        shot("57-account-not-me-numbers")
         tap("not-me")
         XCTAssertTrue(exists("remove-phone"))
         shot("57-account-not-me")
