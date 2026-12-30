@@ -18,6 +18,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 kr-brand.workspace = true
 kr-hold.workspace = true
 kr-net = { workspace = true, features = ["portmapper"] }
+kr-plugin-api.workspace = true
 kr-vt.workspace = true
 kr-wire.workspace = true
 qrcodegen = "1.8"

@@ -503,7 +503,7 @@ fn line(id: String, message: &Queued) -> Line {
 fn show(cx: &Cx, line: &Line) {
     let files = line.files.iter().map(|path| file_ref(path)).collect();
     let (text, send) = (line.text.clone(), json!(line.files));
-    let message = Queued { conversation: SHELL_LINES.to_owned(), text, files, send };
+    let message = Queued { conversation: SHELL_LINES.to_owned(), text, files, send, sent: false };
     cx.put(line.id.clone(), message.row(true, false));
     cx.queue(&line.id, message);
 }

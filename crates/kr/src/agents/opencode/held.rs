@@ -40,7 +40,7 @@ pub async fn hold(cx: Cx, api: Api, shared: Arc<Shared>, session: String, ids: V
         let files = super::items::files(payload);
         let text = payload["text"].as_str().unwrap_or_default().to_owned();
         let send = self::body(&waiting["id"], payload);
-        cx.queue(&id, Queued { conversation: session.clone(), text, files, send });
+        cx.queue(&id, Queued { conversation: session.clone(), text, files, send, sent: false });
         // Told before: the event that says it is gone may be here before the answer.
         shared.state().taking.insert(id.clone(), false);
         match api.delete(&format!("{path}/{id}")).await {

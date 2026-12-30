@@ -1592,7 +1592,7 @@ impl Follow {
                     let (text, paths) = entry.phone.unwrap_or_else(|| (text.clone(), Vec::new()));
                     let files = paths.iter().map(|path| file_ref(path)).collect();
                     let send = json!({ "files": paths });
-                    let message = Queued { conversation, text, files, send };
+                    let message = Queued { conversation, text, files, send, sent: false };
                     what = message.row(true, false);
                     self.cx.queue(&entry.id, message);
                 }

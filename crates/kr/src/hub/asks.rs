@@ -50,7 +50,7 @@ pub struct Reply {
 enum Told {
     Taken,
     Unsure,
-    Refused(&'static str),
+    Refused(String),
 }
 
 impl Reply {
@@ -65,8 +65,8 @@ impl Reply {
     }
 
     /// Tells the phone why the answer doesn't count. The ask is over.
-    pub fn refused(self, why: &'static str) {
-        let _ = self.told.send(Told::Refused(why));
+    pub fn refused(self, why: impl Into<String>) {
+        let _ = self.told.send(Told::Refused(why.into()));
     }
 }
 
@@ -139,6 +139,11 @@ impl AskTicket {
         let reply = self.reply.as_mut()?.await.ok();
         self.reply = None;
         reply
+    }
+
+    /// The way that the first answer comes, for whoever keeps the ticket elsewhere.
+    pub fn answers(&mut self) -> Option<oneshot::Receiver<Reply>> {
+        self.reply.take()
     }
 
     /// The keys that phones press on this ask. It stays open through them.
@@ -341,7 +346,7 @@ impl Hub {
                 (ending.how, ending.from) = (how, from);
                 Got::Done
             }
-            Ok(Ok(Told::Refused(why))) => no(Why::NotNow, why),
+            Ok(Ok(Told::Refused(why))) => no(Why::NotNow, &why),
             // Somebody else may have been faster by a moment, and that is written down by now.
             Ok(Err(_)) if self.state().asks.open.contains_key(id) => gone(),
             Ok(Err(_)) => self.too_late(id, &from),

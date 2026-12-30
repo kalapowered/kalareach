@@ -30,7 +30,7 @@ pub struct Files {
     /// Allow lets the agent change more than this later on.
     pub more: bool,
     /// What goes as a whole, for the lines to take its place: "file" or "cell".
-    pub whole: Option<&'static str>,
+    pub whole: Option<String>,
     /// How many files are deleted. An empty one has no lines that could tell.
     pub deleted: usize,
     /// Part of what changes is not in the diff: what is in a file that moves, say.
@@ -106,7 +106,7 @@ pub fn size(diff: &str, files: &Files) -> String {
     let added = lines.iter().filter(|line| matches!(line, Line::Added(_))).count();
     let removed = lines.iter().filter(|line| matches!(line, Line::Removed(_))).count();
     let some = |n| if n == 1 { "1 line".to_owned() } else { format!("{n} lines") };
-    let mut size = match (files.whole, added, removed) {
+    let mut size = match (&files.whole, added, removed) {
         (Some(all), added, _) => format!("The whole {all}, {}", some(added)),
         (None, 0, 0) => "No lines change".to_owned(),
         (None, added, 0) => format!("{} added", some(added)),
@@ -381,7 +381,7 @@ mod tests {
         let every = Files { every_place: true, ..Files::default() };
         assert_eq!(size("+a\n", &every), "1 line added, in every place");
         assert_eq!(size("-a\n-b\n", &plain), "2 lines removed");
-        let whole = Files { whole: Some("file"), ..Files::default() };
+        let whole = Files { whole: Some("file".to_owned()), ..Files::default() };
         assert_eq!(size("+a\n+b\n", &whole), "The whole file, 2 lines");
         let more = Files { unshown: true, ..Files::default() };
         assert_eq!(size("+a\n", &more), "1 line added, and more not shown here");

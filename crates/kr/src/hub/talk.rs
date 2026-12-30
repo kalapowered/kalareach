@@ -49,6 +49,9 @@ pub struct Queued {
     /// What the agent's module gives the agent to send it.
     #[serde(default)]
     pub send: Value,
+    /// The agent may have it already: a stop doesn't hold it by itself, and nobody sends it again.
+    #[serde(default)]
+    pub sent: bool,
 }
 
 impl Queued {
@@ -60,6 +63,10 @@ impl Queued {
 fn is_held(item: &Item) -> bool {
     matches!(item.what, What::Said { held: true, .. })
 }
+
+/// Why "Send" does nothing for a message that was meant for another conversation.
+pub const ELSEWHERE: &str =
+    "That message was written in another conversation, so it wasn't sent.";
 
 /// What a row says of a message whose files a save had to give up.
 const TOO_LARGE: &str = "A queued message was too large to keep. Send it again.";
@@ -221,6 +228,27 @@ impl Talk {
         self.queued.insert(id.to_owned(), message);
     }
 
+    /// It is on its way to the agent.
+    pub fn sending(&mut self, id: &str) -> bool {
+        self.queued.get_mut(id).map(|message| message.sent = true).is_some()
+    }
+
+    /// Every message that waits, with whether a stop held it back.
+    pub fn waiting(&self) -> Vec<(String, bool, Queued)> {
+        let waits = self.items.iter().filter(|item| {
+            matches!(item.what, What::Said { queued: true, .. })
+        });
+        let one = |item: &Item| {
+            let message = self.queued.get(&item.id)?.clone();
+            Some((item.id.clone(), is_held(item), message))
+        };
+        waits.filter_map(one).collect()
+    }
+
+    pub fn ids(&self) -> Vec<String> {
+        self.items.iter().map(|item| item.id.clone()).collect()
+    }
+
     pub fn forget(&mut self, id: &str) {
         self.queued.remove(id);
     }
@@ -280,12 +308,27 @@ impl Talk {
         conversation: &str,
     ) -> Result<(Queued, Event), &'static str> {
         let held = self.item(id).is_some_and(is_held);
-        let Some(message) = self.queued.get(id).filter(|_| held).cloned() else {
+        let Some(message) = self.queued.get(id).filter(|_| held) else {
             return Err("That message isn't waiting any more.");
         };
         if message.conversation != conversation {
-            return Err("That message was written in another conversation, so it wasn't sent.");
+            return Err(ELSEWHERE);
         }
+        self.claim_any(session, id)
+    }
+
+    /// The same, whichever conversation it was written in.
+    pub fn claim_any(
+        &mut self,
+        session: &str,
+        id: &str,
+    ) -> Result<(Queued, Event), &'static str> {
+        let held = self.item(id).is_some_and(is_held);
+        let Some(message) = self.queued.get_mut(id).filter(|_| held) else {
+            return Err("That message isn't waiting any more.");
+        };
+        message.sent = false;
+        let message = message.clone();
         let what = message.row(true, false);
         Ok((message, self.set_row(session, id, what, None)))
     }
@@ -345,6 +388,18 @@ impl Talk {
             }
             _ => None,
         })
+    }
+
+    /// The ids and texts of the items whose id starts so.
+    pub fn texts(&self, id_start: &str) -> Vec<(String, String)> {
+        let items = self.items.iter().filter(|item| item.id.starts_with(id_start));
+        let text = |item: &Item| match &item.what {
+            What::Wrote { text, .. } | What::Said { text, .. } | What::Note { text, .. } => {
+                text.clone()
+            }
+            _ => String::new(),
+        };
+        items.map(|item| (item.id.clone(), text(item))).collect()
     }
 
     /// The cards of web apps, the newest first.
@@ -474,6 +529,7 @@ mod tests {
         let file: FileRef =
             serde_json::from_str(r#"{"path": "/tmp/red.png", "name": "red.png"}"#).expect("a file");
         let message = |files| Queued {
+            sent: false,
             conversation: "one".into(),
             text: "look".into(),
             files,
@@ -518,7 +574,7 @@ mod tests {
     fn message(talk: &mut Talk, id: &str) {
         let conversation = "a".to_owned();
         let send = Value::String(id.to_owned());
-        let message = Queued { conversation, text: id.to_owned(), files: Vec::new(), send };
+        let message = Queued { conversation, text: id.to_owned(), files: Vec::new(), send, sent: false };
         let what = message.row(true, false);
         talk.queue(id, message);
         talk.put("s", Item { id: id.to_owned(), rev: 0, place: 0, at: 0, what, from: None });
@@ -572,7 +628,7 @@ mod tests {
         let large = |talk: &mut Talk, id: &str, size| {
             let conversation = "a".to_owned();
             let send = Value::String("x".repeat(size));
-            let large = Queued { conversation, text: id.into(), files: Vec::new(), send };
+            let large = Queued { conversation, text: id.into(), files: Vec::new(), send, sent: false };
             talk.queue(id, large.clone());
             let what = large.row(true, false);
             talk.put("s", Item { id: id.into(), rev: 0, place: 0, at: 0, what, from: None });
