@@ -76,6 +76,8 @@
     <string name="didnt_reach">That didn’t reach %1$s. Open the app to try again.</string>
     <string name="answer_unconfirmed">%1$s didn’t confirm it. Open the app to check.</string>
     <string name="answer_unconfirmed_closed">It may not have arrived. Open the app to check.</string>
+    <string name="message_waiting">Your message hasn’t been sent yet. Open the app to send it.</string>
+    <string name="message_unconfirmed">Your message may not have arrived. Open the app to check.</string>
     <string name="didnt_save">The file couldn’t be saved there.</string>
     <string name="didnt_start">KalaReach couldn’t start on this phone.</string>
     <string name="didnt_work">That didn’t work.</string>

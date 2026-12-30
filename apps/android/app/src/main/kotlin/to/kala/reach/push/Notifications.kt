@@ -6,6 +6,7 @@
 package to.kala.reach.push
 
 import android.util.Log
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -27,6 +28,7 @@ import to.kala.reach.model.Prefs
 import to.kala.reach.model.SessionRef
 import java.security.MessageDigest
 import uniffi.kr_core.OpenedNote
+import uniffi.kr_core.Unconfirmed
 import uniffi.kr_core.openNote
 import uniffi.kr_wire.Note
 import uniffi.kr_wire.NoteWhat
@@ -59,6 +61,7 @@ object Notifications {
     private const val DAY = 24 * 3_600_000L
     /** The tag of the summary that a waiting notification has, under the same number as itself. */
     private const val SUMMARY = "summary"
+    private const val UNSENT = "unsent"
     /** The start of a waiting notification's group. NotificationCompat puts silent ones in its own. */
     private const val WAITING = "waiting."
 
@@ -241,6 +244,59 @@ object Notifications {
         memory.edit { if (kept.isEmpty()) remove(key) else putStringSet(key, kept.toSet()) }
     }
 
+    /**
+     * An answer given in the app didn't get through, and the app is away. It is said beside the ask's
+     * own notification, which keeps its buttons, and goes once the ask is over or the session is
+     * looked at.
+     */
+    @Synchronized
+    fun notThrough(context: Context, ask: OpenAsk, title: String, words: String) {
+        val memory = memory(context)
+        // Over meanwhile, answered here or elsewhere: nothing is lost that anybody waits for.
+        if (memory.contains("done.${ask.id}")) return
+        channels(context)
+        val push = "lost.${ask.id}"
+        val session = "session.${ask.machine.id}/${ask.ask.session}"
+        memory.edit {
+            // With the time, it is forgotten with the other notes.
+            putLong("at.$push", System.currentTimeMillis())
+            putStringSet(session, memory.getStringSet(session, emptySet())!! + push)
+        }
+        post(context, id(push), lost(context, title, words, open(context, ask.machine.id, ask.ask.session.ifEmpty { null }, ask.id)))
+    }
+
+    /** Whether the phone has said already that this message hasn't got through. */
+    fun told(context: Context, message: String) = memory(context).contains("at.msg.$message")
+
+    /** A message that no computer has confirmed, when the app is away. */
+    @Synchronized
+    @SuppressLint("MissingPermission")
+    fun notSent(context: Context, message: Unconfirmed, title: String, words: String) {
+        channels(context)
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return
+        // Once is enough: nobody has to hear it again each time the app is left.
+        memory(context).edit { putLong("at.msg.${message.id}", System.currentTimeMillis()) }
+        val tap = open(context, message.machine, message.session.ifEmpty { null })
+        manager.notify(UNSENT, id(message.id), lost(context, title, words, tap))
+    }
+
+    /** The app is in front: it says itself what became of each message. */
+    fun opened(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        for (shown in manager.activeNotifications) if (shown.tag == UNSENT) manager.cancel(shown.tag, shown.id)
+    }
+
+    private fun lost(context: Context, title: String, words: String, tap: PendingIntent) = builder(context)
+        .setContentTitle(title)
+        .setContentText(words)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(words))
+        .setContentIntent(tap)
+        .setAutoCancel(true)
+        // Said again by a second wait that ran beside the first, it doesn't ring again.
+        .setOnlyAlertOnce(true)
+        .build()
+
     /** An ask is over, answered in the app or elsewhere: its notification goes. */
     @Synchronized
     fun answered(context: Context, machine: String, id: String) {
@@ -261,8 +317,11 @@ object Notifications {
         if (memory.getString("ask.$push", null) == ask) memory.edit { remove("ask.$push") }
     }
 
-    private fun done(context: Context, ask: String) =
+    private fun done(context: Context, ask: String) {
         memory(context).edit { putLong("done.$ask", System.currentTimeMillis()) }
+        // What was said about an answer that didn't get through is over with the ask.
+        cancel(context, "lost.$ask")
+    }
 
     /** Forgets what no push can bring back any more, so that the file stays small. */
     private fun prune(context: Context) {

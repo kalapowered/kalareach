@@ -13,8 +13,10 @@ import android.graphics.Paint
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import uniffi.kr_core.AccountCard
+import uniffi.kr_core.Unconfirmed
 import uniffi.kr_core.Waiting
 import uniffi.kr_core.HowCut
 import uniffi.kr_core.AccountListener
@@ -37,7 +39,6 @@ import uniffi.kr_core.Sending
 import uniffi.kr_core.TerminalScreen
 import uniffi.kr_core.TransferProgress
 import uniffi.kr_core.Trouble
-import uniffi.kr_core.Unconfirmed
 import uniffi.kr_core.Watch
 import uniffi.kr_core.WebApp
 import uniffi.kr_core.WebProxy
@@ -125,9 +126,34 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         }
     }
 
-    override fun active(active: Boolean) {}
+    /** Whether the app has its connections up. */
+    @Volatile
+    var active = false
+        private set
 
-    override fun unconfirmed(): List<Unconfirmed> = emptyList()
+    override fun active(active: Boolean) {
+        this.active = active
+    }
+
+    /** A computer that nothing reaches: an answer waits for [givesUp] and then hasn't arrived, a
+     *  message waits for good. The "unreachable" scenario, or a test that says so. */
+    private var unreachable = scenario == "unreachable"
+    var givesUp = CompletableDeferred<Unit>()
+        private set
+
+    /** For a test, whichever scenario runs: the first computer asks again, and nothing reaches it. */
+    fun outOfReach() {
+        unreachable = true
+        givesUp = CompletableDeferred()
+        waiting.clear()
+        change("studio") { it.copy(asks = FakeData.scenario("demo")[0].asks) }
+    }
+
+    fun inReach() {
+        unreachable = false
+        waiting.clear()
+        change("studio") { it.copy(asks = emptyList()) }
+    }
 
     private fun nowAccount(card: AccountCard) {
         account = card
@@ -274,6 +300,10 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
 
     override suspend fun answer(machine: String, ask: String, answer: Answer) {
         delay(600)
+        if (unreachable) {
+            givesUp.await()
+            throw Trouble.NoAnswer("Can't reach Studio Mac. Check that it is on and online.")
+        }
         val waiting = cards.firstOrNull { it.machine.id == machine }?.asks?.firstOrNull { it.id == ask }
             ?: throw Trouble.Refused(uniffi.kr_wire.Why.GONE, "That is no longer waiting.")
         val screen = waiting.what as? uniffi.kr_wire.AskWhat.InTerminal
@@ -293,7 +323,16 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         session(machine, waiting.session) { it.copy(state = SessionState.Working(FakeData.ago(0)), line = "Carrying on") }
     }
 
+    val waiting = mutableListOf<Unconfirmed>()
+
+    override fun unconfirmed(): List<Unconfirmed> = waiting.toList()
+
     override fun say(machine: String, session: String, front: ULong, text: String, files: List<Attachment>, `when`: When) {
+        // A message to a computer that nothing reaches waits and waits.
+        if (unreachable) {
+            waiting += Unconfirmed("s-${++made}", machine, session, false, null)
+            return
+        }
         val listeners = { conversations["$machine/$session"].orEmpty() }
         val sending = Sending("s-${++made}", text, files, null, false)
         later { for (l in listeners()) l.sending(listOf(sending)) }

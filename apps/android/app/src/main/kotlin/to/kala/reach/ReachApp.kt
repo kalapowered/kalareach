@@ -16,9 +16,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Prefs
+import to.kala.reach.model.Words
 import to.kala.reach.push.Notifications
 import to.kala.reach.push.PushSetup
 import to.kala.reach.push.Unanswered
+
+/** A little longer than the core waits for a computer's answer, so that a failure is still seen. */
+private const val AWAY = 25_000L
 
 class ReachApp : Application() {
     val prefs by lazy { Prefs(this) }
@@ -50,15 +54,39 @@ class ReachApp : Application() {
     }
 
     /**
-     * Somebody who leaves right after pairing still gets notifications: what is left of setting them
-     * up is done before the connections close, as far as Android lets an app that is away run on.
+     * What is on its way when the app is left gets a little time to arrive, as far as Android lets an
+     * app that is away run on: setting up notifications, so that somebody who leaves right after
+     * pairing still gets them, and an answer or a message. What hasn't arrived by then is said in a
+     * notification, or it would be lost without a word.
      */
-    private fun finishPushSetup(model: AppModel) {
-        fun unfinished() = PushSetup.busy || model.core.pushBusy()
-        if (!unfinished()) return
+    private fun leave(model: AppModel) {
+        val answers = model.answersOnTheWay()
+        // Read once: what fails a moment later is then still among them, and is said.
+        val waiting = model.core.unconfirmed().filter { it.failed == null && !Notifications.told(this, it.id) }
+            .mapTo(HashSet()) { it.id }
+        fun messages() = model.core.unconfirmed().filter { it.id in waiting }
+        fun unfinished() = PushSetup.busy || model.core.pushBusy() || model.answersOnTheWay().isNotEmpty() ||
+            messages().any { it.failed == null }
+        if (answers.isEmpty() && waiting.isEmpty() && !PushSetup.busy && !model.core.pushBusy()) return
         val release = hold()
         scope.launch {
-            withTimeoutOrNull(20_000) { while (!front && unfinished()) delay(200) }
+            withTimeoutOrNull(AWAY) { while (!front && unfinished()) delay(200) }
+            if (!front) {
+                for (open in answers) {
+                    val why = model.notThrough(open.id, getString(R.string.answer_unconfirmed_closed)) ?: continue
+                    val title = getString(R.string.program_on, open.ask.appName, open.machine.name)
+                    Notifications.notThrough(this@ReachApp, open, title, why)
+                }
+                for (message in messages()) {
+                    val card = model.card(message.machine) ?: continue
+                    val session = card.sessions.firstOrNull { it.id == message.session }
+                    val title = session?.let { getString(R.string.program_on, Words.name(resources, it), card.machine.name) }
+                        ?: card.machine.name
+                    val words = message.failed?.text
+                        ?: getString(if (message.sent) R.string.message_unconfirmed else R.string.message_waiting)
+                    Notifications.notSent(this@ReachApp, message, title, words)
+                }
+            }
             release()
         }
     }
@@ -86,6 +114,8 @@ class ReachApp : Application() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 front = true
+                // The app shows by itself what hasn't gone yet, and what has since.
+                Notifications.opened(this@ReachApp)
                 activate()
                 if (!model.picking) model.bringBackAll()
                 PushSetup.refresh(this@ReachApp, model)
@@ -93,7 +123,7 @@ class ReachApp : Application() {
 
             override fun onStop(owner: LifecycleOwner) {
                 front = false
-                finishPushSetup(model)
+                leave(model)
                 activate()
             }
         })

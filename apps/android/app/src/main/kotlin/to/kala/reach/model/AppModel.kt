@@ -454,6 +454,25 @@ class AppModel(
         }
     }
 
+    /** The asks with an answer on its way from the app: a button, or a key for what is on screen. */
+    fun answersOnTheWay(): List<OpenAsk> =
+        answering.values.filter { it.state == Answering.State.Sending }.map { it.open } +
+            openAsks.filter { keys[it.id]?.refused == null && it.id in keys }
+
+    /**
+     * Why an answer that was on its way hasn't got through: the failure's words, or [unsure] while
+     * the computer hasn't said; nothing once it has arrived, or the ask is over.
+     */
+    fun notThrough(ask: String, unsure: String): String? {
+        keys[ask]?.let { return it.refused ?: unsure }
+        val answer = answering[ask] ?: return null
+        return when (answer.state) {
+            Answering.State.Sending -> unsure
+            Answering.State.Failed -> answer.problem ?: unsure
+            Answering.State.Done -> null
+        }
+    }
+
     /**
      * Interrupting makes what waits in that session void, so its cards go at once. Should the
      * machine still wait a moment later, they come back.
