@@ -144,6 +144,11 @@ impl Talk {
         said
     }
 
+    /// Which conversation it is, and where what is here of it starts.
+    pub(crate) fn start(&self) -> (String, Option<u64>) {
+        (self.epoch.clone(), self.items.first().map(|item| item.place))
+    }
+
     /// Items from before the first one, which the person asked for.
     pub(crate) fn take_older(&mut self, items: Vec<Item>, older: bool) {
         for item in &items {

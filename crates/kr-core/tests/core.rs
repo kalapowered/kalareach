@@ -871,6 +871,22 @@ async fn a_change_further_up_leaves_no_hole() {
     assert!(changed(1));
 }
 
+/// A page that was asked for before a new start would leave a hole between itself and that start.
+#[tokio::test(flavor = "multi_thread")]
+async fn older_items_that_come_after_a_new_start_are_left_out() {
+    let fake = Fake::start().await;
+    (1..=9).for_each(|_| fake.put(What::Wrote { text: "a line".into(), writing: false }));
+    fake.first.store(3, Ordering::SeqCst);
+    let phone = paired("anew", &fake).await;
+    let talk = phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    let places = || phone.screen.items.lock().unwrap().iter().map(|i| i.place).collect::<Vec<_>>();
+    wait("the newest", || places() == [7, 8, 9]).await;
+    fake.anew.store(true, Ordering::SeqCst);
+    talk.older().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(places(), [19]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_machine_hears_of_it_later_and_nothing_else() {
     let fake = Fake::start().await;

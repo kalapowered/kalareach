@@ -6,7 +6,7 @@ use crate::outbox::LONGEST;
 use crate::remote::Tell;
 use crate::shared::Shared;
 use crate::store::random_name;
-use crate::talk::TalkNews;
+use crate::talk::{Talk, TalkNews};
 use crate::trouble::{Trouble, surprise};
 use kr_wire::{Call, Failure, FileRef, Got, Item, PaletteCommand, ScreenText, Session, Why};
 use std::sync::Arc;
@@ -61,10 +61,8 @@ impl Conversation {
 impl Conversation {
     /// Gets items before the first one. They come through the listener.
     pub async fn older(&self) {
-        let first = {
-            let model = self.shared.model();
-            model.talks.get(&self.key()).and_then(|talk| talk.items.first().map(|item| item.place))
-        };
+        let start = self.shared.model().talks.get(&self.key()).map(Talk::start);
+        let first = start.as_ref().and_then(|(_, first)| *first);
         let call = Call::Older {
             session: self.session.clone(),
             before: first.unwrap_or(u64::MAX),
@@ -73,6 +71,8 @@ impl Conversation {
         let got = self.shared.call(&self.machine, call, Duration::from_secs(15)).await;
         if let Ok(Got::Items { items, older }) = got
             && let Some(talk) = self.shared.model().talks.get_mut(&self.key())
+            // It may have started again meanwhile, and these would leave a hole behind them.
+            && start == Some(talk.start())
         {
             talk.take_older(items, older);
         }
