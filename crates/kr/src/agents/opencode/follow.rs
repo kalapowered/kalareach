@@ -261,7 +261,7 @@ impl Follow {
             Ok(Up::Screen { session }) => self.screen(session),
             Ok(Up::Starting) => self.starting(),
             Ok(Up::Ready) => self.started(),
-            Ok(Up::Plain) => self.gave_up(),
+            Ok(Up::Plain { other }) => self.gave_up(other),
             Ok(Up::Unknown) | Err(_) => {}
         }
     }
@@ -289,14 +289,13 @@ impl Follow {
     }
 
     /// Our part gave up, and plain OpenCode runs in its place.
-    fn gave_up(&mut self) {
+    fn gave_up(&mut self, other: Option<String>) {
         self.plain = true;
         self.shared.state().starting = false;
         self.cx.line("");
         self.cx.commands(Vec::new());
-        self.note_start(
-            "OpenCode runs without KalaReach's view this time. Starting it again may help.",
-        );
+        let again = "OpenCode runs without KalaReach's view this time. Starting it again may help.";
+        self.note_start(other.as_deref().unwrap_or(again));
     }
 
     fn disconnected(&mut self) {

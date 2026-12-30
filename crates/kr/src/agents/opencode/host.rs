@@ -4,6 +4,7 @@
 
 use super::link::{Down, Up};
 use crate::agents::codex::sock::{Listener, Stream};
+use std::sync::{Arc, OnceLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, sleep};
@@ -20,6 +21,8 @@ pub struct Host {
     /// What the main process asks for the screen.
     pub asked: mpsc::UnboundedSender<Down>,
     pub stage: watch::Receiver<Stage>,
+    /// Set before `Stage::Plain`, where OpenCode is why.
+    pub other: Arc<OnceLock<String>>,
     /// Told once the main process has been told that plain OpenCode runs.
     pub told: mpsc::Sender<()>,
 }
@@ -71,7 +74,7 @@ impl Host {
                 if write.write_all(line.as_bytes()).await.is_err() {
                     return;
                 }
-                if matches!(up, Up::Plain) {
+                if matches!(up, Up::Plain { .. }) {
                     let _ = self.told.try_send(());
                 }
             }
@@ -81,7 +84,7 @@ impl Host {
                         Stage::Quick => None,
                         Stage::Slow => Some(Up::Starting),
                         Stage::Up => Some(Up::Ready),
-                        Stage::Plain => Some(Up::Plain),
+                        Stage::Plain => Some(Up::Plain { other: self.other.get().cloned() }),
                     };
                 }
                 changed = self.screen.changed() => {

@@ -26,6 +26,7 @@ mod screen;
 mod server;
 mod shared;
 mod turns;
+mod version;
 mod waiting;
 
 /// The card of a permission, for a test of what reaches a phone.

@@ -38,7 +38,11 @@ pub enum Up {
     /// The server is up.
     Ready,
     /// Our part gave up: plain OpenCode runs here from now on.
-    Plain,
+    Plain {
+        /// What to tell the person, where it is an OpenCode that we can't follow.
+        #[serde(default)]
+        other: Option<String>,
+    },
     #[serde(other)]
     Unknown,
 }

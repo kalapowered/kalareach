@@ -10,6 +10,7 @@ use super::link::{self, Down};
 use super::prepare::{self, Prepare};
 use super::proxy::{self, Proxy};
 use super::server::Server;
+use super::version;
 use crate::agents::codex::sock::Listener;
 use crate::agents::codex::sys::{self, Stops, Terminal, Tree, Watch};
 use crate::agents::which::real_program;
@@ -19,8 +20,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -151,7 +152,9 @@ async fn stand_in(
     let (stage, staged) = watch::channel(Stage::Quick);
     let (told, mut heard) = mpsc::channel(1);
     let url = format!("http://{address}");
+    let other = Arc::new(OnceLock::new());
     let host = Host {
+        other: other.clone(),
         instance,
         url: url.clone(),
         password: password.clone(),
@@ -207,9 +210,18 @@ async fn stand_in(
     let server = match server {
         Ok(server) => server,
         Err(why) => {
+            if let Some(words) = version::other(opencode).await {
+                let _ = other.set(words);
+            }
             // The phone hears what runs here instead before our end of the link is gone.
             stage.send_replace(Stage::Plain);
             let _ = timeout(Duration::from_secs(2), heard.recv()).await;
+            // Stop from a phone while we looked counts too.
+            while let Ok(down) = asked.try_recv() {
+                if matches!(down, Down::Quit) {
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
             return Err(why);
         }
     };
