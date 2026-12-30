@@ -285,8 +285,8 @@ impl Screen {
                 };
                 bytes.extend(typed(&words, self.paste));
                 if plugin.is_none_or(|plugin| !plugin.screen.text) {
-                    // Enter goes by itself a moment later, as from a person: Codex and others
-                    // take one that comes with the words for a line of a paste.
+                    // Enter goes by itself a moment later, as from a person: some programs take
+                    // one that comes with the words for a line of a paste.
                     // Where the terminal keeps typing until a line ends, nothing says before
                     // Enter whether the words were read.
                     let each_key = !cx.line_mode().await;
@@ -655,8 +655,6 @@ fn leave_first(plugin: &Plugin, all: &mut [PaletteCommand]) {
     }
 }
 
-/// How a path is written for the account's shell: what reads it may be that shell, started by nano
-/// or inside a tmux.
 /// A tab ends at every fourth column or every eighth, as it is set up, and shows as spaces. One
 /// space is too common to count, and going by the column is wrong where long lines are wrapped.
 fn may_hold_tab(view: &View, row: u16, column: u16) -> bool {

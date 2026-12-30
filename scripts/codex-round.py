@@ -1152,12 +1152,31 @@ def plain(r):
     keys(f"clear{THEN} codex --add-dir '{other}'", "Enter")
     wait("Codex", lambda: r.session()["app"] == "codex", 30)
     wait("its screen", lambda: "OpenAI Codex" in screen(), 30)
-    # The buttons of any full screen are there, and none of Codex's.
-    buttons = lambda: any(c["id"].startswith("screen/") for c in r.session()["commands"])
-    wait("the buttons of a full screen", buttons, 30)
-    assert not any(command["id"].startswith("codex/") for command in r.session()["commands"])
+    # The keys that dismiss or leave are there, and none that needs a Codex that we can follow.
+    wait("the keys that leave", lambda: r.button("codex/escape"), 30)
+    ids = {command["id"] for command in r.session()["commands"]}
+    assert ids == {"codex/escape", "codex/stop", "codex/quit"}, ids
     assert not r.main.status()["asks"]
     leave_codex(r)
+
+
+def plain_says(r):
+    """Words from a phone go into the box of a Codex that we can't follow, while it rests."""
+    keys(f"clear{THEN} codex --add-dir '{other}'", "Enter")
+    wait("its box", lambda: "OpenAI Codex" in screen() and "›" in screen(), 60)
+    wait("the keys that leave", lambda: r.button("codex/quit"), 30)
+    wait("Codex to be up", lambda: "gpt" in screen().rsplit("›", 1)[-1], 60)
+    r.say("Reply with exactly one word: QUINCE")
+    wait("the reply", lambda: screen().count("QUINCE") >= 2, 90)
+    # Its last word opens a list over the box, which Enter would pick from.
+    wait("Codex to rest", lambda: "esc to interrupt" not in screen(), 60)
+    time.sleep(2)
+    r.say("Reply with exactly one word, MEDLAR, and nothing about @README")
+    wait("the reply", lambda: screen().count("MEDLAR") >= 2, 90)
+    wait("Codex to rest", lambda: "esc to interrupt" not in screen(), 60)
+    time.sleep(2)
+    r.press("codex/quit")
+    wait("the shell", lambda: r.session()["app"] == "shell", 10)
 
 
 def script(r):
@@ -1436,7 +1455,7 @@ STEPS = [
     held, send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     mid_menus,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
-    made_files, phone_quits, server_goes_on, own_reviewer, tool_approval, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, script,
+    made_files, phone_quits, server_goes_on, own_reviewer, tool_approval, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, plain_says, script,
     started_from_phone, stopped_early, server_dies,
     killed,
 ]

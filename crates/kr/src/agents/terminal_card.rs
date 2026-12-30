@@ -43,9 +43,6 @@ const BUYS: [&str; 17] = [
     "upgradetomax",
     "upgradetopro",
     "upgradetoplus",
-    // Codex: a reset that is used up by it, and an app's terms that installing it accepts.
-    "usethisreset",
-    "subjecttotheapp'sterms",
 ];
 
 /// Those of them that only agree to terms. winget and installers ask that as a plain question of
