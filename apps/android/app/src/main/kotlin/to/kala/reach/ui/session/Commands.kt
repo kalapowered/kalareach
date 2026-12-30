@@ -99,6 +99,11 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     /** The program that was in front when that was asked: the answer is for it and no other. */
     private var askedOf: ULong? = null
 
+    /** The line that didn't go, and its command, for the field that asks for it again. */
+    private var refused: Pair<String, String>? = null
+
+    fun typed(command: PaletteCommand) = refused?.takeIf { it.first == command.id }?.second.orEmpty()
+
     /** The command on its way to the machine. No other can be tapped until it has been taken. */
     var sending by mutableStateOf<String?>(null)
         private set
@@ -147,11 +152,17 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
             val least = launch { delay(1_000) }
             try {
                 model.core.run(ref.machine, ref.session, front, command.id, value)
+                if (refused?.first == command.id) refused = null
                 reload()
                 least.join()
             } catch (e: Trouble) {
                 least.cancel()
                 model.problem = model.words(e)
+                // What was typed for it is there again, still for the program it was typed for.
+                if (value != null && command.does is Does.Fill) {
+                    refused = command.id to value
+                    if (filling == null) filling = command
+                }
             }
             sending = null
         }
@@ -462,7 +473,7 @@ fun CommandQuestions(commands: Commands) {
     }
     commands.filling?.let { command ->
         val tap = rememberTap(commands)
-        var text by remember(command.id) { mutableStateOf("") }
+        var text by remember(command.id) { mutableStateOf(commands.typed(command)) }
         AlertDialog(
             onDismissRequest = { commands.filling = null },
             title = { Text(command.name) },
