@@ -154,6 +154,17 @@ private struct TableBlock: View {
 }
 
 enum Markdown {
+    /// Some of it would not be seen once it is drawn: where a link leads, a note, a stroke of a Windows path.
+    /// The numbers of a list and the language of a code block are drawn or say nothing.
+    static func hides(_ source: String) -> Bool {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
+        guard let parsed = try? AttributedString(markdown: source, options: options) else { return false }
+        let kept = { (text: String) in text.filter { $0.isLetter || $0.isNumber || "/\\_".contains($0) } }
+        let said = source.replacing(/(?m)^[\s>]*(?:(?:[-*+]\s+)?\d+[.)](?=\s)|(?:```|~~~).*$)/, with: "")
+        return kept(said) != kept(String(parsed.characters))
+    }
+
     struct Block: Identifiable {
         enum What {
             case paragraph(AttributedString)

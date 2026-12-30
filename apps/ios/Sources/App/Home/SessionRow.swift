@@ -105,8 +105,9 @@ struct SessionRow: View {
                 second("\(Words.wants(title, "Wants to")), waiting \(waited)")
                 // One line stays as it came, as on the card.
                 if detailIs == .text, detail.contains("\n") {
-                    // The first line, without the sign of a heading.
-                    Text(detail.split(whereSeparator: \.isNewline).first?.drop { "# ".contains($0) } ?? "")
+                    // The first line, without the signs of Markdown.
+                    let first = String(detail.split(whereSeparator: \.isNewline).first?.drop { "# ".contains($0) } ?? "")
+                    Text((try? AttributedString(markdown: first)) ?? AttributedString(first))
                         .font(Type.second).foregroundStyle(.ink).lineLimit(1)
                 } else {
                     Text(detail).font(Type.monoNote).foregroundStyle(.ink)
