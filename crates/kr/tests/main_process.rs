@@ -635,10 +635,11 @@ fn windows_opened_after_a_restart_take_the_places_of_sessions_that_had_one() {
 }
 
 /// The first window that opens after a restart is told which sessions from before still wait for
-/// one, but not the one that it takes by itself, and no other window after it.
+/// one, but not the one that it takes by itself, and no other window after it. One that is taken
+/// by a window that opens at the same time waits no longer.
 #[test]
 fn the_first_window_after_a_restart_is_told_what_waits() {
-    for (name, folder) in [("told", "/"), ("own", "")] {
+    for (name, folder, another) in [("told", "/", false), ("own", "", false), ("two", "/", true)] {
         let home = Home::new(name);
         let folder = if folder.is_empty() { home.work() } else { folder.to_owned() };
         let main = Main::start(&home);
@@ -669,8 +670,19 @@ fn the_first_window_after_a_restart_is_told_what_waits() {
             Socket::open(&home).ask(json!({ "to": "waiting", "folder": folder }))["numbers"].clone()
         };
         // In the folder of one of them, the window takes that one.
-        let said = ask();
-        if folder == home.work() {
+        let mut _window = None;
+        let said = std::thread::scope(|scope| {
+            let asked = scope.spawn(ask);
+            if another {
+                std::thread::sleep(Duration::from_millis(500));
+                assert_eq!(ask(), json!([]), "{name}: only the first says it");
+                home.window_session("desk03");
+                Socket::open(&home).ask(json!({ "to": "announce", "session": "desk03" }));
+                _window = Some(home.holder_as_window("desk03"));
+            }
+            asked.join().unwrap()
+        });
+        if folder == home.work() || another {
             let numbers = said.as_array().unwrap();
             assert_eq!(numbers.len(), 1, "{said}");
             assert!(desk.contains(&numbers[0].as_u64().unwrap()), "{said}");

@@ -105,6 +105,26 @@ struct State {
     stood_for: BTreeSet<String>,
     /// A window has said since this start of the computer which sessions wait for one.
     told: bool,
+    /// A window is waiting for the others to take their sessions before it says which are left.
+    telling: bool,
+}
+
+/// How long no session from before may be taken before a window says which are left, and how long
+/// that window waits at most: its shell shows no prompt meanwhile.
+const SETTLED: Duration = Duration::from_millis(1500);
+const SETTLE_AT_MOST: Duration = Duration::from_secs(3);
+
+impl State {
+    /// The sessions from before a restart that had a window and have none yet: id, folder and
+    /// number of each.
+    fn waiting(&self) -> Vec<(String, String, u32)> {
+        let running = self.sessions.values().filter(|live| live.restored && live.had_window);
+        let running =
+            running.map(|live| (live.info.id.clone(), live.info.folder.clone(), live.number));
+        let later = self.lost.iter().filter(|entry| entry.restored && entry.had_window);
+        let later = later.map(|entry| (entry.id.clone(), entry.folder.clone(), entry.number));
+        running.chain(later).collect()
+    }
 }
 
 /// The window's session takes over the number of the one it stands for, so that it is the same
@@ -302,6 +322,7 @@ impl Hub {
             awake: Staying::default(),
             stood_for: BTreeSet::new(),
             told: false,
+            telling: false,
         };
         Arc::new(Hub {
             state: Mutex::new(state),
@@ -724,23 +745,30 @@ impl Hub {
         Some(mail)
     }
 
-    /// A session that is still to start, or didn't, stays in the list.
     /// The numbers of the sessions from before a restart that still wait for a window, for the
     /// window that has just been opened in `folder` to say: once for each restart. The one that
     /// this window takes by itself, in its folder, is left out.
     async fn waiting_for_a_window(&self, folder: &str) -> Vec<u32> {
-        let waiting: Vec<(String, String, u32)> = {
-            let state = self.state();
-            if state.told {
+        let mut waiting = {
+            let mut state = self.state();
+            let waiting = state.waiting();
+            if state.told || state.telling || waiting.is_empty() {
                 return Vec::new();
             }
-            let running = state.sessions.values().filter(|live| live.restored && live.had_window);
-            let running =
-                running.map(|live| (live.info.id.clone(), live.info.folder.clone(), live.number));
-            let later = state.lost.iter().filter(|entry| entry.restored && entry.had_window);
-            let later = later.map(|entry| (entry.id.clone(), entry.folder.clone(), entry.number));
-            running.chain(later).collect()
+            state.telling = true;
+            waiting
         };
+        // A terminal that opens its windows again opens them all at once. Only this one waits for
+        // the others: they go on and take their sessions, which then wait no longer.
+        let started = Instant::now();
+        let mut changed = started;
+        while changed.elapsed() < SETTLED && started.elapsed() < SETTLE_AT_MOST {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let now = self.state().waiting();
+            if now != waiting {
+                (waiting, changed) = (now, Instant::now());
+            }
+        }
         let places = waiting.iter().map(|(id, theirs, _)| (id.clone(), theirs.clone())).collect();
         let own = same_place(folder, places).await;
         let mut numbers: Vec<u32> = waiting
@@ -749,16 +777,16 @@ impl Hub {
             .map(|(.., number)| number)
             .collect();
         numbers.sort_unstable();
-        // Two windows may have asked at the same moment.
+        let mut state = self.state();
+        state.telling = false;
         if !numbers.is_empty() {
-            if std::mem::replace(&mut self.state().told, true) {
-                return Vec::new();
-            }
+            state.told = true;
             self.list.notify_one();
         }
         numbers
     }
 
+    /// A session that is still to start, or didn't, stays in the list.
     fn keep_for_later(&self, entry: list::Entry) {
         self.state().lost.push(entry);
         self.list.notify_one();

@@ -164,7 +164,8 @@ fn say_what_waits() {
         return;
     }
     let Ok(folder) = std::env::current_dir() else { return };
-    let within = Duration::from_secs(2);
+    // The main process first gives windows that open together a moment to take their sessions.
+    let within = Duration::from_secs(5);
     let numbers = crate::hub::client::waiting(&folder.to_string_lossy(), within);
     if let Some(line) = waiting_line(&numbers) {
         let _ = writeln!(std::io::stdout(), "{line}");
