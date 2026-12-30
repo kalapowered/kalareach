@@ -3,6 +3,7 @@
 //! Whether the program in front waits for an answer, and the card that a phone gets for it: the
 //! question, the screen, and what to press.
 
+use crate::agents::codex::menus;
 use crate::agents::terminal_card::{Offer, TerminalCard};
 use crate::hub::Cx;
 use crate::system;
@@ -28,12 +29,23 @@ pub struct Waits {
     /// Goes up with what was typed by another way than the card, so that a button tapped before
     /// that isn't taken after it.
     stamp: u64,
+    /// The program may go on drawing while it asks, as Codex blinks its window's title: output
+    /// then doesn't put off the look.
+    pub restless: bool,
 }
 
 impl Default for Waits {
     fn default() -> Self {
         let (card, look, typed) = (TerminalCard::default(), None, None);
-        Self { card, look, carded: false, printed: Instant::now(), typed, stamp: 0 }
+        Self {
+            card,
+            look,
+            carded: false,
+            printed: Instant::now(),
+            typed,
+            stamp: 0,
+            restless: false,
+        }
     }
 }
 
@@ -42,13 +54,16 @@ pub struct Front<'a> {
     pub pid: u32,
     pub name: &'a str,
     pub tty: &'a str,
+    /// A Codex that nothing of ours follows: only its menus are cards, as its screen holds lines
+    /// that read like questions while it asks nothing.
+    pub codex: bool,
 }
 
 impl Waits {
     /// Something was printed, or there is another reason to look again.
     pub fn printed(&mut self) {
         self.printed = Instant::now();
-        if self.card.up() {
+        if self.card.up() || self.restless {
             // More output doesn't put it off, so that a card goes also under a spinner.
             self.look.get_or_insert(self.printed + AGAIN);
         } else {
@@ -97,6 +112,19 @@ impl Waits {
             return;
         }
         let rows = view.text_rows();
+        if let Some(front) = front.as_ref().filter(|front| front.codex) {
+            self.card.offer = None;
+            let waits = menus::asks(&rows, view.cursor_shown());
+            let cut = !menus::top_in_view(&rows) || menus::only_back(&rows);
+            let shown = menus::marked(menus::dialog(&rows));
+            self.card.confirms = menus::confirms(&shown);
+            self.card.look(cx, &shown, (view.app_cursor(), front.pid), "Codex", waits, cut);
+            self.carded |= self.card.up();
+            if self.card.coming() {
+                self.look = Some(Instant::now() + AGAIN);
+            }
+            return;
+        }
         let (row, column) = view.cursor();
         let found = front.as_ref().and_then(|front| {
             asked(&Seen {

@@ -1126,14 +1126,17 @@ impl Task {
         // Without marks, a program in front is all that we know of work going on. An agent's own
         // module says what it asks, and the password line what is not to be shown.
         let runs = if self.marked { self.command.is_some() } else { self.program.is_some() };
-        let may =
-            runs && !self.is_agent() && !self.view.full_screen() && self.question.open().is_none();
+        let unfollowed = self.over.as_ref().is_some_and(Front::unfollowed);
+        let codex = matches!(&self.over, Some(Front::Screen(screen)) if screen.is_codex());
+        let may = runs
+            && (unfollowed || !self.is_agent() && !self.view.full_screen())
+            && self.question.open().is_none();
         let shell = shell_name();
         let (pid, name) = match &self.program {
             Some(program) => (program.pid, program.name.as_str()),
             None => (self.shell_pid, shell.as_str()),
         };
-        let front = may.then(|| waits::Front { pid, name, tty: &self.tty });
+        let front = may.then(|| waits::Front { pid, name, tty: &self.tty, codex });
         self.waits.look(&self.cx, &self.view, front, answer);
         self.shell.waits(&self.cx, self.waits.up(), self.over.is_none());
     }
@@ -1368,6 +1371,20 @@ impl Task {
         };
         if codex {
             self.codex_due = None;
+        }
+        self.waits.restless = self.over.as_ref().is_some_and(Front::unfollowed);
+        // It says nothing of this itself, and a phone would take its silence for idleness.
+        if !same
+            && let Some(Front::Screen(screen)) = &self.over
+            && screen.is_codex()
+            && let Some(program) = &program
+            && let Some(option) = agents::codex::alone_for(&program.args)
+        {
+            let text = format!(
+                "With {option}, Codex runs without KalaReach's view. When it asks something, its \
+                 screen comes up here."
+            );
+            self.cx.put(format!("codex-alone-{}", program.pid), What::Note { text, bad: false });
         }
         if let Some(Front::Screen(screen)) = &mut self.over {
             let line = self.command.as_ref().map(|command| command.line.as_str());

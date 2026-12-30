@@ -65,6 +65,12 @@ macro_rules! each {
 }
 
 impl Front {
+    /// No module follows what runs here, though it is an agent: the general look at the screen
+    /// says when it waits for the person.
+    pub fn unfollowed(&self) -> bool {
+        matches!(self, Front::Screen(screen) if screen.is_codex())
+    }
+
     /// Tells the shell whether an agent is in front of it, before the output that says.
     pub fn under(&mut self, agent: bool) {
         if let Front::Shell(shell) = self {

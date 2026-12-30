@@ -30,6 +30,8 @@ mod waiting;
 #[cfg(unix)]
 pub(super) mod watch;
 
+pub use args::alone_for;
+
 use crate::hub::{Cx, Done};
 use crate::system::Program;
 use crate::term::{Marked, View};

@@ -307,6 +307,19 @@ pub fn updating(rows: &[String]) -> bool {
     rows.iter().any(|row| row.starts_with(UPDATING))
 }
 
+/// What to call a menu of a Codex that nothing of ours follows: a numbered choice that is lit, or a
+/// screen that we know. Its box shows the cursor, and no menu does.
+pub fn asks(rows: &[String], cursor_shown: bool) -> Option<&'static str> {
+    let lit = |row: &String| {
+        let rest = row.trim_start().strip_prefix(['›', '>']).map(str::trim_start);
+        let number = rest.and_then(|rest| rest.split_once(". "));
+        number.is_some_and(|(number, _)| number.parse::<u8>().is_ok())
+    };
+    let known = name(rows)?;
+    let asks = !cursor_shown && (!known.is_empty() || rows.iter().any(lit));
+    asks.then_some(if known.is_empty() { "Codex asks something." } else { known })
+}
+
 pub fn name(rows: &[String]) -> Option<&'static str> {
     let shows = |words: &str| rows.iter().any(|row| row.contains(words));
     if rows.iter().all(|row| row.trim().is_empty()) || READING.into_iter().any(&shows) {
@@ -335,6 +348,21 @@ mod tests {
 
     fn rows(text: &str) -> Vec<String> {
         text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn knows_a_menu_of_a_codex_that_runs_alone() {
+        // As Codex 0.180 asks before a command.
+        let approval = rows(
+            "  Would you like to run the following command?\n\n  $ touch x\n\n› 1. Yes, proceed \
+             (y)\n  2. No (esc)\n\n  Press enter to confirm or esc to cancel",
+        );
+        assert_eq!(asks(&approval, false), Some("Codex asks something."));
+        assert_eq!(asks(&rows("  Trust this folder?\n› 1. Yes"), false).map(|_| ()), Some(()));
+        // Its box shows the cursor, also over a list that a person writes or wrote.
+        assert_eq!(asks(&rows("› 1. check the build\n  2. fix it"), true), None);
+        assert_eq!(asks(&rows("› fix it\n\n• Working"), false), None);
+        assert_eq!(asks(&rows("/ T R A N S C R I P T /\n› 1. one"), false), None);
     }
 
     #[test]

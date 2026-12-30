@@ -126,6 +126,29 @@ pub struct Plan {
     pub elsewhere: bool,
 }
 
+/// "--name=value", "-cvalue" or "-c=value".
+fn option(text: &str) -> (&str, Option<&str>) {
+    match text.split_once('=') {
+        Some((name, value)) if name.starts_with("--") || name.len() == 2 => (name, Some(value)),
+        _ if !text.starts_with("--") && text.len() > 2 && text.is_char_boundary(2) => {
+            (&text[..2], Some(&text[2..]))
+        }
+        _ => (text, None),
+    }
+}
+
+/// The option of a running Codex's command line because of which it runs without us, for the note
+/// that says so. The words before it may be those of the node that runs it.
+pub fn alone_for(args: &[String]) -> Option<&str> {
+    let words = || args.iter().map(String::as_str).take_while(|&word| word != "--");
+    let options = || words().filter(|word| word.starts_with('-')).map(|word| option(word).0);
+    let prints = ["-h", "--help", "-V", "--version"];
+    let old = words().any(|word| matches!(word, "resume" | "fork"));
+    options()
+        .find(|name| NOT_OURS.contains(name) && !prints.contains(name))
+        .or_else(|| options().find(|name| old && PERMISSIONS.contains(name)))
+}
+
 /// Whether this subcommand runs without Codex's screen.
 pub fn has_no_screen(word: &str) -> bool {
     OTHER.contains(&word)
@@ -162,14 +185,7 @@ pub fn plan(args: &[OsString]) -> Option<Plan> {
             plan.screen.push(arg.clone());
             continue;
         }
-        // "--name=value", "-cvalue" or "-c=value".
-        let (name, inline) = match text.split_once('=') {
-            Some((name, value)) if name.starts_with("--") || name.len() == 2 => (name, Some(value)),
-            _ if !text.starts_with("--") && text.len() > 2 && text.is_char_boundary(2) => {
-                (&text[..2], Some(&text[2..]))
-            }
-            _ => (text, None),
-        };
+        let (name, inline) = option(text);
         if NOT_OURS.contains(&name) {
             return None;
         }
@@ -273,6 +289,21 @@ mod tests {
             "resume --help",
         ] {
             assert!(of(line).is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn names_the_option_that_keeps_it_to_itself() {
+        let of = |line: &str| {
+            let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            alone_for(&args).map(str::to_owned)
+        };
+        assert_eq!(of("node /opt/bin/codex -p work").as_deref(), Some("-p"));
+        assert_eq!(of("codex -pwork fix it").as_deref(), Some("-p"));
+        assert_eq!(of("codex --add-dir=../x").as_deref(), Some("--add-dir"));
+        assert_eq!(of("codex resume --last -a never").as_deref(), Some("-a"));
+        for line in ["codex", "codex -a never", "codex resume abc", "codex -- -p", "codex -V"] {
+            assert_eq!(of(line), None, "{line}");
         }
     }
 
