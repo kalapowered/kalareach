@@ -683,6 +683,17 @@ class Screens: XCTestCase {
         open("page", extra: ["-page-port", "\(try XCTUnwrap(listener.port).rawValue)"])
         notNow()
         tap("session-claude")
+        // The file stands above its lines, where it is seen at once.
+        let made = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Created'")).firstMatch
+        XCTAssertTrue(made.waitForExistence(timeout: 6))
+        made.tap()
+        let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Line 1 of'")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 6), "no lines")
+        let card = app.descendants(matching: .any).matching(identifier: "file-tides.html").firstMatch
+        XCTAssertTrue(card.isHittable && card.frame.maxY <= line.frame.minY, "the file is not above its lines")
+        shot("51-made")
+        made.tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 6))
         tap("file-tides.html")
         XCTAssertTrue(app.navigationBars["tides.html"].waitForExistence(timeout: 6), "no name over the page")
         XCTAssertTrue(app.webViews.staticTexts["Tides"].waitForExistence(timeout: 20), "the page did not come")

@@ -493,7 +493,13 @@ enum FakeData {
         }
         // A page an agent wrote.
         if scenario == "page", session == "claude" {
-            return [item(1, .file(file: file("tides.html", 2000, "text/html")))]
+            let page = file("tides.html", 2000, "text/html")
+            let lines = (1...44).map { "+<p>Line \($0) of a page about tides.</p>" }
+            return [
+                item(1, .edited(file: page, created: true, added: 44, removed: 0,
+                                diff: (["@@ -0,0 +1,44 @@"] + lines).joined(separator: "\n"))),
+                item(2, .file(file: page)),
+            ]
         }
         // Lines that an agent broke itself.
         if scenario == "lines", session == "claude" {

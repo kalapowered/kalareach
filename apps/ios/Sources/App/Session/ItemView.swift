@@ -748,12 +748,13 @@ private struct EditedLine: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle(scale: 0.99))
-            .accessibilityHint(open ? "Hides the changes" : "Shows the changes and the file")
+            .accessibilityHint(open ? "Hides the changes" : "Shows the file and the changes")
 
             if open {
                 VStack(alignment: .leading, spacing: Space.xs) {
-                    if !diff.isEmpty { DiffView(diff: diff) }
+                    // Above the lines, which are many in a new file: most people want to see the file itself.
                     FileCard(machine: machine, file: file, label: "Open the file")
+                    if !diff.isEmpty { DiffView(diff: diff) }
                 }
                 .padding(.top, 2)
                 .padding(.bottom, 6)
