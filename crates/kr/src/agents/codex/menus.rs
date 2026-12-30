@@ -151,8 +151,13 @@ const READING: [&str; 2] = ["T R A N S C R I P T", "D I F F"];
 /// update offer, whether to trust the folder, a sign-in and its lists hide the cursor, or have no
 /// box, and may answer to Enter. `cursor` is the row of the cursor, where it shows.
 pub fn takes_words(rows: &[String], cursor: Option<usize>) -> bool {
-    // A box that asks for a name or a goal says how to leave it.
-    let dialog = |row: &String| row.contains("esc back") || row.contains("esc normal mode");
+    // A box that asks for a name or a goal says how to leave it. In vim's other modes letters
+    // are commands.
+    let dialog = |row: &String| {
+        row.contains("esc back")
+            || row.contains("esc normal mode")
+            || row.split_whitespace().any(|word| word == "NORMAL" || word == "REPLACE")
+    };
     let Some(cursor) = cursor else { return false };
     // What is written in the box may say anything: only what stands above and below it counts.
     the_box(rows, Some(cursor)).is_some_and(|at| {
@@ -161,12 +166,42 @@ pub fn takes_words(rows: &[String], cursor: Option<usize>) -> bool {
     })
 }
 
-/// Whether nothing stands in front of the cursor in Codex's box. Words typed now are then all
-/// that comes before it, and can be taken back.
-pub fn box_starts_here(rows: &[String], cursor: (usize, usize)) -> bool {
-    // The mark and a space stand before the first letter.
-    // Without the cursor's help a numbered line is no box: an empty one never starts so.
-    cursor.1 == 2 && the_box(rows, None) == Some(cursor.0)
+/// Whether Codex's box is empty, with the cursor in it: it then shows words of its own, faint.
+/// Only then are words typed now all that it holds, so that Enter sends nothing else and they can
+/// be taken back.
+pub fn box_is_empty(rows: &[String], cursor: (usize, usize), faint: bool) -> bool {
+    // The mark and a space stand before the first letter. Without the cursor's help a numbered
+    // line is no box: an empty one never starts so.
+    cursor.1 == 2
+        && the_box(rows, None) == Some(cursor.0)
+        && (faint || rows[cursor.0].contains(PLACEHOLDER))
+}
+
+/// Codex's words in its empty box.
+const PLACEHOLDER: &str = "Ask Codex to do anything";
+
+/// Codex's commands, as 0.179 has them.
+const COMMANDS: &str = "agents app approve apps archive btw cd clean clear compact config copy \
+    cwd daemon daybreak debug-config debug-m-drop debug-m-update delete diff dot exit experimental \
+    export feedback fork goal hooks ide import init keymap logout mcp memories mention model new \
+    permissions persistent pet pets plan plugins presets ps pwd quit raw rc recap remote rename \
+    resume review rollout setup-default-sandbox side skills status statusline stop subagents \
+    test-approval theme title tui usage vim voice warnings worktree";
+
+/// Why words can't go into Codex's box, where its Enter would do something else than they say: a
+/// line that starts with "!" runs as a command without asking, and a command's name that isn't
+/// whole picks one from a list.
+pub fn cant_type(words: &str) -> Option<&'static str> {
+    if words.starts_with('!') {
+        return Some("Codex runs a line that starts with ! as a command. Type it in Terminal.");
+    }
+    let name = words.strip_prefix('/')?;
+    // "/tmp/notes is empty" names a path.
+    let first = name.split_whitespace().next().unwrap_or_default();
+    let command = !first.contains('/');
+    let whole = COMMANDS.split_whitespace().any(|known| known == name);
+    (command && !whole)
+        .then_some("Send a Codex command alone and in full, like /status, or type it in Terminal.")
 }
 
 /// Whether a turn runs: Codex then says how to stop it, offers to queue what is typed, or spins in
@@ -380,10 +415,24 @@ mod tests {
         assert!(!takes_words(&typed, None));
         // A menu's chosen line, with the cursor somewhere above it.
         assert!(!takes_words(&rows("  Search: \n\n› 1. one\n  2. two"), Some(0)));
-        assert!(box_starts_here(&rows("› Ask Codex to do anything"), (0, 2)));
-        assert!(box_starts_here(&rows("• Done.\n\n» "), (2, 2)));
-        assert!(!box_starts_here(&rows("› half a line"), (0, 13)));
-        assert!(!box_starts_here(&rows("› a line\n  "), (1, 2)));
+        assert!(box_is_empty(&rows("› Ask Codex to do anything"), (0, 2), false));
+        // Other words of its own, which are faint.
+        assert!(box_is_empty(&rows("• Done.\n\n» Ask a side question"), (2, 2), true));
+        // Drafts, with the cursor at their start or their end.
+        assert!(!box_is_empty(&rows("› half a line"), (0, 2), false));
+        assert!(!box_is_empty(&rows("› half a line"), (0, 13), false));
+        assert!(!box_is_empty(&rows("› \n  a second line"), (0, 2), false));
+        assert!(!box_is_empty(&rows("› [Image #1]"), (0, 2), false));
+    }
+
+    #[test]
+    fn types_no_words_that_would_do_something_else() {
+        for words in ["!ls", "! rm it", "/", "/ini", "/status now", "/nothing", "/init\nplease"] {
+            assert!(cant_type(words).is_some(), "{words}");
+        }
+        for words in ["/status", "/new", "/tmp/notes.txt is empty", "say /ini", " /ini", "a!"] {
+            assert!(cant_type(words).is_none(), "{words}");
+        }
     }
 
     #[test]

@@ -65,11 +65,12 @@ impl CodexNow {
 
 /// Words that were typed into a Codex that runs without us.
 enum Ours {
-    /// Their Enter is still to come. With what the desk had typed by then, and how often the box
-    /// is looked at before it is given up.
-    Entering { desk: u64, looks: u8 },
-    /// Not sent while its box was away: they are taken out when it is back.
-    Left(String),
+    /// Their Enter is still to come. With what the desk had typed by then, how often the box is
+    /// looked at before it is given up, and whether the last look found the words there.
+    Entering { desk: u64, looks: u8, seen: bool },
+    /// Not sent while its box was away: they are taken out when it is back, unless somebody has
+    /// typed at the desk since.
+    Left { words: String, desk: u64 },
 }
 
 pub struct Screen {
@@ -178,7 +179,7 @@ impl Screen {
         if self.is_codex() {
             self.codex_up |= codex::menus::is_up(&view.text_rows(), cursor_row(view));
             self.codex = match self.codex_at(view) {
-                CodexNow::Rests if !box_starts_here(view) => CodexNow::Holds,
+                CodexNow::Rests if !box_is_empty(view) => CodexNow::Holds,
                 now => now,
             };
             self.take_back_leftover(cx, view);
@@ -390,14 +391,24 @@ impl Screen {
             return;
         }
         // An empty line at the end would be typed for nothing, and its Enter sends without it.
-        let words = self.words(text, files, true).trim_end().to_owned();
+        let mut words = self.words(text, files, true).trim_end().to_owned();
+        if let Some(why) = codex::menus::cant_type(&words) {
+            cx.say_on_screen(why);
+            let _ = done.send(agents::no(Why::Unsupported, why));
+            return;
+        }
+        // Over a last word that names a file or a skill, Codex opens a list, and Enter picks
+        // from it. A space closes the list.
+        if words.split_whitespace().next_back().is_some_and(|last| last.starts_with(['@', '$'])) {
+            words.push(' ');
+        }
         let desk = cx.desk().typed;
         let got = agents::type_in(cx, &typed(&words, self.paste)).await;
         if got != Got::Done {
             let _ = done.send(got);
             return;
         }
-        self.ours = Some(Box::new(Ours::Entering { desk, looks: LOOKS }));
+        self.ours = Some(Box::new(Ours::Entering { desk, looks: LOOKS, seen: false }));
         cx.enter_later(BEFORE_ENTER, self.pid, words, done);
     }
 
@@ -405,19 +416,24 @@ impl Screen {
     /// it is still to show them: look again. Words that aren't sent are taken out of its box, as
     /// the next message would be typed behind them.
     pub async fn enter(&mut self, cx: &Cx, view: &View, words: &str) -> Option<Got> {
-        let Some(&mut Ours::Entering { desk, ref mut looks }) = self.ours.as_deref_mut() else {
-            return Some(agents::not_now());
-        };
-        let untouched = desk == cx.desk().typed;
-        *looks -= 1;
-        let again = untouched && *looks > 0;
         let now = self.codex_at(view);
         let holds = |at| codex::menus::box_holds(&view.text_rows(), at, words);
-        // Whatever else stands in the box, typed at the computer or not, is no longer these words.
         let there = now == CodexNow::Rests && cursor_row(view).is_some_and(holds);
-        if !there && again {
+        let Some(&mut Ours::Entering { desk, ref mut looks, ref mut seen }) =
+            self.ours.as_deref_mut()
+        else {
+            return Some(agents::not_now());
+        };
+        // A box that shows only the end of the words can't say what stands above it.
+        let untouched = desk == cx.desk().typed;
+        // Codex takes an Enter that comes right after what it was given for a line of it, so the
+        // words have to have stood there a moment.
+        let stood = std::mem::replace(seen, there);
+        *looks -= 1;
+        if untouched && !(there && stood) && *looks > 0 {
             return None;
         }
+        let there = there && untouched;
         self.ours = None;
         if there {
             return Some(agents::type_in(cx, b"\r").await);
@@ -430,7 +446,9 @@ impl Screen {
         }
         match now {
             // A key now would answer whatever stands in the box's place.
-            CodexNow::Asks => self.ours = Some(Box::new(Ours::Left(words.to_owned()))),
+            CodexNow::Asks => {
+                self.ours = Some(Box::new(Ours::Left { words: words.to_owned(), desk }));
+            }
             CodexNow::Updates => {}
             _ => {
                 let got = agents::type_in(cx, &erase(words)).await;
@@ -444,7 +462,11 @@ impl Screen {
     }
 
     fn take_back_leftover(&mut self, cx: &Cx, view: &View) {
-        let Some(Ours::Left(words)) = self.ours.as_deref() else { return };
+        let Some(&Ours::Left { ref words, desk }) = self.ours.as_deref() else { return };
+        if desk != cx.desk().typed {
+            self.ours = None;
+            return;
+        }
         let rows = view.text_rows();
         let holds = |at| {
             codex::menus::takes_words(&rows, Some(at)) && codex::menus::box_holds(&rows, at, words)
@@ -727,11 +749,11 @@ fn cursor_row(view: &View) -> Option<usize> {
     view.cursor_shown().then(|| view.cursor().0.into())
 }
 
-/// Whether nothing stands before the cursor in Codex's box.
-fn box_starts_here(view: &View) -> bool {
+fn box_is_empty(view: &View) -> bool {
     let (row, column) = view.cursor();
+    let at = (row.into(), column.into());
     view.cursor_shown()
-        && codex::menus::box_starts_here(&view.text_rows(), (row.into(), column.into()))
+        && codex::menus::box_is_empty(&view.text_rows(), at, view.faint_from(row, column))
 }
 
 /// Ctrl+U, Codex's key to delete back to the start of a line, for each line that was typed and each
