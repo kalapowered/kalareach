@@ -79,7 +79,7 @@ impl Raw {
         // SAFETY: pointers to a termios.
         unsafe {
             libc::cfmakeraw(&mut raw);
-            if libc::tcsetattr(0, libc::TCSADRAIN, &raw) != 0 {
+            if libc::tcsetattr(0, libc::TCSANOW, &raw) != 0 {
                 return Err(io::Error::last_os_error());
             }
         }
