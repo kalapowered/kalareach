@@ -175,6 +175,31 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
     fun type(bytes: ByteArray) {
         if (live) link?.typeIn(bytes)
     }
+
+    private val pastes = Pastes()
+
+    /** Into the program as a paste: between the marks, where it asks for them. */
+    fun paste(text: String) {
+        // Without its control characters, pasted text can't end the paste early and type commands of its own.
+        val clean = safePaste(text)
+        if (runsLines(clean)) pastes.expect(clean)
+        emulator.pasteText(clean)
+    }
+
+    /** What the terminal view hands over to be sent. */
+    fun send(data: ByteArray) {
+        val bytes = legacy(data)
+        val text = bytes.decodeToString()
+        if (pastes.handsBack(text)) return type(bytes)
+        // A keyboard's clipboard key puts its text in as one piece. Typed, each line of it would run.
+        if (runsLines(text)) {
+            mods.off()
+            return paste(text)
+        }
+        val clean = typed(bytes)
+        // Held Ctrl and Alt are for a key, not for what is left of a longer piece.
+        type(if (clean === bytes) mods.apply(bytes) else clean)
+    }
 }
 
 /** Width and height of one cell, measured as the terminal view measures them. */
@@ -208,12 +233,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                 initialCols = 80,
                 defaultForeground = p.ttyText,
                 defaultBackground = p.tty,
-                onKeyboardInput = {
-                    val bytes = legacy(it)
-                    val clean = typed(bytes)
-                    // Held Ctrl and Alt are for a key, not for what is left of a longer piece.
-                    remote.type(if (clean === bytes) mods.apply(bytes) else clean)
-                },
+                onKeyboardInput = remote::send,
                 // What a program prints never writes the clipboard, so there is no onClipboardCopy.
                 autoDetectUrls = true,
                 maxScrollbackLines = 5000,
@@ -385,7 +405,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                         onPasteRequest = {
                             // Held Ctrl or Alt is for the next key, not for a pasted letter.
                             mods.off()
-                            paste(context, emulator)
+                            paste(context, remote)
                         },
                         // These would otherwise go out as escape codes that not every program asked for.
                         onInterceptKey = { event ->
@@ -395,7 +415,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                                 // As in a terminal on a desktop; Ctrl+V alone is for the program.
                                 event.isCtrlPressed && event.isShiftPressed && event.key == Key.V -> {
                                     mods.off()
-                                    paste(context, emulator)
+                                    paste(context, remote)
                                     true
                                 }
                                 event.isShiftPressed && event.key == Key.Enter -> {
@@ -434,10 +454,9 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
     }
 }
 
-private fun paste(context: android.content.Context, emulator: TerminalEmulator) {
+private fun paste(context: android.content.Context, remote: Remote) {
     val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
-    // Without its control characters, pasted text can't end the paste early and type commands of its own.
-    clip?.getItemAt(0)?.coerceToText(context)?.let { emulator.pasteText(safePaste(it.toString())) }
+    clip?.getItemAt(0)?.coerceToText(context)?.let { remote.paste(it.toString()) }
 }
 
 /**

@@ -2,6 +2,8 @@
 package to.kala.reach.ui.terminal
 
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TypedTest {
@@ -44,5 +46,26 @@ class TypedTest {
         }
         assertSends("\u001b[200~two\rlines\u001b[201~", "\u001b[200~two\rlines\u001b[201~")
         assertSends("\u001b]11;rgb:0000/0000/0000\u0007", "\u001b]11;rgb:0000/0000/0000\u0007")
+    }
+
+    @Test
+    fun text_with_a_line_end_is_not_typed_as_it_is() {
+        assertTrue(runsLines("echo one\recho two\r"))
+        assertTrue(runsLines("rm x\n"))
+        assertTrue(runsLines("\u001b:!cmd\r"))
+        // A key, a word, and Enter alone, with Alt or with the newline mode.
+        for (key in listOf("\r", "\n", "\r\n", "\u001b\r", "echo", "a\tb", "\u001b[A")) assertFalse(runsLines(key))
+    }
+
+    @Test
+    fun a_paste_that_comes_back_is_known_once() {
+        val pastes = Pastes()
+        assertFalse(pastes.handsBack("a\nb"))
+        pastes.expect("a\nb")
+        pastes.expect("c\nd")
+        assertFalse(pastes.handsBack("a\rb"))
+        assertTrue(pastes.handsBack("\u001b[200~c\nd\u001b[201~"))
+        assertTrue(pastes.handsBack("a\nb"))
+        assertFalse(pastes.handsBack("a\nb"))
     }
 }
