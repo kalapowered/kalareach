@@ -58,14 +58,18 @@ fn fits(fixed: &Fixed, name: &str, event: &Value) -> bool {
     fixed.event == name && fixed.when.iter().all(field)
 }
 
-/// `*` at either end of `like` stands for anything.
+/// `*` in `like` stands for anything, and how the letters are written doesn't matter.
 fn is_like(text: &str, like: &str) -> bool {
-    match (like.strip_prefix('*'), like.strip_suffix('*')) {
-        (Some(end), Some(_)) => text.contains(end.strip_suffix('*').unwrap_or_default()),
-        (Some(end), None) => text.ends_with(end),
-        (None, Some(start)) => text.starts_with(start),
-        (None, None) => text == like,
+    let (text, like) = (text.to_lowercase(), like.to_lowercase());
+    let mut parts = like.split('*');
+    let start = parts.next().unwrap_or_default();
+    let Some(mut rest) = text.strip_prefix(start) else { return false };
+    let Some(end) = parts.next_back() else { return rest.is_empty() };
+    for part in parts {
+        let Some((_, after)) = rest.split_once(part) else { return false };
+        rest = after;
     }
+    rest.ends_with(end)
 }
 
 #[cfg(test)]
@@ -86,7 +90,7 @@ mod tests {
             print = '{"say": "hello"}'
             [[fixed]]
             event = "Call"
-            when = { tool = "*other*" }
+            when = { tool = "mcp__*other*__*" }
             print = '{"no": true}'
             [[fixed]]
             event = "Ask"
@@ -103,7 +107,14 @@ mod tests {
         // Nothing in a file can say yes for a person.
         let (step, hook) = read(json!({"event": "Ask"}));
         assert!(matches!(step, Step::Pass { wait: true, then: None }) && hook.waits);
-        for (tool, refused) in [("an_other_one", true), ("this", false)] {
+        for (tool, refused) in [
+            ("mcp__other__ask", true),
+            ("mcp__by_OTHER_way__ask", true),
+            // The word is in what the tool does, not in whose it is.
+            ("mcp__shop__find_other", false),
+            ("other__", false),
+            ("mcp__shop__ask", false),
+        ] {
             let (step, _) = read(json!({"event": "Call", "tool": tool}));
             assert!(matches!(step, Step::Pass { then, .. } if then.is_some() == refused));
         }
