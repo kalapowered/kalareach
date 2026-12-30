@@ -158,13 +158,20 @@ struct ConversationPane: View {
                 }
                 .buttonStyle(PressStyle(scale: 0.98))
                 .accessibilityIdentifier("show-ask")
-            } else if let open = cards.first {
+            }
+            // Kept while something is typed, out of sight, so that what is written in it stays.
+            if let open = cards.first {
                 // A long card scrolls, and leaves room for the commands, the bar and a line above.
                 SessionCard(
                     open: open, others: cards.count - 1, openTerminal: openTerminal,
                     limit: height == 0 ? .infinity : max(height - 200, height * 0.55))
                     .padding(.horizontal, Space.xs)
                     .padding(.bottom, Space.xxs)
+                    .frame(height: typing ? 0 : nil)
+                    .clipped()
+                    .opacity(typing ? 0 : 1)
+                    .allowsHitTesting(!typing)
+                    .accessibilityHidden(typing)
                     .id(open.id)
                     .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
