@@ -341,7 +341,7 @@ class ConversationStore(
     /** What is typed into a full-screen program goes as it is: spaces and new lines count there. */
     private val asTyped get() = session?.kind == SessionKind.SCREEN
 
-    /** An agent and nano take files that the text doesn't name. Anything else would lose them. */
+    /** Some programs take files that the text doesn't name. Anything else would lose them. */
     private val takesUnnamed: Boolean
         get() = session?.let { it.takesFiles || it.isAgent } == true
 

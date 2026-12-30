@@ -576,7 +576,7 @@ private fun toolSign(title: String, detail: String): ImageVector {
         "edited", "edit", "wrote", "write", "created", "update", "updated" -> Icons.Outlined.Edit
         "searched", "search", "grep", "glob", "found", "look" -> Icons.Outlined.Search
         "fetched", "fetch", "browsed" -> Icons.Outlined.Language
-        "ran", "run", "bash" -> Icons.Outlined.Terminal
+        "ran", "run" -> Icons.Outlined.Terminal
         "asked" -> Icons.AutoMirrored.Outlined.HelpOutline
         else -> null
     }

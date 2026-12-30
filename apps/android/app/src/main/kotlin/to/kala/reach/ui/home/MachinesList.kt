@@ -212,7 +212,7 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
 @Composable
 private fun Paired(model: AppModel, card: MachineCard) {
     val id = card.machine.id
-    val app = card.apps.firstOrNull { it.id == "claude" } ?: card.apps.firstOrNull { it.agent }
+    val app = card.apps.firstOrNull { it.agent }
     Offer(
         stringResource(R.string.is_paired, card.machine.name),
         app?.let { stringResource(R.string.start_named, it.name) } ?: stringResource(R.string.new_terminal),

@@ -249,13 +249,15 @@ internal val PaletteCommand.starting get() = start || id.startsWith("start/")
 internal val PaletteCommand.alias get() = id.startsWith("alias/")
 
 /**
- * One of the buttons of `kr` itself that stands for a key of the keyboard. A plugin's "up" may start
- * something, so it is no key.
+ * It stands for a key of the keyboard and does no more than that key. An "up" that starts something
+ * has another hint.
  */
-private val PaletteCommand.isKey
-    get() = id.substringBefore('/') in setOf("screen", "shell", "nano") &&
-        id.substringAfter('/') in
-            setOf("up", "down", "left", "right", "word-left", "word-right", "tab", "escape")
+private val PaletteCommand.isKey get() = KEYS[id.substringAfter('/')] == hint
+
+private val KEYS = mapOf(
+    "up" to "↑", "down" to "↓", "left" to "←", "right" to "→", "word-left" to "^←", "word-right" to "^→",
+    "tab" to "⇥", "escape" to "Esc",
+)
 
 /** Every command in the order of the row, then the hidden ones. A long press pins and moves. */
 @OptIn(ExperimentalMaterial3Api::class)
