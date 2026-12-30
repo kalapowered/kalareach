@@ -75,6 +75,13 @@ impl Shell {
         Shell::called(name).unwrap_or_else(|| Shell { kind: name.to_owned(), plugin: None })
     }
 
+    /// The one that answers for those without code of their own.
+    pub fn usual() -> Option<Shell> {
+        let plugin = usual()?;
+        let kind = plugin.shell.as_ref()?.kinds.first()?.name.clone();
+        Some(Shell { kind, plugin: Some(plugin) })
+    }
+
     /// Every one with code of its own, under each of its names.
     pub fn all() -> Vec<Shell> {
         let mut all = Vec::new();

@@ -124,7 +124,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
 
         Want::Made(made) => {
             let turn = format!("{}-{}", follower.module.id, made.since);
-            made::show(cx, &turn, turn_of(made));
+            made::show(cx, &turn, move || turn_of(made));
             asked.done();
         }
         Want::Process { pid } => follower.look_up(pid, asked),
@@ -212,7 +212,13 @@ fn turn_of(made: Made) -> made::Turn {
     }
     for ran in &made.ran {
         let folder = PathBuf::from(&ran.folder);
-        named.extend(made::in_command(&ran.command, &folder, time(ran.at), &shown));
+        named.extend(made::in_command(
+            &ran.command,
+            ran.shell.as_deref(),
+            &folder,
+            time(ran.at),
+            &shown,
+        ));
     }
     made::Turn { folder, since: time(made.since), reply: made.reply, named, shown }
 }

@@ -908,7 +908,7 @@ impl Follow {
         self.began.clear();
         if let Some(made) = self.made.take() {
             let began = made.since.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-            made::show(&self.cx, &format!("claude-{began}"), made);
+            made::show(&self.cx, &format!("claude-{began}"), move || made);
             self.over = SystemTime::now();
         }
         let finished = matches!(state, SessionState::Finished { .. });
@@ -958,7 +958,8 @@ impl Follow {
         let text = match tool {
             "Bash" | "PowerShell" => {
                 if let Some(command) = input["command"].as_str() {
-                    made.named.extend(made::in_command(command, &folder, began, &made.shown));
+                    let named = made::in_command(command, Some(tool), &folder, began, &made.shown);
+                    made.named.extend(named);
                 }
                 return;
             }

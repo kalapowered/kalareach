@@ -841,7 +841,9 @@ impl Follow {
                 files = Files::of(&items.unwrap_or_default(), &folder);
             }
             let Files { reply, named, shown, .. } = files;
-            made::show(&cx, &id, made::Turn { folder: folder.into(), since, reply, named, shown });
+            let folder = folder.into();
+            let made = made::Turn { folder, since, reply, named, shown };
+            made::show(&cx, &id, move || made);
         });
     }
 
@@ -1123,7 +1125,7 @@ impl Files {
                 let folder = Path::new(item["cwd"].as_str().unwrap_or(folder));
                 if let (Some(command), Some(began)) = (item["command"].as_str(), began) {
                     let command = items::unwrapped(command);
-                    self.named.extend(made::in_command(&command, folder, began, &self.shown));
+                    self.named.extend(made::in_command(&command, None, folder, began, &self.shown));
                 }
             }
             "imageView" => self.shown.extend(item["path"].as_str().map(PathBuf::from)),
@@ -1341,6 +1343,7 @@ mod tests {
         named.extend(made::in_text(Path::new("/w/plot.py"), "bars.png", Path::new("/w"), at));
         named.extend(made::in_command(
             "python3 plot.py a.pdf",
+            None,
             Path::new("/w/out"),
             at,
             &["/w/plot.py".into()],

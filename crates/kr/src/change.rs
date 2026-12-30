@@ -349,15 +349,22 @@ fn looked_in(folder: &Path) -> bool {
 
 /// Files and folders without a dot in their name that programs start things from.
 fn starts_by_itself(path: &Path) -> bool {
+    let plugins = plugins::all();
+    let shells = plugins.iter().filter_map(|plugin| plugin.shell.as_ref());
+    let read: Vec<&str> = shells.flat_map(|shell| &shell.reads).map(String::as_str).collect();
+    let is = |name: &str, known: &str| match known.strip_prefix('*') {
+        Some(end) => name.ends_with(end),
+        None => name == known,
+    };
     let mut before = String::new();
     path.iter().any(|name| {
         let name = name.to_string_lossy().to_lowercase();
         let found = match name.as_str() {
-            "launchagents" | "launchdaemons" | "profile.d" => true,
+            "launchagents" | "launchdaemons" => true,
             "cron.d" | "cron.hourly" | "cron.daily" | "cron.weekly" | "cron.monthly" => true,
             "startup" => before == "programs",
             "systemd" => before == "etc",
-            name => name.ends_with("profile.ps1"),
+            name => read.iter().any(|known| is(name, known)),
         };
         before = name;
         found
