@@ -40,6 +40,9 @@ final class TerminalController {
 
     /// Set while an agent is in front: scrolls it through the computer.
     @ObservationIgnored var agentScroll: () -> ((Int32) -> Void)? = { nil }
+    /// Whether a swipe is for the wheel. Also while the computer can't be reached: left to the terminal,
+    /// the drag would be a mouse's press and release, which arrive later and can press a button.
+    var turns: Bool { view.getTerminal().isCurrentBufferAlternate && agentScroll() != nil }
     /// What a swipe turns: an agent that draws the whole screen keeps what left the screen to itself.
     /// Nothing while the computer can't be reached: the core would keep the steps and send them at once.
     var wheel: ((Int32) -> Void)? {
