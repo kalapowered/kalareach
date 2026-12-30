@@ -16,7 +16,7 @@ use super::{Screen, behind, held, past, say, screen, sessions, tools};
 use crate::agents::made;
 use crate::agents::no;
 use crate::agents::terminal_card::TerminalCard;
-use crate::hub::{Cx, Done, Hook, HookReply, Queued, now};
+use crate::hub::{Cx, Done, Hook, HookReply, Queued, now, older_elsewhere};
 use crate::link::file_ref;
 use crate::system::{self, Program};
 use kr_wire::{Ask, Got, PickChoice, SessionState, What, When, Why};
@@ -1196,6 +1196,7 @@ impl Follow {
             }
             back *= 4;
         };
+        let left_out = shown == 0 && (!whole || entries.len() > HISTORY);
         let mut entries = entries.split_off(entries.len().saturating_sub(HISTORY));
         self.path = Some(path);
         self.keep_ids(&mut entries, shown > 0 && knows);
@@ -1212,6 +1213,11 @@ impl Follow {
             0 => entries.iter().position(|entry| self.cx.has(&entry.id)),
             _ => None,
         };
+        if left_out && first.is_none() {
+            let conversation = self.conversation().unwrap_or_default();
+            let at = entries.first().map_or_else(now, |entry| entry.at);
+            self.cx.put_at(format!("older:{conversation}"), older_elsewhere(), at);
+        }
         for entry in entries.into_iter().skip(first.unwrap_or(0)) {
             self.put(entry);
         }

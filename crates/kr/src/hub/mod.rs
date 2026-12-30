@@ -36,7 +36,7 @@ pub use lock::{elsewhere, folders, runs};
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
 pub use run::main;
 pub use session::{Cx, Done, Hook, HookReply, Mail, now};
-pub use talk::Queued;
+pub use talk::{Queued, older_elsewhere};
 
 use crate::agents::aliases::{self, Alias};
 use crate::hold::{Client, Desk};

@@ -14,8 +14,7 @@ use crate::agents::claude::links::{self, Links};
 use crate::agents::looks::Looks;
 use crate::agents::made;
 use crate::agents::terminal_card::TerminalCard;
-use crate::hub::Cx;
-use crate::hub::now;
+use crate::hub::{Cx, now, older_elsewhere};
 use crate::system;
 use crate::term::key_bytes;
 use kr_wire::{AskWhat, SessionState, TodoEntry, TodoState, What};
@@ -50,6 +49,8 @@ enum News {
         thread: String,
         items: Vec<Value>,
         made: Vec<MadeBack>,
+        /// There are older ones, which weren't read.
+        more: bool,
     },
     Sandbox {
         thread: String,
@@ -368,13 +369,14 @@ impl Follow {
         let going = self.shared.state().thread.as_ref().and_then(|thread| thread.turn.clone());
         self.tasks.spawn(async move {
             // A conversation that nothing was said in yet has no history to give.
-            let listed = history(&shared, &thread).await;
+            let (listed, more) = history(&shared, &thread).await;
             let turns = turns_of(&listed, &folder, going.as_deref());
             // A disk on a server may not answer, and macOS may ask the person first.
             let looked = system::aside(move || last_named(turns));
             let made = timeout(Duration::from_secs(5), looked).await.ok().flatten();
             let items = listed.into_iter().map(|listed| listed.item).collect();
-            let _ = news.send(News::History { thread, items, made: made.unwrap_or_default() });
+            let made = made.unwrap_or_default();
+            let _ = news.send(News::History { thread, items, made, more });
         });
     }
 
@@ -451,7 +453,7 @@ impl Follow {
                 }
                 self.publish();
             }
-            News::History { thread, items, made } => {
+            News::History { thread, items, made, more } => {
                 if self.thread.as_deref() != Some(&thread) {
                     return;
                 }
@@ -480,6 +482,9 @@ impl Follow {
                 // or an update. What is older than that and isn't there would be added after the
                 // newest, so it stays out.
                 let newest = newest_held(&items, &held);
+                if more && newest.is_none() {
+                    self.cx.put(format!("older:{thread}"), older_elsewhere());
+                }
                 let older = |at: usize| newest.is_some_and(|newest| at < newest);
                 let mut made: Vec<MadeBack> = made
                     .into_iter()
@@ -1194,8 +1199,8 @@ impl Listed {
     }
 }
 
-/// The last items of a conversation, oldest first.
-async fn history(shared: &Shared, thread: &str) -> Vec<Listed> {
+/// The last items of a conversation, oldest first, and whether there are more before them.
+async fn history(shared: &Shared, thread: &str) -> (Vec<Listed>, bool) {
     let until = Instant::now() + READING;
     let mut items = Vec::new();
     let mut cursor = Value::Null;
@@ -1215,6 +1220,7 @@ async fn history(shared: &Shared, thread: &str) -> Vec<Listed> {
             break;
         }
     }
+    let mut more = !cursor.is_null();
     items.reverse();
     if items.is_empty() {
         // An older conversation keeps its items another way. Asked for that way, a newer one
@@ -1222,7 +1228,7 @@ async fn history(shared: &Shared, thread: &str) -> Vec<Listed> {
         let read = shared.call("thread/read", json!({ "threadId": thread }));
         let kind = timeout_at(until, read).await;
         if !matches!(kind, Ok(Ok(read)) if read["thread"]["historyMode"] != "paginated") {
-            return items;
+            return (items, false);
         }
         let params = json!({ "threadId": thread, "includeTurns": true });
         if let Ok(Ok(mut read)) = timeout_at(until, shared.call("thread/read", params)).await {
@@ -1249,10 +1255,11 @@ async fn history(shared: &Shared, thread: &str) -> Vec<Listed> {
                     item,
                 }));
             }
+            more = items.len() > HISTORY;
             items.drain(..items.len().saturating_sub(HISTORY));
         }
     }
-    items
+    (items, more)
 }
 
 /// The files that one turn of a conversation read back made.

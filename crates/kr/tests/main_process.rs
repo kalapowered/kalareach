@@ -1966,6 +1966,30 @@ fn the_same_words_again_after_a_restart_are_another_reply() {
     assert_eq!(texts, ["Say it twice", "Done.", "Once more", "Done.", "That was twice"]);
 }
 
+/// Of a very long conversation that is opened again, a phone gets the last thousand rows, and reads
+/// where the ones before them are.
+#[test]
+fn the_start_of_a_long_conversation_is_said_to_be_in_the_terminal() {
+    let rows: Vec<Value> =
+        (0..1010).map(|n| wrote(&format!("a{n}"), &format!("Row {n}"))).collect();
+    let (claude, _main) = StandIn::start("reopened", &rows);
+    claude.until_shown("the end is shown", "Row 1009");
+    let mut all: Vec<Value> = Vec::new();
+    let mut before = 1u64 << 62;
+    loop {
+        let older = json!({ "do": "older", "session": claude.id, "before": before, "limit": 500 });
+        let got = call(&claude.home, older, None);
+        all.splice(0..0, got["items"].as_array().unwrap().iter().cloned());
+        if got["older"] != true {
+            break;
+        }
+        before = all[0]["place"].as_u64().unwrap();
+    }
+    let texts: Vec<&str> = all.iter().filter_map(|item| item["what"]["text"].as_str()).collect();
+    assert_eq!(texts[..2], ["Older messages are only in the terminal.", "Row 10"]);
+    assert_eq!(texts.len(), 1001);
+}
+
 /// A hook of the person's own may rewrite a command before Claude Code asks about it. The question
 /// is about that call all the same, and leaves the phone once the call runs.
 #[test]

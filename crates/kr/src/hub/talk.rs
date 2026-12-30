@@ -358,7 +358,6 @@ impl Talk {
     /// the first place that the phone has, which may be of an item that is gone here since.
     fn say_what_is_gone(&self, items: &mut Vec<Item>, held: u64) {
         let Some(first) = self.items.first().filter(|_| self.gone > 0) else { return };
-        let text = "Older messages are only in the terminal.".to_owned();
         items.insert(
             0,
             Item {
@@ -367,11 +366,16 @@ impl Talk {
                 place: first.place.min(held).saturating_sub(1),
                 rev: first.rev,
                 at: first.at,
-                what: What::Note { text, bad: false },
+                what: older_elsewhere(),
                 from: None,
             },
         );
     }
+}
+
+/// Stands where rows are missing that the terminal still has.
+pub fn older_elsewhere() -> What {
+    What::Note { text: "Older messages are only in the terminal.".to_owned(), bad: false }
 }
 
 /// Cuts what is long in an item that is old, and says by how many bytes that made it smaller.
