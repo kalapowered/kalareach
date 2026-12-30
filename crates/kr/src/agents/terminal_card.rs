@@ -309,12 +309,14 @@ fn spins(c: char) -> bool {
     matches!(c, '✻' | '✽' | '✶' | '✳' | '✢' | '·' | '\u{2800}'..='\u{28ff}')
 }
 
-/// The same for two screens that differ only in what moves by itself: counts and spinners.
+/// The same for two screens that differ only in what moves by itself: spinners, what they count,
+/// and countdowns.
 fn picture(rows: &[String]) -> u64 {
     let mut hasher = DefaultHasher::new();
     for row in rows {
-        // A spinner's row counts seconds and tokens. Elsewhere only a time or a share moves by
-        // itself: "file-12" and "file-13" are two questions.
+        // A spinner's row counts seconds and tokens. Elsewhere only a time that something is "in"
+        // moves by itself: "file-12" and "file-13" are two questions, and so are "sleep 10s" and
+        // "sleep 90s".
         let spinning = row.trim_start().starts_with(spins);
         let mut still: Vec<char> = row.chars().map(|c| if spins(c) { '*' } else { c }).collect();
         let mut end = 0;
@@ -323,9 +325,10 @@ fn picture(rows: &[String]) -> u64 {
             while still.get(end).is_some_and(char::is_ascii_digit) {
                 end += 1;
             }
-            let timed = matches!(still.get(end), Some('s' | 'm' | 'h' | '%'))
+            let counts_down = still[..start].ends_with(&['i', 'n', ' '])
+                && matches!(still.get(end), Some('s' | 'm' | 'h'))
                 && still.get(end + 1).is_none_or(|c| !c.is_alphanumeric());
-            if end > start && (spinning || timed) {
+            if end > start && (spinning || counts_down) {
                 still.splice(start..end, ['0']);
                 end = start + 1;
             }
@@ -412,14 +415,17 @@ mod tests {
 
     #[test]
     fn counts_and_spinners_don_t_make_another_picture() {
-        let one = rows("✻ Waiting 9 (12s · 800 tokens)\n Closes in 5s · 40%\n❯ 1. Yes");
-        let same = rows("✽ Waiting 10 (13s · 950 tokens)\n Closes in 14s · 7%\n❯ 1. Yes");
+        let one = rows("✻ Waiting 9 (12s · 800 tokens)\n Closes in 5s\n❯ 1. Yes");
+        let same = rows("✽ Waiting 10 (13s · 950 tokens)\n Closes in 14s\n❯ 1. Yes");
         let moved = rows("✻ Waiting 9 (12s · 800 tokens)\n  1. Yes\n❯ 2. No");
         assert_eq!(picture(&one), picture(&same));
         assert_ne!(picture(&one), picture(&moved));
-        assert_ne!(
-            picture(&rows("Delete file-12? (y/n)")),
-            picture(&rows("Delete file-13? (y/n)"))
-        );
+        for (one, other) in [
+            ("Delete file-12? (y/n)", "Delete file-13? (y/n)"),
+            ("Run: sleep 10s? (y/n)", "Run: sleep 90s? (y/n)"),
+            ("Delete 5% of rows? (y/n)", "Delete 95% of rows? (y/n)"),
+        ] {
+            assert_ne!(picture(&rows(one)), picture(&rows(other)), "{one}");
+        }
     }
 }
