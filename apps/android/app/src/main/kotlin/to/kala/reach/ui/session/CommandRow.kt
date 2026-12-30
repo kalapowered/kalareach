@@ -15,6 +15,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -135,19 +136,23 @@ private fun Chips(
     Layout(
         {
             chips.forEachIndexed { at, command ->
-                Chip(
-                    command.name, { tap(command, null) },
-                    // Read out by use, not one row after the other.
-                    Modifier.wholeIn { window }.semantics { traversalIndex = at.toFloat() }.testTag("command-${command.id}"),
-                    icon = sign(command.icon),
-                    enabled = commands.free && !grey(command.id), busy = commands.sending == command.id, mono = command.alias,
-                )
+                // Each its own: a command that comes in front must not take the tap of the one that stood there.
+                key(commands.front, command.id) {
+                    Chip(
+                        command.name, { tap(command, null) },
+                        // Read out by use, not one row after the other.
+                        Modifier.wholeIn { window }.semantics { traversalIndex = at.toFloat() }.testTag("command-${command.id}"),
+                        icon = sign(command.icon),
+                        enabled = commands.free && !grey(command.id), busy = commands.sending == command.id, mono = command.alias,
+                    )
+                }
             }
         },
         modifier.semantics { isTraversalGroup = true }.onPlaced { window = it }.fadeEnd(across).horizontalScroll(across),
     ) { buttons, constraints ->
         val gap = 8.dp.roundToPx()
-        val placed = buttons.map { it.measure(Constraints()) }
+        // None is wider than the room: cut at an end, it would not be drawn at all.
+        val placed = buttons.map { it.measure(Constraints(maxWidth = constraints.minWidth.coerceAtLeast(1))) }
         val fits = laid.fits
             ?: (placed.sumOf { it.width + gap } - gap <= constraints.minWidth - spare).also { laid.fits = it }
         val high = placed.maxOfOrNull { it.height } ?: 0

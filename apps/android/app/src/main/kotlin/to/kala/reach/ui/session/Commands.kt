@@ -180,10 +180,9 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
         private set
 
     /** The Stop of what runs. None where the computer offers none. */
-    val stop: String? get() =
+    val stop: String? get() = entries.firstOrNull { it.command.stops }?.command?.id
         // A shell takes it all the time, and leaves it out of its list for the sake of this button.
-        if (model.session(ref)?.kind == SessionKind.SHELL) "shell/stop"
-        else entries.firstOrNull { it.command.stops }?.command?.id
+        ?: "shell/stop".takeIf { model.session(ref)?.kind == SessionKind.SHELL }
 
     fun stop() {
         val session = model.session(ref) ?: return
@@ -210,8 +209,11 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
 
     /** The first above, the second under it, and so on. What comes later makes no other change its row. */
     fun rowOf(shown: List<PaletteCommand>): List<Int> {
-        // Another program's commands start afresh.
-        if (shown.none { it.id in rows }) rows.clear()
+        // Another program's commands start afresh, and so do all when a new one was placed among those that
+        // stand there: the core does that until the first of them is used. What is offered for a moment
+        // only comes in front at any time.
+        val last = shown.indexOfLast { it.id in rows }
+        if (last < 0 || shown.take(last).any { it.id !in rows && !it.stops && !it.id.endsWith("/save-open") }) rows.clear()
         val so = IntArray(2)
         return shown.map { command ->
             rows.getOrPut(command.id) { if (so[0] <= so[1]) 0 else 1 }.also { so[it]++ }
