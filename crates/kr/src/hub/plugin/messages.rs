@@ -72,7 +72,7 @@ impl Follower {
         | Want::Sending { item }
         | Want::Took { item }
         | Want::Hold { item }
-        | Want::Forget { item }) = &want
+        | Want::Forget { item, .. }) = &want
         else {
             return asked.failed(Error::NotAllowed, "not about a message");
         };
