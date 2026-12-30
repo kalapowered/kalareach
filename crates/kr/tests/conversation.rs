@@ -2042,3 +2042,103 @@ async fn a_program_waits_for_what_the_start_file_asks() {
     let answers = [read("update"), read("stray"), read("passphrase")];
     assert_eq!(answers, ["y", "", "correct horse"]);
 }
+
+/// Prints and reads nothing, as a build does.
+const TICKS: &str = r#"
+import time
+try:
+    for number in range(1000):
+        print("tick", number, flush=True)
+        time.sleep(0.2)
+except KeyboardInterrupt:
+    print("stopped")
+"#;
+
+/// Keys for a program that reads nothing wait for seconds, one after the other. Stop doesn't wait
+/// behind them.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_overtakes_keys_that_nothing_reads() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    std::fs::write(machine.home.join("work/ticks.py"), TICKS).unwrap();
+    shell.start_program("python3 ticks.py").await;
+    for key in ["enter", "y", "enter"] {
+        shell.press(key);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // As the apps' own Stop button does it.
+    let asked = Instant::now();
+    shell.press("ctrl+c");
+    let done = shell.done("python3 ticks.py").await;
+    assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+    assert!(done.output.contains("stopped"), "{}", done.output);
+    // None of the keys is left for the prompt.
+    shell.back().await;
+    assert_eq!(shell.run("echo after").await.output.trim_end(), "after");
+    shell.over("echo after").await;
+
+    // Nor does a line run that Stop held, and whose Send button was tapped before the next Stop.
+    let row = |waits: fn(bool) -> bool| {
+        shell.items().into_iter().find_map(|item| match item.what {
+            What::Said { text, held, .. } if text == "touch held" && waits(held) => Some(item.id),
+            _ => None,
+        })
+    };
+    shell.start_program("python3 ./ticks.py").await;
+    shell.say("touch held", Vec::new());
+    wait("it waits", || row(|held| !held)).await;
+    shell.press("ctrl+c");
+    let id = wait("held", || row(|held| held)).await;
+    shell.over("python3 ./ticks.py").await;
+    shell.start_program("python3 -u ticks.py").await;
+    shell.press("enter");
+    let (machine_id, session) = (shell.machine.clone(), shell.session.clone());
+    let front = shell.now().front;
+    let send = shell.core.run(machine_id, session, front, "held/send".into(), Some(id));
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        shell.press("ctrl+c");
+    };
+    let (sent, ()) = tokio::join!(send, stop);
+    assert!(sent.is_err(), "sent after the Stop");
+    shell.over("python3 -u ticks.py").await;
+    assert!(row(|held| held).is_some());
+    assert!(!machine.home.join("work/held").exists());
+}
+
+/// Messages to a Python prompt that is still busy with the last one. Python goes on after the
+/// Stop, and then those must not run.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_sent_before_a_stop_does_not_run_after_it() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("python3").await;
+    shell.shows(">>>").await;
+    shell.say("while True: pass\n", Vec::new());
+    shell.shows("while True: pass").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("open('late', 'w')", Vec::new());
+    shell.press("enter");
+    shell.say("open('later', 'w')", Vec::new());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let asked = Instant::now();
+    shell.press("ctrl+c");
+    shell.shows("KeyboardInterrupt").await;
+    assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+    // The person is told, and what comes after the Stop goes in.
+    let refused = || {
+        let all = shell.phone.refused.lock().unwrap().clone().unwrap_or_default();
+        all.into_iter().map(|(id, _)| id).collect::<std::collections::BTreeSet<_>>().len()
+    };
+    wait("both refusals", || (refused() == 2).then_some(())).await;
+    shell.say("print('n' + 'ext')", Vec::new());
+    shell.shows("next").await;
+    let work = machine.home.join("work");
+    assert!(!work.join("late").exists() && !work.join("later").exists());
+}

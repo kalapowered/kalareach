@@ -5,7 +5,7 @@
 
 use super::password::{self, Asker, Question};
 use super::waits::{self, Waits};
-use super::{AskTicket, Hub, Queued, attach, ran, stash};
+use super::{AskTicket, Hub, Queued, Times, attach, ran, stash};
 use crate::agents::aliases::Alias;
 use crate::agents::screen::reopen::{Arrival, Reopen};
 use crate::agents::{self, Front, Shell};
@@ -70,8 +70,7 @@ pub enum Mail {
     /// For the program that was in front when the person did this. Another one never gets it.
     ToFront {
         front: u64,
-        /// When whoever asked gives up.
-        by: Option<Instant>,
+        times: Times,
         act: Act,
         done: Done,
     },
@@ -128,6 +127,17 @@ pub enum Act {
     Password { prompt: u64, text: Secret },
 }
 
+impl Act {
+    /// Whether this is Ctrl-C.
+    pub fn stops(&self) -> bool {
+        match self {
+            Act::Press { keys } => keys == &["ctrl+c"],
+            Act::Run { command, .. } => command == "shell/stop" || command == "screen/stop",
+            _ => false,
+        }
+    }
+}
+
 /// An agent's hook command (`kr hook <agent>`) passed this on and waits.
 pub struct Hook {
     /// Made by the hook process and never used again: the id for an ask. It is the same when the
@@ -172,13 +182,15 @@ pub struct Cx {
     hold: Client,
     /// The program in front that what is typed now is meant for. None for the shell.
     to: Option<u32>,
+    /// When the request came in that is being done now.
+    read: Option<Instant>,
     /// pico was left to be started again with a file, once the shell is back.
     reopen: Arc<Mutex<Option<Reopen>>>,
 }
 
 impl Cx {
     pub(super) fn new(hub: Arc<Hub>, session: String, hold: Client) -> Cx {
-        Cx { hub, session, hold, to: None, reopen: Arc::default() }
+        Cx { hub, session, hold, to: None, read: None, reopen: Arc::default() }
     }
 
     /// Puts a line under the screen that a phone shows, if it shows one.
@@ -433,10 +445,19 @@ impl Cx {
     /// Types these bytes into the terminal, once. What is meant for a program in front goes to
     /// that program only, as [`Cx::type_to`] does it.
     pub async fn type_in(&self, bytes: &[u8]) -> Result<bool, hold::Closed> {
+        if !stops(bytes) && self.read.is_some_and(|read| self.stopped_since(read)) {
+            return Ok(false);
+        }
         match self.to {
             Some(program) => self.type_to(program, bytes).await,
             None => self.hold.type_in(bytes).await.map(|()| true),
         }
+    }
+
+    /// Whether a phone has stopped what runs after this was asked for.
+    fn stopped_since(&self, read: Instant) -> bool {
+        let stopped = self.hub.live(&self.session, |live| live.stopped).flatten();
+        stopped.is_some_and(|stopped| stopped > read)
     }
 
     /// Tells the task that follows the session.
@@ -715,6 +736,7 @@ impl Task {
         self.shell.hold_waiting(&self.cx);
         self.describe();
         loop {
+            self.stopped();
             self.type_waiting();
             tokio::select! {
                 news = self.news.recv() => match news {
@@ -1249,19 +1271,20 @@ impl Task {
         Got::Done
     }
 
-    /// Something changed that was not in the output: an item, a state, who looks.
-    fn woken(&mut self) {
-        // The same for Stop on a phone's Terminal, which types without asking here.
-        let stopped = self
-            .cx
-            .hub
-            .live(&self.cx.session, |live| std::mem::take(&mut live.phone_stopped))
-            .unwrap_or_default();
-        if stopped {
+    /// A phone has stopped what runs, which it does without asking here. Whoever does that doesn't
+    /// mean what waits for the command's end to run.
+    fn stopped(&mut self) {
+        let hub = &self.cx.hub;
+        let stopped = hub.live(&self.cx.session, |live| std::mem::take(&mut live.phone_stopped));
+        if stopped == Some(true) {
             self.shell.hold_waiting(&self.cx);
             self.shell.taken_over();
             self.waits.overtaken();
         }
+    }
+
+    /// Something changed that was not in the output: an item, a state, who looks.
+    fn woken(&mut self) {
         // Somebody may have come to look, and the question may be over.
         if self.question.open().is_some() {
             self.question.soon();
@@ -1652,11 +1675,12 @@ impl Task {
             None => false,
         };
         self.cx.takes_files(takes_files);
-        let number = self.number;
+        let (number, program) = (self.number, self.program.as_ref().map(|program| program.pid));
         self.cx.hub.update(&self.cx.session, |live| {
             live.info.app = app;
             live.info.title = title;
             live.info.front = number;
+            live.program = program;
         });
         self.cx.kind(kind);
     }
@@ -1711,7 +1735,7 @@ impl Task {
                     shell.tried(&cx, &id, told, now, self.shell_pid, secret);
                 }
             }
-            Mail::ToFront { front, by, act, done } => self.act(front, by, act, done).await,
+            Mail::ToFront { front, times, act, done } => self.act(front, times, act, done).await,
             Mail::Enter { program, words, done } => {
                 let in_front = self.program.as_ref().is_some_and(|front| front.pid == program);
                 let got = match &mut self.over {
@@ -1797,10 +1821,19 @@ impl Task {
         }
     }
 
-    async fn act(&mut self, front: u64, by: Option<Instant>, act: Act, done: Done) {
+    async fn act(&mut self, front: u64, times: Times, act: Act, done: Done) {
         // It waited here behind something slow, and the person was told that it didn't happen.
-        if by.is_some_and(|by| by <= Instant::now()) {
+        if times.by.is_some_and(|by| by <= Instant::now()) {
             let _ = done.send(crate::link::too_late());
+            return;
+        }
+        // It waited, here or on its way, while a phone stopped the program that it was for. Only
+        // deleting a message types nothing.
+        let stopped = |cx: &Cx| cx.stopped_since(times.read);
+        let too_old = || agents::no(Why::NotNow, "Stop was tapped before this was typed.");
+        let deletes = matches!(&act, Act::Run { command, .. } if command == "held/delete");
+        if !deletes && stopped(&self.cx) {
+            let _ = done.send(too_old());
             return;
         }
         // A line that waits for the shell reaches no program now: it goes back to waiting.
@@ -1864,11 +1897,7 @@ impl Task {
         let taken = desks || !over && self.over.is_some();
         // Stop is for the command line, not for one program of it: a loop brings another one in
         // front all the time, and Ctrl-C ends the line whichever of them it finds.
-        let ctrl_c = match &act {
-            Act::Press { keys } => keys == &["ctrl+c"],
-            Act::Run { command, .. } => command == "shell/stop",
-            _ => false,
-        };
+        let ctrl_c = act.stops();
         let stops_line = ctrl_c
             && self.over.is_none()
             && self
@@ -1930,23 +1959,16 @@ impl Task {
         let asked = self.waits.up();
         if matches!(act, Act::Say { .. } | Act::Run { .. } | Act::Press { .. }) {
             self.waits.overtaken();
-            self.cx.hub.typed_on_a_phone(&self.cx.session, false);
+            let stops = ctrl_c.then_some(times.read);
+            self.cx.hub.typed_on_a_phone(&self.cx.session, stops);
         }
-        // Whoever stops the command doesn't mean what waits for its end to run.
-        if ctrl_c {
-            self.shell.hold_waiting(&self.cx);
-            if matches!(act, Act::Press { .. }) {
-                self.shell.taken_over();
-            }
-        }
+        self.stopped();
         // Words for the conversation are kept there, and these might be the password: an app from
         // before the password line sends it this way, and so does one that hasn't heard of the
         // question yet. It may not have been noticed here either, so the terminal is asked.
         // Stop types no words.
-        let stop = matches!(&act, Act::Run { command, .. }
-            if command == "shell/stop" || command == "screen/stop");
         if matches!(act, Act::Say { .. } | Act::Run { .. })
-            && !stop
+            && !ctrl_c
             && (self.question.open().is_some()
                 || self.asker().await.is_some_and(|asker| asker.prompt.is_some()))
         {
@@ -1971,7 +1993,13 @@ impl Task {
             let _ = done.send(agents::no(Why::NothingThere, text));
             return;
         }
+        // Again, after the looks above.
+        if stopped(&self.cx) {
+            let _ = done.send(too_old());
+            return;
+        }
         let mut cx = self.cx.clone();
+        cx.read = Some(times.read);
         // A phone that has seen the command start and no program of it yet means the command
         // line, and whatever program that brings in front: its words are offered to it.
         let unseen = !taken && self.command.as_ref().is_some_and(|line| line.front == front);

@@ -9,15 +9,16 @@
 use super::Link;
 use super::phones::Caller;
 use super::stream::failure;
-use crate::hub::{Looking, Now, Who};
+use crate::hub::{Looking, Now, Times, Who};
 use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::{Frames, send};
 use kr_wire::{Call, Event, Got, Hello, Removal, Request, Why, closed};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout};
 
 /// The oldest app that this `kr` still understands.
@@ -80,7 +81,9 @@ pub async fn run(
             break;
         }
         let Request { id, key, within, call } = request;
-        let by = within.map(|ms| Instant::now() + Duration::from_millis(ms.into()));
+        let read = Instant::now();
+        let by = within.map(|ms| read + Duration::from_millis(ms.into()));
+        let times = Times { read, by };
         if key.as_ref().is_some_and(|key| key.len() > MAX_KEY) {
             let failure = failure(Why::Unsupported, "That request can't be read.");
             let _ = out.send(reply(id, Got::No { failure })).await;
@@ -114,7 +117,9 @@ pub async fn run(
                         | Call::MoveCursor { .. }
                         | Call::Scroll { .. }
                 ) {
-                    typing.send((id, key, by, call, seat)).is_ok()
+                    let first = |key: &String| link.inner.once.read(&caller.key, key);
+                    let times = Times { read: key.as_ref().map_or(read, first), by };
+                    typing.send((id, key, times, call, seat)).is_ok()
                 } else {
                     let (link, caller, out) = (link.clone(), caller.clone(), out.clone());
                     let others = others.clone();
@@ -125,7 +130,7 @@ pub async fn run(
                         if !link.inner.phones.allows(&caller) {
                             return;
                         }
-                        let got = done(&link, &caller, key, by, call).await;
+                        let got = done(&link, &caller, key, times, call).await;
                         let _ = out.send(reply(id, got)).await;
                     });
                     true
@@ -197,35 +202,62 @@ async fn leave(
     let _ = out.send(Out::Last(Event::Reply { id, got })).await;
 }
 
-/// A typed request: its number, its key, by when it may be begun, what it is, and its place among
-/// those that wait.
-type Typed = (u64, Option<String>, Option<Instant>, Call, OwnedSemaphorePermit);
+/// A typed request: its number, its key, when it came in and by when it may be begun, what it is,
+/// and its place among those that wait.
+type Typed = (u64, Option<String>, Times, Call, OwnedSemaphorePermit);
 
-/// What is typed happens in the order that the phone sent it.
+/// What is typed happens in the order that the phone sent it. Only Ctrl-C doesn't wait for what is
+/// being typed: a program that reads nothing holds that up for seconds.
 async fn in_order(
     link: Link,
     caller: Caller,
     out: mpsc::Sender<Out>,
     mut typed: mpsc::UnboundedReceiver<Typed>,
 ) {
-    while let Some((id, key, by, call, _seat)) = typed.recv().await {
-        if !link.inner.phones.allows(&caller) {
-            return;
+    let mut waiting = VecDeque::new();
+    let mut typing = JoinSet::new();
+    let mut open = true;
+    loop {
+        let begin = |(id, key, times, call, seat): Typed| {
+            let (link, caller, out) = (link.clone(), caller.clone(), out.clone());
+            async move {
+                let _seat = seat;
+                // It may have been taken off while this waited.
+                if link.inner.phones.allows(&caller) {
+                    let got = done(&link, &caller, key, times, call).await;
+                    // A phone that hung up still gets the rest typed.
+                    let _ = out.send(reply(id, got)).await;
+                }
+            }
+        };
+        if typing.is_empty() {
+            match waiting.pop_front() {
+                Some(next) => drop(typing.spawn(begin(next))),
+                None if open => {}
+                None => return,
+            }
         }
-        let got = done(&link, &caller, key, by, call).await;
-        // A phone that hung up still gets the rest typed.
-        let _ = out.send(reply(id, got)).await;
+        tokio::select! {
+            Some(_) = typing.join_next() => {}
+            next = typed.recv(), if open => match next {
+                Some(next) if stops(&next.3) => drop(typing.spawn(begin(next))),
+                Some(next) => waiting.push_back(next),
+                None => open = false,
+            }
+        }
+    }
+}
+
+fn stops(call: &Call) -> bool {
+    match call {
+        Call::Press { keys, .. } => keys == &["ctrl+c"],
+        Call::Run { command, .. } => command == "shell/stop" || command == "screen/stop",
+        _ => false,
     }
 }
 
 /// Does a call, once for its key. It goes on when the phone hangs up.
-async fn done(
-    link: &Link,
-    caller: &Caller,
-    key: Option<String>,
-    by: Option<Instant>,
-    call: Call,
-) -> Got {
+async fn done(link: &Link, caller: &Caller, key: Option<String>, times: Times, call: Call) -> Got {
     let who =
         Who::Phone { id: caller.pairing.clone(), name: link.inner.phones.name(&caller.pairing) };
     let hub = link.inner.hub.clone();
@@ -243,11 +275,11 @@ async fn done(
         Some(key) => {
             let work = {
                 let key = key.clone();
-                async move { hub.call(&who, call, Some(&key), by).await }
+                async move { hub.call(&who, call, Some(&key), times).await }
             };
-            link.inner.once.run(&caller.key, &key, by, work).await
+            link.inner.once.run(&caller.key, &key, times.by, work).await
         }
-        None => hub.call(&who, call, None, by).await,
+        None => hub.call(&who, call, None, times).await,
     }
 }
 

@@ -8,6 +8,8 @@ use kr_hold::proto::{self, Hello, Msg, Reply, Request};
 pub use kr_hold::{Desk, From, Info};
 use kr_wire::TermSize;
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::{mpsc, oneshot};
@@ -77,10 +79,14 @@ pub struct Client {
     typing: mpsc::Sender<Vec<u8>>,
     calls: mpsc::Sender<Call>,
     reads: mpsc::Sender<Call>,
+    /// How often what waits for `reads` was dropped.
+    drops: Arc<AtomicU64>,
     instance: u64,
 }
 
 struct Call {
+    /// Of a call that is not made any more once `drops` has another value.
+    drops: Option<u64>,
     request: Request,
     blob: Vec<u8>,
     answer: oneshot::Sender<(Box<Reply>, Vec<u8>)>,
@@ -110,9 +116,10 @@ impl Client {
             drop(listening);
         });
         tokio::spawn(write_all(write, typed, listened));
-        tokio::spawn(answer(session.to_owned(), screen.id.clone(), called));
-        tokio::spawn(answer(session.to_owned(), screen.id, read_calls));
-        Ok((Client { typing, calls, reads, instance: welcome.instance }, hear))
+        let drops = Arc::new(AtomicU64::new(0));
+        tokio::spawn(answer(session.to_owned(), screen.id.clone(), drops.clone(), called));
+        tokio::spawn(answer(session.to_owned(), screen.id, drops.clone(), read_calls));
+        Ok((Client { typing, calls, reads, drops, instance: welcome.instance }, hear))
     }
 
     pub async fn info(&self) -> Result<Info, Closed> {
@@ -142,12 +149,19 @@ impl Client {
 
     async fn typed_for(&self, op: &str, program: u32, bytes: &[u8]) -> Result<Typed, Closed> {
         let request = Request { program: Some(program), ..Request::op(0, op) };
-        let (reply, _) = Self::over(&self.reads, request, bytes.to_vec()).await?;
+        let drops = Some(self.drops.load(Ordering::Relaxed));
+        let (reply, _) = Self::over(&self.reads, request, bytes.to_vec(), drops).await?;
         Ok(match reply.error.as_deref() {
             None => Typed::Read,
             Some("unsupported") => Typed::Unknown,
             Some(_) => Typed::Gone,
         })
+    }
+
+    /// What waits here behind other typing for a program isn't typed any more. The holder drops
+    /// what it has got already by itself, for Ctrl-C.
+    pub fn drop_waiting(&self) {
+        self.drops.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Like `type_in`, for the answer to what a program asked. It is dropped, not waited for, while
@@ -182,16 +196,17 @@ impl Client {
     }
 
     async fn call(&self, request: Request, blob: Vec<u8>) -> Result<(Box<Reply>, Vec<u8>), Closed> {
-        Self::over(&self.calls, request, blob).await
+        Self::over(&self.calls, request, blob, None).await
     }
 
     async fn over(
         connection: &mpsc::Sender<Call>,
         request: Request,
         blob: Vec<u8>,
+        drops: Option<u64>,
     ) -> Result<(Box<Reply>, Vec<u8>), Closed> {
         let (answer, reply) = oneshot::channel();
-        connection.send(Call { request, blob, answer }).await.map_err(|_| Closed)?;
+        connection.send(Call { drops, request, blob, answer }).await.map_err(|_| Closed)?;
         reply.await.map_err(|_| Closed)
     }
 }
@@ -283,10 +298,20 @@ async fn write_all(
 }
 
 /// Asks the holder one thing at a time.
-async fn answer(session: String, screen: String, mut calls: mpsc::Receiver<Call>) {
+async fn answer(
+    session: String,
+    screen: String,
+    drops: Arc<AtomicU64>,
+    mut calls: mpsc::Receiver<Call>,
+) {
     let mut stream = None;
     let mut last = 0;
     while let Some(mut call) = calls.recv().await {
+        if call.drops.is_some_and(|then| then != drops.load(Ordering::Relaxed)) {
+            let dropped = Reply { error: Some("dropped".to_owned()), ..Reply::default() };
+            let _ = call.answer.send((Box::new(dropped), Vec::new()));
+            continue;
+        }
         if stream.is_none() {
             stream = connect(&session, &screen).await.ok().map(|(stream, _)| stream);
         }

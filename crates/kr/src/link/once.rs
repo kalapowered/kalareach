@@ -44,6 +44,8 @@ enum Entry {
 
 struct State {
     entries: HashMap<Id, Entry>,
+    /// What was read and hasn't begun yet, with when.
+    waiting: HashMap<Id, Instant>,
     /// Oldest first, with when each was asked.
     order: VecDeque<(u64, Id)>,
     path: PathBuf,
@@ -76,8 +78,14 @@ impl Once {
             found.into_iter().filter(|(_, (at, _))| now().saturating_sub(*at) < KEEP_FOR).collect();
         found.sort_by_key(|(_, (at, _))| *at);
         let skip = found.len().saturating_sub(KEEP);
-        let mut state =
-            State { entries: HashMap::new(), order: VecDeque::new(), path, file: None, lines: 0 };
+        let mut state = State {
+            entries: HashMap::new(),
+            waiting: HashMap::new(),
+            order: VecDeque::new(),
+            path,
+            file: None,
+            lines: 0,
+        };
         for (id, (at, got)) in found.into_iter().skip(skip) {
             state.order.push_back((at, id.clone()));
             state.entries.insert(id, Entry::Done(got.unwrap_or_else(unsure)));
@@ -87,6 +95,15 @@ impl Once {
             state.rewrite();
         }
         Once { state: Arc::new(Mutex::new(state)) }
+    }
+
+    /// Notes a request that `run` gets later, and says when it was read. That of a phone that came
+    /// back was read when its first copy was, which may still wait on the old connection.
+    pub fn read(&self, phone: &str, key: &str) -> Instant {
+        *lock(&self.state)
+            .waiting
+            .entry((phone.to_owned(), key.to_owned()))
+            .or_insert_with(Instant::now)
     }
 
     /// Runs `work` for the first request with this key, and gives every later one its reply. The
@@ -103,6 +120,7 @@ impl Once {
             let id = (phone.to_owned(), key.to_owned());
             let mut state = lock(&self.state);
             state.forget_old();
+            state.waiting.remove(&id);
             match state.entries.get(&id) {
                 Some(Entry::Done(got)) => return got.clone(),
                 Some(Entry::Running(reply)) => reply.clone(),

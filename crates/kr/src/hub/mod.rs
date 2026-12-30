@@ -39,7 +39,7 @@ pub use session::{Cx, Done, Hook, HookReply, Mail, now};
 pub use talk::Queued;
 
 use crate::agents::aliases::{self, Alias};
-use crate::hold::Desk;
+use crate::hold::{Client, Desk};
 use crate::link::Link;
 use crate::plugins;
 use crate::system;
@@ -144,6 +144,13 @@ fn renumber(state: &mut State, window: &str, number: u32) {
     }
 }
 
+/// When a request came in, and when whoever asked gives up: what is typed isn't begun after that.
+#[derive(Clone, Copy)]
+pub struct Times {
+    pub read: Instant,
+    pub by: Option<Instant>,
+}
+
 /// A session that runs now.
 struct Live {
     /// What the phones see of it.
@@ -170,8 +177,14 @@ struct Live {
     lookers: Vec<String>,
     /// When a phone last typed into it, in milliseconds since 1970.
     phone_typed: u64,
-    /// A phone's Terminal typed Ctrl-C, and the session's task has not heard of it yet.
+    /// To its holder. None in a test.
+    hold: Option<Client>,
+    /// The program that has the number in `info.front`, or None for the shell.
+    program: Option<u32>,
+    /// A phone typed Ctrl-C, and the session's task has not heard of it yet.
     phone_stopped: bool,
+    /// When a phone last asked for that. What it had asked before is not typed any more.
+    stopped: Option<Instant>,
     desk: Desk,
     /// Its short number in `kr status`.
     number: u32,
@@ -536,15 +549,14 @@ impl Hub {
 
     /// Does what a phone or `kr` asks for. Streams (terminal, files, ports) don't come through
     /// here. `key` is the request's own, the same when it is sent again.
-    /// `by` is when whoever asked gives up: what is typed isn't begun after it.
     pub async fn call(
         self: &Arc<Self>,
         who: &Who,
         call: Call,
         key: Option<&str>,
-        by: Option<Instant>,
+        times: Times,
     ) -> Got {
-        call::call(self, who, call, key, by).await
+        call::call(self, who, call, key, times).await
     }
 
     /// Saves every session with its holder, before the main process ends on purpose.
@@ -919,11 +931,15 @@ impl Hub {
     }
 
     /// A phone typed into this session.
-    /// `stops`: it was Ctrl-C or its like.
-    pub fn typed_on_a_phone(&self, session: &str, stops: bool) {
+    /// `stops`: it was Ctrl-C or its like, asked for at this time.
+    pub fn typed_on_a_phone(&self, session: &str, stops: Option<Instant>) {
         self.live(session, |live| {
             live.phone_typed = now();
-            live.phone_stopped |= stops;
+            live.phone_stopped |= stops.is_some();
+            live.stopped = live.stopped.max(stops);
+            if let Some(hold) = live.hold.as_ref().filter(|_| stops.is_some()) {
+                hold.drop_waiting();
+            }
             live.dirty = true;
             live.wake.notify_one();
             if std::mem::take(&mut live.untouched) {
@@ -1091,7 +1107,10 @@ impl Hub {
             dirty: false,
             lookers: Vec::new(),
             phone_typed: 0,
+            hold: None,
+            program: None,
             phone_stopped: false,
+            stopped: None,
             desk: Desk { window: true, typed, opened: Some(true) },
             number: 0,
             from_window: true,

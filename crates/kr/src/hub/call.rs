@@ -3,10 +3,10 @@
 //! What a phone or `kr` can ask for. Each call ends here in one match.
 
 use super::session::{Act, Done, Mail};
-use super::{Hub, Who, settings, start};
+use super::{Hub, Times, Who, settings, start};
 use crate::agents::{self, no};
 use crate::{paths, system};
-use kr_wire::{Call, Got, MachineSettings, SessionState, Why};
+use kr_wire::{Call, Got, MachineSettings, SessionKind, SessionState, Why};
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -21,27 +21,27 @@ pub(super) async fn call(
     who: &Who,
     call: Call,
     key: Option<&str>,
-    by: Option<Instant>,
+    times: Times,
 ) -> Got {
     match call {
         Call::Say { session, front, text, files, when } => {
-            hub.act(&session, front, by, Act::Say { text, files, when }).await
+            hub.act(&session, front, times, Act::Say { text, files, when }).await
         }
         Call::Run { session, front, command, value } => {
-            hub.act(&session, front, by, Act::Run { command, value }).await
+            hub.act(&session, front, times, Act::Run { command, value }).await
         }
         Call::Press { session, front, keys } => {
-            hub.act(&session, front, by, Act::Press { keys }).await
+            hub.act(&session, front, times, Act::Press { keys }).await
         }
         // The question has a number of its own, so it doesn't matter who was in front.
         Call::Password { session, prompt, text } => {
-            hub.act(&session, 0, by, Act::Password { prompt, text }).await
+            hub.act(&session, 0, times, Act::Password { prompt, text }).await
         }
         Call::MoveCursor { session, front, to } => {
-            hub.act(&session, front, by, Act::MoveCursor { to }).await
+            hub.act(&session, front, times, Act::MoveCursor { to }).await
         }
         Call::Scroll { session, front, rows } => {
-            hub.act(&session, front, by, Act::Scroll { rows }).await
+            hub.act(&session, front, times, Act::Scroll { rows }).await
         }
         Call::Output { session, item } => {
             hub.mail(&session, |done| Mail::Output { item, done }).await
@@ -156,8 +156,44 @@ fn set(hub: &Hub, to: MachineSettings) -> Got {
 }
 
 impl Hub {
-    async fn act(&self, session: &str, front: u64, by: Option<Instant>, act: Act) -> Got {
-        self.mail(session, |done| Mail::ToFront { front, by, act, done }).await
+    async fn act(&self, session: &str, front: u64, times: Times, act: Act) -> Got {
+        if let Some(got) = self.stop(session, front, times, &act).await {
+            return got;
+        }
+        self.mail(session, |done| Mail::ToFront { front, times, act, done }).await
+    }
+
+    /// Stop goes in right here: the session's task may be typing something that a program doesn't
+    /// read, which takes seconds, and the holder gives that up for Ctrl-C. None where the task has
+    /// to look at what is in front first.
+    async fn stop(&self, session: &str, front: u64, times: Times, act: &Act) -> Option<Got> {
+        let in_time = times.by.is_none_or(|by| by > Instant::now());
+        let (hold, program) = self.live(session, |live| {
+            let offered = |id: &str| live.info.commands.iter().any(|command| command.id == id);
+            let stops = match act {
+                Act::Run { command, .. } => act.stops() && offered(command),
+                _ => act.stops(),
+            };
+            // An agent reads, so nothing is held up there, and some quit at the second Ctrl-C.
+            let agent = live.info.kind == SessionKind::Agent;
+            let there = stops && !agent && in_time && live.info.front == front;
+            Some((live.hold.clone().filter(|_| there)?, live.program))
+        })??;
+        // Another program may have come to the front since the task looked.
+        let info = hold.info().await.ok()?;
+        let is_it = match program {
+            None => info.front == 0 || info.front == info.shell,
+            Some(pid) => {
+                info.front == pid || system::program(info.front).is_some_and(|now| now.pid == pid)
+            }
+        };
+        if !is_it {
+            return None;
+        }
+        self.update(session, |live| live.restored = false);
+        // Said first, so that nothing that was asked before is typed behind it.
+        self.typed_on_a_phone(session, Some(times.read));
+        Some(hold.type_in(&[0x03]).await.map_or_else(|_| gone(), |()| Got::Done))
     }
 
     async fn mail(&self, session: &str, letter: impl FnOnce(Done) -> Mail) -> Got {

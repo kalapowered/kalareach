@@ -5,7 +5,7 @@
 use super::listen::{Listener, Stream};
 use super::proto::{FromMain, ToMain};
 use super::session::{Hook, HookReply, Mail};
-use super::{Hub, Who, attach};
+use super::{Hub, Times, Who, attach};
 use crate::agents::no;
 use crate::link::{Link, PairNews};
 use kr_net::AccountError;
@@ -14,7 +14,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 /// How long `kr status` waits for the holders that aren't taken in yet.
 const SOON: Duration = Duration::from_secs(3);
@@ -112,7 +112,8 @@ async fn answer(
             say(write, &FromMain::Status { status: Box::new(hub.status()) }).await
         }
         ToMain::Call { call, key } => {
-            let got = hub.call(&Who::Here, call, key.as_deref(), None).await;
+            let times = Times { read: Instant::now(), by: None };
+            let got = hub.call(&Who::Here, call, key.as_deref(), times).await;
             say(write, &FromMain::Got { got }).await
         }
         ToMain::Window { start } => {

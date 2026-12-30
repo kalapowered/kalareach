@@ -123,7 +123,9 @@ pub async fn run(
     let (seen, drawn) = watch::channel(None);
     let typed = {
         let (hub, session) = (hub.clone(), session.clone());
-        move |bytes: &[u8]| hub.typed_on_a_phone(&session, stops(bytes))
+        move |bytes: &[u8]| {
+            hub.typed_on_a_phone(&session, stops(bytes).then(Instant::now));
+        }
     };
     let typing = tokio::spawn(type_in(from, client, seen, typed));
     // A phone that goes away is noticed even while its input waits for a program to read it.
