@@ -83,10 +83,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.LaunchedEffect
 
+/** Two skills may share a name; the computer runs the first, and the lists can hold each only once. */
+private fun once(entries: List<PaletteEntry>) = entries.distinctBy { it.command.id }
+
 @Stable
 class Commands(private val model: AppModel, val ref: SessionRef) {
     // What was used since the last time takes its new place now, and not while this is shown.
-    var entries by mutableStateOf(model.core.openPalette(ref.machine, ref.session))
+    var entries by mutableStateOf(once(model.core.openPalette(ref.machine, ref.session)))
         private set
 
     /** The command waiting for its line of text, or for one of its choices. */
@@ -105,7 +108,7 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
         private set
 
     fun reload() {
-        entries = model.core.palette(ref.machine, ref.session)
+        entries = once(model.core.palette(ref.machine, ref.session))
     }
 
     val shown get() = entries.filter { !it.hidden }
