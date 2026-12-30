@@ -13,11 +13,12 @@ struct FilePreview: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var page: WebPage?
-    @State private var unread = false
+    /// Why the page isn't shown, if it isn't.
+    @State private var unread: String?
     /// Long enough for a quick page to be there without a flash of a spinner first.
     @State private var slow = false
 
-    private var coming: Bool { !unread && page?.isLoading != false }
+    private var coming: Bool { unread == nil && page?.isLoading != false }
 
     var body: some View {
         NavigationStack {
@@ -25,8 +26,8 @@ struct FilePreview: View {
                 if let page {
                     WebView(page).opacity(page.isLoading ? 0 : 1)
                 }
-                if unread {
-                    Text("This file couldn't be read.").font(Type.second).foregroundStyle(.inkSecond)
+                if let unread {
+                    Text(unread).font(Type.second).foregroundStyle(.inkSecond).padding(Space.page)
                 } else if coming, slow {
                     VStack(spacing: Space.s) {
                         ProgressView()
@@ -54,12 +55,25 @@ struct FilePreview: View {
         .task { await load() }
     }
 
+    /// More than any report that a person reads, and little enough to draw at once.
+    private static let most = 8_000_000
+
+    /// Read and made safe off the main thread, which a big page would otherwise hold.
+    @concurrent private nonisolated static func read(_ url: URL) async -> Data? {
+        (try? Data(contentsOf: url)).map(Shut.page)
+    }
+
     private func load() async {
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        if size > Self.most {
+            unread = "This page is too big to show here. Share it to open it in another app."
+            return
+        }
         // Without the rules the page is not shown at all.
-        guard let data = try? Data(contentsOf: url), let blank = URL(string: "about:blank"),
+        guard let html = await Self.read(url), let blank = URL(string: "about:blank"),
               let rules = await Shut.rules()
         else {
-            unread = true
+            unread = "This file couldn't be read."
             return
         }
         var configuration = WebPage.Configuration()
@@ -67,7 +81,7 @@ struct FilePreview: View {
         configuration.defaultNavigationPreferences.allowsContentJavaScript = false
         configuration.userContentController.add(rules)
         let page = WebPage(configuration: configuration, navigationDecider: LinksLeave())
-        _ = page.load(Shut.page(data), mimeType: "text/html", characterEncoding: .utf8, baseURL: blank)
+        _ = page.load(html, mimeType: "text/html", characterEncoding: .utf8, baseURL: blank)
         self.page = page
     }
 }
@@ -87,7 +101,7 @@ private enum Shut {
     }
 
     /// A rule stops loads, not a connection made ahead: a `<link>` stops meaning anything.
-    static func page(_ data: Data) -> Data {
+    nonisolated static func page(_ data: Data) -> Data {
         // Windows PowerShell writes UTF-16, and says so only with its first two bytes.
         let wide = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
         let html = (wide ? String(data: data, encoding: .utf16) : nil) ?? String(decoding: data, as: UTF8.self)
