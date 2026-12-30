@@ -28,23 +28,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.MultiParagraphIntrinsics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.times
+import kotlin.math.ceil
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
 import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
 import org.commonmark.ext.gfm.tables.TableBlock
@@ -183,7 +185,9 @@ private fun Table(table: TableBlock, whole: Boolean, onLink: (String) -> Unit) {
         if (section is TableHead || section is TableBody) section.children().filterIsInstance<TableRow>().map { head to it }
         else emptySequence()
     }.toList()
-    val words = longestWords(rows.map { it.second })
+    // What moves sideways has room for some 25 letters of code at any text size.
+    val most = if (whole) 200.dp else with(LocalDensity.current) { Type.secondary.fontSize.toDp() } * 13.5f
+    val words = widestWords(rows.map { it.second }, most)
     val shape = Modifier.clip(RoundedCornerShape(Radius.small)).background(p.fill)
     if (whole) {
         BoxWithConstraints {
@@ -226,26 +230,30 @@ private fun Rows(rows: List<Pair<Boolean, TableRow>>, scale: Float, onLink: (Str
 
 private fun TableRow.cells() = children().filterIsInstance<TableCell>()
 
-/** How wide the longest word of each column is. One that no column could hold, such as a path, counts as 200 dp. */
+/** How wide the widest word of each column is, in bold and code as drawn. One wider than [most], such as a path, may break. */
 @Composable
-private fun longestWords(rows: List<TableRow>): List<Dp> {
-    val measurer = rememberTextMeasurer()
+private fun widestWords(rows: List<TableRow>, most: Dp): List<Dp> {
     val density = LocalDensity.current
+    val fonts = LocalFontFamilyResolver.current
+    val style = Type.secondaryStrong
+    // A table grows many times a second while it is written, by its last cell alone.
+    val known = remember(density, fonts) { HashMap<AnnotatedString, Float>() }
     return List(rows.maxOfOrNull { it.cells().count() } ?: 0) { at ->
-        val longest = rows.flatMap { row -> row.cells().elementAtOrNull(at)?.let(::plain).orEmpty().split(' ', '\n') }.maxBy { it.length }
-        val wide = measurer.measure(longest, Type.secondaryStrong, softWrap = false, maxLines = 1).size.width
-        with(density) { wide.toDp() }.coerceIn(20.dp, 200.dp)
+        val wide = rows.mapNotNull { it.cells().elementAtOrNull(at) }.maxOf { cell ->
+            val text = buildAnnotatedString { inline(cell, TextLinkStyles(), code(style), {}) }
+            known.getOrPut(text) { MultiParagraphIntrinsics(text, style, emptyList(), density, fonts).minIntrinsicWidth }
+        }
+        with(density) { ceil(wide).toDp() }.coerceIn(20.dp, most)
     }
 }
 
-private fun plain(node: Node): String = buildAnnotatedString { inline(node, TextLinkStyles(), SpanStyle(), {}) }.text
+private fun code(style: TextStyle) = SpanStyle(fontFamily = Mono, fontSize = style.fontSize * 0.88f)
 
 @Composable
 private fun Inline(node: Node, style: TextStyle, onLink: (String) -> Unit) {
     val p = kala
     val link = TextLinkStyles(SpanStyle(color = p.sageText, textDecoration = TextDecoration.Underline))
-    val code = SpanStyle(fontFamily = Mono, background = p.fill, fontSize = style.fontSize * 0.88f)
-    val text = buildAnnotatedString { inline(node, link, code, onLink) }
+    val text = buildAnnotatedString { inline(node, link, code(style).copy(background = p.fill), onLink) }
     Text(text, style = style, color = p.ink)
 }
 

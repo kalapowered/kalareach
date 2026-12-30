@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -34,18 +35,28 @@ class MarkdownTest {
 
     @Test
     fun aTableInACardBreaksNoWordOfTheLargestText() {
-        screen.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
-                Box(Modifier.width(340.dp)) {
-                    Markdown("|Table|Before|After|Rows|\n|-|-|-|-|\n|prices|price in cents|price and currency|41,208|", whole = true) {}
-                }
-            }
+        val table = "|Table|Before|After|Total|\n|-|-|-|-|\n|prices|price in cents|price and currency|0.08s|"
+        show(table, width = 340.dp, fontScale = 2f)
+        listOf("Table", "Before", "After", "Total", "prices", "price in cents", "price and currency", "0.08s").forEach(::unbroken)
+    }
+
+    @Test
+    fun aTableInACardBreaksNoNameInCode() {
+        show("|Function|Calls|Total|\n|-|-|-|\n|`getUserPermissions()`|12,408|0.08s|", width = 290.dp, fontScale = 1f)
+        listOf("Function", "getUserPermissions()", "12,408", "0.08s").forEach(::unbroken)
+    }
+
+    private fun show(table: String, width: Dp, fontScale: Float) = screen.setContent {
+        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+            Box(Modifier.width(width)) { Markdown(table, whole = true) {} }
         }
-        for (cell in listOf("Table", "Before", "After", "Rows", "prices", "price in cents", "price and currency", "41,208")) {
-            val laid = mutableListOf<TextLayoutResult>()
-            screen.onNodeWithText(cell).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laid) }
-            val lines = laid.single().let { text -> List(text.lineCount) { cell.substring(text.getLineStart(it), text.getLineEnd(it)).trim() } }
-            assertEquals(cell, lines.joinToString(" "))
-        }
+    }
+
+    /** Its lines end between words alone. */
+    private fun unbroken(cell: String) {
+        val laid = mutableListOf<TextLayoutResult>()
+        screen.onNodeWithText(cell).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laid) }
+        val lines = laid.single().let { text -> List(text.lineCount) { cell.substring(text.getLineStart(it), text.getLineEnd(it)).trim() } }
+        assertEquals(cell, lines.joinToString(" "))
     }
 }
