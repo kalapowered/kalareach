@@ -143,6 +143,8 @@ impl Shell {
             Of::Row(id) if !cx.queued(SHELL_LINES).contains(id) => return,
             Of::Row(id) => cx.waiting(id),
         };
+        let was_ready = self.ready;
+        let starts = self.run.is_none() && self.marked && self.unrun.is_none();
         if self.run.is_none() && self.marked {
             // Wide enough that nothing the shell says about a line is broken in two.
             let said = || run::Output::new(200);
@@ -162,6 +164,10 @@ impl Shell {
             self.waiting.typed = Some((id.clone(), text.trim().to_owned()));
         }
         let got = agents::type_in(cx, &bytes).await;
+        if starts && got != Got::Done {
+            // Nothing stands at the prompt then, so the next line needn't wait for another one.
+            (self.unrun, self.ready) = (None, was_ready);
+        }
         match line.of {
             Of::Phone(done) => answer(cx, done, got),
             Of::Row(id) => {
