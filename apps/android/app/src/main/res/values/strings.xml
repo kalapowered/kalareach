@@ -5,7 +5,7 @@
     <string name="about_text">KalaReach %1$s. Free and open source, no account needed.</string>
     <string name="add_machine">Add a machine</string>
     <string name="add_phone">Add a phone</string>
-    <string name="add_phone_body">On %1$s, type kr pair and point the other phone at the code.</string>
+    <string name="add_phone_body">On %1$s, type kr&#160;pair and point the other phone at the code.</string>
     <string name="add_to_queue">Add to queue</string>
     <string name="paired_ago">Paired %1$s</string>
     <string name="all_commands">All commands</string>
@@ -55,7 +55,7 @@
     <string name="close">Close</string>
     <string name="code_field">Code, %1$d of 8 characters typed</string>
     <string name="computer">Computer</string>
-    <string name="computer_shows_code">To show a code, type kr pair on your computer.</string>
+    <string name="computer_shows_code">To show a code, type kr&#160;pair on your computer.</string>
     <string name="connecting">Connecting</string>
     <string name="file_unreadable">This file couldn’t be read.</string>
     <string name="file_attach_again">Attach it again.</string>
@@ -350,7 +350,7 @@
     <string name="account">Account</string>
     <string name="account_full">This account is full</string>
     <string name="account_full_note">Sign everything else out and carry on here? The others each need a new code by email to sign in again.</string>
-    <string name="account_why">On your computer, type kr sign-in and use the same address. The computer then shows up here.</string>
+    <string name="account_why">On your computer, type kr&#160;sign-in and use the same address. The computer then shows up here.</string>
     <string name="add">Add</string>
     <string name="add_named">Add %1$s</string>
     <string name="added">Added</string>
@@ -365,7 +365,7 @@
     <string name="is_added">%1$s is added</string>
     <string name="let_this_phone_in">Ask your other phone to add this one</string>
     <string name="mailed_to">We sent a code to %1$s</string>
-    <string name="no_computers_yet">None yet. Type kr sign-in on your computer.</string>
+    <string name="no_computers_yet">None yet. Type kr&#160;sign-in on your computer.</string>
     <string name="not_added">Not added</string>
     <string name="now_say_yes">Now say yes on %1$s</string>
     <string name="open_on_other_phone">Open KalaReach on your other phone</string>
@@ -385,15 +385,15 @@
     <string name="removed_from_it">This phone was removed from it</string>
     <string name="still_in">%2$s can still get into %1$s.</string>
     <string name="still_in_off">%2$s can still get into %1$s. That stops when %1$s is online.</string>
-    <string name="cut_off_by_hand">To remove %2$s from %1$s, type kr remove there.</string>
+    <string name="cut_off_by_hand">To remove %2$s from %1$s, type kr&#160;remove there.</string>
     <string name="hide_this">Hide this</string>
-    <string name="still_lets_in">%1$s still lets %2$s in. Type kr remove there if it should go.</string>
+    <string name="still_lets_in">%1$s still lets %2$s in. Type kr&#160;remove there if it should go.</string>
     <string name="can_get_into">Can get into %1$s</string>
     <string name="type_this_on">Type this on your computer</string>
     <string name="asks_for_digits">It asks for these two digits now.</string>
     <string name="six_digit_code">6-digit code</string>
     <string name="this_phone_is_in">This phone can get in now</string>
-    <string name="type_pair_there">If %1$s shows no code, type kr pair there.</string>
+    <string name="type_pair_there">If %1$s shows no code, type kr&#160;pair there.</string>
     <string name="type_y_there">Type y there.</string>
     <string name="which_number">Which number does the computer show?</string>
     <string name="which_number_note">Tap the same one here. If you see none of these, tap Cancel.</string>
@@ -406,7 +406,7 @@
     <string name="is_let_in">%1$s is let in</string>
     <string name="now_tap_done">Now tap Done on it.</string>
     <string name="not_let_in">Not let in</string>
-    <string name="lost_other_phone">Lost that phone? Type kr pair on your computer and scan the code here.</string>
+    <string name="lost_other_phone">Lost that phone? Type kr&#160;pair on your computer and scan the code here.</string>
     <string name="tap_on_other_phone">Tap this number on your other phone</string>
     <string name="you_let_in">You let this phone in on %1$s.</string>
     <string name="that_wasnt_me">That wasn\'t me</string>
