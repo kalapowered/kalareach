@@ -321,8 +321,10 @@ class Screens: XCTestCase {
     /// The warning brings the page up by itself, with every line that a removal can leave.
     func testAccountTold() {
         open("told")
-        XCTAssertTrue(exists("hide-warning", timeout: 10))
+        XCTAssertTrue(exists("account-done", timeout: 10))
         shot("58-account-told")
+        reach("hide-warning")
+        XCTAssertTrue(exists("hide-warning"))
         app.swipeUp()
         shot("59-account-told-below")
     }
