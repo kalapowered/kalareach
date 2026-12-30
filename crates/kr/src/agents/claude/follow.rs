@@ -107,6 +107,11 @@ pub enum Msg {
     },
     /// What waits in Claude Code's queue, as far as the transcript says by now.
     Queue(oneshot::Sender<Waiting>),
+    /// Claude Code took the held command that was sent. It writes some down under another name,
+    /// such as /review as /code-review, so its row may hear nothing else.
+    Sent {
+        serial: u64,
+    },
     /// Stop takes what waits back into the box from now on, or is done with it: `cleared` if it
     /// emptied the box of those words.
     Taking,
@@ -147,6 +152,8 @@ pub struct Waiting {
     pub queued: Vec<String>,
     /// A phone's message was typed just now and isn't written down yet.
     pub coming: bool,
+    /// Every one of them can be held with all that it says and carries.
+    pub keeps: bool,
 }
 
 /// A message that waited comes again where it was taken, behind what was written meanwhile: it
@@ -178,6 +185,9 @@ pub struct Kept {
     /// Messages that were shown while they were written and aren't in the transcript yet. None
     /// only in what a version from before this field kept.
     unwritten: Option<Vec<live::Message>>,
+    /// When this Claude Code started, for what the transcript says waited before.
+    #[serde(default)]
+    began: u64,
 }
 
 /// A message that waits until Claude Code can take it.
@@ -412,7 +422,18 @@ impl Follow {
                 self.follow();
                 let fresh = now().saturating_sub(10_000);
                 let coming = self.reading.typed.iter().any(|typed| typed.at > fresh);
-                let _ = reply.send(Waiting { queued: self.reading.waiting(), coming });
+                let keeps = self.conversation().is_some_and(|conversation| {
+                    let mut rows = self.reading.waiting_rows();
+                    rows.all(|(id, pictured)| self.cx.keeps(&conversation, id, pictured))
+                });
+                let _ = reply.send(Waiting { queued: self.reading.waiting(), coming, keeps });
+            }
+            Msg::Sent { serial } => {
+                self.follow();
+                let typed = self.reading.typed.iter().find(|typed| typed.serial == serial);
+                if let Some(id) = typed.and_then(|typed| typed.id.as_deref()) {
+                    self.cx.took(id);
+                }
             }
             Msg::Taking => self.taking = Some(Vec::new()),
             Msg::Took { cleared } => {
@@ -481,6 +502,14 @@ impl Follow {
         }
         match name {
             "SessionStart" => {
+                // A Claude Code that starts, also on an old conversation, has nothing waiting.
+                // What the one before it didn't take is held, so that the person can send it.
+                if matches!(event["source"].as_str(), Some("startup" | "resume")) {
+                    for id in self.reading.forget_waiting(now()) {
+                        self.cx.hold(&id);
+                    }
+                    self.keep();
+                }
                 if event["source"] != "compact" {
                     self.rest(SessionState::Idle);
                 }
@@ -1053,6 +1082,7 @@ impl Follow {
             transcript: self.path.clone(),
             read: self.read,
             submitted: self.submitted,
+            began: self.reading.began,
             owner: self.owner,
             viewer: self.moved.viewer,
             config: self.moved.config.clone(),
@@ -1076,6 +1106,7 @@ impl Follow {
         self.effort = kept.effort;
         self.mode = kept.mode;
         self.bypass = kept.bypass;
+        self.reading.began = kept.began;
         let knows = kept.unwritten.is_some();
         self.live.restore(kept.unwritten.unwrap_or_default());
         if let Some(path) = kept.transcript {

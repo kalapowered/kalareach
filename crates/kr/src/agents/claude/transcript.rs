@@ -50,7 +50,8 @@ impl Typed {
         let plain = text.replace('\\', "");
         let names = |file: &String| Path::new(file).file_name()?.to_str().map(str::to_owned);
         let named = || self.files.iter().filter_map(names).any(|name| plain.contains(&name));
-        text.ends_with(&self.words) && (!self.words.is_empty() || named())
+        // A picture sent with no words leaves none.
+        text.ends_with(&self.words) && (!self.words.is_empty() || text.is_empty() || named())
     }
 }
 
@@ -95,6 +96,11 @@ pub struct Reading {
     todo_id: String,
     /// Messages that wait until Claude takes them: item id and text.
     queued: Vec<(String, String)>,
+    /// Those of them that carry a picture, by item id.
+    pictured: BTreeSet<String>,
+    /// When this Claude Code started, if it did while we listened: what the transcript says was
+    /// queued before went with the one before it.
+    pub began: u64,
     /// Those that have left the queue. Their own records follow, and are the same items.
     dequeued: Vec<(String, String)>,
     /// Those that went back to the box, one record each: after a stop, or by Up at the desk.
@@ -221,11 +227,12 @@ impl Reading {
         if text.is_empty() || ITS_OWN.iter().any(|own| text.starts_with(own)) {
             return;
         }
-        if let Some(name) = between(text, "<command-name>", "</command-name>") {
+        // A command is the same message as its words, which may have waited or been held.
+        let command = between(text, "<command-name>", "</command-name>").map(|name| {
             name.clone_into(&mut self.command);
             let args = between(text, "<command-args>", "</command-args>").unwrap_or_default();
-            return out.push(said(id, at, format!("{name} {args}").trim_end().to_owned(), false));
-        }
+            format!("{name} {args}").trim_end().to_owned()
+        });
         if let Some(line) = between(text, "<bash-input>", "</bash-input>") {
             let title = format!("! {line}");
             self.bang = Some((id.to_owned(), at, title.clone()));
@@ -235,7 +242,7 @@ impl Reading {
             let what = What::Note { text: STOPPED.to_owned(), bad: false };
             return out.push(entry(id, at, what));
         }
-        let text = as_written(text);
+        let text = command.unwrap_or_else(|| as_written(text));
         if self.queued.iter().any(|(_, waiting)| *waiting == text) {
             return self.delivered(&text, at, out);
         }
@@ -265,6 +272,18 @@ impl Reading {
     /// The words of the messages that wait in Claude Code's queue, oldest first.
     pub fn waiting(&self) -> Vec<String> {
         self.queued.iter().map(|(_, text)| text.clone()).collect()
+    }
+
+    /// The rows of what waits, and whether each carries a picture.
+    pub fn waiting_rows(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.queued.iter().map(|(id, _)| (id.as_str(), self.pictured.contains(id)))
+    }
+
+    /// Nothing waits any more, whatever the transcript says. Gives the rows of what did.
+    pub fn forget_waiting(&mut self, since: u64) -> Vec<String> {
+        self.began = since;
+        self.dequeued.clear();
+        std::mem::take(&mut self.queued).into_iter().map(|(id, _)| id).collect()
     }
 
     /// What a command of Claude Code's own printed under the prompt, such as /context: a phone
@@ -482,6 +501,7 @@ impl Reading {
         self.background = before.background;
         self.typed = before.typed;
         self.ours = before.ours;
+        self.began = before.began;
     }
 
     /// Claude Code is gone, and its background work with it.
@@ -547,7 +567,8 @@ impl Reading {
         let own = text.starts_with("<task-notification>")
             || ITS_OWN.iter().any(|own| text.starts_with(own));
         match record["operation"].as_str() {
-            Some("enqueue") if !text.is_empty() && !own => {
+            Some("enqueue") if !text.is_empty() && !own && at >= self.began => {
+                let pictured = text.contains("[Image #");
                 let text = as_written(text);
                 let time = record["timestamp"].as_str().unwrap_or_default();
                 let typed = self.phone(&text, at);
@@ -558,10 +579,16 @@ impl Reading {
                 }
                 let phone = typed.map(|typed| (typed.words, typed.files));
                 out.push(Entry { phone, ..said(&id, at, text.clone(), true) });
+                if pictured {
+                    self.pictured.insert(id.clone());
+                }
                 self.queued.push((id, text));
             }
             Some(operation @ ("dequeue" | "remove")) if !self.queued.is_empty() => {
-                let which = self.queued.iter().position(|(_, waiting)| waiting == text);
+                // A "dequeue" has no words and takes the oldest, never a picture that had none.
+                let named = (!text.is_empty()).then(|| as_written(text));
+                let which =
+                    self.queued.iter().position(|(_, waiting)| named.as_ref() == Some(waiting));
                 let (id, text) = self.queued.remove(which.unwrap_or(0));
                 if operation == "dequeue" {
                     self.dequeued.push((id.clone(), text.clone()));
@@ -810,5 +837,37 @@ mod tests {
         // Words that start like a tag are the person's, unless Claude Code writes them itself.
         assert_eq!(reading.line(0, &operation("enqueue", "<div> is broken")).len(), 1);
         assert!(reading.line(0, &operation("enqueue", "<task-notification>x")).is_empty());
+
+        // A picture with no words is known too, and its row says that it carries one.
+        let mut reading = Reading::default();
+        reading.typed.push(typed(None, "", &["/tmp/a/red.png"], time));
+        let waits = reading.line(0, &operation("enqueue", "[Image #1]")).remove(0);
+        assert_eq!(waits.phone, Some((String::new(), vec!["/tmp/a/red.png".to_owned()])));
+        assert_eq!(reading.waiting_rows().collect::<Vec<_>>(), [(waits.id.as_str(), true)]);
+
+        // What is taken from the queue is the oldest, never a later picture that had no words.
+        let mut reading = Reading::default();
+        for words in ["words first", "[Image #2]"] {
+            reading.line(0, &operation("enqueue", words));
+        }
+        reading.line(0, r#"{"type":"queue-operation","operation":"dequeue"}"#);
+        assert_eq!(reading.waiting(), [""]);
+
+        // A command is the row of the message that it was, held or waiting.
+        let command =
+            "<command-message>hello</command-message>\n<command-name>/hello</command-name>";
+        reading.typed.push(typed(Some("queued:command"), "/hello", &[], time));
+        assert_eq!(reading.line(0, &user("run", command))[0].id, "queued:command");
+        reading.line(0, &operation("enqueue", "/hello"));
+        let taken = reading.line(0, &operation("dequeue", ""));
+        assert_eq!(reading.line(0, &user("run2", command))[0].id, taken[0].id);
+
+        // What waited for a Claude Code that is gone doesn't wait for the next one, also when the
+        // transcript is read again.
+        let mut reading = Reading::default();
+        let old = reading.line(0, &operation("enqueue", "old")).remove(0);
+        assert_eq!(reading.forget_waiting(time + 1), [old.id]);
+        assert!(reading.line(0, &operation("enqueue", "old")).is_empty());
+        assert!(reading.waiting().is_empty());
     }
 }

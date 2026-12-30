@@ -46,13 +46,20 @@ pub async fn type_told(
     let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
     let held = id.is_some();
     let words = say::typed(text).trim().to_owned();
+    // A command that was held, sent at rest.
+    let command = held && idle && words.starts_with(['/', '!']);
     let typed = Typed { serial, id, words, files: files.to_vec(), at: now() };
     let (heard, told) = oneshot::channel();
     tell(me, Msg::Typing(typed, heard));
     let _ = told.await;
     let said = say::message(cx, screen, text, files, draft, idle, send_now).await;
     let in_box = match said {
-        Ok(say::Said::Sent) => return said,
+        Ok(say::Said::Sent) => {
+            if command {
+                tell(me, Msg::Sent { serial });
+            }
+            return said;
+        }
         // A held message would be there twice, so the box is emptied of it where that is sure.
         Ok(say::Said::Kept) if held => !say::take_out(cx, screen, idle).await,
         _ => false,
@@ -110,7 +117,10 @@ async fn take_back(
     while back.is_none() && Instant::now() < until {
         sleep(Duration::from_millis(100)).await;
         if waiting(me).await.queued.is_empty() {
-            let has = |held: &String| held.ends_with(&end) || say::pasted_in(held);
+            // A picture alone has no words to look for.
+            let has = |held: &String| {
+                held != "\u{276f}" && (held.ends_with(&end) || say::pasted_in(held))
+            };
             back = screen::prompt(&screen.rows()).filter(has);
         }
     }
@@ -142,8 +152,10 @@ async fn press_stop(
     // Nothing else is being typed once this has the keyboard, and then it is known what waits.
     let _turn = keyboard.lock().await;
     let waiting = waiting(me).await;
-    // Where a dialog takes the keys, Up moves in it.
-    let Some(last) = waiting.queued.last().filter(|_| screen::input(&screen.rows())) else {
+    // Where a dialog takes the keys, Up moves in it. What can't all be held is also left to Claude
+    // Code, which takes it after the Esc.
+    let takes = waiting.keeps && screen::input(&screen.rows());
+    let Some(last) = waiting.queued.last().filter(|_| takes) else {
         return screen.type_in(cx, ESC).await;
     };
     let mut cleared = false;

@@ -276,6 +276,12 @@ impl Cx {
         queued.unwrap_or_default()
     }
 
+    pub fn keeps(&self, conversation: &str, id: &str, pictured: bool) -> bool {
+        let session = &self.session;
+        let keeps = self.hub.talk(session, |talk| (talk.keeps(conversation, id, pictured), None));
+        keeps.unwrap_or_default()
+    }
+
     /// Whether a stop may hold messages back: the phones can show them.
     pub fn shows_held(&self) -> bool {
         self.hub.shows_held()

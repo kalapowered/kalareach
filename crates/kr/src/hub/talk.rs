@@ -168,6 +168,13 @@ impl Talk {
         here.map(|(id, _)| id.clone()).collect()
     }
 
+    /// Whether a stop can hold the message of this row with all that it says and carries: a
+    /// picture attached at the computer is in Claude Code's own memory only.
+    pub fn keeps(&self, conversation: &str, id: &str, pictured: bool) -> bool {
+        let has_files = || self.queued.get(id).is_some_and(|message| !message.files.is_empty());
+        self.queued(conversation).iter().any(|waits| waits == id) && (!pictured || has_files())
+    }
+
     /// `at` is for a row that moves. Any other keeps its time.
     fn set_row(&mut self, session: &str, id: &str, what: What, at: Option<u64>) -> Event {
         let at = at.or_else(|| self.item(id).map(|item| item.at)).unwrap_or_default();
@@ -349,6 +356,31 @@ fn newest(items: &[Item], most: usize) -> &[Item] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_holds_only_what_it_can_hold_whole() {
+        let mut talk = Talk::new("e".to_owned());
+        let file: FileRef =
+            serde_json::from_str(r#"{"path": "/tmp/red.png", "name": "red.png"}"#).expect("a file");
+        let message = |files| Queued {
+            conversation: "one".into(),
+            text: "look".into(),
+            files,
+            send: Value::Null,
+        };
+        for id in ["words", "picture", "desk"] {
+            let what = message(Vec::new()).row(true, false);
+            talk.put("s", Item { id: id.into(), place: 0, rev: 0, at: 0, what });
+        }
+        // A row from before an update has nothing behind it.
+        assert!(!talk.keeps("one", "words", false));
+        talk.queue("words", message(Vec::new()));
+        talk.queue("picture", message(vec![file]));
+        talk.queue("desk", message(Vec::new()));
+        assert!(talk.keeps("one", "words", false) && talk.keeps("one", "picture", true));
+        assert!(!talk.keeps("one", "desk", true), "its picture would be lost");
+        assert!(!talk.keeps("two", "words", false));
+    }
 
     #[test]
     fn a_waiting_message_moves_to_where_it_was_taken() {
