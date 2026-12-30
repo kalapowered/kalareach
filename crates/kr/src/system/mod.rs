@@ -38,8 +38,8 @@ pub use linux::{exe, front_rests, listening, local_ports, name_process, new_grou
 #[cfg(target_os = "macos")]
 pub use mac::{in_front, listeners, name_window, rename, window_name};
 pub use names::{
-    SHELLS, multiplexer as is_multiplexer, pager as is_pager, picker as is_picker,
-    plain as plain_name, shell as is_shell, shows_another,
+    SHELLS, pager as is_pager, picker as is_picker, plain as plain_name, shell as is_shell,
+    shows_another,
 };
 #[cfg(windows)]
 pub use service::replace_main;
