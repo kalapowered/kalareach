@@ -9,12 +9,14 @@ struct InstallLine: View {
     /// Some computers, Ubuntu among them, come without curl.
     @State private var wget = false
     @State private var copied = false
+    @Environment(\.dynamicTypeSize) private var type
 
     private var line: String {
         windows ? Brand.installWindows : wget ? Brand.installUnixWget : Brand.installUnix
     }
 
-    /// Broken before the address and nowhere else, so that the pipe stays with its command.
+    /// Broken before the address and nowhere else, so that the pipe stays with its command. Very large
+    /// text needs more lines than that: a line that is cut off can't be typed.
     private var shown: String {
         guard let address = line.range(of: " https://") else { return line }
         return line[..<address.lowerBound] + "\n" + line[line.index(after: address.lowerBound)...]
@@ -32,7 +34,7 @@ struct InstallLine: View {
             Text(shown)
                 .font(Type.monoNote)
                 .foregroundStyle(Color.blockText)
-                .lineLimit(2)
+                .lineLimit(type.isAccessibilitySize ? nil : 2)
                 .minimumScaleFactor(0.5)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
