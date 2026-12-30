@@ -139,7 +139,7 @@ enum Ansi {
 
         func apply(to piece: inout AttributedString) {
             // On a colour of the program's own its text stays exactly as it was chosen.
-            var fore = back == nil ? fore?.readable : fore?.exact
+            var fore = back == nil ? fore?.readable : (fore ?? Ansi.usual(back?.isLight == true ? 0 : 7)).exact
             var back = back?.exact
             if inverse { (fore, back) = (back ?? .ground, fore ?? .ink) }
             if dim { fore = (fore ?? .ink).opacity(0.65) }
@@ -162,16 +162,27 @@ enum Ansi {
         (0x3A6BBA, 0xADC8FA), (0x8E52A6, 0xE6C2F2), (0x2A7D86, 0xA8E4E8), (0x071217, 0xFFFFFF),
     ]
 
+    /// The sixteen as terminals usually have them. A program that sets the ground itself, such as htop
+    /// for its bars, chose the letters for that ground, and ours are made for paper and for black.
+    private static let chosen: [UInt32] = [
+        0x071217, 0xC0392F, 0x3FA873, 0xD9AE3F, 0x2F67BA, 0x9A4FB3, 0x38A5AE, 0xE4E7E3,
+        0x75848A, 0xF59186, 0x86D9AE, 0xF5D98B, 0x8AB4F8, 0xDDADEE, 0x92DEE3, 0xFFFFFF,
+    ]
+
+    private static func parts(_ hex: UInt32) -> [Double] {
+        [16, 8, 0].map { Double((hex >> $0) & 0xFF) / 255 }
+    }
+
+    private static func usual(_ n: Int) -> Shade {
+        let (light, dark) = (parts(named[n].light), parts(named[n].dark))
+        return Shade(parts(chosen[n]), readable: Color(uiColor: UIColor { traits in
+            let parts = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: parts[0], green: parts[1], blue: parts[2], alpha: 1)
+        }))
+    }
+
     private static func colour(_ n: Int) -> Shade {
-        if n >= 0, n < 16 {
-            let (light, dark) = named[n]
-            return Shade(Color(uiColor: UIColor { traits in
-                let hex = traits.userInterfaceStyle == .dark ? dark : light
-                return UIColor(
-                    red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
-                    blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
-            }))
-        }
+        if n >= 0, n < 16 { return usual(n) }
         if n >= 232, n < 256 {
             let grey = Double(8 + (n - 232) * 10) / 255
             return Shade(grey, grey, grey)
@@ -181,23 +192,26 @@ enum Ansi {
             let level = { (i: Int) in i == 0 ? 0.0 : Double(55 + i * 40) / 255 }
             return Shade(level(v / 36), level(v / 6 % 6), level(v % 6))
         }
-        return Shade(.ink)
+        return usual(7)
     }
 
     /// A colour as the program chose it, and as it can be read on the app's own ground.
     private struct Shade {
         let exact: Color
         let readable: Color
+        /// Dark letters are read on it, and light ones aren't.
+        let isLight: Bool
 
-        init(_ colour: Color) {
-            (exact, readable) = (colour, colour)
+        init(_ parts: [Double], readable: Color) {
+            exact = Color(red: parts[0], green: parts[1], blue: parts[2])
+            self.readable = readable
+            isLight = light(parts) > 0.18
         }
 
         /// Most programs choose exact colours for a dark screen: their white would be lost on paper.
         /// It moves towards the ink until it stands out from the ground.
         init(_ red: Double, _ green: Double, _ blue: Double) {
-            exact = Color(red: red, green: green, blue: blue)
-            readable = Color(uiColor: UIColor { traits in
+            self.init([red, green, blue], readable: Color(uiColor: UIColor { traits in
                 let dark = traits.userInterfaceStyle == .dark
                 let ink = dark ? 1.0 : 0.0
                 var parts = [red, green, blue]
@@ -206,7 +220,7 @@ enum Ansi {
                     parts = parts.map { $0 + (ink - $0) * 0.1 }
                 }
                 return UIColor(red: parts[0], green: parts[1], blue: parts[2], alpha: 1)
-            })
+            }))
         }
     }
 
