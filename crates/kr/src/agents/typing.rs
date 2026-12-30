@@ -4,6 +4,7 @@
 
 use crate::hub::Cx;
 use kr_wire::{Got, Why};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Text as keys. Several lines go in as one paste when the program takes pastes, so that a line
@@ -68,18 +69,29 @@ pub fn with_files(
     files: &[String],
     write: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    let mut text = text.to_owned();
+    // What no file has taken yet. A path can have brackets in it too, so none is looked for there.
+    let mut rest = text.to_owned();
+    let mut places = BTreeMap::new();
     for (i, file) in files.iter().enumerate() {
-        let Some(name) = mention(&text, file) else { continue };
+        let Some(name) = mention(&rest, file) else { continue };
         // Files that had the same name take one mention each.
-        let shared = files[i + 1..].iter().any(|next| mention(&text, next).as_ref() == Some(&name));
-        let file = write(file)?;
-        text = match shared {
-            true => text.replacen(&name, &file, 1),
-            false => text.replace(&name, &file),
-        };
+        let shared = files[i + 1..].iter().any(|next| mention(&rest, next).as_ref() == Some(&name));
+        let written = write(file)?;
+        let most = if shared { 1 } else { usize::MAX };
+        let found: Vec<usize> = rest.match_indices(&name).map(|(at, _)| at).take(most).collect();
+        for at in found {
+            rest.replace_range(at..at + name.len(), &"\0".repeat(name.len()));
+            places.insert(at, (name.len(), written.clone()));
+        }
     }
-    Some(text)
+    let (mut whole, mut next) = (String::new(), 0);
+    for (at, (length, written)) in places {
+        whole.push_str(&text[next..at]);
+        whole.push_str(&written);
+        next = at + length;
+    }
+    whole.push_str(&text[next..]);
+    Some(whole)
 }
 
 /// Types for one program only. If it no longer reads, nothing of this is left for what comes
@@ -102,4 +114,21 @@ pub async fn type_in(cx: &Cx, bytes: &[u8]) -> Got {
 
 pub fn unread() -> Got {
     super::no(Why::NotNow, "The program didn't read all of that. Look before you try again.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_file_takes_its_own_name_in_the_text() {
+        let put = |text: &str, names: &[&str]| {
+            let files: Vec<String> = names.iter().map(|name| format!("/f/{name}")).collect();
+            with_files(text, &files, |path| Some(path.to_owned())).unwrap()
+        };
+        let brackets = "cat [photo[1].jpg] [1]";
+        assert_eq!(put(brackets, &["photo[1].jpg", "1"]), "cat /f/photo[1].jpg /f/1");
+        assert_eq!(put("diff [a.txt] [a.txt]", &["a.txt", "a-2.txt"]), "diff /f/a.txt /f/a-2.txt");
+        assert_eq!(put("[a.txt] [a.txt] [x]", &["a.txt"]), "/f/a.txt /f/a.txt [x]");
+    }
 }
