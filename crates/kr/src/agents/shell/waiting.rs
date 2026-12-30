@@ -67,9 +67,10 @@ pub struct Reader {
 
 impl Reader {
     /// The shell may be back at its prompt at any moment, where it runs the first of several lines
-    /// at once: they wait for the prompt together, unless it asks something.
-    fn takes(self, text: &str) -> bool {
-        !self.shell || self.may_ask || !text.contains('\n')
+    /// at once, and before what waits for the prompt already (`behind`). So these wait too, unless
+    /// it asks something.
+    fn takes(self, text: &str, behind: bool) -> bool {
+        !self.shell || self.may_ask || !behind && !text.contains('\n')
     }
 }
 
@@ -170,7 +171,8 @@ impl Shell {
         // Whoever sent it need not wait for the program: Stop must not queue up behind this.
         let _ = done.send(Got::Done);
         let free = self.waiting.offered.is_none();
-        let listens = |reader: &Reader| self.waiting.listens(*reader) && reader.takes(text);
+        let behind = !cx.queued(SHELL_LINES).is_empty();
+        let listens = |reader: &Reader| self.waiting.listens(*reader) && reader.takes(text, behind);
         match reader.filter(|reader| free && listens(reader)) {
             Some(reader) if reader.blind => {
                 show(cx, &line);
@@ -295,7 +297,8 @@ impl Shell {
             }
             // What was sent while this one was offered is for the same reader. What waited before
             // it was left by a program already, and is for the shell.
-            let next = cx.queued(SHELL_LINES).into_iter().find(|next| next.as_str() > id);
+            let waits = cx.queued(SHELL_LINES);
+            let next = waits.iter().find(|next| next.as_str() > id).cloned();
             if secret {
                 self.hold_waiting(cx);
             } else if let Some(now) = now.filter(|_| same && !taken_back)
@@ -306,7 +309,7 @@ impl Shell {
                 let reader = Reader { asks: offered.reader.asks, ..now };
                 if reader.blind {
                     keep_from(cx, &next, MAY_ASK);
-                } else if reader.takes(&message.text) {
+                } else if reader.takes(&message.text, waits.first() != Some(&next)) {
                     self.offer(cx, line(next, &message), reader, true);
                 } else if reader.asks {
                     keep(cx, &next);

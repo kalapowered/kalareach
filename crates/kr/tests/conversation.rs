@@ -3192,3 +3192,67 @@ async fn two_lines_that_come_as_a_loop_ends_run_once() {
     let expected: String = (0..10).map(|at| format!("a-{at}\nb-{at}\n")).collect();
     assert_eq!(text, expected);
 }
+
+/// A phone that comes back sends all that waited on it for the program that it saw last. The shell
+/// itself may be in front by then, and runs none of it before what waits for its prompt already.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_runs_behind_those_that_wait() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    let at = |name: &str| machine.home.join(name).display().to_string();
+    let (seen, gone, done, ran) = (at("seen"), at("gone"), at("done"), at("ran"));
+    let waits = |text: &str| {
+        shell.items().into_iter().find(
+            |item| matches!(&item.what, What::Said { text: t, queued: true, .. } if t == text),
+        )
+    };
+    let program = format!("sh -c 'until [ -e {gone} ]; do sleep 0.1; done'");
+    // A loop of the shell's own.
+    let own = |file: &str| match shell.name.as_str() {
+        "fish" => format!("while [ ! -e {file} ]; end"),
+        _ => format!("while [ ! -e {file} ]; do :; done"),
+    };
+    let question = if shell.name == "zsh" { "read 'x?Name? '" } else { "read -p 'Name? ' x" };
+    shell.run("echo ready").await;
+    let front = shell.now().front;
+    let say = |text: &str| {
+        let (machine, session) = (shell.machine.clone(), shell.session.clone());
+        shell.core.say(machine, session, front, text.to_owned(), Vec::new(), When::Queue);
+    };
+    let read = || std::fs::read_to_string(&ran).unwrap_or_default();
+    let (first, second) = (format!("echo first >> {ran}"), format!("echo second >> {ran}"));
+    let working = || matches!(shell.now().state, SessionState::Working { .. }).then_some(());
+    say(&format!("{}; {program}; {}", own(&seen), own(&done)));
+    // Its program comes once the command is known, so that the phone is one program behind.
+    wait("it runs", working).await;
+    std::fs::write(&seen, "").unwrap();
+    say(&first);
+    wait("it waits", || waits(&first)).await;
+    std::fs::write(&gone, "").unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    say(&second);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    std::fs::write(&done, "").unwrap();
+    wait("both", || (read().lines().count() == 2).then_some(())).await;
+    assert_eq!(read(), "first\nsecond\n");
+
+    // But an answer goes to the question of the shell itself, whatever waits. fish asks with the
+    // editor of its prompt, and leaves what waited to the person.
+    if shell.name == "fish" {
+        return;
+    }
+    std::fs::remove_file(&gone).unwrap();
+    std::fs::remove_file(&ran).unwrap();
+    shell.over(&second).await;
+    shell.say(&format!("{program}; {question}; echo $x >> {ran}"), Vec::new());
+    wait("it runs", working).await;
+    shell.say(&first, Vec::new());
+    wait("it waits", || waits(&first)).await;
+    std::fs::write(&gone, "").unwrap();
+    let asks = || matches!(shell.now().state, SessionState::NeedsYou { .. }).then_some(());
+    wait("the question", asks).await;
+    shell.say("kala", Vec::new());
+    wait("the answer, and what waited", || (read().lines().count() == 2).then_some(())).await;
+    assert_eq!(read(), "kala\nfirst\n");
+}
