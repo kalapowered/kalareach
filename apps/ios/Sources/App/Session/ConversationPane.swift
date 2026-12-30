@@ -120,7 +120,7 @@ struct ConversationPane: View {
 
     /// Goes at once, without the pause that a command has.
     private func press(_ arrow: TerminalController.Arrow) {
-        guard let session else { return }
+        guard let session, store.link == .connected else { return }
         acted += 1
         model.core.press(
             machine: store.ref.machine, session: store.ref.session, front: session.front, keys: [arrow.key])
@@ -173,6 +173,8 @@ struct ConversationPane: View {
             }
             if store.screen != nil {
                 Arrows(press: press, held: $arrowHeld, wide: true)
+                    .disabled(store.link != .connected)
+                    .opacity(store.link == .connected ? 1 : 0.4)
                     .padding(.horizontal, Space.s)
             }
             if let question = session?.password {

@@ -34,6 +34,8 @@ final class TerminalController {
     @ObservationIgnored var resized: (TermSize) -> Void = { _ in }
     /// Something was drawn, which may reach further down the screen than before.
     @ObservationIgnored var showed: () -> Void = {}
+    /// The computer can be reached. What is pressed while it can't would run later, unseen.
+    @ObservationIgnored var reachable: () -> Bool = { true }
 
     /// The rows down to the last one in use: the cursor's, or the last with text on it.
     var rowsInUse: Int {
@@ -134,7 +136,7 @@ final class TerminalController {
     fileprivate func typed(_ data: ArraySlice<UInt8>) {
         // Whatever the emulator says while it reads output answers a question the machine already
         // answered.
-        guard !feeding else { return }
+        guard !feeding, reachable() else { return }
         var bytes = [UInt8](data)
         if ctrl != .off, bytes.count == 1 { bytes = [Self.control(bytes[0])] }
         if alt != .off { bytes.insert(0x1B, at: 0) }
@@ -190,6 +192,7 @@ final class TerminalController {
     }
 
     func press(_ arrow: Arrow) {
+        guard reachable() else { return }
         let modifier = 1 + (alt != .off ? 2 : 0) + (ctrl != .off ? 4 : 0)
         let sequence: String
         if modifier > 1 {
@@ -203,7 +206,7 @@ final class TerminalController {
 
     func paste() {
         // A control character in pasted text could end the paste and type a command of its own.
-        guard let pasted = UIPasteboard.general.string else { return }
+        guard reachable(), let pasted = UIPasteboard.general.string else { return }
         let text = safePaste(text: pasted)
         guard !text.isEmpty else { return }
         let bracketed = view.getTerminal().bracketedPasteMode

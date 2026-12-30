@@ -15,7 +15,7 @@ struct KeyRow: View {
 
     var body: some View {
         HStack(spacing: Space.xs) {
-            keys
+            keys.disabled(!terminal.reachable()).opacity(terminal.reachable() ? 1 : 0.4)
             // Always in reach, whatever part of the row shows.
             keyboardKey.padding(.trailing, Space.xs)
         }
