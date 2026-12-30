@@ -29,8 +29,9 @@ pub use known::is_parent;
 #[cfg(unix)]
 pub use known::is_picker;
 pub use known::{
-    around, called, command_name, drawn_by, for_shell, in_package, is_pager, is_shell, led,
-    named_after_agent, panes_of, runs_shell, script_of, shows, slow, stays, stop_key, waits,
+    Script, around, called, command_name, drawn_by, for_shell, has_panes, in_package, is_pager,
+    is_shell, led, led_to, named_after_agent, panes_of, runs_shell, script_of, shows, slow,
+    started_as, stays, stop_key, waits,
 };
 pub use module::Module;
 
