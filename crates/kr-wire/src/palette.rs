@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PaletteCommand {
     /// Stays the same between versions, because the app counts uses and keeps pins by it:
-    /// "claude/model", "nano/save", "start/claude". "codex/skill/notes" is a skill of an app: the
-    /// apps list skills in a group of their own.
+    /// "claude/model", "nano/save", "start/claude". "codex/skill/notes" is a skill of an app: it is
+    /// in the row of buttons once it is pinned or used, and until then only in the whole list.
     pub id: String,
     /// "Model", "Save", "Start Claude Code".
     pub name: String,

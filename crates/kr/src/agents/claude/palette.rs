@@ -67,7 +67,7 @@ impl Follow {
             } else {
                 Does::Fill { hint: own.takes.clone() }
             };
-            // The apps list skills in a group of their own.
+            // The apps have skills in the row of buttons only once they are used.
             let kind = if own.skill { "skill" } else { "cmd" };
             let id = format!("claude/{kind}/{}", own.name);
             let hint = format!("/{}", own.name);

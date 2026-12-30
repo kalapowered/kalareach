@@ -2,6 +2,7 @@
 
 //! The order of the palette: the pins in the person's order, then what is used most, then the
 //! machine's own order, and the hidden ones at the end. Old use counts for less as time goes on.
+//! What is only in the whole list comes after what is in the row, so that both begin alike.
 //!
 //! While a session is open its buttons keep their places, so that a finger finds each one where it
 //! was. The order is worked out again when the session is opened, and when another program that we
@@ -107,7 +108,7 @@ impl Order {
             // Offered for this moment only, so it shows first and not at the end of the row.
             let stop = id.split_once('/').is_some_and(|(of, what)| what == "stop" && of != "alias");
             let waits = stop || id == "nano/save-open";
-            (entry.hidden, !waits, pin, held.places.get(id).copied())
+            (entry.hidden, !waits, pin, !entry.row, held.places.get(id).copied())
         });
         entries
     }
@@ -250,7 +251,8 @@ mod tests {
         assert_eq!(row(&mut order), [("alias/ll".into(), false), ("alias/gs".into(), false)]);
         order.used("alias/gs", 0, 1);
         order.open(&session(), 2);
-        assert_eq!(row(&mut order), [("alias/ll".into(), false), ("alias/gs".into(), true)]);
+        // The whole list begins with what is in the row.
+        assert_eq!(row(&mut order), [("alias/gs".into(), true), ("alias/ll".into(), false)]);
     }
 
     #[test]
