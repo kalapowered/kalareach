@@ -198,6 +198,12 @@ pub struct Kept {
     began: u64,
     /// The card of a plan says what follows it, so it has to read the same after a restart.
     before_plan: String,
+    /// What waits for an answer without a hook: under the same id after a restart, so that no
+    /// phone rings twice for it.
+    #[serde(default)]
+    trust: Option<String>,
+    #[serde(default)]
+    card: Option<(u64, String)>,
 }
 
 /// A message that waits until Claude Code can take it.
@@ -234,6 +240,8 @@ pub struct Follow {
     pub(super) asks: BTreeMap<String, Open>,
     /// Says to the question about the folder's trust that it was answered at the terminal.
     pub(super) trust: Option<oneshot::Sender<()>>,
+    /// The id of that question, also after a restart, until it is answered.
+    pub(super) trust_id: Option<String>,
     /// Whatever else waits for a key and that nothing tells.
     pub(super) card: TerminalCard,
     /// Conversation has said that no hook came.
@@ -309,6 +317,7 @@ impl Follow {
             live: Live::default(),
             asks: BTreeMap::new(),
             trust: None,
+            trust_id: None,
             card: TerminalCard::default(),
             silent: false,
             connected: None,
@@ -382,6 +391,7 @@ impl Follow {
                     next = Instant::now();
                 }
                 () = sleep_until(next.into()) => {
+                    let asked = (self.trust_id.clone(), self.card.kept());
                     self.follow();
                     self.look_for_dialog();
                     self.deliver();
@@ -390,6 +400,10 @@ impl Follow {
                     let rests = !busy && self.can_rest();
                     if (rests || looks.is_multiple_of(WATCH)) && !self.watch() {
                         break;
+                    }
+                    // No hook says so: these have to be kept when they change.
+                    if (self.trust_id.clone(), self.card.kept()) != asked {
+                        self.keep();
                     }
                     // `watch` may have begun to time something.
                     let rests = rests && self.can_rest();
@@ -1108,6 +1122,8 @@ impl Follow {
             bypass: self.bypass,
             unwritten: Some(self.live.unwritten()),
             before_plan: self.before_plan.clone(),
+            trust: self.trust_id.clone(),
+            card: self.card.kept(),
         };
         *self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = kept;
     }
@@ -1127,6 +1143,8 @@ impl Follow {
         let knows = kept.unwritten.is_some();
         self.live.restore(kept.unwritten.unwrap_or_default());
         self.before_plan = kept.before_plan;
+        self.trust_id = kept.trust;
+        self.card.restore(kept.card);
         if let Some(path) = kept.transcript {
             self.load(path, kept.read, knows);
             self.past = self.path.as_deref().map(past::conversations).unwrap_or_default();

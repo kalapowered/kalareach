@@ -59,6 +59,9 @@ fn buys(rows: &[String]) -> bool {
 pub struct TerminalCard {
     since: Option<Instant>,
     up: Option<Up>,
+    /// The picture and the id of the card that the main process before this one had up. The same
+    /// screen is the same question to the phones, which have rung for it.
+    known: Option<(u64, String)>,
     /// A digit that on the screen at hand only moves to its choice: Enter goes in with it, so that
     /// its button does what it says.
     pub confirms: Option<char>,
@@ -80,6 +83,7 @@ pub struct Offer {
 }
 
 struct Up {
+    id: String,
     ticket: AskTicket,
     taps: mpsc::UnboundedReceiver<Tap>,
     headline: String,
@@ -117,7 +121,9 @@ impl TerminalCard {
     /// Takes it off the phone, as answered.
     pub fn close(&mut self) {
         self.since = None;
+        // Only what was up here: right after a restart, what waited before may not count yet.
         if let Some(up) = self.up.take() {
+            self.known = None;
             // Not by whom: after a phone's arrow key, the person may have finished at the desk.
             up.ticket.answered_here("Closed");
         }
@@ -125,6 +131,16 @@ impl TerminalCard {
 
     pub fn up(&self) -> bool {
         self.up.is_some()
+    }
+
+    /// What a later main process needs, to tell that its card is this one.
+    pub fn kept(&self) -> Option<(u64, String)> {
+        let up = self.up.as_ref().map(|up| (up.seen, up.id.clone()));
+        up.or_else(|| self.known.clone())
+    }
+
+    pub fn restore(&mut self, kept: Option<(u64, String)>) {
+        self.known = kept;
     }
 
     /// What waits has waited long enough already, so that its card goes up at the next look.
@@ -202,13 +218,15 @@ impl TerminalCard {
         };
         match &mut self.up {
             None if since.elapsed() >= WAITS && !rows.is_empty() => {
-                let random = system::random::<16>();
-                let id: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-                let mut ticket = cx.ask(id, app_name, shown(rows));
+                let known = self.known.take().filter(|(was, _)| *was == seen);
+                let id = known.map(|(_, id)| id).unwrap_or_else(|| {
+                    system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect()
+                });
+                let mut ticket = cx.ask(id.clone(), app_name, shown(rows));
                 let taps = ticket.taps();
                 let headline = headline.to_owned();
                 let (pressed, next) = (None, None);
-                self.up = Some(Up { ticket, taps, headline, seen, back_only, pressed, next });
+                self.up = Some(Up { id, ticket, taps, headline, seen, back_only, pressed, next });
             }
             None => {}
             Some(up) => {
@@ -280,6 +298,7 @@ impl TerminalCard {
     /// phone what waits.
     pub fn withdraw(&mut self) {
         self.since = None;
+        self.known = None;
         self.up = None;
     }
 }

@@ -1436,6 +1436,36 @@ fn what_claude_code_asks_from_a_pane_is_answered_on_a_phone() {
     fourth.wait().unwrap();
 }
 
+/// What Claude Code asks before its first hook waits under one id: under a new one after a
+/// restart, every phone would ring for it a second time.
+#[test]
+fn what_claude_code_asks_at_its_start_keeps_its_id_over_a_restart() {
+    let trust = "Yes, I trust this folder\\r\\n enter to confirm";
+    let style = "Choose the text style\\r\\n 1. Dark\\r\\n enter to continue";
+    for (name, dialog) in [("trust", trust), ("style", style)] {
+        let home = Home::new(name);
+        let main = Main::start(&home);
+        let id = start(&home, "one");
+        std::os::unix::fs::symlink("/bin/bash", Path::new(&home.work()).join("claude")).unwrap();
+        let script = format!("printf '\\e[H\\e[2J {dialog}\\r\\n'; read -r line");
+        std::fs::write(Path::new(&home.work()).join("script"), script).unwrap();
+        home.type_into(&id, "./claude script\r");
+        let asked = |home: &Home| {
+            let answer = Socket::open(home).ask(json!({ "to": "status" }));
+            answer["status"]["asks"][0]["id"].as_str().map(str::to_owned)
+        };
+        until("it is asked", || asked(&home).is_some());
+        let first = asked(&home);
+        // Until it is saved: a second after the last change, and no sooner than three after the
+        // save before.
+        std::thread::sleep(Duration::from_secs(5));
+        main.stop();
+        let _main = Main::start(&home);
+        until("it is asked again", || asked(&home).is_some());
+        assert_eq!(asked(&home), first, "{name}");
+    }
+}
+
 #[test]
 fn a_hook_never_holds_up_its_agent() {
     let home = Home::new("hook");

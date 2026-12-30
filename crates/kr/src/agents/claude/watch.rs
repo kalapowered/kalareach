@@ -72,16 +72,25 @@ impl Follow {
         let asks = self.connected.is_none() && known.is_some_and(|dialog| dialog.trust);
         match (asks, self.trust.take()) {
             (true, None) => {
-                let id = system::random::<16>().iter().map(|b| format!("{b:02x}")).collect();
+                // Under the id that a main process before this one asked it under, if it did.
+                let id = self.trust_id.take().unwrap_or_else(|| {
+                    system::random::<16>().iter().map(|b| format!("{b:02x}")).collect()
+                });
+                self.trust_id = Some(id.clone());
                 let settle = trust::ask(&self.cx, &self.screen, self.program.pid, id);
                 self.trust = Some(settle);
             }
             (true, shown) => self.trust = shown,
             // Its task has ended if a phone answered it.
             (false, Some(settle)) => {
+                self.trust_id = None;
                 let _ = settle.send(());
             }
             (false, None) => {
+                // One that was answered while kr was away won't be asked again.
+                if self.connected.is_some() {
+                    self.trust_id = None;
+                }
                 if self.connected.is_none() && !self.silent && self.quiet_since.elapsed() > SILENT {
                     self.silent = true;
                     let text = "Conversation can't follow this Claude Code. It works in Terminal.";
