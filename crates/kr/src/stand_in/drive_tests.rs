@@ -49,6 +49,11 @@ impl Test {
         let program = folder.join("p");
         std::fs::write(&program, PROGRAM).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // It can't run while another test starts a process that still has it open.
+        while std::process::Command::new(&program).status().is_err() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_file(folder.join("p.pids")).unwrap();
         let (tell, told) = mpsc::unbounded_channel();
         let (asks, asked) = mpsc::unbounded_channel();
         let at = folder.clone();
@@ -133,13 +138,25 @@ impl Test {
         pids.lines().map(|line| line.parse().unwrap()).collect()
     }
 
+    /// Waits until so many have said who they are.
+    async fn started(&self, count: usize) {
+        while self.pids().len() < count {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// How it ended, with nothing left of it.
     async fn over(mut self) -> Result<u8, String> {
         let ran = self.ran.take().unwrap();
         let over = timeout(Duration::from_secs(20), ran).await.expect("it goes on").unwrap();
         // SAFETY: takes no pointer, and signal 0 only asks.
         let left = |pid: &u32| unsafe { libc::kill(*pid as libc::pid_t, 0) == 0 };
-        assert!(!self.pids().iter().any(left), "something stayed");
+        // One that was only asked to end may take a moment.
+        let until = Instant::now() + Duration::from_secs(10);
+        while self.pids().iter().any(left) {
+            assert!(Instant::now() < until, "something stayed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert!(!self.folder.join("run").join("main").exists());
         std::fs::remove_dir_all(&self.folder).unwrap();
         over
@@ -297,10 +314,9 @@ fn nothing_goes_to_a_server_that_broke_while_the_screen_ends() {
         assert_eq!(aim(&["the-long-word-of-ours", "GET"]).await, Err(Error::NotAllowed));
         assert_eq!(aim(&[]).await, Err(Error::NotAllowed));
         aim(&["the-long-word-of-ours"]).await.unwrap();
+        test.started(1).await;
         test.draw("stays").await;
-        while test.pids().len() < 2 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        test.started(2).await;
         let mut screen = tokio::net::TcpStream::connect(&front).await.unwrap();
         screen.write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n").await.unwrap();
         let (_server, _) = port.accept().await.unwrap();
@@ -329,9 +345,7 @@ fn tells_only_of_what_ended_by_itself() {
         let mut test = Test::new("ended");
         test.act(Act::Go).await.unwrap();
         test.draw("draw").await;
-        while test.pids().is_empty() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        test.started(1).await;
         test.draw("draw").await;
         let first = test.pids()[0];
         assert!(!group_runs(first));
@@ -451,7 +465,8 @@ fn a_connection_of_an_earlier_screen_is_not_the_new_ones() {
         test.keeps_up(true).await;
         assert_eq!(old.next_line().await.unwrap(), None);
         let (_new, mut to_new) = test.join("screen").await;
-        assert!(matches!(test.next().await.0, H::Connected { .. }));
+        let told = test.next().await;
+        assert!(matches!(told.0, H::Connected { .. }), "{told:?}");
         to_new.write_all(b"{\"id\":2}\n").await.unwrap();
         assert_eq!(test.message().await.2.as_deref(), Some("2"));
         test.act(Act::Leave { code: 0, text: None }).await.unwrap();
