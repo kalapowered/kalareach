@@ -1241,10 +1241,14 @@ async fn a_phone_follows_a_real_shell() {
     shell.say("vim -u NONE -i NONE draft.txt", Vec::new());
     shell.kind(SessionKind::Screen).await;
     shell.offers("vim/save").await;
+    // Its buttons can be there before it has drawn anything.
+    wait("vim's own screen, where a tap places the cursor", || {
+        shell.phone.screen.lock().unwrap().as_ref()?.edits.then_some(())
+    })
+    .await;
     shell.say("i", Vec::new());
     shell.say("from the phone", Vec::new());
-    let screen = shell.shows("from the phone").await;
-    assert!(screen.edits, "a tap places the cursor");
+    shell.shows("from the phone").await;
     shell.button("vim/save", None).await;
     shell.shows("written").await;
     shell.button("vim/save-quit", None).await;
