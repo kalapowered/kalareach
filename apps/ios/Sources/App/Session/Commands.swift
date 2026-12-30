@@ -119,9 +119,23 @@ final class Commands {
             stopping = false
         }
         model.interrupt(ref)
-        model.core.press(
-            machine: ref.machine, session: ref.session, front: session.front,
-            keys: [session.isAgent ? "esc" : "ctrl+c"])
+        // The agent's own Stop keeps back what waits. A bare Esc would start it at once.
+        let palette = model.core.palette(machine: ref.machine, session: ref.session)
+        guard session.isAgent, let own = palette.first(where: { $0.command.id.hasSuffix("/stop") }) else {
+            model.core.press(
+                machine: ref.machine, session: ref.session, front: session.front,
+                keys: [session.isAgent ? "esc" : "ctrl+c"])
+            return
+        }
+        Task { [model, ref] in
+            do {
+                try await model.core.run(
+                    machine: ref.machine, session: ref.session, front: session.front,
+                    command: own.command.id, value: nil)
+            } catch {
+                model.problem = Trouble.words(error)
+            }
+        }
     }
 
     func pin(_ command: PaletteCommand, _ pinned: Bool) {
