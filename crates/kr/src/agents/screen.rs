@@ -39,6 +39,8 @@ pub struct Screen {
     shell: bool,
     /// An agent runs behind it, which nothing follows.
     hides_agent: bool,
+    /// What a phone shows under the screen, whatever the program says there.
+    pub under: Option<String>,
 }
 
 impl Screen {
@@ -52,6 +54,7 @@ impl Screen {
             paste: false,
             shell: false,
             hides_agent: false,
+            under: None,
         }
     }
 
@@ -153,8 +156,8 @@ impl Screen {
 
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
         if self.hides_agent {
-            let text =
-                "KalaReach can't follow an agent that another program runs. Use the terminal.";
+            let text = "Nothing was sent. An agent that another program runs shows only in \
+                        Terminal: type it there.";
             return agents::no(Why::NotNow, text);
         }
         let plugin = self.plugin();

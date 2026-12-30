@@ -1817,7 +1817,7 @@ there("sh", "-c", r'printf "\033[?1049hAllow this? Enter says yes. "; read a; ec
     let ids: Vec<&str> = now.commands.iter().map(|command| command.id.as_str()).collect();
     assert_eq!(ids, ["screen/escape", "screen/stop"]);
     let why = shell.refused(&talk, now.front, "go on", Vec::new()).await;
-    assert!(why.starts_with("KalaReach can't follow an agent"), "{why}");
+    assert!(why.starts_with("Nothing was sent. An agent that another program runs"), "{why}");
     shell.button("screen/stop", None).await;
     let done = shell.done(line).await;
     assert!(!done.output.contains("allowed"), "{}", done.output);
