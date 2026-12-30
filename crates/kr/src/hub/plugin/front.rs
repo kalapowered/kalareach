@@ -160,7 +160,11 @@ impl InFront {
     }
 
     pub fn say(&self, cx: &Cx, words: &str, files: &[String], when: When, done: Done) {
-        if self.is_plain() && self.follower.module.is_agent() {
+        let comes_back = || {
+            let state = self.follower.state();
+            state.down && state.hears
+        };
+        if self.is_plain() && self.follower.module.is_agent() && !comes_back() {
             let _ = done.send(self.unfollowed());
             return;
         }
@@ -303,14 +307,20 @@ impl Follower {
     }
 
     /// Something new that the module wants to be shown.
-    pub(super) fn wants_shown(&self, show: Show) {
+    pub(super) fn wants_shown(self: &Arc<Self>, show: Show) {
         let way = |shown: &Option<Shown>| shown.as_ref().map(std::mem::discriminant);
         let mut state = self.state();
         let before = way(&state.show.screen);
         note(&mut state.show, show.clone());
         let another = way(&state.show.screen) != before;
-        let front = state.front.is_some();
+        let (front, was_front) = (state.front.is_some(), state.was_front);
         drop(state);
+        if show.ready == Some(true) {
+            self.ready(true);
+        }
+        if was_front {
+            self.looks_for_web_apps();
+        }
         if front {
             self.show(&show);
             if another {

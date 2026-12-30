@@ -106,6 +106,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
             }
             asked.done();
         }
+        Want::AtPrompt { with } => follower.at_prompt(with, asked),
         Want::Save { .. } if tail.len() > SAVED => {
             asked.failed(Error::TooLarge, "at most 1 MiB is kept");
         }

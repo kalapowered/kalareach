@@ -35,7 +35,7 @@ mod web_apps;
 
 pub use asks::{AskTicket, Reply, Tap};
 pub use lock::{elsewhere, folders, runs};
-pub use plugin::InFront;
+pub use plugin::{InFront, Parcel};
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
 pub use run::main;
 pub use session::{Cx, Done, Hook, HookReply, Mail, now};

@@ -548,9 +548,12 @@ impl Shell {
         cx.commands(self.palette(cx));
     }
 
-    /// Starts pico again with a file, once it was left for that. Gives the line it typed.
-    pub async fn reopen(&mut self, cx: &Cx, command: &str, file: &str) -> Option<String> {
-        let line = format!("{command} {}", self.reads().quote(file)?);
+    /// Starts a program again with a file, once it was left for that. Gives the line it typed.
+    pub async fn reopen(&mut self, cx: &Cx, command: &str, file: Option<&str>) -> Option<String> {
+        let line = match file {
+            Some(file) => format!("{command} {}", self.reads().quote(file)?),
+            None => command.to_owned(),
+        };
         // Nobody waits to hear of it: nano is there to be seen.
         self.say(cx, &line, &[], oneshot::channel().0).await;
         Some(line)
@@ -567,7 +570,8 @@ impl Shell {
 
     /// Types it at the prompt, or has it wait for the next one.
     async fn say_line(&mut self, cx: &Cx, line: Typing) {
-        if self.run.is_some() || !self.marked {
+        let first = !self.marked && self.begins;
+        if self.run.is_some() || !self.marked && !first {
             return self.type_line(cx, line, b"", None).await;
         }
         let early = match &self.unrun {

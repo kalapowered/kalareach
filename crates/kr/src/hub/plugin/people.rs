@@ -10,6 +10,7 @@ use crate::hub::{Done, Mail};
 use kr_plugin_api::{Did, Event, Stands, Wish};
 use kr_wire::{Got, Why};
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use tokio::time::{Instant, sleep, sleep_until};
 
@@ -17,6 +18,8 @@ use tokio::time::{Instant, sleep, sleep_until};
 /// phone waits, which is shorter for a button.
 pub const ANSWER: Duration = Duration::from_secs(40);
 const BUTTON: Duration = Duration::from_secs(5);
+/// How long words wait for a program that isn't ready for them.
+const READY: Duration = Duration::from_secs(20);
 /// How long it may take to say that it is at a Stop, before the host presses the key.
 const AT_IT: Duration = Duration::from_millis(300);
 
@@ -36,30 +39,82 @@ impl Follower {
     /// Tells it what a person wants. The answer is [`kr_plugin_api::Want::Did`].
     pub fn wish(self: &Arc<Self>, wish: Wish, read: Instant, done: Done) {
         let stops = matches!(wish, Wish::Stop);
+        let words = matches!(wish, Wish::Say { .. } | Wish::SendHeld { .. });
+        let id = self.cx.hub.plugins.wished.fetch_add(1, Relaxed) + 1;
+        let limit = if words || matches!(wish, Wish::Output { .. }) { ANSWER } else { BUTTON };
+        let by = Instant::now() + limit;
         let mut state = self.state();
-        if !state.runs && !stops {
+        if !state.hears && !stops {
             drop(state);
             return self.plainly(wish, read, done);
         }
-        state.wished += 1;
-        let id = state.wished;
-        let limit = match wish {
-            Wish::Say { .. } | Wish::SendHeld { .. } | Wish::Output { .. } => ANSWER,
-            _ => BUTTON,
-        };
-        let by = Instant::now() + limit;
+        state.wished = id;
         state.people.insert(id, Person { done, read, by, wish: wish.clone(), has: false });
+        let ready = state.show.ready.unwrap_or(!self.module.manifest.program.slow);
+        if words && !ready {
+            state.early.push(id);
+        }
         drop(state);
-        self.tell(Event::Person { id, by: now() + limit.as_millis() as u64, wish });
+        self.waits_until(id, by);
         let follower = Arc::clone(self);
-        self.runtime.spawn(async move {
-            if stops {
+        if words && !ready {
+            self.runtime.spawn(async move {
+                sleep(READY).await;
+                follower.ready(false);
+            });
+            return;
+        }
+        self.tells_of(id, by, wish);
+        if stops {
+            self.runtime.spawn(async move {
                 sleep(AT_IT).await;
                 if let Some(person) = follower.nobody_has(id) {
                     let _ = person.done.send(typing::stop(&follower).await);
-                    return;
                 }
-            }
+            });
+        }
+    }
+
+    fn tells_of(&self, id: u64, by: Instant, wish: Wish) {
+        let left = by.saturating_duration_since(Instant::now());
+        self.tell(Event::Person { id, by: now() + left.as_millis() as u64, wish });
+    }
+
+    /// Words that wait for the program go to the instance, or back to the person after a Stop and
+    /// where it isn't `ready` in time.
+    pub(super) fn ready(self: &Arc<Self>, ready: bool) {
+        let early = {
+            let mut state = self.state();
+            let all = std::mem::take(&mut state.early);
+            let one = |id: u64| {
+                let person = state.people.get(&id)?;
+                Some((id, person.read, person.by, person.wish.clone()))
+            };
+            let (now, later): (Vec<_>, Vec<_>) =
+                all.into_iter().filter_map(one).partition(|(.., by, _)| {
+                    ready || by.saturating_duration_since(Instant::now()) <= ANSWER - READY
+                });
+            state.early = later.into_iter().map(|(id, ..)| id).collect();
+            now
+        };
+        for (id, read, by, wish) in early {
+            let name = self.module.name();
+            let text = match self.cx.stopped_since(read) {
+                true => format!("{name} was stopped before it took this."),
+                false if ready => {
+                    self.tells_of(id, by, wish);
+                    continue;
+                }
+                false => format!("{name} is still starting. Send this again in a moment."),
+            };
+            self.did(id, Did::No { why: kr_plugin_api::talk::Why::NotNow, text });
+        }
+    }
+
+    /// Whoever waits for this isn't left without an answer.
+    pub(super) fn waits_until(self: &Arc<Self>, id: u64, by: Instant) {
+        let follower = Arc::clone(self);
+        self.runtime.spawn(async move {
             sleep_until(by).await;
             let text = format!("{} didn't answer. Look at the terminal.", follower.module.name());
             follower.answer(id, no(Why::Other, &text));
@@ -71,6 +126,7 @@ impl Follower {
         self.cx.hub.live(&self.cx.session, |live| live.stopped = live.stopped.max(Some(read)));
         // A holder that is gone types nothing either.
         let _ = self.cx.hold.stop().await;
+        self.cx.forget_reopen();
         self.holds_waiting();
         self.wish(Wish::Stop, read, done);
         let mut state = self.state();
@@ -151,7 +207,7 @@ impl Follower {
     /// "Send" on a held message is this one's from now on.
     pub fn send_held(self: &Arc<Self>, item: &str, read: Instant, done: Done) {
         let session = &self.cx.session;
-        if !self.state().runs {
+        if !self.state().hears {
             let _ = done.send(agents::not_now());
             return;
         }

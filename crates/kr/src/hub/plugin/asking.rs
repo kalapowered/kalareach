@@ -256,10 +256,18 @@ impl Follower {
     }
 
     /// What became of the answer of a phone.
-    pub(super) fn answered(&self, ask: &str, how: Taken) {
-        let Some(open) = self.state().asks.remove(ask) else { return };
-        let Some((reply, _)) = open.reply else { return };
+    pub(super) fn answered(self: &Arc<Self>, ask: &str, how: Taken) {
+        let Some(mut open) = self.state().asks.remove(ask) else { return };
+        let Some((reply, _)) = open.reply.take() else { return };
         match how {
+            // It can be answered once more, and whoever looks at it reads why.
+            Taken::Refused { text, over: false } => {
+                reply.refused(text.clone());
+                let (card, shown) = self.card_of(&open.ask);
+                let again = open.ask.clone();
+                self.state().asks.insert(ask.to_owned(), open);
+                self.puts(again, card, shown, Some(&text));
+            }
             Taken::Taken => reply.taken(),
             Taken::Unsure => reply.unsure(),
             // Not in words for people, so the phone hears what it hears of any that is over.

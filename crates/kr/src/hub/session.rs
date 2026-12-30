@@ -14,7 +14,7 @@ use crate::agents::{self, Front};
 use crate::change::Files;
 use crate::hold::{self, Client, Desk, News};
 use crate::paths;
-use crate::plugins::{self, module};
+use crate::plugins::{self, Plugin, module};
 use crate::shells::{Marks, Shell};
 use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
@@ -67,10 +67,8 @@ const ANSWERING: Duration = Duration::from_secs(2);
 const ON_THE_WAY: Duration = Duration::from_secs(2);
 /// A shell without our marks has its prompt when it has been quiet this long.
 const PROMPT: Duration = Duration::from_millis(1500);
-/// How long a Codex that was typed may take to come to the front.
-const CODEX_DUE: Duration = Duration::from_secs(15);
-/// What is on the screen has stood there this long when a person answers it.
-const SEEN: Duration = Duration::from_millis(700);
+/// How long a program that starts slowly may take to come to the front.
+const SLOW_DUE: Duration = Duration::from_secs(15);
 /// A shell with our marks has printed one by now, also one that is slow to start.
 const OVERDUE: Duration = Duration::from_secs(6);
 /// How long a window that was asked for may still take, after the session has started without it.
@@ -779,19 +777,9 @@ pub(super) struct Task {
     startup_at: Option<Instant>,
     /// The line of the question that the start file asks.
     asks_first: Option<String>,
-    /// Something was typed into the terminal since the session began, so a program that runs before
-    /// the shell's first mark may be what that started.
-    fed: bool,
-    /// The person has seen what is there in place of the shell's first prompt, and sent a line for it.
-    looked: bool,
-    /// The shell whose start file was looked at for our lines, and whether they are there, so that
-    /// it says when it is at its prompt. A start file can end in another shell.
-    our_lines: Option<(String, bool)>,
-    /// When lines that wait for the first prompt wait for the person instead, unless it has come.
-    asks_to_look: Option<Instant>,
-    /// A Codex that was typed here and hasn't come to the front yet, and until when that is waited
-    /// for.
-    codex_due: Option<Instant>,
+    /// A program that takes seconds to start, was typed here and hasn't come to the front yet, and
+    /// until when that is waited for.
+    due: Option<(Arc<Plugin>, Instant)>,
     last_output: Instant,
     look: Option<Instant>,
     /// Where the shell's process was at its prompt.
@@ -912,11 +900,7 @@ impl Task {
             startup,
             startup_at,
             asks_first: None,
-            fed,
-            looked: false,
-            our_lines: None,
-            asks_to_look: None,
-            codex_due: None,
+            due: None,
             last_output: now,
             look: Some(now),
             prompt_in,
@@ -1058,17 +1042,24 @@ impl Task {
         }
     }
 
-    /// Codex is about to be typed here or was, and neither its module nor its screen's is in front
+    /// A program that takes seconds to start is about to be typed here or was, and isn't in front
     /// yet.
-    fn codex_coming(&self) -> bool {
-        self.startup.as_deref().is_some_and(agents::codex::starts)
-            || self.codex_due.is_some_and(|due| Instant::now() < due)
+    fn coming(&self) -> Option<Arc<Plugin>> {
+        let due = self.due.as_ref().filter(|(_, until)| Instant::now() < *until);
+        let due = due.map(|(plugin, _)| Arc::clone(plugin));
+        due.or_else(|| self.startup.as_deref().and_then(|line| self.slow(line)))
     }
 
-    /// Waits for a Codex that this line starts to come to the front.
-    fn await_codex(&mut self, line: &str) {
-        if agents::codex::starts(line) {
-            self.codex_due = Some(Instant::now() + CODEX_DUE);
+    /// The program that this line starts, if it takes seconds until it takes words.
+    fn slow(&self, line: &str) -> Option<Arc<Plugin>> {
+        let commands = self.reads().split(line).commands;
+        commands.iter().find_map(|words| plugins::slow(words.command()))
+    }
+
+    /// Waits for such a program to come to the front.
+    fn await_slow(&mut self, line: &str) {
+        if let Some(plugin) = self.slow(line) {
+            self.due = Some((plugin, Instant::now() + SLOW_DUE));
         }
     }
 
@@ -1109,7 +1100,8 @@ impl Task {
             && let Some(reopen) = self.cx.take_reopen()
             && let Front::Shell(shell) = &mut self.shell
         {
-            let line = shell.reopen(&self.cx, &reopen.command, &reopen.file).await;
+            let file = reopen.file.as_deref();
+            let line = shell.reopen(&self.cx, &reopen.command, file).await;
             self.arriving = line.map(|line| (line, reopen.arrival));
         }
         if self.view.full_screen() || self.view.reads_lines() {
@@ -1196,7 +1188,7 @@ impl Task {
                         live.restored = false;
                         live.untouched = false;
                     });
-                    self.await_codex(&line);
+                    self.await_slow(&line);
                     let command_line = line.clone();
                     let front = self.number;
                     self.command =
@@ -1217,7 +1209,7 @@ impl Task {
                     }
                 }
                 Mark::Ended { exit } => {
-                    self.codex_due = None;
+                    self.due = None;
                     // Words that no pico took go with their line.
                     self.arriving = None;
                     self.asked_no_more();
@@ -1832,8 +1824,7 @@ impl Task {
         }
         self.startup_at = None;
         let Some(line) = self.startup.take() else { return };
-        self.await_codex(&line);
-        self.fed = true;
+        self.await_slow(&line);
         let _ = self.cx.type_in(format!("{line}\r").as_bytes()).await;
         // Kept at once, so that a main process that takes over doesn't type it again.
         self.save().await;
@@ -1919,19 +1910,28 @@ impl Task {
             Some(Front::Screen(screen)) if same => screen.untyped(),
             _ => None,
         };
+        // What waited for the program that was started for a file.
+        let line = self.command.as_ref().map(|command| command.line.clone());
+        let ours = self.arriving.take_if(|(ours, _)| line.as_ref() == Some(ours));
+        let mut arrival = ours.map(|(_, arrival)| arrival);
+        let plugins = &self.cx.hub.plugins;
+        plugins.brings(&self.cx.session, arrival.as_mut().and_then(|one| one.parcel.take()));
         self.over = program.as_ref().and_then(|program| match program.pid == self.unconnected {
             true => agents::from_screen(program, full_screen),
             false => agents::for_program(&self.cx, program, full_screen, info.shell),
         });
+        plugins.brings(&self.cx.session, None);
         let shown = self.over.as_ref().and(program.as_ref()).map_or(0, |program| program.pid);
         self.cx.screen_is_of(shown);
-        let codex = match &self.over {
-            Some(Front::Codex(_)) => true,
-            Some(Front::Screen(screen)) => screen.is_codex(),
+        let known = program.as_ref().and_then(agents::apps::known);
+        let came = match (&self.over, &self.due) {
+            (Some(Front::Codex(_)), _) => true,
+            (Some(Front::Screen(screen)), _) if screen.is_codex() => true,
+            (Some(_), Some((due, _))) => known.is_some_and(|known| known.id == due.id),
             _ => false,
         };
-        if codex {
-            self.codex_due = None;
+        if came {
+            self.due = None;
         }
         self.waits.restless = self.over.as_ref().is_some_and(Front::unfollowed);
         // It says nothing of this itself, and a phone would take its silence for idleness.
@@ -1948,11 +1948,8 @@ impl Task {
             self.cx.put(format!("codex-alone-{}", program.pid), What::Note { text, bad: false });
         }
         if let Some(Front::Screen(screen)) = &mut self.over {
-            let line = self.command.as_ref().map(|command| command.line.as_str());
-            screen.started_by(line);
-            // What waited for the pico that was started for a file.
-            let ours = self.arriving.take_if(|(ours, _)| line == Some(ours.as_str()));
-            if let Some(arrival) = untyped.or(ours.map(|(_, arrival)| arrival)) {
+            screen.started_by(line.as_deref());
+            if let Some(arrival) = untyped.or(arrival) {
                 screen.then_type(arrival);
             }
         }
@@ -2476,9 +2473,11 @@ impl Task {
         }
         // Words for a Codex that this session is starting and that nothing reads yet: typed now
         // they are lost in its start, or press Enter on one of its first screens.
-        if matches!(act, Act::Say { .. }) && self.codex_coming() {
-            let why = "Codex is still starting. Send this again in a moment.";
-            let _ = done.send(agents::no(Why::NotNow, why));
+        if matches!(act, Act::Say { .. })
+            && let Some(slow) = self.coming()
+        {
+            let why = format!("{} is still starting. Send this again in a moment.", slow.name);
+            let _ = done.send(agents::no(Why::NotNow, &why));
             return;
         }
         // With a card up, words for the program may be meant for the question on it. With more

@@ -58,7 +58,7 @@ impl Follower {
         // The screen has gone on, and the plugin's next word about it is on its way.
         let Some((_, rows)) = rows else { return card.turn_away() };
         let only_back = asks.only_back || terminal_card::buys(&rows, false);
-        card.given = Some(asks.keys);
+        (card.given, card.says, card.types) = (Some(asks.keys), asks.says, asks.types);
         let program = (app_cursor, self.process.pid);
         card.look(&self.cx, &rows, program, self.module.name(), Some(&asks.text), only_back);
         self.state().card = card.kept();

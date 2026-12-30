@@ -8,6 +8,8 @@
 //! - `wants.rs`: what is done with that.
 //! - `front.rs`: the instance of the program that has the terminal.
 //! - `people.rs`: what persons want from it.
+//! - `prompt.rs`: a program that is left, to be started again with something.
+//! - `ports.rs`: the web apps that it starts.
 //! - `join.rs`: the way to the half of a plugin that runs in the terminal.
 //! - `asking.rs`, `card.rs`, `hooks.rs`, `messages.rs`, `screen.rs`, `typing.rs`: one matter each.
 //! - `talk.rs`: a plugin's words for what phones see, and the other way round.
@@ -20,6 +22,8 @@ mod host;
 mod join;
 mod messages;
 mod people;
+mod ports;
+mod prompt;
 mod screen;
 mod talk;
 mod typing;
@@ -27,6 +31,7 @@ mod wants;
 
 pub use front::InFront;
 pub use hooks::arrives;
+pub use prompt::Parcel;
 
 use super::{Cx, stash};
 use crate::hold;
@@ -36,16 +41,20 @@ use kr_engine::Instance;
 use kr_plugin_api::{self as api, Event, Show};
 use screen::Picture;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, OwnedMutexGuard, mpsc, watch};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 /// How often it is looked whether a process is still there.
 const LOOK: Duration = Duration::from_millis(500);
 /// An instance has five seconds for what is left when its process has ended.
 const LEFT: Duration = Duration::from_millis(5500);
+/// An instance that holds more bytes than this starts anew when it can, but not more often than so.
+const MUCH: usize = 32 * 1024 * 1024;
+const RENEWS: Duration = Duration::from_secs(600);
 
 /// One instance, as its session has it.
 pub struct Follower {
@@ -75,6 +84,8 @@ struct State {
     runs: bool,
     /// It has ended by itself and isn't back.
     down: bool,
+    /// It hears what it is told, now or once it is back.
+    hears: bool,
     /// The number that phones mean it by, while it is in front.
     front: Option<u64>,
     /// It was in front at some time. One that never was changes nothing in the session.
@@ -84,6 +95,12 @@ struct State {
     picture: Picture,
     /// The whole screen as phones see it, with the number of the picture that it is.
     drawn: Option<(u64, kr_wire::ScreenText)>,
+    /// Its ports are looked at.
+    watches: bool,
+    /// Words that wait until the program can take them.
+    early: Vec<u64>,
+    /// What the instance before it left for it.
+    parcel: Option<String>,
     hooks: HashMap<String, hooks::Waiting>,
     /// How many hooks have come.
     hooked: u64,
@@ -94,12 +111,12 @@ struct State {
     refused: HashMap<String, String>,
     asks: HashMap<String, asking::Asking>,
     people: HashMap<u64, people::Person>,
-    /// The number of the last wish.
+    /// The number of the last wish. No other instance has one of the same number.
     wished: u64,
     /// The last Stop: its number, and how much had been typed by hand then.
     stopped: Option<(u64, u64)>,
     /// The messages that are on their way to the program, and since when.
-    sending: HashMap<String, tokio::time::Instant>,
+    sending: HashMap<String, Instant>,
     /// The instance has the keyboard.
     typing: Option<OwnedMutexGuard<()>>,
     /// Typing that it still wants, by the number of its request.
@@ -112,6 +129,8 @@ struct State {
     card: Option<(u64, String)>,
     desk: api::Desk,
     phones: api::Phones,
+    /// When it last started anew only to give back memory.
+    renewed: Option<Instant>,
 }
 
 /// All instances, and what the last main process left for those that aren't there yet.
@@ -119,6 +138,10 @@ struct State {
 pub struct Plugins {
     all: Mutex<Vec<Arc<Follower>>>,
     left: Mutex<Vec<(String, stash::Left)>>,
+    /// For the program that comes to the front of a session now.
+    parcels: Mutex<HashMap<String, Parcel>>,
+    /// The number of the last wish of anybody.
+    wished: AtomicU64,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -263,7 +286,11 @@ impl Cx {
         let mut instance = lock(&follower.instance);
         drop(all);
         *instance = host::start(&follower);
+        follower.state().hears = instance.is_some();
         drop(instance);
+        if front.is_some() {
+            follower.gets_parcel();
+        }
         tokio::spawn(typing::type_all(Arc::downgrade(&follower), typed));
         tokio::spawn(card::show(Arc::downgrade(&follower), card));
         tokio::spawn(Arc::clone(&follower).watch());
@@ -342,6 +369,7 @@ impl Follower {
             if !there {
                 break;
             }
+            self.gives_back();
             // What a phone can show changes with its app, which nobody tells.
             self.cx.hub.plugins.phones(&self.cx.session);
             let _ = timeout(LOOK, self.stirred.notified()).await;
@@ -353,6 +381,26 @@ impl Follower {
             sleep(LEFT).await;
         }
         self.closes(true);
+    }
+
+    /// Has it start anew when it holds much and nothing is under way: its memory never gets less by
+    /// itself.
+    fn gives_back(&self) {
+        let quiet = {
+            let state = self.state();
+            let works = matches!(state.show.state, Some(api::talk::SessionState::Working { .. }));
+            let open = state.hooks.len() + state.asks.len() + state.people.len();
+            let types = state.typing.is_some() || !state.wanted.is_empty();
+            let lately = state.renewed.is_some_and(|at| at.elapsed() < RENEWS);
+            state.runs && !works && open + state.sending.len() == 0 && !types && !lately
+        };
+        if quiet
+            && let Some(instance) = &*lock(&self.instance)
+            && instance.memory() > MUCH
+        {
+            self.state().renewed = Some(Instant::now());
+            instance.renew();
+        }
     }
 
     /// The instance has ended, and the next one is on its way. What a program waits for stays open.

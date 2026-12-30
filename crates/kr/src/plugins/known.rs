@@ -70,6 +70,13 @@ pub fn stays(program: &Program) -> bool {
     does(Does::Stay, program)
 }
 
+/// The program that these words start, if it takes seconds until it takes any.
+pub fn slow(command: &[String]) -> Option<Arc<Plugin>> {
+    let (first, rest) = command.split_first()?;
+    let name = plain_name(first);
+    for_command(&name).filter(|one| one.program.slow && with_args(Does::Stay, &name, rest))
+}
+
 /// It reads by itself what a person types, so its screen shows.
 pub fn shows(program: &Program) -> bool {
     does(Does::Show, program)
@@ -188,6 +195,20 @@ mod tests {
         ] {
             let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
             assert_eq!(led(&words).join(" "), leads_to);
+        }
+    }
+
+    #[test]
+    fn a_line_starts_a_slow_program() {
+        let slow = |line: &str| {
+            let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            slow(&words).is_some()
+        };
+        for line in ["codex", "codex resume --last", "/x/shims/codex -m o"] {
+            assert!(slow(line), "{line}");
+        }
+        for line in ["codex exec hello", "git status", "codexx", ""] {
+            assert!(!slow(line), "{line}");
         }
     }
 

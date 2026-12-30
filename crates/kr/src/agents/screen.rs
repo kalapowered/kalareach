@@ -575,8 +575,9 @@ impl Screen {
     ) -> Got {
         let Some(command) = &self.command else { return agents::not_now() };
         // What waits keeps waiting: a save that fails leaves pico open, with its button.
-        let arrival = Arrival { words: words.clone(), opening: opening.clone() };
-        cx.reopen_at_prompt(Reopen::new(command, &file, arrival));
+        let arrival =
+            Arrival { words: words.clone(), opening: opening.clone(), ..Arrival::default() };
+        cx.reopen_at_prompt(Reopen::new(command, Some(file.clone()), arrival));
         self.leaving = Some(Leaving::new(file, words, opening));
         // Ctrl+X.
         let got = agents::type_to(cx, self.pid, b"\x18").await;

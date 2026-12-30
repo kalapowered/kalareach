@@ -646,7 +646,7 @@ impl Follow {
     fn look_at_ports(&self, news: fn(BTreeSet<u16>) -> News) {
         let (send, group) = (self.news.clone(), self.group);
         tokio::task::spawn_blocking(move || {
-            let _ = send.send(news(system::ports_of_all(group)));
+            let _ = send.send(news(system::ports_of_all(group, false, &[])));
         });
     }
 

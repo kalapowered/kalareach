@@ -52,6 +52,9 @@ pub struct Queued {
     /// The agent may have it already: a stop doesn't hold it by itself, and nobody sends it again.
     #[serde(default)]
     pub sent: bool,
+    /// It has no row yet, because the agent may take it at once. This is the time that its row says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shows: Option<u64>,
     /// Whose instance put it there. None: a line for the shell, or from before plugins.
     #[serde(default)]
     pub of: Option<Owner>,
@@ -100,6 +103,11 @@ impl Talk {
     pub fn resume(&mut self) {
         self.rev += 1 << 32;
         self.place += 1 << 32;
+        // Whoever was to show these is gone.
+        let hidden = self.queued.iter().filter(|(_, message)| message.shows.is_some());
+        for id in hidden.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+            self.show_waiting("", &id);
+        }
     }
 
     /// The same items as a new conversation, after some that came in between were lost.
@@ -239,6 +247,14 @@ impl Talk {
         self.queued.insert(id.to_owned(), message);
     }
 
+    /// Its row, once it has waited for a moment.
+    pub fn show_waiting(&mut self, session: &str, id: &str) -> Option<Event> {
+        let message = self.queued.get_mut(id)?;
+        let at = message.shows.take()?;
+        let what = message.row(true, false);
+        Some(self.set_row(session, id, what, Some(at)))
+    }
+
     /// It is on its way to the agent, or isn't after all.
     pub fn sending(&mut self, id: &str, sent: bool) -> bool {
         self.queued.get_mut(id).map(|message| message.sent = sent).is_some()
@@ -264,7 +280,9 @@ impl Talk {
             let message = self.queued.get(&item.id)?.clone();
             Some((item.id.clone(), is_held(item), message))
         };
-        waits.filter_map(one).collect()
+        let hidden = self.queued.iter().filter(|(_, message)| message.shows.is_some());
+        let hidden = hidden.map(|(id, message)| (id.clone(), false, message.clone()));
+        waits.filter_map(one).chain(hidden).collect()
     }
 
     pub fn ids(&self) -> Vec<String> {

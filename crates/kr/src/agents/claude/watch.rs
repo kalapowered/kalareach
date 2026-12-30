@@ -211,9 +211,9 @@ impl Follow {
         // A conversation in the background runs what it starts below its own process.
         let other = self.moved.viewer.and(self.owner);
         tokio::task::spawn_blocking(move || {
-            let mut ports = system::ports_of_all(pid);
+            let mut ports = system::ports_of_all(pid, false, &[]);
             if let Some(other) = other {
-                ports.extend(system::ports_of_all(other));
+                ports.extend(system::ports_of_all(other, false, &[]));
             }
             if let Some(me) = me.upgrade() {
                 let _ = me.send(what(ports));

@@ -5,7 +5,7 @@
 //! the file wait for the new pico. Nothing is typed ahead: what pico hadn't read, the shell would.
 
 use super::nano::Prompt;
-use crate::hub::Done;
+use crate::hub::{Done, Parcel};
 use kr_wire::Got;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -32,23 +32,26 @@ impl Opening {
 }
 
 /// What the new pico is to get once it shows its text.
+#[derive(Default)]
 pub struct Arrival {
     pub words: String,
     pub opening: Option<Opening>,
+    /// What the last instance of a plugin left for the next one.
+    pub parcel: Option<Parcel>,
 }
 
 /// What the shell is to start at its next prompt.
 pub struct Reopen {
     /// `nano` or `pico`, as the person wrote it.
     pub command: String,
-    pub file: String,
+    pub file: Option<String>,
     pub arrival: Arrival,
     since: Instant,
 }
 
 impl Reopen {
-    pub fn new(command: &str, file: &str, arrival: Arrival) -> Reopen {
-        let (command, file) = (command.to_owned(), file.to_owned());
+    pub fn new(command: &str, file: Option<String>, arrival: Arrival) -> Reopen {
+        let command = command.to_owned();
         Reopen { command, file, arrival, since: Instant::now() }
     }
 

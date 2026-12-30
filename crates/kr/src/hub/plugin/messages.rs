@@ -10,9 +10,12 @@ use crate::hub::session::now;
 use crate::hub::{Owner, Queued, stash};
 use kr_engine::Asked;
 use kr_plugin_api::{Error, Event, Message, Stands, Waits, Want};
-use kr_wire::Item;
 use std::sync::Arc;
-use tokio::time::Instant;
+use std::time::Duration;
+use tokio::time::{Instant, sleep};
+
+/// How long a message waits before phones see that it does.
+const SHOWN: Duration = Duration::from_millis(300);
 
 impl Follower {
     pub(super) fn tell_waits(&self) {
@@ -111,14 +114,23 @@ impl Follower {
     }
 
     fn wait(&self, item: &str, message: Message, at: Option<u64>) {
-        let (hub, session) = (&self.cx.hub, &self.cx.session);
         let message = Queued { of: Some(self.me()), ..talk::queued(message) };
-        let row = message.row(true, false);
-        let known = hub.live(session, |live| live.talk.item(item).map(|item| item.at));
-        let at = at.or(known.flatten()).unwrap_or_else(now);
-        self.cx.queue(item, message);
-        let item = Item { id: item.to_owned(), rev: 0, place: 0, at, what: row, from: None };
-        hub.put(session, item);
+        if self.cx.has(item) {
+            let known =
+                self.cx.hub.live(&self.cx.session, |live| live.talk.item(item).map(|item| item.at));
+            let at = at.or(known.flatten()).unwrap_or_else(now);
+            let row = message.row(true, false);
+            self.cx.queue(item, message);
+            return self.cx.put_at(item, row, at);
+        }
+        // What the program takes at once never says that it waits.
+        self.cx.queue(item, Queued { shows: Some(at.unwrap_or_else(now)), ..message });
+        let (cx, item) = (self.cx.clone(), item.to_owned());
+        self.runtime.spawn(async move {
+            sleep(SHOWN).await;
+            let session = &cx.session;
+            cx.hub.talk(session, |talk| ((), talk.show_waiting(session, &item)));
+        });
     }
 
     /// The program may have it from now on. True once that is kept where it outlives the main

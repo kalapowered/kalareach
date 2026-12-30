@@ -6,7 +6,7 @@
 use super::{Follower, wants};
 use crate::link::files_folder;
 use crate::plugins::module;
-use crate::{paths, system};
+use crate::{paths, stand_in, system};
 use kr_engine::{Asked, Down, Instance, Level, Limits, May};
 use kr_plugin_api::{self as api, Event, On, Program, Role, Start, Want};
 use std::ffi::OsString;
@@ -75,7 +75,7 @@ impl kr_engine::Host for Host {
         }
         {
             let mut state = self.0.state();
-            (state.runs, state.down) = (false, true);
+            (state.runs, state.down, state.hears) = (false, true, down.again);
         }
         match down.again {
             true => self.0.pauses(),
@@ -94,8 +94,13 @@ impl Follower {
         let anew = !std::mem::replace(&mut state.runs, true);
         state.down = false;
         let saved = state.saved.clone().filter(|_| !fresh);
-        let front = state.front;
+        let (front, parcel) = (state.front, state.parcel.take());
+        let again = anew && state.show.state.is_some();
         drop(state);
+        if again && front.is_some() {
+            // Its "idle" is no news about what finished before, and nobody has seen.
+            self.cx.hub.live(&self.cx.session, |live| live.taken_over = true);
+        }
         let (saved, blob) = saved.map_or((None, Vec::new()), |(format, blob)| (Some(format), blob));
         let known = self.cx.hub.live(&self.cx.session, |live| live.talk.ids());
         let program = Program {
@@ -109,7 +114,7 @@ impl Follower {
             waits: self.waits(),
             drawn: false,
             away: false,
-            parcel: None,
+            parcel,
         };
         let host = api::Host {
             os: match std::env::consts::OS {
@@ -191,8 +196,12 @@ fn may(follower: &Arc<Follower>) -> May {
 /// The program that the process runs, as it can be started once more.
 fn own_program(follower: &Follower) -> Option<kr_engine::Program> {
     let process = &follower.process;
-    let path = PathBuf::from(&process.path);
     let lines = follower.module.manifest.allow.run.clone();
+    if let Some(rules) = follower.module.manifest.stand_in.as_ref().filter(|_| process.stand_in) {
+        let path = stand_in::real_program(&rules.command)?;
+        return Some(kr_engine::Program { path, before: Vec::new(), lines });
+    }
+    let path = PathBuf::from(&process.path);
     let name = path.file_stem()?.to_string_lossy().into_owned();
     let commands = &follower.module.manifest.program.commands;
     // Something else runs it, which is told the script first: `node codex.js`.

@@ -9,6 +9,7 @@ use crate::hub::{AskTicket, Cx, Tap};
 use crate::system;
 use crate::term::key_bytes;
 use kr_wire::{AskWhat, Got, Why};
+use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -80,6 +81,10 @@ pub struct TerminalCard {
     pub menu: Option<&'static [char]>,
     /// Whoever knows the program says which keys answer what is on the screen.
     pub given: Option<Vec<String>>,
+    /// What the person reads in place of the rows, where whoever knows the program says it better.
+    pub says: Vec<String>,
+    /// The keys that go in for one of `given`, where that isn't the key itself.
+    pub types: BTreeMap<String, Vec<String>>,
     /// What to offer in place of the usual keys, where whoever shows the card knows better.
     pub offer: Option<Offer>,
 }
@@ -216,8 +221,15 @@ impl TerminalCard {
         let rows = piece(rows);
         let seen = match offer {
             Some(offer) => of_command(&rows, offer.stamp),
-            None => picture(&rows),
+            None if self.says.is_empty() && self.types.is_empty() => picture(&rows),
+            // Whoever reads other words, or whose key does something else, sees another card.
+            None => {
+                let mut hasher = DefaultHasher::new();
+                (picture(&rows), &self.says, &self.types).hash(&mut hasher);
+                hasher.finish()
+            }
         };
+        let says: Vec<String> = self.says.iter().take(rows.len()).cloned().collect();
         let back_only =
             cut || !offer.is_some_and(|offer| offer.own) && buys(&rows, offer.is_some());
         let menu = self.menu;
@@ -244,6 +256,7 @@ impl TerminalCard {
             // What only the terminal may answer is shown whole.
             let rows = match near {
                 Some(near) if !back_only => near,
+                None if !back_only && !says.is_empty() => says.clone(),
                 _ => rows,
             };
             AskWhat::InTerminal { text: text.to_owned(), keys, rows, seen }
@@ -271,9 +284,15 @@ impl TerminalCard {
                     && let Some(tap) = up.next.take().or_else(|| up.ticket.taps().try_recv().ok())
                 {
                     let typed = offer.filter(|offer| offer.typed.contains(&tap.key));
+                    // Never where only the way back is left: "esc" is Esc there.
+                    let stands_for = self.types.get(&tap.key).filter(|_| !back_only);
                     let bytes = match typed {
                         Some(offer) if offer.enter => Some(format!("{}\r", tap.key).into_bytes()),
                         Some(_) => Some(tap.key.clone().into_bytes()),
+                        None if let Some(keys) = stands_for => {
+                            let keys = keys.iter().map(|key| key_bytes(key, app_cursor));
+                            keys.collect::<Option<Vec<_>>>().map(|keys| keys.concat())
+                        }
                         None => match menu {
                             Some(digits) => digit_of(digits, &tap.key),
                             None => key_bytes(&tap.key, app_cursor),
@@ -305,7 +324,11 @@ impl TerminalCard {
                                 bytes.push(b'\r');
                             }
                             self.stopped |= tap.key == "ctrl+c";
-                            let enter = tap.key == "enter" || tap.key == "esc";
+                            let ends = |key: &str| key == "enter" || key == "esc";
+                            let enter = match stands_for {
+                                Some(keys) => keys.iter().any(|key| ends(key)),
+                                None => ends(&tap.key),
+                            };
                             up.pressed = Some(Pressed {
                                 on: seen,
                                 at: Instant::now(),
