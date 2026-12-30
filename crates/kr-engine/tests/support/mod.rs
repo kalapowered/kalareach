@@ -38,9 +38,11 @@ pub fn module() -> &'static [u8] {
     })
 }
 
+/// In a release build, a function is looked at when it is first called, as in the `kr` that people have.
 pub fn code() -> Arc<Code> {
     static CHECKED: OnceLock<Arc<Code>> = OnceLock::new();
-    CHECKED.get_or_init(|| Arc::new(Code::new(module()).unwrap())).clone()
+    let read = if cfg!(debug_assertions) { Code::new } else { Code::quick };
+    CHECKED.get_or_init(|| Arc::new(read(module()).unwrap())).clone()
 }
 
 /// What the host heard.
