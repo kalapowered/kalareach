@@ -309,6 +309,9 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
         let is_it =
             || shell.phone.session.lock().unwrap().as_ref().is_some_and(|s| s.id == session);
         wait("the old session", || is_it().then_some(())).await;
+        let holder = machine.home.join(".kalareach/run/s").join(&shell.session);
+        let held = kr_hold::Conn::connect(&holder, "test", false).unwrap().info().unwrap();
+        assert_ne!(held.version, env!("CARGO_PKG_VERSION"), "it isn't held by the older one");
     }
     shell.prompt().await;
     shell.start_program("./small").await;
@@ -361,7 +364,7 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     // Nobody has the session open, as with an answer from a notification, so it is drawn rarely.
     drop(talk);
     let book = machine.home.join(".small/book.jsonl");
-    let wrote = || std::fs::read_to_string(&book).unwrap();
+    let wrote = || std::fs::read_to_string(&book).unwrap_or_default();
     let swap = machine.home.join("work/swap");
     for round in 0..6 {
         let before = wrote().lines().count();
@@ -375,6 +378,124 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
         std::fs::remove_file(&swap).unwrap();
         id = next.0;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_fails_with_an_answer_in_its_hands() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+
+    // Nobody knows what it did with that, so the next one doesn't do it again: it asks.
+    shell.say("milk", Vec::new());
+    let oat = || {
+        let choices = vec!["oat".to_owned()];
+        let reply = kr_wire::QuestionReply { question: "milk".to_owned(), choices, text: None };
+        Answer::Replies { replies: vec![reply] }
+    };
+    let first = shell.asked_in_words("Which milk?").await;
+    let lost = shell.core.answer(shell.machine.clone(), first.clone(), oat()).await;
+    assert!(lost.is_err(), "{lost:?}");
+    let second = wait("the question again", || {
+        shell.questions().into_iter().find(|ask| {
+            ask.id != first && ask.changed.starts_with("Nobody knows whether your answer arrived.")
+        })
+    })
+    .await;
+    shell.core.answer(shell.machine.clone(), second.id, oat()).await.expect("answered");
+    shell.notes("The milk is oat.").await;
+
+    // A hook that still waits has printed nothing, so the next instance goes on with that answer.
+    shell.say("run fail 1", Vec::new());
+    let ask = shell.asked("fail 1").await;
+    let yes = Answer::Allow { always: None };
+    shell.core.answer(shell.machine.clone(), ask, yes).await.expect("answered");
+    shell.wrote("ran it").await;
+    shell.notes("2 times").await;
+    assert_eq!(shell.wrote_count("ran it"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_that_took_much_memory_starts_anew() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.notes("0 times").await;
+    shell.say("eat", Vec::new());
+    shell.notes("1 times").await;
+    // It goes on where the last one was, and hears hooks.
+    shell.say("run make", Vec::new());
+    let ask = shell.asked("make").await;
+    let yes = Answer::Allow { always: None };
+    shell.core.answer(shell.machine.clone(), ask, yes).await.expect("answered");
+    shell.wrote("ran it").await;
+    // Not again at once, however much it takes.
+    shell.say("eat", Vec::new());
+    shell.say("good morning", Vec::new());
+    shell.wrote("you said good morning").await;
+    let again =
+        |item: &Item| matches!(&item.what, What::Note { text, .. } if text.contains("2 times"));
+    assert!(!shell.items().iter().any(again));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_that_fails_too_often_is_left_alone() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    let breaks = || async {
+        *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+        shell.say("break", Vec::new());
+        let refused = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
+        let (said, why) = wait("the end of the module", refused).await;
+        talk.cancel(said);
+        why
+    };
+    for times in 0..5 {
+        // It is started again later each time, at last after half a minute.
+        let note = format!("Small's plugin has started {times} times before.");
+        let since = Instant::now();
+        let is = |item: &Item| matches!(&item.what, What::Note { text, .. } if *text == note);
+        while !shell.items().iter().any(is) {
+            assert!(since.elapsed() < Duration::from_secs(60), "{note}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        breaks().await;
+    }
+    let why = breaks().await;
+    assert!(why.contains("can't follow this Small"), "{why}");
+
+    // An Enter could allow what its screen asks, so only the terminal has one.
+    let (id, session, phone) = (shell.machine.clone(), shell.session.clone(), shell.phone.clone());
+    let terminal = shell.core.terminal(id, session, TermSize { cols: 80, rows: 24 }, phone);
+    terminal.type_in(b"run make".to_vec());
+    let book = machine.home.join(".small/book.jsonl");
+    let written = || std::fs::read_to_string(&book).unwrap_or_default();
+    shell.press("enter");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!written().contains("nobody said"), "the phone's Enter went in");
+
+    // Its hook finds nobody, and it goes on by itself at once.
+    terminal.type_in(b"\r".to_vec());
+    wait("the hook without an answer", || written().contains("nobody said").then_some(())).await;
 }
 
 /// The folder of the kit that plugins are written with, as cargo has it for this `kr`.
