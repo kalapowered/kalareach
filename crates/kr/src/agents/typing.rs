@@ -133,7 +133,15 @@ pub fn mention(text: &str, file: &str) -> Option<String> {
 
 /// Whether one of the files that came with these words has no name in brackets among them.
 pub fn unnamed(text: &str, files: &[String]) -> bool {
-    files.iter().any(|file| mention(text, file).is_none())
+    // Each name in the text stands for one file only.
+    let mut rest = text.to_owned();
+    files.iter().any(|file| match mention(&rest, file) {
+        Some(name) => {
+            rest = rest.replacen(&name, "", 1);
+            false
+        }
+        None => true,
+    })
 }
 
 /// Said where such a file would be dropped without a word.
