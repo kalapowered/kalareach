@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# Installs the published kr on an Intel Mac with the line from the website, checks it and removes it
+# again. Started by hand after a release, and no part of `check`: that one runs a kr that it builds
+# itself, and release.sh has no Intel Mac to try its program on.
+#
+#   gh workflow run installed.yml
+name: installed
+
+on:
+  workflow_dispatch:
+
+# One Mac at a time: GitHub gives us five at once, and `check` takes four of them.
+concurrency:
+  group: one-mac-by-hand
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, sparse-checkout: release/test }
+      - run: release/test/install-mac.sh
