@@ -75,6 +75,8 @@ pub struct View {
     /// of the scrollback, how many cells of its line are before it, and what that line and all
     /// below it showed.
     pub prompt_end: Option<(usize, usize, String)>,
+    /// The row, from zero, where the cursor stood as the newest command started.
+    pub began: u16,
 }
 
 impl View {
@@ -90,6 +92,7 @@ impl View {
             session: session.to_owned(),
             restoring: false,
             prompt_end: None,
+            began: 0,
         }
     }
 
@@ -279,6 +282,8 @@ impl View {
                         Mark::Started { line } => {
                             self.extra.running = true;
                             self.extra.paste_before = true;
+                            self.began =
+                                self.emulator.term.grid().cursor.point.line.0.max(0) as u16;
                             if shell.again {
                                 *line = line.take().filter(|line| self.typed(line));
                             }

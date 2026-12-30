@@ -20,7 +20,7 @@ pub use asked::{Asked, Seen, asked, read_as_line};
 pub use contain::{abort_unless_contained, is_contained, set_hook};
 pub use keys::key_bytes;
 pub use marks::{Gift, Mark, Marked};
-pub use settle::{Settler, settle};
+pub use settle::{Place, Settler, settle};
 pub use view::View;
 
 /// Undoes what an agent's screen switches on in the terminal, for a screen that we ended. Setting

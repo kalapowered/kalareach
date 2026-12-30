@@ -4,7 +4,7 @@
 
 use super::links::Links;
 use crate::hub::{Cx, now};
-use crate::term::Settler;
+use crate::term::{Place, Settler};
 use kr_wire::{RunState, What};
 use serde::{Deserialize, Serialize};
 use std::pin::pin;
@@ -36,6 +36,8 @@ pub struct Output {
     /// The start was dropped.
     pub trimmed: bool,
     pub cols: u16,
+    /// Where on its screen it began, for a console that places by row and column.
+    pub place: Option<Place>,
     /// A full-screen program draws. That isn't what the command printed, and it would read as if it
     /// were once the switch to its screen is no longer kept.
     #[serde(skip)]
@@ -44,7 +46,7 @@ pub struct Output {
 
 impl Output {
     pub fn new(cols: u16) -> Output {
-        Output { raw: Vec::new(), trimmed: false, cols, drawing: false }
+        Output { raw: Vec::new(), trimmed: false, cols, place: None, drawing: false }
     }
 
     pub fn add(&mut self, bytes: &[u8]) {
@@ -86,10 +88,18 @@ impl Output {
         ends.map(|(at, _)| &end[at + 1..]).nth(lines).unwrap_or(end)
     }
 
+    /// Where `end`, the last of it, begins on the screen. Once some is left out, it has long filled
+    /// the screen and goes on at the bottom.
+    fn place_of(&self, end: &[u8]) -> Option<Place> {
+        let cut = self.trimmed || end.len() < self.raw.len();
+        let bottom = |place: Place| Place { row: place.rows - 1, ..place };
+        if cut { self.place.map(bottom) } else { self.place }
+    }
+
     /// Everything that is kept, as it looked.
     pub fn text(&self) -> String {
-        let mut settler = Settler::new(self.cols);
         let end = self.end(KEEP);
+        let mut settler = Settler::at(self.cols, self.place_of(end));
         settler.feed(end);
         let (text, above) = settler.tail(usize::MAX);
         match above || self.trimmed || end.len() < self.raw.len() {
@@ -187,12 +197,14 @@ impl Command {
             true => (String::new(), false),
             false => {
                 let cols = self.output.cols;
-                if self.preview.as_ref().is_some_and(|settler| settler.cols() != cols) {
+                let end = self.output.last_lines(PREVIEW, PREVIEW_LINES);
+                let place = self.output.place_of(end);
+                let other = |settler: &Settler| settler.cols() != cols || settler.place() != place;
+                if self.preview.as_ref().is_some_and(other) {
                     self.preview = None;
                 }
-                let settler = self.preview.get_or_insert_with(|| Settler::new(cols));
+                let settler = self.preview.get_or_insert_with(|| Settler::at(cols, place));
                 settler.clear();
-                let end = self.output.last_lines(PREVIEW, PREVIEW_LINES);
                 settler.feed(end);
                 let (output, above) = settler.tail(LINES);
                 (output, above || self.output.trimmed || end.len() < self.output.raw.len())

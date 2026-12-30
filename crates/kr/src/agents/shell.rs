@@ -19,7 +19,7 @@ use crate::hub::{Cx, Done};
 use crate::paths;
 use crate::plugins;
 use crate::system;
-use crate::term::{Mark, Marked, View, key_bytes};
+use crate::term::{Mark, Marked, Place, View, key_bytes};
 use data_encoding::BASE64;
 use kr_wire::{Got, PaletteCommand, SessionKind, What, Why};
 use serde::{Deserialize, Serialize};
@@ -113,6 +113,8 @@ struct Saved {
     ran: u64,
     trimmed: bool,
     cols: u16,
+    #[serde(default)]
+    place: Option<Place>,
     #[serde(default)]
     agent: bool,
     #[serde(default)]
@@ -227,7 +229,7 @@ impl Shell {
                     self.waiting.prompted = None;
                     self.add(cx, before, cols);
                     self.end(cx, None);
-                    self.begin(cx, marked.at, line.as_deref(), cols);
+                    self.begin(cx, marked.at, line.as_deref(), view);
                 }
                 Mark::OutputOver => {
                     self.add(cx, before, cols);
@@ -469,7 +471,7 @@ impl Shell {
         }
     }
 
-    fn begin(&mut self, cx: &Cx, at: u64, line: Option<&str>, cols: u16) {
+    fn begin(&mut self, cx: &Cx, at: u64, line: Option<&str>, view: &View) {
         let line = line.map(str::trim).filter(|line| !line.is_empty());
         if let Some(line) = line {
             remember(&mut self.history, line, HISTORY);
@@ -480,7 +482,13 @@ impl Shell {
         let waited = self.waiting.typed.take_if(|(_, typed)| *typed == title).map(|(row, _)| row);
         let waited = waited.or_else(|| self.waiting.started(&title));
         let id = waited.unwrap_or_else(|| format!("run-{at}"));
-        let mut command = run::Command::new(id, title, run::Output::new(cols));
+        let size = view.dimensions();
+        let mut output = run::Output::new(size.cols);
+        // See `Settler::at`.
+        if cfg!(windows) {
+            output.place = Some(Place { rows: size.rows, row: view.began });
+        }
+        let mut command = run::Command::new(id, title, output);
         command.agent = agent;
         if !self.folder.is_empty() && self.folder != self.told {
             self.told.clone_from(&self.folder);
@@ -727,6 +735,7 @@ impl Shell {
                 ran: command.since.elapsed().as_millis() as u64,
                 trimmed: command.output.trimmed || end.len() < command.output.raw.len(),
                 cols: command.output.cols,
+                place: command.output.place,
                 agent: command.agent,
                 interactive: command.interactive,
                 raw: BASE64.encode(end),
@@ -770,6 +779,7 @@ impl Shell {
         let mut output = run::Output::new(saved.cols);
         output.raw = BASE64.decode(saved.raw.as_bytes()).unwrap_or_default();
         output.trimmed = saved.trimmed;
+        output.place = saved.place;
         let dropped = !cx.has(&saved.id);
         let mut command = run::Command::new(saved.id, saved.title, output);
         command.dropped = dropped;

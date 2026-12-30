@@ -222,12 +222,17 @@ pub fn plain(row: &[Cell]) -> String {
 }
 
 /// The last `most` lines of everything in a grid, as they were written: rows that wrapped are one
-/// line. Also says if there was more above.
-pub fn lines(grid: &Grid<Cell>, most: usize) -> (Vec<String>, bool) {
-    let top = -(grid.history_size() as i32);
+/// line. Also says if there was more above. Of the first `above` rows the empty ones don't count,
+/// as where a command's output began below them.
+pub fn lines(grid: &Grid<Cell>, most: usize, above: usize) -> (Vec<String>, bool) {
+    let mut top = -(grid.history_size() as i32);
     let mut last = grid.screen_lines() as i32 - 1;
     while last >= top && used(row(grid, last), false) == 0 {
         last -= 1;
+    }
+    let start = top + above as i32;
+    while top < start && top <= last && used(row(grid, top), false) == 0 {
+        top += 1;
     }
     let mut first = last + 1;
     let mut count = 0;

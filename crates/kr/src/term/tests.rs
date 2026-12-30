@@ -3,7 +3,7 @@
 //! A terminal that gets a snapshot and the output after it must end up like one that got all of the
 //! output, on recordings of real programs and on random output.
 
-use super::{Mark, Marked, Settler, View, settle};
+use super::{Mark, Marked, Place, Settler, View, settle};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
@@ -521,6 +521,18 @@ fn output_settles() {
     let raw = b"Downloading [=>   ] 25%\rDownloading [===> ] 75%\r\x1b[K\x1b[32mDone\x1b[0m\r\n\
         one\r\ntwo\r\n\x1b[2A\x1b[Kfirst\r\n\r\n\x08abc\x08\x08X\r\nPassword: ";
     assert_eq!(settle(raw, 40), "\x1b[0;32mDone\x1b[0m\nfirst\ntwo\naXc\nPassword:");
+}
+
+#[test]
+fn an_answer_that_the_windows_console_places_stays_on_its_question() {
+    // As ConPTY sends it for a command whose output begins on the second row of its screen.
+    let raw = b"\x1b[0mName: \x1b[2;7HRiley\x1b[2;12H\r\ngot Riley\r\n";
+    let mut settler = Settler::at(40, Some(Place { rows: 10, row: 1 }));
+    settler.feed(raw);
+    assert_eq!(settler.tail(usize::MAX), ("Name: Riley\ngot Riley".into(), false));
+    settler.clear();
+    settler.feed(raw);
+    assert_eq!(settler.tail(usize::MAX), ("Name: Riley\ngot Riley".into(), false));
 }
 
 #[test]
