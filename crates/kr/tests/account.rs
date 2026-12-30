@@ -918,6 +918,32 @@ async fn kr_pair_keeps_its_code_for_an_app_that_is_too_old_to_be_added() {
     phone.core.pair(code.link(), phone.seen.clone()).await.expect("the code still works");
     paired(&mut pair);
     assert_eq!(phones(&machine), 1);
+
+    // Somebody who knows the account starts to compare and goes before any digits.
+    let (mut pair, code) = machine.show_code();
+    let endpoint = endpoint(&SecretKey::generate(), &[]).await;
+    let to: EndpointId = computer.parse().expect("a key");
+    let connection = endpoint.connect(address(to), JOIN_ALPN).await.expect("connected");
+    let (mut to, _from) = connection.open_bi().await.expect("a stream");
+    let (name, system) = ("Phone".into(), "Linux".into());
+    let start = Join::Start { account, name, system, commit: String::new(), check: true };
+    kr_net::send(&mut to, &start).await.expect("sent");
+    // Its answer is on the way: then it leaves.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    endpoint.close().await;
+    let said = loop {
+        let news = read(&mut pair).expect("news from kr pair")["news"].clone();
+        assert_ne!(news["news"], "failed", "kr pair was ended: {news}");
+        if news["news"] == "trouble" {
+            break news["text"].as_str().expect("words").to_owned();
+        }
+    };
+    assert!(said.contains("stopped before any digits"), "{said}");
+    assert!(said.lines().all(|line| line.len() <= 78), "{said}");
+    let other = Phone::new(&machine, "other", "Max's Pixel", Arc::default());
+    other.core.pair(code.link(), other.seen.clone()).await.expect("the code still works");
+    paired(&mut pair);
+    assert_eq!(phones(&machine), 2);
 }
 
 /// A phone is removed from another one while the computer is off and hasn't said who is in it, as

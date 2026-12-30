@@ -174,12 +174,16 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
     });
     let mut comparison = match compared.await.unwrap_or(Err(JoinError::Broken)) {
         Ok(comparison) => comparison,
+        // This `kr pair` has had its one comparison, so the person has to know. Its code stays:
+        // anybody who knows the account can come this far, and mustn't end it.
+        Err(_) if !shown => {
+            let text = "A phone started to add this computer and stopped before any digits.\n  \
+                        Scan the code above, or press Ctrl+C and type kr pair again.";
+            let _ = news.send(PairNews::Trouble { text: text.to_owned() }).await;
+            return;
+        }
         Err(error) => {
             let text = match error {
-                // This `kr pair` has had its one comparison, so the person has to know.
-                _ if !shown => {
-                    "A phone started to add this computer and stopped before any digits."
-                }
                 JoinError::No => {
                     "Those aren't the two digits on your phone, so nothing was added. If your \
                      phone showed none, somebody else asked: change your email password \
