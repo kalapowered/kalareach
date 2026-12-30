@@ -107,11 +107,13 @@ private struct NeedsYouView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .onAppear { advance() }
-        .onChange(of: model.waitingAsks.map(\.id)) { _, _ in check() }
+        .onChange(of: model.standingAsks.map(\.id)) { _, _ in check() }
         .onChange(of: model.answering) { _, _ in check() }
         // Swiped away: the same as "Not now" for all of them.
         .onDisappear {
-            for open in queue { if leaving { model.putAside(open.id) } else { model.notNow(open) } }
+            // The one on screen too, which isn't in the queue while its computer is on the way back.
+            let kept = model.standingAsks.filter { open in open.id == shown?.id && !queue.contains { $0.id == open.id } }
+            for open in queue + kept { if leaving { model.putAside(open.id) } else { model.notNow(open) } }
         }
     }
 
@@ -175,7 +177,7 @@ private struct NeedsYouView: View {
 
     private func check() {
         guard let shown, faster == nil else { return }
-        if model.waitingAsks.contains(where: { $0.id == shown.id }) { return }
+        if model.standingAsks.contains(where: { $0.id == shown.id }) { return }
         switch model.answering[shown.id]?.state {
         case .sending, .done: return
         default: break

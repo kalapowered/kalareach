@@ -174,6 +174,12 @@ final class AppModel {
         openAsks.filter { card($0.machine.id)?.link.isConnected == true }
     }
 
+    /// Those that a sheet which is up keeps: their computer is there or on the way back. Leaving the
+    /// app for a moment sets every computer to connecting, and must not take a half-written answer.
+    var standingAsks: [OpenAsk] {
+        openAsks.filter { card($0.machine.id)?.live == true }
+    }
+
     /// The asks that should come up by themselves.
     var asksToShow: [OpenAsk] {
         waitingAsks.filter { !putAside.contains($0.id) }
