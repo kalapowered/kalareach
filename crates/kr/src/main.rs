@@ -30,8 +30,8 @@ fn main() -> std::process::ExitCode {
     term::set_hook();
     // So that the version that this process runs from stays on disk as long as it does.
     update::mark_in_use();
-    // `claude`, `codex` or `opencode` in a session, which is `kr` under that name. It takes their
-    // words as they are.
+    // A program in a session that a plugin stands in for, which is `kr` under that name. It takes
+    // its words as they are.
     if let Some(args) = agents::claude::asked() {
         without_pushary();
         return agents::claude::launch(args);

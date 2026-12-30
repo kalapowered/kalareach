@@ -58,6 +58,13 @@ impl Module {
         self.manifest.program.agent
     }
 
+    /// Whether these words behind its command only set something, so that the words that open a
+    /// conversation can follow them. `wrapped`: they go to a program that starts this one.
+    pub fn only_sets(&self, words: &[&str], wrapped: bool) -> bool {
+        let words = words.iter().map(|word| (*word).to_owned()).collect();
+        matches!(ask(&self.id, &Call::OnlySets { words, wrapped }), Some(Answer::Yes { yes: true }))
+    }
+
     /// The same program as a file without code says it: what the rest of `kr` knows of it.
     pub fn plugin(&self) -> Plugin {
         // What it has to offer it says while it runs.

@@ -18,7 +18,6 @@ pub mod claude;
 pub mod codex;
 mod looks;
 pub mod made;
-pub mod opencode;
 mod runs;
 pub mod screen;
 mod shell;
@@ -27,7 +26,6 @@ mod typing;
 
 pub use claude::Claude;
 pub use codex::Codex;
-pub use opencode::OpenCode;
 pub use screen::Screen;
 use shell::Shell;
 pub use shell::links::look as look_for_web_apps;
@@ -48,21 +46,16 @@ use std::process::ExitCode;
 use tokio::time::Instant;
 
 type Launch = Box<dyn Fn(Vec<OsString>) -> ExitCode>;
-type OwnLaunch = fn(Vec<OsString>) -> ExitCode;
-
-/// The programs that `kr` stands in front of.
-const STAND_INS: [(&str, OwnLaunch); 2] =
-    [(codex::NAME, codex::launch), (opencode::NAME, opencode::launch)];
 
 /// What runs the program that this process was started as, and the words for it.
 pub fn asked() -> Option<(Launch, Vec<OsString>)> {
-    let (name, args) = stand_in::asked(STAND_INS.iter().map(|(name, _)| *name))?;
-    // A plugin that stands in comes first, until the code here has moved into it.
+    let names = plugins::stand_ins();
+    let (name, args) = stand_in::asked(names.iter().map(String::as_str))?;
+    // Codex has its own until its code here has moved into its plugin.
     if let Some(module) = stand_in::plugin::of(name) {
         return Some((Box::new(move |args| stand_in::plugin::launch(&module, args)), args));
     }
-    let (_, launch) = STAND_INS.iter().find(|(one, _)| *one == name)?;
-    Some((Box::new(launch), args))
+    (name == codex::NAME).then(|| (Box::new(codex::launch) as Launch, args))
 }
 
 /// The module for the program in front of one session.
@@ -75,7 +68,6 @@ pub enum Front {
     Screen(Box<Screen>),
     Claude(Claude),
     Codex(Codex),
-    OpenCode(OpenCode),
     /// A program that a plugin's module follows. The others above are to become such ones too.
     Plugin(InFront),
 }
@@ -102,7 +94,6 @@ macro_rules! each {
             Front::Screen($module) => $do,
             Front::Claude($module) => $do,
             Front::Codex($module) => $do,
-            Front::OpenCode($module) => $do,
             Front::Plugin(_) => $other,
         }
     };
@@ -113,7 +104,7 @@ impl Front {
     /// says when it waits for the person.
     pub fn unfollowed(&self) -> bool {
         match self {
-            Front::Screen(screen) => screen.is_codex() || screen.is_opencode(),
+            Front::Screen(screen) => screen.is_codex(),
             Front::Plugin(plugin) => plugin.unfollowed(),
             _ => false,
         }
@@ -221,7 +212,6 @@ impl Front {
                 return screen.say_to_codex(cx, text, files, done).await;
             }
             Front::Screen(screen) => screen.say(cx, text, files, when).await,
-            Front::OpenCode(opencode) => opencode.say(cx, text, files, when).await,
         };
         // An app that says nothing about a refused message still shows the screen.
         if let Got::No { failure } = &got {
@@ -233,16 +223,13 @@ impl Front {
 
     /// A button of the palette. A module that has to work a picker answers `done` once it has.
     pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
-        let got = match self {
-            Front::Plugin(plugin) => return plugin.run(cx, command, value, done).await,
-            Front::Claude(claude) => return claude.run(command, value, done),
-            Front::Shell(shell) => return shell.run(cx, command, value, done).await,
-            Front::Screen(screen) => return screen.run(cx, command, value, done).await,
-            Front::Codex(codex) => return codex.run(cx, command, value, done).await,
-            Front::OpenCode(opencode) => opencode.run(cx, command, value).await,
-        };
-        // Whoever asked may be gone, and that is fine.
-        let _ = done.send(got);
+        match self {
+            Front::Plugin(plugin) => plugin.run(cx, command, value, done).await,
+            Front::Claude(claude) => claude.run(command, value, done),
+            Front::Shell(shell) => shell.run(cx, command, value, done).await,
+            Front::Screen(screen) => screen.run(cx, command, value, done).await,
+            Front::Codex(codex) => codex.run(cx, command, value, done).await,
+        }
     }
 
     /// Drags the cursor there.
@@ -288,8 +275,6 @@ impl Front {
             Front::Screen(screen) => screen.restore(cx, blob),
             Front::Claude(claude) => claude.restore(blob),
             Front::Codex(_) => {}
-            // It has nothing to get back: the server has it all.
-            Front::OpenCode(_) => {}
             Front::Plugin(_) => {}
         }
     }
@@ -301,7 +286,6 @@ impl Front {
             Front::Screen(screen) => screen.shown(cx, view),
             Front::Claude(claude) => claude.shown(view),
             Front::Codex(codex) => codex.shown(view),
-            Front::OpenCode(opencode) => opencode.shown(view),
             Front::Plugin(plugin) => plugin.shown(cx, view),
         }
     }
@@ -312,7 +296,7 @@ impl Front {
             Front::Shell(shell) => shell.shown(cx, view),
             Front::Screen(screen) => screen.new_buttons(cx),
             Front::Plugin(plugin) => plugin.new_buttons(cx),
-            Front::Claude(_) | Front::Codex(_) | Front::OpenCode(_) => {}
+            Front::Claude(_) | Front::Codex(_) => {}
         }
     }
 }
@@ -329,9 +313,6 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool, shell: u32) ->
     }
     if let Some(group) = stand_in::of(codex::NAME, program) {
         return Some(Front::Codex(Codex::new(cx, group)));
-    }
-    if let Some(group) = opencode::ours(program) {
-        return Some(Front::OpenCode(OpenCode::new(cx, group)));
     }
     from_screen(program, full_screen)
 }

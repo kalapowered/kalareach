@@ -35,7 +35,9 @@ pub use piped::{Apart, Piped, Said};
 pub use proxy::{Head, Proxy, Target};
 pub use screen::{Ended, Screen};
 pub use sock::{Listener, Stream};
-pub use sys::{Stops, group_runs};
+pub use sys::Stops;
+#[cfg(test)]
+use sys::group_runs;
 pub use which::real_program;
 
 use crate::system::Program;

@@ -20,14 +20,6 @@ crates/kr/src/agents/screen.rs codex
 crates/kr/src/hub/session.rs codex
 crates/kr/src/hub/waits.rs codex
 
-# OpenCode's own code, which belongs in its plugin.
-crates/kr/src/agents/opencode/ *
-crates/kr/src/agents/mod.rs opencode
-crates/kr/src/agents/screen.rs opencode
-crates/kr/src/agents/terminal_card.rs go opencode
-crates/kr/src/hub/session.rs opencode
-crates/kr/src/hub/waits.rs opencode
-
 # How editors are read and typed into, which belongs in their plugins.
 crates/kr/src/agents/screen.rs nano pico vim
 crates/kr/src/agents/screen/nano.rs nano pico
@@ -35,11 +27,10 @@ crates/kr/src/agents/screen/reopen.rs nano
 
 # Which program runs or is installed, by its name. The plugins' manifests have to say it.
 crates/kr/src/agents/apps/find.rs bun cmd deno npm
-crates/kr/src/change.rs claude codex opencode
 
 # What a shell reads and does: its scripts, start files, quoting and aliases. It belongs in the plugin
 # of each shell.
-crates/kr/src/agents/aliases.rs claude codex opencode
+crates/kr/src/agents/aliases.rs claude codex
 
 # How a shell is started and what its window is called. The record that a session starts with has to
 # say it.

@@ -3,6 +3,7 @@
 //! Changes to files that an agent asks about: what they add and remove, and whether a person has to
 //! have seen all of one before they allow it.
 
+use crate::plugins;
 use crate::really::{UNCHECKED, away, leads, really};
 use crate::system;
 use std::io::ErrorKind;
@@ -332,14 +333,18 @@ fn plain(part: Component) -> bool {
 /// Whether programs look in this folder by themselves: a hidden one, unless it only holds
 /// checkouts.
 fn looked_in(folder: &Path) -> bool {
-    let names: Vec<_> = folder.iter().map(|name| name.to_string_lossy()).collect();
-    let names: Vec<&str> = names.iter().map(|name| name.as_ref()).collect();
-    let checkouts = |from: &[&str]| {
-        matches!(from, [".claude" | ".codex" | ".cursor", "worktrees", ..] | [".worktrees", ..])
-            || matches!(from, [".local", "share", "opencode", "worktree", ..])
-    };
-    let hidden = |at: usize| names[at].starts_with('.') && !checkouts(&names[at..]);
-    (0..names.len()).any(hidden) || starts_by_itself(folder)
+    let plugins = plugins::all();
+    let own = plugins.iter().flat_map(|plugin| &plugin.program.checkouts);
+    let checkouts: Vec<&Path> = own.map(Path::new).chain([Path::new(".worktrees")]).collect();
+    let mut rest = folder.components();
+    while let Some(name) = rest.clone().next() {
+        let holds_them = checkouts.iter().any(|folder| rest.as_path().starts_with(folder));
+        if name.as_os_str().as_encoded_bytes().starts_with(b".") && !holds_them {
+            return true;
+        }
+        rest.next();
+    }
+    starts_by_itself(folder)
 }
 
 /// Files and folders without a dot in their name that programs start things from.

@@ -3,8 +3,8 @@
 //! The person's own shortcuts: the aliases that their shell knows, how often their history says
 //! they use each, and the buttons for them.
 
-use crate::agents::{button, claude, codex, opencode};
-use crate::plugins;
+use crate::agents::{button, claude, codex};
+use crate::plugins::{self, module};
 use crate::shells::Shell;
 use crate::{paths, system};
 use kr_wire::{InstalledApp, PaletteCommand};
@@ -88,8 +88,9 @@ impl Alias {
         let only_settings = match app {
             "claude" => claude::args::only_settings(&words, wrapped),
             "codex" => codex::args::only_settings(&told()),
-            "opencode" => opencode::args::only_settings(&told()),
-            _ => words.is_empty(),
+            _ => {
+                module::with_id(app).map_or(words.is_empty(), |app| app.only_sets(&words, wrapped))
+            }
         };
         Some(!only_settings)
     }

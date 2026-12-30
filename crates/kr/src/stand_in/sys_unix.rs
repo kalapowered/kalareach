@@ -34,6 +34,7 @@ pub fn group_of(process: u32) -> Option<u32> {
 }
 
 /// Whether anything of this process group still runs. It may outlive the process that led it.
+#[cfg(test)]
 pub fn group_runs(group: u32) -> bool {
     // SAFETY: takes no pointer.
     unsafe { libc::killpg(group as libc::pid_t, 0) == 0 }

@@ -1482,7 +1482,6 @@ impl Task {
         };
         let unfollowed = self.over.as_ref().is_some_and(Front::unfollowed);
         let codex = matches!(&self.over, Some(Front::Screen(screen)) if screen.is_codex());
-        let opencode = matches!(&self.over, Some(Front::Screen(screen)) if screen.is_opencode());
         let may = runs
             && (unfollowed || !self.is_agent() && !self.view.full_screen())
             // What is asked there has its card from the session that asks it.
@@ -1493,7 +1492,7 @@ impl Task {
             Some(program) => (program.pid, program.name.as_str()),
             None => (self.shell_pid, shell.kind()),
         };
-        let front = may.then(|| waits::Front { pid, name, tty: &self.tty, codex, opencode, unrun });
+        let front = may.then(|| waits::Front { pid, name, tty: &self.tty, codex, unrun });
         self.waits.look(&self.cx, &self.view, front, answer);
         // Stop on the card means Stop: what waits for the command's end doesn't run by itself.
         if self.waits.take_stopped() {
@@ -1888,8 +1887,7 @@ impl Task {
             self.unconnected = 0;
         }
         // A Codex that turns out not to answer gives its place to its screen.
-        let unreached = self.unconnected != 0
-            && matches!(self.over, Some(Front::Codex(_) | Front::OpenCode(_)));
+        let unreached = self.unconnected != 0 && matches!(self.over, Some(Front::Codex(_)));
         let same = !unreached && program == self.program && kept.is_none_or(|kept| kept == pid);
         // This main process may have seen no program yet, so only what the last one saw can tell.
         let moved = match kept {
@@ -2535,10 +2533,7 @@ impl Task {
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);
         // Only an agent takes a held message, and it may have quit since.
         if matches!(&act, Act::Run { command, .. } if command == "held/send")
-            && !matches!(
-                self.over,
-                Some(Front::Claude(_) | Front::Codex(_) | Front::OpenCode(_) | Front::Plugin(_))
-            )
+            && !matches!(self.over, Some(Front::Claude(_) | Front::Codex(_) | Front::Plugin(_)))
         {
             let text = "The agent has quit. Start it again to send this.";
             let _ = done.send(agents::no(Why::NothingThere, text));

@@ -53,6 +53,7 @@ pub fn group_of(process: u32) -> Option<u32> {
     Some(process)
 }
 
+#[cfg(test)]
 pub fn group_runs(process: u32) -> bool {
     system::alive(process)
 }

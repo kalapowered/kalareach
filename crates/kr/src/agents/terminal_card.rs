@@ -6,8 +6,8 @@
 
 use super::no;
 use crate::hub::{AskTicket, Cx, Tap};
-use crate::system;
 use crate::term::key_bytes;
+use crate::{plugins, system};
 use kr_wire::{AskWhat, Got, Why};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -24,8 +24,9 @@ const LINES: usize = 7;
 const WIDE: usize = 36;
 
 /// Words of screens where a key buys something or agrees to terms, as they read without spaces. A
-/// phone may only back out of one: what it costs or says is answered in the terminal.
-const BUYS: [&str; 22] = [
+/// phone may only back out of one: what it costs or says is answered in the terminal. A program's
+/// own words come on top of them, from its plugin.
+const BUYS: [&str; 17] = [
     "acceptterms",
     "consumerterms",
     "youagreeto",
@@ -44,13 +45,6 @@ const BUYS: [&str; 22] = [
     // Codex: a reset that is used up by it, and an app's terms that installing it accepts.
     "usethisreset",
     "subjecttotheapp'sterms",
-    // OpenCode's offers at a limit, by their titles and words: on a short screen the buttons are
-    // off it and Enter still buys.
-    "freelimitreached",
-    "golimitreached",
-    "subscribetoopencodegofor",
-    "opencodegogivesyou",
-    "opencode.ai/go",
 ];
 
 /// Those of them that only agree to terms. winget and installers ask that as a plain question of
@@ -61,6 +55,7 @@ const AGREES: [&str; 3] = ["acceptterms", "consumerterms", "youagreeto"];
 pub fn buys(rows: &[String], plain: bool) -> bool {
     let shown = unspaced(rows);
     BUYS.iter().any(|words| shown.contains(words) && !(plain && AGREES.contains(words)))
+        || plugins::all().iter().any(|one| says_any(rows, &one.screen.buys))
 }
 
 /// Whether any of these words is there, however the rows break them.
@@ -507,7 +502,7 @@ mod tests {
         assert!(dialog(" Updates to Consumer Terms and Policies\n ❯ Accept terms"));
         assert!(dialog("  Use this reset?\n› 1. Use reset\n  2. Cancel"));
         assert!(dialog("Data shared with this app is subject to the app's terms of\n service"));
-        // OpenCode 1.19 on a short screen, and what only speaks of its plan.
+        // OpenCode's own words, from its plugin, and a line that only speaks of its plan.
         assert!(dialog("   Free limit reached        esc\n\n   Subscribe to OpenCode Go for"));
         assert!(!dialog("Free usage limit reached. Subscribe to OpenCode Go to keep going"));
         assert!(!dialog(" Select model\n ❯ 1. Haiku\n enter to confirm"));
