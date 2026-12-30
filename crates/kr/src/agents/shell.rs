@@ -685,7 +685,10 @@ impl Shell {
             }
         };
         let start = start.ok_or_else(agents::not_now)?;
-        Ok(format!("{start} {}", agent.opens))
+        // The same goes for one that has the program's own name, which the shell would take.
+        let hides = |alias: &Alias| alias.name == start && !alias.only_starts(&agent.app);
+        let past = if aliases.iter().any(hides) { "command " } else { "" };
+        Ok(format!("{past}{start} {}", agent.opens))
     }
 
     /// A button that presses keys.
