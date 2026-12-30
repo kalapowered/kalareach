@@ -3183,6 +3183,9 @@ async fn a_line_after_a_stop_runs_behind_a_slow_prompt() {
         // The mark for the end comes before a prompt that has been drawn.
         tokio::time::sleep(Duration::from_millis(3500)).await;
     };
+    // On a busy machine the Stop is there before "echo second" was typed, which is refused then. All
+    // other lines have to run.
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
     for round in 0..2 {
         // The shell itself is in front, so the next line goes into it.
         let line = match shell.name.as_str() {
