@@ -159,7 +159,10 @@ fn line(seen: &Seen) -> Option<Asked> {
             return None;
         }
     }
-    let numbers = if named.is_empty() { numbers(&seen.rows[..start]) } else { Vec::new() };
+    // A list above gives the answers unless the question is a yes or no: a script may print its
+    // plan as a list and then ask "Continue?".
+    let listed = named.is_empty() && (!takes_yes(text) || picks(text));
+    let numbers = if listed { numbers(&seen.rows[..start]) } else { Vec::new() };
     let mut choices = [named, numbers.clone()].concat();
     if choices.is_empty() && takes_yes(text) {
         choices = vec!["y".to_owned(), "n".to_owned()];
@@ -260,6 +263,14 @@ fn presses(text: &str, previous: Option<&str>) -> bool {
 fn names_secret(text: &str) -> bool {
     let text = words(text);
     SECRETS.iter().any(|secret| text.contains(secret))
+}
+
+/// Whether the question asks for one of several: "Your choice?", "Pick a number?".
+fn picks(text: &str) -> bool {
+    let text = words(text);
+    [" which ", " select ", " choose ", " pick ", " choice ", " number "]
+        .iter()
+        .any(|word| text.contains(word))
 }
 
 /// A question that names no answers and ends in "?": "rm: remove regular file 'x'?" takes a "y",
@@ -504,6 +515,14 @@ mod tests {
         let select = see("1) red\n2) green\n3) blue\n#?", 1, WHOLE).expect("asks");
         assert_eq!(select.keys, ["1", "2", "3", "enter"]);
         assert_eq!(select.text, "Choose a number");
+        // A plan that is printed as a list is not what a yes or no is picked from.
+        let plan = "1. Remove the cache\n2. Reinstall\n";
+        for question in ["Continue?", "Proceed?", "Are you sure?", "Do you want to go on?", "OK?"] {
+            assert_eq!(keys(&format!("{plan}{question}"), WHOLE), ["y", "n", "enter"]);
+        }
+        for question in ["Which one?", "Your choice?", "Pick a number?", "Enter selection:"] {
+            assert_eq!(keys(&format!("{plan}{question}"), WHOLE), ["1", "2", "enter"]);
+        }
         assert_eq!(keys("Press [ENTER] to continue or Ctrl-c to cancel it.", WHOLE), ["enter"]);
         assert_eq!(keys("Save the password? [y/N]", WHOLE), ["y", "n", "enter"]);
         // Also under the command that printed it.
