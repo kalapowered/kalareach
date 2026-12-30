@@ -29,6 +29,8 @@ class MainActivity : ComponentActivity() {
         val app = application as ReachApp
         val made = runCatching { app.model(intent.getStringExtra("fake")) }
         model = made.getOrNull()
+        // What the person hadn't sent when the system ended the app.
+        savedInstanceState?.getBundle(UNSENT)?.let { model?.restore(it) }
         // The navigation library follows a link that comes with the intent by itself, to any screen
         // and with any argument, and any app on the phone can send one. Only handle() reads it.
         val asked = intent
@@ -41,6 +43,11 @@ class MainActivity : ComponentActivity() {
         }
         setContentView(KeysFirst(this).apply { addView(screens) })
         if (savedInstanceState == null) handle(asked)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        model?.let { outState.putBundle(UNSENT, it.unsent()) }
     }
 
     /** The activity has made way for what it asked. */
@@ -117,5 +124,6 @@ class MainActivity : ComponentActivity() {
         const val OPEN_ASK = "open.ask"
         const val OPEN_ACCOUNT = "open.account"
         const val OPEN_NEW_PHONE = "open.new-phone"
+        private const val UNSENT = "unsent"
     }
 }

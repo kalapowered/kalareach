@@ -10,6 +10,7 @@ import uniffi.kr_wire.RunState
 import uniffi.kr_wire.Item
 import androidx.compose.runtime.mutableIntStateOf
 import android.content.Context
+import android.os.Bundle
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -62,6 +63,44 @@ class CardWork(val ref: SessionRef) {
 
     /** The questions whose answers are secrets. */
     val secrets = HashSet<String>()
+
+    val isEmpty get() = say == null && picked.values.all { it.isEmpty() } && typed.values.all { it.isEmpty() }
+
+    /**
+     * What the system holds while it has ended the app. No answer to a secret question is part of
+     * it, typed or picked: the system may write what it holds to the phone's disk.
+     */
+    fun kept(room: Room) = Bundle().also { kept ->
+        kept.putString("machine", ref.machine)
+        kept.putString("session", ref.session)
+        say?.let(room::take)?.let { kept.putString("say", it) }
+        kept.putBundle("picked", Bundle().apply {
+            for ((question, choices) in picked) {
+                if (question !in secrets) putStringArray(question, choices.toTypedArray())
+            }
+        })
+        kept.putBundle("typed", Bundle().apply {
+            for ((question, words) in typed) {
+                if (question !in secrets) room.take(words)?.let { putString(question, it) }
+            }
+        })
+    }
+
+    fun restore(kept: Bundle) {
+        say = kept.getString("say")
+        kept.getBundle("picked")?.let { held ->
+            for (question in held.keySet()) picked[question] = held.getStringArray(question).orEmpty().toSet()
+        }
+        kept.getBundle("typed")?.let { held ->
+            for (question in held.keySet()) typed[question] = held.getString(question).orEmpty()
+        }
+    }
+}
+
+/** How much of the person's words the system still takes: much more, and it ends the app instead. */
+class Room(private var left: Int = 100_000) {
+    /** A text that doesn't fit is left out whole: half of it would pass for all of it. */
+    fun take(words: String) = words.takeIf { it.length <= left }?.also { left -= it.length }
 }
 
 /**
@@ -128,7 +167,9 @@ class AppModel(
     fun work(open: OpenAsk) = work.getOrPut(open.id) { CardWork(open.ref) }
 
     /** What was typed into the cards of a session and never sent. A secret is not among it. */
-    fun typedInCards(ref: SessionRef): List<String> = work.values.filter { it.ref == ref }.flatMap { card ->
+    fun typedInCards(ref: SessionRef): List<String> = typed(work.values.filter { it.ref == ref })
+
+    private fun typed(cards: List<CardWork>) = cards.flatMap { card ->
         listOfNotNull(card.say) + card.typed.filterKeys { it !in card.secrets }.values
     }.filter { it.isNotBlank() }
 
@@ -422,6 +463,29 @@ class AppModel(
         stores.remove(ref)?.stop()
     }
 
+    /** What was picked and typed into cards and not sent, to hold while the app is ended. */
+    fun unsent() = Bundle().also { unsent ->
+        val room = Room()
+        val asked = asked()
+        for ((ask, card) in work) if (ask in asked && !card.isEmpty) unsent.putBundle(ask, card.kept(room))
+    }
+
+    /** The cards that came back with them, by ask. */
+    private val brought = HashSet<String>()
+
+    private fun asked() = machines.flatMapTo(HashSet()) { card -> card.asks.map { OpenAsk.key(card.machine.id, it.id) } }
+
+    /** Puts back what [unsent] gave. What is here already is newer. */
+    fun restore(unsent: Bundle) {
+        for (ask in unsent.keySet()) {
+            val kept = unsent.getBundle(ask) ?: continue
+            if (ask in work) continue
+            val ref = SessionRef(kept.getString("machine") ?: continue, kept.getString("session") ?: continue)
+            work[ask] = CardWork(ref).also { it.restore(kept) }
+            brought += ask
+        }
+    }
+
     // Actions.
 
     /** What ending a session would stop, or nothing if nothing runs in it. */
@@ -437,7 +501,10 @@ class AppModel(
     /** What has to be asked before a session ends, or nothing where nothing is stopped or lost. */
     fun beforeEnd(ref: SessionRef, session: Session): Ending? {
         val stops = stops(ref, session)
-        val unsent = stores[ref]?.unsent == true || typedInCards(ref).isNotEmpty()
+        // A card that came back and is asked no more had its answer, from here or from elsewhere.
+        val asked = asked()
+        val cards = work.filter { (ask, card) -> card.ref == ref && (ask !in brought || ask in asked) }.values
+        val unsent = stores[ref]?.unsent == true || typed(cards.toList()).isNotEmpty()
         val front = session.front.takeUnless { session.kind == SessionKind.SHELL }
         return if (stops == null && !unsent) null else Ending(ref, stops, front, unsent)
     }
