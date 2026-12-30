@@ -414,7 +414,7 @@ fun CommandQuestions(commands: Commands) {
                                 if (on) stringResource(R.string.chosen) else null,
                                 tint = if (on) p.sageText else p.inkThird,
                             )
-                            Column(Modifier.padding(start = Space.m)) {
+                            Column(Modifier.padding(start = Space.m, top = Space.xs, bottom = Space.xs)) {
                                 Text(choice.name, style = Type.bodyStrong, color = if (commands.sending == null) p.ink else p.inkThird)
                                 if (choice.detail.isNotBlank()) Text(choice.detail, style = Type.footnote, color = p.inkThird)
                             }
