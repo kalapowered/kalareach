@@ -163,17 +163,14 @@ fn whole_change(
     allow: bool,
 ) -> Whole {
     let named = |path: &str| change::named(path, &ask.folder, &machine.home);
-    // "Write anywhere in /srv/www", in place of the files.
-    let anywhere = is == DetailIs::Text;
     let moved = |line: &str| line.split(" -> ").map(named).collect::<Vec<_>>().join(" → ");
     let lines = change::lines(diff);
-    let several = lines.iter().filter(|line| matches!(line, Line::File(_))).count() > 1;
+    let unsaid = unsaid(&lines, detail);
     Whole {
         folder: at_home(&ask.folder, &machine.home),
         title: wants(title),
-        // The card shows no title, so what a yes to a whole folder means has to stand here.
-        text: if anywhere {
-            wants(&one_line(detail))
+        text: if is == DetailIs::Text {
+            each_line(detail)
         } else {
             detail.lines().map(moved).map(|names| one_line(&names)).collect::<Vec<_>>().join("\n")
         },
@@ -181,7 +178,7 @@ fn whole_change(
         lines: lines
             .iter()
             .filter_map(|line| match line {
-                Line::File(path) => (several || anywhere).then(|| format!("{}:", named(path))),
+                Line::File(path) => unsaid.then(|| format!("{}:", named(path))),
                 Line::Added(text) => Some(format!("+{}", plain(text))),
                 Line::Removed(text) => Some(format!("-{}", plain(text))),
             })
@@ -189,6 +186,17 @@ fn whole_change(
         allow,
         ..Whole::default()
     }
+}
+
+/// Whether the lines have to say which file they are in. They don't where the names above them are
+/// of one file, and of that one.
+fn unsaid(lines: &[Line], detail: &str) -> bool {
+    let mut files = lines.iter().filter_map(|line| match line {
+        Line::File(path) => Some(*path),
+        _ => None,
+    });
+    let (first, more) = (files.next(), files.next().is_some());
+    more || first.is_some_and(|file| !detail.lines().any(|line| line.contains(file)))
 }
 
 /// The folder as its owner writes it.
@@ -312,10 +320,8 @@ fn changes(
     fits: impl Fn(&str) -> bool,
 ) -> (String, Shows) {
     let named = |path: &str| change::named(path, &ask.folder, &machine.home);
-    // "Write anywhere in /srv/www", in place of the files.
-    let anywhere = is == DetailIs::Text;
-    let head = if anywhere {
-        wants(&one_line(detail))
+    let head = if is == DetailIs::Text {
+        permission(title, detail)
     } else {
         let moved = |line: &str| line.split(" -> ").map(named).collect::<Vec<_>>().join(" → ");
         // Why it is asked comes after an empty line.
@@ -326,10 +332,9 @@ fn changes(
     };
     let head = format!("{head}\n{}", ask.changed);
     let lines = change::lines(diff);
-    // Which file a line is in goes without saying where the head names the only one.
-    let several = lines.iter().filter(|line| matches!(line, Line::File(_))).count() > 1;
+    let unsaid = unsaid(&lines, detail);
     let mut shown = lines.iter().filter_map(|line| match line {
-        Line::File(path) => (several || anywhere).then(|| format!("{}:", named(path))),
+        Line::File(path) => unsaid.then(|| format!("{}:", named(path))),
         Line::Added(text) => Some(format!("+{}", plain(text))),
         Line::Removed(text) => Some(format!("-{}", plain(text))),
     });
@@ -905,16 +910,34 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_yes_to_a_whole_folder_names_it_in_full_on_the_card() {
-        let folder = format!("/srv/{}", "a-long-name/".repeat(24));
-        let diff = (0..40).map(|n| format!("+line {n}\n")).collect::<String>();
-        let mut change = edit(&format!("Write anywhere in {folder}"), &diff, false);
-        let AskWhat::Permission { detail_is, .. } = &mut change.what else { unreachable!() };
-        *detail_is = DetailIs::Text;
-        let note = ask(&machine(), &change);
-        let whole = whole_of(&note);
-        assert!(whole.text.contains(&folder), "{}", whole.text);
+    fn a_yes_to_a_whole_folder_names_it_and_the_file_that_the_lines_are_in() {
+        let asks = |folder: &str, lines: usize| {
+            let lines: String = (0..lines).map(|n| format!("+line {n}\n")).collect();
+            let diff = format!("--- {folder}/a.txt\n+++ {folder}/a.txt\n@@ -0,0 +1,99 @@\n{lines}");
+            let mut change = edit(folder, &diff, false);
+            let AskWhat::Permission { title, .. } = &mut change.what else { unreachable!() };
+            *title = "Write anywhere in a folder".into();
+            ask(&machine(), &change)
+        };
+        let body = "Wants to write anywhere in a folder: /srv/www\n1 line added\n\
+                    /srv/www/a.txt:\n+line 0";
+        assert_eq!(asks("/srv/www", 1).body, body);
+        let long = format!("/srv/{}", "a-long-name/".repeat(24));
+        let whole = whole_of(&asks(long.trim_end_matches('/'), 40));
+        assert!(whole.text.contains(long.trim_end_matches('/')), "{}", whole.text);
         assert!(whole.allow);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_that_comes_with_a_change_says_what_a_yes_is_for() {
+        let diff = "--- /w/a.rs\n+++ /w/a.rs\n@@ -1 +1 @@\n-a\n+b";
+        let mut change = edit("# Refactor the parser\n1. Look", diff, false);
+        let AskWhat::Permission { title, detail_is, .. } = &mut change.what else { unreachable!() };
+        (*title, *detail_is) = ("Start on a plan".into(), DetailIs::Text);
+        let body = "Wants to start on a plan: # Refactor the parser ⏎ 1. Look\n\
+                    1 line added, 1 removed\n/w/a.rs:\n-a\n+b";
+        assert_eq!(ask(&machine(), &change).body, body);
     }
 
     #[test]
