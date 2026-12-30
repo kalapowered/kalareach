@@ -3026,6 +3026,9 @@ async fn a_waiting_line_answers_no_password_question() {
         terminal.type_in(b"pw\r".to_vec());
         let done = shell.done(line).await;
         assert!(done.output.contains("got <pw>"), "{line}: {}", done.output);
+        // It slept, so the line wasn't even tried on it. Only Linux tells.
+        let tried = at == 0 && cfg!(target_os = "linux") && done.output.contains("echo next");
+        assert!(!tried, "{}", done.output);
         for text in [next, then] {
             let held = || shell.waits(&text).filter(|row| row.2);
             let ran = || {

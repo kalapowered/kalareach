@@ -2357,7 +2357,10 @@ impl Task {
         let blind =
             LOCAL_RELAYS.contains(&name) && !sure && !on_row(&|row| is_prompt(row, column.into()));
         let (front, shell) = (self.number, program == self.shell_pid);
-        (program != 0).then_some(agents::Reader { program, front, shell, asks, may_ask, blind })
+        // A program that takes the keys one by one may look for them between two sleeps.
+        let rests = !may_ask && system::line_mode(&self.tty) && system::front_rests(program);
+        let reader = agents::Reader { program, front, shell, asks, may_ask, blind, rests };
+        (program != 0).then_some(reader)
     }
 
     /// Types a line that waits, once the shell is at its prompt with nothing in front of it, and

@@ -69,6 +69,9 @@ pub struct Reader {
     /// It hands on what it gets to a terminal of its own, where a line lies until something reads
     /// it, and nothing asks for one now.
     pub blind: bool,
+    /// It sleeps or waits for something else, so it doesn't read. A line would lie in the terminal,
+    /// and a password question that comes meanwhile would read it.
+    pub rests: bool,
 }
 
 impl Reader {
@@ -76,7 +79,7 @@ impl Reader {
     /// at once, and before what waits for the prompt already (`behind`). So these wait too, unless
     /// it asks something.
     fn takes(self, text: &str, behind: bool) -> bool {
-        !self.shell || self.may_ask || !behind && !text.contains('\n')
+        self.may_ask || !self.rests && (!self.shell || !behind && !text.contains('\n'))
     }
 }
 
@@ -152,7 +155,10 @@ impl Waiting {
         self.offered.as_ref().is_some_and(|offered| offered.reader.shell && !offered.ran)
     }
 
-    fn listens(&self, reader: Reader) -> bool {
+    fn listens(&mut self, reader: Reader) -> bool {
+        if reader.rests {
+            self.deaf = Some((reader.front, false));
+        }
         reader.may_ask || !matches!(self.deaf, Some((front, false)) if front == reader.front)
     }
 }
@@ -184,7 +190,8 @@ impl Shell {
         self.waiting.unsaved.get_or_insert_default().push(done);
         let free = self.waiting.offered.is_none();
         let behind = !cx.queued(SHELL_LINES).is_empty();
-        let listens = |reader: &Reader| self.waiting.listens(*reader) && reader.takes(text, behind);
+        let mut listens =
+            |reader: &Reader| self.waiting.listens(*reader) && reader.takes(text, behind);
         match reader.filter(|reader| free && listens(reader)) {
             Some(reader) if reader.blind => {
                 show(cx, &line);
@@ -279,7 +286,7 @@ impl Shell {
             && offered.reader.shell
             && !taken_back
             && !secret
-            && let Some(now) = now.filter(|now| !now.shell && !now.blind)
+            && let Some(now) = now.filter(|now| !now.shell && !now.blind && !now.rests)
         {
             let Reader { asks, may_ask, .. } = offered.reader;
             let reader = Reader { asks, may_ask, ..now };

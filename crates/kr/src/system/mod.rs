@@ -34,7 +34,7 @@ pub use awake::{Awake, keep_awake, on_battery_now};
 pub use env::environment;
 pub use folders::{aside, ask_for_folders, why_no_folder};
 #[cfg(target_os = "linux")]
-pub use linux::{exe, listening, local_ports, name_process, new_groups, parents};
+pub use linux::{exe, front_rests, listening, local_ports, name_process, new_groups, parents};
 #[cfg(target_os = "macos")]
 pub use mac::{in_front, listeners, name_window, rename, window_name};
 pub use names::{
@@ -123,6 +123,12 @@ pub fn picking(_shell: u32) -> Option<Program> {
 /// Only cmd's batch files need it.
 #[cfg(unix)]
 pub fn has_started(_pid: u32) -> bool {
+    false
+}
+
+/// Nothing in front of this program's terminal can be reading it now. Only Linux tells.
+#[cfg(not(target_os = "linux"))]
+pub fn front_rests(_program: u32) -> bool {
     false
 }
 

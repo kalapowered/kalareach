@@ -12,24 +12,26 @@ use std::path::{Path, PathBuf};
 pub fn members(group: u32) -> Vec<u32> {
     // The leader and what it started. Looking at every process on a big machine costs too much to
     // do it each time, so that is only for a group whose leader has gone.
-    if group_of(group) == Some(group) {
-        let mut found = vec![group];
-        let mut next = 0;
-        while next < found.len() && found.len() < 256 {
-            let pid = found[next];
-            next += 1;
-            let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"));
-            for child in children.unwrap_or_default().split_ascii_whitespace() {
-                if let Ok(child) = child.parse()
-                    && group_of(child) == Some(group)
-                {
-                    found.push(child);
-                }
+    if group_of(group) == Some(group) { started_by(group, group) } else { all(group) }
+}
+
+/// This process and what it has started in the group.
+fn started_by(pid: u32, group: u32) -> Vec<u32> {
+    let mut found = vec![pid];
+    let mut next = 0;
+    while next < found.len() && found.len() < 256 {
+        let pid = found[next];
+        next += 1;
+        let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"));
+        for child in children.unwrap_or_default().split_ascii_whitespace() {
+            if let Ok(child) = child.parse()
+                && group_of(child) == Some(group)
+            {
+                found.push(child);
             }
         }
-        return found;
     }
-    all(group)
+    found
 }
 
 /// Every process of a group, also one that its leader did not start: a pipeline's are the shell's.
@@ -103,11 +105,33 @@ pub fn childless(pid: u32) -> bool {
     children.is_ok_and(|children| children.trim().is_empty())
 }
 
+/// Nothing in front of this program's terminal can be reading it now: all of that sleeps, or waits
+/// for a child or a lock. False where the system doesn't say, as for another person's.
+pub fn front_rests(program: u32) -> bool {
+    let rests = |thread: fs::DirEntry| {
+        let waits_in = fs::read_to_string(thread.path().join("wchan")).unwrap_or_default();
+        waits_in == "do_wait" || ["nanosleep", "futex"].iter().any(|rest| waits_in.contains(rest))
+    };
+    let threads = |pid| fs::read_dir(format!("/proc/{pid}/task"));
+    // From the shell on, because all that is in a pipeline is the shell's.
+    let Some(group) = stat(program, 5) else { return false };
+    let Some(shell) = kr_hold::parent(group) else { return false };
+    // The shell itself comes first and isn't in front.
+    let front = started_by(shell, group);
+    front.len() > 1
+        && front[1..].iter().all(|pid| threads(*pid).is_ok_and(|all| all.flatten().all(rests)))
+}
+
 fn group_of(pid: u32) -> Option<u32> {
+    stat(pid, 2)
+}
+
+/// A field of `/proc/<pid>/stat`, counted from the one behind the name.
+fn stat(pid: u32, field: usize) -> Option<u32> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The second field is the name in brackets and may hold spaces.
     let after = &stat[stat.rfind(')')? + 1..];
-    after.split_ascii_whitespace().nth(2)?.parse().ok()
+    after.split_ascii_whitespace().nth(field)?.parse().ok()
 }
 
 /// The file names of the programs that started this process, the nearest first.
