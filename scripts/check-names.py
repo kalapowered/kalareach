@@ -3,7 +3,8 @@
 """Fails when KalaReach itself names an agent, a shell or another program that people run in a
 session. What depends on one of them belongs in its plugin.
 
-    scripts/check-names.py
+    scripts/check-names.py             # look
+    scripts/check-names.py --shorten   # look, and take out of the list what isn't needed any more
 
 It reads the code and the texts in crates/, brand/ and apps/, and the names of the files there, but
 no comments and no tests. It takes the names from the plugins, and those that no plugin has from the
@@ -64,9 +65,9 @@ def tracked(*where):
 
 def names():
     known = set(OTHERS)
-    for file in tracked("plugins", "crates/kr/plugins"):
-        # `plugins/codex/codex.toml` is one with code, and `crates/kr/plugins/htop.toml` one without.
-        if re.fullmatch(r"plugins/([^/]+)/\1\.toml|crates/kr/plugins/[^/]+\.toml", file):
+    for file in tracked("plugins"):
+        # `plugins/codex/codex.toml` is one with code, and `plugins/programs/htop.toml` one without.
+        if re.fullmatch(r"plugins/([^/]+)/\1\.toml|plugins/programs/[^/]+\.toml", file):
             manifest = tomllib.loads((ROOT / file).read_text())
             program = manifest.get("program", manifest)
             shells = [kind["name"] for kind in manifest.get("shell", {}).get("kinds", [])]
@@ -158,19 +159,18 @@ class Line:
     """One of the list: a file or a folder, and the names that may stand there."""
 
     def __init__(self, number, place, names):
-        self.number, self.place, self.names, self.found = number, place, set(names), set()
+        self.number, self.place, self.names, self.found = number, place, names, set()
 
     def allows(self, file, name):
         inside = file.startswith(self.place) if self.place.endswith("/") else file == self.place
-        if inside and self.names & {name, "*"}:
-            self.found.add(name)
-            return True
+        for allowed in self.names:
+            if inside and allowed in (name, "*"):
+                self.found.add(allowed)
+                return True
         return False
 
     def unneeded(self):
-        if "*" in self.names:
-            return [] if self.found else ["*"]
-        return sorted(self.names - self.found)
+        return [name for name in self.names if name not in self.found]
 
 
 def lines():
@@ -188,10 +188,21 @@ def lines():
     return found
 
 
+def shorten(listed):
+    text = (ROOT / LIST).read_text().splitlines()
+    for line in listed:
+        needed = [name for name in line.names if name in line.found]
+        text[line.number - 1] = " ".join([line.place, *needed]) if needed else None
+    head, *paragraphs = "\n".join(line for line in text if line is not None).split("\n\n")
+    # One whose lines are all gone needs no reason either.
+    kept = [each for each in paragraphs if not each.splitlines()[-1].startswith("#")]
+    (ROOT / LIST).write_text("\n\n".join([head, *kept]) + "\n")
+
+
 def main():
     finder, listed, bad = Finder(names()), lines(), False
     for file in tracked("crates", "brand", "apps"):
-        if TESTS.search(file) or file.startswith("crates/kr/plugins/"):
+        if TESTS.search(file):
             continue
         for number, name in finder.file(file):
             # Every line is asked, or a second one that allows it too would look unneeded.
@@ -200,10 +211,13 @@ def main():
                 bad = True
     if bad:
         print("What depends on one of these belongs in its plugin.")
+    if "--shorten" in sys.argv:
+        shorten(listed)
+        sys.exit(bad)
     for line in listed:
         for name in line.unneeded():
             what = "names nothing" if name == "*" else f"doesn't name {name}"
-            print(f"{LIST}:{line.number}: {line.place} {what}, so take that out of the list")
+            print(f"{LIST}:{line.number}: {line.place} {what} any more: --shorten takes that out")
             bad = True
     sys.exit(bad)
 
