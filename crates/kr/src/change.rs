@@ -524,6 +524,8 @@ mod tests {
         assert!(from(&folder.join(".github/worktrees/one"), "a.yml"));
         assert!(from(&folder.join("etc/cron.d"), "job"));
         assert!(from(&folder, "Microsoft.PowerShell_profile.ps1"));
+        assert!(from(&folder, "powershell.config.json"));
+        assert!(from(&folder.join("Modules/PSReadLine/2.4.1"), "PSReadLine.psm1"));
         // A checkout that is kept in a hidden folder is a folder like any other.
         assert!(!from(&folder.join(".claude/worktrees/one"), "a.rs"));
         // A name in the home folder that leads into the session's folder is still outside it, and
