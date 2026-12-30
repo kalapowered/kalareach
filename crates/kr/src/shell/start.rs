@@ -159,10 +159,11 @@ pub fn put(file: &StartFile) -> io::Result<()> {
     }
 }
 
-/// The same where our lines are already. Another file stays as it is.
+/// The same where our lines are already, unless the person has turned them into comments. Another
+/// file stays as it is.
 fn renew(file: &StartFile) -> io::Result<()> {
     match place(file)? {
-        Some((path, _)) if block::is_in(&path)? => put(file),
+        Some((path, _)) if block::is_on(&path)? => put(file),
         _ => Ok(()),
     }
 }

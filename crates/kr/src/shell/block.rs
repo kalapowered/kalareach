@@ -71,6 +71,20 @@ pub fn is_in(file: &Path) -> io::Result<bool> {
     }
 }
 
+/// Whether they do something there: a person can have made comments of them.
+pub fn is_on(file: &Path) -> io::Result<bool> {
+    let content = match fs::read(file) {
+        Ok(content) => content,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let Some(found) = find(&content, file)? else { return Ok(false) };
+    let block: Vec<u8> =
+        content[found.from..found.to].iter().copied().filter(|&b| b != 0).collect();
+    let does = |line: &[u8]| !matches!(line.trim_ascii().first(), None | Some(b'#'));
+    Ok(block.split(|&byte| byte == b'\n').any(does))
+}
+
 pub fn remove(file: &Path) -> io::Result<()> {
     let old = match fs::read(file) {
         Ok(old) => old,
@@ -399,6 +413,14 @@ mod unix_tests {
         fs::write(&new, [theirs, &fs::read(&new).unwrap()].concat()).unwrap();
         remove(&new).unwrap();
         assert_eq!(fs::read(&new).unwrap(), theirs);
+
+        // An update leaves lines alone that the person has made a comment of.
+        fs::write(&new, b"a\n").unwrap();
+        add(&new, b". x").unwrap();
+        assert!(is_on(&new).unwrap());
+        let off = fs::read_to_string(&new).unwrap().replace(". x", "  # . x");
+        fs::write(&new, off).unwrap();
+        assert!(is_in(&new).unwrap() && !is_on(&new).unwrap());
         fs::remove_dir_all(&folder).unwrap();
     }
 }
