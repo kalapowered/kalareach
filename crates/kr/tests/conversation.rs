@@ -1674,8 +1674,11 @@ async fn an_editor_inside_another_program_is_known_by_what_it_draws() {
         shell.shows(wanted).await;
         shell.say("yes", Vec::new());
         shell.offers("nano/save").await;
-        let screen = shell.shows("second line").await;
-        assert_eq!((screen.title.as_str(), screen.rows.len()), ("notes.txt", 2), "{wanted}");
+        // The whole screen of the other program may still stand there for a moment.
+        let screen = || shell.phone.screen.lock().unwrap().clone();
+        let text = |screen: ScreenText| (screen.title == "notes.txt").then_some(screen);
+        let screen = wait("the text alone", || screen().and_then(text)).await;
+        assert_eq!(screen.rows, ["first line", "second line"], "{wanted}");
         assert!(screen.edits);
         // On another computer it has no file of this one.
         let more = shell.upload(&work.join("more.txt"), "more.txt").await;
