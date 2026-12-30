@@ -1231,8 +1231,9 @@ def plain(r):
     keys(f"clear{THEN} codex --add-dir '{other}'", "Enter")
     wait("Codex", lambda: r.session()["app"] == "codex", 30)
     wait("its screen", lambda: "OpenAI Codex" in screen(), 30)
-    # The keys that dismiss or leave are there, and none that needs a Codex that we can follow.
-    wait("the keys that leave", lambda: r.button("codex/escape"), 30)
+    # The keys that dismiss or leave are there, and none that needs a Codex that we can follow. Soon
+    # on Windows too, where `kr` stays in front of this one.
+    wait("the keys that leave", lambda: r.button("codex/escape"), 15)
     ids = {command["id"] for command in r.session()["commands"]}
     assert ids == {"codex/escape", "codex/stop", "codex/quit"}, ids
     assert not r.main.status()["asks"]

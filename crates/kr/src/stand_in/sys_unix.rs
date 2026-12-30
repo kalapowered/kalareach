@@ -50,6 +50,11 @@ pub fn command(program: &Path, _packages: &[String]) -> std::process::Command {
     std::process::Command::new(program)
 }
 
+/// The plain program comes in the place of its stand-in here, so there is none any more.
+pub fn runs_plainly(_name: &str, _process: u32) -> bool {
+    false
+}
+
 /// The program as it is, in our place.
 pub fn plain(name: &str, mut program: std::process::Command, args: &[OsString]) -> ExitCode {
     let why = program.args(args).exec();

@@ -198,7 +198,7 @@ pub fn of(name: &str, program: &Program) -> Option<u32> {
     // It may not have made its socket yet when it is seen first.
     let is_kr = program.path.file_stem().is_some_and(|name| name == "kr")
         || cfg!(windows) && program.path.parent() == Some(&crate::paths::root().join("shims"));
-    (is_kr || socket(name, group).exists()).then_some(group)
+    (is_kr && !sys::runs_plainly(name, group) || socket(name, group).exists()).then_some(group)
 }
 
 /// Joins the stand-in of this process group. It makes its socket before it starts anything, so

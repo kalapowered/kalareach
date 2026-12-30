@@ -10,8 +10,9 @@ use kr_engine::{Asked, Stream};
 use kr_plugin_api::Error;
 use std::sync::Arc;
 
-/// Windows keeps the stand-in as the parent of the plain program, so only the time says that it won't
-/// make its line any more. A start with a virus scan can take a while.
+/// Windows keeps the stand-in as the parent of the plain program. One of an earlier version doesn't
+/// say when that runs, so only the time says that it won't make its line any more, and a start with
+/// a virus scan can take a while. Remove this once no terminal can have one of those.
 const TRIES: usize = if cfg!(windows) { 3 } else { 1 };
 
 /// What finds the stand-in of this process, if it has one.
@@ -45,8 +46,7 @@ impl Follower {
             }
             let there = |group| command.is_some_and(|name| stand_in::socket(name, group).exists());
             match whose() {
-                // Windows can't put the plain program in the place of its stand-in, which waits for it
-                // then and has no line any more.
+                // One of an earlier version, which has the plain program running and no line any more.
                 Some(group) if cfg!(windows) && !there(group) => {
                     asked.failed(Error::Gone, "nothing stands in for this program any more");
                 }

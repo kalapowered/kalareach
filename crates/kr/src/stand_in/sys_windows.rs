@@ -2,13 +2,13 @@
 
 //! What a stand-in asks of Windows: the console, its events, and jobs that end what we started.
 
-use super::{npm, real_program};
+use super::{npm, real_program, socket};
 use crate::system;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ExitCode, ExitStatus};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -81,7 +81,20 @@ pub fn command(program: &Path, packages: &[String]) -> std::process::Command {
     }
 }
 
-/// The program as it is. We wait for it, because Windows can't put it in our place.
+/// Where a stand-in says that it has the plain program running.
+fn says_plain(name: &str, process: u32) -> PathBuf {
+    socket(name, process).with_added_extension("plain")
+}
+
+/// Whether this process, which was a stand-in, has only the plain program running by now. What one
+/// that was killed has said doesn't count for a later process with its number.
+pub fn runs_plainly(name: &str, process: u32) -> bool {
+    std::fs::read_to_string(says_plain(name, process))
+        .is_ok_and(|at| kr_hold::started(process).is_some_and(|started| at == started.to_string()))
+}
+
+/// The program as it is. We wait for it, because Windows can't put it in our place, and say so for
+/// the main process, which sees us in front of it.
 pub fn plain(name: &str, mut program: std::process::Command, args: &[OsString]) -> ExitCode {
     // Its keys are its own: Ctrl+C must not end us and leave it behind. A handler of ours stays
     // here, where the setting that ignores Ctrl+C would be handed down to the program too.
@@ -90,6 +103,10 @@ pub fn plain(name: &str, mut program: std::process::Command, args: &[OsString]) 
     }
     // SAFETY: a handler that only answers.
     unsafe { SetConsoleCtrlHandler(Some(stay), 1) };
+    let says = says_plain(name, group());
+    if let (Some(folder), Some(started)) = (says.parent(), kr_hold::started(group())) {
+        let _ = private_folder(folder).and_then(|()| std::fs::write(&says, started.to_string()));
+    }
     let ran = program.args(args).spawn().and_then(|mut child| {
         // Without a job it runs all the same, and is waited for.
         let job = system::end_with_us(child.as_raw_handle()).ok();
@@ -100,6 +117,7 @@ pub fn plain(name: &str, mut program: std::process::Command, args: &[OsString]) 
         }
         status
     });
+    let _ = std::fs::remove_file(&says);
     match ran {
         // As it is: codes have 32 bits here, and an `ExitCode` has eight.
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
