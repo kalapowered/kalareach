@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Files for a plugin: those that it may read, and a folder of its own to write in.
+
+use crate::api::{Error, FileInfo, Millis, Reply};
+use crate::http::Local;
+use crate::processes::Program;
+use std::ffi::OsStr;
+use std::fs::{File, Metadata};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The most that one request reads. A line of a transcript can have a picture in it.
+const MOST: u64 = 64 << 20;
+/// What a plugin can keep in its own folder.
+const OWN: u64 = 64 << 20;
+/// No folder that is looked at has more.
+const ENTRIES: usize = 50_000;
+
+/// What an instance may reach. The host works it out from its manifest, its process and its
+/// session.
+#[derive(Clone)]
+pub struct May {
+    /// Files, and folders with all that is in them. In full.
+    pub read: Vec<PathBuf>,
+    /// The folder that it writes in.
+    pub own: PathBuf,
+    /// Whether a path leads to another computer: even to look there would hand that one the
+    /// person's login.
+    pub elsewhere: fn(&Path) -> bool,
+    /// Its own program, if it may start that again.
+    pub run: Option<Program>,
+    /// What its program serves on this computer.
+    pub http: Option<Local>,
+}
+
+/// An error that a plugin is told, with words for a log.
+pub type Failed = (Error, String);
+
+pub fn failed(why: &io::Error) -> Failed {
+    let error = match why.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => Error::NotFound,
+        io::ErrorKind::TimedOut => Error::TimedOut,
+        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset => Error::Gone,
+        _ => Error::Failed,
+    };
+    (error, why.to_string())
+}
+
+impl May {
+    /// The path, if it may be read. A link that somebody made in one of the folders is followed,
+    /// as the program itself does: people keep their settings elsewhere that way. The plugin can
+    /// make none.
+    pub fn read(&self, path: &str) -> Result<PathBuf, Failed> {
+        let refused = || (Error::NotAllowed, format!("{path} isn't for this plugin"));
+        let asked = Path::new(path);
+        let odd = |part| matches!(part, Component::ParentDir | Component::CurDir);
+        if !asked.is_absolute() || path.contains('\0') || asked.components().any(odd) {
+            return Err(refused());
+        }
+        if (self.elsewhere)(asked) {
+            return Err((Error::NotAllowed, format!("{path} is on another computer")));
+        }
+        let mut roots = self.read.iter().chain([&self.own]);
+        if roots.clone().any(|root| asked.starts_with(root)) {
+            return Ok(asked.to_owned());
+        }
+        // The same folder under another name: `/tmp` on a Mac, or other capitals on Windows.
+        let real = asked.canonicalize().map_err(|_| refused())?;
+        let inside = |root: &PathBuf| root.canonicalize().is_ok_and(|root| real.starts_with(root));
+        if roots.any(inside) { Ok(real) } else { Err(refused()) }
+    }
+}
+
+/// Opens an ordinary file. Anything else could block or never end.
+fn open(path: &Path) -> io::Result<(File, Metadata)> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("it isn't a file"));
+    }
+    let file = File::open(path)?;
+    let about = file.metadata()?;
+    Ok((file, about))
+}
+
+/// A part of a file, and how long the whole is.
+pub fn read(path: &Path, from: u64, most: u64) -> io::Result<(Vec<u8>, Reply)> {
+    let (mut file, about) = open(path)?;
+    let size = about.len();
+    let length = size.saturating_sub(from).min(most).min(MOST);
+    let mut bytes = Vec::with_capacity(length as usize);
+    if length > 0 {
+        file.seek(SeekFrom::Start(from))?;
+        file.take(length).read_to_end(&mut bytes)?;
+    }
+    Ok((bytes, Reply::Bytes { size }))
+}
+
+/// How much room the answer of [`read`] can need.
+pub fn length(path: &Path, from: u64, most: u64) -> u64 {
+    let size = std::fs::metadata(path).map(|about| about.len()).unwrap_or(0);
+    size.saturating_sub(from).min(most).min(MOST)
+}
+
+/// Where the line begins that is so many before the one that holds the byte at `at`.
+pub fn line_before(path: &Path, at: u64, lines: u32) -> io::Result<u64> {
+    let (mut file, about) = open(path)?;
+    let mut chunk = vec![0; 64 * 1024];
+    let (mut end, mut left) = (at.min(about.len()), u64::from(lines) + 1);
+    let from = end;
+    while end > 0 && from - end < MOST {
+        let start = end.saturating_sub(chunk.len() as u64);
+        let part = &mut chunk[..(end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(part)?;
+        for (place, _) in part.iter().enumerate().rev().filter(|(_, byte)| **byte == b'\n') {
+            left -= 1;
+            if left == 0 {
+                return Ok(start + place as u64 + 1);
+            }
+        }
+        end = start;
+    }
+    Ok(end)
+}
+
+fn info(path: &Path, about: &Metadata) -> FileInfo {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    FileInfo {
+        name: name.to_string_lossy().into_owned(),
+        path: path.to_string_lossy().into_owned(),
+        size: about.len(),
+        changed: about.modified().map(millis).unwrap_or(0),
+        folder: about.is_dir(),
+    }
+}
+
+fn millis(time: SystemTime) -> Millis {
+    time.duration_since(UNIX_EPOCH).map(|since| since.as_millis() as Millis).unwrap_or(0)
+}
+
+/// None if there is nothing.
+pub fn look(path: &Path) -> io::Result<Reply> {
+    let found = std::fs::metadata(path).and_then(|about| {
+        // The name as it was asked for, and the path with links followed.
+        let real = info(&simple(&path.canonicalize()?), &about);
+        Ok(FileInfo { name: info(path, &about).name, ..real })
+    });
+    match found {
+        Ok(file) => Ok(Reply::File { file: Some(file) }),
+        Err(why) if failed(&why).0 == Error::NotFound => Ok(Reply::File { file: None }),
+        Err(why) => Err(why),
+    }
+}
+
+pub fn list(path: &Path) -> io::Result<Reply> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(path)? {
+        let path = entry?.path();
+        // One that has gone meanwhile, or a link to nothing.
+        let Ok(about) = std::fs::metadata(&path) else { continue };
+        if files.len() == ENTRIES {
+            return Err(io::Error::other("the folder has too many files"));
+        }
+        files.push(info(&path, &about));
+    }
+    Ok(Reply::Files { files })
+}
+
+/// Windows writes a path that it has looked up as `\\?\C:\…`, which no program shows a person.
+fn simple(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(plain) if cfg!(windows) && !plain.starts_with("UNC") => PathBuf::from(plain),
+        _ => path.to_owned(),
+    }
+}
+
+/// Writes a file of the plugin's own, whole or not at all.
+pub fn write(own: &Path, name: &str, bytes: &[u8]) -> Result<(), Failed> {
+    if !plain(name) {
+        return Err((Error::NotAllowed, format!("{name} can't be the name of a file")));
+    }
+    let mut others = 0;
+    for entry in std::fs::read_dir(own).into_iter().flatten().flatten() {
+        let old = entry.file_name() == OsStr::new(name);
+        others += entry.metadata().map(|about| if old { 0 } else { about.len() }).unwrap_or(0);
+    }
+    if others + bytes.len() as u64 > OWN {
+        return Err((Error::TooLarge, "its folder is full".into()));
+    }
+    let whole = || -> io::Result<()> {
+        private(own)?;
+        // One name for all, so that what a crash leaves behind doesn't pile up.
+        let new = own.join(".new");
+        let mut file = File::create(&new)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&new, own.join(name))
+    };
+    whole().map_err(|why| failed(&why))
+}
+
+/// A name that is one file in a folder, on every system.
+fn plain(name: &str) -> bool {
+    let fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    (1..=100).contains(&name.len())
+        && name.chars().all(fine)
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+}
+
+/// Makes a folder that only this person can read.
+fn private(folder: &Path) -> io::Result<()> {
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.recursive(true).create(folder)
+}

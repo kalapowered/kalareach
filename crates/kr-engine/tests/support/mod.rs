@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Runs the hostile plugin (`plugins/hostile`) for the tests here, with a host that notes all that
+//! it hears.
+
+#![allow(dead_code)]
+
+use kr_engine::api::{self, Event, Hook, Host as HostInfo, Os, Reply, Role, Start, Want};
+use kr_engine::{Asked, Code, Down, Host, Instance, Level, Limits, Local, May};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+/// Longer than anything here takes on a busy computer.
+const LONG: Duration = Duration::from_secs(60);
+
+/// The module, built once for all tests of a run.
+pub fn module() -> &'static [u8] {
+    static BUILT: OnceLock<Vec<u8>> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        // A folder of its own: the lock on the other one is held while the tests run.
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plugins");
+        let build = Command::new(env!("CARGO"))
+            .args(["build", "--release", "--locked", "--quiet", "-p", "hostile"])
+            .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
+            .arg(&target)
+            .current_dir(plugins)
+            .status();
+        assert!(build.unwrap().success(), "the hostile plugin can't be built");
+        std::fs::read(target.join("wasm32-unknown-unknown/release/hostile.wasm")).unwrap()
+    })
+}
+
+pub fn code() -> Arc<Code> {
+    static CHECKED: OnceLock<Arc<Code>> = OnceLock::new();
+    CHECKED.get_or_init(|| Arc::new(Code::new(module()).unwrap())).clone()
+}
+
+/// What the host heard.
+#[derive(Debug)]
+pub enum Heard {
+    /// What the plugin told by itself, with bytes.
+    Told(String, Vec<u8>),
+    /// The answer to one of its requests.
+    Reply(u64, Reply, Vec<u8>),
+    Want(u64, Want, Vec<u8>),
+    Cancelled(u64),
+    Log(Level, String),
+    Down(Down),
+}
+
+/// What the plugin saved last, and requests that wait for the test.
+#[derive(Default)]
+pub struct Kept {
+    pub saved: Mutex<Vec<u8>>,
+    pub asked: Mutex<Vec<Asked>>,
+    starts: AtomicU32,
+}
+
+struct Notes {
+    heard: Mutex<Sender<Heard>>,
+    kept: Arc<Kept>,
+}
+
+impl Notes {
+    fn note(&self, heard: Heard) {
+        let _ = self.heard.lock().unwrap().send(heard);
+    }
+}
+
+impl Host for Notes {
+    fn start(&self, fresh: bool) -> (Start, Vec<u8>) {
+        let life = self.kept.starts.fetch_add(1, Ordering::Relaxed) + 1;
+        let host = HostInfo {
+            os: Os::Linux,
+            version: life.to_string(),
+            root: String::new(),
+            program: String::new(),
+            home: String::new(),
+            uploads: String::new(),
+            off: false,
+        };
+        let stand_in = api::stand_in::StandIn {
+            args: Vec::new(),
+            folder: String::new(),
+            session: None,
+            terminal: false,
+            env: Default::default(),
+            program: String::new(),
+            sockets: Default::default(),
+            group: 0,
+        };
+        let saved = if fresh { Vec::new() } else { self.kept.saved.lock().unwrap().clone() };
+        (Start { host, role: Role::StandIn(stand_in), can: Vec::new() }, saved)
+    }
+
+    fn want(&self, asked: Asked, want: Want, tail: Vec<u8>) {
+        let Want::Written { start } = want else {
+            self.note(Heard::Want(asked.id(), want, tail));
+            return self.kept.asked.lock().unwrap().push(asked);
+        };
+        match start.strip_prefix("reply ") {
+            Some(id) => {
+                let (reply, tail) = api::unpack::<Reply>(&tail).unwrap();
+                self.note(Heard::Reply(id.parse().unwrap(), reply, tail.to_vec()));
+            }
+            None => self.note(Heard::Told(start, tail)),
+        }
+        asked.done();
+    }
+
+    fn cancelled(&self, id: u64) {
+        self.note(Heard::Cancelled(id));
+    }
+
+    fn log(&self, level: Level, line: String) {
+        self.note(Heard::Log(level, line));
+    }
+
+    fn down(&self, down: Down) {
+        self.note(Heard::Down(down));
+    }
+}
+
+/// The hostile plugin as it runs.
+pub struct Plugin {
+    pub instance: Option<Instance>,
+    heard: Receiver<Heard>,
+    pub kept: Arc<Kept>,
+    pub folder: PathBuf,
+}
+
+/// Limits that a test doesn't have to wait for.
+pub fn limits() -> Limits {
+    const AGAIN: [Duration; 3] =
+        [Duration::from_millis(50), Duration::from_millis(100), Duration::from_millis(200)];
+    Limits { work: 300_000_000, again: &AGAIN, ..Limits::default() }
+}
+
+/// A new folder for one test.
+pub fn folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tests").join(name);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(folder.join("theirs")).unwrap();
+    folder.canonicalize().unwrap()
+}
+
+impl Plugin {
+    /// It may read the folder `theirs` in a folder of its own.
+    pub fn start(name: &str, limits: Limits) -> Plugin {
+        Plugin::with(name, limits, |_| {}, Arc::default())
+    }
+
+    pub fn with(
+        name: &str,
+        limits: Limits,
+        change: impl FnOnce(&mut May),
+        kept: Arc<Kept>,
+    ) -> Plugin {
+        let folder = folder(name);
+        let mut may = May {
+            read: vec![folder.join("theirs")],
+            own: folder.join("own"),
+            elsewhere: |path| path.starts_with("/net"),
+            run: None,
+            http: None,
+        };
+        change(&mut may);
+        let (heard, hears) = mpsc::channel();
+        let notes = Notes { heard: Mutex::new(heard), kept: kept.clone() };
+        let instance = Instance::new(name, code(), limits, may, runtime(), notes).unwrap();
+        let plugin = Plugin { instance: Some(instance), heard: hears, kept, folder };
+        plugin.told("start 1");
+        plugin
+    }
+
+    /// The next thing that this finds something in.
+    pub fn hear<T>(&self, what: &str, mut find: impl FnMut(&Heard) -> Option<T>) -> T {
+        let mut others = Vec::new();
+        loop {
+            match self.heard.recv_timeout(LONG) {
+                Ok(heard) => match find(&heard) {
+                    Some(found) => return found,
+                    None => others.push(heard),
+                },
+                Err(_) => panic!("{what} didn't come, but {others:?}"),
+            }
+        }
+    }
+
+    pub fn told(&self, what: &str) -> Vec<u8> {
+        self.hear(what, |heard| match heard {
+            Heard::Told(told, tail) if told == what => Some(tail.clone()),
+            _ => None,
+        })
+    }
+
+    pub fn down(&self) -> Down {
+        self.hear("its end", |heard| match heard {
+            Heard::Down(down) => Some(down.clone()),
+            _ => None,
+        })
+    }
+
+    /// Has it do one of its faults.
+    pub fn fault(&self, name: &str, tail: &[u8]) {
+        let hook = Hook {
+            id: String::new(),
+            name: name.to_owned(),
+            pid: 0,
+            env: Default::default(),
+            waits: false,
+        };
+        self.instance.as_ref().unwrap().tell(&Event::Hook(hook), tail);
+    }
+
+    /// Has it ask for something.
+    pub fn ask(&self, want: Want, tail: &[u8]) {
+        self.fault("ask", &api::pack(&want, tail).unwrap());
+    }
+
+    /// Has it ask, and waits for the answer.
+    pub fn get(&self, want: Want, tail: &[u8]) -> (Reply, Vec<u8>) {
+        self.ask(want, tail);
+        self.reply()
+    }
+
+    pub fn reply(&self) -> (Reply, Vec<u8>) {
+        self.hear("an answer", |heard| match heard {
+            Heard::Reply(_, reply, tail) => Some((reply.clone(), tail.clone())),
+            _ => None,
+        })
+    }
+
+    /// The path of a file that it may read.
+    pub fn theirs(&self, name: &str) -> String {
+        self.folder.join("theirs").join(name).to_str().unwrap().to_owned()
+    }
+}
+
+pub fn runtime() -> tokio::runtime::Handle {
+    static RUNS: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNS.get_or_init(|| tokio::runtime::Runtime::new().unwrap()).handle().clone()
+}
+
+/// A client for this computer.
+pub fn local(serves: impl Fn(u16) -> bool + Send + Sync + 'static) -> Local {
+    // It is never used, but no client can be made without one.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Local::new(reqwest::Client::builder().no_proxy().build().unwrap(), serves)
+}

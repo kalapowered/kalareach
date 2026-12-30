@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+[package]
+name = "kr-engine"
+description = "Runs plugins: WebAssembly modules that reach the computer only through what it gives them"
+license-file = "../../LICENSE"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+kr-plugin-api = { path = "../../plugins/api" }
+reqwest.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+wasmi = { version = "2.0.6", default-features = false, features = ["auto-dispatch", "stable", "std", "validate"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+rustls.workspace = true
+
+[lints]
+workspace = true

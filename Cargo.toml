@@ -2,7 +2,7 @@
 [workspace]
 resolver = "3"
 members = ["brand", "crates/*"]
-# Plugins depend on nothing of this and are built for WebAssembly.
+# What plugins are made of is a workspace of its own: another licence, and another target.
 exclude = ["plugins"]
 
 [workspace.package]
@@ -32,6 +32,14 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [profile.dev]
 debug = "line-tables-only"
+
+# Without this, a plugin runs fifty times slower in a build for tests.
+[profile.dev.package]
+wasmi.opt-level = 3
+wasmi_collections.opt-level = 3
+wasmi_core.opt-level = 3
+wasmi_ir.opt-level = 3
+wasmparser.opt-level = 3
 
 # A panic unwinds, so that one in the terminal emulator can be caught (crates/kr/src/term). Any
 # other still aborts, by the panic hook.

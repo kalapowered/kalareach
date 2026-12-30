@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What a plugin can do wrong, and that each time only the plugin ends.
+
+mod support;
+
+use kr_engine::api::{Error, Reply, Want, call::Answer, call::Call};
+use kr_engine::{Code, Level, Limits, Wrong};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use support::{Heard, Kept, Plugin, code, limits, module};
+
+/// Has it do this, and gives the reason why it was ended. It has to be back after that.
+fn ends(name: &str, fault: &str) -> Wrong {
+    let plugin = Plugin::start(name, limits());
+    plugin.fault(fault, &[]);
+    let down = plugin.down();
+    assert!(down.again && !down.back, "{down:?}");
+    plugin.told("start 2");
+    plugin.fault("saved", b"it works");
+    assert_eq!(plugin.told("saved"), b"it works");
+    down.why.unwrap()
+}
+
+#[test]
+fn an_endless_loop_ends() {
+    assert_eq!(ends("loop", "loop"), Wrong::Work);
+}
+
+#[test]
+fn a_panic_says_what_it_was() {
+    let Wrong::Broke(words) = ends("panic", "panic") else { panic!() };
+    assert!(words.contains("on purpose"), "{words}");
+}
+
+#[test]
+fn a_call_without_an_end_and_places_outside_its_memory_end_it() {
+    assert!(matches!(ends("deep", "deep"), Wrong::Broke(_)));
+    assert!(matches!(ends("outside", "outside"), Wrong::Broke(_)));
+    assert!(matches!(ends("outside-length", "outside-length"), Wrong::Broke(_)));
+}
+
+#[test]
+fn it_gets_no_more_memory_than_it_may_have() {
+    assert_eq!(ends("grow", "grow"), Wrong::Memory);
+}
+
+#[test]
+fn a_flood_ends_it() {
+    assert_eq!(ends("flood", "flood"), Wrong::Flood);
+    assert_eq!(ends("flood-bytes", "flood-bytes"), Wrong::Flood);
+}
+
+#[test]
+fn what_is_no_request_or_has_a_number_twice_ends_it() {
+    assert!(matches!(ends("garbage", "garbage"), Wrong::Broke(_)));
+    assert!(matches!(ends("twice", "twice"), Wrong::Broke(_)));
+}
+
+#[test]
+fn its_log_has_a_limit() {
+    let plugin = Plugin::start("log", limits());
+    plugin.fault("flood-log", &[]);
+    plugin.fault("saved", b"");
+    let mut lines = 0;
+    let last = plugin.hear("the last line", |heard| match heard {
+        Heard::Log(Level::Warn, line) => Some(line.clone()),
+        _ => None,
+    });
+    assert!(last.contains("left out"), "{last}");
+    plugin.hear("the end of it", |heard| {
+        lines += usize::from(matches!(heard, Heard::Log(..)));
+        matches!(heard, Heard::Told(..)).then_some(())
+    });
+    assert_eq!(lines, 0);
+}
+
+#[test]
+fn one_that_goes_wrong_too_often_stays_down() {
+    let plugin = Plugin::start("often", limits());
+    for again in [true, true, true, false] {
+        plugin.fault("panic", &[]);
+        assert_eq!(plugin.down().again, again);
+        if again {
+            plugin.hear("another start", |heard| matches!(heard, Heard::Told(..)).then_some(()));
+        }
+    }
+}
+
+#[test]
+fn what_it_saved_comes_back_unless_that_is_what_breaks_it() {
+    let plugin = Plugin::start("saved", limits());
+    *plugin.kept.saved.lock().unwrap() = b"what it knew".to_vec();
+    plugin.fault("panic", &[]);
+    assert_eq!(plugin.told("start 2"), b"what it knew");
+    *plugin.kept.saved.lock().unwrap() = b"poison".to_vec();
+    plugin.fault("panic", &[]);
+    assert!(plugin.down().again);
+    assert!(plugin.down().again, "it fails with that");
+    assert_eq!(plugin.told("start 4"), b"", "and starts without it");
+}
+
+#[test]
+fn one_that_never_rests_is_slowed_down_and_still_answers() {
+    let plugin = Plugin::start("spin", Limits { steady: 1_000_000, ..limits() });
+    let rounds = || {
+        plugin.ask(Want::Forget { item: String::new() }, &[]);
+        plugin.hear("the request", |heard| match heard {
+            Heard::Want(id, ..) => Some(*id),
+            _ => None,
+        })
+    };
+    plugin.fault("spin", &[]);
+    // What it may do at once is soon used up.
+    std::thread::sleep(Duration::from_secs(2));
+    let before = rounds();
+    std::thread::sleep(Duration::from_secs(2));
+    let done = rounds() - before;
+    assert!((1..1000).contains(&done), "{done} rounds in two seconds");
+}
+
+#[test]
+fn one_that_doesnt_keep_up_ends() {
+    let plugin = Plugin::start("behind", Limits { work: u64::MAX / 2, ..limits() });
+    plugin.fault("work", &400_000_000_u64.to_le_bytes());
+    for _ in 0..80 {
+        plugin.fault("saved", &vec![0; 1 << 20]);
+    }
+    assert_eq!(plugin.down().why, Some(Wrong::Behind));
+    plugin.told("start 2");
+    plugin.fault("saved", b"new");
+    assert_eq!(plugin.told("saved"), b"new", "and what came before is forgotten");
+}
+
+#[test]
+fn a_loop_ends_at_once_when_nobody_wants_it_any_more() {
+    let mut plugin = Plugin::start("dropped", Limits { work: u64::MAX / 2, ..limits() });
+    plugin.fault("loop", &[]);
+    std::thread::sleep(Duration::from_millis(300));
+    let kept = Arc::downgrade(&plugin.kept);
+    plugin.kept = Arc::new(Kept::default());
+    drop(plugin.instance.take());
+    let since = Instant::now();
+    while kept.upgrade().is_some() {
+        assert!(since.elapsed() < Duration::from_secs(5), "its thread still runs");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn many_that_loop_dont_hold_up_a_good_one() {
+    let loops: Vec<Plugin> = (0..4)
+        .map(|n| Plugin::start(&format!("loops-{n}"), Limits { work: u64::MAX / 2, ..limits() }))
+        .collect();
+    loops.iter().for_each(|plugin| plugin.fault("loop", &[]));
+    let good = Plugin::start("good", limits());
+    let since = Instant::now();
+    for _ in 0..100 {
+        assert!(matches!(good.get(Want::Sleep { ms: 1 }, &[]), (Reply::Done, _)));
+    }
+    assert!(since.elapsed() < Duration::from_secs(5), "{:?}", since.elapsed());
+}
+
+#[test]
+fn an_answer_for_a_life_before_goes_nowhere() {
+    let plugin = Plugin::start("late", limits());
+    plugin.ask(Want::Forget { item: "a".into() }, &[]);
+    plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
+    let old = plugin.kept.asked.lock().unwrap().pop().unwrap();
+    plugin.fault("panic", &[]);
+    plugin.told("start 2");
+    plugin.ask(Want::Forget { item: "b".into() }, &[]);
+    plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
+    let new = plugin.kept.asked.lock().unwrap().pop().unwrap();
+    assert_eq!(old.id(), new.id(), "both have the same number");
+    old.reply(Reply::Yes, Vec::new());
+    new.reply(Reply::No, b"the right one".to_vec());
+    let (reply, tail) = plugin.reply();
+    assert!(matches!(reply, Reply::No) && tail == b"the right one", "{reply:?}");
+}
+
+#[test]
+fn a_request_that_the_host_forgets_fails() {
+    let plugin = Plugin::start("forgets", limits());
+    plugin.ask(Want::Forget { item: "a".into() }, &[]);
+    plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
+    plugin.kept.asked.lock().unwrap().clear();
+    assert!(matches!(plugin.reply().0, Reply::Failed { error: Error::Gone, .. }));
+}
+
+#[test]
+fn a_new_version_that_goes_wrong_at_once_gives_way_to_the_old_one() {
+    let plugin = Plugin::start("version", limits());
+    let instance = plugin.instance.as_ref().unwrap();
+    assert!(instance.memory() < 8 << 20);
+    plugin.fault("hold", &[]);
+    plugin.fault("saved", b"");
+    plugin.told("saved");
+    assert!(instance.memory() > 40 << 20, "{}", instance.memory());
+    // The same one again gives back its memory.
+    instance.renew(code());
+    assert_eq!(plugin.down().why, None);
+    plugin.told("start 2");
+    let since = Instant::now();
+    while instance.memory() > 8 << 20 || !instance.at_rest() {
+        assert!(since.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    instance.renew(Arc::new(Code::new(module()).unwrap()));
+    assert_eq!(plugin.down().why, None);
+    plugin.told("start 3");
+    plugin.fault("panic", &[]);
+    assert!(plugin.down().back);
+    plugin.told("start 4");
+    plugin.fault("panic", &[]);
+    assert!(!plugin.down().back, "there is no other one");
+}
+
+#[test]
+fn a_question_is_answered_by_a_copy_that_can_do_nothing_else() {
+    let ask = |shell: &str| {
+        let call = Call::Quote { shell: shell.into(), word: "a b".into() };
+        code().ask(&call, b"1234")
+    };
+    assert_eq!(ask("sh"), Ok(Answer::Text { text: "'a b' 4".into() }));
+    assert_eq!(ask("loop"), Err(Wrong::Work));
+    assert_eq!(ask("send"), Err(Wrong::NotAllowed));
+    assert_eq!(ask("clock"), Err(Wrong::NotAllowed));
+    assert!(matches!(ask("panic"), Err(Wrong::Broke(_))));
+}
+
+#[test]
+fn what_isnt_a_plugin_is_refused_with_a_reason() {
+    let why = |bytes: &[u8]| Code::new(bytes).err().unwrap();
+    println!("{}", why(b"#!/bin/sh"));
+    // The smallest module there is.
+    assert_eq!(why(b"\0asm\x01\0\0\0"), "it has no kr_alloc");
+    let half = &module()[..module().len() / 2];
+    println!("{}", why(half));
+    // One that wants something else than we have: the name of an import is changed.
+    let mut other = module().to_vec();
+    let at = other.windows(7).position(|part| part == b"\x02kr\x04send").unwrap();
+    other[at + 4..at + 8].copy_from_slice(b"exec");
+    assert_eq!(why(&other), "it wants kr.exec, which kr doesn't have");
+}
