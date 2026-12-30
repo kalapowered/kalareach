@@ -97,7 +97,7 @@ A `localhost:5173` link inside a session is opened in the app, which listens on 
 
 ## Plugins
 
-Everything specific to a particular program, agent or shell is contained in its plugin, with none being named by `kr`, which is checked by continuous integration. These are kept in a separate repository, [kalareach-plugins](https://github.com/kalapowered/kalareach-plugins), which also contains the types shared between `kr` and a plugin, the kit that plugins are written with, and a page on [how to write one](https://github.com/kalapowered/kalareach-plugins/blob/main/docs/plugins.md), and a commit of which `kr` is built from.
+Everything specific to a particular program, agent or shell is contained in its plugin. `kr` names none of them except for the few listed in `scripts/names.txt`, each with its reason, which is checked by continuous integration. The plugins are kept in a separate repository, [kalareach-plugins](https://github.com/kalapowered/kalareach-plugins), which also contains the types shared between `kr` and a plugin, the kit that plugins are written with, and a page on [how to write one](https://github.com/kalapowered/kalareach-plugins/blob/main/docs/plugins.md), and a commit of which `kr` is built from.
 
 A plugin is either a file or a module. The file (TOML) describes a program: which process it is, what it does with the terminal, how it is invoked, and what keys its buttons enter. A module is WebAssembly containing such a file, and it is platform independent.
 
