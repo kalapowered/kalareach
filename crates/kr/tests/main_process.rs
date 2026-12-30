@@ -1523,6 +1523,8 @@ fn words_for_a_program_that_left_while_the_main_process_was_away_reach_nothing()
 struct StandIn {
     home: Home,
     id: String,
+    /// Its process, which each of its hooks names.
+    pid: u32,
     transcript: PathBuf,
 }
 
@@ -1538,13 +1540,17 @@ impl StandIn {
         let main = Main::start(&home);
         let id = start(&home, "one");
         std::os::unix::fs::symlink("/bin/bash", Path::new(&home.work()).join("claude")).unwrap();
+        let script = format!("echo $$ > pid\n{script}");
         std::fs::write(Path::new(&home.work()).join("script"), script).unwrap();
         home.type_into(&id, "./claude script\r");
         until("it is in front", || status(&home)[0]["session"]["app"] == "claude");
+        let pid = || std::fs::read_to_string(Path::new(&home.work()).join("pid"));
+        until("it has begun", || pid().is_ok_and(|pid| pid.ends_with('\n')));
+        let pid = pid().unwrap().trim().parse().unwrap();
         // Where Claude Code keeps them, in the folder that its hooks name.
         let transcript = home.0.join("projects/work/conversation.jsonl");
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-        let claude = StandIn { home, id, transcript };
+        let claude = StandIn { home, id, pid, transcript };
         claude.write(records);
         claude.hook(json!({ "hook_event_name": "SessionStart", "source": "startup" }));
         (claude, main)
@@ -1558,18 +1564,12 @@ impl StandIn {
         }
     }
 
-    fn hook(&self, event: Value) {
-        self.hook_of(None, event);
-    }
-
-    /// One of the process with this number.
-    fn hook_of(&self, pid: Option<u32>, mut event: Value) {
+    fn hook(&self, mut event: Value) {
         event["session_id"] = "s".into();
         event["transcript_path"] = json!(self.transcript);
         let mut hook = self.home.kr(&["hook", "claude"]);
         hook.env("KR_SESSION", &self.id);
-        hook.env_remove("CLAUDE_PID").env_remove("CLAUDE_CODE_ENTRYPOINT");
-        hook.envs(pid.map(|pid| ("CLAUDE_PID", pid.to_string())));
+        hook.env("CLAUDE_PID", self.pid.to_string()).env_remove("CLAUDE_CODE_ENTRYPOINT");
         hook.env("CLAUDE_CONFIG_DIR", &self.home.0);
         let mut hook = hook.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         hook.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
@@ -1582,13 +1582,12 @@ impl StandIn {
         call(&self.home, older, None)["items"].as_array().cloned().unwrap_or_default()
     }
 
-    /// What Claude Code writes down about itself. Its hooks say this process.
+    /// What Claude Code writes down about itself.
     fn says_it_is(&self, status: &str) {
         let folder = self.home.0.join("sessions");
         std::fs::create_dir_all(&folder).unwrap();
         let process = json!({ "status": status, "sessionId": "conversation" });
-        let file = folder.join(format!("{}.json", std::process::id()));
-        std::fs::write(file, process.to_string()).unwrap();
+        std::fs::write(folder.join(format!("{}.json", self.pid)), process.to_string()).unwrap();
     }
 
     /// Whether the phones see that it works, and whether they have a Stop.
@@ -2079,8 +2078,7 @@ fn what_is_queued_while_claude_code_asks_comes_after_the_answer() {
     for how in ["answered", "taken", "stopped"] {
         let (claude, main) =
             StandIn::run(&format!("later-{how}"), script, &[asked("u1", "Do both")]);
-        let pid = Some(std::process::id());
-        claude.hook_of(pid, json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Do both" }));
+        claude.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Do both" }));
         until("it works", || claude.works().0);
         let event = json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash",
                             "tool_input": { "command": "make" }, "tool_use_id": "t1" });
@@ -2104,7 +2102,7 @@ fn what_is_queued_while_claude_code_asks_comes_after_the_answer() {
             [of("and the docs"), of("and the site")].concat()
         };
         std::thread::scope(|scope| {
-            let asks = scope.spawn(|| claude.hook_of(pid, event));
+            let asks = scope.spawn(|| claude.hook(event));
             until("it asks", || ask()["id"].is_string());
             let front = status(&claude.home)[0]["session"]["front"].clone();
             for text in ["and the docs", "and the site"] {
@@ -2214,7 +2212,7 @@ fn stop_ends_the_turn_for_a_background_command_and_presses_nothing_at_rest() {
     let (claude, _main) = StandIn::run("news", script, &[asked("u1", "Build it")]);
     let prompted = |text: &str| {
         let event = json!({ "hook_event_name": "UserPromptSubmit", "prompt": text });
-        claude.hook_of(Some(std::process::id()), event);
+        claude.hook(event);
     };
     let work = PathBuf::from(claude.home.work());
     let news = "<task-notification>\n<summary>It has ended</summary>\n</task-notification>";
@@ -2257,7 +2255,7 @@ fn a_new_main_process_knows_whether_claude_code_works() {
     "#;
     let (claude, main) = StandIn::run("works", script, &[asked("u1", "Write a long text")]);
     let hook = |name: &str| {
-        claude.hook_of(Some(std::process::id()), json!({ "hook_event_name": name }));
+        claude.hook(json!({ "hook_event_name": name }));
     };
     claude.says_it_is("busy");
     hook("UserPromptSubmit");
@@ -2318,7 +2316,7 @@ fn claude_code_has_not_finished_while_a_stop_hook_sends_it_on() {
     "#;
     let (claude, main) = StandIn::run("goal", script, &[asked("u1", "Do it all")]);
     let hook = |name: &str| {
-        claude.hook_of(Some(std::process::id()), json!({ "hook_event_name": name }));
+        claude.hook(json!({ "hook_event_name": name }));
     };
     let state = || status(&claude.home)[0]["session"]["state"]["is"].clone();
     let holds = |why: &str| {
@@ -2565,7 +2563,7 @@ fn a_question_that_waited_a_day_was_not_denied() {
         "tool_input": { "command": "touch one" }, "session_id": "s",
         "transcript_path": claude.transcript });
     // What `kr hook` says, but it has waited since 1970.
-    let about = json!({ "id": "day", "name": "PermissionRequest", "pid": 0, "since": 0,
+    let about = json!({ "id": "day", "name": "PermissionRequest", "pid": claude.pid, "since": 0,
                         "waits": true });
     let mut hook = Socket::open(&claude.home);
     let hello = json!({ "to": "hook", "agent": "claude", "session": claude.id, "id": "day",
@@ -2593,7 +2591,7 @@ fn a_hook_from_before_plugins_still_gets_its_answer() {
     let _main = Main::start(&claude.home);
     let event = json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash",
         "tool_input": { "command": "touch one" }, "tool_use_id": "t1", "session_id": "s",
-        "transcript_path": claude.transcript, "kr_pid": std::process::id().to_string(),
+        "transcript_path": claude.transcript, "kr_pid": claude.pid.to_string(),
         "kr_config": claude.home.0 });
     let mut hook = Socket::open(&claude.home);
     let hello = json!({ "to": "hook", "agent": "claude", "session": claude.id, "id": "old",
