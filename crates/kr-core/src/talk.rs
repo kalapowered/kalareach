@@ -121,9 +121,13 @@ impl Talk {
             self.epoch = epoch;
             self.older = older;
         }
+        self.rev = items.iter().map(|item| item.rev).fold(self.rev, u64::max);
+        // One from before what is here would pass for its start, and what lies between would never be
+        // asked for. It comes when the person reads back to it.
+        let start = self.items.first().filter(|_| self.older).map_or(0, |first| first.place);
+        let items: Vec<Item> = items.into_iter().filter(|item| item.place >= start).collect();
         let mut said = Vec::new();
         for item in &items {
-            self.rev = self.rev.max(item.rev);
             if let What::Said { text, .. } | What::Ran { title: text, .. } = &item.what
                 && !had.contains(&item.id)
             {

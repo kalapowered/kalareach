@@ -848,6 +848,28 @@ async fn a_growing_conversation_is_written_now_and_then_and_when_the_app_goes_aw
     assert!(written().contains("third"));
 }
 
+/// What changes before the first item that a phone has doesn't pass for the start of what it has: it
+/// would never ask for what lies between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_further_up_leaves_no_hole() {
+    let fake = Fake::start().await;
+    let line = |text: &str| What::Wrote { text: text.into(), writing: false };
+    (1..=9).for_each(|_| fake.put(line("as it was")));
+    fake.first.store(3, Ordering::SeqCst);
+    let phone = paired("hole", &fake).await;
+    let talk = phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    let places = || phone.screen.items.lock().unwrap().iter().map(|i| i.place).collect::<Vec<_>>();
+    wait("the newest", || places() == [7, 8, 9]).await;
+    fake.change(2, line("changed"));
+    fake.change(9, line("changed"));
+    let changed = |at: usize| phone.screen.items.lock().unwrap()[at].what == line("changed");
+    wait("the change of the last", || changed(places().len() - 1)).await;
+    assert_eq!(places(), [7, 8, 9]);
+    talk.older().await;
+    wait("all of them", || places() == (1..=9).collect::<Vec<_>>()).await;
+    assert!(changed(1));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_machine_hears_of_it_later_and_nothing_else() {
     let fake = Fake::start().await;

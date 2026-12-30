@@ -74,6 +74,8 @@ pub struct Fake {
     deaf: Mutex<HashSet<usize>>,
     /// How long a new connection waits before it is taken, in milliseconds.
     pub slow: AtomicU64,
+    /// How many items a phone gets at first, the newest ones.
+    pub first: AtomicUsize,
 }
 
 impl Fake {
@@ -105,6 +107,7 @@ impl Fake {
             front: AtomicU64::new(1),
             deaf: Mutex::default(),
             slow: AtomicU64::new(0),
+            first: AtomicUsize::new(usize::MAX),
         });
         tokio::spawn(fake.clone().accept());
         fake
@@ -217,6 +220,21 @@ impl Fake {
             fresh: false,
             older: false,
             items: vec![item],
+        });
+    }
+
+    /// An item that is there already changes.
+    pub fn change(&self, place: u64, what: What) {
+        let mut state = self.state.lock().unwrap();
+        let rev = state.items.iter().map(|item| item.rev).max().unwrap_or(0) + 1;
+        let item = &mut state.items[place as usize - 1];
+        *item = Item { what, rev, ..item.clone() };
+        let _ = self.events.send(Event::Items {
+            session: SESSION.into(),
+            epoch: "e1".into(),
+            fresh: false,
+            older: false,
+            items: vec![item.clone()],
         });
     }
 
@@ -388,11 +406,22 @@ impl Fake {
                 let state = self.state.lock().unwrap();
                 let fresh = epoch != "e1";
                 let after = if fresh { 0 } else { *after };
-                let items = state.items.iter().filter(|i| i.rev > after).cloned().collect();
+                let mut items: Vec<Item> =
+                    state.items.iter().filter(|i| i.rev > after).cloned().collect();
+                let more = items.len().saturating_sub(self.first.load(Ordering::SeqCst));
+                let older = fresh && more > 0;
+                if older {
+                    items.drain(..more);
+                }
                 let session = SESSION.into();
                 let epoch = "e1".into();
-                then = Some(Event::Items { session, epoch, fresh, older: false, items });
+                then = Some(Event::Items { session, epoch, fresh, older, items });
                 Got::Done
+            }
+            Call::Older { before, .. } => {
+                let state = self.state.lock().unwrap();
+                let items = state.items.iter().filter(|i| i.place < *before).cloned().collect();
+                Got::Items { items, older: false }
             }
             Call::Say { front, .. } if *front != self.front.load(Ordering::SeqCst) => {
                 self.state.lock().unwrap().done.refused += 1;
