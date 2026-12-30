@@ -23,7 +23,11 @@ const KNOWN: [(&str, &str); 13] = [
     // computer, which a phone can't open: Codex's other way works from anywhere. These two come
     // before "Sign in with", which both screens say too.
     (CODE, "Open the link and enter the code. Codex goes on by itself."),
-    (BROWSER, "A phone can't finish this one. Press Esc, then Sign in with Device Code."),
+    (
+        BROWSER,
+        "Finish in the browser on the computer. To use this phone instead, press Esc, then Sign in \
+         with a device code.",
+    ),
     (API_KEY, "Open the terminal to type your API key."),
     ("Sign in with", "Codex needs you to sign in. From a phone, choose Sign in with Device Code."),
     ("Sign in another way", "Codex needs you to sign in."),
@@ -84,7 +88,7 @@ pub fn sign_in(rows: &[String]) -> Option<Card> {
         // OpenAI has it off until a person or their workspace turns it on.
         "     A one-time code, which ChatGPT's security settings have to allow",
         "  2. Sign in with ChatGPT",
-        "     Opens the browser on the computer",
+        "     In the browser on the computer",
     ];
     card.extend(ours.into_iter().chain(third).map(str::to_owned));
     let text = "Codex needs you to sign in.";
@@ -442,7 +446,7 @@ mod tests {
         let shown: Vec<(&str, &str)> =
             choices.iter().map(|c| (c.label.as_str(), c.detail.as_str())).collect();
         assert_eq!(shown[0].0, "Sign in with a device code");
-        assert_eq!(shown[1], ("Sign in with ChatGPT", "Opens the browser on the computer"));
+        assert_eq!(shown[1], ("Sign in with ChatGPT", "In the browser on the computer"));
         assert_eq!(shown[2].0, "Use an OpenAI API key");
         let with_more =
             screen.replace("Use an OpenAI API key", "Use an API key or another provider");
@@ -495,7 +499,7 @@ mod tests {
         let browser = rows(
             "  Finish signing in via your browser\n\n  Press esc and choose Sign in with Device Code.",
         );
-        assert!(name(&browser).is_some_and(|called| called.starts_with("A phone can't finish")));
+        assert!(name(&browser).is_some_and(|called| called.starts_with("Finish in the browser")));
         assert!(only_back(&browser));
         assert_eq!(confirms(&pick), None);
     }
