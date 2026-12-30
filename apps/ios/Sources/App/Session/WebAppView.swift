@@ -60,6 +60,8 @@ struct WebAppView: View {
         }
         .task(id: attempt) { await open() }
         .task(id: app.map(ObjectIdentifier.init)) { await loadAgainWhenCut() }
+        // A page that arrived whole may be loaded again the next time it is cut.
+        .onChange(of: page?.isLoading) { if page?.isLoading == false { asked.loadedAgain = nil } }
         .onDisappear { app?.stop() }
     }
 
@@ -89,9 +91,21 @@ struct WebAppView: View {
             // The screen can show another port by now.
             guard !Task.isCancelled else { return }
             guard let page, page.isLoading, let url = asked.url else { continue }
-            if url != asked.loadedAgain, await app.back() {
+            let count = asked.count
+            var again = false
+            if url != asked.loadedAgain { again = await app.back() }
+            // Nothing over a page that the person went on to meanwhile.
+            guard asked.count == count, !Task.isCancelled else { continue }
+            if again {
                 asked.loadedAgain = url
-                _ = page.load(URLRequest(url: url))
+                // The shown address with a "#" would only scroll, so it is reloaded. `page.url`
+                // can name a page that is still on its way.
+                let shown = page.backForwardList.currentItem?.url
+                if url.fragment() != nil, shown?.withoutFragment == url.withoutFragment {
+                    _ = page.reload()
+                } else {
+                    _ = page.load(URLRequest(url: url))
+                }
             } else {
                 self.page = nil
                 failure = "The page didn’t finish loading."
@@ -129,7 +143,13 @@ struct WebAppView: View {
 @MainActor private final class Asked {
     /// Nothing when it sent a form, which must not be sent twice.
     var url: URL?
+    /// How many pages it has asked for.
+    var count = 0
     var loadedAgain: URL?
+}
+
+private extension URL {
+    var withoutFragment: Substring { absoluteString.prefix { $0 != "#" } }
 }
 
 private struct StayOnTheApp: WebPage.NavigationDeciding {
@@ -139,12 +159,17 @@ private struct StayOnTheApp: WebPage.NavigationDeciding {
     func decidePolicy(
         for action: WebPage.NavigationAction, preferences: inout WebPage.NavigationPreferences
     ) async -> WKNavigationActionPolicy {
+        // A form is sent once. Android's web view doesn't send it again on Reload either.
+        if action.navigationType == .formResubmitted { return .cancel }
         // What a page embeds in itself is its own business.
         guard action.target?.isMainFrame != false, let url = action.request.url else { return .allow }
         guard !["about", "blob", "data"].contains(url.scheme),
               !["http", "https"].contains(url.scheme) || url.host() != home.host() || url.port != home.port
         else {
-            if action.target?.isMainFrame == true { asked.url = action.request.httpMethod == "GET" ? url : nil }
+            if action.target?.isMainFrame == true {
+                asked.url = action.request.httpMethod == "GET" ? url : nil
+                asked.count += 1
+            }
             return .allow
         }
         // Only a tap leaves the app: a page must not open the browser or another app by itself.

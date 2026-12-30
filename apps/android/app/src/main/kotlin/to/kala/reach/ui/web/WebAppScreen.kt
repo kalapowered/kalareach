@@ -63,6 +63,16 @@ import java.util.concurrent.atomic.AtomicReference
 
 private val LOCAL = setOf("localhost", "127.0.0.1", "[::1]", "::1")
 
+/** One page that the web view asked for. No address when it sent a form, which must not go twice. */
+private class Asked(val page: String?)
+
+private fun asked(request: WebResourceRequest) = Asked(request.url.toString().takeIf { request.method == "GET" })
+
+/** Asks for a page once more. The shown address with a `#` would only scroll, so it is reloaded. */
+private fun WebView.loadAgain(page: String) {
+    if ('#' in page && url?.substringBefore('#') == page.substringBefore('#')) reload() else loadUrl(page)
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
@@ -74,8 +84,8 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
     var address by remember { mutableStateOf("localhost:$port" + path.substringBefore('?').takeIf { it != "/" }.orEmpty()) }
     var loading by remember { mutableStateOf(true) }
     var canGoBack by remember { mutableStateOf(false) }
-    // The page that the web view last asked for, unless it sent a form. Set off the main thread.
-    val asked = remember { AtomicReference<String?>() }
+    // What the web view last asked for as its page. Set off the main thread too.
+    val asked = remember { AtomicReference<Asked?>() }
     var loadedAgain by remember { mutableStateOf<String?>(null) }
     val name = model.card(machine)?.machine?.name.orEmpty()
 
@@ -102,11 +112,17 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
     LaunchedEffect(app) {
         val open = app ?: return@LaunchedEffect
         while (open.cut()) {
-            if (!loading) continue
-            val page = asked.get() ?: continue
-            if (page != loadedAgain && open.back()) {
+            // A tapped link counts from the tap, before the web view says that its page started.
+            if (!loading && view?.progress == 100) continue
+            val last = asked.get()
+            val page = last?.page ?: continue
+            val shown = view?.url
+            val again = page != loadedAgain && open.back()
+            // Nothing over a page that the person went on to meanwhile.
+            if (asked.get() !== last || view?.url != shown || failed != null) continue
+            if (again) {
                 loadedAgain = page
-                view?.loadUrl(page)
+                view?.loadAgain(page)
             } else {
                 failed = cutShort
                 app = null
@@ -172,7 +188,11 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                     // Pages only: no file, content, intent or app address, whatever its host.
                                     if (request.url.scheme !in setOf("http", "https")) return true
-                                    if (request.url.host in LOCAL) return false
+                                    if (request.url.host in LOCAL) {
+                                        // Only a chain's first address is intercepted.
+                                        if (request.isRedirect && request.isForMainFrame) asked.set(asked(request))
+                                        return false
+                                    }
                                     // Elsewhere is for the browser, when the person asked to go there.
                                     if (request.hasGesture()) model.openWeb(request.url.toString())
                                     return true
@@ -187,7 +207,7 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                                 }
 
                                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                                    if (request.isForMainFrame) asked.set(request.url.toString().takeIf { request.method == "GET" })
+                                    if (request.isForMainFrame) asked.set(asked(request))
                                     return null
                                 }
 
@@ -197,6 +217,8 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
 
                                 override fun onPageFinished(view: WebView, url: String) {
                                     loading = false
+                                    // Also said of a load that gave way to a newer one, which is under way.
+                                    if (view.progress == 100) loadedAgain = null
                                 }
 
                                 override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {

@@ -476,6 +476,7 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
         }
         return object : WebApp(NoHandle) {
             override fun url(path: String) = "http://localhost:${server.localPort}/${path.trimStart('/')}"
+            override suspend fun cut() = false
             override fun stop() {
                 runCatching { server.close() }
             }
