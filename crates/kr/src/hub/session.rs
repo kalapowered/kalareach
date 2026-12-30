@@ -594,13 +594,18 @@ impl Cx {
         }
     }
 
-    /// The same, but only if nobody has typed since [`Desk::keys`] was `keys`, at the desk or in a
-    /// phone's Terminal: theirs would stand in front of this.
-    pub async fn type_alone(&self, keys: u64, bytes: &[u8]) -> Result<hold::TypedIf, hold::Closed> {
+    /// The same, but only if nobody has typed since the desk was so, there or in a phone's Terminal:
+    /// theirs would stand in front of this, or Ctrl-C be meant for it.
+    pub async fn type_alone(
+        &self,
+        since: &Desk,
+        bytes: &[u8],
+    ) -> Result<hold::TypedIf, hold::Closed> {
         if self.read.is_some_and(|read| self.stopped_since(read)) {
             return Ok(hold::TypedIf::Refused { failed: "stops".into() });
         }
-        let mut only_if = hold::If { keys: Some(keys), ..hold::If::default() };
+        let (keys, stops) = (Some(since.keys), Some(since.stops));
+        let mut only_if = hold::If { keys, stops, ..hold::If::default() };
         if let Some(pid) = self.to {
             let Some(started) = hold::started(pid) else {
                 return Ok(hold::TypedIf::Refused { failed: "program".into() });

@@ -7,7 +7,7 @@
 use super::waiting::{SHELL_LINES, keep, keep_rest};
 use super::{Shell, Unrun, run};
 use crate::agents;
-use crate::hold::{Closed, TypedIf};
+use crate::hold::{Closed, Desk, TypedIf};
 use crate::hub::{Cx, Done};
 use crate::plugins;
 use crate::system;
@@ -57,8 +57,8 @@ pub(super) struct Asking {
     behind: Vec<Typing>,
     since: Instant,
     twice: bool,
-    /// How often somebody had typed before the shell got the key: that makes way.
-    keys: u64,
+    /// What had been typed before the shell got the key: that makes way.
+    before: Desk,
     /// The shell took a paste as one before it got the key. fish doesn't while it works on that.
     paste: bool,
     /// The shell's word, or why the line doesn't go to it any more.
@@ -93,11 +93,11 @@ impl Shell {
         if self.asides == Some(false) || !cx.program().is_none_or(shell) {
             return self.type_line(cx, line, &key, None).await;
         }
-        let (since, keys) = (Instant::now(), cx.desk().keys);
+        let (since, before) = (Instant::now(), cx.desk());
         let refused = Some(agents::type_in(cx, &key).await).filter(|got| *got != Got::Done);
         let (cx, behind) = (cx.clone(), Vec::new());
         let (twice, paste) = (false, self.paste);
-        self.asking = Some(Asking { cx, line, behind, since, twice, keys, paste, said: refused });
+        self.asking = Some(Asking { cx, line, behind, since, twice, before, paste, said: refused });
     }
 
     /// The shell says that nothing stands at its prompt.
@@ -167,14 +167,16 @@ impl Shell {
             }
             None => agents::no(Why::NotNow, IN_THE_WAY),
         };
-        let Some(Asking { cx, line, behind, keys, paste, .. }) = self.asking.take() else { return };
+        let Some(Asking { cx, line, behind, before, paste, .. }) = self.asking.take() else {
+            return;
+        };
         if said == Got::Done {
             self.paste |= paste;
             if line.own {
                 // The line that waited for more has made way.
                 self.unrun = None;
             }
-            self.type_line(&cx, line, b"", Some(keys)).await;
+            self.type_line(&cx, line, b"", Some(before)).await;
             for line in behind {
                 self.say_line(&cx, line).await;
             }
@@ -186,13 +188,13 @@ impl Shell {
     }
 
     /// Types the line behind `keys`, with the Enter that submits it. `alone`: only if nobody has
-    /// typed since they had this often.
+    /// typed or pressed Ctrl-C since.
     pub(super) async fn type_line(
         &mut self,
         cx: &Cx,
         line: Typing,
         keys: &[u8],
-        alone: Option<u64>,
+        alone: Option<Desk>,
     ) {
         let message = match &line.of {
             Of::Phone(_) => None,
@@ -226,11 +228,9 @@ impl Shell {
         }
         let got = match alone {
             None => agents::type_in(cx, &bytes).await,
-            Some(keys) => match cx.type_alone(keys, &bytes).await {
+            Some(since) => match cx.type_alone(&since, &bytes).await {
                 Ok(TypedIf::Done) => Got::Done,
-                Ok(TypedIf::Refused { failed }) if failed == "keys" => {
-                    agents::no(Why::NotNow, TYPED)
-                }
+                Ok(TypedIf::Refused { .. }) => agents::no(Why::NotNow, TYPED),
                 Ok(_) => agents::unread(),
                 Err(Closed) => agents::no(Why::Gone, "This session has ended."),
             },
