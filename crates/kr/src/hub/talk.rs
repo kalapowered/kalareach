@@ -220,6 +220,13 @@ impl Talk {
         match self.items.iter_mut().rev().find(|old| old.id == item.id) {
             Some(old) => {
                 item.place = old.place;
+                // A question is over before its row says how it ended, and by then only the row
+                // still knows the name of its card.
+                if let (What::Asked { ask, reply: Some(_), .. }, What::Asked { ask: card, .. }) =
+                    (&mut item.what, &old.what)
+                {
+                    ask.clone_from(card);
+                }
                 *old = item.clone();
             }
             None => {
@@ -605,6 +612,39 @@ fn newest(items: &[Item], most: usize) -> &[Item] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_that_is_over_keeps_the_name_of_its_card() {
+        let mut talk = Talk::new("e".to_owned());
+        let put = |talk: &mut Talk, id: &str, ask: &str, reply: Option<&str>| {
+            let (ask, title) = (ask.to_owned(), "Run a command".to_owned());
+            let what =
+                What::Asked { ask, title, detail: String::new(), reply: reply.map(str::to_owned) };
+            talk.put("s", Item { id: id.to_owned(), place: 0, rev: 0, at: 0, what, from: None });
+        };
+        let name = |talk: &Talk, id: &str| match &talk.item(id).unwrap().what {
+            What::Asked { ask, .. } => ask.clone(),
+            other => panic!("{other:?}"),
+        };
+        put(&mut talk, "first", "before", None);
+        talk.names_ask("s", "before", "card 1");
+        // It asks the same with other words, and the first row still stands.
+        put(&mut talk, "second", "card 1", None);
+        talk.names_ask("s", "card 1", "card 2");
+        assert_eq!(
+            (name(&talk, "first"), name(&talk, "second")),
+            ("card 1".into(), "card 2".into())
+        );
+        put(&mut talk, "first", "before", Some("Stopped"));
+        put(&mut talk, "second", "before", Some("Allowed"));
+        assert_eq!(
+            (name(&talk, "first"), name(&talk, "second")),
+            ("card 1".into(), "card 2".into())
+        );
+        // Asked anew in the same row, it is another card's.
+        put(&mut talk, "second", "before", None);
+        assert_eq!(name(&talk, "second"), "before");
+    }
 
     #[test]
     fn a_waiting_message_moves_to_where_it_was_taken() {

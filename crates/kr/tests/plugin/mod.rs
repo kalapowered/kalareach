@@ -583,8 +583,10 @@ async fn a_module_asks_for_a_program_that_is_no_agent() {
     let choices = vec!["Yes".to_owned()];
     let reply = kr_wire::QuestionReply { question: "delete".to_owned(), choices, text: None };
     let answer = Answer::Replies { replies: vec![reply] };
-    shell.core.answer(shell.machine.clone(), ask, answer).await.expect("answered");
+    shell.core.answer(shell.machine.clone(), ask.clone(), answer).await.expect("answered");
     shell.wrote("The list is empty.").await;
+    let of = |item: Item| matches!(item.what, What::Asked { ask: of, .. } if of == ask);
+    assert!(shell.items().into_iter().any(of), "the row and its card have one name");
     wait("rest", || matches!(shell.now().state, SessionState::Finished { .. }).then_some(())).await;
     assert!(shell.questions().is_empty());
 
