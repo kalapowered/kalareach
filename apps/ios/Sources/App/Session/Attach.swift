@@ -2,6 +2,7 @@
 
 // Getting a picture or a file from wherever it is into a copy of our own, ready to send.
 
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -14,18 +15,40 @@ enum Attach {
         return folder.appending(path: name)
     }
 
-    /// Agents read JPEG and PNG; a HEIC photo becomes a JPEG.
+    /// A photo goes as a JPEG with nothing in it about where or when it was taken. A screenshot or a
+    /// GIF goes as it is.
     static func picture(_ data: Data, type: UTType?, name: String) -> URL? {
         var data = data
         var ext = type?.preferredFilenameExtension ?? "jpg"
-        if type?.conforms(to: .heic) == true || type?.conforms(to: .heif) == true,
-           let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.9) {
+        if type == nil || isPhoto(type) {
+            guard let jpeg = bare(data) else { return nil }
             data = jpeg
             ext = "jpg"
         }
         let url = place("\(name).\(ext)")
         do { try data.write(to: url) } catch { return nil }
         return url
+    }
+
+    /// The kinds that a camera makes.
+    private static func isPhoto(_ type: UTType?) -> Bool {
+        [UTType.jpeg, .heic, .heif, .webP, .tiff, .rawImage].contains { type?.conforms(to: $0) == true }
+    }
+
+    /// The picture alone: upright, its longer side at most 2560, which is more than an agent looks at.
+    private static func bare(_ data: Data) -> Data? {
+        let wanted = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2560,
+        ] as CFDictionary
+        let out = NSMutableData()
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, wanted),
+              let jpeg = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(jpeg, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        return CGImageDestinationFinalize(jpeg) ? out as Data : nil
     }
 
     @MainActor
@@ -43,8 +66,15 @@ enum Attach {
                 } else {
                     name = type.conforms(to: .image) ? "pasted.\(source.pathExtension)" : source.lastPathComponent
                 }
+                // The file is only there until this closure returns. A pasted photo is still a photo.
+                if isPhoto(type) {
+                    let plain = (name as NSString).deletingPathExtension
+                    guard let data = try? Data(contentsOf: source),
+                          let copy = picture(data, type: type, name: plain) else { return }
+                    onMain { store.attach(copy, name: copy.lastPathComponent) }
+                    return
+                }
                 let copy = Attach.place(name)
-                // The file is only there until this closure returns.
                 guard (try? FileManager.default.copyItem(at: source, to: copy)) != nil else { return }
                 onMain { store.attach(copy, name: name) }
             }
