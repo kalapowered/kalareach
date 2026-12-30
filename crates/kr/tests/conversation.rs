@@ -2596,6 +2596,26 @@ async fn a_line_is_not_joined_to_half_a_line_of_the_desk() {
     assert!(done.output.contains("got-y-kala"), "{}", done.output);
 }
 
+/// The shell waits for the rest of a line. Stop on its card drops the line, and what waited behind
+/// it can still be sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_behind_an_unfinished_line_is_sent_after_its_stop() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.begin("sleep 4").await;
+    shell.say("echo 'open", Vec::new());
+    shell.say("echo beh''ind", Vec::new());
+    let card = shell.carded("Not run yet: the shell waits for more").await;
+    shell.tap(&card, "ctrl+c").await;
+    let (id, ..) = wait("held", || shell.waits("echo beh''ind").filter(|row| row.2)).await;
+    shell.row("held/send", &id).await;
+    assert_eq!(shell.done("echo beh''ind").await.output.trim(), "behind");
+    shell.over("echo beh''ind").await;
+    assert_eq!(shell.run("echo fresh").await.output.trim(), "fresh");
+}
+
 /// Stop is tapped as a command ends by itself and the first line that waited begins. It is too late
 /// for the one and not meant for the other, but nothing more starts by itself.
 #[tokio::test(flavor = "multi_thread")]
