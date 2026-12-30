@@ -10,6 +10,7 @@ struct NewSessionSheet: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var type
     @State private var machine = ""
     /// Nothing for a plain terminal.
     @State private var app: String?
@@ -188,12 +189,14 @@ struct NewSessionSheet: View {
                         .accessibilityIdentifier("more-apps")
                 }
             }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xs), GridItem(.flexible())], spacing: Space.xs) {
+            // With the largest text a name needs the whole width.
+            let columns = Array(repeating: GridItem(.flexible(), spacing: Space.xs), count: type.isAccessibilitySize ? 1 : 2)
+            LazyVGrid(columns: columns, spacing: Space.xs) {
                 ForEach(allApps ? card.apps : few) { installed in
                     Pick(on: app == installed.id) {
                         VStack(spacing: 1) {
                             HStack(spacing: 6) {
-                                Text(installed.name).font(Type.secondStrong).lineLimit(1)
+                                Text(installed.name).font(Type.secondStrong).lineLimit(2).multilineTextAlignment(.center)
                                 if installed.new {
                                     Text("New").font(.caption2.weight(.bold)).foregroundStyle(.sageText)
                                 }

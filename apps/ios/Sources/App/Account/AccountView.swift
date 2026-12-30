@@ -219,16 +219,18 @@ struct AccountView: View {
     }
 
     private func row(_ device: AccountDevice) -> some View {
-        HStack {
+        Beside(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.name)
                 if device.here { Text("Added").font(Type.note).foregroundStyle(.inkThird) }
                 if !device.getsInto.isEmpty {
+                    // Cut to nothing for the measure, so that only the name decides where the button goes.
                     Text("Can get into \(device.getsInto.formatted(.list(type: .and)))")
                         .font(Type.note).foregroundStyle(.inkSecond)
+                        .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
                 }
             }
-            Spacer()
+        } second: {
             if device.heldBack {
                 Text("Wait a few minutes").font(Type.note).foregroundStyle(.inkThird)
             } else if !device.here, device.computer || device.newer {

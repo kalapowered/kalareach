@@ -91,6 +91,8 @@ private struct HomeBar: View {
                     }
                     .padding(.horizontal, Space.xxs)
                     .frame(minWidth: 26)
+                    // Never cut: on a narrow phone the two tabs give way instead.
+                    .fixedSize()
                 }
                 .buttonStyle(CapsuleStyle(kind: .primary, height: 56, wide: false))
                 .accessibilityShowsLargeContentViewer()
@@ -114,7 +116,7 @@ private struct HomeBar: View {
                 Text(title).font(.caption2.weight(.semibold))
             }
             .foregroundStyle(on ? Color.sageText : Color.inkSecond)
-            .frame(width: 84, height: 50)
+            .frame(minWidth: 64, maxWidth: 84, minHeight: 50, maxHeight: 50)
             .background(on ? Color.fillStrong : .clear, in: Capsule())
             .contentShape(Capsule())
         }

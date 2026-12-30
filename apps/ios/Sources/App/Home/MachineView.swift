@@ -208,12 +208,12 @@ struct MachineView: View {
     }
 
     private func phoneRow(_ phone: Phone) -> some View {
-        HStack(spacing: Space.s) {
+        Beside(alignment: .center, spacing: Space.s) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(phone.this ? "This phone" : phone.name).lineLimit(2)
                 Text(seen(phone)).font(Type.note).foregroundStyle(.inkThird)
             }
-            Spacer(minLength: Space.xs)
+        } second: {
             if !phone.this {
                 Button("Remove") { removingPhone = phone }
                     .foregroundStyle(.danger)

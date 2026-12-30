@@ -70,13 +70,13 @@ struct MachinesList: View {
             }
 
             ForEach(model.newComputers) { device in
-                HStack {
+                Beside(alignment: .center, spacing: Space.s) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(device.name).font(Type.machineName).foregroundStyle(.inkThird)
+                        Text(device.name).font(Type.machineName).foregroundStyle(.inkThird).lineLimit(2)
                         Text(model.tookThisPhoneOff(device.id) ? "This phone was removed from it" : "Signed in to your account")
                             .font(Type.note).foregroundStyle(.inkThird)
                     }
-                    Spacer(minLength: Space.s)
+                } second: {
                     Button("Add") { model.join = JoinRequest(kind: .computer(device)) }
                         .buttonStyle(CapsuleStyle(kind: .quiet, height: 44, wide: false))
                         .accessibilityLabel("Add \(device.name)")

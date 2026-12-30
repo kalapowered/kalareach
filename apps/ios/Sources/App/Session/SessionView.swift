@@ -165,25 +165,22 @@ private struct SessionHeader: View {
     let end: () -> Void
 
     @Environment(AppModel.self) private var model
-    @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var drag: CGFloat = 0
 
     private var card: MachineCard? { model.card(ref.machine) }
 
     var body: some View {
-        Group {
-            if type.isAccessibilitySize {
-                VStack(spacing: Space.xs) {
-                    HStack(spacing: 2) { back; title }
-                    switcher.padding(.horizontal, Space.s)
-                }
-            } else {
-                HStack(spacing: 2) {
-                    back
-                    title
-                    switcher.fixedSize()
-                }
+        // Beside the title while the name stays whole; else below it.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 2) {
+                back
+                title
+                switcher.fixedSize()
+            }
+            VStack(spacing: Space.xxs) {
+                HStack(spacing: 2) { back; title }
+                switcher.padding(.horizontal, Space.s).padding(.leading, 6)
             }
         }
         .padding(.leading, 6)
@@ -243,7 +240,7 @@ private struct SessionHeader: View {
         } label: {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 3) {
-                    Text(name).font(Type.name).lineLimit(1).foregroundStyle(.ink)
+                    Text(name).font(Type.name).lineLimit(2).foregroundStyle(.ink).multilineTextAlignment(.leading)
                     Image(systemName: "chevron.down")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.inkThird)

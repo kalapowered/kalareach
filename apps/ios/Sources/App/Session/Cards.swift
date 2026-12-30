@@ -54,7 +54,7 @@ struct FileCard: View {
                         .frame(width: 30)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(label ?? file.name)
-                            .font(Type.secondStrong).foregroundStyle(.ink).lineLimit(1).truncationMode(.middle)
+                            .font(Type.secondStrong).foregroundStyle(.ink).lineLimit(2).truncationMode(.middle)
                         Text(failure ?? (file.size > 0 ? Words.size(file.size) : "File"))
                             .font(Type.note)
                             .foregroundStyle(failure == nil ? Color.inkThird : Color.danger)
@@ -146,22 +146,26 @@ struct WebCard: View {
         } label: {
             HStack(spacing: Space.s) {
                 Image(systemName: "globe").font(.title3).foregroundStyle(.sageText).frame(width: 30)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title.isEmpty ? "Web app" : title).font(Type.secondStrong).foregroundStyle(.ink).lineLimit(1)
-                    Text(up ? url : "Not running now")
-                        .font(up ? Type.monoSmall : Type.note)
-                        .foregroundStyle(.inkThird)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer(minLength: Space.xs)
-                if up {
-                    Text("Open")
-                        .font(Type.noteStrong)
-                        .foregroundStyle(.ink)
-                        .padding(.horizontal, Space.s)
-                        .frame(minHeight: 32)
-                        .background(Color.fillStrong, in: Capsule())
+                Beside(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(title.isEmpty ? "Web app" : title)
+                            .font(Type.secondStrong).foregroundStyle(.ink).lineLimit(2)
+                        Text(up ? url : "Not running now")
+                            .font(up ? Type.monoSmall : Type.note)
+                            .foregroundStyle(.inkThird)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    }
+                } second: {
+                    if up {
+                        Text("Open")
+                            .font(Type.noteStrong)
+                            .foregroundStyle(.ink)
+                            .padding(.horizontal, Space.s)
+                            .frame(minHeight: 32)
+                            .background(Color.fillStrong, in: Capsule())
+                    }
                 }
             }
             .padding(Space.s)

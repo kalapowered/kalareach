@@ -42,27 +42,44 @@ struct SessionRow: View {
 
     @ViewBuilder
     private func title(now: Date) -> some View {
-        let name = Text(session.displayName).font(Type.name).foregroundStyle(.ink)
-        let place = Text(folder).font(Type.monoSmall).foregroundStyle(.inkThird)
+        let name = Text(session.displayName).font(Type.name).foregroundStyle(.ink).lineLimit(2)
+        let place = Text(folder).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1).truncationMode(.head)
         let state = Text(needs ? "Needs you" : session.stateWords(now: now))
             .font(needs ? Type.secondStrong : Type.second)
             .foregroundStyle(needs ? Color.amberText : Color.inkSecond)
             .monospacedDigit()
+        let chevron = Image(systemName: "chevron.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.inkThird.opacity(0.7))
+            .accessibilityHidden(true)
 
-        if type.isAccessibilitySize {
-            name.lineLimit(2)
-            place.lineLimit(1).truncationMode(.head)
-            state
-        } else {
+        // Name, folder and state on one line while all three fit whole. Else the folder goes below,
+        // and with a long name or large text the state does too.
+        ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                name.lineLimit(1).layoutPriority(2)
-                place.lineLimit(1).truncationMode(.head)
+                name
+                place
                 Spacer(minLength: 4)
-                state.lineLimit(1).fixedSize().layoutPriority(3)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.inkThird.opacity(0.7))
-                    .accessibilityHidden(true)
+                state.lineLimit(1)
+                chevron
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                    name
+                    Spacer(minLength: 4)
+                    state.lineLimit(1)
+                    chevron
+                }
+                // Cut to the width of the line above, never to make it wider.
+                place.frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                    name.frame(maxWidth: .infinity, alignment: .leading)
+                    chevron
+                }
+                place
+                state
             }
         }
     }

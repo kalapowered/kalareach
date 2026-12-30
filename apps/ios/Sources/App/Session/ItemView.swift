@@ -186,13 +186,13 @@ struct SendingView: View {
                     .font(Type.small)
                     .foregroundStyle(.danger)
                     .multilineTextAlignment(.trailing)
-                HStack(spacing: Space.m) {
+                UnderMessage {
                     Button { store.retry(sending.id) } label: { Text("Send again").frame(minHeight: 44) }
                     Button { store.cancel(sending.id) } label: { Text("Delete").frame(minHeight: 44) }
                 }
                 .underMessage()
             } else if sending.waiting {
-                HStack(spacing: Space.m) {
+                UnderMessage {
                     Text("Waiting to send").font(Type.small).foregroundStyle(.inkThird)
                     Button { store.cancel(sending.id) } label: { Text("Delete").frame(minHeight: 44) }
                         .underMessage()
@@ -219,21 +219,15 @@ private struct HeldView: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: Space.xxs) {
             SaidBubble(text: text, files: files, outlined: true, unsent: !waits)
-            HStack(spacing: Space.m) {
+            UnderMessage {
                 Text(waits ? "Waits for the command that runs" : "Not sent").font(Type.small).foregroundStyle(.inkThird)
                 Group {
                     if !waits {
                         Button { run("held/send") } label: { Text("Send").frame(minHeight: 44) }
                             .accessibilityIdentifier("held-send")
                     }
-                    // The words go with it, so it asks first.
                     Button { deleting = true } label: { Text("Delete").frame(minHeight: 44) }
                         .accessibilityIdentifier("held-delete")
-                        .confirmationDialog("Delete this message?", isPresented: $deleting, titleVisibility: .visible) {
-                            Button("Delete message", role: .destructive) { run("held/delete") }
-                        } message: {
-                            Text(waits ? "It won't run." : "It wasn't sent, and its words can't be brought back.")
-                        }
                 }
                 .underMessage()
                 // A second tap must not send it twice.
@@ -241,6 +235,12 @@ private struct HeldView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+        // The words go with it, so it asks first.
+        .confirmationDialog("Delete this message?", isPresented: $deleting, titleVisibility: .visible) {
+            Button("Delete message", role: .destructive) { run("held/delete") }
+        } message: {
+            Text(waits ? "It won't run." : "It wasn't sent, and its words can't be brought back.")
+        }
     }
 
     private func run(_ command: String) {
@@ -254,6 +254,18 @@ private struct HeldView: View {
                 model.problem = Trouble.words(error)
             }
             store.answeringHeld.remove(item)
+        }
+    }
+}
+
+/// The words and buttons under a message: side by side while each fits whole, else one per line.
+private struct UnderMessage<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.m) { content }
+            VStack(alignment: .trailing, spacing: 0) { content }
         }
     }
 }
@@ -327,20 +339,23 @@ private struct ToolLine: View {
             } label: {
                 HStack(spacing: 10) {
                     mark.frame(width: 18)
-                    VStack(alignment: .leading, spacing: 1) {
-                        words.lineLimit(1).truncationMode(.middle)
-                        if let command, !open {
-                            Text(command).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1)
+                    Beside {
+                        VStack(alignment: .leading, spacing: 1) {
+                            words.lineLimit(1).truncationMode(.middle)
+                            if let command, !open {
+                                Text(command).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1)
+                                    .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    } second: {
+                        if let meta {
+                            Text(meta)
+                                .font(asked == nil ? Type.note : Type.noteStrong)
+                                .foregroundStyle(metaColor)
+                                .monospacedDigit()
                         }
                     }
-                    Spacer(minLength: Space.xs)
-                    if let meta {
-                        Text(meta)
-                            .font(asked == nil ? Type.note : Type.noteStrong)
-                            .foregroundStyle(metaColor)
-                            .monospacedDigit()
-                            .fixedSize()
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     if hasMore {
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.bold))
@@ -509,13 +524,14 @@ private struct CommandBlockItem: View {
             .font(Type.small)
             .foregroundStyle(.inkThird)
 
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Beside(spacing: 10) {
                 Text(title)
                     .font(Type.mono.weight(.bold))
                     .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            } second: {
                 status
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if !output.isEmpty {
                 OutputText(output: tail.text)
@@ -698,16 +714,19 @@ private struct EditedLine: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "pencil").font(.footnote).foregroundStyle(.inkThird).frame(width: 18)
-                    Text("\(Text(created ? "Created" : "Edited").font(Type.secondStrong).foregroundStyle(.ink)) \(Text(file.name).font(Type.monoNote).foregroundStyle(.inkSecond))")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: Space.xs)
-                    HStack(spacing: 6) {
-                        if added > 0 { Text("+\(added)").foregroundStyle(.ok) }
-                        if removed > 0 { Text("−\(removed)").foregroundStyle(.danger) }
+                    Beside {
+                        Text("\(Text(created ? "Created" : "Edited").font(Type.secondStrong).foregroundStyle(.ink)) \(Text(file.name).font(Type.monoNote).foregroundStyle(.inkSecond))")
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    } second: {
+                        HStack(spacing: 6) {
+                            if added > 0 { Text("+\(added)").foregroundStyle(.ok) }
+                            if removed > 0 { Text("−\(removed)").foregroundStyle(.danger) }
+                        }
+                        .font(Type.note)
+                        .monospacedDigit()
                     }
-                    .font(Type.note)
-                    .monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.inkThird.opacity(0.7))
