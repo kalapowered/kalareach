@@ -146,7 +146,7 @@ fn check(plugin: &Plugin) -> Result<(), String> {
     // Their names are typed into shells, compared with what runs, and one becomes the name of a file.
     let odd = |name: &String| {
         let plain = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
-        name.is_empty() || name.starts_with('.') || !name.chars().all(plain)
+        name.trim_matches('.').is_empty() || !name.chars().all(plain)
     };
     let (program, start, screen) = (&plugin.program, &plugin.start, &plugin.screen);
     let kinds = plugin.shell.iter().flat_map(|shell| &shell.kinds);

@@ -157,10 +157,15 @@ impl Follower {
         self.cx.put_at(item, what, at.unwrap_or_else(now));
     }
 
+    /// The shell that the program was started by.
+    pub(super) fn reads(&self) -> Shell {
+        let shell = system::process(self.shell).map(|shell| shell.name).unwrap_or_default();
+        Shell::reading(&shell)
+    }
+
     fn reopens(&self, with: Option<Reopens>) {
         let Some(with) = with else { return self.cx.nothing_to_open() };
-        let shell = system::process(self.shell).map(|shell| shell.name).unwrap_or_default();
-        let shell = Shell::reading(&shell);
+        let shell = self.reads();
         let word = |word: &String| match shells::plain(word) {
             true => Some(word.clone()),
             false => shell.quote(word),

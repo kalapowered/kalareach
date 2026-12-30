@@ -12,6 +12,8 @@ pub fn real_program(name: &str) -> Option<PathBuf> {
     let us = std::env::current_exe().and_then(|exe| exe.canonicalize()).ok();
     let ends: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
     let path = std::env::var_os("PATH").unwrap_or_default();
+    let plugin = crate::plugins::for_command(name);
+    let own = plugin.iter().flat_map(|plugin| &plugin.program.folders);
     std::env::split_paths(&path)
         // An empty entry means this folder, and a bare name would be looked for on PATH again. On
         // Windows a PATH that ends in a semicolon is common and says nothing of the kind.
@@ -19,7 +21,7 @@ pub fn real_program(name: &str) -> Option<PathBuf> {
             false => Some(folder),
             true => (!cfg!(windows)).then(|| PathBuf::from(".")),
         })
-        .chain(usual_folders())
+        .chain(usual_folders(own))
         .filter(|folder| folder.canonicalize().map_or(true, |folder| folder != shims))
         .flat_map(|folder| ends.iter().map(move |end| folder.join(format!("{name}{end}"))))
         .find(|path| runs(path) && !ours(path, us.as_deref()))

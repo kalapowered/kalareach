@@ -78,6 +78,10 @@ impl Follower {
         if !self.has_waiting(person) {
             return asked.failed(Error::Failed, "nobody waits for that any more");
         }
+        // Asked now, while the program is still there: a file whose name can't be typed stays shut.
+        if file.as_ref().is_some_and(|file| self.reads().quote(file).is_none()) {
+            return asked.failed(Error::Failed, "its shell can't be given the name of this file");
+        }
         let parcel = Parcel { text: parcel, person, from: Arc::clone(self) };
         self.cx.reopen_at_prompt(Reopen { command, file, parcel, since: Instant::now() });
         self.state().leaves = Some(person);

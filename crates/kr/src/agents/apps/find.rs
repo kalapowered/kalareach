@@ -83,11 +83,14 @@ pub async fn follow(hub: Arc<Hub>) {
             unwritten = written.is_err();
         }
         files = Some(now);
-        let (path, all) = folders();
+        let path = path();
+        let known = plugins::all();
+        let own = known.iter().flat_map(|app| &app.program.folders);
+        let all = folders(&path, own);
         let stamps: Vec<(PathBuf, Option<SystemTime>)> =
             all.iter().map(|dir| (dir.clone(), modified(dir))).collect();
         if before.as_ref() != Some(&stamps) {
-            look(&hub, &path, &all);
+            look(&hub, &path);
             before = Some(stamps);
         }
         if changed {
@@ -120,11 +123,16 @@ pub fn seen(hub: &Hub, app: &str) {
     hub.set_apps(apps);
 }
 
-fn look(hub: &Hub, path: &[PathBuf], all: &[PathBuf]) {
+fn look(hub: &Hub, path: &[PathBuf]) {
+    let usual = folders(path, []);
     let mut commands = BTreeMap::new();
     let known = plugins::all();
     for app in known.iter().filter(|app| app.start.offer) {
         let skip = &app.program.skip;
+        // Its own folders count for no other program.
+        let own = &app.program.folders;
+        let own = (!own.is_empty()).then(|| folders(path, own));
+        let all = own.as_ref().unwrap_or(&usual);
         let found = app.program.commands.iter().find_map(|command| {
             let dir = all.iter().find(|dir| runnable(dir, command) && !is_other(dir, skip))?;
             Some(match path.contains(dir) {
@@ -161,38 +169,41 @@ fn look(hub: &Hub, path: &[PathBuf], all: &[PathBuf]) {
 
 /// Where this program is, looking in the person's own PATH and where installers put programs.
 pub fn program(name: &str) -> Option<PathBuf> {
-    let (_, all) = folders();
     let app = plugins::for_command(name);
+    let all = folders(&path(), app.iter().flat_map(|app| &app.program.folders));
     let skip = app.as_ref().map_or(&[][..], |app| &app.program.skip);
     let found = |dir: &PathBuf| runnable(dir, name) && !is_other(dir, skip);
     all.into_iter().find(found).map(|dir| dir.join(name))
 }
 
-/// The folders of the person's PATH, and all the folders to look in.
-fn folders() -> (Vec<PathBuf>, Vec<PathBuf>) {
-    // The shell lines write the PATH of the person's own shell. Services have a shorter one.
+/// The folders of the PATH of the person's own shell. Services have a shorter one.
+fn path() -> Vec<PathBuf> {
     let written = std::fs::read_to_string(paths::root().join("path")).ok();
     let text = written.map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
-    let path: Vec<PathBuf> = text
-        .map(|text| std::env::split_paths(text.to_string_lossy().trim()).collect())
-        .unwrap_or_default();
+    text.map(|text| std::env::split_paths(text.to_string_lossy().trim()).collect())
+        .unwrap_or_default()
+}
+
+/// All the folders to look in: those of the PATH, and then the usual ones.
+fn folders<'a>(path: &[PathBuf], own: impl IntoIterator<Item = &'a String>) -> Vec<PathBuf> {
     let mut all = Vec::new();
     // What stands in for a program there doesn't mean that the program is installed.
     let shims = paths::root().join("shims");
-    for dir in path.iter().cloned().chain(usual_folders()) {
+    for dir in path.iter().cloned().chain(usual_folders(own)) {
         if dir.is_absolute() && dir != shims && !all.contains(&dir) {
             all.push(dir);
         }
     }
-    (path, all)
+    all
 }
 
-/// Where installers put programs without the folder always being in the PATH.
-pub fn usual_folders() -> impl Iterator<Item = PathBuf> {
+/// Where installers put programs without the folder always being in the PATH. `own`: where its
+/// plugin says that this one is, from the home folder.
+pub fn usual_folders<'a>(
+    own: impl IntoIterator<Item = &'a String>,
+) -> impl Iterator<Item = PathBuf> {
     let home = paths::home();
-    let own = plugins::all();
-    let own = own.iter().flat_map(|app| &app.program.folders).map(|dir| home.join(dir));
-    let own: Vec<PathBuf> = own.collect();
+    let own: Vec<PathBuf> = own.into_iter().map(|dir| home.join(dir)).collect();
     let extra = EXTRA.iter().map(move |dir| home.join(dir)).chain(own);
     #[cfg(unix)]
     let system = SYSTEM.iter().map(PathBuf::from);
