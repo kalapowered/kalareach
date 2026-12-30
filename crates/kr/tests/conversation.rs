@@ -1974,7 +1974,10 @@ async fn a_yes_is_only_for_what_was_shown() {
     // A program that is taken for Claude Code by its name, and that asks to change the file.
     let claude = machine.home.join("claude");
     let script = r#"#!/usr/bin/env python3
-import json, os, subprocess
+import json, os, subprocess, sys
+# Started once more for the list of its commands.
+if len(sys.argv) > 1:
+    sys.exit()
 home = os.environ["HOME"]
 event = {"hook_event_name": "PermissionRequest", "session_id": "a", "cwd": home + "/work",
          "tool_name": "Edit", "permission_mode": "default",
