@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! Runs the hostile plugin (`plugins/hostile`) for the tests here, with a host that notes all that
+//! Runs the hostile plugin (`hostile`, beside this folder) for the tests here, with a host that notes all that
 //! it hears.
 
 #![allow(dead_code)]
@@ -21,14 +21,14 @@ const LONG: Duration = Duration::from_secs(60);
 pub fn module() -> &'static [u8] {
     static BUILT: OnceLock<Vec<u8>> = OnceLock::new();
     BUILT.get_or_init(|| {
-        let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hostile");
         // A folder of its own: the lock on the other one is held while the tests run.
-        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plugins");
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hostile");
         let build = Command::new(env!("CARGO"))
-            .args(["build", "--release", "--locked", "--quiet", "-p", "hostile"])
+            .args(["build", "--release", "--locked", "--quiet"])
             .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
             .arg(&target)
-            .current_dir(plugins)
+            .current_dir(source)
             .status();
         assert!(build.unwrap().success(), "the hostile plugin can't be built");
         std::fs::read(target.join("wasm32-unknown-unknown/release/hostile.wasm")).unwrap()

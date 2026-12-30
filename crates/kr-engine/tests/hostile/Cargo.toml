@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# A module for the tests of the engine. It is built for another target than the rest, so it is a
+# workspace of its own.
+[package]
+name = "hostile"
+description = "A plugin that does what no plugin should"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license-file = "../../../../LICENSE"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+kr-plugin-api = { path = "../../../../plugins/api" }
+
+[workspace]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# As the plugins are built, but faster to build.
+[profile.release]
+opt-level = "s"
+panic = "abort"
+strip = "symbols"
