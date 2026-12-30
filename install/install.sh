@@ -77,7 +77,7 @@ install_kalareach() {
     command -v gzip >/dev/null 2>&1 || stop "Install gzip and run this again."
 
     # Beside where it ends up: /tmp may not let programs run.
-    work=$(mktemp -d "$HOME/.kalareach-install.XXXXXX") || stop "Couldn't write to $HOME."
+    work=$(mktemp -d "$HOME/.kalareach-install.XXXXXX" 2>/dev/null) || failed "Couldn't write to $HOME."
     trap 'rm -rf "$work"' EXIT
     trap 'exit 130' HUP INT TERM
 
@@ -87,7 +87,7 @@ install_kalareach() {
     if ! fetch "$downloads/$channel.txt" "$work/list" 2>/dev/null; then
         channel='test'
         fetch "$downloads/test.txt" "$work/list" ||
-            stop "Couldn't reach $downloads. Check the internet connection and run this again."
+            failed "Couldn't reach $downloads. Check the internet connection and run this again."
     fi
     # Each line of the list: file name, checksum, place. Read them apart: zsh doesn't split words.
     line=$(grep "^$name " "$work/list") || stop "There is no version for this computer yet."
@@ -96,10 +96,10 @@ $line
 EOF
 
     echo "Downloading KalaReach..."
-    fetch "$downloads/$place" "$work/kr.gz" || stop "The download broke off. Run this again."
+    fetch "$downloads/$place" "$work/kr.gz" || failed "The download broke off. Run this again."
     sum=$(hash_of "$work/kr.gz")
     [ "${sum%% *}" = "$checksum" ] || stop "The download arrived damaged. Run this again."
-    gzip -dc "$work/kr.gz" >"$work/kr" || stop "Couldn't unpack it. Is the disk full?"
+    gzip -dc "$work/kr.gz" >"$work/kr" || failed "Couldn't unpack it. Run this again."
     chmod 755 "$work/kr"
 
     if [ "$channel" = test ]; then
@@ -112,6 +112,18 @@ EOF
     fi
     # Our parent is the shell that the person is in: setup says what to type in it.
     KR_FROM=$PPID "$work/kr" setup "$@" </dev/null
+}
+
+# A full disk fails a download the way a broken network does, so say which it was.
+failed() {
+    # The column before the percentage: a file system's name may have spaces in it.
+    free=$(df -Pk "$HOME" 2>/dev/null |
+        awk 'NR == 2 { for (i = 2; i <= NF; i++) if ($i ~ /%$/) { print $(i - 1); exit } }') || free=
+    case $free in
+        '' | *[!0-9]*) ;;
+        *) [ "$free" -ge 50000 ] || stop "There isn't enough room in $HOME. Free 50 MB and run this again." ;;
+    esac
+    stop "$1"
 }
 
 stop() {

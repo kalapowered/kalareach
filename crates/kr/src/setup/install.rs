@@ -135,18 +135,18 @@ fn place(test: bool, chosen: bool) -> anyhow::Result<String> {
         return Ok(installed.clone());
     }
     let this = std::env::current_exe()?;
-    let program = std::fs::read(&this).context("Couldn't read the program.")?;
+    let program = std::fs::read(&this).context("Couldn't read the program")?;
     let same = std::fs::read(versions::program(VERSION)).ok() == Some(program);
     // What takes over from an installation has to pass the same test as an update first, also
     // where it has the number of what is there.
     if let Some(before) = &before
         && (before != VERSION || !same)
     {
-        update::check(&this, VERSION).with_context(|| format!("You keep version {before}."))?;
+        update::check(&this, VERSION).with_context(|| format!("You keep version {before}"))?;
     }
     // The same program stays as it is: what runs from it starts new sessions with it.
     if !same {
-        versions::add(VERSION, &this).context("Couldn't copy the program.")?;
+        versions::add(VERSION, &this).context("Couldn't copy the program")?;
     }
     state::change(|state| {
         take_channel(state);
@@ -165,7 +165,7 @@ fn place(test: bool, chosen: bool) -> anyhow::Result<String> {
     {
         update::put_on_trial(VERSION, &before)?;
     }
-    versions::point_to(VERSION).context("Couldn't set up the kr command.")?;
+    versions::point_to(VERSION).context("Couldn't set up the kr command")?;
     Ok(VERSION.to_owned())
 }
 

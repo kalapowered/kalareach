@@ -91,7 +91,7 @@ pub fn ensure_main() -> anyhow::Result<()> {
     // The system checks a program that it has not run before, which takes seconds. A copy of our
     // own that started meanwhile would keep the service's one from ever running.
     if !started || !wait(Duration::from_secs(15)) {
-        detach().context("KalaReach didn't start. Restart this computer.")?;
+        detach().context("KalaReach didn't start")?;
         if !wait(Duration::from_secs(5)) {
             bail!("KalaReach didn't start. Restart this computer. Log: {}", log());
         }
