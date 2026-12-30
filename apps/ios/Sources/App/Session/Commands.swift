@@ -50,6 +50,10 @@ final class Commands {
     /// What has a place in the row of buttons. Most aliases are only in the whole list.
     var row: [PaletteEntry] { shown.filter(\.row) }
 
+    /// The Stops that ours stands for while something works. A skill of the person's own that is
+    /// called "stop" is not one of them.
+    var stops: Set<String> { ["\(model.session(ref)?.app ?? "")/stop", "shell/stop", "screen/stop"] }
+
     func run(_ command: PaletteCommand, value: String? = nil) {
         guard onItsWay == nil else { return }
         var front = model.session(ref)?.front ?? model.conversation(ref).session?.front
@@ -125,7 +129,7 @@ final class Commands {
         model.interrupt(ref)
         // The agent's own Stop keeps back what waits. A bare Esc would start it at once.
         let palette = model.core.palette(machine: ref.machine, session: ref.session)
-        guard session.isAgent, let own = palette.first(where: { $0.command.id.hasSuffix("/stop") }) else {
+        guard session.isAgent, let own = palette.first(where: { $0.command.id == "\(session.app ?? "")/stop" }) else {
             model.core.press(
                 machine: ref.machine, session: ref.session, front: session.front,
                 keys: [session.isAgent ? "esc" : "ctrl+c"])
