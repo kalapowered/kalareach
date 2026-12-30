@@ -581,9 +581,10 @@ impl Actor {
                     } else if self.calls.waiting_since().is_none()
                         && received.1.elapsed() >= SILENT
                     {
-                        // From here the rule for a late reply takes over, which asks once more
-                        // before it gives up: a network that is gone for ten seconds drops nothing.
-                        // A computer that started again answers a new connection at once.
+                        // From here a late reply has another connection dialled beside this one, or
+                        // ends this one when another computer answers meanwhile. So a silence of
+                        // about eight seconds moves to a new connection, and what the web door
+                        // carries over this one is cut.
                         let (ping, sent) = self.ping(&mut to).await;
                         if doubt.is_none() {
                             let by = Instant::now() + grace(&connection);
