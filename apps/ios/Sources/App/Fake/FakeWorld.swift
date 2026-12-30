@@ -30,6 +30,16 @@ final class FakeWorld {
         cards = FakeData.scenario(scenario)
         if scenario == "account" { account = FakeData.account }
         if scenario == "new-phone" { account = FakeData.asked }
+        // Another dialog takes the first one's place, perhaps under a finger.
+        if scenario == "dialog-moves" {
+            after(10_000) {
+                self.cards[0].asks[0].what = .inTerminal(
+                    text: "Claude Code asks before it deletes",
+                    rows: ["Delete all build output?", "", "❯ 1. Delete it", "  2. Keep it"],
+                    keys: ["1", "2", "up", "down", "enter", "esc"], seen: 2)
+                self.publish()
+            }
+        }
     }
 
     // MARK: The account

@@ -382,6 +382,21 @@ class Screens: XCTestCase {
             .waitForNonExistence(timeout: 6), "the card stayed")
     }
 
+    /// A finger down on one dialog's button, and another dialog in its place before the lift: the
+    /// second one isn't answered unread.
+    func testDialogThatChangesUnderAFinger() {
+        open("dialog-moves")
+        let first = app.buttons["key-1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertEqual(first.label, "Yes, proceed")
+        // The stand-in computer shows the next dialog ten seconds after the start.
+        first.press(forDuration: 12)
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(app.buttons["key-1"].exists, "the next dialog was answered unread")
+        XCTAssertEqual(app.buttons["key-1"].label, "Delete it")
+        shot("66-dialog-changed-under-a-finger")
+    }
+
     func testDialogOnAWholeScreen() {
         open("dialog-long")
         XCTAssertTrue(app.buttons["key-1"].waitForExistence(timeout: 10))

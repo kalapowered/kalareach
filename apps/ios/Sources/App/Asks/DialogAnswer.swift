@@ -53,15 +53,18 @@ struct DialogAnswer: View {
                 screen(menu: cursorMenu, thirds: 1, id: "ask-rows")
             }
             ForEach(Array(codes.enumerated()), id: \.offset) { codeRow($1) }
+            // Each picture of the screen has buttons of its own: a finger that went down on the one
+            // before doesn't answer this one.
             VStack(spacing: Space.xs) {
                 ForEach(choices, id: \.key) { button($0).disabled(!read) }
                 if !numbered { keypad(others, menu: false) }
             }
+            .id(seen)
             .allowsHitTesting(still)
             if numbered {
                 if more {
                     screen(menu: menuRow.map { ($0, $0) }, thirds: 2, id: "ask-screen")
-                    keypad(others, menu: true).allowsHitTesting(still)
+                    keypad(others, menu: true).id(seen).allowsHitTesting(still)
                 } else {
                     Button("More") { more = true }
                         .buttonStyle(.plainLink)

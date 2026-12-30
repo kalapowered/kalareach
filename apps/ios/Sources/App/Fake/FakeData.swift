@@ -331,7 +331,7 @@ enum FakeData {
             cards[0].sessions[0].state = .working(since: ago(90))
             cards[0].sessions[0].line = "Running the tests"
             cards[0].sessions[0].canQueue = true
-        case "dialog":
+        case "dialog", "dialog-moves":
             cards[0].asks = [trust]
         case "dialog-list":
             cards[0].asks = [list]
