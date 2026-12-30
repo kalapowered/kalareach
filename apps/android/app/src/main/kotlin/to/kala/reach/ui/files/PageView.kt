@@ -88,6 +88,11 @@ internal fun shut(html: String): String {
     return page.substring(0, after) + SHUT + page.substring(after)
 }
 
+/** Data in a script's clothes draws nothing. */
+private val SCRIPT = Regex("<script(?![a-z-])(?![^>]*json)", RegexOption.IGNORE_CASE)
+
+internal fun hasScript(html: String) = SCRIPT.containsMatchIn(html)
+
 @Composable
 fun PageView(html: String) {
     // The page's process was stopped, as to free memory. Left alone, the system ends the app with it.

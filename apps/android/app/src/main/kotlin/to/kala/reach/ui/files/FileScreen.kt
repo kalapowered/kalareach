@@ -80,6 +80,7 @@ import to.kala.reach.R
 import to.kala.reach.design.IconAction
 import to.kala.reach.design.KalaButton
 import to.kala.reach.design.Space
+import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
@@ -226,7 +227,16 @@ fun FileScreen(model: AppModel, machine: String, path: String, name: String, mim
                 else -> {
                     when (val s = shown) {
                         null -> {}
-                        is Shown.Page -> if (source) Lines(remember(s) { s.html.split('\n') }) else PageView(s.html)
+                        is Shown.Page -> if (source) Lines(remember(s) { s.html.split('\n') }) else Column {
+                            if (remember(s) { hasScript(s.html) }) {
+                                // Else there is an empty place where the script draws, and nobody knows why.
+                                Row(Modifier.padding(start = Space.page, end = Space.xs), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(stringResource(R.string.script_not_run), Modifier.weight(1f), style = Type.footnote, color = p.inkSecond)
+                                    TextAction(stringResource(R.string.open_with), { openWith(context, model, local, type) })
+                                }
+                            }
+                            Box(Modifier.weight(1f)) { PageView(s.html) }
+                        }
                         is Shown.Picture -> Picture(s.file, name)
                         is Shown.Lines -> Lines(s.lines)
                         is Shown.Pdf -> Pages(s.file, name)
