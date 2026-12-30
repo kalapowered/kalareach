@@ -276,7 +276,9 @@ class ConversationStore(
     val canSend: Boolean
         get() {
             val words = if (asTyped) draft.isNotEmpty() else draft.isNotBlank()
-            return !uploading && naming == 0 && (words || files.any(::goes))
+            // A message doesn't leave naming a file that didn't arrive.
+            val missing = files.any { it.state is PendingFile.State.Failed && "[${it.name}]" in draft }
+            return !uploading && naming == 0 && !missing && (words || files.any(::goes))
         }
 
     /** For what goes on when the screen is gone. */
