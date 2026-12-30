@@ -2,6 +2,7 @@
 
 //! The conversation of one session: items by id, in order, each with a revision.
 
+use crate::agents::SHELL_LINES;
 use kr_wire::{Event, FileRef, Item, What};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -210,6 +211,11 @@ impl Talk {
         }
     }
 
+    /// What the row of this id holds, waiting or held back.
+    pub fn message(&self, id: &str) -> Option<Queued> {
+        self.queued.get(id).cloned()
+    }
+
     pub fn queue(&mut self, id: &str, message: Queued) {
         self.queued.insert(id.to_owned(), message);
     }
@@ -286,9 +292,11 @@ impl Talk {
         }
     }
 
-    /// "Delete" on a held message.
+    /// "Delete" on a held message, and on a line that waits for the shell, which nobody else holds.
     pub fn delete_held(&mut self, session: &str, id: &str) -> Option<Event> {
-        if !self.item(id).is_some_and(is_held) {
+        let shells = self.queued.get(id).is_some_and(|message| message.conversation == SHELL_LINES);
+        let waits = matches!(self.item(id)?.what, What::Said { queued: true, .. });
+        if !(self.item(id).is_some_and(is_held) || shells && waits) {
             return None;
         }
         let text = "A queued message was deleted.".to_owned();

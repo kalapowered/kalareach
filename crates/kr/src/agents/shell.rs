@@ -8,6 +8,8 @@ mod files;
 pub(super) mod links;
 mod palette;
 mod run;
+mod waiting;
+pub use waiting::SHELL_LINES;
 
 use crate::agents::aliases::Alias;
 use crate::agents::{self, NAME_THE_FILE, apps, quoter, screen, to_run, unnamed};
@@ -56,6 +58,10 @@ pub struct Shell {
     unrun: Option<Unrun>,
     /// The shell has drawn a prompt since the last command.
     at_prompt: bool,
+    /// Its line editor reads at that prompt.
+    ready: bool,
+    /// Lines that wait for the prompt while a command runs.
+    waiting: waiting::Waiting,
     /// The program reads what the person types by itself, or the shell has no marks, so the screen
     /// shows.
     live: Option<screen::text::Sender>,
@@ -180,7 +186,7 @@ impl Shell {
             let before = &bytes[next..place(marked.from).max(next)];
             match &marked.mark {
                 Mark::Started { line } => {
-                    (self.unrun, self.at_prompt) = (None, false);
+                    (self.unrun, self.at_prompt, self.ready) = (None, false, false);
                     self.add(cx, before, cols);
                     self.end(cx, None);
                     self.begin(cx, marked.at, line.as_deref(), cols);
@@ -192,7 +198,7 @@ impl Shell {
                     }
                 }
                 Mark::Ended { exit } => {
-                    (self.unrun, self.at_prompt) = (None, false);
+                    (self.unrun, self.at_prompt, self.ready) = (None, false, false);
                     self.add(cx, before, cols);
                     self.marked = true;
                     self.end(cx, *exit);
@@ -223,11 +229,13 @@ impl Shell {
                         }
                     }
                     self.marked = true;
+                    self.ready = false;
+                    self.waiting.typed = None;
                     self.end(cx, None);
                     cx.commands(self.palette(cx));
                 }
                 Mark::Ready => {
-                    self.marked = true;
+                    (self.marked, self.ready) = (true, true);
                     continue;
                 }
                 Mark::Folder(folder) => {
@@ -408,7 +416,10 @@ impl Shell {
         }
         let title = line.unwrap_or("Command").to_owned();
         let agent = is_agent(&title);
-        let mut command = run::Command::new(format!("run-{at}"), title, run::Output::new(cols));
+        // A line that waited stood in the conversation already, and its command takes that place.
+        let waited = self.waiting.typed.take_if(|(_, typed)| *typed == title);
+        let id = waited.map_or_else(|| format!("run-{at}"), |(row, _)| row);
+        let mut command = run::Command::new(id, title, run::Output::new(cols));
         command.agent = agent;
         if !self.folder.is_empty() && self.folder != self.told {
             self.told.clone_from(&self.folder);

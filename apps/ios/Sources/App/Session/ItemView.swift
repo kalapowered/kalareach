@@ -20,8 +20,11 @@ struct ItemView: View {
     var body: some View {
         switch item.what {
         case .said(let text, let files, let queued, let held):
-            if held {
-                HeldView(text: text, files: files.map(\.name), item: item.id, store: store, front: session?.front)
+            // A shell's line that waits is kept by the computer too, so it can be taken back.
+            if held || queued && session?.kind == .shell {
+                HeldView(
+                    text: text, files: files.map(\.name), item: item.id, store: store, front: session?.front,
+                    waits: !held)
             } else {
                 SaidBubble(text: text, files: files.map(\.name), note: queued ? queuedNote : nil, outlined: queued)
             }
@@ -200,32 +203,36 @@ struct SendingView: View {
     }
 }
 
-/// A message that was waiting when the agent was stopped: the computer keeps it until the person says.
+/// A message that the computer keeps: one that was waiting when the agent was stopped, until the person says, or a
+/// line that waits for the shell's command to end.
 private struct HeldView: View {
     let text: String
     let files: [String]
     let item: String
     let store: ConversationStore
     let front: UInt64?
+    let waits: Bool
 
     @Environment(AppModel.self) private var model
     @State private var deleting = false
 
     var body: some View {
         VStack(alignment: .trailing, spacing: Space.xxs) {
-            SaidBubble(text: text, files: files, outlined: true, unsent: true)
+            SaidBubble(text: text, files: files, outlined: true, unsent: !waits)
             HStack(spacing: Space.m) {
-                Text("Not sent").font(Type.small).foregroundStyle(.inkThird)
+                Text(waits ? "Waits for the command that runs" : "Not sent").font(Type.small).foregroundStyle(.inkThird)
                 Group {
-                    Button { run("held/send") } label: { Text("Send").frame(minHeight: 44) }
-                        .accessibilityIdentifier("held-send")
+                    if !waits {
+                        Button { run("held/send") } label: { Text("Send").frame(minHeight: 44) }
+                            .accessibilityIdentifier("held-send")
+                    }
                     // The words go with it, so it asks first.
                     Button { deleting = true } label: { Text("Delete").frame(minHeight: 44) }
                         .accessibilityIdentifier("held-delete")
                         .confirmationDialog("Delete this message?", isPresented: $deleting, titleVisibility: .visible) {
                             Button("Delete message", role: .destructive) { run("held/delete") }
                         } message: {
-                            Text("It wasn't sent, and its words can't be brought back.")
+                            Text(waits ? "It won't run." : "It wasn't sent, and its words can't be brought back.")
                         }
                 }
                 .underMessage()

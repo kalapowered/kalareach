@@ -1431,6 +1431,15 @@ impl Shell {
         wait("no card", || self.card().is_none().then_some(())).await;
     }
 
+    /// Presses the button of a row, as under a message that waits.
+    async fn row(&self, command: &str, item: &str) {
+        let front = self.now().front;
+        let (machine, session) = (self.machine.clone(), self.session.clone());
+        let (command, item) = (command.to_owned(), Some(item.to_owned()));
+        let ran = self.core.run(machine, session, front, command, item).await;
+        ran.expect("the button");
+    }
+
     async fn tap(&self, card: &Card, key: &str) {
         let answer = Answer::Key { key: key.to_owned(), seen: card.seen };
         let tap = self.core.answer(self.machine.clone(), card.ask.clone(), answer);
@@ -1792,4 +1801,89 @@ input()
         assert_eq!(asks(), Some(Vec::new()), "round {n}");
         costs("euros");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_waits_for_the_command_that_runs() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let said = |text: &str| {
+        shell.items().into_iter().rev().find_map(|item| match item.what {
+            What::Said { text: found, queued, held, .. } if found == text => {
+                Some((item.id, queued, held))
+            }
+            _ => None,
+        })
+    };
+    let working = |line: &str| {
+        let now = shell.now();
+        (matches!(now.state, SessionState::Working { .. }) && now.line == line).then_some(())
+    };
+
+    // Two lines while a command runs that reads nothing: both wait, and then run in their order.
+    shell.say("sleep 7", Vec::new());
+    wait("sleep runs", || working("sleep 7")).await;
+    shell.say("echo first-$((1+1))", Vec::new());
+    shell.say("echo second", Vec::new());
+    wait("they wait", || {
+        let both = [said("echo first-$((1+1))")?, said("echo second")?];
+        both.iter().all(|(_, queued, held)| *queued && !held).then_some(())
+    })
+    .await;
+    let first = shell.done("echo first-$((1+1))").await;
+    assert_eq!(first.output.trim(), "first-2");
+    let second = shell.done("echo second").await;
+    assert_eq!(second.output.trim(), "second");
+    // The command took the place of the row that waited.
+    assert!(first.id.starts_with("line-") && second.id.starts_with("line-"), "{}", first.id);
+    let titles: Vec<String> = shell
+        .items()
+        .into_iter()
+        .filter_map(|item| match item.what {
+            What::Ran { title, .. } => Some((item.place, title)),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeMap<_, _>>()
+        .into_values()
+        .collect();
+    assert_eq!(titles, ["sleep 7", "echo first-$((1+1))", "echo second"]);
+    shell.over("echo second").await;
+
+    // A program that reads, also a little later, gets the line itself.
+    let line = r#"bash -c 'sleep 1; read -p "Name: " x; echo got-$x'"#;
+    shell.say(line, Vec::new());
+    wait("it runs", || working(line)).await;
+    shell.say("kala", Vec::new());
+    let done = shell.done(line).await;
+    assert!(done.output.contains("got-kala"), "{}", done.output);
+    // It was slow to read it, so a row may stand, but nothing waits.
+    wait("nothing waits", || said("kala").is_none_or(|row| !row.1).then_some(())).await;
+    shell.over("bash -c 'sleep").await;
+
+    // Stop holds what waits: nothing of it runs until the person says so.
+    shell.say("sleep 30", Vec::new());
+    wait("sleep runs", || working("sleep 30")).await;
+    shell.say("echo held-$((2+2))", Vec::new());
+    shell.say("echo dropped", Vec::new());
+    wait("they wait", || said("echo dropped").filter(|row| row.1)).await;
+    shell.press("ctrl+c");
+    let held = wait("held", || said("echo held-$((2+2))").filter(|row| row.2)).await;
+    let dropped = wait("held", || said("echo dropped").filter(|row| row.2)).await;
+    shell.over("sleep 30").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let ran = |title: &str| {
+        shell
+            .items()
+            .iter()
+            .any(|item| matches!(&item.what, What::Ran { title: t, .. } if t == title))
+    };
+    assert!(!ran("echo held-$((2+2))") && !ran("echo dropped"), "a held line ran");
+    shell.row("held/delete", &dropped.0).await;
+    wait("gone", || said("echo dropped").is_none().then_some(())).await;
+    shell.row("held/send", &held.0).await;
+    let done = shell.done("echo held-$((2+2))").await;
+    assert_eq!(done.output.trim(), "held-4");
+    shell.over("echo held-$((2+2))").await;
 }

@@ -70,6 +70,7 @@
     <string name="delete_message">Delete message</string>
     <string name="delete_message_body">It wasn\'t sent, and its words can\'t be brought back.</string>
     <string name="delete_message_title">Delete this message?</string>
+    <string name="delete_waiting_body">It won\'t run.</string>
     <string name="denied">Denied</string>
     <string name="deny">Deny</string>
     <string name="didnt_reach">That didn’t reach %1$s. Open the app to try again.</string>
@@ -193,6 +194,7 @@
     <string name="program_on">%1$s on %2$s</string>
     <string name="program_wants">%1$s wants to %2$s</string>
     <string name="queued">Queued</string>
+    <string name="waits_for_command">Waits for the command that runs</string>
     <string name="reconnecting">Reconnecting</string>
     <string name="reload">Reload</string>
     <string name="remove">Remove</string>

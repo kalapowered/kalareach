@@ -70,11 +70,13 @@ pub enum Typed {
 /// A connection to one holder. Clones share it.
 ///
 /// Input and news go over one connection. Questions go over a second one, so that they are answered
-/// while the news wait to be read, and while a program doesn't read its input.
+/// while the news wait to be read, and while a program doesn't read its input. Typing for one
+/// program, which is answered once it has read, goes over a third, so that no question waits for it.
 #[derive(Clone)]
 pub struct Client {
     typing: mpsc::Sender<Vec<u8>>,
     calls: mpsc::Sender<Call>,
+    reads: mpsc::Sender<Call>,
     instance: u64,
 }
 
@@ -101,14 +103,16 @@ impl Client {
         let (news, hear) = mpsc::channel(64);
         let (typing, typed) = mpsc::channel(64);
         let (calls, called) = mpsc::channel(16);
+        let (reads, read_calls) = mpsc::channel(16);
         let (listening, listened) = oneshot::channel();
         tokio::spawn(async move {
             listen(read, news).await;
             drop(listening);
         });
         tokio::spawn(write_all(write, typed, listened));
-        tokio::spawn(answer(session.to_owned(), screen.id, called));
-        Ok((Client { typing, calls, instance: welcome.instance }, hear))
+        tokio::spawn(answer(session.to_owned(), screen.id.clone(), called));
+        tokio::spawn(answer(session.to_owned(), screen.id, read_calls));
+        Ok((Client { typing, calls, reads, instance: welcome.instance }, hear))
     }
 
     pub async fn info(&self) -> Result<Info, Closed> {
@@ -138,7 +142,7 @@ impl Client {
 
     async fn typed_for(&self, op: &str, program: u32, bytes: &[u8]) -> Result<Typed, Closed> {
         let request = Request { program: Some(program), ..Request::op(0, op) };
-        let (reply, _) = self.call(request, bytes.to_vec()).await?;
+        let (reply, _) = Self::over(&self.reads, request, bytes.to_vec()).await?;
         Ok(match reply.error.as_deref() {
             None => Typed::Read,
             Some("unsupported") => Typed::Unknown,
@@ -178,8 +182,16 @@ impl Client {
     }
 
     async fn call(&self, request: Request, blob: Vec<u8>) -> Result<(Box<Reply>, Vec<u8>), Closed> {
+        Self::over(&self.calls, request, blob).await
+    }
+
+    async fn over(
+        connection: &mpsc::Sender<Call>,
+        request: Request,
+        blob: Vec<u8>,
+    ) -> Result<(Box<Reply>, Vec<u8>), Closed> {
         let (answer, reply) = oneshot::channel();
-        self.calls.send(Call { request, blob, answer }).await.map_err(|_| Closed)?;
+        connection.send(Call { request, blob, answer }).await.map_err(|_| Closed)?;
         reply.await.map_err(|_| Closed)
     }
 }

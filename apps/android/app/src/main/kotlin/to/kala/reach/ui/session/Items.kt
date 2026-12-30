@@ -169,7 +169,10 @@ fun ItemView(
     val open: (String) -> Unit = { url -> openLink(model, store.ref, url, from) }
     Box(Modifier.fillMaxWidth().padding(horizontal = Space.page)) {
         when (val what = item.what) {
-            is What.Said -> if (what.held) Held(model, store, item.id, what.text, what.files) else {
+            // A shell's line that waits is kept by the computer too, so it can be taken back.
+            is What.Said -> if (what.held || what.queued && shell) {
+                Held(model, store, item.id, what.text, what.files, waits = !what.held)
+            } else {
                 Said(model, store.ref, what.text, what.files, if (what.queued) stringResource(R.string.queued) else null)
             }
             is What.Wrote -> Column {
@@ -285,16 +288,26 @@ private fun Said(model: AppModel, ref: SessionRef, text: String, files: List<Fil
     }
 }
 
-/** A message that waited when the agent was stopped: it goes only if the person says so. */
+/**
+ * A message that the computer keeps: one that waited when the agent was stopped, which goes only if the
+ * person says so, or a line that [waits] for the shell's command to end.
+ */
 @Composable
-private fun Held(model: AppModel, store: ConversationStore, item: String, text: String, files: List<FileRef>) {
+private fun Held(
+    model: AppModel,
+    store: ConversationStore,
+    item: String,
+    text: String,
+    files: List<FileRef>,
+    waits: Boolean,
+) {
     val ready = store.session?.front != null && item !in store.pressing
     fun press(command: String) = store.press(command, item) { model.problem = model.words(it) }
     val send = stringResource(R.string.send_this_message)
     val delete = stringResource(R.string.delete_this_message)
     var deleting by remember(item) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().testTag("held-$item"), horizontalAlignment = Alignment.End) {
-        Said(model, store.ref, text, files, stringResource(R.string.not_sent))
+        Said(model, store.ref, text, files, stringResource(if (waits) R.string.waits_for_command else R.string.not_sent))
         // By the program in front: a button that is being touched is for that one.
         key(store.session?.front) {
             Row {
@@ -302,10 +315,12 @@ private fun Held(model: AppModel, store: ConversationStore, item: String, text: 
                     stringResource(R.string.delete), { deleting = true },
                     Modifier.semantics { contentDescription = delete }, color = kala.inkSecond, enabled = ready,
                 )
-                TextAction(
-                    stringResource(R.string.send), { press("held/send") },
-                    Modifier.semantics { contentDescription = send }, enabled = ready,
-                )
+                if (!waits) {
+                    TextAction(
+                        stringResource(R.string.send), { press("held/send") },
+                        Modifier.semantics { contentDescription = send }, enabled = ready,
+                    )
+                }
             }
         }
     }
@@ -313,7 +328,7 @@ private fun Held(model: AppModel, store: ConversationStore, item: String, text: 
     if (deleting) {
         Confirm(
             stringResource(R.string.delete_message_title),
-            stringResource(R.string.delete_message_body),
+            stringResource(if (waits) R.string.delete_waiting_body else R.string.delete_message_body),
             stringResource(R.string.delete_message),
             onDismiss = { deleting = false },
         ) { press("held/delete") }

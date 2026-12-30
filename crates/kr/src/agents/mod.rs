@@ -29,7 +29,7 @@ pub use claude::Claude;
 pub use codex::Codex;
 pub use opencode::OpenCode;
 pub use screen::Screen;
-pub use shell::Shell;
+pub use shell::{SHELL_LINES, Shell};
 pub use typing::{
     NAME_THE_FILE, mention, plain, quoter, to_run, type_in, type_to, typed, unnamed, with_files,
 };
@@ -120,6 +120,12 @@ impl Front {
     pub fn taken_over(&mut self) {
         if let Front::Shell(shell) = self {
             shell.taken_over();
+        }
+    }
+
+    pub fn hold_waiting(&mut self, cx: &Cx) {
+        if let Front::Shell(shell) = self {
+            shell.hold_waiting(cx);
         }
     }
 

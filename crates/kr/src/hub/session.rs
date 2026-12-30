@@ -100,6 +100,13 @@ pub enum Mail {
     Close {
         done: Done,
     },
+    /// What became of a line that is typed into the program in front while a command runs. `read`
+    /// is nothing while that has neither read it nor left it.
+    Tried {
+        front: u64,
+        taken_back: u64,
+        read: Option<bool>,
+    },
     /// Save now, the main process is about to end.
     Save(oneshot::Sender<()>),
 }
@@ -273,7 +280,8 @@ impl Cx {
 
     /// The messages whose rows say that they wait their turn in this conversation.
     pub fn queued(&self, conversation: &str) -> Vec<String> {
-        let queued = self.hub.talk(&self.session, |talk| (talk.queued(conversation), None));
+        // Only a look: the session's task asks at every turn, and `talk` would wake it for that.
+        let queued = self.hub.live(&self.session, |live| live.talk.queued(conversation));
         queued.unwrap_or_default()
     }
 
@@ -420,6 +428,18 @@ impl Cx {
             Some(program) => self.type_to(program, bytes).await,
             None => self.hold.type_in(bytes).await.map(|()| true),
         }
+    }
+
+    /// Tells the task that follows the session.
+    pub async fn mail(&self, mail: Mail) {
+        if let Some(sender) = self.hub.mail_of(&self.session) {
+            let _ = sender.send(mail).await;
+        }
+    }
+
+    /// The message of a phone's that the row of this id holds, waiting or held back.
+    pub fn waiting(&self, id: &str) -> Option<Queued> {
+        self.hub.live(&self.session, |live| live.talk.message(id)).flatten()
     }
 
     /// Whether the terminal keeps what is typed until a line ends. Also true where no look can be
@@ -670,8 +690,12 @@ impl Task {
             // As may another question, with nothing new printed.
             self.waits.printed();
         }
+        // A line that waited when the main process stopped may have been typed by then. Only the
+        // person knows whether to send it.
+        self.shell.hold_waiting(&self.cx);
         self.describe();
         loop {
+            self.type_waiting();
             tokio::select! {
                 news = self.news.recv() => match news {
                     Some(News::Output { offset, bytes }) => {
@@ -816,6 +840,8 @@ impl Task {
         if std::mem::replace(&mut command.interactive, true) {
             return;
         }
+        // It reads for itself, and what waits for the prompt was not written for it.
+        self.shell.hold_waiting(&self.cx);
         self.shell.open(&self.cx);
         // An agent's own module says when it works.
         if !self.is_agent() {
@@ -994,6 +1020,7 @@ impl Task {
         self.desk = desk;
         if typed {
             self.answered_here();
+            self.shell.hold_waiting(&self.cx);
             self.shell.taken_over();
             self.waits.overtaken();
         }
@@ -1559,6 +1586,11 @@ impl Task {
         let cx = self.cx.clone();
         // Whoever asked may be gone, and that is fine.
         match mail {
+            Mail::Tried { front, taken_back, read } => {
+                if let Front::Shell(shell) = &mut self.shell {
+                    shell.tried(&cx, front, taken_back, read);
+                }
+            }
             Mail::ToFront { front, by, act, done } => self.act(front, by, act, done).await,
             Mail::Enter { program, words, done } => {
                 let in_front = self.program.as_ref().is_some_and(|front| front.pid == program);
@@ -1647,6 +1679,18 @@ impl Task {
             let _ = done.send(crate::link::too_late());
             return;
         }
+        // A line that waits for the shell reaches no program now: it goes back to waiting.
+        if let Act::Run { command, value: Some(id) } = &act
+            && command == "held/send"
+            && self.cx.waiting(id).is_some_and(|line| line.conversation == agents::SHELL_LINES)
+        {
+            let got = match self.cx.claim(id, agents::SHELL_LINES) {
+                Ok(_) => Got::Done,
+                Err(why) => why,
+            };
+            let _ = done.send(got);
+            return;
+        }
         // Deleting a held message reaches no program, whatever is in front by now.
         if let Act::Run { command, value } = &act
             && command == "held/delete"
@@ -1699,7 +1743,13 @@ impl Task {
                 .command
                 .as_ref()
                 .is_some_and(|line| (line.front..=self.number).contains(&front));
-        if !stops_line && (front != number || gone || taken) {
+        // A line for the command that runs is for that command line, also when another of its
+        // programs is in front by now: then it waits for the prompt, and no program gets it.
+        let line = self.command.as_ref().filter(|line| self.over.is_none() && !line.interactive);
+        let for_line = matches!(act, Act::Say { .. })
+            && line.is_some_and(|line| (line.front..=self.number).contains(&front));
+        let current = front == number && !gone && !taken;
+        if !stops_line && !for_line && !current {
             let _ = done.send(agents::no(
                 Why::NotNow,
                 "The program changed before this arrived, so nothing was done.",
@@ -1723,9 +1773,15 @@ impl Task {
             let _ = done.send(agents::no(Why::NotNow, text));
             return;
         }
+        // A line while a question is up may answer it.
+        let asked = self.waits.up();
         if matches!(act, Act::Say { .. } | Act::Run { .. } | Act::Press { .. }) {
             self.waits.overtaken();
             self.cx.hub.typed_on_a_phone(&self.cx.session);
+        }
+        // Whoever stops the command doesn't mean what waits for its end to run.
+        if ctrl_c {
+            self.shell.hold_waiting(&self.cx);
         }
         // Words for the conversation are kept there, and these might be the password: an app from
         // before the password line sends it this way, and so does one that hasn't heard of the
@@ -1760,6 +1816,15 @@ impl Task {
             return;
         }
         let mut cx = self.cx.clone();
+        if for_line
+            && let Act::Say { text, files, .. } = &act
+            && let Front::Shell(shell) = &mut self.shell
+        {
+            let program = self.program.as_ref().map_or(self.shell_pid, |program| program.pid);
+            let to = (current && program != 0).then_some(program);
+            shell.say_later(&cx, self.number, to, asked, text, files, done);
+            return;
+        }
         cx.to = self.program.as_ref().filter(|_| !stops_line).map(|program| program.pid);
         let module = self.over.as_mut().unwrap_or(&mut self.shell);
         let got = match act {
@@ -1783,6 +1848,18 @@ impl Task {
         };
         // Whoever asked may be gone, and that is fine.
         let _ = done.send(got);
+    }
+
+    /// Types a line that waits, once the shell is at its prompt with nothing in front of it.
+    fn type_waiting(&mut self) {
+        if self.command.is_none()
+            && self.over.is_none()
+            && self.question.open().is_none()
+            && !self.view.full_screen()
+            && let Front::Shell(shell) = &mut self.shell
+        {
+            shell.type_waiting(&self.cx, self.shell_pid);
+        }
     }
 
     async fn press(&mut self, cx: &Cx, keys: &[String]) -> Got {
