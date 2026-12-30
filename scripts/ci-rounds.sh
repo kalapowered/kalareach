@@ -43,7 +43,7 @@ if [ -x "$opencode" ]; then
     play opencode env PATH="$(dirname "$(realpath "$opencode")"):$PATH" \
         KR_ROUND_OPENCODE_PROVIDERS="$work/providers.json" \
         python3 scripts/opencode-round.py "$kr" --model test/asks --only \
-        talk,thinks,told,phone_allows,phone_denies,desk_allows,desk_shell,question,own_words,files,made,queue,queue_while_asked,stop,held,interrupt_compact,model,dialog,restart_while_asked,new_and_resume,server_dies,quit,plain,left_from_phone,started_from_phone,killed,long_one,computer_restarts
+        talk,thinks,told,phone_allows,phone_denies,desk_allows,desk_shell,question,own_words,files,made,queue,queue_while_asked,stop,held,interrupt_compact,model,dialog,restart_while_asked,new_and_resume,server_dies,quit,plain,left_from_phone,started_from_phone,killed,long_one,early_words,computer_restarts
 fi
 
 play codex env PATH="$work/bin:$PATH" KR_ROUND_CODEX_PROVIDER="$work/provider.toml" \
