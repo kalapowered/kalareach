@@ -40,6 +40,8 @@ class HeldMessageTest {
             screen.waitUntilExactlyOneExists(hasText("Also bump the version in the changelog."), 5_000)
 
             button("item-7", "Delete this message").performClick()
+            screen.waitUntilExactlyOneExists(hasText("Delete this message?"), 5_000)
+            screen.onNode(hasText("Delete message")).performClick()
             screen.waitUntilDoesNotExist(hasText("And tag the release."), 5_000)
         }
     }

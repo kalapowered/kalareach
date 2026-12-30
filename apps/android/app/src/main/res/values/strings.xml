@@ -65,6 +65,9 @@
     <string name="copy">Copy</string>
     <string name="created">Created</string>
     <string name="delete">Delete</string>
+    <string name="delete_message">Delete message</string>
+    <string name="delete_message_body">It wasn\'t sent, and its words can\'t be brought back.</string>
+    <string name="delete_message_title">Delete this message?</string>
     <string name="denied">Denied</string>
     <string name="deny">Deny</string>
     <string name="didnt_reach">That didn’t reach %1$s. Open the app to try again.</string>

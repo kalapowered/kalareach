@@ -87,6 +87,7 @@ import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
 import to.kala.reach.model.isAgent
 import to.kala.reach.model.troubleWords
+import to.kala.reach.ui.Confirm
 import to.kala.reach.ui.asks.PLAN
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
@@ -292,13 +293,14 @@ private fun Held(model: AppModel, store: ConversationStore, item: String, text: 
     fun press(command: String) = store.press(command, item) { model.problem = model.words(it) }
     val send = stringResource(R.string.send_this_message)
     val delete = stringResource(R.string.delete_this_message)
+    var deleting by remember(item) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().testTag("held-$item"), horizontalAlignment = Alignment.End) {
         Said(model, store.ref, text, files, stringResource(R.string.not_sent))
         // By the program in front: a button that is being touched is for that one.
         key(store.session?.front) {
             Row {
                 TextAction(
-                    stringResource(R.string.delete), { press("held/delete") },
+                    stringResource(R.string.delete), { deleting = true },
                     Modifier.semantics { contentDescription = delete }, color = kala.inkSecond, enabled = ready,
                 )
                 TextAction(
@@ -307,6 +309,15 @@ private fun Held(model: AppModel, store: ConversationStore, item: String, text: 
                 )
             }
         }
+    }
+    // The words go with it, so it asks first.
+    if (deleting) {
+        Confirm(
+            stringResource(R.string.delete_message_title),
+            stringResource(R.string.delete_message_body),
+            stringResource(R.string.delete_message),
+            onDismiss = { deleting = false },
+        ) { press("held/delete") }
     }
 }
 
