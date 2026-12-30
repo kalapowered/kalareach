@@ -105,7 +105,8 @@ fun ScreenPane(
     // No picture of the program, or an old one: what is typed or confirmed now would go to something
     // that nobody can see. A screen that stays empty on a computer that is reached is what it shows.
     val connected = model.card(store.ref.machine)?.link == MachineLink.Connected
-    val empty = screen == null || screen.cursor == null && screen.rows.all { it.isBlank() }
+    // A line of the program's own, such as "Write to File:", is a picture too.
+    val empty = screen == null || screen.cursor == null && (screen.rows + screen.status).all { it.isBlank() }
     var stayedEmpty by remember(front, empty, connected) { mutableStateOf(false) }
     LaunchedEffect(front, empty, connected) {
         if (empty && connected) {

@@ -77,7 +77,10 @@ struct ConversationPane: View {
     /// The number of the program whose screen has nothing on it yet, on a computer that is reached.
     private var drawingNothing: UInt64? {
         guard let session, session.kind == .screen, store.link == .connected else { return nil }
-        let drawn = store.screen.map { $0.cursor != nil || $0.rows.contains { !$0.allSatisfy(\.isWhitespace) } }
+        // A line of the program's own, such as "Write to File:", is a picture too.
+        let drawn = store.screen.map { screen in
+            screen.cursor != nil || (screen.rows + [screen.status]).contains { !$0.allSatisfy(\.isWhitespace) }
+        }
         return drawn == true ? nil : session.front
     }
 

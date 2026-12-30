@@ -56,6 +56,22 @@ extension Real {
         shot("s26-kept-back")
     }
 
+    /// A line of the program's own is a picture: an empty file in nano that asks where to write it
+    /// has nothing else to show, and takes the name at once.
+    func testAQuestionInTheStatusLineIsAPicture() throws {
+        _ = try desk()
+        say("nano")
+        XCTAssertTrue(element("command-nano/save").waitForExistence(timeout: 20), "no nano")
+        tap("command-nano/save")
+        Thread.sleep(forTimeInterval: 2)
+        let waiting = app.textViews.matching(NSPredicate(format: "label == 'Waiting for the screen'")).firstMatch
+        XCTAssertFalse(waiting.exists, "the bar waits although the question shows")
+        tap("message-field")
+        app.typeText("asked.txt")
+        XCTAssertTrue(element("send").isEnabled)
+        shot("s27-asked")
+    }
+
     /// What didn't get through says so, a photo stays where nothing would take it and goes to an
     /// agent as its path, and a menu is answered with its keys. The folder also holds `menu.py`, an
     /// arrow-key menu, and `echoagent`, which a plugin file calls an agent.
