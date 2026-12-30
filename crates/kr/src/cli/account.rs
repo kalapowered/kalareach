@@ -38,7 +38,7 @@ fn signed_in(email: Option<String>, setup: bool) -> anyhow::Result<bool> {
         return Ok(true);
     }
     let question = if setup {
-        "\nSign in with your email address, so that your phone finds this computer by itself.\n\
+        "\nSign in with your email address, so that your phone finds this computer.\n\
          Your address, or just Enter to skip: "
     } else {
         "Your email address: "
@@ -87,8 +87,8 @@ fn signed_in(email: Option<String>, setup: bool) -> anyhow::Result<bool> {
             _ => anyhow::bail!("This version of kr can't read the answer."),
         }
     }
-    println!("Signed in. Your phone can find this computer now: sign in there with the same");
-    println!("address and tap Add.");
+    // What to do on the phone stands below the code that comes next.
+    println!("Signed in.");
     Ok(true)
 }
 

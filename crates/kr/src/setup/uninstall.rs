@@ -113,8 +113,8 @@ fn confirmed(hidden: usize) -> bool {
     }
     let ends = match hidden {
         0 => String::new(),
-        1 => " One session without a window ends.".to_owned(),
-        _ => format!(" {hidden} sessions without a window end."),
+        1 => "\nOne session without a window ends.".to_owned(),
+        _ => format!("\n{hidden} sessions without a window end."),
     };
     print!("Remove KalaReach from this computer? Your phones can't connect any more.{ends} [y/N] ");
     let _ = std::io::stdout().flush();
