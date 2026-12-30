@@ -59,8 +59,9 @@ impl Alias {
     /// It starts this agent, and a conversation can be opened with it: it says nothing to the agent
     /// and picks no conversation of its own. One that is cut short may have more.
     pub fn only_starts(&self, app: &str) -> bool {
-        // More than one command, or words that only a shell takes apart.
-        if self.means.contains(['"', '\'', ';', '&', '|', '…']) {
+        // One that goes to a folder named after the agent, runs more than one command, or has words
+        // that only a shell takes apart.
+        if !self.agent || self.means.contains(['"', '\'', ';', '&', '|', '…']) {
             return false;
         }
         let name = |word: &str| word.rsplit('/').next().unwrap_or_default().to_owned();
@@ -379,6 +380,9 @@ mod tests {
         ] {
             assert!(!only_starts(app, more), "{more}");
         }
+        let zsh = "proj\0cd ~/work/claude-app\0clc\0claude --verbose\0";
+        let start = read("zsh", zsh, "").into_iter().filter(|alias| alias.only_starts("claude"));
+        assert_eq!(start.map(|alias| alias.name).collect::<Vec<_>>(), ["clc"]);
     }
 
     #[test]
