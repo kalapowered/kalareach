@@ -42,6 +42,13 @@ object Notifications {
     @Volatile
     var quiet = false
 
+    /**
+     * The machines whose questions the app is showing by itself as they come: one of theirs makes no
+     * sound and no banner of its own over it.
+     */
+    @Volatile
+    var inApp: Set<String> = emptySet()
+
     fun channels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
@@ -162,7 +169,8 @@ object Notifications {
                 putStringSet(key, memory.getStringSet(key, emptySet())!! + push)
             }
         }
-        post(context, id(push), build(context, opened, sealed, push, loud && !again && !quiet).build())
+        val banner = loud && !again && !quiet && !(ask != null && note.machine in inApp)
+        post(context, id(push), build(context, opened, sealed, push, banner).build())
         Log.i("kalareach", "notification shown")
     }
 

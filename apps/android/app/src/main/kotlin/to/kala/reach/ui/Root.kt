@@ -40,6 +40,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -61,6 +62,7 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.KeepDrafts
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
+import to.kala.reach.push.Notifications
 import to.kala.reach.ui.account.AccountScreen
 import to.kala.reach.ui.account.JoinSheet
 import to.kala.reach.ui.asks.NeedsYouHost
@@ -73,6 +75,7 @@ import to.kala.reach.ui.session.SessionScreen
 import to.kala.reach.ui.settings.LicencesScreen
 import to.kala.reach.ui.settings.NotificationOffer
 import to.kala.reach.ui.web.WebAppScreen
+import uniffi.kr_core.MachineLink
 
 private fun enc(s: String) = Uri.encode(s)
 
@@ -128,7 +131,14 @@ fun Root(model: AppModel) {
         // No sheet rises over the keyboard, nor over a file or a page that was opened to be looked at:
         // it comes once that is closed. One that is up stays while its own field is typed into.
         val looking = route.startsWith("file?") || route.startsWith("web/")
-        if (!route.startsWith("pair") && join == null) NeedsYouHost(model, mayRise = !WindowInsets.isImeVisible && !looking)
+        val mayRise = !route.startsWith("pair") && join == null && !WindowInsets.isImeVisible && !looking
+        if (!route.startsWith("pair") && join == null) NeedsYouHost(model, mayRise)
+        // What rises here by itself needs no banner of the system over it.
+        val shown = if (mayRise) model.machines.filter { it.link == MachineLink.Connected }.map { it.machine.id }.toSet() else emptySet()
+        LifecycleResumeEffect(shown) {
+            Notifications.inApp = shown
+            onPauseOrDispose { Notifications.inApp = emptySet() }
+        }
         join?.let { JoinSheet(model, it) }
         model.newSession?.let { NewSessionSheet(model, it) }
         if (model.offerNotifications) NotificationOffer(model)

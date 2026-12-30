@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+package to.kala.reach
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Intent
+import android.os.Build
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Rule
+import org.junit.Test
+import to.kala.reach.model.Prefs
+import to.kala.reach.push.Notifications
+import uniffi.kr_core.OpenedNote
+import uniffi.kr_wire.Note
+import uniffi.kr_wire.NoteWhat
+
+/** What a push puts up while the app is open, on a made-up computer of the debug build. */
+@OptIn(ExperimentalTestApi::class)
+class NoticesTest {
+    @get:Rule val screen = createEmptyComposeRule()
+
+    private val app = ApplicationProvider.getApplicationContext<ReachApp>()
+    private val notices = app.getSystemService(NotificationManager::class.java)
+
+    /** A permission as that computer's push brings it, under a title of its own. */
+    private fun push(machine: String, title: String) {
+        val id = "$title-${System.nanoTime()}"
+        val note = Note(machine, "claude", System.currentTimeMillis().toULong(), title, "Run: make", NoteWhat.Permission(id))
+        Notifications.shows(app, OpenedNote(note, "Studio Mac"), sealed = id, push = id, loud = true, handed = 0)
+    }
+
+    private fun shown(title: String): Notification? = notices.activeNotifications.map { it.notification }
+        .firstOrNull { it.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == title }
+
+    private fun until(there: () -> Boolean) {
+        val until = System.currentTimeMillis() + 5_000
+        while (!there() && System.currentTimeMillis() < until) Thread.sleep(100)
+    }
+
+    private fun open(block: (ActivityScenario<MainActivity>) -> Unit) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation
+                .grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        Prefs(app).apply {
+            askedNotifications = true
+            notifyNeeds = true
+        }
+        notices.cancelAll()
+        ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java).putExtra("fake", "held")).use {
+            screen.waitUntilAtLeastOneExists(hasText("Studio Mac", substring = true), 10_000)
+            screen.waitForIdle()
+            block(it)
+        }
+    }
+
+    @Test
+    fun aQuestionThatComesUpInTheAppMakesNoBannerOfItsOwn() = open { scenario ->
+        push("studio", "while the app is open")
+        until { shown("while the app is open") != null }
+        assertEquals(Notification.GROUP_ALERT_SUMMARY, shown("while the app is open")!!.groupAlertBehavior)
+
+        scenario.moveToState(Lifecycle.State.CREATED)
+        push("studio", "once it is left")
+        until { shown("once it is left") != null }
+        assertNotEquals(Notification.GROUP_ALERT_SUMMARY, shown("once it is left")!!.groupAlertBehavior)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+    }
+}
