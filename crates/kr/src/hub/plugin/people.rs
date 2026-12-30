@@ -132,6 +132,13 @@ impl Follower {
         }
     }
 
+    /// Has the holder keep the session as it is by now. True once it does.
+    pub(super) async fn keeps(&self) -> bool {
+        let (kept, is_kept) = oneshot::channel();
+        self.cx.mail(Mail::Saves(kept)).await;
+        is_kept.await.unwrap_or(false)
+    }
+
     /// Whoever waits for this isn't left without an answer.
     pub(super) fn waits_until(self: &Arc<Self>, id: u64, by: Instant) {
         let follower = Arc::clone(self);

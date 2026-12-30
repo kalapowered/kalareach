@@ -464,43 +464,75 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     shell.say(&format!("long {}", "words ".repeat(1000)), Vec::new());
     shell.wrote("kept the rest").await;
 
-    let card = |not: String| {
-        let shell = &shell;
-        async move {
-            let new = || {
-                shell.questions().into_iter().find_map(|ask| match ask.what {
-                    AskWhat::InTerminal { seen, .. } if ask.id != not => Some((ask.id, seen)),
-                    _ => None,
-                })
-            };
-            wait("the dialog", new).await
-        }
+    let dialogs = || {
+        let asks = shell.questions().into_iter();
+        let dialogs = asks.filter_map(|ask| match ask.what {
+            AskWhat::InTerminal { seen, .. } => Some((ask.id, seen)),
+            _ => None,
+        });
+        dialogs.collect::<Vec<_>>()
+    };
+    let card = async |not: String| {
+        wait("the dialog", || dialogs().into_iter().find(|(id, _)| *id != not)).await
     };
     let press = |id: &str, seen: u64, key: &str| {
         let key = Answer::Key { key: key.to_owned(), seen };
         shell.core.answer(shell.machine.clone(), id.to_owned(), key)
     };
 
-    // The program is slow to draw what comes next. One answer is all that it gets.
+    // The program is slow to draw what comes next. One answer is all that it gets, and what is
+    // pressed on the old card a moment before the next dialog must not be there for that.
+    let next = machine.home.join("work/next");
+    let told = |got: Result<(), Trouble>| got.expect_err("it has its answer").to_string();
+    let press_again = async |id: &str, seen: u64, rounds: usize| {
+        let (again, ()) = tokio::join!(press(id, seen, "1"), async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            std::fs::write(&next, "").unwrap();
+        });
+        let ended = || shell.wrote_count("chose once") + shell.wrote_count("paid");
+        wait("the end", || (ended() == rounds).then_some(())).await;
+        assert_eq!(shell.wrote_count("paid"), 0, "{again:?}");
+        std::fs::remove_file(&next).unwrap();
+        told(again)
+    };
     shell.say("slowly", Vec::new());
-    let (mut id, seen) = card(String::new()).await;
+    let (id, seen) = card(String::new()).await;
     assert!(press(&id, seen, "enter").await.is_err(), "it isn't on the card");
     press(&id, seen, "1").await.unwrap();
     tokio::time::sleep(Duration::from_millis(2300)).await;
-    assert!(press(&id, seen, "1").await.is_err(), "it has its answer");
-    shell.wrote("chose once").await;
+    press_again(&id, seen, 1).await;
+
+    // The same where another main process has the card by then.
+    shell.say("slowly", Vec::new());
+    let (id, seen) = card(id).await;
+    press(&id, seen, "1").await.unwrap();
+    machine.kill();
+    // Once it is there, it says so to somebody who has another picture of it.
+    let there = async {
+        loop {
+            for (id, seen) in dialogs() {
+                if told(press(&id, seen + 1, "1").await).starts_with("The screen changed") {
+                    return (id, seen);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let there = tokio::time::timeout(Duration::from_secs(30), there).await;
+    let (id, seen) = there.expect("the card again");
+    let answered = press_again(&id, seen, 2).await;
+    assert!(answered.starts_with("It was answered just now"), "{answered}");
 
     // The same where the answer is given at the computer.
     shell.say("slowly", Vec::new());
-    let (new, seen) = card(id).await;
-    id = new;
+    let (mut id, seen) = card(id).await;
     let holder = machine.home.join(".kalareach/run/s").join(&shell.session);
     let mut desk = kr_hold::Conn::connect(&holder, "desk", true).unwrap();
     desk.attach(kr_hold::From::Now).unwrap();
     desk.sender().unwrap().input(1, b"\r").unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(press(&id, seen, "1").await.is_err(), "it was answered at the computer");
-    wait("the end", || (shell.wrote_count("chose once") == 2).then_some(())).await;
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    let answered = press_again(&id, seen, 3).await;
+    assert!(answered.starts_with("Somebody typed at the computer"), "{answered}");
     drop(desk);
 
     // Nobody has the session open, as with an answer from a notification, so it is drawn rarely.

@@ -29,6 +29,10 @@ pub struct Left {
     pub started: u64,
     /// The card for a dialog on its screen, by its picture and its id.
     pub card: Option<(u64, String)>,
+    /// How often somebody had typed when that dialog appeared, and whether a phone has answered it.
+    /// Nothing from a version that didn't keep this.
+    #[serde(default)]
+    pub answers: Option<(u64, bool)>,
     /// The plugin's own number for what it saved.
     pub format: u32,
     /// Where its program keeps its files, as a hook said.

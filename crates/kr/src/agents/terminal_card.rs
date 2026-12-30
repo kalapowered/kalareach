@@ -62,17 +62,32 @@ pub struct TerminalCard {
     stopped: bool,
     since: Option<Instant>,
     up: Option<Up>,
-    /// The picture and the id of the card that the main process before this one had up. The same
-    /// screen is the same question to the phones, which have rung for it.
-    known: Option<(u64, String)>,
+    /// The card that the main process before this one had up. The same screen is the same question
+    /// to the phones, which have rung for it.
+    known: Option<Known>,
     /// Whoever knows the program says which keys answer what is on the screen.
     pub given: Vec<String>,
     /// What the person reads in place of the rows, where whoever knows the program says it better.
     pub says: Vec<String>,
     /// The keys that go in for one of `given`, where that isn't the key itself.
     pub types: BTreeMap<String, Vec<String>>,
+    /// How often somebody had typed at the computer when the screen came to read as it does. A key
+    /// after that may have answered it.
+    pub typed: u64,
     /// What a command asks that no plugin knows, in place of all of `given`.
     pub offer: Option<Offer>,
+}
+
+/// What a later main process needs, to tell that its card is this one and may be answered.
+#[derive(Clone)]
+pub struct Known {
+    /// The picture that the phones have, and the card's id.
+    pub seen: u64,
+    pub id: String,
+    /// See [`TerminalCard::typed`].
+    pub typed: u64,
+    /// By a phone, on that picture.
+    pub answered: bool,
 }
 
 pub struct Offer {
@@ -96,6 +111,8 @@ struct Up {
     headline: String,
     /// Which picture of the screen the phone has.
     seen: u64,
+    /// What `TerminalCard::typed` was for that one.
+    typed: u64,
     /// Only Esc is offered and taken: the rest is for the terminal.
     back_only: bool,
     /// The last key of a phone that went in.
@@ -120,6 +137,10 @@ struct Pressed {
 #[must_use]
 pub struct Key {
     pub bytes: Vec<u8>,
+    /// It doesn't only move, so the card takes no other one.
+    pub answers: bool,
+    /// See [`TerminalCard::typed`].
+    pub typed: u64,
     done: oneshot::Sender<Got>,
     refused: Arc<AtomicBool>,
 }
@@ -167,13 +188,16 @@ impl TerminalCard {
         self.up.is_some()
     }
 
-    /// What a later main process needs, to tell that its card is this one.
-    pub fn kept(&self) -> Option<(u64, String)> {
-        let up = self.up.as_ref().map(|up| (up.seen, up.id.clone()));
-        up.or_else(|| self.known.clone())
+    pub fn kept(&self) -> Option<Known> {
+        let Some(up) = &self.up else { return self.known.clone() };
+        let (seen, id, typed) = (up.seen, up.id.clone(), up.typed);
+        let answered = up.pressed.as_ref().is_some_and(|pressed| {
+            pressed.on == seen && pressed.answers && !pressed.refused.load(Ordering::Relaxed)
+        });
+        Some(Known { seen, id, typed, answered })
     }
 
-    pub fn restore(&mut self, kept: Option<(u64, String)>) {
+    pub fn restore(&mut self, kept: Option<Known>) {
         self.known = kept;
     }
 
@@ -265,19 +289,30 @@ impl TerminalCard {
         let mut key = None;
         match &mut self.up {
             None if since.elapsed() >= WAITS && !rows.is_empty() => {
-                let known = self.known.take().filter(|(was, _)| *was == seen);
-                let id = known.map(|(_, id)| id).unwrap_or_else(|| {
+                let known = self.known.take().filter(|known| known.seen == seen);
+                // Keys in a session that an earlier version holds are counted anew.
+                let typed = known.as_ref().map_or(self.typed, |known| known.typed.min(self.typed));
+                let answered = known.as_ref().is_some_and(|known| known.answered);
+                let pressed = answered.then(|| Pressed {
+                    refused: Arc::default(),
+                    on: seen,
+                    at: Instant::now(),
+                    answers: true,
+                    sends: false,
+                });
+                let id = known.map(|known| known.id).unwrap_or_else(|| {
                     system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect()
                 });
                 let ticket = cx.ask(id.clone(), app_name, shown(rows));
                 let headline = headline.to_owned();
-                let (pressed, next) = (None, None);
-                self.up = Some(Up { id, ticket, headline, seen, back_only, pressed, next });
+                let next = None;
+                self.up = Some(Up { id, ticket, headline, seen, typed, back_only, pressed, next });
             }
             None => {}
             Some(up) => {
                 if up.seen != seen || up.headline != headline || up.back_only != back_only {
                     up.seen = seen;
+                    up.typed = self.typed;
                     up.back_only = back_only;
                     headline.clone_into(&mut up.headline);
                     up.ticket.show(shown(rows));
@@ -335,20 +370,22 @@ impl TerminalCard {
                             let enter = pressed.iter().any(|key| key == "enter" || key == "esc");
                             let moves = pressed.iter().all(|key| MOVES.contains(&key.as_str()));
                             let refused = Arc::<AtomicBool>::default();
+                            let answers = match offer {
+                                Some(_) => enter || typed.is_some(),
+                                None => !moves,
+                            };
                             up.pressed = Some(Pressed {
                                 refused: Arc::clone(&refused),
                                 on: seen,
                                 at: Instant::now(),
                                 // An agent's dialog may stay on the same picture for its next step.
                                 // A plugin's card is another one then.
-                                answers: match offer {
-                                    Some(_) => enter || typed.is_some(),
-                                    None => !moves,
-                                },
+                                answers,
                                 sends: enter || typed.is_some_and(|offer| offer.enter),
                             });
                             // Whatever else was pressed on this picture is refused above.
-                            key = Some(Key { bytes, done: tap.done, refused });
+                            let (done, typed) = (tap.done, up.typed);
+                            key = Some(Key { bytes, answers, typed, done, refused });
                         }
                     }
                 }

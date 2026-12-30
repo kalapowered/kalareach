@@ -14,10 +14,19 @@ const BEFORE: usize = 100;
 pub struct Picture {
     /// As it is now, with all of its rows.
     now: Screen,
-    /// For each of the last pictures the rows that it changed, as they had been.
-    before: VecDeque<(u64, BTreeMap<u16, String>)>,
+    /// What each of the last pictures changed.
+    before: VecDeque<Change>,
     /// The plugin has none of it.
     unknown: bool,
+}
+
+struct Change {
+    /// The number of the picture.
+    picture: u64,
+    /// The rows that it changed, as they had been.
+    rows: BTreeMap<u16, String>,
+    /// How often somebody had typed by then.
+    typed: u64,
 }
 
 impl Picture {
@@ -26,8 +35,9 @@ impl Picture {
         self.unknown = true;
     }
 
-    /// Takes the screen as it is. What is new of it, if anything is.
-    pub fn of(&mut self, view: &View, reads: Option<Reads>) -> Option<Screen> {
+    /// Takes the screen as it is, when somebody has typed so often. What is new of it, if anything
+    /// is.
+    pub fn of(&mut self, view: &View, reads: Option<Reads>, typed: u64) -> Option<Screen> {
         let size = view.dimensions();
         let rows: BTreeMap<u16, Row> = (0..).zip(view.plugin_rows()).collect();
         let next = Screen {
@@ -60,7 +70,7 @@ impl Picture {
         let gone = self.now.rows.iter().filter(|(line, row)| next.rows.get(line) != Some(row));
         let old = gone.map(|(line, row)| (*line, row.text.clone())).collect();
         let number = self.now.picture + 1;
-        self.before.push_back((number, old));
+        self.before.push_back(Change { picture: number, rows: old, typed });
         if self.before.len() > BEFORE {
             self.before.pop_front();
         }
@@ -80,8 +90,8 @@ impl Picture {
         {
             return None;
         }
-        let later = self.before.iter().filter(|(number, _)| *number > picture);
-        let old = later.filter_map(|(_, rows)| rows.get(&line)).next();
+        let later = self.before.iter().filter(|change| change.picture > picture);
+        let old = later.filter_map(|change| change.rows.get(&line)).next();
         old.or_else(|| self.now.rows.get(&line).map(|row| &row.text)).map(String::as_str)
     }
 
@@ -91,6 +101,13 @@ impl Picture {
         let now = now.map(|row| row.map(|row| row.text.clone()).unwrap_or_default()).collect();
         let then = lines.iter().map(|line| self.row_in(picture, *line).map(str::to_owned));
         Some((then.collect::<Option<_>>()?, now))
+    }
+
+    /// How often somebody had typed when these rows came to read as they do now.
+    pub fn typed_before(&self, lines: &[u16]) -> u64 {
+        let changed = |change: &&Change| lines.iter().any(|line| change.rows.contains_key(line));
+        let came = self.before.iter().rev().find(changed).or(self.before.front());
+        came.map_or(0, |change| change.typed)
     }
 
     /// Whether it is as somebody took it to be.

@@ -34,6 +34,7 @@ pub use hooks::arrives;
 pub use prompt::{Parcel, Reopen};
 
 use super::{Cx, stash};
+use crate::agents::terminal_card::Known;
 use crate::hold;
 use crate::plugins::{Module, module};
 use crate::system;
@@ -143,7 +144,7 @@ struct State {
     /// What it saved last, with the number that it gave it.
     saved: Option<(u32, Vec<u8>)>,
     /// The picture and the id of the card that is up.
-    card: Option<(u64, String)>,
+    card: Option<Known>,
     desk: api::Desk,
     phones: api::Phones,
     /// When it last started anew only to give back memory.
@@ -191,7 +192,9 @@ impl Plugins {
         {
             let (pid, started) = (resumed.program, 0);
             let config = BTreeMap::new();
-            left.push(stash::Left { plugin, pid, started, card: None, format: 0, config, blob });
+            let (card, answers) = (None, None);
+            let format = 0;
+            left.push(stash::Left { plugin, pid, started, card, answers, format, config, blob });
         }
         lock(&self.left).extend(left.into_iter().map(|left| (session.to_owned(), left)));
     }
@@ -292,7 +295,11 @@ impl Cx {
         let state = State {
             front,
             was_front: front.is_some(),
-            card: left.as_ref().and_then(|left| left.card.clone()),
+            card: left.as_ref().and_then(|left| {
+                let (seen, id) = left.card.clone()?;
+                let (typed, answered) = left.answers.unwrap_or((u64::MAX, false));
+                Some(Known { seen, id, typed, answered })
+            }),
             saved: left.map(|left| (left.format, left.blob)).filter(|(_, blob)| !blob.is_empty()),
             hears: true,
             desk: desk(&self.desk()),
@@ -393,7 +400,8 @@ impl Follower {
             plugin: self.module().id.clone(),
             pid: self.process.pid,
             started: self.process.started,
-            card: state.card.clone(),
+            card: state.card.as_ref().map(|card| (card.seen, card.id.clone())),
+            answers: state.card.as_ref().map(|card| (card.typed, card.answered)),
             format,
             config: lock(&self.config).clone(),
             blob,

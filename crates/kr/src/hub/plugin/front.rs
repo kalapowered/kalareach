@@ -218,7 +218,8 @@ impl InFront {
         {
             self.follower.shows_another_way();
         }
-        let news = state.picture.of(view, reads);
+        let typed = state.desk.keys;
+        let news = state.picture.of(view, reads, typed);
         if matches!(state.show.screen, Some(Shown::Rows { .. })) {
             let picture = state.picture.now().picture;
             state.drawn = Some((picture, text::of(view)));

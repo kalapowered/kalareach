@@ -84,7 +84,7 @@ def works(words):
     elif words == "slowly":
         show("Which tea?\r\n  black\r\n  green")
         os.read(0, 100)
-        time.sleep(3)
+        wait_for("next")
         show("Pay now?\r\n  yes\r\n  no")
         write("paid" if select.select([0], [], [], 1)[0] else "chose once")
     elif words == "nap":

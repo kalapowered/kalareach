@@ -30,7 +30,7 @@ pub struct Wanted {
 pub async fn show(follower: Weak<Follower>, mut wanted: watch::Receiver<Wanted>) {
     let mut card = TerminalCard::default();
     if let Some(follower) = follower.upgrade() {
-        card.restore(follower.state().card.take());
+        card.restore(follower.state().card.clone());
     }
     loop {
         let coming = card.coming();
@@ -45,9 +45,10 @@ pub async fn show(follower: Weak<Follower>, mut wanted: watch::Receiver<Wanted>)
         let asks = wanted.borrow_and_update().card.clone();
         if let Some((key, rows)) = follower.look_for_card(&mut card, asks) {
             // What is on the screen meanwhile is looked at once it is known what became of the key.
-            let typed = follower.presses(rows, &key.bytes).await;
+            let typed = follower.presses(rows, &key).await;
             if let Typed::No { .. } = typed {
                 card.not_pressed();
+                follower.state().card = card.kept();
             }
             key.done(follower.pressed(typed));
         }
@@ -66,9 +67,11 @@ impl Follower {
             self.state().card = None;
             return None;
         };
-        let (rows, app_cursor) = {
+        let (rows, typed, app_cursor) = {
             let state = self.state();
-            (state.picture.rows(asks.picture, &asks.rows), state.picture.now().app_cursor)
+            let picture = &state.picture;
+            let rows = picture.rows(asks.picture, &asks.rows);
+            (rows, picture.typed_before(&asks.rows), picture.now().app_cursor)
         };
         // The screen has gone on, and the plugin's next word about it is on its way.
         let Some((_, rows)) = rows.filter(|(then, now)| then == now) else {
@@ -77,8 +80,8 @@ impl Follower {
         };
         let only_back = asks.only_back || terminal_card::buys(&rows, Some(&self.module().manifest));
         (card.given, card.says, card.types) = (asks.keys, asks.says, asks.types);
-        let module = self.module();
-        let name = module.name();
+        card.typed = typed;
+        let name = self.module.name();
         let key = card.look(&self.cx, &rows, app_cursor, name, Some(&asks.text), only_back);
         self.state().card = card.kept();
         key.map(|key| (key, asks.rows.into_iter().zip(rows).collect()))
@@ -94,7 +97,8 @@ impl Follower {
                 (Why::NotNow, "The screen changed. Look again.".to_owned())
             }
             Typed::No { why: Not::Desk } => {
-                (Why::NotNow, "Somebody is typing at the computer. Look again.".to_owned())
+                let text = "Somebody typed at the computer. If it still asks, use the terminal.";
+                (Why::NotNow, text.to_owned())
             }
             Typed::No { why: Not::Gone } => (Why::Gone, "It isn't waiting any more.".to_owned()),
             Typed::No { why: Not::Stopped } => (Why::NotNow, format!("{name} was stopped.")),

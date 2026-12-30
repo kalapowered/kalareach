@@ -5,6 +5,7 @@
 
 use super::screen::pack;
 use super::{Follower, people};
+use crate::agents::terminal_card::Key;
 use crate::hold::{self, TypedIf};
 use crate::hub::within;
 use crate::term::key_bytes;
@@ -115,21 +116,26 @@ struct Seen {
 }
 
 impl Follower {
-    /// Presses the key of a card, only while these rows read as the person has read them.
-    pub(super) async fn presses(&self, rows: BTreeMap<u16, String>, key: &[u8]) -> Typed {
+    /// Presses the key of a card, only while these rows read as the person has read them and nobody
+    /// has typed at the computer since they did.
+    pub(super) async fn presses(&self, rows: BTreeMap<u16, String>, key: &Key) -> Typed {
         let (since, until) = (Instant::now(), Instant::now() + PRESSES);
         // Also where the instance has the keyboard: it is another writer.
         let Ok(_keyboard) = timeout_at(until, self.keyboard.lock()).await else {
             return Typed::No { why: Not::Late };
         };
-        // Who typed at the computer may have answered it, and the program is slow to show that.
-        let desk = self.state().desk;
-        if desk.last.is_some_and(|last| within(SHOWS, last)) {
+        // What was typed at the computer right before may be the answer as well.
+        let last = self.state().desk.last;
+        if last.is_some_and(|last| within(SHOWS, last)) {
             return Typed::No { why: Not::Desk };
         }
-        let only = Only { rows, desk: Some(desk.keys), ..Only::default() };
+        // Its answer is noted before it goes in: the main process after this one would take another.
+        if key.answers && timeout_at(until, self.keeps()).await != Ok(true) {
+            return Typed::No { why: Not::Late };
+        }
+        let only = Only { rows, desk: Some(key.typed), ..Only::default() };
         let what = Type { only, ..Type::default() };
-        self.types_pieces(&what, key, until, &|| !self.cx.stopped_since(since)).await
+        self.types_pieces(&what, &key.bytes, until, &|| !self.cx.stopped_since(since)).await
     }
 
     /// `lasts`: whether anybody still wants it.
