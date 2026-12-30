@@ -5,7 +5,7 @@
 
 use super::link::{Down, Thread, Up};
 use super::palette::{self, Catalog};
-use super::shared::Shared;
+use super::shared::{Seen, Shared};
 use super::waiting::{self, Answered, For, Waiting};
 use super::{asks, items, menus};
 use crate::agents::claude::links::{self, Links};
@@ -14,6 +14,7 @@ use crate::agents::terminal_card::TerminalCard;
 use crate::hub::Cx;
 use crate::hub::now;
 use crate::system;
+use crate::term::key_bytes;
 use kr_wire::{AskWhat, SessionState, TodoEntry, TodoState, What};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -102,6 +103,9 @@ struct Follow {
     /// Requests that only the screen at the desk can answer, by their ids, and what each asks.
     desk: BTreeMap<String, String>,
     card: TerminalCard,
+    /// "Skip" was lit on the offer to update, and it was said that Codex updates itself.
+    skip_lit: bool,
+    said_updating: bool,
     /// The server's messages that wait until the history is in.
     loading: Option<Vec<Value>>,
     catalog: Catalog,
@@ -143,6 +147,8 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         flush: None,
         desk: BTreeMap::new(),
         card: TerminalCard::default(),
+        skip_lit: false,
+        said_updating: false,
         loading: None,
         catalog: Catalog::default(),
         links: HashMap::new(),
@@ -877,6 +883,7 @@ impl Follow {
             return;
         }
         let seen = self.shared.state().seen.clone();
+        self.update_offer(&seen);
         let asked = self.desk.values().next().map(String::as_str);
         let waits = asked.or_else(|| {
             let free = seen.cursor_shown || self.since.is_some();
@@ -887,6 +894,32 @@ impl Follow {
         let shown = menus::marked(menus::dialog(&seen.rows));
         self.card.confirms = menus::confirms(&shown);
         self.card.look(&self.cx, &shown, keys_to, "Codex", waits, cut);
+        self.shared.state().asking = self.card.up() || self.card.coming();
+    }
+
+    /// An update is for a person to pick. Where nobody has typed at the desk, as after "Start
+    /// Codex" on a phone, "Skip" is lit, so that an Enter that nobody meant skips it: moving the
+    /// mark picks nothing. Once it is picked, the conversation says what goes on.
+    fn update_offer(&mut self, seen: &Seen) {
+        if !seen.cursor_shown
+            && menus::offers_to_update(&seen.rows)
+            && self.cx.desk().typed == 0
+            && !std::mem::replace(&mut self.skip_lit, true)
+            && let Some(down) = key_bytes("down", seen.app_cursor)
+        {
+            let (cx, group) = (self.cx.clone(), self.group);
+            tokio::spawn(async move {
+                if let Err(why) = cx.type_to(group, &down).await {
+                    tracing::warn!("codex update offer: {why}");
+                }
+            });
+        }
+        if menus::updating(&seen.rows) && !std::mem::replace(&mut self.said_updating, true) {
+            let text = "Codex is updating itself. The terminal shows how it goes. Start Codex \
+                        again when it says it is done.";
+            let what = What::Note { text: text.to_owned(), bad: false };
+            self.cx.put(self.shared.message_id(), what);
+        }
     }
 
     fn wait(

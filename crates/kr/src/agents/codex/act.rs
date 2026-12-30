@@ -51,6 +51,11 @@ pub async fn say(cx: &Cx, shared: &Shared, text: &str, files: &[String], when: W
     }
     let thread = match conversation(shared) {
         Ok(thread) => thread,
+        // The words stay in the phone's bar, with this line to say why.
+        Err(_) if shared.state().asking => {
+            let why = "Codex asks something first. Answer its card, then send this.";
+            return no(Why::NotNow, why);
+        }
         Err(not_yet) => return not_yet,
     };
     let (input, shown) = input(text, files);

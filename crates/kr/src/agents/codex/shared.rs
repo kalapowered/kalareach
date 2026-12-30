@@ -29,6 +29,8 @@ pub struct State {
     pub thread: Option<Thread>,
     /// The `kr codex` takes `Down::Quit`.
     pub quits: bool,
+    /// Something on Codex's screen waits for a key, and a phone has its card.
+    pub asking: bool,
     /// The screen was asked to leave a conversation for another one, when and which, and hasn't
     /// yet.
     pub switching: Option<(Instant, String)>,

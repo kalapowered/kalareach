@@ -8,7 +8,7 @@ pub mod reopen;
 pub mod text;
 
 use crate::agents::{
-    self, NAME_THE_FILE, button, choice, fill, pick, plain, quoter, typed, unnamed,
+    self, NAME_THE_FILE, button, choice, codex, fill, pick, plain, quoter, typed, unnamed,
 };
 use crate::hub::{Cx, Done};
 use crate::plugins::{self, Plugin, Submit};
@@ -46,6 +46,10 @@ pub struct Screen {
     paste: bool,
     /// A shell with our marks runs inside it, so the commands show and not the screen.
     shell: bool,
+    /// For a Codex that runs without us: its start is over, and whether what it shows now takes
+    /// words.
+    codex_up: bool,
+    holds_words: bool,
 }
 
 impl Screen {
@@ -63,6 +67,8 @@ impl Screen {
             app_cursor: false,
             paste: false,
             shell: false,
+            codex_up: false,
+            holds_words: false,
         }
     }
 
@@ -122,6 +128,13 @@ impl Screen {
     fn look(&mut self, cx: &Cx, view: &View) {
         self.app_cursor = view.app_cursor();
         self.paste = view.bracketed_paste();
+        // A Codex that we couldn't stand in for. Words are typed only into one that is past its
+        // start and shows its box: Enter anywhere else may answer what a person has to.
+        if self.is_codex() {
+            let (rows, cursor) = (view.text_rows(), view.cursor_shown());
+            self.codex_up |= codex::menus::is_up(&rows, cursor);
+            self.holds_words = !self.codex_up || !codex::menus::takes_words(&rows, cursor);
+        }
         let screen = match nano::read(view) {
             Some(read) => {
                 self.nano = Some(read.state);
@@ -180,6 +193,10 @@ impl Screen {
         tokio::spawn(async move { cx.type_to(pid, keys).await });
     }
 
+    pub fn is_codex(&self) -> bool {
+        self.plugin().is_some_and(|plugin| plugin.id == "codex")
+    }
+
     /// Looked up each time, so that a newer plugin counts at once.
     fn plugin(&self) -> Option<Arc<Plugin>> {
         plugins::for_command(&self.program)
@@ -223,6 +240,11 @@ impl Screen {
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
         if self.busy() {
             return still_opening();
+        }
+        if self.holds_words {
+            let why = "Codex is starting or asks something on its screen. Look there, then send \
+                       this again.";
+            return agents::no(Why::NotNow, why);
         }
         let plugin = self.plugin();
         let agent = plugin.as_ref().is_some_and(|plugin| plugin.agent);

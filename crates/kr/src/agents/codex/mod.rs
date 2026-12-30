@@ -13,7 +13,7 @@ mod asks;
 mod follow;
 mod items;
 mod link;
-mod menus;
+pub mod menus;
 mod palette;
 mod relay;
 mod run;
@@ -102,6 +102,21 @@ struct Say {
     done: Done,
 }
 
+/// Whether a command line starts Codex's screen: "codex", "codex resume", the shim by its path.
+/// What the line says after the program isn't read for more than a subcommand without a screen.
+pub fn starts(line: &str) -> bool {
+    let line = line.trim_start().trim_start_matches("& ");
+    let mut chars = line.chars();
+    // A path with a space in it is quoted.
+    let (word, rest) = match chars.next() {
+        Some(quote @ ('\'' | '"')) => chars.as_str().split_once(quote).unwrap_or((line, "")),
+        _ => line.split_once(char::is_whitespace).unwrap_or((line, "")),
+    };
+    let name = Path::new(word).file_stem();
+    name.is_some_and(|name| name.eq_ignore_ascii_case("codex"))
+        && rest.split_whitespace().next().is_none_or(|word| !args::has_no_screen(word))
+}
+
 /// The module while Codex is in front.
 pub struct Codex {
     shared: Arc<Shared>,
@@ -171,5 +186,18 @@ impl Codex {
     pub fn stash(&self) -> Option<Vec<u8>> {
         // The server has the whole conversation, and `kr codex` what still waits.
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn knows_a_line_that_starts_codex_s_screen() {
+        for line in ["codex", "codex resume --last", "/x/shims/codex", "'/a b/codex' -m o"] {
+            assert!(super::starts(line), "{line}");
+        }
+        for line in ["codex exec hello", "codex login", "git status", "codexx", ""] {
+            assert!(!super::starts(line), "{line}");
+        }
     }
 }

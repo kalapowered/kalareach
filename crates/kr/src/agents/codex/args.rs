@@ -126,6 +126,11 @@ pub struct Plan {
     pub elsewhere: bool,
 }
 
+/// Whether this subcommand runs without Codex's screen.
+pub fn has_no_screen(word: &str) -> bool {
+    OTHER.contains(&word)
+}
+
 /// Nothing when Codex has to run as it is.
 pub fn plan(args: &[OsString]) -> Option<Plan> {
     let mut plan = Plan::default();

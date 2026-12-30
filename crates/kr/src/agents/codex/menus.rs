@@ -4,17 +4,24 @@
 //! trust, sign-in and the like, and where its dialog begins. The phone shows that piece of the screen
 //! with its keys.
 
+/// What the card of the update offer is called.
+pub const UPDATE: &str = "Codex offers an update.";
+/// What Codex writes while it updates itself.
+const UPDATING: &str = "Updating Codex via";
+/// Where the API key is typed, which takes words and keeps them as the key.
+const API_KEY: &str = "Paste or type your API key";
+
 /// Words on the screen, and what to call it.
 const KNOWN: [(&str, &str); 13] = [
     // Not its title, which a note in the conversation repeats.
-    ("Skip until next version", "Codex offers an update."),
+    ("Skip until next version", UPDATE),
     ("Trust this folder?", "Codex asks whether you trust this folder."),
     // The steps of the first start. A sign-in through the browser ends at an address of the
     // computer, which a phone can't open: Codex's other way works from anywhere. These two come
     // before "Sign in with", which both screens say too.
     (CODE, "Open the link and enter the code. Codex goes on by itself."),
     (BROWSER, "A phone can't finish this one. Press Esc, then Sign in with Device Code."),
-    ("Paste or type your API key", "Open the terminal to type your API key."),
+    (API_KEY, "Open the terminal to type your API key."),
     ("Sign in with", "Codex needs you to sign in. From a phone, choose Sign in with Device Code."),
     ("Sign in another way", "Codex needs you to sign in."),
     ("Hooks need review", "Codex asks you to look at new hooks."),
@@ -140,6 +147,40 @@ pub fn top_in_view(rows: &[String]) -> bool {
 /// Pages that the person opened at the desk to read: the transcript and the changes.
 const READING: [&str; 2] = ["T R A N S C R I P T", "D I F F"];
 
+/// Whether Codex's box for a message is on the screen, so that words typed now go into it.
+/// Its update offer, whether to trust the folder, a sign-in and its lists hide the cursor, or
+/// have no box, and may answer to Enter.
+pub fn takes_words(rows: &[String], cursor_shown: bool) -> bool {
+    cursor_shown && the_box(rows).is_some() && !rows.iter().any(|row| row.contains(API_KEY))
+}
+
+/// Whether Codex is past its start. Before that it already draws a box to write in, with only
+/// "? for shortcuts" under it, and can put its offer to update or its question about the folder in
+/// its place seconds later, where the Enter of a message that is on its way would answer. A Codex
+/// that is up has its model and folder, or more hints, under the box.
+pub fn is_up(rows: &[String], cursor_shown: bool) -> bool {
+    takes_words(rows, cursor_shown)
+        && the_box(rows).is_some_and(|at| rows[at + 1..].iter().any(|row| row.contains(" · ")))
+}
+
+/// The row of the box: it starts with Codex's mark. A menu's chosen line has a number after it.
+fn the_box(rows: &[String]) -> Option<usize> {
+    rows.iter().rposition(|row| {
+        let Some(rest) = row.strip_prefix('›') else { return false };
+        let numbered = rest.trim_start().split_once('.');
+        !numbered.is_some_and(|(number, _)| number.parse::<u8>().is_ok())
+    })
+}
+
+/// Whether the update offer is up with "Update now" lit, as Codex draws it first.
+pub fn offers_to_update(rows: &[String]) -> bool {
+    rows.iter().any(|row| row.trim_start().starts_with("› 1. Update now"))
+}
+
+pub fn updating(rows: &[String]) -> bool {
+    rows.iter().any(|row| row.starts_with(UPDATING))
+}
+
 pub fn name(rows: &[String]) -> Option<&'static str> {
     let shows = |words: &str| rows.iter().any(|row| row.contains(words));
     if rows.iter().all(|row| row.trim().is_empty()) || READING.into_iter().any(&shows) {
@@ -194,6 +235,32 @@ mod tests {
         assert!(name(&browser).is_some_and(|called| called.starts_with("A phone can't finish")));
         assert!(only_back(&browser));
         assert_eq!(confirms(&pick), None);
+    }
+
+    #[test]
+    fn takes_words_only_at_its_box() {
+        let composer = rows("• Done.\n\n› Ask Codex to do anything\n\n  gpt-6 · ~/work");
+        assert!(takes_words(&composer, true));
+        // A dialog below the conversation hides the cursor.
+        assert!(!takes_words(&composer, false));
+        for dialog in [
+            "  Update available · 1 → 2\n› 1. Update now (runs `npm install`)\n  2. Skip",
+            "> You are in /tmp\n\n› 1. Yes, continue\n  2. No, quit",
+            "  Paste or type your API key\n› sk-",
+            "ready> codex\n",
+            "Starting Codex ...",
+        ] {
+            assert!(!takes_words(&rows(dialog), true), "{dialog}");
+        }
+        assert!(is_up(&composer, true));
+        // The box of its start, and then the same with a menu that has a middle dot.
+        assert!(!is_up(
+            &rows("  >_ OpenAI Codex\n› Ask Codex to do anything\n  ? for shortcuts"),
+            true
+        ));
+        assert!(!is_up(&rows("› 1. Update now\n  2. Skip\n  enter continue · esc skip"), false));
+        assert!(offers_to_update(&rows("  Update available\n› 1. Update now\n  2. Skip")));
+        assert!(!offers_to_update(&rows("  Update available\n  1. Update now\n› 2. Skip")));
     }
 
     #[test]

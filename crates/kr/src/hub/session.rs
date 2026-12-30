@@ -49,6 +49,8 @@ const FINISHED: Duration = Duration::from_secs(5);
 const ANSWERING: Duration = Duration::from_secs(2);
 /// A shell without our marks has its prompt when it has been quiet this long.
 const PROMPT: Duration = Duration::from_millis(1500);
+/// How long a Codex that was typed may take to come to the front.
+const CODEX_DUE: Duration = Duration::from_secs(15);
 /// A shell with our marks has printed one by now, also one that is slow to start.
 const OVERDUE: Duration = Duration::from_secs(6);
 /// How long a window that was asked for may still take, after the session has started without it.
@@ -458,6 +460,9 @@ pub(super) struct Task {
     resume: Option<(String, Vec<u8>)>,
     startup: Option<String>,
     startup_at: Option<Instant>,
+    /// A Codex that was typed here and hasn't come to the front yet, and until when that is waited
+    /// for.
+    codex_due: Option<Instant>,
     last_output: Instant,
     look: Option<Instant>,
     /// Where the shell's process was at its prompt.
@@ -554,6 +559,7 @@ impl Task {
             resume,
             startup,
             startup_at,
+            codex_due: None,
             last_output: now,
             look: Some(now),
             prompt_in,
@@ -640,6 +646,20 @@ impl Task {
 
     fn front(&mut self) -> &mut Front {
         self.over.as_mut().unwrap_or(&mut self.shell)
+    }
+
+    /// Codex is about to be typed here or was, and neither its module nor its screen's is in front
+    /// yet.
+    fn codex_coming(&self) -> bool {
+        self.startup.as_deref().is_some_and(agents::codex::starts)
+            || self.codex_due.is_some_and(|due| Instant::now() < due)
+    }
+
+    /// Waits for a Codex that this line starts to come to the front.
+    fn await_codex(&mut self, line: &str) {
+        if agents::codex::starts(line) {
+            self.codex_due = Some(Instant::now() + CODEX_DUE);
+        }
     }
 
     fn is_agent(&self) -> bool {
@@ -745,6 +765,7 @@ impl Task {
                         live.info.active = since;
                         live.restored = false;
                     });
+                    self.await_codex(&line);
                     let command_line = line.clone();
                     let front = self.number;
                     self.command =
@@ -760,6 +781,7 @@ impl Task {
                     }
                 }
                 Mark::Ended { exit } => {
+                    self.codex_due = None;
                     // Words that no pico took go with their line.
                     self.arriving = None;
                     self.asked_no_more();
@@ -1101,6 +1123,7 @@ impl Task {
     async fn start_program(&mut self) {
         self.startup_at = None;
         let Some(line) = self.startup.take() else { return };
+        self.await_codex(&line);
         let _ = self.cx.type_in(format!("{line}\r").as_bytes()).await;
         // Kept at once, so that a main process that takes over doesn't type it again.
         self.save().await;
@@ -1178,6 +1201,14 @@ impl Task {
             true => agents::from_screen(program, full_screen),
             false => agents::for_program(&self.cx, program, full_screen),
         });
+        let codex = match &self.over {
+            Some(Front::Codex(_)) => true,
+            Some(Front::Screen(screen)) => screen.is_codex(),
+            _ => false,
+        };
+        if codex {
+            self.codex_due = None;
+        }
         if let Some(Front::Screen(screen)) = &mut self.over {
             let line = self.command.as_ref().map(|command| command.line.as_str());
             screen.started_by(line);
@@ -1460,6 +1491,13 @@ impl Task {
                 Why::NotNow,
                 "The program changed before this arrived, so nothing was done.",
             ));
+            return;
+        }
+        // Words for a Codex that this session is starting and that nothing reads yet: typed now
+        // they are lost in its start, or press Enter on one of its first screens.
+        if matches!(act, Act::Say { .. }) && self.codex_coming() {
+            let why = "Codex is still starting. Send this again in a moment.";
+            let _ = done.send(agents::no(Why::NotNow, why));
             return;
         }
         // Words for the conversation are kept there, and these might be the password: an app from
