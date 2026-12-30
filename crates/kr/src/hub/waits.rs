@@ -120,7 +120,6 @@ impl Waits {
             return;
         }
         let rows = view.text_rows();
-        self.card.menu = None;
         let (row, _) = view.cursor();
         let unrun = front.as_ref().and_then(|front| front.unrun.clone());
         if let Some((since, _)) = unrun
@@ -176,7 +175,7 @@ impl Waits {
         self.card.offer = offer;
         let key = self.card.look(cx, &rows, view.app_cursor(), name, text.as_deref(), false);
         if let Some(key) = key {
-            key.types(cx, pid, Some(view.offset()));
+            key.types(cx, pid, view.offset());
         }
         self.carded |= self.card.up();
     }

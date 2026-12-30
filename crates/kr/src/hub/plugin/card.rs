@@ -78,7 +78,7 @@ impl Follower {
         let buys = terminal_card::buys(&rows, false)
             || terminal_card::says_any(&rows, &self.module.manifest.screen.buys);
         let only_back = asks.only_back || buys;
-        (card.given, card.says, card.types) = (Some(asks.keys), asks.says, asks.types);
+        (card.given, card.says, card.types) = (asks.keys, asks.says, asks.types);
         let name = self.module.name();
         let key = card.look(&self.cx, &rows, app_cursor, name, Some(&asks.text), only_back);
         self.state().card = card.kept();

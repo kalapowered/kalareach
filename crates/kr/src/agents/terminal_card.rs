@@ -74,19 +74,13 @@ pub struct TerminalCard {
     /// The picture and the id of the card that the main process before this one had up. The same
     /// screen is the same question to the phones, which have rung for it.
     known: Option<(u64, String)>,
-    /// A digit that on the screen at hand only moves to its choice: Enter goes in with it, so that
-    /// its button does what it says.
-    pub confirms: Option<char>,
-    /// Set where the rows are a menu of our own over the screen's: its choices are the only keys,
-    /// and the button of choice N types the Nth of these.
-    pub menu: Option<&'static [char]>,
     /// Whoever knows the program says which keys answer what is on the screen.
-    pub given: Option<Vec<String>>,
+    pub given: Vec<String>,
     /// What the person reads in place of the rows, where whoever knows the program says it better.
     pub says: Vec<String>,
     /// The keys that go in for one of `given`, where that isn't the key itself.
     pub types: BTreeMap<String, Vec<String>>,
-    /// What to offer in place of the usual keys, where whoever shows the card knows better.
+    /// What a command asks that no plugin knows, in place of all of `given`.
     pub offer: Option<Offer>,
 }
 
@@ -144,10 +138,9 @@ impl Key {
         let _ = self.done.send(got);
     }
 
-    /// Types it for this program only, while whoever shows the card looks at the screen again.
-    /// `printed`: only while nothing has been printed since this offset. An agent's screen moves
-    /// while its dialog waits, so there it isn't asked.
-    pub fn types(self, cx: &Cx, program: u32, printed: Option<u64>) {
+    /// Types it for this program only, and only while nothing has been printed since this offset,
+    /// while whoever shows the card looks at the screen again.
+    pub fn types(self, cx: &Cx, program: u32, printed: u64) {
         let cx = cx.clone();
         tokio::spawn(async move {
             let got = press(&cx, program, printed, &self.bytes).await;
@@ -247,7 +240,6 @@ impl TerminalCard {
         let rows = piece(rows);
         let seen = match offer {
             Some(offer) => of_command(&rows, offer.stamp),
-            None if self.given.is_none() => picture(&rows),
             // Whoever reads other words, or whose key does something else, sees another card.
             None => {
                 let mut hasher = DefaultHasher::new();
@@ -258,7 +250,6 @@ impl TerminalCard {
         let says: Vec<String> = self.says.iter().take(rows.len()).cloned().collect();
         let back_only =
             cut || !offer.is_some_and(|offer| offer.own) && buys(&rows, offer.is_some());
-        let menu = self.menu;
         let keys: Vec<String> = match offer {
             // Only where the program knows of Esc: elsewhere it may be "any key".
             Some(offer) if back_only => {
@@ -266,11 +257,7 @@ impl TerminalCard {
             }
             _ if back_only => vec!["esc".to_owned()],
             Some(offer) => offer.keys.clone(),
-            None => match (menu, &self.given) {
-                (Some(digits), _) => (1..=digits.len()).map(|choice| choice.to_string()).collect(),
-                (None, Some(keys)) => keys.clone(),
-                (None, None) => keys(&rows),
-            },
+            None => self.given.clone(),
         };
         let shown = |rows: Vec<String>| {
             let text = match headline {
@@ -318,10 +305,7 @@ impl TerminalCard {
                             let keys = keys.iter().map(|key| key_bytes(key, app_cursor));
                             keys.collect::<Option<Vec<_>>>().map(|keys| keys.concat())
                         }
-                        None => match menu {
-                            Some(digits) => digit_of(digits, &tap.key),
-                            None => key_bytes(&tap.key, app_cursor),
-                        },
+                        None => key_bytes(&tap.key, app_cursor),
                     };
                     match bytes {
                         _ if tap.seen != seen => {
@@ -331,7 +315,7 @@ impl TerminalCard {
                         None => {
                             let _ = tap.done.send(no(Why::Unsupported, "That isn't a key."));
                         }
-                        Some(_) if self.given.is_some() && !keys.contains(&tap.key) => {
+                        Some(_) if offer.is_none() && !keys.contains(&tap.key) => {
                             let text = "This key isn't on the card. Look again.";
                             let _ = tap.done.send(no(Why::NotNow, text));
                         }
@@ -345,19 +329,16 @@ impl TerminalCard {
                                     && (pressed.answers || pressed.at.elapsed() < SHOWS)
                             }) =>
                         {
-                            let text = match self.given {
+                            let text = match offer {
+                                Some(_) => "A key was just pressed. Look again.",
                                 // Until its rows change, however long that takes.
-                                Some(_) => {
+                                None => {
                                     "It was answered just now. If it still asks, use the terminal."
                                 }
-                                None => "A key was just pressed. Look again.",
                             };
                             let _ = tap.done.send(no(Why::NotNow, text));
                         }
-                        Some(mut bytes) => {
-                            if self.confirms.is_some_and(|digit| tap.key == digit.to_string()) {
-                                bytes.push(b'\r');
-                            }
+                        Some(bytes) => {
                             self.stopped |= tap.key == "ctrl+c";
                             let pressed = stands_for.map_or(slice::from_ref(&tap.key), |keys| keys);
                             let enter = pressed.iter().any(|key| key == "enter" || key == "esc");
@@ -367,8 +348,10 @@ impl TerminalCard {
                                 at: Instant::now(),
                                 // An agent's dialog may stay on the same picture for its next step.
                                 // A plugin's card is another one then.
-                                answers: self.given.is_some() && !moves
-                                    || offer.is_some() && (enter || typed.is_some()),
+                                answers: match offer {
+                                    Some(_) => enter || typed.is_some(),
+                                    None => !moves,
+                                },
                                 sends: enter || typed.is_some_and(|offer| offer.enter),
                             });
                             // Whatever else was pressed on this picture is refused above.
@@ -403,15 +386,8 @@ impl TerminalCard {
 }
 
 /// Types what a phone pressed, for this program only.
-async fn press(cx: &Cx, program: u32, printed: Option<u64>, bytes: &[u8]) -> Got {
-    let typed = match printed {
-        Some(printed) => cx.type_answer(program, printed, bytes).await,
-        None => cx.type_to(program, bytes).await.map(|all| match all {
-            true => TypedIf::Done,
-            false => TypedIf::Refused { failed: "program".into() },
-        }),
-    };
-    match typed {
+async fn press(cx: &Cx, program: u32, printed: u64, bytes: &[u8]) -> Got {
+    match cx.type_answer(program, printed, bytes).await {
         Ok(TypedIf::Done) => Got::Done,
         Ok(TypedIf::Refused { failed }) if failed == "printed" => {
             no(Why::NotNow, "The screen changed. Look again.")
@@ -419,12 +395,6 @@ async fn press(cx: &Cx, program: u32, printed: Option<u64>, bytes: &[u8]) -> Got
         Ok(_) => no(Why::Gone, "It isn't waiting any more."),
         Err(_) => no(Why::Gone, "This session has ended."),
     }
-}
-
-/// What the button of a choice of our own menu types.
-fn digit_of(menu: &[char], choice: &str) -> Option<Vec<u8>> {
-    let at = choice.parse::<usize>().ok()?.checked_sub(1)?;
-    menu.get(at).map(|&digit| digit.to_string().into_bytes())
 }
 
 /// Every drawn row. A key is pressed on what a person has read, so nothing is left out.
@@ -465,84 +435,12 @@ fn spins(c: char) -> bool {
     matches!(c, '\u{2800}'..='\u{28ff}')
 }
 
-/// The same for two screens that differ only in what moves by itself: spinners, what they count,
-/// and countdowns.
-pub fn picture(rows: &[String]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    for row in rows {
-        // A spinner's row counts seconds and tokens. Elsewhere only a time that something is "in"
-        // moves by itself: "file-12" and "file-13" are two questions, and so are "sleep 10s" and
-        // "sleep 90s".
-        let spinning = row.trim_start().starts_with(spins);
-        let mut still: Vec<char> = row.chars().map(|c| if spins(c) { '*' } else { c }).collect();
-        let mut end = 0;
-        while end < still.len() {
-            let start = end;
-            while still.get(end).is_some_and(char::is_ascii_digit) {
-                end += 1;
-            }
-            let counts_down = still[..start].ends_with(&[' ', 'i', 'n', ' '])
-                && matches!(still.get(end), Some('s' | 'm' | 'h'))
-                && still.get(end + 1).is_none_or(|c| !c.is_alphanumeric());
-            if end > start && (spinning || counts_down) {
-                still.splice(start..end, ['0']);
-                end = start + 1;
-            }
-            end += usize::from(end == start);
-        }
-        still.hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
-/// The keys to offer: the ones that every dialog takes, and what the screen names.
-fn keys(rows: &[String]) -> Vec<String> {
-    let mut keys: Vec<String> =
-        ["up", "down", "left", "right", "enter", "esc"].map(str::to_owned).to_vec();
-    let text: Vec<char> = rows.join("\n").to_lowercase().chars().collect();
-    // A screen that only waits for Enter numbers its notes, not its choices.
-    let words: String = text.iter().filter(|c| !c.is_whitespace()).collect();
-    let numbered = if words.contains("pressentertocontinue") { 0 } else { text.len() };
-    let digits = (0..numbered).filter(|&at| {
-        let starts = at == 0 || " \n❯›([".contains(text[at - 1]);
-        let marked = text.get(at + 1).is_some_and(|c| ".):]".contains(*c));
-        let ends = text.get(at + 2).is_none_or(|c| c.is_whitespace());
-        starts && marked && ends && text[at].is_ascii_digit()
-    });
-    let mut digits: Vec<String> = digits.map(|at| text[at].to_string()).collect();
-    digits.sort();
-    digits.dedup();
-    keys.append(&mut digits);
-    let text: String = text.into_iter().collect();
-    for (words, more) in [("y/n", &["y", "n"][..]), ("tab ", &["tab"]), ("space to", &["space"])] {
-        if text.contains(words) {
-            keys.extend(more.iter().map(|key| (*key).to_owned()));
-        }
-    }
-    keys
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn rows(text: &str) -> Vec<String> {
         text.lines().map(str::to_owned).collect()
-    }
-
-    #[test]
-    fn takes_every_drawn_row_and_its_keys() {
-        let screen = rows(
-            "\n Do you want to go on? (y/n)  \n❯ 1. Yes\n   2. No\n Enter to confirm · Tab to amend\n\n\n",
-        );
-        let piece = piece(&screen);
-        assert_eq!(piece[0], " Do you want to go on? (y/n)");
-        assert_eq!(piece.len(), 4);
-        let keys = keys(&piece);
-        assert_eq!(
-            keys,
-            ["up", "down", "left", "right", "enter", "esc", "1", "2", "y", "n", "tab"]
-        );
     }
 
     #[test]
@@ -560,30 +458,5 @@ mod tests {
         let ask = "Do you agree to all the source agreements terms?\n[Y] Yes  [N] No:";
         assert!(dialog(ask) && !buys(&rows(ask), true));
         assert!(buys(&rows("Add funds to go on? [y/N]"), true));
-    }
-
-    #[test]
-    fn numbered_notes_that_only_wait_for_enter_are_no_choices() {
-        let notes = rows(
-            " Security notes:\n\n 1. It can make mistakes.\n 2. Only code you trust\n\n Press Enter to continue",
-        );
-        assert_eq!(keys(&notes), ["up", "down", "left", "right", "enter", "esc"]);
-    }
-
-    #[test]
-    fn counts_and_spinners_don_t_make_another_picture() {
-        let one = rows("⠋ Waiting 9 (12s · 800 tokens)\n Closes in 5s\n❯ 1. Yes");
-        let same = rows("⠙ Waiting 10 (13s · 950 tokens)\n Closes in 14s\n❯ 1. Yes");
-        let moved = rows("⠋ Waiting 9 (12s · 800 tokens)\n  1. Yes\n❯ 2. No");
-        assert_eq!(picture(&one), picture(&same));
-        assert_ne!(picture(&one), picture(&moved));
-        for (one, other) in [
-            ("Delete file-12? (y/n)", "Delete file-13? (y/n)"),
-            ("Run: sleep 10s? (y/n)", "Run: sleep 90s? (y/n)"),
-            ("Delete 5% of rows? (y/n)", "Delete 95% of rows? (y/n)"),
-            ("backup --retain 9h? (y/n)", "backup --retain 1h? (y/n)"),
-        ] {
-            assert_ne!(picture(&rows(one)), picture(&rows(other)), "{one}");
-        }
     }
 }
