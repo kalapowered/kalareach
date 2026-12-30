@@ -4172,11 +4172,17 @@ async fn a_shell_that_turns_into_another_offers_its_aliases() {
     let mut machine = Machine::start();
     start_files(&machine.home);
     let login = kr_hold::user().expect("an account").shell;
-    let (file, next) = match login.file_name().and_then(|name| name.to_str()) {
-        Some("fish") => (".config/fish/config.fish", "bash"),
-        Some("zsh") => (".zshrc", "fish"),
-        _ => (".bashrc", "fish"),
+    let (file, others) = match login.file_name().and_then(|name| name.to_str()) {
+        Some("fish") => (".config/fish/config.fish", ["bash", "zsh"]),
+        Some("zsh") => (".zshrc", ["bash", "fish"]),
+        _ => (".bashrc", ["fish", "zsh"]),
     };
+    let runs = |name: &&str| {
+        let tried = std::process::Command::new(name).args(["-c", "true"]).status();
+        tried.is_ok_and(|status| status.success())
+    };
+    // There may be no other one.
+    let Some(next) = others.into_iter().find(runs) else { return };
     let file = machine.home.join(file);
     let lines = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, format!("{lines}\nexec {next}\n")).unwrap();
