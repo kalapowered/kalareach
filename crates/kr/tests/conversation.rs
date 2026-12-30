@@ -1783,6 +1783,14 @@ async fn a_list_that_the_shell_opens_shows_as_a_screen() {
         _ => return,
     };
     shell.run(bind).await;
+    // Ctrl+T prints the mark that a command starts, as a busy computer reads it late.
+    let mark = machine.home.join("mark");
+    std::fs::write(&mark, format!("\x1b]133;C;aid={}\x07", shell.session)).unwrap();
+    let mark = mark.display();
+    let late = format!(
+        "export FZF_DEFAULT_OPTS='--bind \"ctrl-t:execute-silent(cat {mark} > /dev/tty)\"'"
+    );
+    shell.run(&late).await;
     let size = TermSize { cols: 80, rows: 24 };
     let terminal = shell.core.terminal(
         shell.machine.clone(),
@@ -1793,6 +1801,12 @@ async fn a_list_that_the_shell_opens_shows_as_a_screen() {
     let before = shell.now().front;
     terminal.type_in(b"\x07".to_vec());
     wait("the list", || (shell.now().front != before).then_some(())).await;
+    shell.offers("screen/quit").await;
+    let before = shell.now().active;
+    terminal.type_in(b"\x14".to_vec());
+    wait("the late mark", || (shell.now().active != before).then_some(())).await;
+    shell.offers("screen/quit").await;
+    wait("the list again", || (shell.now().state == SessionState::Idle).then_some(())).await;
     shell.say("102", Vec::new());
     wait("the picked line at work", working).await;
     // Also once kr has looked at what is in front again.

@@ -788,6 +788,9 @@ pub(super) struct Task {
     shell_pid: u32,
     /// A program was found in front while the mark of its command was still to be read.
     early: bool,
+    /// A command has started under a list that the shell itself has opened. The next look tells
+    /// whether the list belongs to that command, and needs its buttons back, or is gone.
+    covered: bool,
     /// Once the output has stopped. A shell without our marks says no other way that a command
     /// started or ended.
     settled: Option<Instant>,
@@ -906,6 +909,7 @@ impl Task {
             prompt_in,
             shell_pid: 0,
             early: false,
+            covered: false,
             // One that was there before has printed its prompt, and may print nothing more.
             settled: (kept.is_some() && !marked).then(|| now + PROMPT),
             overdue: (!marked).then(|| now + OVERDUE),
@@ -1200,6 +1204,7 @@ impl Task {
                     self.tries = 3;
                     self.asked_no_more();
                     self.explain_folders(command_line, false);
+                    self.covered = self.over.is_some() && !self.early;
                     // A retry that waits for the command before this one is too late for this one.
                     self.look = None;
                     self.describe();
@@ -1898,8 +1903,13 @@ impl Task {
             self.cx.agent_left();
         }
         let plugin = matches!(self.over, Some(Front::Plugin(_)));
+        let covered = std::mem::take(&mut self.covered);
         if same && (full_screen == self.full_screen || self.is_agent() || plugin) {
             self.full_screen = full_screen;
+            if covered && let Some(over) = &mut self.over {
+                over.shown(&self.cx, &self.view);
+                self.settle();
+            }
             return;
         }
         self.full_screen = full_screen;
