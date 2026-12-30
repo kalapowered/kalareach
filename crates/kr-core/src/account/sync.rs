@@ -139,6 +139,7 @@ pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
             written.let_in = None;
         }
         forget_kept(written);
+        let mut kept = Vec::new();
         for sent in &mut written.removals {
             // A computer that says the phone is out has nothing more to hear.
             sent.waiting.retain(|computer| {
@@ -146,12 +147,27 @@ pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
                 let told = listed.filter(|listed| listed.phones.is_some());
                 told.is_none_or(|told| still_in(told, &sent.removal))
             });
+            // One that has looked and still lets the phone in won't act on this.
+            for computer in std::mem::take(&mut sent.looked) {
+                let before = sent.waiting.len();
+                sent.waiting.retain(|waits| *waits != computer);
+                if sent.waiting.len() < before {
+                    let name = sent.computers.get(&computer).cloned();
+                    kept.push((computer, sent.removal.removed.clone(), sent.phone.clone(), name));
+                }
+            }
+        }
+        for (computer, removed, phone, name) in kept {
+            let listed = written.devices.iter().find(|device| device.key == computer);
+            let name = listed.map(|listed| plain_name(&listed.name, "Computer")).or(name);
+            let name = name.unwrap_or_else(|| "A computer".to_owned());
+            keep_line(written, &computer, &removed, phone, name);
         }
     });
     if news {
         // Not waited for: a computer may be off.
         let there = shared.clone();
-        shared.handle.spawn(async move { deliver(&there).await });
+        send(&there);
     }
     take(shared, &endpoint, &listing.grants).await;
     give(shared, &server, &signed).await;
@@ -255,8 +271,9 @@ pub(crate) async fn heed(
         put_removed(written, &removal.removed);
         let phone = (!computer).then_some(name);
         let computers = BTreeMap::new();
-        let unsaid = false;
-        written.removals.push(Sent { removal: passed, waiting, phone, computers, quiet, unsaid });
+        let (unsaid, looked) = (false, Vec::new());
+        let removal = passed;
+        written.removals.push(Sent { removal, waiting, phone, computers, quiet, unsaid, looked });
     });
     if shared.remote(&removal.removed).is_ok() {
         let _ = shared.remove_machine(&removal.removed);
@@ -378,7 +395,8 @@ pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Tro
         }
         let phone = (!computer).then_some(name);
         let unsaid = true;
-        written.removals.push(Sent { removal, waiting, phone, computers, quiet, unsaid });
+        let looked = Vec::new();
+        written.removals.push(Sent { removal, waiting, phone, computers, quiet, unsaid, looked });
     });
     if computer && shared.remote(device).is_ok() {
         let _ = shared.remove_machine(device);
@@ -460,6 +478,18 @@ pub(crate) async fn deliver(shared: &Arc<Shared>) -> bool {
                         keep_line(written, &computer, &removal.removed, phone, name);
                     });
                 }
+                // The list that is fetched next says whether it took the phone off.
+                Reach::Looked => {
+                    lock(&shared.account.off).remove(&computer);
+                    change(&shared, |written| {
+                        for sent in written.removals.iter_mut().filter(|s| s.removal == removal) {
+                            if !sent.looked.contains(&computer) {
+                                sent.looked.push(computer.clone());
+                            }
+                        }
+                    });
+                    return true;
+                }
                 Reach::Off => {
                     if lock(&shared.account.off).insert(computer) {
                         tell(&shared);
@@ -475,6 +505,8 @@ pub(crate) async fn deliver(shared: &Arc<Shared>) -> bool {
 
 enum Reach {
     Heard,
+    /// It has looked at the account.
+    Looked,
     /// It keeps the phone: that was paired there again, or it didn't take the removal.
     Again,
     /// It couldn't be connected to.
@@ -530,7 +562,7 @@ async fn look(shared: &Arc<Shared>, computer: &str) -> Reach {
             let looked = timeout(STEP * 2, looked).await;
             connection.close(0u32.into(), b"");
             match looked {
-                Ok(Ok(())) => Reach::Heard,
+                Ok(Ok(())) => Reach::Looked,
                 _ => Reach::No,
             }
         };

@@ -1200,7 +1200,9 @@ async fn a_phone_removed_on_the_account_is_cut_off_and_cannot_undo_it() {
     // counts for nothing when it is sent now.
     let mut pair = add(&lost, &machine, &computer.id).await;
     assert_eq!(paired(&mut pair)["back"], json!(true));
-    looked("the queued removal to arrive", &lost, |card| card.waiting.is_empty()).await;
+    // The computer didn't take it, and the app says so: nothing else is waited for.
+    let settled = |card: AccountCard| card.waiting.iter().all(|left| left.how == HowCut::Again);
+    looked("the queued removal to arrive", &lost, settled).await;
     assert_eq!(phones(&machine), 2);
     assert!(!status_text(&machine).contains("was removed"), "{}", status_text(&machine));
 
@@ -1402,6 +1404,9 @@ async fn what_a_phone_signed_while_removed_counts_for_nothing_and_it_can_say_it_
     wait("the new phone to hear it", || !new.connected()).await;
     gets_into("the lost phone at the computer", &new, &lost.id(), &[computer.as_str()]).await;
     new.core.remove_device(lost.id()).await.expect("removed");
+    // It has looked at the account, which isn't to have done it.
+    let kept = |card: AccountCard| card.waiting.iter().any(|left| left.how == HowCut::Again);
+    looked("the computer to keep the lost phone", &new, kept).await;
     let (_pair, code) = machine.show_code();
     new.core.pair(code.link(), new.seen.clone()).await.expect("paired again");
     wait("the computer on the new phone again", || new.connected()).await;

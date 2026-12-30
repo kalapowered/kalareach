@@ -103,6 +103,10 @@ struct Sent {
     /// Our server hasn't heard of it yet. It is told at every look until it has.
     #[serde(default)]
     unsaid: bool,
+    /// Computers that have looked at the account for it. Whether one took the phone off, its next
+    /// list says.
+    #[serde(default)]
+    looked: Vec<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
