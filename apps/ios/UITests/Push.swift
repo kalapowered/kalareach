@@ -50,6 +50,51 @@ final class PushRound: XCTestCase {
         for round in 1...times { remove(round) }
     }
 
+    /// "When work finishes", on and then off: a long turn is announced on the locked phone only
+    /// while it is on, and what asks comes either way. The script gives the word that each turn
+    /// ends with.
+    func testFinishedSwitch() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let code = environment["KR_CODE"], let file = environment["KR_EVENTS"],
+              let words = environment["KR_FINISHED"]?.split(separator: " ").map(String.init)
+        else { throw XCTSkip("no desk to try against") }
+        events = file
+        app.launch()
+        pair(code)
+
+        for (word, state) in zip(words, ["on", "off"]) {
+            if state == "off" {
+                app.activate()
+                app.buttons["Settings"].firstMatch.tap()
+                let toggle = app.switches["notify-finished"]
+                XCTAssertTrue(toggle.waitForExistence(timeout: 10), "no switch")
+                toggle.switches.firstMatch.tap()
+                XCTAssertEqual(toggle.value as? String, "0")
+                shot("finished-switch-off")
+                note("switched", 0)
+                until("told")
+            }
+            app.terminate()
+            lock()
+            note("ready-\(state)", 0)
+            let asked = notification(containing: "sleep 40")
+            guard asked.waitForExistence(timeout: 90) else { return note("unasked-\(state)", 0) }
+            note("asked-\(state)", 0)
+            until("ended-\(state)")
+            let said = notification(containing: word).waitForExistence(timeout: 5)
+            shot("finished-\(state)")
+            note(said ? "announced-\(state)" : "silent-\(state)", 0)
+        }
+    }
+
+    /// Waits for the script to have written `name`.
+    private func until(_ name: String) {
+        let end = Date().addingTimeInterval(240)
+        while !((try? String(contentsOfFile: events, encoding: .utf8)) ?? "").contains("\(name) "), Date() < end {
+            Thread.sleep(forTimeInterval: 1)
+        }
+    }
+
     /// One answer from the lock screen with the app closed.
     private func act(_ kind: String, _ round: Int, asked text: String, button name: String, outcome: String,
                      typing: String? = nil) {

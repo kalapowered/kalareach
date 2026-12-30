@@ -5,10 +5,12 @@ and the locked simulator answers with the app closed.
 
     scripts/push-round.py path/to/kr <simulator id> <built.xctestrun> [rounds]
     scripts/push-round.py path/to/kr <simulator id> <built.xctestrun> screen path/to/phone [times]
+    scripts/push-round.py path/to/kr <simulator id> <built.xctestrun> finished
 
 The first answers Allow and Deny in turn, the first of them on a long change, and prints a table of
 times. The second chooses one of several answers, types a reply, and taps "Remove" when another phone
-is paired; `phone` is the example of kr-core (`cargo build -p kr-core --example phone`).
+is paired; `phone` is the example of kr-core (`cargo build -p kr-core --example phone`). The third ends
+a long turn with the phone's switch "When work finishes" on, and one with it off.
 
 It needs `claude` signed in, a booted simulator, and the app and its tests built for it
 (`xcodebuild build-for-testing`). Everything kr keeps goes into a scratch folder.
@@ -167,15 +169,61 @@ def screen(r, watch, seen, phone, times):
     return good == 3 * times
 
 
+def finished(r, watch, seen, events, words):
+    """A long turn with "When work finishes" on, and one with it off. What asks comes both times."""
+
+    def sent():
+        with open(os.path.join(r.home, "kr.log")) as log:
+            return log.read().count("went out")
+
+    def tell(name):
+        with open(events, "a") as file:
+            file.write(f"{name} 0 {time.time()}\n")
+
+    def quiet():
+        with open(os.path.join(r.home, "phones.json")) as file:
+            return any(phone.get("quiet") for phone in json.load(file)["phones"])
+
+    rows = []
+    for word, state in zip(words, ("on", "off")):
+        if state == "off":
+            watch("the switch to be off", lambda: seen("switched", 0), 90)
+            watch("the machine to hear of it", quiet, 60)
+            tell("told")
+        watch(f"locked phone, switch {state}", lambda: seen(f"ready-{state}", 0), 120)
+        r.say(f"Run exactly this with Bash: sleep 40. Then reply with only the word {word}.")
+        ask = watch("the ask", r.asks, 90)[0]
+        watch("the ask on the phone", lambda: seen(f"asked-{state}", 0) or seen(f"unasked-{state}", 0), 120)
+        r.answer(ask, **{"is": "allow"})
+        time.sleep(10)
+        before = sent()
+        r.finished(150)
+        # Long enough for a push to arrive.
+        time.sleep(30)
+        pushed = sent() - before
+        tell(f"ended-{state}")
+        watch(f"end of the turn, switch {state}",
+              lambda: seen(f"announced-{state}", 0) or seen(f"silent-{state}", 0), 60)
+        asked, announced = bool(seen(f"asked-{state}", 0)), bool(seen(f"announced-{state}", 0))
+        right_way = asked and announced == (state == "on") and (pushed > 0) == (state == "on")
+        rows.append((state, asked, pushed, announced, right_way))
+        print(f"switch {state}: the question came {asked}; pushes after the turn {pushed}; "
+              f"'{word}' on the locked phone {announced}", flush=True)
+    print(f"{sum(row[-1] for row in rows)} of 2 right; folder {r.scratch}")
+    return len(rows) == 2 and all(row[-1] for row in rows)
+
+
 def main():
     if len(sys.argv) < 4:
         raise SystemExit(__doc__)
     kr, device, built = sys.argv[1:4]
     on_screen = len(sys.argv) > 5 and sys.argv[4] == "screen"
+    switch = len(sys.argv) > 4 and sys.argv[4] == "finished"
+    words = ("PELICAN", "HERON")
     if on_screen:
         phone = sys.argv[5]
         times = int(sys.argv[6]) if len(sys.argv) > 6 else 3
-    rounds = 0 if on_screen else int(sys.argv[4]) if len(sys.argv) > 4 else 20
+    rounds = 0 if on_screen or switch else int(sys.argv[4]) if len(sys.argv) > 4 else 20
     # A simulator's push token is a development one. Apple refuses it from a build that says
     # otherwise, and then no push arrives and nothing says why.
     products = os.path.join(os.path.dirname(built), "*-iphonesimulator", "KalaReach.app", "Info.plist")
@@ -219,6 +267,9 @@ def main():
         if on_screen:
             env["TEST_RUNNER_KR_TIMES"] = str(times)
             test = "testChooseTypeAndRemove"
+        if switch:
+            env["TEST_RUNNER_KR_FINISHED"] = " ".join(words)
+            test = "testFinishedSwitch"
         runner = subprocess.Popen(
             ["xcodebuild", "test-without-building", "-xctestrun", built, "-destination", f"id={device}",
              f"-only-testing:KalaReachUITests/PushRound/{test}"],
@@ -242,6 +293,8 @@ def main():
         if on_screen:
             phone = shutil.copy(phone, os.path.join(r.scratch, "phone"))
             all_right = screen(r, watch, seen, phone, times)
+        if switch:
+            all_right = finished(r, watch, seen, events, words)
         for number in range(1, rounds + 1):
             allow = number % 2 == 1
             watch(f"locked phone for round {number}", lambda: seen("ready", number), 180)
@@ -278,10 +331,10 @@ def main():
                 "outcome": seen("outcome", number) and seen("outcome", number) - seen("tapped", number),
             })
             print(rows[-1], flush=True)
-        if not on_screen:
+        if rounds:
             long_turn(r, device)
     finally:
-        if not on_screen:
+        if rounds:
             report(rows, rounds, r)
         if runner:
             try:
@@ -292,7 +345,7 @@ def main():
             r.call(do="close", session=r.session)
             time.sleep(2)
         r.stop_main()
-    if (on_screen and not all_right) or right(rows) != rounds:
+    if ((on_screen or switch) and not all_right) or right(rows) != rounds:
         raise SystemExit(1)
 
 
