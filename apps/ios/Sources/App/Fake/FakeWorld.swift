@@ -29,6 +29,7 @@ final class FakeWorld {
         self.scenario = scenario
         cards = FakeData.scenario(scenario)
         if scenario == "account" { account = FakeData.account }
+        if scenario == "new-phone" { account = FakeData.asked }
     }
 
     // MARK: The account

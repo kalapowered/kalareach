@@ -18,6 +18,15 @@ enum FakeData {
         ],
         waiting: [])
 
+    /// The same account, with a phone that has just signed in and asks to be let in.
+    static var asked: AccountCard {
+        var card = account
+        card.devices.append(AccountDevice(
+            id: "new", name: "Riley's iPhone", computer: false, signedIn: true, here: false, newer: true,
+            getsInto: []))
+        return card
+    }
+
     static let home = "/Users/riley"
 
     static func ago(_ seconds: Double) -> UInt64 { Date.now.addingTimeInterval(-seconds).millis }
@@ -270,7 +279,7 @@ enum FakeData {
                     .map { command("alias/\($0.0)", $0.0, $0.1, "") }
                 cards[0].sessions[i].commands += [work, status] + plain
             }
-        case "long-talk":
+        case "long-talk", "new-phone":
             cards[0].asks = []
         case "stream", "stream-long", "stream-pause":
             cards[0].asks = []

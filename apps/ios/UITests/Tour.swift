@@ -137,6 +137,17 @@ class Screens: XCTestCase {
         shot("45-account-computer-added")
     }
 
+    /// A new phone asks to be let in, on a phone that is in already.
+    func testNewPhone() {
+        open("new-phone")
+        XCTAssertTrue(app.staticTexts["Riley's iPhone wants to join your account"].waitForExistence(timeout: 10))
+        XCTAssertTrue(exists("number", timeout: 10))
+        shot("46-account-new-phone")
+        button("408 113")
+        XCTAssertTrue(app.staticTexts["Now tap Done on it."].waitForExistence(timeout: 6))
+        shot("47-account-new-phone-let-in")
+    }
+
     /// A new computer on the account says so by itself; signing out and deleting are in Settings.
     func testAccountInSettings() {
         open("account")
