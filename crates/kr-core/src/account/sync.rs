@@ -273,12 +273,8 @@ pub(crate) async fn heed(
         (computer, name, quiet)
     };
     let waiting = if computer { Vec::new() } else { paired(shared, &removal.removed) };
-    // This phone passes it on now, under its own pairings, and adds whom it had it from.
-    let mut earlier = removal.earlier.clone();
-    if removal.signer != me && !earlier.contains(&removal.signer) {
-        earlier.push(removal.signer.clone());
-    }
-    let passed = Removal { by: Some(my_doors(shared)), earlier, ..removal.clone() };
+    // This phone passes it on now, under its own pairings.
+    let passed = Removal { by: Some(my_doors(shared)), ..removal.clone() };
     change(shared, |written| {
         written.mine.retain(|phone| phone.key != removal.removed);
         put_removed(written, &removal.removed);
@@ -548,8 +544,14 @@ async fn reach(shared: &Arc<Shared>, computer: &str, removal: &Removal) -> Reach
         }
     }
     if shared.remote(computer).is_ok() {
-        // Signed with this phone's key: a computer may not know the phone that signed first.
-        let Some(sent) = sign_removal(shared.net.key(), removal.clone()) else { return Reach::No };
+        // Signed with this phone's key: a computer may not know the phone that signed first. Who
+        // did goes along, so that it can tell whether that one still has a say.
+        let mut passed = removal.clone();
+        let me = shared.net.key().public().to_string();
+        if passed.signer != me && !passed.earlier.contains(&passed.signer) {
+            passed.earlier.push(passed.signer.clone());
+        }
+        let Some(sent) = sign_removal(shared.net.key(), passed) else { return Reach::No };
         let call = Call::Forget { removal: Box::new(sent) };
         return match shared.call(computer, call, STEP).await {
             Ok(Got::Done) => Reach::Heard,

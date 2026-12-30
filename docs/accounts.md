@@ -156,7 +156,7 @@ text    = "kalareach-remove-1\n" account "\n" removed "\n" made
 removal = {"account","removed","made","signer","sig","at","by","earlier"}
 ```
 
-`at` and `by` are lists of `{"computer","pairing"}`. `at` is the pairings that the removal takes, and `by` is the signer's own pairing with each computer that it was in when it made the removal. `earlier` is the keys that signed it before `signer` did: a phone that passes a removal on signs it again and adds the key that it had it from. None of these is signed: a removal only closes a door, and whoever could change them could have made one. A removal of more than 16 KB is taken by nobody.
+`at` and `by` are lists of `{"computer","pairing"}`. `at` is the pairings that the removal takes, and `by` is the signer's own pairing with each computer that it was in when it made the removal. `earlier` is the keys that signed it before `signer` did: a phone that passes a removal on signs it again and adds the key that it had it from. None of these is signed: a removal only closes a door. `earlier` is only as good as every app and `kr` on the way: one from before it passes a removal on without it, in its own name. A removal of more than 16 KB is taken by nobody.
 
 Each signed-in computer tells the account who can get in: each time it asks for removals, it sends the key, name and pairing id of the latest 100 phones on its list. It asks when it starts, after it has slept, every 5 minutes, when its list changes, when a phone of the account sends `look`, and when a phone on its list connects. It waits at most a second and a half for the answer after a phone connects before it sends the phone anything, and if there is no answer it lets the phone in as usual. It spaces requests five seconds apart after ten in a minute.
 
