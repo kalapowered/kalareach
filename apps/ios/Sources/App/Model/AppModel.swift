@@ -232,8 +232,8 @@ final class AppModel {
     func bringBackAll() { putAside = [] }
 
     /// The name of a program that is on its way in a session: started from this phone and not yet in
-    /// front, or an agent in front that hasn't said what it can do. Claude Code is so until its
-    /// question about a new folder is answered.
+    /// front, or an agent in front that hasn't said what it can do. One can be so until its question
+    /// about a new folder is answered.
     func startingName(_ ref: SessionRef) -> String? {
         let session = session(ref)
         if let session, session.isAgent, session.commands.isEmpty { return session.displayName }

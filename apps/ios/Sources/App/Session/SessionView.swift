@@ -165,7 +165,7 @@ struct LinkNotice: View {
 private struct SessionHeader: View {
     let ref: SessionRef
     let session: Session?
-    /// The file a full-screen program such as nano has open.
+    /// The file that a full-screen program has open.
     let screenTitle: String?
     @Binding var pane: Pane
     let move: (SessionRef, Bool) -> Void

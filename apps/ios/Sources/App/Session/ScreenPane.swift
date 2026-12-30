@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// A full-screen program such as nano as its text: a tap moves the cursor there, or opens the web
+// A full-screen program as its text: a tap moves the cursor there, or opens the web
 // address under the finger. A hold picks the cursor up so that it follows the finger, and pulling past
 // the top or the bottom scrolls the program. The view follows the cursor, unless a hand has just
 // moved it.

@@ -137,7 +137,7 @@ struct DialogAnswer: View {
         }
     }
 
-    /// For a menu without numbers, as in Claude Code's list of themes: the row where the block of
+    /// For a menu without numbers, such as a list of themes: the row where the block of
     /// lines with the cursor starts, and the cursor's own.
     private var cursorMenu: (start: Int, cursor: Int)? {
         let lines = rows.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " │┃║")) }
