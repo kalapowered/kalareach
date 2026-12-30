@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! `kr`: remote control for your terminals. See `docs/architecture.md`.
+//! `kr`: reach your terminals from anywhere. See `docs/architecture.md`.
 
 mod agents;
 mod change;

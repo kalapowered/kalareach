@@ -18,7 +18,8 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 const HELP: &str = "\
-KalaReach: remote control for your terminals.
+KalaReach: reach your terminals from anywhere.
+Open source. End-to-end encrypted. No SSH, no VPN, no account.
 
   kr                     start a session here
   kr status              what runs here, and which phones can get in
