@@ -135,6 +135,9 @@ struct SessionView: View {
         // Only the screen in front goes, once. After "End session" this one has left already, and
         // what is under it stays.
         if model.shown == ref, case .session? = model.path.last {
+            // It was ended somewhere else, so the page must not go without a word.
+            let session = model.session(ref) ?? model.conversation(ref).session
+            model.problem = "\(session?.displayName ?? "The session") has ended."
             model.path.removeLast()
             model.shown = nil
         }
