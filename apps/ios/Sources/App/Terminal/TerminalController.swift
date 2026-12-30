@@ -41,7 +41,10 @@ final class TerminalController {
     /// Set while an agent is in front: scrolls it through the computer.
     @ObservationIgnored var agentScroll: () -> ((Int32) -> Void)? = { nil }
     /// What a swipe turns: an agent that draws the whole screen keeps what left the screen to itself.
-    var wheel: ((Int32) -> Void)? { view.getTerminal().isCurrentBufferAlternate ? agentScroll() : nil }
+    /// Nothing while the computer can't be reached: the core would keep the steps and send them at once.
+    var wheel: ((Int32) -> Void)? {
+        view.getTerminal().isCurrentBufferAlternate && reachable() ? agentScroll() : nil
+    }
 
     /// The rows down to the last one in use: the cursor's, or the last with text on it.
     var rowsInUse: Int {

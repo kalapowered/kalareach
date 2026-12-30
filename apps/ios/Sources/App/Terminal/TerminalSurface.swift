@@ -156,7 +156,8 @@ struct TerminalSurface: UIViewRepresentable {
                 wheel(pulled > 0 ? -1 : 1)
                 pulled -= pulled > 0 ? line : -line
             }
-            if swipe.state == .ended || swipe.state == .cancelled { pulled = 0 }
+            // Nor are lines saved up while there is no wheel.
+            if swipe.state == .ended || swipe.state == .cancelled || controller.wheel == nil { pulled = 0 }
         }
 
         @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
