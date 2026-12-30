@@ -55,8 +55,8 @@ pub struct Down {
     /// of its process.
     ///
     /// None and `again`: the host wanted a new one, see [`Instance::renew`]. That gets what this
-    /// one didn't get to, and nobody waited for anything from this one. None and not `again`: its
-    /// process had ended.
+    /// one was told in its last moment, and nobody waited for anything from this one. None and not
+    /// `again`: its process had ended.
     pub why: Option<Wrong>,
     /// It starts again soon. Otherwise it went wrong too often and stays down.
     pub again: bool,
@@ -296,8 +296,10 @@ impl Keeper {
         life.after(self, left)?;
         *started = true;
         loop {
-            // Not once its process has ended: this one knows what is left to read.
-            if self.renew && !shared.ends.load(Relaxed) && life.at_rest(&*self.host) {
+            // Not once its process has ended: this one knows what is left to read. Nor while there is
+            // something that it was told: the host tells the next one of all that is open.
+            let may = !shared.ends.load(Relaxed) && shared.is_heard();
+            if self.renew && may && life.at_rest(&*self.host) {
                 return Ok(Finish::Renew);
             }
             let through = life.is_through() && self.late.is_empty();

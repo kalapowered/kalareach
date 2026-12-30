@@ -479,6 +479,24 @@ fn it_starts_again_only_when_nobody_waits_for_it_and_misses_nothing() {
     assert_eq!(plugin.told("saved"), b"after");
 }
 
+/// The host tells the next one of all that is open, so this would come to it twice.
+#[test]
+fn a_new_start_waits_until_all_that_was_told_is_heard() {
+    let plugin = Plugin::start("renews-last", limits());
+    let held = plugin.kept.asked.lock().unwrap();
+    plugin.fault("flood-log", &[]);
+    plugin.instance.as_ref().unwrap().renew();
+    plugin.fault("saved", b"before");
+    drop(held);
+    let first = plugin.hear("the event or the end", |heard| match heard {
+        Heard::Told(told, _) if told == "saved" => Some("the event"),
+        Heard::Down(_) => Some("the end"),
+        _ => None,
+    });
+    assert_eq!(first, "the event");
+    assert_eq!(plugin.down().why, None);
+}
+
 #[test]
 fn a_wish_that_is_over_doesnt_hold_up_a_new_start() {
     let plugin = Plugin::start("renews-over", limits());

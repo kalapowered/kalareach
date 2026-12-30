@@ -163,6 +163,11 @@ impl Shared {
         self.cost.fetch_add(began.elapsed().min(COUNTS).as_nanos() as u64, Relaxed);
     }
 
+    /// Whether it has heard all that it was told.
+    pub fn is_heard(&self) -> bool {
+        self.messages.load(Relaxed) == 0
+    }
+
     /// Whether far less waits than would end it.
     pub fn has_room(&self) -> bool {
         self.messages.load(Relaxed) < MESSAGES / 4 && self.bytes.load(Relaxed) < self.most / 4

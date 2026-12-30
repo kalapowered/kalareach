@@ -134,6 +134,8 @@ impl Host for Notes {
     }
 
     fn log(&self, level: Level, line: String) {
+        // A test that holds this holds up the plugin, which has nothing open then.
+        drop(self.kept.asked.lock().unwrap());
         self.note(Heard::Log(level, line));
     }
 
