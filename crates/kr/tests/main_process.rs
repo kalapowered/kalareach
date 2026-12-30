@@ -1822,6 +1822,45 @@ fn claude_code_has_not_finished_while_a_stop_hook_sends_it_on() {
     until("it has finished after the restart", || state() == "finished");
 }
 
+/// The reply may name no file: the script that made it does. What another program puts into the
+/// folder meanwhile stays off the phone, also when Claude looks at it.
+#[test]
+fn what_a_script_of_claudes_made_is_shown_and_nothing_of_others() {
+    let (claude, _main) = StandIn::start("made", &[asked("u1", "Draw me a chart")]);
+    let folder = claude.home.0.join("project");
+    std::fs::create_dir(&folder).unwrap();
+    let write = |name: &str| std::fs::write(folder.join(name), "x").unwrap();
+    let hook = |name: &str, tool: &str, input: Value| {
+        claude.hook(json!({ "hook_event_name": name, "tool_name": tool, "tool_input": input,
+                            "tool_use_id": "t", "cwd": folder }));
+    };
+    hook("UserPromptSubmit", "", Value::Null);
+    let script = json!({ "file_path": folder.join("plot.py"),
+                         "content": "plt.savefig('chart.png')\nrows.to_csv('data.csv')\n" });
+    hook("PreToolUse", "Write", script.clone());
+    write("plot.py");
+    hook("PostToolUse", "Write", script);
+    for name in ["chart.png", "data.csv", "holiday.7z", "photos.zip"] {
+        write(name);
+    }
+    // No agent is quicker to name what it has just seen.
+    std::thread::sleep(Duration::from_millis(300));
+    let look = json!({ "command": "python3 plot.py; ls -la; unzip -l photos.zip" });
+    hook("PreToolUse", "Bash", look.clone());
+    hook("PostToolUse", "Bash", look);
+    claude.write(&[wrote("a1", "The chart is ready.")]);
+    claude.until_shown("the reply is shown", "The chart is ready.");
+    hook("Stop", "", Value::Null);
+
+    let files = || -> Vec<Value> {
+        let shown = claude.shown();
+        let files = shown.iter().filter(|item| item["what"]["is"] == "file");
+        files.map(|item| item["what"]["file"]["name"].clone()).collect()
+    };
+    until("both files are shown", || files().len() >= 2);
+    assert_eq!(files(), ["chart.png", "data.csv"]);
+}
+
 /// A reply with the same words as one that was shown while it was written is another reply.
 #[test]
 fn the_same_words_again_after_a_restart_are_another_reply() {

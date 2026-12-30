@@ -19,7 +19,7 @@ use crate::hub::{Cx, now};
 use kr_wire::What;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
@@ -63,6 +63,8 @@ struct Call {
     input: Value,
     metadata: Value,
     started: Option<Instant>,
+    /// When it had its input and began to run, by the clock.
+    began: SystemTime,
     /// Reads its output while it runs.
     watch: Option<AbortHandle>,
 }
@@ -572,6 +574,7 @@ impl Follow {
                         input: Value::Null,
                         metadata: Value::Null,
                         started: None,
+                        began: began(content),
                         watch: None,
                     });
                     if content["state"]["status"] == "running" {
@@ -754,6 +757,7 @@ impl Follow {
                     input: Value::Null,
                     metadata: Value::Null,
                     started: Some(Instant::now()),
+                    began: SystemTime::now(),
                     watch: None,
                 };
                 self.calls.insert(id.to_owned(), call);
@@ -804,7 +808,7 @@ impl Follow {
             folder: self.folder().into(),
             since,
             reply: String::new(),
-            ran: Vec::new(),
+            named: Vec::new(),
             shown: Vec::new(),
         }
     }
@@ -822,13 +826,10 @@ impl Follow {
                         turn.reply.push_str(content["text"].as_str().unwrap_or_default());
                         turn.reply.push('\n');
                     }
-                    Some("tool")
-                        if content["name"] == "shell" && state["status"] == "completed" =>
-                    {
-                        let input = &state["input"];
-                        let command = input["command"].as_str().unwrap_or_default().to_owned();
-                        let folder = input["workdir"].as_str().unwrap_or_default();
-                        turn.ran.push((command, turn.folder.join(folder)));
+                    Some("tool") if state["status"] == "completed" => {
+                        let name = content["name"].as_str().unwrap_or_default();
+                        let (input, metadata) = (&state["input"], &state["metadata"]);
+                        name_files(&mut turn, name, input, metadata, began(content));
                     }
                     _ => {}
                 }
@@ -885,6 +886,7 @@ impl Follow {
         let Some(call) = self.calls.get_mut(id) else { return };
         if kind == "session.tool.called" {
             call.input = data["input"].clone();
+            call.began = SystemTime::now();
             self.cx.line(items::doing(&call.name, &call.input));
         } else {
             call.metadata = data["metadata"].clone();
@@ -914,13 +916,10 @@ impl Follow {
             call.metadata = data["metadata"].clone();
         }
         // A command that was turned down ran nothing. One that was stopped had output.
-        if call.name == "shell"
-            && (status == "completed" || call.watch.is_some())
+        if (status == "completed" || call.watch.is_some())
             && let Some(turn) = &mut self.making
         {
-            let command = call.input["command"].as_str().unwrap_or_default().to_owned();
-            let folder = turn.folder.join(call.input["workdir"].as_str().unwrap_or_default());
-            turn.ran.push((command, folder));
+            name_files(turn, &call.name, &call.input, &call.metadata, call.began);
         }
         self.links.look(&self.cx, &items::words(&data["content"]));
         self.show(id, status, &data["content"], &data["error"]);
@@ -1026,6 +1025,37 @@ fn newest_held(listed: &[(Shown, u64)], held: &[bool]) -> Option<usize> {
     listed.iter().zip(held).rposition(ours)
 }
 
+/// When a call of a conversation that is read began.
+fn began(content: &Value) -> SystemTime {
+    let time = &content["time"];
+    let at = time["ran"].as_u64().or_else(|| time["created"].as_u64()).unwrap_or_else(now);
+    UNIX_EPOCH + Duration::from_millis(at)
+}
+
+/// A command, or a script that was written, may make the files that it names.
+fn name_files(turn: &mut made::Turn, tool: &str, input: &Value, metadata: &Value, at: SystemTime) {
+    let text = |key: &str| input[key].as_str();
+    match tool {
+        "shell" => {
+            let folder = turn.folder.join(text("workdir").unwrap_or_default());
+            let command = text("command").unwrap_or_default();
+            turn.named.extend(made::in_command(command, &folder, at));
+        }
+        "write" => {
+            let path = Path::new(text("path").or_else(|| text("filePath")).unwrap_or_default());
+            let content = text("content").unwrap_or_default();
+            turn.named.extend(made::in_text(path, content, &turn.folder, at));
+        }
+        _ => {
+            for file in metadata["files"].as_array().into_iter().flatten() {
+                let path = Path::new(file["file"].as_str().unwrap_or_default());
+                let added = made::added(file["patch"].as_str().unwrap_or_default());
+                turn.named.extend(made::in_text(path, &added, &turn.folder, at));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1046,5 +1076,33 @@ mod tests {
             .collect();
         assert_eq!(listed.len(), 3);
         assert_eq!(newest_held(&listed, &[true, false, true]), Some(0));
+    }
+
+    /// The shapes that OpenCode 2 gives for its tools.
+    #[test]
+    fn a_turn_names_what_its_commands_and_scripts_make() {
+        let (since, at) = (UNIX_EPOCH, UNIX_EPOCH + Duration::from_secs(1));
+        let mut turn = made::Turn {
+            folder: "/w".into(),
+            since,
+            reply: String::new(),
+            named: Vec::new(),
+            shown: Vec::new(),
+        };
+        let write = json!({ "path": "/w/plot.py", "content": "savefig('chart.png')" });
+        name_files(&mut turn, "write", &write, &Value::Null, at);
+        let patch =
+            "--- plot.py\n+++ plot.py\n@@ -1 +1 @@\n-savefig('chart.png')\n+savefig('bars.png')";
+        let files = json!({ "files": [{ "file": "/w/plot.py", "patch": patch }] });
+        name_files(&mut turn, "edit", &Value::Null, &files, at);
+        let shell = json!({ "command": "x a.pdf", "workdir": "out" });
+        name_files(&mut turn, "shell", &shell, &Value::Null, at);
+        let mut named = made::in_command("chart.png", Path::new("/w"), at);
+        named.extend(made::in_command("bars.png", Path::new("/w"), at));
+        named.extend(made::in_command("a.pdf", Path::new("/w/out"), at));
+        // In quotes a name is found once more.
+        turn.named.dedup();
+        assert_eq!(turn.named, named);
+        assert_eq!(began(&json!({ "time": { "ran": 1000, "completed": 2000 } })), at);
     }
 }

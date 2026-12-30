@@ -22,7 +22,7 @@ use crate::system::{self, Program};
 use kr_wire::{Ask, Got, PickChoice, SessionState, What, When, Why};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -330,6 +330,8 @@ pub struct Follow {
     stopping: bool,
     /// What the turn has written and run so far, for the files that it made.
     made: Option<made::Turn>,
+    /// When each tool call of the turn began, by its id.
+    began: HashMap<String, SystemTime>,
     /// Whether a turn was seen to begin, or taken up. Until then what comes in may belong to one
     /// that began before the main process did.
     turned: bool,
@@ -416,6 +418,7 @@ impl Follow {
             stopped: false,
             stopping: false,
             made: None,
+            began: HashMap::new(),
             turned: false,
             over: UNIX_EPOCH,
             said: String::new(),
@@ -691,6 +694,9 @@ impl Follow {
                     self.work();
                 }
                 self.called(agent, tool, &event);
+                if let Some(call) = event["tool_use_id"].as_str() {
+                    self.began.insert(call.to_owned(), SystemTime::now());
+                }
                 if self.working.is_some() && !tools::hidden(tool) {
                     self.cx.line(tools::title(tool, &event["tool_input"]).0);
                 }
@@ -843,6 +849,7 @@ impl Follow {
         for (id, what) in self.live.stop() {
             self.cx.put(id, what);
         }
+        self.began.clear();
         if let Some(made) = self.made.take() {
             let began = made.since.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
             made::show(&self.cx, &format!("claude-{began}"), made);
@@ -865,25 +872,32 @@ impl Follow {
         }
     }
 
-    /// A command may have made files. What an edit tool wrote shows already.
+    /// A command, or a script that an edit tool wrote, may have made the files that it names. What
+    /// the edit tool wrote shows already.
     fn note_for_files(&mut self, tool: &str, event: &Value, worked: bool) {
+        let began = event["tool_use_id"].as_str().and_then(|call| self.began.remove(call));
         let Some(made) = &mut self.made else { return };
         let input = &event["tool_input"];
-        match tool {
+        let folder = event["cwd"].as_str().map_or_else(|| made.folder.clone(), PathBuf::from);
+        let text = match tool {
             "Bash" | "PowerShell" => {
-                if let Some(command) = input["command"].as_str() {
-                    let folder = event["cwd"].as_str().map(PathBuf::from);
-                    let folder = folder.unwrap_or_else(|| made.folder.clone());
-                    made.ran.push((command.to_owned(), folder));
+                if let (Some(command), Some(began)) = (input["command"].as_str(), began) {
+                    made.named.extend(made::in_command(command, &folder, began));
                 }
+                return;
             }
             // One that failed shows nothing, so a command may still make the file.
-            "Write" | "Edit" | "NotebookEdit" if worked => {
-                let path = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str());
-                made.shown.extend(path.map(PathBuf::from));
-            }
-            _ => {}
+            "Write" if worked => &input["content"],
+            "Edit" if worked => &input["new_string"],
+            "NotebookEdit" if worked => &input["new_source"],
+            _ => return,
+        };
+        let path = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str());
+        let Some(path) = path.map(PathBuf::from) else { return };
+        if let (Some(text), Some(began)) = (text.as_str(), began) {
+            made.named.extend(made::in_text(&path, text, &folder, began));
         }
+        made.shown.push(path);
     }
 
     fn rest(&mut self, state: SessionState) {
@@ -1516,7 +1530,7 @@ fn files_of_turn(event: &Value, since: SystemTime) -> made::Turn {
         folder: event["cwd"].as_str().unwrap_or_default().into(),
         since,
         reply: String::new(),
-        ran: Vec::new(),
+        named: Vec::new(),
         shown: Vec::new(),
     }
 }

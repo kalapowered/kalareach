@@ -18,9 +18,14 @@ use std::time::{Duration, SystemTime};
 const MOST: usize = 5;
 /// Some disks keep a file's time only to two seconds.
 pub const COARSE: Duration = Duration::from_secs(2);
+/// How far a file's time may lie before the moment that it was written: the system's clock for
+/// files goes in small steps. No agent names a file this soon after it has seen it. On a disk that
+/// keeps whole seconds a file that was made at once can be lost, which is better than to show one
+/// of somebody else's.
+const STEP: Duration = Duration::from_millis(100);
 
-/// What a person opens to look at, taken also when only a command names it. A file of another kind,
-/// such as a script, is taken when the reply names it.
+/// What a person opens to look at, taken also when only a command or a script names it. A file of
+/// another kind, such as a script, is taken when the reply names it.
 const WANTED: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "heic", "svg", "bmp", "tif", "tiff", "pdf", "html", "htm",
     "md", "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "pages",
@@ -44,10 +49,48 @@ pub struct Turn {
     pub since: SystemTime,
     /// What the agent wrote to the person.
     pub reply: String,
-    /// The commands that it ran, each with the folder that it ran in.
-    pub ran: Vec<(String, PathBuf)>,
+    /// What its commands name, and what it wrote with an edit tool.
+    pub named: Vec<Named>,
     /// The files that the conversation shows already, by their edits and pictures.
     pub shown: Vec<PathBuf>,
+}
+
+/// A name in a command or in a text that an edit tool wrote.
+#[derive(Debug, PartialEq)]
+pub struct Named {
+    name: String,
+    /// Where it points from.
+    folder: PathBuf,
+    /// When the agent gave the command or the text. What came of it changed later. A file that was
+    /// there before is somebody else's, or was only read: `unzip -l photos.zip`.
+    at: SystemTime,
+}
+
+/// The names in a command that begins `at` in `folder`.
+pub fn in_command(command: &str, folder: &Path, at: SystemTime) -> Vec<Named> {
+    let named = |name: &str| Named { name: name.to_owned(), folder: folder.to_owned(), at };
+    wanted(command).map(named).collect()
+}
+
+/// The names in a script that is written `at`, such as "chart.png" in plot.py. They point from
+/// `folder`, where it is likely to run, or from its own. A page or a table is opened and not run,
+/// so what it names it hasn't made.
+pub fn in_text(path: &Path, text: &str, folder: &Path, at: SystemTime) -> Vec<Named> {
+    if extension(path).is_some() {
+        return Vec::new();
+    }
+    let path = folder.join(path);
+    let mut named = in_command(text, folder, at);
+    if let Some(own) = path.parent().filter(|own| *own != folder) {
+        named.extend(in_command(text, own, at));
+    }
+    named
+}
+
+/// The lines that a unified diff adds.
+pub fn added(diff: &str) -> String {
+    let added = diff.lines().filter(|line| !line.starts_with("+++ "));
+    added.filter_map(|line| line.strip_prefix('+')).collect::<Vec<_>>().join("\n")
 }
 
 /// Puts the turn's files into the conversation, under ids that begin with `turn`.
@@ -66,9 +109,8 @@ pub fn show(cx: &Cx, turn: &str, made: Turn) {
     });
 }
 
-/// The files that a turn made which is read back from a conversation: those that its reply and its
-/// commands name and that were last changed before it was over, at `until`. What a turn only read
-/// may have changed since.
+/// The files that a turn made which is read back from a conversation: those that it names and that
+/// were last changed before it was over, at `until`. What a turn only read may have changed since.
 pub fn named_in(turn: &Turn, until: SystemTime) -> Vec<PathBuf> {
     let mut files = found(turn);
     let changed = |path: &PathBuf| path.metadata().and_then(|found| found.modified());
@@ -76,27 +118,27 @@ pub fn named_in(turn: &Turn, until: SystemTime) -> Vec<PathBuf> {
     files
 }
 
-/// The files that the reply names, then those that the commands name. What else is new in the folder
-/// says nothing: the person and other programs write there too.
+/// The files that the reply names, then those that the commands and scripts name. What else is new
+/// in the folder says nothing: the person and other programs write there too. What a command
+/// printed doesn't count either: a listing, or the log of another program, names their files in the
+/// same words as "Saved chart.png".
 fn found(turn: &Turn) -> Vec<PathBuf> {
     let home = paths::home();
     let mut seen: HashSet<PathBuf> = turn.shown.iter().map(|path| real(path)).collect();
     let mut files = Vec::new();
-    let mut add = |path: PathBuf, said: bool| {
-        if files.len() < MOST && fresh(&path, turn, said) && seen.insert(real(&path)) {
+    let mut add = |path: PathBuf, named: Option<SystemTime>| {
+        if files.len() < MOST && fresh(&path, turn, named) && seen.insert(real(&path)) {
             files.push(path);
         }
     };
     for name in named(&turn.reply) {
-        add(resolve(name, &turn.folder, &home), true);
+        add(resolve(name, &turn.folder, &home), None);
     }
     for target in links(&turn.reply) {
-        add(resolve(&decoded(target), &turn.folder, &home), true);
+        add(resolve(&decoded(target), &turn.folder, &home), None);
     }
-    for (command, folder) in &turn.ran {
-        for word in words(command) {
-            add(resolve(word, folder, &home), false);
-        }
+    for Named { name, folder, at } in &turn.named {
+        add(resolve(name, folder, &home), Some(*at));
     }
     files
 }
@@ -120,6 +162,15 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| c.is_whitespace() || "'\"`()[]{}<>|;&=,*".contains(c))
         .map(|word| word.trim_end_matches(['.', ':', '!', '?']))
         .filter(|word| !word.is_empty())
+}
+
+/// What may name a file of a wanted kind: single words, then what stands in quotes, which may have
+/// spaces.
+fn wanted(text: &str) -> impl Iterator<Item = &str> {
+    let quoted = text.lines().flat_map(|line| line.split(['"', '\'', '`']).skip(1));
+    // In `python3 -c "save(\"chart.png\")"` a name ends before the backslash of its quote.
+    let names = words(text).chain(quoted).map(|name| name.trim_end_matches('\\'));
+    names.filter(|name| extension(Path::new(name)).is_some())
 }
 
 /// Where a name points, from `folder`. A web address points nowhere here.
@@ -192,12 +243,12 @@ fn secret(path: &Path) -> bool {
         || read.is_ok() && start.windows(16).any(|part| part == b"PRIVATE KEY-----")
 }
 
-/// A normal file that changed during the turn, isn't a tool's own and holds no key. `said`: the
-/// reply names it, so it may be of any kind.
-fn fresh(path: &Path, turn: &Turn, said: bool) -> bool {
+/// A normal file that changed during the turn, isn't a tool's own and holds no key. `named`: when
+/// a command or a script named it. Where the reply names it, it may be of any kind.
+fn fresh(path: &Path, turn: &Turn, named: Option<SystemTime>) -> bool {
     let hidden = |part: &std::ffi::OsStr| part.to_string_lossy().starts_with('.');
     let wanted = extension(path).is_some();
-    if !(wanted || said) || path.file_name().is_none_or(hidden) || away(path) {
+    if !(wanted || named.is_none()) || path.file_name().is_none_or(hidden) || away(path) {
         return false;
     }
     // Only what lies below the folder: the folder itself may be in one of these.
@@ -208,15 +259,19 @@ fn fresh(path: &Path, turn: &Turn, said: bool) -> bool {
     !tools
         && !kept_away
         && path.metadata().is_ok_and(|found| {
-            found.is_file() && found.modified().is_ok_and(|at| at >= before(turn.since))
+            found.is_file()
+                && found.modified().is_ok_and(|changed| {
+                    changed >= before(turn.since, COARSE)
+                        && named.is_none_or(|at| changed >= before(at, STEP))
+                })
         })
         && !secret(path)
 }
 
 /// The earliest time a file may carry and count as changed since `since`. A file can carry any
 /// time at all, so the start is moved back and nothing is added to the file's.
-fn before(since: SystemTime) -> SystemTime {
-    since.checked_sub(COARSE).unwrap_or(SystemTime::UNIX_EPOCH)
+fn before(since: SystemTime, by: Duration) -> SystemTime {
+    since.checked_sub(by).unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 #[cfg(test)]
@@ -234,7 +289,7 @@ mod tests {
             folder: folder.to_owned(),
             since: SystemTime::now() - Duration::from_secs(1),
             reply: reply.to_owned(),
-            ran: Vec::new(),
+            named: Vec::new(),
             shown: Vec::new(),
         }
     }
@@ -278,7 +333,7 @@ mod tests {
         // Not every disk takes such a time.
         let _ = file.expect("opens").set_modified(end.unwrap_or_else(SystemTime::now));
         let mut turn = turn(&folder, "Here is [the report](my%20report.pdf).");
-        turn.ran.push(("make later.png".into(), folder.clone()));
+        turn.named = in_command("make later.png", &folder, turn.since);
         assert_eq!(names(&found(&turn)), ["my report.pdf", "later.png"]);
         std::fs::remove_dir_all(&folder).expect("gone");
     }
@@ -310,8 +365,8 @@ mod tests {
         std::fs::write(folder.join("edited.md"), "x").expect("a file");
         let mut turn = turn(&folder, "Done: old.png.");
         assert!(found(&turn).is_empty(), "no command ran");
-        turn.ran
-            .push(("python3 chart.py --out chart.png old.png edited.md".into(), folder.clone()));
+        let command = r#"python3 -c "save(\"chart.png\")" old.png edited.md"#;
+        turn.named = in_command(command, &folder, turn.since);
         turn.shown.push(folder.join("./edited.md"));
         assert_eq!(names(&found(&turn)), ["chart.png"]);
         std::fs::remove_dir_all(&folder).expect("gone");
@@ -321,10 +376,43 @@ mod tests {
     fn leaves_out_what_somebody_else_puts_into_the_folder() {
         let folder = folder("others");
         let mut turn = turn(&folder, "I made tides.html.");
-        turn.ran.push(("python3 tides.py".into(), folder.clone()));
+        turn.named = in_command("python3 tides.py", &folder, turn.since);
         std::fs::write(folder.join("tides.html"), "x").expect("a file");
         std::fs::write(folder.join("holiday.7z"), "x").expect("a file");
         assert_eq!(names(&found(&turn)), ["tides.html"]);
+        std::fs::remove_dir_all(&folder).expect("gone");
+    }
+
+    #[test]
+    fn takes_what_a_script_of_the_turn_names() {
+        let folder = folder("script");
+        let mut turn = turn(&folder, "The chart is ready.");
+        let script = "plt.savefig('chart.png')\nrows.to_csv(\"by month.csv\")\nopen('data.csv')";
+        turn.named = in_text(Path::new("scripts/plot.py"), script, &folder, SystemTime::now());
+        std::fs::create_dir_all(folder.join("scripts")).expect("a folder");
+        for file in ["chart.png", "scripts/data.csv", "by month.csv", "holiday.7z"] {
+            std::fs::write(folder.join(file), "x").expect("a file");
+        }
+        assert_eq!(names(&found(&turn)), ["chart.png", "by month.csv", "data.csv"]);
+        std::fs::remove_dir_all(&folder).expect("gone");
+    }
+
+    #[test]
+    fn leaves_out_what_was_there_before_the_agent_named_it() {
+        let folder = folder("before");
+        let mut turn = turn(&folder, "Here is the list.");
+        for file in ["holiday.7z", "invoice.pdf"] {
+            std::fs::write(folder.join(file), "x").expect("a file");
+        }
+        // The least that an agent needs to see a file and to name it.
+        let at = SystemTime::now() + STEP * 2;
+        turn.named = in_command("7z l holiday.7z; file invoice.pdf", &folder, at);
+        turn.named.extend(in_text(Path::new("list.txt"), "holiday.7z\ninvoice.pdf", &folder, at));
+        assert!(names(&found(&turn)).is_empty());
+        // One that is still being written when a page names it.
+        let page = "<a href=\"holiday.7z\">";
+        turn.named.extend(in_text(Path::new("index.html"), page, &folder, turn.since));
+        assert!(names(&found(&turn)).is_empty());
         std::fs::remove_dir_all(&folder).expect("gone");
     }
 
@@ -339,7 +427,7 @@ mod tests {
         file.expect("opens").set_modified(SystemTime::now() - hour).expect("older");
         let mut turn = turn(&folder, "I wrote report.md.");
         turn.since = SystemTime::now() - hour - Duration::from_secs(1);
-        turn.ran.push(("cat read.md".into(), folder.clone()));
+        turn.named = in_command("cat read.md", &folder, turn.since);
         let until = SystemTime::now() - hour + Duration::from_secs(1);
         assert_eq!(names(&named_in(&turn, until)), ["report.md"]);
         std::fs::remove_dir_all(&folder).expect("gone");

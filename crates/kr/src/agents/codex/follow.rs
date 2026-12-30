@@ -22,7 +22,7 @@ use kr_wire::{AskWhat, SessionState, TodoEntry, TodoState, What};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -72,7 +72,9 @@ struct Files {
     /// When it was seen to begin, in milliseconds, or 0 where it wasn't.
     since: u64,
     reply: String,
-    ran: Vec<(String, PathBuf)>,
+    named: Vec<made::Named>,
+    /// When each item began that isn't over, by its id.
+    began: HashMap<String, u64>,
     shown: Vec<PathBuf>,
 }
 
@@ -589,6 +591,11 @@ impl Follow {
                     self.look_at_ports(News::PortsBefore);
                 }
                 self.show(item, false);
+                if let (Some(_), Some(id)) = (self.since, item["id"].as_str()) {
+                    let turn = params["turnId"].as_str().unwrap_or_default().to_owned();
+                    let began = params["startedAtMs"].as_u64().unwrap_or_else(now);
+                    self.turns.entry(turn).or_default().began.insert(id.to_owned(), began);
+                }
                 self.keep_going(item.clone());
             }
             "item/completed" => {
@@ -604,7 +611,9 @@ impl Follow {
                     self.publish();
                 } else {
                     let turn = params["turnId"].as_str().unwrap_or_default().to_owned();
-                    self.turns.entry(turn).or_default().note(item, &self.folder);
+                    let files = self.turns.entry(turn).or_default();
+                    let began = item["id"].as_str().and_then(|id| files.began.remove(id));
+                    files.note(item, &self.folder, began);
                 }
             }
             "item/agentMessage/delta" | "item/plan/delta" => self.grow(&params, "text"),
@@ -843,11 +852,10 @@ impl Follow {
         self.tasks.spawn(async move {
             if !whole {
                 let items = timeout(Duration::from_secs(10), items_of(&shared, &thread, &id)).await;
-                files = Files::default();
-                items.unwrap_or_default().iter().for_each(|item| files.note(item, &folder));
+                files = Files::of(&items.unwrap_or_default(), &folder);
             }
-            let Files { reply, ran, shown, .. } = files;
-            made::show(&cx, &id, made::Turn { folder: folder.into(), since, reply, ran, shown });
+            let Files { reply, named, shown, .. } = files;
+            made::show(&cx, &id, made::Turn { folder: folder.into(), since, reply, named, shown });
         });
     }
 
@@ -1097,7 +1105,17 @@ impl Follow {
 }
 
 impl Files {
-    fn note(&mut self, item: &Value, folder: &str) {
+    /// The files of a turn that is read back.
+    fn of(items: &[Listed], folder: &str) -> Self {
+        let mut files = Files::default();
+        items.iter().for_each(|listed| files.note(&listed.item, folder, listed.began));
+        files
+    }
+
+    /// `began`: when the item did. Without that, a file that it made can't be told from one that it
+    /// read, so what it names doesn't count.
+    fn note(&mut self, item: &Value, folder: &str, began: Option<u64>) {
+        let began = began.map(|at| UNIX_EPOCH + Duration::from_millis(at));
         match item["type"].as_str().unwrap_or_default() {
             "agentMessage" => {
                 self.reply.push_str(item["text"].as_str().unwrap_or_default());
@@ -1105,29 +1123,37 @@ impl Files {
             }
             // One that failed shows nothing, so a command may still make the file.
             "fileChange" if item["status"] == "completed" => {
-                let changes = item["changes"].as_array().into_iter().flatten();
-                let paths = changes.filter_map(|change| change["path"].as_str());
-                self.shown.extend(paths.map(PathBuf::from));
+                for change in item["changes"].as_array().into_iter().flatten() {
+                    let Some(path) = change["path"].as_str().map(PathBuf::from) else { continue };
+                    if let (Some(text), Some(began)) = (change["diff"].as_str(), began) {
+                        let kind = change["kind"]["type"].as_str().unwrap_or_default();
+                        let text = made::added(&items::diff(kind, text));
+                        self.named.extend(made::in_text(&path, &text, Path::new(folder), began));
+                    }
+                    self.shown.push(path);
+                }
+            }
+            "commandExecution" => {
+                let folder = Path::new(item["cwd"].as_str().unwrap_or(folder));
+                if let (Some(command), Some(began)) = (item["command"].as_str(), began) {
+                    let command = items::unwrapped(command);
+                    self.named.extend(made::in_command(&command, folder, began));
+                }
             }
             "imageView" => self.shown.extend(item["path"].as_str().map(PathBuf::from)),
             "imageGeneration" => self.shown.extend(item["savedPath"].as_str().map(PathBuf::from)),
-            "commandExecution" => {
-                let folder = item["cwd"].as_str().unwrap_or(folder);
-                let command = item["command"].as_str().unwrap_or_default();
-                self.ran.push((command.to_owned(), folder.into()));
-            }
             _ => {}
         }
     }
 }
 
 /// What was done in one turn, oldest first.
-async fn items_of(shared: &Shared, thread: &str, turn: &str) -> Vec<Value> {
+async fn items_of(shared: &Shared, thread: &str, turn: &str) -> Vec<Listed> {
     let params = json!({ "threadId": thread, "turnId": turn, "limit": PAGE });
     let listed = shared.call("thread/items/list", params).await;
     let mut listed = listed.unwrap_or_default();
     let page = listed["data"].as_array_mut().into_iter().flatten();
-    page.map(|entry| entry["item"].take()).collect()
+    page.map(Listed::of).collect()
 }
 
 /// An item of a conversation that is read back.
@@ -1136,7 +1162,21 @@ struct Listed {
     /// When it began and when it was over, in milliseconds, where the server says.
     at: Option<u64>,
     till: Option<u64>,
+    /// When the item itself began. An older conversation keeps only the times of its turns.
+    began: Option<u64>,
     item: Value,
+}
+
+impl Listed {
+    fn of(entry: &mut Value) -> Self {
+        Listed {
+            turn: entry["turnId"].as_str().unwrap_or_default().to_owned(),
+            at: entry["startedAtMs"].as_u64(),
+            till: entry["completedAtMs"].as_u64(),
+            began: entry["startedAtMs"].as_u64(),
+            item: entry["item"].take(),
+        }
+    }
 }
 
 /// The last items of a conversation, oldest first.
@@ -1154,12 +1194,7 @@ async fn history(shared: &Shared, thread: &str) -> Vec<Listed> {
         let listed = timeout_at(until, shared.call("thread/items/list", params)).await;
         let Ok(Ok(mut listed)) = listed else { break };
         let page = listed["data"].as_array_mut().into_iter().flatten();
-        items.extend(page.map(|entry| Listed {
-            turn: entry["turnId"].as_str().unwrap_or_default().to_owned(),
-            at: entry["startedAtMs"].as_u64(),
-            till: entry["completedAtMs"].as_u64(),
-            item: entry["item"].take(),
-        }));
+        items.extend(page.map(Listed::of));
         cursor = listed["nextCursor"].take();
         if cursor.is_null() {
             break;
@@ -1191,7 +1226,13 @@ async fn history(shared: &Shared, thread: &str) -> Vec<Listed> {
                 let at = turn["startedAt"].as_u64().map(|seconds| seconds * 1000);
                 let till = turn["completedAt"].as_u64().map(|seconds| seconds * 1000);
                 let list = turn["items"].as_array_mut().into_iter().flat_map(std::mem::take);
-                items.extend(list.map(|item| Listed { turn: id.clone(), at, till, item }));
+                items.extend(list.map(|item| Listed {
+                    turn: id.clone(),
+                    at,
+                    till,
+                    began: None,
+                    item,
+                }));
             }
             items.drain(..items.len().saturating_sub(HISTORY));
         }
@@ -1228,12 +1269,10 @@ fn turns_of(listed: &[Listed], folder: &str, going: Option<&str>) -> Vec<Back> {
         if Some(turn.as_str()) == going {
             continue;
         }
-        let mut files = Files::default();
-        run.iter().for_each(|listed| files.note(&listed.item, folder));
-        let Files { reply, ran, shown, .. } = files;
+        let Files { reply, named, shown, .. } = Files::of(run, folder);
         let time = |millis| UNIX_EPOCH + Duration::from_millis(millis);
         let since = time(since);
-        let did = made::Turn { folder: folder.into(), since, reply, ran, shown };
+        let did = made::Turn { folder: folder.into(), since, reply, named, shown };
         let made = MadeBack { turn: turn.clone(), items, files: Vec::new() };
         turns.push(Back { made, did, until: time(until) });
     }
@@ -1288,6 +1327,35 @@ mod tests {
         // waited: the phone has had it since it was queued.
         let items = [item("agentMessage"), item("agentMessage"), item("userMessage")];
         assert_eq!(newest_held(&items, &[true, false, true]), Some(0));
+    }
+
+    #[test]
+    fn a_turn_names_what_its_commands_and_scripts_make() {
+        let item = |item: Value| {
+            let at = Some(1000);
+            Listed { turn: "t".into(), at, till: None, began: at, item }
+        };
+        let change = |kind: &str, diff: &str| {
+            let change = json!({ "path": "/w/plot.py", "kind": { "type": kind }, "diff": diff });
+            json!({ "type": "fileChange", "status": "completed", "changes": [change] })
+        };
+        let items = [
+            item(change("add", "savefig('chart.png')\n")),
+            item(change("update", "@@ -1 +1 @@\n-savefig('chart.png')\n+savefig('bars.png')\n")),
+            item(change("delete", "savefig('gone.png')\n")),
+            // As Codex writes it where the script has both kinds of quotes.
+            item(json!({ "type": "commandExecution", "cwd": "/w/out",
+                         "command": "/bin/zsh -lc \"cat > p.py <<'PY'\nsave(\\\"a.pdf\\\")\nPY\"" })),
+        ];
+        let files = Files::of(&items, "/w");
+        let at = UNIX_EPOCH + Duration::from_secs(1);
+        let mut named = made::in_command("chart.png", Path::new("/w"), at);
+        named.extend(made::in_command("bars.png", Path::new("/w"), at));
+        named.extend(made::in_command("a.pdf", Path::new("/w/out"), at));
+        // In quotes a name is found once more.
+        let mut found = files.named;
+        found.dedup();
+        assert_eq!(found, named);
     }
 
     #[test]
