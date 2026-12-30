@@ -4,14 +4,15 @@
 //! decides, and everything that can hurt a terminal is done here: if the plugin fails, the person
 //! still gets their program, or a terminal that is right again.
 
-use super::json::{Head, shortened};
+use super::json::{self, shortened};
 use super::kept::Kept;
 use super::links::{self, Came, Main, Out, Shown, Task};
-use super::{Apart, Ended, LEAVE, Piped, Place, Screen, Stops};
+use super::{Apart, Ended, Head, LEAVE, Piped, Place, Proxy, Screen, Stops, Target};
 use kr_plugin_api::Error;
 use kr_plugin_api::stand_in::{Act, Frames, Happened, Side};
 use std::collections::BTreeMap;
 use std::io::Write as _;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 use tokio::process::Command;
@@ -33,7 +34,8 @@ pub type Answer = Box<dyn FnOnce(Result<(), (Error, String)>) + Send>;
 
 /// What comes from the plugin.
 pub enum Asks {
-    Act(Act, Vec<u8>, Answer),
+    /// With the number of the request.
+    Act(u64, Act, Vec<u8>, Answer),
     /// It failed, for this reason, and is not coming back.
     Failed(String),
 }
@@ -57,6 +59,7 @@ enum Over {
 
 /// The server that runs now.
 struct Server {
+    /// The request that started it.
     number: u64,
     process: Piped,
     frames: Frames,
@@ -79,20 +82,28 @@ struct Drive<'a> {
     came: mpsc::UnboundedSender<Came>,
     /// "I am working on it."
     goes: bool,
-    /// A screen has come through once, so the person's words may have been said.
-    through: bool,
-    /// How to go on by hand.
-    later: Option<String>,
+    /// How to go on by hand. Something here says that the person's words may have been said, so the
+    /// plain program can't have them any more.
+    later: Option<Option<String>>,
+    proxy: Option<Proxy>,
+    /// The request that started the last one.
+    drawn: Option<u64>,
     /// What stands in the terminal only until the screen comes: this many characters.
     waits: usize,
 }
 
 /// Runs the program until the person leaves it, and gives its exit code. Or the reason, when it has
 /// to run plainly after all.
-pub async fn drive(place: &Place, folder: &Path, module: Module) -> Result<u8, String> {
+pub async fn drive(
+    place: &Place,
+    folder: &Path,
+    proxy: Option<(Proxy, mpsc::UnboundedReceiver<Head>)>,
+    module: Module,
+) -> Result<u8, String> {
     let (came, mut inbox) = mpsc::unbounded_channel();
     let main = place.listen(&place.main).ok_or("a socket can't be made")?;
     let mut stops = Stops::new().ok_or("it can't hear signals")?;
+    let (proxy, mut heads) = proxy.unzip();
     let _mains = Task::run(links::mains(main, came.clone()));
     let mut drive = Drive {
         place,
@@ -106,8 +117,9 @@ pub async fn drive(place: &Place, folder: &Path, module: Module) -> Result<u8, S
         kept: Kept::default(),
         came,
         goes: false,
-        through: false,
         later: None,
+        proxy,
+        drawn: None,
         waits: 0,
     };
     let until = Instant::now() + GO;
@@ -124,9 +136,13 @@ pub async fn drive(place: &Place, folder: &Path, module: Module) -> Result<u8, S
                 drive.tell(Happened::Signal { code: how.code.into(), gone: !how.restore });
             }
             Some(came) = inbox.recv() => drive.came(came),
+            Some(head) = head(&mut heads) => {
+                let Head { number: head, method, path, headers } = head;
+                drive.tell(Happened::Head { head, method, path, headers });
+            }
             Some(asks) = drive.module.asks.recv() => match asks {
-                Asks::Act(act, tail, answer) => {
-                    if let Some(over) = drive.act(act, tail, answer).await {
+                Asks::Act(id, act, tail, answer) => {
+                    if let Some(over) = drive.act(id, act, tail, answer).await {
                         break over;
                     }
                 }
@@ -154,9 +170,11 @@ pub async fn drive(place: &Place, folder: &Path, module: Module) -> Result<u8, S
                     let _ = timeout(REST, rest).await;
                 }
                 drive.shown = None;
-                drive.tell(Happened::Ended { side: Side::Screen, code: code.into() });
+                let of = drive.drawn.unwrap_or_default();
+                drive.tell(Happened::Ended { side: Side::Screen, of, code: code.into() });
             }
             code = ended(&mut drive.server) => {
+                drive.let_go();
                 if let Some(server) = &mut drive.server {
                     let _ = timeout(REST, &mut server.reads.0).await;
                 }
@@ -164,8 +182,8 @@ pub async fn drive(place: &Place, folder: &Path, module: Module) -> Result<u8, S
                     drive.came(came);
                 }
                 // It broke, or we would have taken it away.
-                drive.server = None;
-                drive.tell(Happened::Ended { side: Side::Server, code: code.into() });
+                let of = drive.server.take().map_or(0, |server| server.number);
+                drive.tell(Happened::Ended { side: Side::Server, of, code: code.into() });
             }
             () = sleep_until(until), if !drive.goes && going.is_none() => {
                 break drive.failed(format!("its plugin said nothing in {GO:.0?}")).await;
@@ -189,6 +207,13 @@ async fn ended(server: &mut Option<Server>) -> u8 {
     }
 }
 
+async fn head(heads: &mut Option<mpsc::UnboundedReceiver<Head>>) -> Option<Head> {
+    match heads {
+        Some(heads) => heads.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn at(when: Option<Instant>) {
     match when {
         Some(when) => sleep_until(when).await,
@@ -205,7 +230,7 @@ impl Drive<'_> {
         match came {
             Came::FromServer(number, line) => {
                 if let Some(server) = self.server.as_ref().filter(|now| now.number == number) {
-                    self.message(Side::Server, server.frames, line);
+                    self.message(Side::Server, number, server.frames, line);
                 }
             }
             Came::Screen(shown) => {
@@ -213,7 +238,6 @@ impl Drive<'_> {
                 if !self.screen.runs() {
                     return;
                 }
-                self.through = true;
                 let (conn, process) = (shown.conn, shown.process);
                 // A screen has one at a time, so the last one ends here.
                 self.shown = Some(shown);
@@ -226,7 +250,7 @@ impl Drive<'_> {
             Came::FromScreen(conn, text) => {
                 let frames = self.listens.as_ref().map_or(Frames::Text, |(_, frames)| *frames);
                 if self.shown.as_ref().is_some_and(|now| now.conn == conn) {
-                    self.message(Side::Screen, frames, text);
+                    self.message(Side::Screen, conn, frames, text);
                 }
             }
             Came::ScreenGone(conn) => {
@@ -251,37 +275,29 @@ impl Drive<'_> {
         }
     }
 
-    fn message(&mut self, from: Side, frames: Frames, bytes: Vec<u8>) {
+    /// `of`: the connection, or the request that started the server.
+    fn message(&mut self, from: Side, of: u64, frames: Frames, bytes: Vec<u8>) {
         let size = bytes.len() as u64;
-        let mut message = Happened::Message {
-            from,
-            message: 0,
-            id: None,
-            method: None,
-            size,
-            short: frames != Frames::Text && bytes.len() > WHOLE,
-        };
-        let Happened::Message { message: number, id, method, short, .. } = &mut message else {
-            return;
-        };
         if frames == Frames::Text {
-            *number = self.kept.number();
+            let (message, id, method, short) = (self.kept.number(), None, None, false);
+            let message = Happened::Message { from, of, message, id, method, size, short };
             return (self.module.tell)(message, &bytes);
         }
         // What isn't a message is nobody's.
-        let Some(head) = Head::of(&bytes) else { return };
-        (*id, *method) = (head.id(&bytes), head.method(&bytes));
-        let tail = if *short { shortened(&bytes) } else { bytes.clone() };
-        *number = self.kept.keep(head, bytes);
-        (self.module.tell)(message, &tail);
+        let Some(head) = json::Head::of(&bytes) else { return };
+        let (id, method) = (head.id(&bytes), head.method(&bytes));
+        let short = bytes.len() > WHOLE;
+        let tail = if short { shortened(&bytes) } else { bytes.clone() };
+        let message = self.kept.keep(head, bytes);
+        (self.module.tell)(Happened::Message { from, of, message, id, method, size, short }, &tail);
     }
 
     /// Does one thing, and gives the end if that is it.
-    async fn act(&mut self, act: Act, tail: Vec<u8>, answer: Answer) -> Option<Over> {
+    async fn act(&mut self, id: u64, act: Act, tail: Vec<u8>, answer: Answer) -> Option<Over> {
         let refused = |error: Error, words: &str| Err((error, words.to_owned()));
         let done = match act {
-            Act::Plain if self.through => {
-                refused(Error::NotAllowed, "the screen has come through already")
+            Act::Plain if self.later.is_some() => {
+                refused(Error::NotAllowed, "the person's words may have been said")
             }
             Act::Plain => {
                 answer(Ok(()));
@@ -302,7 +318,7 @@ impl Drive<'_> {
             Act::Say { .. } if self.screen.runs() => {
                 refused(Error::NotAllowed, "the screen has the terminal")
             }
-            Act::Say { text } if self.through => {
+            Act::Say { text } if self.drawn.is_some() => {
                 self.line(&text);
                 Ok(())
             }
@@ -311,14 +327,12 @@ impl Drive<'_> {
                 Ok(())
             }
             Act::Later { text } => {
-                self.later = text;
-                // A module with a proxy sees its screen's first request, and we don't.
-                self.through = true;
+                self.later = Some(text);
                 Ok(())
             }
             Act::Serve { args, set, unset, frames } => {
                 self.end_server(false).await;
-                match self.serve(&args, &set, &unset, frames) {
+                match self.serve(id, &args, &set, &unset, frames) {
                     true => Ok(()),
                     false => refused(Error::Failed, "it couldn't be started"),
                 }
@@ -330,6 +344,7 @@ impl Drive<'_> {
             Act::Draw { args, set, unset } => {
                 self.end_screen().await;
                 self.wait_with("");
+                self.drawn = Some(id);
                 let command = self.command(&args, &set, &unset);
                 match self.screen.start(command) {
                     Ok(()) => Ok(()),
@@ -356,9 +371,15 @@ impl Drive<'_> {
                 }
             }
             Act::Tell => self.send(Side::Main, None, tail),
-            Act::Proxy { .. } | Act::Let { .. } | Act::Unknown => {
-                refused(Error::NotAllowed, "this can't be done here")
-            }
+            Act::Proxy { target, change, show } => self.aim(&target, change, show),
+            Act::Let { head, pass } => match &self.proxy {
+                Some(proxy) => {
+                    proxy.answer(head, pass);
+                    Ok(())
+                }
+                None => refused(Error::NotAllowed, "its manifest asks for no proxy"),
+            },
+            Act::Unknown => refused(Error::NotAllowed, "this can't be done here"),
         };
         answer(done);
         None
@@ -380,6 +401,7 @@ impl Drive<'_> {
 
     fn serve(
         &mut self,
+        number: u64,
         args: &[String],
         set: &BTreeMap<String, String>,
         unset: &[String],
@@ -387,7 +409,6 @@ impl Drive<'_> {
     ) -> bool {
         let command = self.command(args, set, unset);
         let Some((mut process, said)) = Piped::start(command, Apart::Session) else { return false };
-        let number = links::number();
         self.server = Some(Server {
             number,
             input: process.input().map(links::to_server),
@@ -398,8 +419,39 @@ impl Drive<'_> {
         true
     }
 
+    /// Puts the server that runs now behind the proxy.
+    fn aim(
+        &self,
+        target: &str,
+        change: Vec<(String, String)>,
+        show: Vec<String>,
+    ) -> Result<(), (Error, String)> {
+        let refused = |words: &str| Err((Error::NotAllowed, words.to_owned()));
+        let Some(proxy) = &self.proxy else { return refused("its manifest asks for no proxy") };
+        // The address is good for as long as the process that has it.
+        if self.server.is_none() {
+            return refused("no server runs");
+        }
+        let address = target.strip_prefix("http://").unwrap_or(target).trim_end_matches('/');
+        match address.parse::<SocketAddr>() {
+            Ok(address) if address.ip().is_loopback() => {
+                proxy.aim(Some(Target { address, change, show }));
+                Ok(())
+            }
+            _ => refused("that is no server on this computer"),
+        }
+    }
+
+    /// The server's port may be anybody's from now on.
+    fn let_go(&self) {
+        if let Some(proxy) = &self.proxy {
+            proxy.aim(None);
+        }
+    }
+
     /// Ends the server, and says nothing about it. `leave`: only asks it to.
     async fn end_server(&mut self, leave: bool) {
+        self.let_go();
         let Some(server) = self.server.take() else { return };
         // Closes its input once it has had all that was sent.
         drop(server.input);
@@ -448,17 +500,15 @@ impl Drive<'_> {
         sent.then_some(()).ok_or_else(|| (Error::Gone, "nobody is there".to_owned()))
     }
 
-    /// The plugin failed. Before the screen came through, the person gets their program all the
-    /// same, and later the words with which they can go on.
+    /// The plugin failed. The person gets their program all the same, or later the words with which
+    /// they can go on.
     async fn failed(&mut self, why: String) -> Over {
-        if !self.through {
-            return Over::Plain(why);
-        }
+        let Some(later) = self.later.take() else { return Over::Plain(why) };
         let name = self.place.name();
         tracing::error!("{name} ended: {why}");
         self.end_screen().await;
         self.line(&format!("{name}: stopped unexpectedly."));
-        if let Some(later) = self.later.take() {
+        if let Some(later) = later {
             self.line(&later);
         }
         Over::Left(1)

@@ -54,7 +54,7 @@ impl Test {
             let tell = move |happened: H, tail: &[u8]| {
                 let _ = tell.send((happened, tail.to_vec()));
             };
-            drive(&place, &at, Module { tell: Box::new(tell), asks: asked }).await
+            drive(&place, &at, None, Module { tell: Box::new(tell), asks: asked }).await
         });
         Test { folder, told, asks, ran: Some(ran) }
     }
@@ -180,7 +180,8 @@ fn passes_messages_between_all_three() {
         from_main.write_all(b"stop\n").await.unwrap();
         let (told, text) = test.next().await;
         assert!(matches!(told, H::Told) && text == "stop");
-        // The screen has come through, so the plain program can't have the person's words any more.
+        // The person's words may have been said, so the plain program can't have them any more.
+        test.act(Act::Later { text: None }).await.unwrap();
         assert_eq!(test.act(Act::Plain).await, Err(Error::NotAllowed));
 
         // What the main process is told last still arrives.
@@ -268,7 +269,7 @@ fn tells_only_of_what_ended_by_itself() {
         assert!(matches!(test.next().await.0, H::Ended { side: Side::Server, code: 3 }));
         test.draw("fails").await;
         assert!(matches!(test.next().await.0, H::Ended { side: Side::Screen, code: 3 }));
-        // Nothing has come through yet, so the program can still run plainly.
+        // The person has said nothing yet, so the program can still run plainly.
         test.serve("serve").await;
         test.act(Act::Plain).await.unwrap();
         assert!(test.over().await.is_err());
@@ -278,7 +279,7 @@ fn tells_only_of_what_ended_by_itself() {
 #[test]
 fn a_plugin_that_fails_leaves_the_person_with_a_terminal() {
     local(async {
-        // Before the screen has come through, that is the plain program.
+        // Before the person has said something, that is the plain program.
         let test = Test::new("fails-early");
         test.act(Act::Go).await.unwrap();
         test.serve("serve").await;
