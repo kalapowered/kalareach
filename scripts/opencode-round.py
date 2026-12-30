@@ -730,6 +730,18 @@ def long_one(r):
         quit(r)
 
 
+def early_words(r):
+    """What a phone says while OpenCode starts goes to the conversation that it was started with."""
+    session = f"ses_{199:026}"
+    run(f"opencode --session {session}")
+    wait("OpenCode in front", lambda: r.session()["app"] == "opencode", 60)
+    r.say("Reply with exactly one word: QUINCE")
+    r.wrote("QUINCE")
+    r.idle()
+    wait("it to be noted", lambda: opens_again(r) == f"--session {session}", 5)
+    quit(r)
+
+
 def plain(r):
     """A command that doesn't open the screen runs as it is."""
     run("opencode --version")
@@ -876,7 +888,7 @@ def computer_restarts(r):
 STEPS = [
     talk, thinks, told, phone_allows, phone_denies, desk_allows, desk_shell, question, own_words, files, made,
     queue, queue_while_asked, stop, held, interrupt_compact, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
-    server_goes_on, left_from_phone, started_from_phone, killed, long_one, computer_restarts,
+    server_goes_on, left_from_phone, started_from_phone, killed, long_one, early_words, computer_restarts,
 ]
 
 
