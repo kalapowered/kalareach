@@ -11,6 +11,7 @@ use crate::{agents, system};
 use kr_engine::Asked;
 use kr_plugin_api::{Not, On, Only, Process, Reads, Reply, Type, Typed};
 use kr_wire::{Got, Why};
+use std::collections::BTreeMap;
 use std::sync::Weak;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -26,6 +27,8 @@ const WITHIN: Duration = Duration::from_secs(20);
 const EACH: Duration = Duration::from_millis(50);
 /// How long a picture may be behind what was printed.
 const BEHIND: Duration = Duration::from_millis(300);
+/// How long a key of a card may take to go in.
+const PRESSES: Duration = Duration::from_secs(2);
 
 pub struct Job {
     pub what: Type,
@@ -108,6 +111,17 @@ struct Seen {
 }
 
 impl Follower {
+    /// Presses the key of a card, only while these rows read as the person has read them.
+    pub(super) async fn presses(&self, rows: BTreeMap<u16, String>, key: &[u8]) -> Typed {
+        let (since, until) = (Instant::now(), Instant::now() + PRESSES);
+        // Also where the instance has the keyboard: it is another writer.
+        let Ok(_keyboard) = timeout_at(until, self.keyboard.lock()).await else {
+            return Typed::No { why: Not::Late };
+        };
+        let what = Type { only: Only { rows, ..Only::default() }, ..Type::default() };
+        self.types_pieces(&what, key, until, &|| !self.cx.stopped_since(since)).await
+    }
+
     /// `lasts`: whether anybody still wants it.
     async fn types(&self, what: &Type, bytes: &[u8], lasts: &(dyn Fn() -> bool + Sync)) -> Typed {
         let within = what.within.map(|ms| Duration::from_millis(ms.into()));

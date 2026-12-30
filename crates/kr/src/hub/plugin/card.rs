@@ -5,8 +5,13 @@
 //! and that a key goes in on the very screen that the person has read, is looked after here.
 
 use super::Follower;
-use crate::agents::terminal_card::{self, TerminalCard};
-use kr_plugin_api::Card;
+use crate::agents::{
+    self,
+    terminal_card::{self, Key, TerminalCard},
+};
+use kr_plugin_api::{Card, Not, Typed};
+use kr_wire::{Got, Why};
+use std::collections::BTreeMap;
 use std::future::pending;
 use std::sync::Weak;
 use std::time::Duration;
@@ -38,31 +43,65 @@ pub async fn show(follower: Weak<Follower>, mut wanted: watch::Receiver<Wanted>)
         }
         let Some(follower) = follower.upgrade() else { return card.withdraw() };
         let asks = wanted.borrow_and_update().card.clone();
-        follower.look_for_card(&mut card, asks);
+        if let Some((key, rows)) = follower.look_for_card(&mut card, asks) {
+            // What is on the screen meanwhile is looked at once it is known what became of the key.
+            let typed = follower.presses(rows, &key.bytes).await;
+            if let Typed::No { .. } = typed {
+                card.not_pressed();
+            }
+            key.done(follower.pressed(typed));
+        }
     }
 }
 
 impl Follower {
-    fn look_for_card(&self, card: &mut TerminalCard, asks: Option<Card>) {
+    /// The key that a phone pressed, and the rows on which it did.
+    fn look_for_card(
+        &self,
+        card: &mut TerminalCard,
+        asks: Option<Card>,
+    ) -> Option<(Key, BTreeMap<u16, String>)> {
         let Some(asks) = asks else {
             card.close();
             self.state().card = None;
-            return;
+            return None;
         };
         let (rows, app_cursor) = {
             let state = self.state();
             (state.picture.rows(asks.picture, &asks.rows), state.picture.now().app_cursor)
         };
-        let rows =
-            rows.filter(|(then, now)| terminal_card::picture(then) == terminal_card::picture(now));
         // The screen has gone on, and the plugin's next word about it is on its way.
-        let Some((_, rows)) = rows else { return card.turn_away() };
+        let Some((_, rows)) = rows.filter(|(then, now)| then == now) else {
+            card.turn_away();
+            return None;
+        };
         let buys = terminal_card::buys(&rows, false)
             || terminal_card::says_any(&rows, &self.module.manifest.screen.buys);
         let only_back = asks.only_back || buys;
         (card.given, card.says, card.types) = (Some(asks.keys), asks.says, asks.types);
-        let program = (app_cursor, self.process.pid);
-        card.look(&self.cx, &rows, program, self.module.name(), Some(&asks.text), only_back);
+        let name = self.module.name();
+        let key = card.look(&self.cx, &rows, app_cursor, name, Some(&asks.text), only_back);
         self.state().card = card.kept();
+        key.map(|key| (key, asks.rows.into_iter().zip(rows).collect()))
+    }
+
+    /// What a phone hears of a key on a card.
+    fn pressed(&self, typed: Typed) -> Got {
+        let name = self.module.name();
+        let (why, text) = match typed {
+            Typed::Read => return Got::Done,
+            Typed::No { why: Not::Screen } => {
+                (Why::NotNow, "The screen changed. Look again.".to_owned())
+            }
+            Typed::No { why: Not::Gone } => (Why::Gone, "It isn't waiting any more.".to_owned()),
+            Typed::No { why: Not::Stopped } => (Why::NotNow, format!("{name} was stopped.")),
+            Typed::No { .. } => {
+                (Why::NotNow, format!("{name} takes no key at this moment. Try again."))
+            }
+            Typed::Part { .. } | Typed::Unknown => {
+                (Why::Unsure, "Nobody knows whether that arrived. Look at the terminal.".to_owned())
+            }
+        };
+        agents::no(why, &text)
     }
 }

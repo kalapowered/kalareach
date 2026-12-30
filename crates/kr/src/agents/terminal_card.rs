@@ -12,13 +12,17 @@ use crate::{plugins, system};
 use kr_wire::{AskWhat, Got, Why};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::slice;
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 
 /// How long something has to wait before a phone hears of it: a program draws a screen in pieces.
 const WAITS: Duration = Duration::from_millis(1200);
 /// How long a key may take to show. Until then, or until the screen changes, no other key goes in:
 /// two phones would answer two dialogs with what one of them saw.
 const SHOWS: Duration = Duration::from_secs(2);
+/// The keys that only move, on what they are pressed on.
+const MOVES: [&str; 4] = ["up", "down", "left", "right"];
 /// The lines that fit on a phone's card, and how much of a row goes on one of them. A card with more
 /// holds its buttons back until the person has scrolled to the top.
 const LINES: usize = 7;
@@ -95,8 +99,6 @@ pub struct Offer {
     /// What a phone pressed goes in at this look. Not at one that only shows what is new, which may
     /// come before it is known that nothing more was printed.
     pub answer: bool,
-    /// How much had been printed when the screen looked so.
-    pub printed: u64,
     /// Part of which picture this is: it goes up when something else has typed.
     pub stamp: u64,
     /// The row where what asks begins.
@@ -127,6 +129,31 @@ struct Pressed {
     answers: bool,
     /// It sends the answer, so that whatever the screen holds next is something else.
     sends: bool,
+}
+
+/// What a phone pressed, for whoever showed the card to type.
+#[must_use]
+pub struct Key {
+    pub bytes: Vec<u8>,
+    done: oneshot::Sender<Got>,
+}
+
+impl Key {
+    /// Says to the phone what became of it.
+    pub fn done(self, got: Got) {
+        let _ = self.done.send(got);
+    }
+
+    /// Types it for this program only, while whoever shows the card looks at the screen again.
+    /// `printed`: only while nothing has been printed since this offset. An agent's screen moves
+    /// while its dialog waits, so there it isn't asked.
+    pub fn types(self, cx: &Cx, program: u32, printed: Option<u64>) {
+        let cx = cx.clone();
+        tokio::spawn(async move {
+            let got = press(&cx, program, printed, &self.bytes).await;
+            self.done(got);
+        });
+    }
 }
 
 impl TerminalCard {
@@ -199,20 +226,20 @@ impl TerminalCard {
 
     /// Call it on every look at the screen. `waits`: what to call it, while something on the screen
     /// waits for a key that nothing else explains. Once it is `None` again, it was answered.
-    /// `program` gets the keys, and nothing else does; `app_cursor` is how it wants the arrows.
-    /// `cut`: the top of what waits has left the screen, so nothing may be said yes to.
+    /// `app_cursor`: how the program wants the arrows. `cut`: the top of what waits has left the
+    /// screen, so nothing may be said yes to. The key that a phone pressed is the caller's to type.
     pub fn look(
         &mut self,
         cx: &Cx,
         rows: &[String],
-        (app_cursor, program): (bool, u32),
+        app_cursor: bool,
         app_name: &str,
         waits: Option<&str>,
         cut: bool,
-    ) {
+    ) -> Option<Key> {
         let Some(headline) = waits else {
             self.close();
-            return;
+            return None;
         };
         let since = *self.since.get_or_insert_with(Instant::now);
         let offer = self.offer.as_ref();
@@ -220,11 +247,11 @@ impl TerminalCard {
         let rows = piece(rows);
         let seen = match offer {
             Some(offer) => of_command(&rows, offer.stamp),
-            None if self.says.is_empty() && self.types.is_empty() => picture(&rows),
+            None if self.given.is_none() => picture(&rows),
             // Whoever reads other words, or whose key does something else, sees another card.
             None => {
                 let mut hasher = DefaultHasher::new();
-                (picture(&rows), &self.says, &self.types).hash(&mut hasher);
+                (&rows, headline, &self.says, &self.given, &self.types).hash(&mut hasher);
                 hasher.finish()
             }
         };
@@ -232,25 +259,23 @@ impl TerminalCard {
         let back_only =
             cut || !offer.is_some_and(|offer| offer.own) && buys(&rows, offer.is_some());
         let menu = self.menu;
+        let keys: Vec<String> = match offer {
+            // Only where the program knows of Esc: elsewhere it may be "any key".
+            Some(offer) if back_only => {
+                offer.keys.iter().filter(|key| *key == "esc").cloned().collect()
+            }
+            _ if back_only => vec!["esc".to_owned()],
+            Some(offer) => offer.keys.clone(),
+            None => match (menu, &self.given) {
+                (Some(digits), _) => (1..=digits.len()).map(|choice| choice.to_string()).collect(),
+                (None, Some(keys)) => keys.clone(),
+                (None, None) => keys(&rows),
+            },
+        };
         let shown = |rows: Vec<String>| {
             let text = match headline {
                 "" if back_only => "Answer this one in the terminal.",
                 headline => headline,
-            };
-            let keys = match offer {
-                // Only where the program knows of Esc: elsewhere it may be "any key".
-                Some(offer) if back_only => {
-                    offer.keys.iter().filter(|key| *key == "esc").cloned().collect()
-                }
-                _ if back_only => vec!["esc".to_owned()],
-                Some(offer) => offer.keys.clone(),
-                None => match (menu, &self.given) {
-                    (Some(digits), _) => {
-                        (1..=digits.len()).map(|choice| choice.to_string()).collect()
-                    }
-                    (None, Some(keys)) => keys.clone(),
-                    (None, None) => keys(&rows),
-                },
             };
             // What only the terminal may answer is shown whole.
             let rows = match near {
@@ -258,8 +283,9 @@ impl TerminalCard {
                 None if !back_only && !says.is_empty() => says.clone(),
                 _ => rows,
             };
-            AskWhat::InTerminal { text: text.to_owned(), keys, rows, seen }
+            AskWhat::InTerminal { text: text.to_owned(), keys: keys.clone(), rows, seen }
         };
+        let mut key = None;
         match &mut self.up {
             None if since.elapsed() >= WAITS && !rows.is_empty() => {
                 let known = self.known.take().filter(|(was, _)| *was == seen);
@@ -305,6 +331,10 @@ impl TerminalCard {
                         None => {
                             let _ = tap.done.send(no(Why::Unsupported, "That isn't a key."));
                         }
+                        Some(_) if self.given.is_some() && !keys.contains(&tap.key) => {
+                            let text = "This key isn't on the card. Look again.";
+                            let _ = tap.done.send(no(Why::NotNow, text));
+                        }
                         Some(_) if up.back_only && tap.key != "esc" => {
                             let text = "Answer this one in the terminal.";
                             let _ = tap.done.send(no(Why::NotNow, text));
@@ -315,7 +345,13 @@ impl TerminalCard {
                                     && (pressed.answers || pressed.at.elapsed() < SHOWS)
                             }) =>
                         {
-                            let text = "A key was just pressed. Look again.";
+                            let text = match self.given {
+                                // Until its rows change, however long that takes.
+                                Some(_) => {
+                                    "It was answered just now. If it still asks, use the terminal."
+                                }
+                                None => "A key was just pressed. Look again.",
+                            };
                             let _ = tap.done.send(no(Why::NotNow, text));
                         }
                         Some(mut bytes) => {
@@ -323,29 +359,32 @@ impl TerminalCard {
                                 bytes.push(b'\r');
                             }
                             self.stopped |= tap.key == "ctrl+c";
-                            let ends = |key: &str| key == "enter" || key == "esc";
-                            let enter = match stands_for {
-                                Some(keys) => keys.iter().any(|key| ends(key)),
-                                None => ends(&tap.key),
-                            };
+                            let pressed = stands_for.map_or(slice::from_ref(&tap.key), |keys| keys);
+                            let enter = pressed.iter().any(|key| key == "enter" || key == "esc");
+                            let moves = pressed.iter().all(|key| MOVES.contains(&key.as_str()));
                             up.pressed = Some(Pressed {
                                 on: seen,
                                 at: Instant::now(),
                                 // An agent's dialog may stay on the same picture for its next step.
-                                answers: offer.is_some() && (enter || typed.is_some()),
+                                // A plugin's card is another one then.
+                                answers: self.given.is_some() && !moves
+                                    || offer.is_some() && (enter || typed.is_some()),
                                 sends: enter || typed.is_some_and(|offer| offer.enter),
                             });
-                            // Not for an agent, whose screen moves while its dialog waits.
-                            let printed = offer.map(|offer| offer.printed);
-                            let cx = cx.clone();
-                            tokio::spawn(async move {
-                                let got = press(&cx, program, printed, &bytes).await;
-                                let _ = tap.done.send(got);
-                            });
+                            // Whatever else was pressed on this picture is refused above.
+                            key = Some(Key { bytes, done: tap.done });
                         }
                     }
                 }
             }
+        }
+        key
+    }
+
+    /// The key that `look` gave last didn't go in, so another one may.
+    pub fn not_pressed(&mut self) {
+        if let Some(up) = &mut self.up {
+            up.pressed = None;
         }
     }
 

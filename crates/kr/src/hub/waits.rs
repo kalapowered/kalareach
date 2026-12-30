@@ -156,7 +156,6 @@ impl Waits {
                     typed: asked.typed,
                     enter: asked.enter || whole,
                     answer,
-                    printed: view.offset(),
                     stamp: self.stamp,
                     from: asked.from,
                     own: asked.own,
@@ -175,7 +174,10 @@ impl Waits {
             None => (None, None),
         };
         self.card.offer = offer;
-        self.card.look(cx, &rows, (view.app_cursor(), pid), name, text.as_deref(), false);
+        let key = self.card.look(cx, &rows, view.app_cursor(), name, text.as_deref(), false);
+        if let Some(key) = key {
+            key.types(cx, pid, Some(view.offset()));
+        }
         self.carded |= self.card.up();
     }
 }
