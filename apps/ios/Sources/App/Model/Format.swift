@@ -118,6 +118,17 @@ extension Session {
         }
     }
 
+    /// The same without how long, for where nothing counts on.
+    var stateWord: String {
+        switch signal {
+        case .needsYou: "Needs you"
+        case .working: "Working"
+        case .finished: "Done"
+        case .failed: "Failed"
+        case .idle, .offline: state == .unknown ? "" : isAgent ? "Ready" : "Idle"
+        }
+    }
+
     var isAgent: Bool { kind == .agent }
 
     /// What it is called in a list: the program's name, or "Terminal".

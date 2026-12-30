@@ -231,12 +231,12 @@ private struct SessionHeader: View {
                 Section(card.machine.name) {
                     ForEach(card.sessions) { other in
                         let to = SessionRef(machine: card.machine.id, session: other.id)
-                        Button {
-                            move(to, after(to))
-                        } label: {
-                            Label(
-                                "\(other.displayName) · \(Words.lastPart(other.folder, home: card.machine.home))",
-                                systemImage: to == ref ? "checkmark" : symbol(other.signal))
+                        let state = card.asks.contains { $0.session == other.id } ? "Needs you" : other.stateWord
+                        // The system's own tick is on the session one is in, and nowhere else: the state
+                        // is in words, because the list's sign for "done" is a tick too.
+                        Toggle(isOn: Binding(get: { to == ref }, set: { _ in move(to, after(to)) })) {
+                            Text("\(other.displayName) · \(Words.lastPart(other.folder, home: card.machine.home))")
+                            if !state.isEmpty { Text(state) }
                         }
                     }
                 }
@@ -290,16 +290,6 @@ private struct SessionHeader: View {
     private func after(_ other: SessionRef) -> Bool {
         let all = model.allSessions
         return (all.firstIndex(of: other) ?? 0) > (all.firstIndex(of: ref) ?? 0)
-    }
-
-    private func symbol(_ signal: Signal) -> String {
-        switch signal {
-        case .needsYou: "exclamationmark.circle"
-        case .working: "circle.dotted"
-        case .finished: "checkmark.circle"
-        case .failed: "xmark.circle"
-        case .idle, .offline: "circle"
-        }
     }
 
     private var switcher: some View {
