@@ -719,6 +719,9 @@ pub(super) struct Task {
     fed: bool,
     /// The person has seen what is there in place of the shell's first prompt, and sent a line for it.
     looked: bool,
+    /// The shell whose start file was looked at for our lines, and whether they are there, so that
+    /// it says when it is at its prompt. A start file can end in another shell.
+    our_lines: Option<(String, bool)>,
     /// When lines that wait for the first prompt wait for the person instead, unless it has come.
     asks_to_look: Option<Instant>,
     /// A Codex that was typed here and hasn't come to the front yet, and until when that is waited
@@ -844,6 +847,7 @@ impl Task {
             asks_first: None,
             fed,
             looked: false,
+            our_lines: None,
             asks_to_look: None,
             codex_due: None,
             last_output: now,
@@ -1659,7 +1663,22 @@ impl Task {
                 // In a full screen it is the prompt of a tmux.
                 || message
                     && !self.view.full_screen()
-                    && crate::shell::has_lines(&self.own_shell()))
+                    && self.has_our_lines())
+    }
+
+    fn has_our_lines(&self) -> bool {
+        matches!(&self.our_lines, Some((name, true)) if *name == self.own_shell())
+    }
+
+    /// zsh has to be asked where its start file is, which can take a moment.
+    async fn look_for_our_lines(&mut self) -> bool {
+        let name = self.own_shell();
+        if self.our_lines.as_ref().is_none_or(|(known, _)| *known != name) {
+            let shell = name.clone();
+            let found = system::aside(move || crate::shell::has_lines(&shell)).await;
+            self.our_lines = Some((name, found == Some(true)));
+        }
+        self.has_our_lines()
     }
 
     /// Whether the shell still runs its start file and that asks something, as oh-my-zsh does
@@ -2234,6 +2253,9 @@ impl Task {
         if self.kept.is_some() {
             self.look_in_front().await;
         }
+        if !self.marked && matches!(act, Act::Say { .. }) {
+            self.look_for_our_lines().await;
+        }
         let (number, program, over) = (self.number, self.program.clone(), self.over.is_some());
         self.look_in_front().await;
         let gone = program.is_some() && !one_program(&program, &self.program);
@@ -2461,7 +2483,7 @@ impl Task {
             && self.last_output.elapsed() >= SEEN
             && (self.view.cursor().1 > 0 || shell.is_overdue())
             // Without our lines it may be the prompt, where this must not jump what waits.
-            && (self.start_file_runs() || crate::shell::has_lines(&self.own_shell()))
+            && (self.start_file_runs() || self.has_our_lines())
     }
 
     /// The program of the command that runs, as one that a line can be offered to.
@@ -2512,14 +2534,13 @@ impl Task {
         if !panes && (self.over.is_some() || covered) || !self.marked && self.start_file_runs() {
             return;
         }
-        let name = self.own_shell();
+        let overdue = matches!(&self.shell, Front::Shell(shell) if shell.is_overdue());
+        let unready =
+            !self.marked && !self.looked && (panes || overdue && self.look_for_our_lines().await);
         let Front::Shell(shell) = &mut self.shell else { return };
         // A line that was sent before that is for the shell's prompt, and this may be anything: a
         // question that the start file asks in a line editor, or what runs in a tmux from before.
-        if !self.marked
-            && !self.looked
-            && (panes || shell.is_overdue() && crate::shell::has_lines(&name))
-        {
+        if unready {
             // fish opens its editor before it says that this is its prompt.
             let now = Instant::now();
             let printed = self.cx.hold.info().await.map_or(0, |info| info.next);
