@@ -81,10 +81,13 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(OPEN_NEW_PHONE, false) || intent.getStringExtra("kr_joined") == "phone") {
             model.askAgain()
             model.attempt {
-                model.core.refreshAccount()
-                model.offerIfNew()
-                // Nothing rose, so the account page has to say where it stands.
-                if (model.join == null) model.go(Go.Account)
+                try {
+                    model.core.refreshAccount()
+                } finally {
+                    model.offerIfNew()
+                    // Nothing rose, so the account page has to say where it stands.
+                    if (model.join == null) model.go(Go.Account)
+                }
             }
             return
         }

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.CircularProgressIndicator
@@ -30,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -75,6 +78,9 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
     var turnedAway by remember(request) { mutableStateOf(false) }
     var problem by remember(request) { mutableStateOf<String?>(null) }
     var asked by remember(request) { mutableStateOf(false) }
+    var removing by remember(request) { mutableStateOf(false) }
+    // Why "That wasn't me" is not finished.
+    var unfinished by remember(request) { mutableStateOf("") }
     val newPhone = request.kind == JoinKind.Waiting || request.kind == JoinKind.LetIn
     // The other phone's name, while the closing screen waits for its answer.
     val letIn = if (newPhone) model.account.letIn else null
@@ -106,6 +112,7 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
                 model.core.rejectLetIn()
                 Answer.NotMe
             } catch (e: Trouble) {
+                unfinished = model.words(e)
                 Answer.SigningOut
             }
             answering = false
@@ -113,14 +120,18 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
     }
 
     fun remove(device: String) {
+        if (removing) return
+        removing = true
         problem = null
         model.scope.launch {
             try {
                 model.core.removeDevice(device)
-                close()
+                // Not another sheet that came up meanwhile.
+                if (model.join === request) close()
             } catch (e: Trouble) {
                 problem = model.words(e)
             }
+            removing = false
         }
     }
 
@@ -133,6 +144,11 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
         if (request.kind == JoinKind.LetIn && model.account.letIn == null) return@LaunchedEffect close()
         // A computer that rose by itself asks first; a new phone is asked about with its numbers up.
         if (request.asksFirst || request.kind == JoinKind.LetIn) return@LaunchedEffect
+        // Its numbers are coming: from here an ask that arrives must not take the sheet away.
+        if (request.offered) {
+            model.join = request.copy(offered = false)
+            return@LaunchedEffect
+        }
         // Made again by the system, the screen has lost its comparison, and the computer gives one
         // for each `kr pair`. Starting another by itself would only fail.
         if (model.started === request) return@LaunchedEffect close()
@@ -154,6 +170,11 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
             delay(2_200)
             close()
         }
+        // Let in, and then the other phone left before the account said so: nothing is coming.
+        if (step is JoinStep.Done && newPhone) {
+            delay(3_000)
+            if (model.account.letIn == null && answer == null && !answering) close()
+        }
     }
     // Gone without an answer here: this phone was signed out meanwhile, or the other one removed.
     LaunchedEffect(letIn) {
@@ -170,10 +191,13 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true) {
         it != SheetValue.Hidden || !newPhone || model.account.letIn == null
     }
-    KalaSheet(onDismiss = ::close, state = state) {
+    // Back asks to close even when the sheet may not.
+    KalaSheet(onDismiss = { if (!newPhone || model.account.letIn == null) close() }, state = state) {
         Column(
             Modifier.navigationBarsPadding().fillMaxWidth()
                 .then(if (whole) Modifier.fillMaxHeight() else Modifier)
+                // Large text or a phone on its side must not push "Not me" out of reach.
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = Space.page).padding(bottom = Space.l).testTag("join"),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(Space.m),
@@ -189,8 +213,11 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
                 Plain(stringResource(R.string.close), ::close)
             } else if (answered == Answer.SigningOut) {
                 Title(stringResource(R.string.nothing_used))
-                Note(stringResource(R.string.signs_out_later))
+                Note(unfinished)
                 Plain(stringResource(R.string.close), ::close)
+            } else if (answering) {
+                Title(stringResource(R.string.signing_everybody_out))
+                Spinner()
             } else if (letIn != null) {
                 // Says what the person has just done on the other phone: its name could be a lie.
                 Title(stringResource(R.string.you_let_in, letIn))
@@ -206,14 +233,13 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
                         }
                     },
                     Modifier.fillMaxWidth().testTag("done").watched(done),
-                    enabled = !answering,
                 )
                 val notMe = remember { Still() }
                 KalaButton(
                     stringResource(R.string.that_wasnt_me),
                     { if (notMe.counts()) reject() },
                     Modifier.fillMaxWidth().testTag("not-me").watched(notMe),
-                    kind = ButtonKind.Plain, enabled = !answering,
+                    kind = ButtonKind.Plain,
                 )
             } else if (kind is JoinKind.NewPhone) {
                 val strange = stringResource(R.string.not_you_change_password)
@@ -328,7 +354,9 @@ private fun NewPhone(
             Note(stringResource(R.string.can_open_terminals))
             if (step is JoinStep.Pick) {
                 Note(stringResource(R.string.tap_number_it_shows))
-                for (row in step.numbers.chunked(2)) {
+                // Two side by side don't fit in large text: a number must stay on one line.
+                val columns = if (LocalDensity.current.fontScale > 1.3f) 1 else 2
+                for (row in step.numbers.chunked(columns)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                         for (number in row) Number(number, !tapped, Modifier.weight(1f)) { pick(number) }
                     }

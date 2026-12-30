@@ -339,7 +339,7 @@
     <string name="not_added">Not added</string>
     <string name="now_say_yes">Now say yes on %1$s</string>
     <string name="open_on_other_phone">Open KalaReach on your other phone</string>
-    <string name="phone_joined">A new phone wants into your account</string>
+    <string name="phone_joined">A new phone wants to join your account.</string>
     <string name="phones">Phones</string>
     <string name="reaching">Reaching %1$s</string>
     <string name="remove_from_account_note">It leaves your account and this phone.</string>
@@ -364,7 +364,7 @@
     <string name="which_number">Which number does the computer show?</string>
     <string name="which_number_note">Tap the same one here. If you see none of these, tap Cancel.</string>
     <string name="your_other_phone">your other phone</string>
-    <string name="wants_in">%1$s wants into your account</string>
+    <string name="wants_in">%1$s wants to join your account</string>
     <string name="can_open_terminals">It can then open terminals on your computers.</string>
     <string name="tap_number_it_shows">Tap the number it shows.</string>
     <string name="not_me">Not me</string>
@@ -381,6 +381,7 @@
     <string name="wait_minutes">Wait a few minutes</string>
     <string name="signed_everybody_out">Everybody was signed out of your account. Change your email password.</string>
     <string name="nothing_used">Nothing from that phone is used</string>
+    <string name="signing_everybody_out">Signing everybody out</string>
     <string name="signs_out_later">Everybody is signed out as soon as this phone can reach KalaReach. Change your email password.</string>
     <string name="remove_from_account">Remove it from your account</string>
     <string name="not_you_change_password">Nothing was let in. If you didn\'t just sign in on another phone, somebody can read your email: change its password.</string>
