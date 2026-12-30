@@ -292,19 +292,60 @@ fn words_for_a_program_do_not_become_the_rest_of_a_half_typed_line() {
 }
 
 #[test]
-fn a_password_is_only_what_the_phone_typed() {
-    let session = Session::start("half-secret");
-    let script = "echo re''ady\nsleep 1\nstty -echo\nread x\nstty echo\necho got-$x.\n";
-    std::fs::write(session.folder.join("secret"), script).unwrap();
+fn a_program_that_is_slow_to_take_single_keys_gets_all_that_was_for_it() {
+    let session = Session::start("slow-keys");
+    let script = "echo re''ady\nsleep 1\nstty -icanon -echo\ndd bs=1 count=6 2>/dev/null >got\n\
+                  stty icanon echo\necho do''ne\n";
+    std::fs::write(session.folder.join("keys"), script).unwrap();
     let mut desk = session.attach_as("desk", true);
     let mut main = Conn::connect(&session.socket, "test", false).unwrap();
-    let program = in_front(&mut desk, &mut main, "sh ./secret\n");
+    let program = in_front(&mut desk, &mut main, "sh ./keys\n");
     desk.until("ready");
-    desk.type_in(2, "half");
-    desk.until("half");
-    // Only while the terminal doesn't show what is typed, so not before it is asked for.
-    until("the question", || main.type_unshown(program, b"pw\r").is_ok());
-    desk.until("got-pw.");
+    main.type_to(program, b"i").unwrap();
+    main.type_to(program, b"words").unwrap();
+    desk.until("done\r\n");
+    assert_eq!(std::fs::read_to_string(session.folder.join("got")).unwrap(), "iwords");
+}
+
+#[test]
+fn what_was_for_one_program_is_no_start_for_the_words_of_the_next() {
+    let session = Session::start("half-next");
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let sleep = in_front(&mut desk, &mut main, "sleep 1; cat >got; echo do''ne\n");
+    main.type_to(sleep, b"left ").unwrap();
+    let info = main.info().unwrap();
+    let mut cat = 0;
+    until("the next program", || {
+        cat = main.info().unwrap().front;
+        ![0, sleep, info.shell].contains(&cat)
+    });
+    main.type_to(cat, b"theirs\r").unwrap_err();
+    main.type_to(cat, b"\r").unwrap();
+    desk.type_in(2, "\x04");
+    desk.until("done\r\n");
+    assert_eq!(std::fs::read_to_string(session.folder.join("got")).unwrap(), "left \n");
+}
+
+#[test]
+fn a_password_is_only_what_the_phone_typed() {
+    for name in ["half-secret", "own-half-secret"] {
+        let session = Session::start(name);
+        let script = "echo re''ady\nsleep 1\nstty -echo\nread x\nstty echo\necho got-$x.\n";
+        std::fs::write(session.folder.join("secret"), script).unwrap();
+        let mut desk = session.attach_as("desk", true);
+        let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+        let program = in_front(&mut desk, &mut main, "sh ./secret\n");
+        desk.until("ready");
+        match name {
+            "half-secret" => desk.type_in(2, "half"),
+            _ => main.type_to(program, b"half").unwrap(),
+        }
+        desk.until("half");
+        // Only while the terminal doesn't show what is typed, so not before it is asked for.
+        until("the question", || main.type_unshown(program, b"pw\r").is_ok());
+        desk.until("got-pw.");
+    }
 }
 
 #[test]

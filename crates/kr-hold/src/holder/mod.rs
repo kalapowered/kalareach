@@ -11,7 +11,7 @@ mod state;
 use crate::proto::{self, Ended, Hello, Info, Reply, Request, Welcome};
 use kr_wire::TermSize;
 pub use state::State;
-use state::{Conn, Input, Only, QUEUE, Resize, phone_of};
+use state::{ANYBODY, Conn, Input, Only, QUEUE, Resize, phone_of};
 use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -490,7 +490,7 @@ impl Holder {
                 break;
             }
         }
-        self.state().half = false;
+        self.state().half = None;
     }
 
     /// Writes what one screen typed, a piece at a time: what a program is slow to read can still
@@ -513,7 +513,7 @@ impl Holder {
                 return true;
             }
             let (chunk, after) = rest.split_at(cut(rest));
-            let half = self.half(chunk);
+            let half = self.half(chunk, ANYBODY);
             if terminal.write_all(chunk).is_err() {
                 return false;
             }
@@ -524,16 +524,19 @@ impl Holder {
 
     /// These bytes would be half a line. To be asked before they go in: a program that takes keys
     /// one by one may have them, and go over to whole lines, a moment later.
-    fn half(&self, bytes: &[u8]) -> bool {
-        !ends_line(bytes) && self.pty.line_mode()
+    fn half(&self, bytes: &[u8], program: u32) -> Option<u32> {
+        (!ends_line(bytes) && self.pty.line_mode()).then_some(program)
     }
 
     /// Somebody has typed half a line, and these words would become the rest of it. An Enter or
-    /// another key is meant for what stands there.
-    fn joins(&self, bytes: &[u8]) -> bool {
+    /// another key is meant for what stands there, and so are more words for the same program: one
+    /// that takes single keys may not have said so yet, as vim when it has just started.
+    fn joins(&self, only: &Only, bytes: &[u8]) -> bool {
         let words = bytes.first().is_some_and(|&byte| byte >= b' ' && byte != 0x7f)
             || bytes.starts_with(PASTE);
-        words && self.state().half && self.pty.line_mode()
+        let half = self.state().half;
+        let others = half.is_some_and(|program| only.unshown || program != only.program);
+        words && others && self.pty.line_mode()
     }
 
     /// What the terminal is set to says that these words aren't for what reads there now. `before`:
@@ -584,7 +587,7 @@ impl Holder {
                 // Before the first write, what is there is the person's and stays.
                 if rest.len() < bytes.len() {
                     self.pty.drop_unread();
-                    self.state().half = false;
+                    self.state().half = None;
                 }
                 break all;
             }
@@ -604,16 +607,16 @@ impl Holder {
                 // The start of a long line would become the start of the secret.
                 if !before.is_empty() && !ends_line(before) {
                     self.pty.drop_unread();
-                    self.state().half = false;
+                    self.state().half = None;
                 }
                 break false;
-            } else if rest.len() == bytes.len() && self.joins(bytes) {
+            } else if rest.len() == bytes.len() && self.joins(only, bytes) {
                 // A secret is typed blind, and what stood there before its question is no part of
                 // it. Most programs have thrown that away without a word, so it goes.
                 if !only.unshown || terminal.write_all(CLEAR).is_err() {
                     break false;
                 }
-                self.state().wrote(CLEAR, false);
+                self.state().wrote(CLEAR, None);
             } else {
                 {
                     let mut state = self.state();
@@ -636,7 +639,7 @@ impl Holder {
                     (wrote, lines) = (None, true);
                 }
                 let (chunk, after) = rest.split_at(length);
-                let half = self.half(chunk);
+                let half = self.half(chunk, only.program);
                 if terminal.write_all(chunk).is_err() {
                     break false;
                 }

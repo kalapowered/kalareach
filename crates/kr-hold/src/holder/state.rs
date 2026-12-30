@@ -20,6 +20,9 @@ const LAG: u64 = 1024 * 1024;
 /// A window that has taken nothing for this long is not waited for.
 const STALL: Duration = Duration::from_secs(2);
 
+/// Whom typing at the desk is for: whatever reads.
+pub const ANYBODY: u32 = 0;
+
 pub struct State {
     pub ring: Ring,
     pub size: TermSize,
@@ -39,8 +42,9 @@ pub struct State {
     pub alone: bool,
     /// What was written into the terminal last ended a line.
     pub ended_line: bool,
-    /// It is half a line, which the terminal keeps for whatever comes to read whole ones.
-    pub half: bool,
+    /// It is half a line, which the terminal keeps for whatever comes to read whole ones: the
+    /// program it was typed for, or `ANYBODY`.
+    pub half: Option<u32>,
     /// The terminal is being emptied, and nothing is written into it meanwhile.
     pub flushing: bool,
     stash: BTreeMap<String, Vec<u8>>,
@@ -144,7 +148,7 @@ impl State {
             writing: String::new(),
             alone: false,
             ended_line: true,
-            half: false,
+            half: None,
             flushing: false,
             stash: BTreeMap::new(),
             desk_typed: 0,
@@ -226,10 +230,13 @@ impl State {
         resize
     }
 
-    /// `half`: the terminal kept lines when these bytes went in, and they don't end one.
-    pub fn wrote(&mut self, bytes: &[u8], half: bool) {
+    /// `half`: the terminal kept lines when these bytes went in, and they don't end one. Whom they
+    /// were for.
+    pub fn wrote(&mut self, bytes: &[u8], half: Option<u32>) {
         self.ended_line = matches!(bytes.last(), Some(b'\r' | b'\n'));
-        self.half = half;
+        // What two have a part in belongs to neither.
+        let shared = self.half.is_some_and(|before| half != Some(before));
+        self.half = half.map(|program| if shared { ANYBODY } else { program });
     }
 
     /// Whether what this connection types is still taken.
