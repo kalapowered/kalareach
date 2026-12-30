@@ -30,7 +30,7 @@ cleanup() {
     # Quietly: the shell would report the server it just ended.
     wait 2>/dev/null || :
     # shellcheck disable=SC2029
-    ssh "$BUILD_HOST" "docker=\$(command -v podman || command -v docker); \$docker rm -f -t 0 kr-stable-asked kr-stable-installed kr-stable-later >/dev/null 2>&1; rm -rf '${remote:?}'" || :
+    ssh "$BUILD_HOST" "docker=\$(command -v podman || command -v docker); \$docker rm -f -t 0 kr-stable-asked kr-stable-installed kr-stable-later kr-stable-ahead >/dev/null 2>&1; rm -rf '${remote:?}'" || :
     rm -rf "${work:?}"
 }
 trap cleanup EXIT
