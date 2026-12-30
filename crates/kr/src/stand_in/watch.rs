@@ -63,9 +63,16 @@ fn wait(pipe: libc::c_int, undo: &[u8], sockets: &[CString]) -> ! {
             for socket in sockets {
                 libc::unlink(socket.as_ptr());
             }
-            // One that has died too left the terminal as it was.
-            if libc::kill(screen, libc::SIGTERM) == 0 {
-                libc::sleep(1);
+            // One that has died too left the terminal as it was. The shell has the terminal by now, so
+            // no longer than it takes: the person may start something else in it.
+            let mut asked = 0;
+            while asked < 100 && libc::kill(screen, if asked == 0 { libc::SIGTERM } else { 0 }) == 0
+            {
+                libc::usleep(20_000);
+                asked += 1;
+            }
+            if asked == 100 {
+                libc::kill(screen, libc::SIGKILL);
             }
             libc::write(1, undo.as_ptr().cast(), undo.len());
         }
