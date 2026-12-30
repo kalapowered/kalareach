@@ -420,6 +420,24 @@ class Walk:
         again.close()
         _, took = self.until_sessions("an idle login's end", lambda now: idle not in now, 60)
         self.said("an idle login that broke ends its session", took)
+        self.out_of_memory()
+
+    def out_of_memory(self):
+        """The kernel kills one program for want of memory, and the rest of its session goes on."""
+        login, mine = self.ssh_login()
+        scope = self.guest(
+            f"systemctl --user list-units --type=scope --plain --no-legend | grep 'session {mine}' "
+            "| cut -d' ' -f1", ok=True)
+        if not scope:
+            # Without systemd nothing but the kernel ends anything.
+            login.close()
+            return
+        self.guest(f"systemctl --user set-property --runtime {scope} MemoryMax=200M MemorySwapMax=0")
+        login.send("tail /dev/zero; echo went-on-$((6*7))-$KR_SESSION")
+        login.until(f"went-on-42-{mine}".encode(), 60)
+        self.check("Killed" in login.text(), "nothing was killed")
+        self.said("one program killed for want of memory, and its session goes on")
+        login.close()
 
     def from_the_phone(self):
         print("Sessions from the phone")
