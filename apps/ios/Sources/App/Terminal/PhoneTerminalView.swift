@@ -22,7 +22,9 @@ final class PhoneTerminalView: TerminalView, UIGestureRecognizerDelegate {
 
     // With a hardware keyboard Option is Meta, as in a Mac terminal that is set so. SwiftTerm, told
     // to leave Option alone, sends the word keys for Option with an arrow and types the keyboard
-    // layout's character for Option with any other key. What that leaves out is here.
+    // layout's character for Option with any other key. What that leaves out is here. A program that
+    // asked for the longer key codes gets these bytes too: Claude Code, Codex and OpenCode take them,
+    // and SwiftTerm has no longer code of its own for Return.
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var rest = presses
         for press in presses {
@@ -30,8 +32,7 @@ final class PhoneTerminalView: TerminalView, UIGestureRecognizerDelegate {
             if key.modifierFlags.contains(.command), key.charactersIgnoringModifiers == "k" {
                 // The screen is the program's, and Ctrl+L clears it. What scrolled off is this phone's.
                 feed(text: "\u{1B}[3J")
-            } else if getTerminal().keyboardEnhancementFlags.isEmpty, let bytes = meta(key) {
-                // A program that asked for the longer key codes gets SwiftTerm's.
+            } else if let bytes = meta(key) {
                 send(data: bytes[...])
             } else {
                 continue
@@ -45,9 +46,14 @@ final class PhoneTerminalView: TerminalView, UIGestureRecognizerDelegate {
         let held = key.modifierFlags
         guard held.contains(.alternate), !held.contains(.command) else { return nil }
         let escape: UInt8 = 0x1B
+        let longerCodes = !getTerminal().keyboardEnhancementFlags.isEmpty
         switch key.keyCode {
         case .keyboardDeleteOrBackspace: return [escape, held.contains(.control) ? 0x08 : 0x7F]
         case .keyboardReturnOrEnter: return [escape, 0x0D]
+        // SwiftTerm sends the word keys itself, and repeats them while held, except with the longer
+        // codes, where it drops Option.
+        case .keyboardLeftArrow where longerCodes: return [escape, UInt8(ascii: "b")]
+        case .keyboardRightArrow where longerCodes: return [escape, UInt8(ascii: "f")]
         default: break
         }
         // Letters, digits and signs.
