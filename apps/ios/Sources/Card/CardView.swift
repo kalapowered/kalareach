@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 // All of an ask in the app's look: the whole command, every line of a change, or the whole question.
+// Who asks, and what for, is in the system's words below it.
 
 import SwiftUI
 
 struct CardView: View {
-    /// "Claude Code on Studio Mac".
-    let title: String
-    /// The words of the notification itself, which the system cuts.
-    let cut: String
-    /// Nothing until it is read, and where it can't be.
-    let whole: Whole?
+    let whole: Whole
     /// The buttons that answer come once the end has been on the screen.
     let waits: Bool
     /// The end has been on the screen.
@@ -28,15 +24,7 @@ struct CardView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s) {
-                header
-                if let whole {
-                    words(whole)
-                } else {
-                    Text(cut)
-                        .font(Type.body)
-                        .foregroundStyle(.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                words
                 // Once this is on the screen, so has everything above it been.
                 Color.clear
                     .frame(height: 1)
@@ -52,7 +40,7 @@ struct CardView: View {
         .onChange(of: read) { _, read in if read { seen() } }
         .fadingEdges()
         .overlay(alignment: .bottom) {
-            if waits, !end, let whole, whole.allow || !whole.question.isEmpty {
+            if waits, !end, whole.allow || !whole.question.isEmpty {
                 more(whole.question.isEmpty ? "Scroll to the end to allow" : "Scroll to the end to answer")
                     .transition(.opacity)
             }
@@ -61,34 +49,13 @@ struct CardView: View {
         .background(Color.ground)
     }
 
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Leaf().fill(Color.amberLeaf).frame(width: 6, height: 16).accessibilityHidden(true)
-                .alignmentGuide(.firstTextBaseline) {
-                    ($0.height + UIFont.preferredFont(forTextStyle: .subheadline).capHeight) / 2
-                }
-            Text(title)
-                .font(Type.secondStrong)
-                .foregroundStyle(.inkSecond)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
     @ViewBuilder
-    private func words(_ whole: Whole) -> some View {
-        VStack(alignment: .leading, spacing: Space.xxs) {
-            Text(whole.title)
-                .font(Type.name)
-                .foregroundStyle(.ink)
+    private var words: some View {
+        if !whole.folder.isEmpty {
+            Text(whole.folder)
+                .font(Type.monoSmall)
+                .foregroundStyle(.inkThird)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-            if !whole.folder.isEmpty {
-                Text(whole.folder)
-                    .font(Type.monoSmall)
-                    .foregroundStyle(.inkThird)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
         if !whole.question.isEmpty {
             Text(whole.text)

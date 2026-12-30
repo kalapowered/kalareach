@@ -161,8 +161,9 @@ targets:
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CardController
           NSExtensionAttributes:
             UNNotificationExtensionCategory: [card.permission, card.question, card.change]
-            UNNotificationExtensionInitialContentSizeRatio: 0.8
-            UNNotificationExtensionDefaultContentHidden: true
+            # The system's words stay, and are there before the card is: iOS takes a while to start it.
+            UNNotificationExtensionInitialContentSizeRatio: 0.01
+            UNNotificationExtensionDefaultContentHidden: false
             UNNotificationExtensionUserInteractionEnabled: true
     entitlements:
       path: Generated/PushCard.entitlements

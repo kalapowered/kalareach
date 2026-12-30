@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// The expanded notification of an ask whose words the system's card would cut. It opens the sealed
-// note itself, draws all of it, and offers Allow only once the end has been on the screen. A watch,
-// or a card that fails to load, has only what the category has: no Allow.
+// The expanded notification of an ask whose words the system cuts. The system's own words stand below
+// it from the start. The card opens the sealed note, draws all of it above them, and offers Allow only
+// once the end has been on the screen. A watch, or a card that fails to load, has only what the
+// category has: no Allow.
 
 import SwiftUI
 import UIKit
@@ -61,26 +62,17 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
 
     private func show(_ notification: UNNotification) {
         let content = notification.request.content
-        let id = notification.request.identifier
-        shown = id
+        shown = notification.request.identifier
         whole = nil
         offered = false
         extensionContext?.notificationActions = PushCategories.start(content.categoryIdentifier)
         fromTheStart = content.categoryIdentifier == PushCategories.cardChange
-        // The words that the system has are there at once. All of them come when the note is open.
-        draw(title: content.title, cut: content.body)
-        guard let sealed = content.userInfo["kr"] as? String else { return }
-        Task.detached(priority: .userInitiated) { [weak self] in
-            guard let opened = try? openNote(sealed: sealed, keep: KeychainStore()),
-                  let packed = opened.note.whole, let whole = readWhole(packed: packed) else { return }
-            await self?.opened(id, title: opened.note.title, cut: content.body, whole: whole)
+        if let sealed = content.userInfo["kr"] as? String,
+           let opened = try? openNote(sealed: sealed, keep: KeychainStore()),
+           let packed = opened.note.whole {
+            whole = readWhole(packed: packed)
         }
-    }
-
-    private func opened(_ id: String, title: String, cut: String, whole: Whole) {
-        guard shown == id else { return }
-        self.whole = whole
-        draw(title: title, cut: cut)
+        draw()
     }
 
     /// Every button comes here before the app gets it. One that answers goes on only for the
@@ -99,12 +91,19 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
         completion(.dismissAndForwardAction)
     }
 
-    private func draw(title: String, cut: String) {
+    private func draw() {
+        guard let whole else {
+            // The system's words are all there is.
+            host?.view.isHidden = true
+            preferredContentSize = CGSize(width: view.bounds.width, height: 1)
+            return
+        }
         let card = Shown(id: UUID(), card: CardView(
-            title: title, cut: cut, whole: whole, waits: !fromTheStart,
+            whole: whole, waits: !fromTheStart,
             seen: { [weak self] in self?.offer() },
             tall: { [weak self] height in self?.fit(height) }))
         if let host {
+            host.view.isHidden = false
             host.rootView = card
             return
         }
@@ -123,10 +122,11 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
         self.host = host
     }
 
-    /// As tall as its words, up to what leaves room for the buttons. What is longer scrolls.
+    /// As tall as its words, up to what leaves room for the system's words and the buttons. What is
+    /// longer scrolls.
     private func fit(_ height: CGFloat) {
         let screen = view.window?.screen.bounds.height ?? 800
-        let most = (screen * 0.52).rounded()
+        let most = (screen * 0.4).rounded()
         let tall = min(height.rounded(.up), most)
         if abs(preferredContentSize.height - tall) > 0.5 {
             preferredContentSize = CGSize(width: view.bounds.width, height: tall)
