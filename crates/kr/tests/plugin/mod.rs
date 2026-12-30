@@ -332,7 +332,9 @@ async fn a_module_asks_about_files_and_starts_its_program_again() {
     let port = machine.home.join("work/port");
     let theirs = wait("the other server", || std::fs::read_to_string(&port).ok()?.parse().ok());
     let theirs: u16 = theirs.await;
-    shell.button("small/stop", None).await;
+    let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+    let stop = shell.core.run(id.clone(), session.clone(), front, "small/stop".to_owned(), None);
+    stop.await.expect("stopped");
     shell.say("serve", Vec::new());
     shell.wrote("serving").await;
     let ports = || {
