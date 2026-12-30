@@ -473,7 +473,7 @@ fn start_files(home: &Path) {
         ("marks.fish", script("fish", "marks.fish")),
     ];
     for (name, script) in marks {
-        let hides = "'claude' 'codex' 'opencode' 'PUSHARY_API_KEY='";
+        let hides = "'claude' 'PUSHARY_API_KEY=' 'codex' 'PUSHARY_API_KEY=' 'other' 'OTHER_KEY='";
         let script =
             script.replace("{root}", &quoted).replace("{kr}", &kr).replace("{hides}", hides);
         std::fs::write(home.join(name), script).unwrap();

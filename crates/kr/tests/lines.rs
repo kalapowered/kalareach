@@ -300,9 +300,12 @@ fn variables(home: &Home, window: &mut Window, list: &str) -> BTreeSet<String> {
 }
 
 /// An agent that is started by its full path, past our own `claude`, gets no key of Pushary's. The
-/// shell has it again at the next prompt, and nothing of ours stays behind.
+/// shell has it again at the next prompt, and nothing of ours stays behind. Each program misses only
+/// what is hidden from it.
 fn no_pushary_by_path(home: &Home, window: &mut Window, shell: &str) {
-    script(&home.0.join("claude"), "echo key=$PUSHARY_API_KEY.");
+    for name in ["claude", "mine"] {
+        script(&home.0.join(name), "echo key=$PUSHARY_API_KEY,$MINE.");
+    }
     // What a match leaves behind in zsh and bash, with something of the person's own in it, and in
     // zsh the option that counts an array from another number.
     let (list, mine, kept) = match Path::new(shell).file_name().and_then(|name| name.to_str()) {
@@ -317,22 +320,37 @@ fn no_pushary_by_path(home: &Home, window: &mut Window, shell: &str) {
         _ => ("set -n", "true", None),
     };
     window.line(mine);
+    // As from a plugin of another program that hides another variable.
+    let more = match Path::new(shell).file_name().and_then(|name| name.to_str()) {
+        Some("fish") => "set -ga __kr_hides mine MINE=",
+        // bash made its quick test from the names that were there when it started.
+        Some("bash") => "__kr_hides+=(mine MINE=); __kr_named() { :; }",
+        _ => "__kr_hides+=(mine MINE=)",
+    };
+    window.line(&format!("{more}; export MINE=own"));
     let before = variables(home, window, list);
-    window.line(&format!("{}/claude", home.0.display()));
-    window.expect("key=.");
-    window.line("echo then=$PUSHARY_API_KEY.");
-    window.expect("then=not-a-key.");
+    for (name, gets) in [("claude", "key=,own."), ("mine", "key=not-a-key,.")] {
+        window.line(&format!("{}/{name}", home.0.display()));
+        window.expect(gets);
+        window.line("echo then=$PUSHARY_API_KEY,$MINE.");
+        window.expect("then=not-a-key,own.");
+    }
     if let Some((line, shows)) = kept {
         window.line(line);
         window.expect(shows);
     }
     // The name twice on one line, which bash's trap sees once for each command.
     let agent = format!("{}/claude", home.0.display());
-    for line in [format!("{agent}; {agent}"), format!("{agent} | grep -v claude")] {
+    let other = format!("{}/mine", home.0.display());
+    for (line, gets) in [
+        (format!("{agent}; {agent}"), "key=,own."),
+        (format!("{agent} | grep -v claude"), "key=,own."),
+        (format!("{agent}; {other}"), "key=,."),
+    ] {
         window.line(&line);
-        window.expect("key=.");
-        window.line("echo \"then=$PUSHARY_API_KEY.$PUSHARY_CONFIG_FILE.\"");
-        window.expect("then=not-a-key..");
+        window.expect(gets);
+        window.line("echo \"then=$PUSHARY_API_KEY.$PUSHARY_CONFIG_FILE.$MINE.\"");
+        window.expect("then=not-a-key..own.");
     }
     let after = variables(home, window, list);
     assert_eq!(after.symmetric_difference(&before).collect::<Vec<_>>(), [""; 0], "{shell}");
