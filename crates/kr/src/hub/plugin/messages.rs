@@ -116,6 +116,7 @@ impl Follower {
     }
 
     fn wait(&self, item: &str, message: Message, at: Option<u64>) {
+        self.state().unkept = true;
         let message = Queued { of: Some(self.me()), ..talk::queued(message) };
         if self.cx.has(item) {
             let known =

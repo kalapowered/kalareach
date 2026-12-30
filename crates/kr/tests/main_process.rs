@@ -2227,7 +2227,11 @@ fn what_is_queued_while_claude_code_asks_comes_after_the_answer() {
                 assert_eq!(call(&claude.home, say, Some(text))["got"], "done");
             }
             assert_eq!(rows(), [(true, false); 2]);
-            main.stop();
+            // What a phone was told is done outlives a crash too.
+            match how {
+                "answered" => drop(main),
+                _ => main.stop(),
+            }
             if how == "taken" {
                 let time = Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%S.999Z"]).output();
                 let mut taken = asked("u2", "and the docs");

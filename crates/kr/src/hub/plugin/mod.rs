@@ -129,6 +129,8 @@ struct State {
     stopped: Option<(u64, u64)>,
     /// The messages that are on their way to the program, and since when.
     sending: HashMap<String, Instant>,
+    /// A message has begun to wait, and the holder may not have it yet.
+    unkept: bool,
     /// The instance has the keyboard.
     typing: Option<OwnedMutexGuard<()>>,
     /// Typing that it still wants, by the number of its request.

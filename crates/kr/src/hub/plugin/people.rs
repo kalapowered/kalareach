@@ -12,6 +12,7 @@ use kr_wire::{Got, Why};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
+use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep, sleep_until};
 
 /// How long an instance may take over a wish, before nobody knows what became of it: as long as a
@@ -178,6 +179,17 @@ impl Follower {
             if let Some(Person { done, read, wish, .. }) = person {
                 self.plainly(wish, read, done);
             }
+            return;
+        }
+        // What a person hears is done outlives the main process.
+        if matches!(how, Did::Done) && std::mem::take(&mut self.state().unkept) {
+            let (kept, is_kept) = oneshot::channel();
+            self.cx.mail_later(&self.runtime, Mail::Saves(kept));
+            let follower = Arc::clone(self);
+            self.runtime.spawn(async move {
+                let _ = is_kept.await;
+                follower.answer(id, talk::got(how));
+            });
             return;
         }
         self.answer(id, talk::got(how));
