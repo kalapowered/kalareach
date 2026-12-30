@@ -21,9 +21,13 @@ class KeysFirst(context: Context) : FrameLayout(context) {
         first?.invoke(event) == true && dispatchKeyEvent(event) || super.dispatchKeyEventPreIme(event)
 }
 
-/** A chord of Ctrl or Alt: in a terminal it is the program's. */
+/**
+ * A chord of Ctrl or Alt: in a terminal it is the program's. Not one with Space, by which the
+ * keyboard changes its language.
+ */
 fun chord(event: KeyEvent): Boolean =
-    (event.isCtrlPressed || event.isAltPressed) && !event.isMetaPressed && !KeyEvent.isModifierKey(event.keyCode)
+    (event.isCtrlPressed || event.isAltPressed) && !event.isMetaPressed &&
+        !KeyEvent.isModifierKey(event.keyCode) && event.keyCode != KeyEvent.KEYCODE_SPACE
 
 /**
  * A Japanese, Chinese or Korean keyboard is up. It builds a word from several keys and can only do
