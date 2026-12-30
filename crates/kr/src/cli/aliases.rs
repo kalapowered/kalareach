@@ -15,7 +15,7 @@ use std::process::ExitCode;
 /// More than any shell's aliases take.
 const PRINTED: u64 = 1 << 20;
 /// The end of the history says enough about what a person uses.
-const HISTORY: u64 = 1 << 20;
+const HISTORY: u64 = 1 << 19;
 
 pub fn run(args: &[String]) -> ExitCode {
     let _ = hand_over(args);
