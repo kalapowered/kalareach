@@ -23,6 +23,8 @@ use tokio::time::sleep;
 
 /// How long after typed words their Enter follows.
 const BEFORE_ENTER: Duration = Duration::from_millis(200);
+/// A `<pause>` in a button's keys: enough for tmux, which takes keys a millisecond apart for a paste.
+const PAUSE: Duration = Duration::from_millis(30);
 /// How long "Save and open" has to get there: the phone gives up after five seconds.
 const OPENS: Duration = Duration::from_secs(4);
 
@@ -502,15 +504,15 @@ impl Screen {
             return still_opening();
         }
         let value = value.unwrap_or_default();
-        let bytes = match self.nano {
-            Some(state) => nano::keys(command, value, state, self.app_cursor),
+        let parts = match self.nano {
+            Some(state) => nano::keys(command, value, state, self.app_cursor).map(|all| vec![all]),
             None => match self.own_keys(command) {
                 Some(keys) => plugins::key_bytes(&keys, value, self.app_cursor),
                 None => screen_keys(command, &self.program, self.app_cursor),
             },
         };
-        match bytes {
-            Some(bytes) => agents::type_in(cx, &bytes).await,
+        match parts {
+            Some(parts) => type_parts(cx, &parts).await,
             None => agents::not_now(),
         }
     }
@@ -679,8 +681,22 @@ pub fn keys_palette() -> Vec<PaletteCommand> {
     ]
 }
 
-/// What to type for one of those buttons.
-pub fn screen_keys(command: &str, program: &str, app_cursor: bool) -> Option<Vec<u8>> {
+/// Types what a button stands for, with the pauses that it asks for.
+pub async fn type_parts(cx: &Cx, parts: &[Vec<u8>]) -> Got {
+    for (number, part) in parts.iter().enumerate() {
+        if number > 0 {
+            sleep(PAUSE).await;
+        }
+        let got = agents::type_in(cx, part).await;
+        if got != Got::Done {
+            return got;
+        }
+    }
+    Got::Done
+}
+
+/// What to type for one of those buttons, in the parts that a pause divides.
+pub fn screen_keys(command: &str, program: &str, app_cursor: bool) -> Option<Vec<Vec<u8>>> {
     let key = match command.strip_prefix("screen/")? {
         "enter" => "enter",
         "escape" => "escape",
@@ -689,23 +705,23 @@ pub fn screen_keys(command: &str, program: &str, app_cursor: bool) -> Option<Vec
         "down" => "down",
         "left" => "left",
         "right" => "right",
-        "stop" => return Some(vec![0x03]),
+        "stop" => return Some(vec![vec![0x03]]),
         "quit" => return quit(program, app_cursor),
         _ => return None,
     };
-    key_bytes(key, app_cursor)
+    key_bytes(key, app_cursor).map(|all| vec![all])
 }
 
 /// How a program is left: its plugin says, and these few need no plugin of their own.
-fn quit(program: &str, app_cursor: bool) -> Option<Vec<u8>> {
+fn quit(program: &str, app_cursor: bool) -> Option<Vec<Vec<u8>>> {
     if let Some(keys) = plugins::for_command(program).and_then(|plugin| plugin.quit.clone()) {
         return plugins::key_bytes(&keys, "", app_cursor);
     }
-    Some(match program {
+    Some(vec![match program {
         "top" => b"q".to_vec(),
         // End of input, which shells and REPLs take as leaving.
         _ => b"\x04".to_vec(),
-    })
+    }])
 }
 
 /// pico shows any bytes as they are, so a picture would fill the screen with noise.

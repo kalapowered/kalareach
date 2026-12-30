@@ -50,6 +50,8 @@ Text in angle brackets represents named keys, and other text is sent verbatim. U
 
 The named keys are `<enter>`, `<esc>`, `<tab>`, `<space>`, `<backspace>`, `<up>`, `<down>`, `<left>`, `<right>`, `<home>`, `<end>`, `<pageup>`, `<pagedown>`, `<insert>`, `<delete>`, `<f1>` to `<f12>`, and combinations such as `<ctrl+o>`, `<alt+f>` and `<shift+tab>`.
 
+`<pause>` waits a moment before the rest. tmux, for one, takes keys that arrive all at once for pasted text, so two of its commands in one button need it: `<ctrl+b>o<pause><ctrl+b>z`.
+
 The apps draw these pictures: `model`, `compact`, `clear`, `review`, `resume`, `new`, `save`, `exit`, `search`, `help`, `plan`, `run`, `folder`, `file`, `copy`, `paste`, `undo` and `start`. Any other name shows none.
 
 ## Send it in

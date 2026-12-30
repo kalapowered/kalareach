@@ -496,7 +496,7 @@ impl Shell {
                     return self.submit(cx, name).await;
                 }
                 match screen::screen_keys(command, "", self.app_cursor) {
-                    Some(keys) if self.live.is_some() => agents::type_in(cx, &keys).await,
+                    Some(parts) if self.live.is_some() => screen::type_parts(cx, &parts).await,
                     _ => agents::not_now(),
                 }
             }
