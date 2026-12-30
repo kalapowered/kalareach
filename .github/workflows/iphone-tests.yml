@@ -41,8 +41,8 @@ on:
       mac:
         description: The kind of Mac
         type: choice
-        default: macos-26
-        options: [macos-26, macos-26-intel]
+        default: macos-15
+        options: [macos-15, macos-26, macos-26-intel]
 
 # One at a time, and the others wait in line: GitHub gives us five Macs at once, and `check` takes
 # four of them.
@@ -90,6 +90,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, ref: "${{ needs.commit.outputs.sha }}" }
+      # The newest Xcode there is not the one that the image starts.
+      - if: inputs.mac == 'macos-15'
+        run: echo DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer >>"$GITHUB_ENV"
       - run: for _ in 1 2 3 4 5; do rustup toolchain install && exit 0; sleep 30; done; rustup toolchain install
         shell: bash
       # The app's crates as `check` built them, only read here. kr is built in a folder of its own,
@@ -122,6 +125,9 @@ jobs:
           BUILT: built-${{ inputs.mac }}-${{ needs.commit.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
         run: gh run download -R "$GITHUB_REPOSITORY" -n "$BUILT" && tar -xzf built.tar.gz
+      # The newest Xcode there is not the one that the image starts.
+      - if: inputs.mac == 'macos-15'
+        run: echo DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer >>"$GITHUB_ENV"
       # The account's shell, as on a person's Mac.
       - run: sudo chsh -s /bin/zsh "$USER"
       - name: Run the tests
