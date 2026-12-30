@@ -46,7 +46,8 @@ git -C "$repo" archive "${1:-HEAD}" | tar -x -C "$src"
 python3 - "$src/brand/src/lib.rs" "$key" <<'PY'
 import re, sys
 path = sys.argv[1]
-keys = 'pub const RELEASE_KEYS: [&str; 2] = ["%s"; 2];' % sys.argv[2]
+# One on a line, as update-from-published.sh reads them.
+keys = 'pub const RELEASE_KEYS: [&str; 2] = [\n%s];' % ('    "%s",\n' % sys.argv[2] * 2)
 text, found = re.subn(r"pub const RELEASE_KEYS: \[&str; 2\] = \[.*?\];", keys, open(path).read(), flags=re.S)
 assert found == 1
 open(path, "w").write(text)
