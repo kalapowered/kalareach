@@ -252,6 +252,15 @@ mod tests {
         let us = std::process::id();
         assert!(parents().contains(&(us, std::os::unix::process::parent_id())));
         let ours = || listening(|pid| pid == us);
+        // A program that another test starts has a copy of the socket until it runs.
+        let soon = |so: &dyn Fn() -> bool| {
+            (0..100).any(|_| {
+                so() || {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    false
+                }
+            })
+        };
         for address in ["127.0.0.1", "0.0.0.0", "::1", "::", "::ffff:127.0.0.1"] {
             // A machine may have no IPv6.
             let socket = match TcpListener::bind((address, 0)) {
@@ -260,7 +269,8 @@ mod tests {
             };
             let port = socket.local_addr().expect("an address").port();
             assert!(ours().contains(&port), "{address}");
-            assert!(!listening(|pid| pid != us).contains(&port), "{address} is not theirs");
+            let theirs = || listening(|pid| pid != us);
+            assert!(soon(&|| !theirs().contains(&port)), "{address} is not theirs");
             drop(socket);
             assert!(!ours().contains(&port), "{address} is closed");
         }
