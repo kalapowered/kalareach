@@ -89,12 +89,16 @@ pub enum AccountError {
 impl std::fmt::Display for AccountError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let AccountError::TooMany(Some(then)) = self {
-            return write!(out, "That was too often. Try again {}.", when::words(*then));
+            return write!(
+                out,
+                "KalaReach got too many requests. Try again {}.",
+                when::words(*then)
+            );
         }
         out.write_str(match self {
             AccountError::WrongCode => "That isn't the code. Try again.",
             AccountError::CodeGone => "That code no longer works. Start again.",
-            AccountError::TooMany(_) => "That was too often. Try again later.",
+            AccountError::TooMany(_) => "KalaReach got too many requests. Try again later.",
             AccountError::SignedOut => "This device is signed out.",
             AccountError::Full => "This account has too many devices. Remove one first.",
             AccountError::Refused => "That didn't work. Check what you typed.",
@@ -313,6 +317,6 @@ mod tests {
         let time = text.strip_suffix('.').and_then(|text| text.rsplit_once("at ")).expect(&text).1;
         assert!(time.len() == 5 && time.as_bytes()[2] == b':', "{text}");
         let without = refusal(StatusCode::TOO_MANY_REQUESTS, b"{}");
-        assert_eq!(without.to_string(), "That was too often. Try again later.");
+        assert_eq!(without.to_string(), "KalaReach got too many requests. Try again later.");
     }
 }
