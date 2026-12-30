@@ -1,10 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! On Windows, `kr.exe` says who it is: the company, the product, the version and the icon that
-//! Windows shows for it, as programs do. Built elsewhere for Windows, it has none of them.
+//! Packs the licences that `kr licences` prints. On Windows, `kr.exe` also says who it is: the company,
+//! the product, the version and the icon that Windows shows for it, as programs do. Built elsewhere
+//! for Windows, it has none of them.
+
+use flate2::{Compression, write::GzEncoder};
+use std::io::Write;
 
 fn main() {
+    licences();
     windows_resource();
+}
+
+fn licences() {
+    let start = "KalaReach is free software. This is its licence, with an exception for plugins.\n\
+                 Below it are the notices of the work by others that is in kr and its plugins.\n";
+    let mut text = start.to_owned();
+    // Our own first. scripts/kr-licences.py writes the last one.
+    for file in ["../../PLUGIN-EXCEPTION", "../../LICENSE", "licences.txt"] {
+        println!("cargo::rerun-if-changed={file}");
+        text.push('\n');
+        text.push_str(&std::fs::read_to_string(file).expect(file));
+    }
+    let out = std::env::var("OUT_DIR").expect("cargo says where") + "/licences.gz";
+    let out = std::fs::File::create(out).expect("it can be written there");
+    let mut packed = GzEncoder::new(out, Compression::best());
+    packed.write_all(text.as_bytes()).and_then(|()| packed.finish()).expect("the disk has room");
 }
 
 fn windows_resource() {

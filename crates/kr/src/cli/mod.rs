@@ -7,6 +7,7 @@ mod account;
 mod aliases;
 mod hook;
 mod hook_rules;
+mod licences;
 mod out;
 mod phones;
 mod programs;
@@ -36,6 +37,7 @@ Open source. End-to-end encrypted. No SSH, no VPN, no account.
   kr update              get the newest version
   kr plugins             the plugins for the programs on this computer
   kr uninstall           remove KalaReach from this computer
+  kr licences            the licences of KalaReach and of what is in it
   kr help                this list
 
 A session is a terminal. Close its window and what runs in it goes on.
@@ -53,6 +55,7 @@ pub const OWN: &[&str] = &[
     "help",
     "hold",
     "hook",
+    "licences",
     "main",
     "new",
     "open",
@@ -112,6 +115,7 @@ pub fn run() -> ExitCode {
         Some("start") => switch::start(&rest),
         Some("update") => update::command(&rest),
         Some("plugins") => programs::run(&rest),
+        Some("licences") => licences::run(),
         Some("selftest") => update::selftest(),
         Some("setup") => setup::run(&rest),
         Some("uninstall") => setup::uninstall(&rest),

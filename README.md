@@ -69,6 +69,8 @@ cd apps/android && ./gradlew assembleDebug
 
 The software is licensed under the [GNU General Public License, version 3 or later](LICENSE), with the [plugin exception](PLUGIN-EXCEPTION), except for the wire types in `crates/kr-wire`, which are licensed under [Apache 2.0](LICENSES/Apache-2.0.txt). The name and logo are [trademarks](brand/TRADEMARKS.md) that are not covered by the licences.
 
+`kr licences` prints the licence of `kr`, and the notices of the work by others that is in it.
+
 ## Bugs and contributing
 
 To report a bug, [create an issue on GitHub](https://github.com/kalapowered/kalareach/issues). To report a security vulnerability, please contact support@reach.kala.to first. To contribute code, create a pull request and agree to the [contributor licence agreement](CLA.md) by leaving a comment with its signing line.
