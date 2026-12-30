@@ -2081,8 +2081,7 @@ impl Task {
             (Some(app), ..) => app.name.clone(),
             (None, Some(command), _) if !command.line.is_empty() => short(&command.line),
             (None, _, Some(program)) => program.name.clone(),
-            // The apps have a word of their own for a shell that has nothing more to say.
-            _ if kind == SessionKind::Shell => String::new(),
+            // The name of a shell says nothing to most people.
             _ => "Terminal".to_owned(),
         };
         let takes_files = match &self.over {
