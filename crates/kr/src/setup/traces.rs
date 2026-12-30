@@ -2,7 +2,8 @@
 
 //! What setup changes outside its own folder and the start files: folders that it had to make for
 //! the service and the shell lines, on Linux that services keep running after logout, and on
-//! Windows the entry in PATH. It is written down, so that uninstall can put it back.
+//! Windows the entry in PATH and that PowerShell runs scripts. It is written down, so that uninstall
+//! can put it back.
 
 use crate::paths;
 use std::fs::File;
@@ -13,6 +14,8 @@ use std::process::{Command, Stdio};
 /// In the line of a folder otherwise.
 const LINGER: &str = "linger";
 const PATH: &str = "path";
+/// In front of the PowerShell whose execution policy it is.
+const POLICY: &str = "policy ";
 
 /// Says that the folder is ours, which is what allows uninstall to delete it.
 pub fn mark() -> io::Result<()> {
@@ -66,6 +69,12 @@ pub fn note_path() {
     note(PATH);
 }
 
+/// Call if setup is what lets this PowerShell run scripts.
+#[cfg(windows)]
+pub fn note_policy(program: &std::path::Path) {
+    note(&format!("{POLICY}{}", program.display()));
+}
+
 fn note(what: &str) {
     let mut said = read();
     if !said.lines().any(|line| line == what) {
@@ -93,8 +102,13 @@ pub fn undo(said: &str) {
     if said.lines().any(|line| line == PATH) {
         let _ = super::windows::remove_from_path();
     }
+    #[cfg(windows)]
+    for program in said.lines().filter_map(|line| line.strip_prefix(POLICY)) {
+        crate::shell::forget_policy(program.as_ref());
+    }
     // The inner ones were listed last.
-    for folder in said.lines().rev().filter(|line| *line != LINGER && *line != PATH) {
+    let other = |line: &&str| *line == LINGER || *line == PATH || line.starts_with(POLICY);
+    for folder in said.lines().rev().filter(|line| !other(line)) {
         let _ = std::fs::remove_dir(folder);
     }
 }

@@ -207,6 +207,10 @@ fn runnable(dir: &Path, command: &str) -> bool {
     {
         return false;
     }
+    // Git for Windows brings one along. Nobody chose it.
+    if command == "tig" && dir.join("git.exe").is_file() {
+        return false;
+    }
     ["exe", "cmd", "bat", "ps1"].iter().any(|end| dir.join(command).with_extension(end).is_file())
 }
 
@@ -231,7 +235,7 @@ mod tests {
     use super::runnable;
 
     #[test]
-    fn the_stores_stand_in_is_no_python() {
+    fn what_windows_and_git_bring_along_is_not_offered() {
         let root = std::env::temp_dir().join(format!("kr-store-{}", std::process::id()));
         let apps = root.join("WindowsApps");
         std::fs::create_dir_all(&apps).unwrap();
@@ -242,6 +246,10 @@ mod tests {
         std::fs::create_dir(apps.join("PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0"))
             .unwrap();
         assert!(runnable(&apps, "python3"));
+        std::fs::write(apps.join("tig.exe"), "").unwrap();
+        assert!(runnable(&apps, "tig"));
+        std::fs::write(apps.join("git.exe"), "").unwrap();
+        assert!(!runnable(&apps, "tig"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

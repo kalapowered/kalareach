@@ -45,6 +45,12 @@ if ($set -in 'RemoteSigned', 'Unrestricted', 'Bypass') { if ($new) { 'set' } els
 elseif ((said MachinePolicy) -or (said UserPolicy)) { 'administrator' }
 else { $set }";
 
+/// Not where the person has a profile by now: that would be an error in every window from then on.
+const FORGET: &str = "\
+if ((Get-ExecutionPolicy -Scope CurrentUser) -eq 'RemoteSigned' -and -not (Test-Path $PROFILE)) {
+    Set-ExecutionPolicy Undefined -Scope CurrentUser -Force -ErrorAction SilentlyContinue
+}";
+
 pub fn shells() -> Vec<Shell> {
     Shell::ALL.into_iter().filter(|&shell| program(shell).is_some()).collect()
 }
@@ -57,9 +63,9 @@ pub fn add(shell: Shell) -> io::Result<()> {
     }
     let program = program(shell).ok_or(io::ErrorKind::NotFound)?;
     if allow_scripts(&program)? {
-        println!(
-            "{shell} now runs scripts from this computer: its execution policy is RemoteSigned."
-        );
+        crate::setup::note_policy(&program);
+        println!("So that new windows show up on your phone, {shell} may now run");
+        println!("scripts that are on this computer. kr uninstall sets that back.");
     }
     block::add(&profile(shell)?, &lines())
 }
@@ -202,15 +208,25 @@ fn program(shell: Shell) -> Option<PathBuf> {
     found.is_file().then_some(found)
 }
 
-/// Returns whether it changed the person's execution policy.
-fn allow_scripts(program: &Path) -> io::Result<bool> {
+/// What a PowerShell without a profile says to this.
+fn ask(program: &Path, script: &str) -> io::Result<String> {
     let said = Command::new(program)
-        .args(["-NoProfile", "-NonInteractive", "-Command", ALLOW])
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
         // One PowerShell started by the other would look for its modules in the wrong places.
         .env_remove("PSModulePath")
         .stdin(Stdio::null())
         .output()?;
-    let why = match String::from_utf8_lossy(&said.stdout).trim() {
+    Ok(String::from_utf8_lossy(&said.stdout).trim().to_owned())
+}
+
+/// Takes back that this PowerShell runs scripts, once our lines are out of its profile.
+pub fn forget_policy(program: &Path) {
+    let _ = ask(program, FORGET);
+}
+
+/// Returns whether it changed the person's execution policy.
+fn allow_scripts(program: &Path) -> io::Result<bool> {
+    let why = match ask(program, ALLOW)?.as_str() {
         "ok" => return Ok(false),
         "set" => return Ok(true),
         "administrator" => {
