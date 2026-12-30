@@ -99,13 +99,21 @@ impl InFront {
         let (news, show) = {
             let mut state = self.follower.state();
             let news = state.front != Some(number);
+            // Whoever comes back to it has seen by then what had finished. Before it is in front the
+            // first time, nobody has: a turn can end while no `kr` is there, and phones ring for it.
+            if news && state.was_front && finished(&state.show) {
+                state.show.state = Some(api::SessionState::Idle);
+            }
             state.was_front = true;
             state.front = Some(number);
             if news {
                 state.picture.anew();
             }
-            let show = state.show.clone();
-            seen(&mut state.show);
+            let mut show = state.show.clone();
+            // The phones have that already, and somebody may have looked since.
+            if !news && finished(&show) {
+                show.state = None;
+            }
             (news, show)
         };
         if news {
@@ -334,9 +342,6 @@ impl Follower {
         note(&mut state.show, show.clone());
         let another = way(&state.show.screen) != before;
         let (front, was_front) = (state.front.is_some(), state.was_front);
-        if was_front {
-            seen(&mut state.show);
-        }
         drop(state);
         if show.ready == Some(true) {
             self.ready(true);
@@ -382,12 +387,9 @@ impl Follower {
     }
 }
 
-/// Whoever comes back to it has seen by then what had finished. Before it is in front the first
-/// time, nobody has: a turn can end while no `kr` is there, and phones ring for it after that.
-fn seen(last: &mut Show) {
-    if let Some(state @ api::SessionState::Finished { .. }) = &mut last.state {
-        *state = api::SessionState::Idle;
-    }
+/// Whether it says that a turn has ended.
+fn finished(show: &Show) -> bool {
+    matches!(show.state, Some(api::SessionState::Finished { .. }))
 }
 
 /// Keeps what an instance wants to be shown for when it is in front again.
