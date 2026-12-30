@@ -19,7 +19,9 @@ impl Follow {
             return;
         }
         let stop = button("claude/stop", "Stop", "Esc", Does::Run, 0);
-        let commands = if !self.asks.is_empty() {
+        let commands = if self.sign_in.is_some() {
+            vec![button_back()]
+        } else if !self.asks.is_empty() {
             vec![stop]
         } else if self.working.is_some() {
             vec![stop, self.mode_picker(1)]

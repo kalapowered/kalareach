@@ -19,10 +19,7 @@ impl Follow {
         if link == self.sign_in {
             return;
         }
-        if link.is_some() != self.sign_in.is_some() && self.connected.is_none() {
-            let back = link.is_some().then(palette::button_back);
-            self.cx.commands(back.into_iter().collect());
-        }
+        let changed = link.is_some() != self.sign_in.is_some();
         // Each sign-in has its own item, so that the link stands where the person is reading.
         let item = |url: &str| format!("claude:sign-in:{url}");
         if let Some(old) = self.sign_in.as_deref().filter(|url| !url.is_empty()) {
@@ -35,6 +32,12 @@ impl Follow {
             self.cx.put(item(url), What::Wrote { text, writing: false });
         }
         self.sign_in = link;
+        if changed && self.connected.is_some() {
+            self.palette();
+        } else if changed {
+            let back = self.sign_in.is_some().then(palette::button_back);
+            self.cx.commands(back.into_iter().collect());
+        }
     }
 
     /// The code goes into the field that asks for it and nowhere else: Conversation keeps nothing
@@ -42,7 +45,8 @@ impl Follow {
     pub(super) fn send_code(&mut self, text: &str, files: &[String], done: Done) {
         let code = text.trim().to_owned();
         if !files.is_empty() || code.len() < 20 || !code.chars().all(|c| c.is_ascii_graphic()) {
-            let text = "Claude Code waits for the sign-in code. Open the link, then send the code.";
+            let text = "Claude Code didn't take that code. Copy the whole code from the page and send \
+                        it again, or tap Cancel sign-in to get a new link.";
             let _ = done.send(no(Why::NotNow, text));
             return;
         }

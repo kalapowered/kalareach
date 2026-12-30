@@ -35,7 +35,7 @@ const DIALOGS: [Dialog; 18] = [
         words: &["oautherror"],
         end: "pressentertoretry",
         trust: false,
-        text: "Claude Code couldn't sign in.",
+        text: "Claude Code didn't take the sign-in code. Press Enter to try again with a new link.",
     },
     // Its last row says what Esc does, which changes with what was typed.
     Dialog { words: &["pastecodehereifprompted"], end: "esc", trust: false, text: SIGN_IN_CODE },
@@ -43,7 +43,7 @@ const DIALOGS: [Dialog; 18] = [
         words: &["choosethetextstyle"],
         end: "entertocontinue",
         trust: false,
-        text: "Claude Code wants to be set up first.",
+        text: "Choose a text style for Claude Code.",
     },
     // Older ones end with the preview of the theme.
     Dialog {
@@ -56,7 +56,7 @@ const DIALOGS: [Dialog; 18] = [
         words: &["securitynotes"],
         end: "pressentertocontinue",
         trust: false,
-        text: "Claude Code wants to be set up first.",
+        text: "Read Claude Code's security notes.",
     },
     Dialog {
         words: &["loginsuccessful"],
@@ -186,6 +186,11 @@ pub fn dialog(rows: &[String]) -> Option<&'static Dialog> {
 /// True on the first start's question about the theme.
 pub fn theme(rows: &[String]) -> bool {
     dialog(rows).is_some_and(|dialog| dialog.words == ["choosethetextstyle"])
+}
+
+/// True on the first start's security notes.
+pub fn security_notes(rows: &[String]) -> bool {
+    dialog(rows).is_some_and(|dialog| dialog.words == ["securitynotes"])
 }
 
 /// True while Claude Code waits for the code of the sign-in page.
@@ -415,7 +420,7 @@ mod tests {
              Press Enter to retry (esc to continue without logging in)"
         ));
         assert!(!asks_code(&refused));
-        assert_eq!(dialog(&refused).map(|d| d.text), Some("Claude Code couldn't sign in."));
+        assert!(dialog(&refused).is_some_and(|d| d.text.starts_with("Claude Code didn't take")));
         // What a later version asks under the same greeting is not cut short either.
         assert!(top_in_view(&rows(&format!("{greeting} Something new?\n\u{276f} 1. Yes"))));
     }

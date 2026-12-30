@@ -133,7 +133,7 @@ impl Follow {
         let waits = self.waits(&rows);
         let keys = (self.screen.app_cursor(), self.program.pid);
         let shown = screen::below_the_rule(screen::panel(&rows).unwrap_or(&rows));
-        let shown = first_start::card(shown, self.screen.link().as_deref());
+        let shown = first_start::card(shown);
         // Before the first conversation, all that is asked stands below the greeting, also where
         // the shell's rows are still above it.
         let first = self.connected.is_none() && first_start::greets(&rows);
@@ -150,6 +150,9 @@ impl Follow {
             || !started
             || screen::input(rows)
             || screen::leaving(rows)
+            // For a sign-in code Conversation has the page's link, a field and a button that goes
+            // back. A card would add keys that do nothing there.
+            || screen::asks_code(rows) && self.screen.link().is_some()
         {
             None
         } else if screen::list(rows) {
