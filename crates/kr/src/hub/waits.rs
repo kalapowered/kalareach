@@ -60,15 +60,18 @@ pub struct Front<'a> {
     /// Since when a line typed at the shell's prompt hasn't run, and the shell's words if it has
     /// refused it.
     pub unrun: Option<(Instant, Option<String>)>,
+    /// An agent whose module has gone: a phone may only back out of what its screen asks, because
+    /// nothing of what the module looks at is looked at here.
+    pub back_only: bool,
 }
 
 impl Waits {
-    /// Something was printed, or there is another reason to look again.
     /// Whether a phone has pressed Stop on the card since this was last asked.
     pub fn take_stopped(&mut self) -> bool {
         self.card.take_stopped()
     }
 
+    /// Something was printed, or there is another reason to look again.
     pub fn printed(&mut self) {
         self.printed = Instant::now();
         if self.card.up() || self.restless {
@@ -135,6 +138,8 @@ impl Waits {
         // that somebody has answered.
         let found = found
             .filter(|asked| !asked.above || self.typed.is_none_or(|typed| self.printed > typed));
+        let lost = front.as_ref().is_some_and(|front| front.back_only);
+        let found = found.filter(|asked| !lost || asked.keys.iter().any(|key| key == "esc"));
         let (pid, name) = front.map_or((0, ""), |front| (front.pid, front.name));
         // Some programs rename themselves to nothing that reads as a name.
         let name = if name.is_empty() { "Terminal" } else { name };
@@ -170,7 +175,7 @@ impl Waits {
                 self.card.settled();
                 // No key on a card in our own words, about the shell's line, buys anything.
                 let manifest = plugin.as_ref().map(|plugin| &plugin.manifest);
-                let back_only = !asked.own && terminal_card::buys(&rows, manifest);
+                let back_only = !asked.own && (lost || terminal_card::buys(&rows, manifest));
                 (Some(asked.text), Some(offer), back_only)
             }
             None => (None, None, false),

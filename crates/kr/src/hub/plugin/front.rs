@@ -322,6 +322,9 @@ impl InFront {
                 let when = if now { When::Now } else { When::Queue };
                 self.plain.say(cx, &text, &files, when).await
             }
+            // Another key, or a click, could allow what its screen asks.
+            Wish::Keys { keys } if self.unfollowed() && !self.leaves(&keys) => self.not_followed(),
+            Wish::MoveTo { .. } if self.unfollowed() => self.not_followed(),
             Wish::Keys { keys } => self.presses(&keys).await,
             Wish::MoveTo { row, col, .. } => {
                 let to = Spot { row: row.into(), col: col.into() };

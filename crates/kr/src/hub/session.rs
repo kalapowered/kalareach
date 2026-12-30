@@ -1672,7 +1672,10 @@ impl Task {
             Some(program) => (program.pid, program.name.as_str()),
             None => (self.shell_pid, shell.kind()),
         };
-        let front = may.then(|| waits::Front { pid, name, tty: &self.tty, unrun });
+        // The plugin of any other agent leaves its questions to this look.
+        let lost = |over: &Front| matches!(over, Front::Plugin(plugin) if plugin.unfollowed());
+        let back_only = self.over.as_ref().is_some_and(lost);
+        let front = may.then(|| waits::Front { pid, name, tty: &self.tty, unrun, back_only });
         self.waits.look(&self.cx, &self.view, front, answer);
         // Stop on the card means Stop: what waits for the command's end doesn't run by itself.
         if self.waits.take_stopped() {
@@ -2134,7 +2137,6 @@ impl Task {
         if came {
             self.due = None;
         }
-        self.waits.restless = self.unfollowed();
         if !same {
             // A list that the line editor opens is in front before any command is. What the line
             // then runs is not the list's.
@@ -2280,6 +2282,7 @@ impl Task {
 
     /// The name, the program and the front number, as the phones see them.
     fn describe(&mut self) {
+        self.waits.restless = self.unfollowed();
         let known = self.program.as_ref().and_then(agents::apps::known);
         let app = match (&self.program, &known) {
             (None, _) => Some("shell".to_owned()),
