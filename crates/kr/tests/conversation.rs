@@ -685,6 +685,20 @@ async fn a_command_that_no_phone_watched_is_whole_when_one_comes() {
     .await;
 }
 
+/// An older version of the shell may not know what our lines ask of it, and would say so to the person.
+#[tokio::test(flavor = "multi_thread")]
+async fn our_lines_in_the_start_file_say_nothing() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let _terminal = shell.terminal();
+    shell.run("echo fi''rst").await;
+    let drawn = || String::from_utf8_lossy(&shell.phone.drawn.lock().unwrap()).into_owned();
+    wait("the terminal", || drawn().contains("first").then_some(())).await;
+    assert!(!drawn().contains("marks."), "{}", drawn());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_follows_a_real_shell() {
     let mut machine = Machine::start();
