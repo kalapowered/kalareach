@@ -96,6 +96,9 @@ class Handover:
     def told(self, number):
         """What a person sees of it when it hasn't run."""
         for one in self.said:
+            # One that failed in an earlier round stays on the phone until somebody takes it away.
+            if "unsent" in one and f"echo {number} " not in one["unsent"]:
+                continue
             if "error" in one or "Failure" in str(one.get("unsent")):
                 return f"the phone: {str(one.get('error') or one['unsent'])[-120:]}"
             if "unsent" in one:
