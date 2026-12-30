@@ -114,9 +114,16 @@ final class FakeWorld {
             if let index = self?.account.devices.firstIndex(where: { $0.id == device }) {
                 self?.account.devices[index].here = true
             }
+            if joining.computer { self?.addMachine(name) }
             joining.listener?.step(step: .done(name: name))
         }
         return joining
+    }
+
+    private func addMachine(_ name: String) {
+        cards.append(MachineCard(
+            machine: FakeData.machine("new", name), link: .connected, sessions: [], asks: [], apps: FakeData.apps))
+        publish()
     }
 
     private var dropped: Date?

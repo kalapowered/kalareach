@@ -207,6 +207,14 @@ class Screens: XCTestCase {
         shot("45-account-computer-digits")
         XCTAssertTrue(app.staticTexts["Riley's Mac mini is added"].waitForExistence(timeout: 6))
         shot("45-account-computer-added")
+        XCTAssertTrue(app.staticTexts["Riley's Mac mini is added"].waitForNonExistence(timeout: 6))
+        // Without them no question of that computer would reach the lock screen.
+        tap("account-done")
+        XCTAssertTrue(exists("allow-notifications", timeout: 10))
+        shot("45-account-notifications")
+        tap("not-now")
+        XCTAssertTrue(exists("machine-Riley's Mac mini"))
+        shot("45-account-machines")
     }
 
     /// A new phone asks to be let in, on a phone that is in already.
