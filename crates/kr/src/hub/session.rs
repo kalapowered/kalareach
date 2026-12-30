@@ -820,6 +820,9 @@ struct Running {
     since: Instant,
     /// An agent or a full-screen program ran in it, so it ends without anything to report.
     interactive: bool,
+    /// Its program read by itself what a person typed. Words that come too late for that aren't the
+    /// shell's.
+    read: bool,
     /// The number of what was in front when it started. That one and each later one mean this line.
     front: u64,
 }
@@ -1003,6 +1006,8 @@ impl Task {
                     .unwrap_or(now),
                 // What `kr open` shows is the person's own doing.
                 interactive: hidden || reads,
+                // Nobody knows any more.
+                read: true,
                 front: resumed.front,
             });
             resume = resumed.over;
@@ -1443,8 +1448,13 @@ impl Task {
                     });
                     self.await_slow(&split);
                     let front = self.number;
-                    self.command =
-                        Some(Running { line, since: Instant::now(), interactive: false, front });
+                    self.command = Some(Running {
+                        line,
+                        since: Instant::now(),
+                        interactive: false,
+                        read: self.early && self.over.is_some(),
+                        front,
+                    });
                     self.tries = 3;
                     self.asked_no_more();
                     self.explain_folders(&split, false);
@@ -1471,7 +1481,7 @@ impl Task {
                     self.early = false;
                     let asked = self.waits.command_over();
                     if let Some(command) = self.command.take() {
-                        let plain = !asked && !command.interactive;
+                        let plain = !asked && !command.interactive && !command.read;
                         self.plain_end = plain.then(|| (command.front, Instant::now()));
                         // A person may have been answering what it asked. An answer that comes
                         // late mustn't reach the shell, which would run it.
@@ -2281,6 +2291,7 @@ impl Task {
                 self.settle();
             }
             return;
+                self.reads_by_itself();
         }
         self.full_screen = full_screen;
         let drew = self.another_draws();
@@ -2305,7 +2316,16 @@ impl Task {
         }
         let shown = self.over.as_ref().and(program.as_ref()).map_or(0, |program| program.pid);
         self.cx.screen_is_of(shown);
-        self.has_come(program.as_ref());
+        let known = program.as_ref().and_then(agents::apps::known);
+        self.reads_by_itself();
+        let came = match (&self.over, &self.due) {
+            (Some(_), Some((due, _))) => known.is_some_and(|known| known.id == due.id),
+            _ => false,
+        };
+        if came {
+            self.due = None;
+        }
+        self.waits.restless = self.unfollowed();
         if !same {
             // A list that the line editor opens is in front before any command is. What the line
             // then runs is not the list's.
@@ -2392,6 +2412,14 @@ impl Task {
     /// An editor on another computer, or under git, has this process to draw in.
     fn another_draws(&self) -> bool {
         matches!(&self.over, Some(Front::Plugin(plugin)) if plugin.draws_in_another())
+    fn reads_by_itself(&mut self) {
+        if self.over.is_some()
+            && let Some(command) = &mut self.command
+        {
+            command.read = true;
+        }
+    }
+
     }
 
     /// Another program draws in the process in front, as an editor does under git, and gets its
@@ -2791,7 +2819,10 @@ impl Task {
                 .is_some_and(|line| (line.front..=self.number).contains(&front));
         // A line for the command that runs is for that command line, also when another of its
         // programs is in front by now: then it waits for the prompt, and no program gets it.
-        let line = self.command.as_ref().filter(|line| self.over.is_none() && !line.interactive);
+        let line = self.command.as_ref().filter(|line| {
+            let reads = line.interactive || line.read;
+            self.over.is_none() && !reads
+        });
         let for_line = matches!(act, Act::Say { .. })
             && line.is_some_and(|line| (line.front..=self.number).contains(&front));
         let current = front == number && !gone && !taken;
