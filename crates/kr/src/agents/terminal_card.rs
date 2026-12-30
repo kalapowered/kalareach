@@ -27,7 +27,7 @@ const WIDE: usize = 36;
 /// Words of screens where a key buys something or agrees to terms, as they read without spaces. A
 /// phone may only back out of one: what it costs or says is answered in the terminal. A program's
 /// own words come on top of them, from its plugin.
-const BUYS: [&str; 17] = [
+const BUYS: [&str; 15] = [
     "acceptterms",
     "consumerterms",
     "youagreeto",
