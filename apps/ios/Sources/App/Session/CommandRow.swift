@@ -80,6 +80,24 @@ struct CommandRow: View {
     }
 }
 
+/// The choices of a command in a menu, each with a few words on what it does.
+struct ChoiceRows: View {
+    let choices: [PickChoice]
+    let now: String?
+    let choose: (String) -> Void
+
+    var body: some View {
+        ForEach(choices) { choice in
+            // The system ticks one that is on and keeps the tick's room on every row, so the names
+            // stand in one line.
+            Toggle(isOn: Binding(get: { choice.id == now }, set: { _ in choose(choice.id) })) {
+                Text(choice.name)
+                if !choice.detail.isEmpty { Text(choice.detail) }
+            }
+        }
+    }
+}
+
 private struct CommandChip: View {
     let commands: Commands
     let entry: PaletteEntry
@@ -90,10 +108,7 @@ private struct CommandChip: View {
         Group {
             if case .pick(let choices, let now) = command.does {
                 Menu {
-                    // The system keeps room for the tick on every row, so the names stand in one line.
-                    Picker(command.name, selection: Binding(get: { now ?? "" }, set: { commands.run(command, value: $0) })) {
-                        ForEach(choices) { Text($0.name).tag($0.id) }
-                    }
+                    ChoiceRows(choices: choices, now: now) { commands.run(command, value: $0) }
                 } label: {
                     label
                 }

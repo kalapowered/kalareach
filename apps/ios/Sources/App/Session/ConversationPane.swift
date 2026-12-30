@@ -638,11 +638,7 @@ private struct EmptyConversation: View {
         Group {
             if case .pick(let choices, let now) = command.does {
                 Menu {
-                    ForEach(choices) { choice in
-                        Button { commands.run(command, value: choice.id) } label: {
-                            if choice.id == now { Label(choice.name, systemImage: "checkmark") } else { Text(choice.name) }
-                        }
-                    }
+                    ChoiceRows(choices: choices, now: now) { commands.run(command, value: $0) }
                 } label: {
                     words(command)
                 }
