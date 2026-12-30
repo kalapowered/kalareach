@@ -16,7 +16,6 @@ use crate::agents::codex::sys::{self, Stops, Terminal, Tree, Watch};
 use crate::agents::which::real_program;
 use crate::term::SCREEN_UNDO;
 use std::ffi::OsString;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
@@ -200,9 +199,7 @@ async fn stand_in(
             }
             server = &mut server => break server,
             () = sleep(SLOW), if *stage.borrow() == Stage::Quick => {
-                // Not eprintln!, which ends the process when the terminal is gone.
-                let said = "OpenCode is starting. Press Ctrl+C to stop.";
-                let _ = writeln!(std::io::stderr(), "{said}");
+                eprintln!("OpenCode is starting. Press Ctrl+C to stop.");
                 stage.send_replace(Stage::Slow);
             }
         }
@@ -420,8 +417,8 @@ impl<'a> Run<'a> {
                             sys::stop(&mut screen, process, &mut tree, LEAVE).await;
                             running(0);
                             saved.undo(SCREEN_UNDO);
-                            let _ = writeln!(std::io::stderr(), "OpenCode's server stopped and \
-                                didn't start again. Type opencode to go on.");
+                            eprintln!("OpenCode's server stopped and didn't start again. \
+                                Type opencode to go on.");
                             return Some(1);
                         };
                         let keys = proxy::keys(&server.password);

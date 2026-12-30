@@ -145,7 +145,13 @@ pub async fn show_pairing(
                     return ExitCode::FAILURE;
                 }
             },
-            _ = tick.tick(), if until.is_some() => left(until),
+            _ = tick.tick(), if until.is_some() => {
+                // The window is gone, and with it whoever looked at the code.
+                if !can_show() {
+                    return ExitCode::FAILURE;
+                }
+                left(until);
+            }
         }
     }
 }

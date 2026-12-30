@@ -125,6 +125,11 @@ grep -v '\.kalareach' /tmp/after >/tmp/a; grep -v '\.kalareach' /tmp/again >/tmp
 same /tmp/a /tmp/b "a second install changed something"
 echo "a second install changes nothing"
 
+# Whoever read its output may be gone, such as an ssh connection that broke off.
+{ code=0; "$HOME/.kalareach/bin/kr" setup || code=$?; echo "$code" >/tmp/code; } 2>&1 | true
+[ "$(cat /tmp/code)" = 0 ] || { echo "setup ends with $(cat /tmp/code) when nobody reads it"; exit 1; }
+echo "setup finishes also when nobody reads it"
+
 # With kr deleted or broken, a new terminal must still give a prompt.
 target=$(readlink -f .kalareach/bin/kr)
 cp "$target" /tmp/kept

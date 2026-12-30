@@ -2,6 +2,10 @@
 
 //! `kr`: reach your terminals from anywhere. See `docs/architecture.md`.
 
+// First, for every part below.
+#[macro_use]
+mod print;
+
 mod agents;
 mod change;
 mod cli;
