@@ -499,6 +499,10 @@ class Screens: XCTestCase {
         XCTAssertTrue(app.staticTexts["Retry with backoff"].waitForExistence(timeout: 10), "the plan is not set")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '##'")).firstMatch.exists)
         XCTAssertTrue(app.buttons["allow"].exists, "a short plan is allowed where it is read")
+        // A long line of code wraps: its end is on the screen while Allow is.
+        let code = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '--drop-old'")).firstMatch
+        XCTAssertTrue(code.exists, "no code in the plan")
+        XCTAssertLessThanOrEqual(code.frame.maxX, app.frame.maxX, "the code line runs out of view")
         shot("63-plan")
     }
 

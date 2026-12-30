@@ -187,7 +187,7 @@ struct AskCard: View {
     /// A plan is there to be read: set as written, with room for it. A long one scrolls like a command.
     private func prose(_ plan: String) -> some View {
         ScrollView {
-            MarkdownView(text: plan)
+            MarkdownView(text: plan, whole: true)
                 .padding(Space.m)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { commandHeight = $0 }
         }
@@ -257,7 +257,7 @@ private struct WholeAsk: View {
                 VStack(alignment: .leading, spacing: Space.m) {
                     Text(title).font(Type.name).fixedSize(horizontal: false, vertical: true)
                     if plan {
-                        MarkdownView(text: detail)
+                        MarkdownView(text: detail, whole: true)
                     } else {
                         CommandBlock(text: detail)
                     }

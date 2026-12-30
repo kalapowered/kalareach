@@ -8,6 +8,8 @@ import SwiftUI
 struct MarkdownView: View {
     let text: String
     var writing = false
+    /// Code and tables wrap: what is there to be allowed must not run out of view at the side.
+    var whole = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
@@ -31,7 +33,7 @@ struct MarkdownView: View {
                 .padding(.top, Space.xxs)
                 .accessibilityAddTraits(.isHeader)
         case .code(let code):
-            CodeBlock(code: code)
+            CodeBlock(code: code, whole: whole)
         case .item(let marker, let depth, let text):
             HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
                 Text(marker)
@@ -53,24 +55,39 @@ struct MarkdownView: View {
         case .rule:
             Rectangle().fill(Color.line).frame(height: 0.66).padding(.vertical, Space.xxs)
         case .table(let rows):
-            TableBlock(rows: rows)
+            TableBlock(rows: rows, whole: whole)
+        }
+    }
+}
+
+/// What is wider than the page scrolls sideways, unless it is to wrap.
+private struct Sideways<Content: View>: View {
+    let wraps: Bool
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if wraps {
+            content
+        } else {
+            ScrollView(.horizontal) { content }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .fadingEdges()
         }
     }
 }
 
 private struct CodeBlock: View {
     let code: String
+    let whole: Bool
 
     var body: some View {
-        ScrollView(.horizontal) {
+        Sideways(wraps: whole) {
             Text(code)
                 .font(Type.monoNote)
-                .fixedSize(horizontal: true, vertical: true)
+                .fixedSize(horizontal: !whole, vertical: true)
                 .padding(Space.s)
         }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .fadingEdges()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
         .contextMenu {
@@ -81,9 +98,10 @@ private struct CodeBlock: View {
 
 private struct TableBlock: View {
     let rows: [[AttributedString]]
+    let whole: Bool
 
     var body: some View {
-        ScrollView(.horizontal) {
+        Sideways(wraps: whole) {
             Grid(alignment: .leading, horizontalSpacing: Space.m, verticalSpacing: 6) {
                 ForEach(rows.indices, id: \.self) { row in
                     GridRow {
@@ -100,9 +118,6 @@ private struct TableBlock: View {
             }
             .padding(Space.s)
         }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .fadingEdges()
         .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
     }
 }

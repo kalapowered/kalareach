@@ -136,6 +136,10 @@ enum FakeData {
                 2. Retry **only** what is safe to send twice.
                 3. Add jitter, at most four tries.
 
+                ```sh
+                ssh deploy@prod 'cd /srv/app && git pull && npm run migrate -- --drop-old'
+                ```
+
                 Nothing else changes.
                 """,
             why: nil, diff: nil, always: [])
