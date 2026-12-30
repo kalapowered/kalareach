@@ -6,11 +6,11 @@
 #   scripts/ios-build.sh <folder for what Xcode makes>
 set -euo pipefail
 
-derived=${1:?usage: scripts/ios-build.sh <folder for what Xcode makes>}
+mkdir -p "${1:?usage: scripts/ios-build.sh <folder for what Xcode makes>}"
+derived=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
 
 if ! command -v xcodegen >/dev/null; then
-    mkdir -p "$derived"
     curl -fsSL -o "$derived/xcodegen.zip" \
         https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
     echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $derived/xcodegen.zip" |
@@ -19,16 +19,24 @@ if ! command -v xcodegen >/dev/null; then
     PATH=$derived/xcodegen/bin:$PATH
 fi
 
-# An Intel Mac's Xcode can come without the tool that compiles the terminal's shaders. It is
-# fetched while the core compiles.
+# Two things need no core and go on while it compiles. An Intel Mac's Xcode can come without the tool
+# that compiles the terminal's shaders. And Xcode takes up to a minute to start and to read the
+# packages the first time, for which a project without the core will do.
 metal=
 if [ "$(uname -m)" = x86_64 ]; then
     xcodebuild -downloadComponent MetalToolchain &
     metal=$!
 fi
+mkdir -p apps/ios/Core/Swift
+(cd apps/ios && xcodegen generate -q)
+xcodebuild -resolvePackageDependencies -project apps/ios/KalaReach.xcodeproj -scheme KalaReach \
+    -derivedDataPath "$derived" >/dev/null &
+packages=$!
 
 scripts/core-ios.sh check
 [ -z "$metal" ] || wait "$metal"
+# Without them the build fetches them itself, and says what is wrong if it can't.
+wait "$packages" || true
 cd apps/ios
 xcodegen generate
 # The project builds for Apple silicon only, so an Intel Mac has to say that it is one. A build
