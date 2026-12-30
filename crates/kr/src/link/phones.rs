@@ -60,6 +60,9 @@ struct Entry {
     /// Wants no notification when an agent has finished.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     quiet: bool,
+    /// What a newer version keeps here, so that going back to this one doesn't drop it.
+    #[serde(flatten)]
+    later: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -82,6 +85,8 @@ struct Saved {
     /// Removed phones that haven't heard of it: the key, and when it was removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     untold: Vec<(String, u64)>,
+    #[serde(flatten)]
+    later: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A phone that the account removed from this computer, and when.
@@ -691,6 +696,7 @@ fn entry(phone: &NewPhone) -> Entry {
         push: None,
         wire: 0,
         quiet: false,
+        later: Default::default(),
     }
 }
 
