@@ -4,7 +4,7 @@ import SwiftUI
 
 struct MachinesList: View {
     @Environment(AppModel.self) private var model
-    @State private var ending: (ref: SessionRef, stops: String)?
+    @State private var ending: (ref: SessionRef, question: String)?
     /// Machines whose idle and finished sessions are unfolded.
     @State private var unfolded: Set<String> = []
 
@@ -101,7 +101,7 @@ struct MachinesList: View {
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 1)
         .confirmationDialog(
-            "End this session? \(ending?.stops ?? "What runs in it") stops.",
+            ending?.question ?? "End this session?",
             isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
             titleVisibility: .visible, presenting: ending?.ref
         ) { ref in
@@ -164,12 +164,10 @@ struct MachinesList: View {
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
-    /// With nothing running it ends at once. Otherwise ask, and say what stops. A computer that
-    /// can't be reached may run something by now that this phone hasn't heard of.
+    /// With nothing to lose it ends at once. Otherwise ask, and say what is lost.
     private func askToEnd(_ ref: SessionRef, _ session: Session) {
-        let unsure = model.card(ref.machine)?.link.isConnected == true ? nil : session.displayName
-        if let stops = model.wouldStop(session) ?? unsure {
-            ending = (ref, stops)
+        if let question = model.endQuestion(ref, session) {
+            ending = (ref, question)
         } else {
             model.end(ref)
         }

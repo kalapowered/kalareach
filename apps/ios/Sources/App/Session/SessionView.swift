@@ -35,8 +35,7 @@ struct SessionView: View {
             SessionHeader(
                 ref: ref, session: session, screenTitle: store.screen?.title, pane: $pane, move: move,
                 end: {
-                    let connected = card?.link.isConnected == true
-                    if connected, let session, model.wouldStop(session) == nil { model.end(ref) } else { closing = true }
+                    if let session, model.endQuestion(ref, session) == nil { model.end(ref) } else { closing = true }
                 })
             LinkNotice(link: card?.link ?? store.link)
             if let name = linked?.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last {
@@ -108,7 +107,7 @@ struct SessionView: View {
             if ended { leave() }
         }
         .confirmationDialog(
-            session.flatMap(model.wouldStop).map { "End this session? \($0) stops." } ?? "End this session?",
+            session.flatMap { model.endQuestion(ref, $0) } ?? "End this session?",
             isPresented: $closing, titleVisibility: .visible
         ) {
             Button("End session", role: .destructive) { model.end(ref) }

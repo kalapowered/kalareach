@@ -297,6 +297,15 @@ final class AppModel {
         return session.app == "shell" ? nil : session.displayName
     }
 
+    /// What to ask before ending a session, or nothing if ending it loses nothing. A computer that
+    /// can't be reached may run something by now that this phone hasn't heard of.
+    func endQuestion(_ ref: SessionRef, _ session: Session) -> String? {
+        let unsure = card(ref.machine)?.link.isConnected == true ? nil : session.displayName
+        if let stops = wouldStop(session) ?? unsure { return "End this session? \(stops) stops." }
+        if stores[ref]?.draft.isEmpty == false { return "End this session? What you haven't sent is lost." }
+        return nil
+    }
+
     func end(_ ref: SessionRef) {
         if case .session? = path.last, shown == ref { path.removeLast() }
         Task {
