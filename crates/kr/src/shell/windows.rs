@@ -2,7 +2,7 @@
 
 //! Which shells a person has on Windows, and whether Windows lets them load our lines.
 
-use super::Start;
+use super::{Start, without};
 use crate::paths;
 use crate::plugins::files::beside;
 use crate::shells::Shell;
@@ -20,25 +20,30 @@ use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
 
 /// Whether the person has this shell.
 pub fn uses(start: &Start) -> bool {
-    start.shell.program().is_some()
+    is_here(&start.shell)
+}
+
+/// Whether its program is on this computer.
+pub fn is_here(shell: &Shell) -> bool {
+    shell.program().is_some()
 }
 
 /// Asks the shell whether it may load our lines, and lets it where nobody has decided about that.
-pub fn prepare(shell: &Shell) -> io::Result<()> {
+pub fn prepare(shell: &Shell) -> Result<(), String> {
     let Some(check) = &shell.facts().check else { return Ok(()) };
-    let program = shell.program().ok_or(io::ErrorKind::NotFound)?;
-    let said = ask(&program, &check.args, check)?;
-    let Some(said) = check.says.get(said.trim()) else {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, check.otherwise.clone()));
-    };
+    let Some(program) = shell.program() else { return Err(without(shell, "it isn't there")) };
+    let said = ask(&program, &check.args, check)
+        .map_err(|error| without(shell, &format!("it didn't answer ({error})")))?;
+    let tell = |text: &str| text.replace("{shell}", shell.name());
+    let Some(said) = check.says.get(said.trim()) else { return Err(tell(&check.otherwise)) };
     if !said.ok {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, said.tell.clone()));
+        return Err(tell(&said.tell));
     }
     if said.changed {
         crate::setup::note_check(&program);
     }
     if !said.tell.is_empty() {
-        println!("{}", said.tell);
+        println!("{}", tell(&said.tell));
     }
     Ok(())
 }

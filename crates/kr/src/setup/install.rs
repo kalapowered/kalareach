@@ -9,6 +9,7 @@ use crate::hub;
 use crate::paths;
 use crate::plugins;
 use crate::shell;
+use crate::shells::Shell;
 use crate::update::{self, VERSION, manifest, state, versions};
 use anyhow::Context;
 use std::io::IsTerminal;
@@ -34,6 +35,10 @@ pub fn run(args: &[String]) -> ExitCode {
     let taken = std::fs::read_dir(&root).is_ok_and(|mut entries| entries.next().is_some());
     if taken && !uninstall::is_ours(&root) {
         return failed("KR_HOME names a folder with other things in it. Name an empty one.");
+    }
+    // Whatever is started by its path or reads one from a start file needs it as text.
+    if root.to_str().is_none() {
+        return failed("the name of your home folder isn't in UTF-8, and KalaReach needs that.");
     }
     if let Some(name) = hub::elsewhere() {
         return failed(&format!("it runs on {name}, which shares this home folder."));
@@ -100,7 +105,7 @@ pub fn run(args: &[String]) -> ExitCode {
     drop(lock);
     let found = programs();
     if !found.is_empty() {
-        println!("Found {}.", found.join(", "));
+        println!("Your phone can start {} here.", next::list(&found));
     }
     // The terminal that the install line was typed into is the one a phone's first window opens in,
     // also before the person opens another window of it.
@@ -186,15 +191,16 @@ fn add_lines() -> Vec<shell::Start> {
         Err(error) => println!("Couldn't add kr to your PATH: {error}"),
     }
     // Also the one that the person is in, however little they have set it up.
-    let (mut wanted, failed) = shell::wanted(next::current().shell.as_ref());
-    for why in failed {
-        println!("Couldn't add kr to the start files of one of your shells: {why}");
+    let (mut wanted, silent) = shell::wanted(next::current().shell.as_ref());
+    for name in silent {
+        let why = format!("KalaReach couldn't tell which start files {name} has");
+        println!("{}", shell::without(&Shell::reading(&name), &why));
     }
     wanted.retain(|start| match start.add() {
         Ok(()) => true,
         // A start file that another tool keeps read-only is no reason to give up.
-        Err(error) => {
-            println!("Couldn't add kr to the {} start files: {error}", start.shell.name());
+        Err(why) => {
+            println!("{why}");
             false
         }
     });

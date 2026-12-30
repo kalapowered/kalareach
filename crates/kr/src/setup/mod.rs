@@ -13,6 +13,7 @@ mod windows;
 pub use windows::show_version;
 
 pub use install::{run, under_sudo};
+pub use next::list;
 #[cfg(target_os = "linux")]
 pub use traces::lingers;
 #[cfg(windows)]

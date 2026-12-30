@@ -18,7 +18,7 @@ mod unix;
 mod windows;
 
 pub use files::{missing as files_missing, write_files};
-pub use start::{Start, has_lines, refresh, remove, typed, wanted};
+pub use start::{Stage, Start, has_lines, kr_in, refresh, remove, stages, typed, wanted, without};
 #[cfg(unix)]
 use unix as system;
 #[cfg(windows)]

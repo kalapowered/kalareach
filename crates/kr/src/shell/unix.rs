@@ -23,6 +23,11 @@ pub fn uses(start: &Start) -> bool {
         || start.signs().iter().any(|sign| sign.exists()) && kinds.any(|kind| installed(kind))
 }
 
+/// Whether its program is on this computer.
+pub fn is_here(shell: &Shell) -> bool {
+    installed(shell.kind())
+}
+
 fn installed(shell: &str) -> bool {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let usual = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"].map(PathBuf::from);
@@ -30,7 +35,7 @@ fn installed(shell: &str) -> bool {
 }
 
 /// A shell here takes the lines as they are.
-pub fn prepare(_shell: &Shell) -> io::Result<()> {
+pub fn prepare(_shell: &Shell) -> Result<(), String> {
     Ok(())
 }
 

@@ -3,6 +3,7 @@
 //! `kr uninstall`: after one question, the service, the lines and the folder are gone. Terminals
 //! that are open keep running until they are closed.
 
+use super::next::list;
 use super::traces;
 use crate::hub::client::Main;
 use crate::hub::{FromMain, ToMain};
@@ -159,8 +160,15 @@ fn remove_each() -> bool {
             clean = false;
         }
     }
-    for left in shell::remove() {
-        println!("Couldn't take the lines out of {left}");
+    let (left, silent) = shell::remove();
+    for (file, why) in &left {
+        println!("Couldn't take KalaReach's lines out of {}: {why}.", file.display());
+    }
+    if !silent.is_empty() {
+        println!("Couldn't look for KalaReach's lines in the start files of {}.", list(&silent));
+    }
+    if !(left.is_empty() && silent.is_empty()) {
+        println!("Delete them there yourself, from '# >>> KalaReach' to '# <<< KalaReach'.");
         clean = false;
     }
     let made = traces::read();
@@ -192,6 +200,9 @@ fn remove_each() -> bool {
         let _ = std::fs::remove_dir_all(link::files_folder());
     }
     traces::undo(&made);
+    if !clean {
+        println!("The rest of KalaReach is removed.");
+    }
     clean
 }
 

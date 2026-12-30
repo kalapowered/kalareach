@@ -4,11 +4,11 @@
 //! What stands in them already stays here: no plugin gets to see it.
 
 use super::{block, files, system};
-use crate::paths;
 use crate::setup::traces;
 use crate::shells::{Shell, plain};
+use crate::{paths, plugins};
 use kr_plugin_api::call::StartFile;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -24,14 +24,25 @@ pub struct Start {
     signs: Vec<PathBuf>,
 }
 
-/// Every shell that we have lines for on this system, and why one is missing.
-fn all() -> (Vec<Start>, Vec<String>) {
-    let (mut all, mut failed): (Vec<Start>, Vec<String>) = (Vec::new(), Vec::new());
+/// How far a shell is from new windows that join by themselves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Joins,
+    /// `kr setup` would add our lines.
+    NotSetUp,
+    /// It is installed, and this person has never set it up.
+    Unused,
+    Missing,
+}
+
+/// Every shell that we have lines for on this system, and those that don't say where they go.
+fn all() -> (Vec<Start>, Vec<(Shell, io::Error)>) {
+    let (mut all, mut failed): (Vec<Start>, Vec<_>) = (Vec::new(), Vec::new());
     for shell in Shell::all() {
         let (files, signs) = match ask(&shell) {
             Ok(said) => said,
             Err(error) => {
-                failed.push(error.to_string());
+                failed.push((shell, error));
                 continue;
             }
         };
@@ -45,19 +56,38 @@ fn all() -> (Vec<Start>, Vec<String>) {
             None => all.push(Start { kinds: vec![kind], shell, files, signs }),
         }
     }
-    // Several names of one shell, or a folder that all of them need.
-    failed.dedup();
     (all, failed)
 }
 
+/// The names of these, of those that are on this computer.
+fn here(shells: impl IntoIterator<Item = Shell>) -> Vec<String> {
+    let here = shells.into_iter().filter(system::is_here);
+    let names = here.filter_map(|shell| Some(plugins::with_id(shell.id())?.name.clone()));
+    names.collect::<BTreeSet<_>>().into_iter().collect()
+}
+
 /// The shells that this person has, and the one that they are in, however little they have set
-/// it up. Also why one can be missing.
+/// it up. Also the names of those whose start files nobody can tell.
 pub fn wanted(current: Option<&Shell>) -> (Vec<Start>, Vec<String>) {
     let current =
         |start: &Start| current.is_some_and(|shell| start.shell.joins() && start.is(shell));
     let (mut all, failed) = all();
     all.retain(|start| system::uses(start) || current(start));
-    (all, failed)
+    (all, here(failed.into_iter().map(|(shell, _)| shell).filter(Shell::joins)))
+}
+
+/// Those whose new windows can join by themselves.
+pub fn stages() -> Vec<(Shell, Stage)> {
+    let stage = |start: &Start| match () {
+        () if start.has_lines() => Stage::Joins,
+        () if system::uses(start) => Stage::NotSetUp,
+        () if system::is_here(&start.shell) => Stage::Unused,
+        () => Stage::Missing,
+    };
+    let mut all = all().0;
+    all.retain(|start| start.shell.joins());
+    let stages: Vec<Stage> = all.iter().map(stage).collect();
+    all.into_iter().map(|start| start.shell).zip(stages).collect()
 }
 
 impl Start {
@@ -76,19 +106,34 @@ impl Start {
         &self.signs
     }
 
-    /// Adds the lines. Doing it twice changes nothing.
-    pub fn add(&self) -> io::Result<()> {
-        if files::write_files()?.contains(&self.shell) {
-            return Err(no_answer(&self.shell));
+    fn has_lines(&self) -> bool {
+        let mut paths = self.files.iter().flat_map(|file| &file.paths).map(Path::new);
+        paths.any(|path| block::is_in(path).unwrap_or(false))
+    }
+
+    /// Adds the lines. Doing it twice changes nothing. What goes wrong is a sentence for the person.
+    pub fn add(&self) -> Result<(), String> {
+        let written = files::write_files();
+        let silent = written.map_err(|error| without(&self.shell, &error.to_string()))?;
+        if silent.contains(&self.shell) {
+            return Err(without(&self.shell, "KalaReach couldn't write the lines for it"));
         }
         system::prepare(&self.shell)?;
         for file in &self.files {
-            let Some((path, _)) = place(file)? else { continue };
-            let missing = traces::missing_above(&path);
-            put(file)?;
-            traces::note_made(&missing);
-            traces::note_lines(&path);
+            self.add_to(file).map_err(|error| {
+                let which = file.paths.first().map_or("its start file", String::as_str);
+                without(&self.shell, &format!("KalaReach couldn't change {which}: {error}"))
+            })?;
         }
+        Ok(())
+    }
+
+    fn add_to(&self, file: &StartFile) -> io::Result<()> {
+        let Some((path, _)) = place(file)? else { return Ok(()) };
+        let missing = traces::missing_above(&path);
+        put(file)?;
+        traces::note_made(&missing);
+        traces::note_lines(&path);
         Ok(())
     }
 
@@ -99,6 +144,17 @@ impl Start {
         let there = paths.clone().find(|path| path.exists()).or_else(|| paths.clone().next())?;
         self.shell.read_again(&typed(there, &self.shell))
     }
+}
+
+/// What setup says where new windows of this shell don't join.
+pub fn without(shell: &Shell, why: &str) -> String {
+    let (name, kr) = (shell.name(), kr_in(shell));
+    format!("New {name} windows won't show up by themselves: {why}. To add one, type {kr} in it.")
+}
+
+/// What starts `kr` in a shell that hasn't our lines, which put it on the PATH. On Windows setup does.
+pub fn kr_in(shell: &Shell) -> String {
+    if cfg!(windows) { "kr".to_owned() } else { typed(&paths::bin(), shell) }
 }
 
 /// Whether this shell loads our lines, so that it says when it is at its prompt.
@@ -191,7 +247,10 @@ pub fn refresh() -> Vec<String> {
     if std::env::var_os("KR_HOME").is_some() {
         return Vec::new();
     }
-    let (all, mut failed) = all();
+    let (all, silent) = all();
+    let mut failed: Vec<String> = silent.iter().map(|(_, error)| error.to_string()).collect();
+    // Several names of one shell, or a folder that all of them need.
+    failed.dedup();
     for file in all.iter().flat_map(|start| &start.files) {
         if let Err(error) = renew(file) {
             failed.push(format!("{}: {error}", file.paths.join(", ")));
@@ -206,20 +265,22 @@ pub fn refresh() -> Vec<String> {
 }
 
 /// Takes the lines out again, also of files that no shell reads any more, and leaves the rest of
-/// each as it was. Says what it couldn't do.
-pub fn remove() -> Vec<String> {
+/// each as it was. Says in which files they still are and why, and the names of the shells that
+/// don't say which files they have.
+pub fn remove() -> (Vec<(PathBuf, io::Error)>, Vec<String>) {
     let mut paths = traces::with_lines();
-    let (all, mut failed) = all();
+    let (all, silent) = all();
+    let mut failed = Vec::new();
     let files = all.into_iter().flat_map(|start| start.files);
     paths.extend(files.flat_map(|file| [file.paths, file.before].concat()).map(PathBuf::from));
     paths.sort();
     paths.dedup();
     for path in paths {
         if let Err(error) = block::remove(&path) {
-            failed.push(format!("{}: {error}", path.display()));
+            failed.push((path, error));
         }
     }
-    failed
+    (failed, here(silent.into_iter().map(|(shell, _)| shell)))
 }
 
 #[cfg(test)]

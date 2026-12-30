@@ -38,7 +38,7 @@ pub fn add(file: &Path, lines: &[u8], like: &StartFile) -> io::Result<()> {
     let made = old.is_none();
     let end = like.ends.as_deref().unwrap_or("\n");
     let old = old.unwrap_or_default();
-    let found = find(&old, file)?;
+    let found = find(&old)?;
     let made = found.as_ref().map_or(made, |found| found.made);
     let top = top(&old, like);
     let (from, to) = found.map_or((top, top), |found| (found.from, found.to));
@@ -68,7 +68,7 @@ pub fn add(file: &Path, lines: &[u8], like: &StartFile) -> io::Result<()> {
 /// Whether a file has our lines.
 pub fn is_in(file: &Path) -> io::Result<bool> {
     match fs::read(file) {
-        Ok(content) => Ok(find(&content, file)?.is_some()),
+        Ok(content) => Ok(find(&content)?.is_some()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
@@ -81,7 +81,7 @@ pub fn is_on(file: &Path) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
-    let Some(found) = find(&content, file)? else { return Ok(false) };
+    let Some(found) = find(&content)? else { return Ok(false) };
     let block: Vec<u8> =
         content[found.from..found.to].iter().copied().filter(|&b| b != 0).collect();
     let does = |line: &[u8]| !matches!(line.trim_ascii().first(), None | Some(b'#'));
@@ -94,7 +94,7 @@ pub fn remove(file: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    let Some(found) = find(&old, file)? else { return Ok(()) };
+    let Some(found) = find(&old)? else { return Ok(()) };
     let new = [&old[..found.from], &old[found.to..]].concat();
     if new.is_empty() && found.made {
         // What was made is where the links end. The links were there before.
@@ -121,7 +121,7 @@ fn narrow(content: &[u8]) -> (Cow<'_, [u8]>, impl Fn(usize) -> usize + use<>) {
     (seen, move |at| if wide { (WIDE.len() + 2 * at).min(length) } else { at })
 }
 
-fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
+fn find(content: &[u8]) -> io::Result<Option<Found>> {
     let (content, place) = narrow(content);
     let mut at = 0;
     let mut first: Option<(usize, bool)> = None;
@@ -144,9 +144,7 @@ fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
     }
     if first.is_some() {
         // Somebody has been at them. Guessing where they end could lose their lines.
-        let why =
-            format!("the KalaReach lines in {} have no end. Delete them by hand", file.display());
-        return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        return Err(io::Error::other("the last of KalaReach's lines there is missing"));
     }
     Ok(None)
 }
@@ -308,7 +306,7 @@ fn follow(file: &Path) -> io::Result<PathBuf> {
             Err(_) => return Ok(at),
         }
     }
-    Err(io::Error::other(format!("{} is a link to itself", file.display())))
+    Err(io::Error::other("it is a link to itself"))
 }
 
 #[cfg(test)]

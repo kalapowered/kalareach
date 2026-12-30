@@ -3,6 +3,7 @@
 //! The last thing that setup says: what to type next. The window that ran the install was open
 //! before the lines in its shell's start file were there, so it needs a line typed to join.
 
+use crate::agents::apps;
 use crate::shell::{Start, typed};
 use crate::shells::{Marks, Shell};
 use crate::{paths, plugins, window};
@@ -83,9 +84,13 @@ pub fn say(fresh: bool, added: &[Start]) {
 fn windows(added: &[Start]) -> (String, String) {
     if cfg!(unix) {
         let all = plugins::all();
-        let panes = all.iter().filter(|plugin| plugin.program.panes).map(|plugin| &*plugin.name);
-        let others: Vec<&str> = std::iter::once("Terminals in editors").chain(panes).collect();
-        return ("terminal".to_owned(), list(&others));
+        let here = |command: &String| apps::program(command).is_some();
+        let panes = all
+            .iter()
+            .filter(|plugin| plugin.program.panes && plugin.program.commands.iter().any(here));
+        let mut others: Vec<&str> = panes.map(|plugin| &*plugin.name).collect();
+        others.push("editors");
+        return ("terminal".to_owned(), format!("Those in {}", list(&others)));
     }
     let names: Vec<&str> = added.iter().map(|start| start.shell.name()).collect();
     // "PowerShell" says "Windows PowerShell" too.
@@ -100,8 +105,9 @@ fn windows(added: &[Start]) -> (String, String) {
 }
 
 /// `a, b and c`.
-fn list(names: &[&str]) -> String {
-    match names {
+pub fn list<T: AsRef<str>>(names: &[T]) -> String {
+    let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+    match &names[..] {
         [before @ .., last] if !before.is_empty() => format!("{} and {last}", before.join(", ")),
         _ => names.concat(),
     }
