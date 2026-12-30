@@ -804,6 +804,40 @@ async fn a_button_that_starts_the_app_gets_through() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_answer_from_a_notification_gets_through_while_the_app_starts_up() {
+    let fake = Fake::start().await;
+    let phone = paired("answer-launch", &fake).await;
+    fake.ask("a3");
+    wait("the ask", || phone.screen.cards.lock().unwrap()[0].asks.len() == 1).await;
+    // A button starts the app behind the screen, and the computer takes a moment to reply.
+    let phone = restart(phone).await;
+    fake.slow.store(2000, Ordering::SeqCst);
+    let note = Note {
+        machine: fake.id.clone(),
+        session: SESSION.into(),
+        at: 1,
+        title: "Claude Code".into(),
+        body: "Run: npm install".into(),
+        what: NoteWhat::Permission { ask: "a3".into() },
+        sent: 0,
+        open: None,
+        cut_ok: false,
+    };
+    let keys = phone.keep.clone();
+    let started = Instant::now();
+    let answering = tokio::task::spawn_blocking(move || {
+        let one = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("one");
+        one.block_on(answer_from_push(note, Answer::Allow { always: None }, 15, keys))
+    });
+    // Meanwhile the app comes to the front and connects, over its own endpoint.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    phone.core.active(true);
+    answering.await.expect("ran").expect("answered");
+    assert!(started.elapsed() < Duration::from_secs(6), "took {:?}", started.elapsed());
+    assert_eq!(fake.done(|d| d.answered.len()), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_whose_reply_got_lost_is_saved_once() {
     let fake = Fake::start().await;
     let phone = paired("upload-once", &fake).await;

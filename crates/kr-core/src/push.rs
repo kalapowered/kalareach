@@ -181,8 +181,8 @@ pub(crate) async fn set_token(
     done
 }
 
-/// Requests to the server make the endpoint. An app that isn't in front keeps none, because an
-/// answer from a notification makes its own, and the two would take each other's place.
+/// Requests to the server, and answers from notifications, make the endpoint. An app that isn't in
+/// front keeps none, because another process of this phone with the same key would take its place.
 pub(crate) async fn settle(shared: &Shared) {
     if !*shared.active.borrow() {
         shared.net.close_if(|| !*shared.active.borrow()).await;
@@ -435,7 +435,9 @@ pub async fn answer_from_push(
     };
     let limit = Duration::from_secs(seconds.into());
     let deadline = Instant::now() + limit;
-    if let Some(shared) = running()
+    let core = running();
+    if let Some(shared) = &core
+        && *shared.active.borrow()
         && shared.remote(&note.machine).is_ok()
     {
         let call = Call::Answer { ask, answer };
@@ -466,11 +468,29 @@ pub async fn answer_from_push(
         within: None,
         call: Call::Answer { ask, answer },
     };
+    let begin = Some(deadline - BACK.min(limit));
+    let closed = || Trouble::here("This phone couldn't open a connection.");
+    // Two endpoints with one key take each other's place at the relay, so where the app has a
+    // core, this goes over the core's, also when the app comes to the front meanwhile.
+    if let Some(shared) = core.filter(|core| core.net.key().public() == key.public()) {
+        let work = shared.clone();
+        let result = shared.handle.spawn(async move {
+            let held = async { (work.net.hold().await, work.net.endpoint().await) };
+            let Ok((hold, endpoint)) = timeout_at(deadline, held).await else {
+                return Err(Trouble::unreachable(&name));
+            };
+            let endpoint = endpoint?;
+            let result = deliver(&endpoint, machine, &name, &hello, request, begin, deadline).await;
+            drop(hold);
+            settle(&work).await;
+            result
+        });
+        return result.await.map_err(|_| closed())?;
+    }
     let endpoint = timeout_at(deadline, kr_net::endpoint(key, &[]))
         .await
         .map_err(|_| Trouble::unreachable(&name))?
-        .map_err(|_| Trouble::here("This phone couldn't open a connection."))?;
-    let begin = Some(deadline - BACK.min(limit));
+        .map_err(|_| closed())?;
     let result = deliver(&endpoint, machine, &name, &hello, request, begin, deadline).await;
     // Outside the limit: an answer that was confirmed at the last moment has arrived.
     let _ = timeout(Duration::from_secs(1), endpoint.close()).await;

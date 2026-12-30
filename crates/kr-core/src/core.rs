@@ -74,12 +74,12 @@ pub struct CoreSetup {
 }
 
 /// The core that is running in this process, so that an answer from a notification can go over its
-/// connections. A second endpoint with the same key would take the first one's place at the relay.
+/// connections, or over its endpoint while the app is behind. A second endpoint with the same key
+/// would take the first one's place at the relay.
 static RUNNING: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
 
 pub(crate) fn running() -> Option<Arc<Shared>> {
-    let shared = RUNNING.lock().unwrap_or_else(|p| p.into_inner()).upgrade()?;
-    shared.active.borrow().then_some(shared.clone())
+    RUNNING.lock().unwrap_or_else(|p| p.into_inner()).upgrade()
 }
 
 /// One for the whole app.
@@ -92,6 +92,11 @@ pub struct Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
+        let mut running = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+        if running.ptr_eq(&Arc::downgrade(&self.shared)) {
+            *running = Weak::new();
+        }
+        drop(running);
         self.shared.save_now();
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
