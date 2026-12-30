@@ -658,7 +658,7 @@ private struct StartingLine: View {
         VStack(spacing: Space.s) {
             QuietLine(text: "Starting \(name)", busy: true)
             if late {
-                Text("If it asks something first, answer in the terminal.")
+                Text("If it asks something first, answer in Terminal.")
                     .font(Type.second)
                     .foregroundStyle(.inkThird)
                     .multilineTextAlignment(.center)

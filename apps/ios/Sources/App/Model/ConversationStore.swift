@@ -288,7 +288,7 @@ final class ConversationStore {
         guard canSend, let screen else { return nil }
         if let app = begunFor, screen.kind == .shell {
             (begunOver, begunFor) = (nil, nil)
-            return "\(app) isn't running, so nothing was sent. Send again to give this to the terminal."
+            return "\(app) isn't running, so nothing was sent. Send again to type this in Terminal."
         }
         let gone = Set(files.filter { goes($0, to: screen) }.map(\.id))
         let attached = files.compactMap { file -> Attachment? in

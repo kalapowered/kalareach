@@ -108,7 +108,7 @@ struct AskCard: View {
                     }
                 }
                 if keys.isEmpty {
-                    Text("\(open.ask.appName) can only be answered in the terminal.")
+                    Text("\(open.ask.appName) can only be answered in Terminal.")
                         .font(Type.second)
                         .foregroundStyle(.inkSecond)
                     if let openTerminal {
