@@ -150,7 +150,10 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
         if (shown.isNotEmpty()) emulator.writeInput(shown)
         shows = true
         if (!drawn) onMain { drawn = true }
-        if (!live) onMain { live = true }
+        if (!live) onMain {
+            live = true
+            stopBefore()
+        }
     }
 
     override fun size(size: TermSize) {
@@ -187,9 +190,17 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
 
     override fun ended() = onMain { gone = true }
 
-    /** Nothing is typed into a screen that was not seen. */
+    /** The same terminal in the look before, which goes on until this one has drawn. */
+    var before: RemoteTerminal? = null
+
+    /** Nothing is typed into a screen that was not seen. In another look, the one before was. */
     fun type(bytes: ByteArray) {
-        if (live) link?.typeIn(bytes)
+        (if (live) link else before)?.typeIn(bytes)
+    }
+
+    fun stopBefore() {
+        before?.stop()
+        before = null
     }
 
     private val pastes = Pastes()
@@ -216,6 +227,12 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
         // Held Ctrl and Alt are for a key, not for what is left of a longer piece.
         type(if (clean === bytes) mods.apply(bytes) else clean)
     }
+}
+
+/** One terminal's page, over a change of its look. */
+private class Page {
+    var open = false
+    var last: RemoteTerminal? = null
 }
 
 /** Width and height of one cell, measured as the terminal view measures them. */
@@ -277,7 +294,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
         // being built stays with the on-screen keyboard, which holds its own copy of it.
         var typing by remember { mutableStateOf(false) }
         val window = remember(view) { generateSequence(view.parent) { it.parent }.filterIsInstance<KeysFirst>().firstOrNull() }
-        DisposableEffect(window) {
+        DisposableEffect(window, emulator) {
             window?.first = { typing && composer?.getComposedText().isNullOrEmpty() && chord(it) }
             onDispose { window?.first = null }
         }
@@ -322,15 +339,28 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
         }
         // Only while the screen is in front: a shown session gets no push, and an answer from a
         // notification brings the connection up while the app is away.
-        LifecycleStartEffect(remote) {
-            remote.live = false
-            remote.away = false
-            remote.link = model.core.terminal(ref.machine, ref.session, fits, remote)
+        val page = remember(ref) { Page() }
+        LifecycleStartEffect(ref) {
+            page.open = true
             onStopOrDispose {
                 // The keyboard was for this terminal; it must not stay over the next screen. Asked
                 // of the window: Compose's own controller does nothing while the terminal has focus.
                 view.windowInsetsController?.hide(WindowInsets.Type.ime())
-                remote.link?.stop()
+                page.open = false
+                page.last?.stop()
+                page.last = null
+            }
+        }
+        LifecycleStartEffect(remote) {
+            remote.live = false
+            remote.away = false
+            remote.before = page.last
+            page.last = null
+            remote.link = model.core.terminal(ref.machine, ref.session, fits, remote)
+            onStopOrDispose {
+                remote.stopBefore()
+                // Only the look changes: what is typed goes on without a gap.
+                if (page.open && remote.live) page.last = remote.link else remote.link?.stop()
                 remote.link = null
             }
         }

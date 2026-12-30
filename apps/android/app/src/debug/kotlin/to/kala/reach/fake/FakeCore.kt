@@ -423,10 +423,11 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         if (app == "start") {
             val started = command.substringAfter('/')
             val name = mapOf("claude" to "Claude Code", "codex" to "Codex", "nano" to "nano", "docker" to "")[started] ?: started
+            val kind = if (started == "nano") SessionKind.SCREEN else if (started == "docker") SessionKind.SHELL else SessionKind.AGENT
             session(machine, session) {
                 it.copy(
                     title = name, app = started.takeIf { s -> s != "docker" }, commands = FakeData.commands(started),
-                    kind = if (started == "nano") SessionKind.SCREEN else if (started == "docker") SessionKind.SHELL else SessionKind.AGENT,
+                    kind = kind, takesFiles = kind == SessionKind.AGENT,
                 )
             }
             return
@@ -619,6 +620,9 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         }
     }
 
+    /** All that was typed into a terminal, whichever stream brought it. */
+    val typed = StringBuffer()
+
     override fun terminal(machine: String, session: String, fits: TermSize, screen: TerminalScreen): RemoteTerminal {
         var size = TermSize(96u, 30u)
         val worker = Handler(android.os.HandlerThread("fake-terminal").apply { start() }.looper)
@@ -637,6 +641,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
             }
 
             override fun typeIn(bytes: ByteArray) {
+                typed.append(bytes.decodeToString())
                 worker.post {
                     // The terminal takes the phone's size with its input.
                     if (wanted != size) {
