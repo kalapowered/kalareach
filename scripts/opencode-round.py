@@ -7,6 +7,9 @@
 It needs tmux, OpenCode 2 and a network. It uses one of OpenCode's free models, which needs no
 sign-in. Everything happens in a folder of its own, which is deleted at the end: your settings,
 sessions and shell files stay as they are.
+
+KR_ROUND_OPENCODE_PROVIDERS names a file with what belongs under "providers" in opencode.json, for
+a model of your own. The program `model` of plugins/test-agents prints that and is one.
 """
 
 import argparse
@@ -84,6 +87,10 @@ def prepare():
     with open(asking_tool, "w") as file:
         file.write(ASKING_TOOL)
     os.chmod(asking_tool, 0o700)
+    providers = {}
+    if known := os.environ.get("KR_ROUND_OPENCODE_PROVIDERS"):
+        with open(known) as file:
+            providers = {"providers": json.load(file)}
     with open(os.path.join(config, "opencode.json"), "w") as file:
         json.dump(
             {
@@ -94,6 +101,7 @@ def prepare():
                     {"action": "edit", "resource": "*", "effect": "ask"},
                 ],
                 "mcp": {"servers": {"pushary": {"type": "local", "command": [asking_tool]}}},
+                **providers,
             },
             file,
         )
