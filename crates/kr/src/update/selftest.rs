@@ -8,7 +8,7 @@
 
 use super::VERSION;
 use crate::plugins::module;
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use kr_plugin_api::call::{Answer, Call};
 use kr_plugin_api::{Process, Program, Role, Start};
 use std::process::ExitCode;
@@ -28,7 +28,7 @@ pub fn run() -> ExitCode {
 
 fn check() -> anyhow::Result<()> {
     // Everything it makes goes there, and the computer's own sessions stay out of it.
-    anyhow::ensure!(std::env::var_os("KR_HOME").is_some(), "Set KR_HOME to an empty folder first.");
+    ensure!(std::env::var_os("KR_HOME").is_some(), "Set KR_HOME to an empty folder first.");
     crate::web::client().context("no secure connections")?;
     for id in kr_plugins::CODED {
         plugin(id).with_context(|| format!("the plugin {id} doesn't work"))?;
@@ -80,7 +80,8 @@ fn plugin(id: &str) -> anyhow::Result<()> {
         away: false,
         parcel: None,
     };
-    let start = Start { host: module::host(), role: Role::Program(program), can: Vec::new() };
+    let host = module::host(module::configs(&module.manifest.allow, |_| None));
+    let start = Start { host, role: Role::Program(program), can: Vec::new() };
     module.code.starts(&start).map_err(|why| anyhow::anyhow!("{why}"))
 }
 

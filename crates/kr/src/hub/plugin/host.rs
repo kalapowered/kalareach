@@ -73,6 +73,7 @@ impl kr_engine::Host for Host {
         if let Some(why) = &down.why {
             tracing::warn!("the plugin {} ended: {why}", self.0.module.id);
             if !down.again {
+                // For the next process. This one goes on without.
                 module::went_wrong(&self.0.module);
             }
         }

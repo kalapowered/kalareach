@@ -262,9 +262,7 @@ impl Shell {
     fn ask(&self, call: Call) -> Option<Answer> {
         let usual = || usual().map(|plugin| plugin.id.clone());
         let id = self.with_code().map(|plugin| plugin.id.clone()).or_else(usual)?;
-        let code = &module::with_id(&id)?.code;
-        let answer = code.ask(&call, &[]);
-        answer.inspect_err(|error| tracing::warn!("the plugin {id} can't answer: {error}")).ok()
+        module::ask(&id, &call)
     }
 
     fn with_code(&self) -> Option<&Arc<Plugin>> {

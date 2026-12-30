@@ -2,9 +2,12 @@
 
 //! `kr plugins`: the programs that phones get buttons for. `kr plugins check <folder>` says what
 //! is wrong with plugin files, before they are tried or sent in.
+//!
+//! `kr plugins --hashes` prints the modules in use as `sha256sum` does, for whoever compares them with
+//! the sources. `kr plugins pack <folder> <out>` is for release/plugins.sh.
 
 use crate::cli::out;
-use crate::plugins;
+use crate::plugins::{self, module};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -13,6 +16,8 @@ pub fn run(args: &[String]) -> ExitCode {
         [] => list(false),
         [flag] if flag == "--details" => list(true),
         [word, folder] if word == "check" => check(Path::new(folder)),
+        [flag] if flag == "--hashes" => hashes(),
+        [word, from, out] if word == "pack" => pack(Path::new(from), Path::new(out)),
         _ => {
             eprintln!("Type kr plugins, or kr plugins check <folder>.");
             ExitCode::from(2)
@@ -61,4 +66,24 @@ fn check(folder: &Path) -> ExitCode {
     }
     println!("{count} plugin {files}, all fine.");
     ExitCode::SUCCESS
+}
+
+fn hashes() -> ExitCode {
+    for (id, hash) in module::hashes() {
+        println!("{hash}  {id}.wasm");
+    }
+    ExitCode::SUCCESS
+}
+
+fn pack(from: &Path, out: &Path) -> ExitCode {
+    match plugins::list::pack(from, out) {
+        Ok(list) => {
+            println!("{list}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error:#}");
+            ExitCode::FAILURE
+        }
+    }
 }

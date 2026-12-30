@@ -12,6 +12,7 @@ use crate::link::files_folder;
 use crate::{paths, system};
 use flate2::read::ZlibDecoder;
 use kr_engine::{Code, Level, Local, Native};
+use kr_plugin_api::call::{Answer, Call};
 use kr_plugin_api::manifest::{Manifest, SECTION};
 use kr_plugin_api::{self as api, INTERFACE};
 use kr_plugins::sdk;
@@ -40,11 +41,7 @@ impl Module {
     /// Reads what its code brings with it. What is wrong is in the words for its author.
     pub fn new(id: &str, code: Code) -> Result<Module, String> {
         let manifest = code.section(SECTION).ok_or("it has no manifest in it")?;
-        let manifest = str::from_utf8(manifest).map_err(|error| error.to_string())?.to_owned();
-        Module::with(id, &manifest, code)
-    }
-
-    fn with(id: &str, manifest: &str, code: Code) -> Result<Module, String> {
+        let manifest = str::from_utf8(manifest).map_err(|error| error.to_string())?;
         let manifest: Manifest = toml::from_str(manifest).map_err(|error| error.to_string())?;
         if manifest.interface.is_none_or(|interface| interface > INTERFACE) {
             return Err("it is for a newer KalaReach".to_owned());
@@ -92,11 +89,45 @@ pub fn with_id(id: &str) -> Option<Arc<Module>> {
     loaded().entry(id.to_owned()).or_insert(module.map(Arc::new)).clone()
 }
 
-/// This one failed again and again. The next instance gets the one in this `kr`, if it isn't that.
-pub fn went_wrong(module: &Module) {
-    if let Some(hash) = &module.listed {
-        leave_out(&module.id, hash, "it failed too often");
+/// The same, if an instance of it follows its program. A shell's only answers questions.
+pub fn follows(id: &str) -> Option<Arc<Module>> {
+    with_id(id).filter(|module| module.manifest.shell.is_none())
+}
+
+/// This one failed for good. One that the list brought gives way to the one in this `kr`, for
+/// whatever comes next. False if there is no other.
+pub fn went_wrong(module: &Module) -> bool {
+    let Some(hash) = &module.listed else { return false };
+    leave_out(&module.id, hash, "it failed");
+    true
+}
+
+/// Asks the plugin with this id.
+pub fn ask(id: &str, call: &Call) -> Option<Answer> {
+    loop {
+        let module = with_id(id)?;
+        match module.code.ask(call, &[]) {
+            Ok(answer) => return Some(answer),
+            Err(error) => tracing::warn!("the plugin {id} can't answer: {error}"),
+        }
+        if !went_wrong(&module) {
+            return None;
+        }
     }
+}
+
+/// The module of each plugin that has one, by its hash, and its id. None in a build that has them
+/// linked in.
+pub fn hashes() -> BTreeMap<String, String> {
+    let list = super::list();
+    let listed = list.iter().flat_map(|list| list.modules.keys().map(String::as_str));
+    let ids = kr_plugins::CODED.iter().copied().chain(listed);
+    let hash = |id: &str| {
+        let listed = list.as_ref().and_then(|list| list.module(id));
+        let inside = || Some(list::hash_of(&bytes_inside(id)?));
+        listed.map(|listed| listed.sha256.clone()).or_else(inside)
+    };
+    ids.filter_map(|id| Some((id.to_owned(), hash(id)?))).collect()
 }
 
 fn leave_out(id: &str, hash: &str, why: &str) {
@@ -125,10 +156,15 @@ pub fn bytes_inside(id: &str) -> Option<Vec<u8>> {
 
 /// The same one, after all of it was looked at. That takes longer than a start may.
 pub fn inside_in_full(id: &str) -> Result<Module, String> {
-    match bytes_inside(id) {
-        Some(bytes) => Module::new(id, Code::new(&bytes)?),
-        None => linked(id).ok_or_else(|| "it isn't there".to_owned()),
+    let Some(bytes) = bytes_inside(id) else {
+        return linked(id).ok_or_else(|| "it isn't there".to_owned());
+    };
+    let module = Module::new(id, Code::new(&bytes)?)?;
+    // A list could never bring a newer one, because the two are compared for that.
+    if !list::has_our_files(id, list::files_of(&module.code).as_ref()) {
+        return Err("its files aren't the ones that this kr knows".to_owned());
     }
+    Ok(module)
 }
 
 fn inside(id: &str) -> Option<Module> {

@@ -11,15 +11,16 @@
 use super::file::is_id;
 use crate::update::{VERSION, fetch as download, manifest};
 use crate::{paths, system, update};
-use anyhow::{Context, ensure};
+use anyhow::{Context, anyhow, ensure};
 use data_encoding::HEXLOWER;
-use flate2::read::GzDecoder;
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use kr_engine::Code;
 use kr_plugin_api::INTERFACE;
 use kr_plugin_api::manifest::SECTION;
 use kr_plugins::SERIAL;
 use ring::digest::{Context as Hash, SHA256};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -75,8 +76,13 @@ impl List {
 /// Whether it fits this `kr`, by what the list says of it.
 fn suits(id: &str, listed: &Listed) -> bool {
     listed.interface <= INTERFACE
-        && listed.files == hash_of_files(kr_plugins::files(id))
+        && has_our_files(id, listed.files.as_ref())
         && !kr_plugins::WAITING.contains(&id)
+}
+
+/// Whether these files of a plugin are the ones that came with this `kr`.
+pub fn has_our_files(id: &str, files: Option<&String>) -> bool {
+    files == hash_of_files(kr_plugins::files(id).iter().copied()).as_ref()
 }
 
 /// The list that was fetched last, if it is still ours.
@@ -89,7 +95,13 @@ pub fn stored() -> Option<List> {
 /// computer is on now.
 pub fn in_use() -> Option<List> {
     let channel = update::state::load().channel();
-    stored().filter(|list| list.serial > SERIAL && list.channel == channel)
+    stored().filter(|list| is_newer(list.serial) && list.channel == channel)
+}
+
+/// Than this `kr`. One that somebody built has no number and takes nothing from the list: whoever
+/// changes a plugin wants to see that one.
+fn is_newer(serial: u64) -> bool {
+    SERIAL.is_some_and(|here| serial > here)
 }
 
 /// Where it is kept, as it came.
@@ -122,7 +134,7 @@ pub async fn fetch(client: &reqwest::Client, channel: &str) -> anyhow::Result<()
     ensure!(!list.plugins.is_empty(), "The list of plugins is empty.");
     // An old list that is served again changes nothing.
     let stored = stored().map_or(0, |stored| stored.serial);
-    if list.serial < stored || list.serial <= SERIAL {
+    if list.serial < stored || !is_newer(list.serial) {
         return Ok(());
     }
     // Also if it is the one that is here: a module may have gone since.
@@ -209,14 +221,40 @@ pub struct About {
 impl About {
     pub fn of(id: &str, module: &[u8]) -> Result<About, String> {
         let code = Code::new(module)?;
-        let files = code.files().iter().map(|(name, text)| (&**name, &**text));
-        let files = hash_of_files(&files.collect::<Vec<_>>());
-        let manifest = String::from_utf8_lossy(code.section(SECTION).unwrap_or_default()).into();
+        let files = files_of(&code);
+        let manifest = code.section(SECTION).unwrap_or_default();
+        let manifest = String::from_utf8_lossy(manifest).into_owned();
         // It says what is wrong with the manifest.
         super::file::read(id, &manifest)?;
         let module = super::Module::new(id, code)?;
         Ok(About { interface: module.manifest.interface.unwrap_or_default(), files, manifest })
     }
+}
+
+/// Makes what the list says of the plugins in a folder, an `<id>.wasm` or an `<id>.toml` for each, and
+/// puts what every computer fetches for it into `out`. For release/plugins.sh.
+pub fn pack(from: &Path, out: &Path) -> anyhow::Result<String> {
+    let (mut plugins, mut modules) = (BTreeMap::new(), BTreeMap::new());
+    for file in super::files_in(from, "toml")? {
+        plugins.insert(format!("{}.toml", super::name_of(&file)), std::fs::read_to_string(&file)?);
+    }
+    for file in super::files_in(from, "wasm")? {
+        let id = super::name_of(&file);
+        let module = std::fs::read(&file)?;
+        let about = About::of(&id, &module).map_err(|why| anyhow!("{id}.wasm: {why}"))?;
+        let mut packed = GzEncoder::new(Vec::new(), Compression::best());
+        packed.write_all(&module)?;
+        let packed = packed.finish()?;
+        let sha256 = hash_of(&module);
+        let path = format!("plugins/{sha256}.wasm.gz");
+        std::fs::create_dir_all(out.join("plugins"))?;
+        std::fs::write(out.join(&path), &packed)?;
+        let (size, unpacked) = (packed.len() as u64, module.len() as u64);
+        let About { interface, files, manifest } = about;
+        plugins.insert(format!("{id}.toml"), manifest);
+        modules.insert(id, Listed { sha256, interface, files, path, size, unpacked });
+    }
+    Ok(json!({ "plugins": plugins, "modules": modules }).to_string())
 }
 
 /// Written whole and then put in its place.
@@ -293,9 +331,14 @@ pub fn hash_of(bytes: &[u8]) -> String {
     HEXLOWER.encode(ring::digest::digest(&SHA256, bytes).as_ref())
 }
 
-/// One hash for all the files that a plugin brings, in any order. None if it brings none.
-fn hash_of_files(files: &[(&str, &str)]) -> Option<String> {
-    let mut files = files.to_vec();
+/// The hash of the files that a module brings.
+pub fn files_of(code: &Code) -> Option<String> {
+    hash_of_files(code.files().iter().map(|(name, text)| (&**name, &**text)))
+}
+
+/// One hash for all of them, in any order. None if there are none.
+fn hash_of_files<'a>(files: impl Iterator<Item = (&'a str, &'a str)>) -> Option<String> {
+    let mut files: Vec<_> = files.collect();
     files.sort_unstable();
     let mut hash = Hash::new(&SHA256);
     for part in files.iter().flat_map(|(name, text)| [name, text]) {
@@ -340,12 +383,6 @@ mod tests {
         format!("version = 2\ninterface = 1\nname = '{name}'\n\n[program]\ncommands = ['{name}']\n")
     }
 
-    fn packed(module: &[u8]) -> Vec<u8> {
-        let mut packed = GzEncoder::new(Vec::new(), Compression::best());
-        packed.write_all(module).unwrap();
-        packed.finish().unwrap()
-    }
-
     /// A list with these, and the files that a server would have for it.
     struct Served {
         list: List,
@@ -356,27 +393,33 @@ mod tests {
     impl Served {
         fn new(modules: &[(&str, Vec<u8>)]) -> Served {
             let folder = std::env::temp_dir().join(format!("kr-list-{:016x}", kr_hold::random()));
-            FOLDER.set(folder);
-            let (mut plugins, mut files, mut listed) =
-                (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+            FOLDER.set(folder.clone());
+            let from = folder.join("from");
+            std::fs::create_dir_all(&from).unwrap();
             for (id, module) in modules {
-                let (sha256, packed) = (hash_of(module), packed(module));
-                let path = format!("plugins/{sha256}.wasm.gz");
-                let (size, unpacked) = (packed.len() as u64, module.len() as u64);
-                let one = Listed {
-                    sha256,
-                    interface: 1,
-                    files: None,
-                    path: path.clone(),
-                    size,
-                    unpacked,
-                };
-                files.insert(path, packed);
-                listed.insert((*id).to_owned(), one);
-                plugins.insert(format!("{id}.toml"), manifest(id));
+                std::fs::write(from.join(format!("{id}.wasm")), module).unwrap();
             }
-            let list = List { channel: "test".into(), serial: 9, plugins, modules: listed };
+            let mut list: serde_json::Value =
+                serde_json::from_str(&pack(&from, &folder).unwrap()).unwrap();
+            (list["channel"], list["serial"]) = ("test".into(), 9.into());
+            let list: List = serde_json::from_value(list).unwrap();
+            let read = |listed: &Listed| {
+                (listed.path.clone(), std::fs::read(folder.join(&listed.path)).unwrap())
+            };
+            let files = list.modules.values().map(read).collect();
+            std::fs::remove_dir_all(&folder).unwrap();
             Served { list, files, asked: Cell::new(0) }
+        }
+
+        /// The server has these bytes for one, and the list says so.
+        fn change(&mut self, id: &str, module: &[u8]) {
+            let mut packed = GzEncoder::new(Vec::new(), Compression::best());
+            packed.write_all(module).unwrap();
+            let packed = packed.finish().unwrap();
+            let listed = self.list.modules.get_mut(id).unwrap();
+            (listed.sha256, listed.unpacked) = (hash_of(module), module.len() as u64);
+            listed.size = packed.len() as u64;
+            self.files.insert(listed.path.clone(), packed);
         }
 
         async fn bring(&self) -> anyhow::Result<()> {
@@ -426,54 +469,52 @@ mod tests {
 
     #[tokio::test]
     async fn one_that_isnt_what_was_signed_stops_the_list() {
-        let [whole, other, longer] =
-            ["c", "z", "longer than it should be"].map(|note| packed(&module("one", note)));
-        let cut = whole[..whole.len() / 2].to_vec();
-        for file in [Some(other), Some(longer), Some(cut), None] {
-            let mut served = Served::new(&[("one", module("one", "c"))]);
-            let path = served.list.modules["one"].path.clone();
-            served.files.remove(&path);
-            served.files.extend(file.map(|file| (path, file)));
-            assert!(served.bring().await.is_err());
-            assert!(!served.has("one"));
+        let whole = module("one", "c");
+        for change in 0..4 {
+            let mut served = Served::new(&[("one", whole.clone())]);
+            let signed = served.list.modules["one"].clone();
+            match change {
+                0 => served.change("one", &module("one", "z")),
+                1 => served.change("one", &module("one", "longer than it should be")),
+                2 => served.files.get_mut(&signed.path).unwrap().truncate(40),
+                _ => served.files.clear(),
+            }
+            served.list.modules.insert("one".into(), signed);
+            assert!(served.bring().await.is_err(), "{change}");
+            assert!(!served.has("one"), "{change}");
         }
     }
 
     #[tokio::test]
     async fn one_that_doesnt_suit_this_kr_leaves_the_rest_alone() {
-        let whole = module("two", "d");
-        let mut cut = module("three", "e");
-        cut.truncate(60);
-        let modules = [
-            ("one", module("one", "f")),
-            ("two", whole),
-            ("three", cut),
-            ("four", module("x", "g")),
-        ];
-        let mut served = Served::new(&modules);
+        let ids = ["one", "two", "three", "four", "five"];
+        let mut served = Served::new(&ids.map(|id| (id, module(id, "d"))));
         served.list.modules.get_mut("one").unwrap().interface = INTERFACE + 1;
         served.list.modules.get_mut("two").unwrap().files = Some("0".repeat(64));
-        let good = ("five", module("five", "h"));
-        let five = Served::new(&[good]);
-        served.files.extend(five.files.clone());
-        served.list.modules.extend(five.list.modules.clone());
-        served.list.plugins.extend(five.list.plugins.clone());
-        served.bring().await.unwrap();
-        // The first two weren't even fetched.
-        assert_eq!(served.asked.get(), 3);
-        let here: Vec<bool> =
-            ["one", "two", "three", "four", "five"].map(|id| served.has(id)).to_vec();
-        assert_eq!(here, [false, false, false, false, true]);
-        // They stay out, and aren't fetched again.
-        served.bring().await.unwrap();
-        assert_eq!(served.asked.get(), 3);
+        served.change("three", &module("three", "e")[..60]);
+        served.change("four", &module("another", "f"));
+        // It stays out also when it is asked for again.
+        for _ in 0..2 {
+            served.bring().await.unwrap();
+            assert_eq!(ids.map(|id| served.has(id)), [false, false, false, false, true]);
+            // The first two weren't even fetched.
+            assert_eq!(served.asked.get(), 3);
+        }
+    }
+
+    #[test]
+    fn the_plugins_in_this_kr_are_whole() {
+        for id in kr_plugins::CODED {
+            super::super::module::inside_in_full(id).map_err(|why| format!("{id}: {why}")).unwrap();
+        }
     }
 
     #[test]
     fn files_have_one_hash_in_any_order() {
+        let hash = |files: &[(&'static str, &'static str)]| hash_of_files(files.iter().copied());
         let (one, two) = (("a.sh", "x"), ("b.sh", "y"));
-        assert_eq!(hash_of_files(&[one, two]), hash_of_files(&[two, one]));
-        assert_ne!(hash_of_files(&[one, two]), hash_of_files(&[("a.sh", "xb.sh"), ("", "y")]));
-        assert_eq!(hash_of_files(&[]), None);
+        assert_eq!(hash(&[one, two]), hash(&[two, one]));
+        assert_ne!(hash(&[one, two]), hash(&[("a.sh", "xb.sh"), ("", "y")]));
+        assert_eq!(hash(&[]), None);
     }
 }

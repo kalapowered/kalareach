@@ -143,7 +143,7 @@ fn same(one: &str, other: &str) -> bool {
 
 /// Changes when the signed list or a person's own file has, or a newer plugin was left out.
 pub fn stamp() -> Vec<(PathBuf, Option<SystemTime>)> {
-    let mut files = toml_files(&own_folder()).unwrap_or_default();
+    let mut files = files_in(&own_folder(), "toml").unwrap_or_default();
     files.extend([list::file(), list::left_out_file()]);
     let modified = |path: &PathBuf| std::fs::metadata(path).and_then(|found| found.modified()).ok();
     files.into_iter().map(|path| (path.clone(), modified(&path))).collect()
@@ -154,12 +154,20 @@ pub fn own_folder() -> PathBuf {
     paths::root().join("plugins")
 }
 
-/// How many files a folder of plugins has, and what is wrong in which, by id.
+/// How many plugins a folder has, and what is wrong in which, by id. One that is code is a module,
+/// `<id>.wasm`, with its plugin file inside.
 pub fn check(folder: &Path) -> std::io::Result<(usize, Vec<(String, String)>)> {
-    let files = toml_files(folder)?;
+    let files = files_in(folder, "toml")?;
     let own = std::fs::canonicalize(own_folder()).ok() == std::fs::canonicalize(folder).ok();
-    let texts = files.iter().map(|path| (name_of(path), text_of(path)));
-    Ok((files.len(), slips(texts, if own { file::read_own } else { file::read })))
+    let files = files.iter().map(|path| (name_of(path), text_of(path)));
+    let mut texts: Vec<_> = files.collect();
+    for path in files_in(folder, "wasm")? {
+        let (id, module) = (name_of(&path), std::fs::read(&path)?);
+        let about = list::About::of(&id, &module);
+        texts.push((id, about.map(|about| about.manifest)));
+    }
+    let count = texts.len();
+    Ok((count, slips(texts.into_iter(), if own { file::read_own } else { file::read })))
 }
 
 /// Every slip in these files counts, by id.
@@ -207,10 +215,10 @@ fn name_of(path: &Path) -> String {
     path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-fn toml_files(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+fn files_in(folder: &Path, ending: &str) -> std::io::Result<Vec<PathBuf>> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(folder)?
         .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| path.extension().is_some_and(|end| end == "toml"))
+        .filter(|path| path.extension().is_some_and(|end| end == ending))
         .collect();
     files.sort();
     Ok(files)
@@ -280,7 +288,7 @@ fn load(list: Option<&List>) -> Vec<Arc<Plugin>> {
 
 /// The person's own files, by id.
 fn own() -> Vec<(String, Result<Plugin, String>)> {
-    let files = toml_files(&own_folder()).unwrap_or_default();
+    let files = files_in(&own_folder(), "toml").unwrap_or_default();
     let read = |path: &PathBuf| {
         let id = name_of(path);
         let plugin = text_of(path).and_then(|text| file::read_own(&id, &text));
@@ -344,7 +352,7 @@ mod tests {
     // Every file that comes with kr, checked strictly: a slip in one must not reach a machine.
     #[test]
     fn every_file_that_comes_with_kr_reads() {
-        assert!(kr_plugins::SERIAL > 0 && !MANIFESTS.is_empty());
+        assert!(!MANIFESTS.is_empty());
         let texts = MANIFESTS.iter().map(|(id, text)| ((*id).to_owned(), Ok((*text).to_owned())));
         assert_eq!(slips(texts, file::read), Vec::new());
     }
