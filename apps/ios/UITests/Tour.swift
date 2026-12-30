@@ -142,6 +142,18 @@ class Screens: XCTestCase {
         XCTAssertTrue(app.buttons["machine-Riley's Mac mini"].wait(for: \.isHittable, toEqual: true, timeout: 6))
     }
 
+    /// A link brings the same code each time, so after one that is over a new code is asked for.
+    func testLinkWithADeadCode() {
+        open("empty")
+        XCUIDevice.shared.system.open(URL(string: "kalareach:abcdZZZZ")!)
+        tap("pair-link")
+        XCTAssertTrue(exists("pair-error", timeout: 10))
+        XCTAssertTrue(exists("pair-link"), "the code went before the person read what is wrong")
+        button("Try again")
+        XCTAssertTrue(exists("code-field"))
+        XCTAssertFalse(app.buttons["pair-link"].exists, "the dead code is offered again")
+    }
+
     func testNeedsYouAndMachines() {
         open("demo")
         XCTAssertTrue(exists("ask-card"))

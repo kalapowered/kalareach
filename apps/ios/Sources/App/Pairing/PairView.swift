@@ -16,6 +16,8 @@ struct PairView: View {
     @State private var link: String?
     @State private var step: PairStep?
     @State private var failure: String?
+    /// The computer didn't take the code, so the same one is no use a second time.
+    @State private var badCode = false
     @State private var camera = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var odd = false
     /// How much of the field belongs to a code that failed, once a new one is typed behind it.
@@ -276,6 +278,9 @@ struct PairView: View {
                         .multilineTextAlignment(.center)
                         .accessibilityIdentifier("pair-error")
                     Button("Try again") {
+                        // A link brings the same code each time: a new one is scanned or typed.
+                        if badCode { link = nil }
+                        badCode = false
                         self.failure = nil
                         step = nil
                         typed = ""
@@ -355,6 +360,7 @@ struct PairView: View {
                 await finish(machine)
             } catch {
                 failure = Trouble.words(error)
+                if case Trouble.BadCode = error { badCode = true }
             }
         }
     }
