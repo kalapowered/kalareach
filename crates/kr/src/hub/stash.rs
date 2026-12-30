@@ -123,7 +123,8 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
     let rest_len: usize = rest.iter().map(|part| part.len()).sum();
     loop {
         let json = serde_json::to_vec(&head).ok()?;
-        if json.len() + rest_len <= MOST {
+        let over = (json.len() + rest_len).saturating_sub(MOST);
+        if over == 0 {
             let mut blob = Vec::with_capacity(8 + json.len() + rest_len);
             blob.extend_from_slice(MAGIC);
             blob.extend((json.len() as u32).to_be_bytes());
@@ -131,7 +132,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
             rest.iter().for_each(|part| blob.extend_from_slice(part));
             return Some(blob);
         }
-        head.talk = head.talk.newest_half()?;
+        head.talk = head.talk.smaller(over)?;
     }
 }
 

@@ -10,7 +10,7 @@ use kr_wire::TermSize;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -798,6 +798,70 @@ fn a_new_main_process_changes_nothing_that_a_person_sees() {
     until("all are found", || status(&home).len() == 4);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(seen(), before);
+}
+
+#[test]
+fn an_update_keeps_every_command_of_a_long_conversation() {
+    let home = Home::new("long");
+    let main = Main::start(&home);
+    let id = "long01";
+    home.window_session(id);
+    Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
+    // 500 commands of 28 KB each, which is more than a session keeps. The marks are what a shell
+    // with our lines prints around them. A moment between them, so that a slow build reads it all.
+    let script = "block=$(for line in $(seq 40); do printf '%0700d\\n' $line; done)
+for n in $(seq 500); do
+    printf '\\033]133;C;cmdline_url=step%s;aid=long01\\007%s\\n' $n \"$block\"
+    printf '\\033]133;D;0;aid=long01\\007\\033]133;A;aid=long01\\007'
+    sleep 0.05
+done
+";
+    std::fs::write(Path::new(&home.work()).join("long.sh"), script).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    home.type_into(id, "sh ./long.sh\r");
+
+    // Everything that a phone gets when it scrolls to the top.
+    let all = || {
+        let mut all: Vec<Value> = Vec::new();
+        loop {
+            let before = all.first().map_or(1 << 62, |item| item["place"].as_u64().unwrap());
+            let older = json!({ "do": "older", "session": id, "before": before, "limit": 500 });
+            let mut got = call(&home, older, None);
+            let mut items = got["items"].as_array_mut().map(std::mem::take).unwrap_or_default();
+            items.append(&mut all);
+            all = items;
+            if got["older"] != true {
+                return all;
+            }
+        }
+    };
+    let ran = |items: &[Value]| {
+        let ran = items.iter().filter(|item| item["what"]["is"] == "ran");
+        ran.map(|item| item["what"].clone()).collect::<Vec<_>>()
+    };
+    let done = |ran: &Value| ran["title"] == "step500" && ran["state"] == "good";
+    let started = Instant::now();
+    while !ran(&all()).last().is_some_and(done) {
+        assert!(started.elapsed() < Duration::from_secs(120), "the commands didn't run");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let before = ran(&all());
+    assert_eq!(before.len(), 500);
+    assert!(before[0]["output"].as_str().unwrap().len() > 20_000);
+
+    main.stop();
+    let _main = Main::start(&home);
+    until("the session is found", || status(&home).len() == 1);
+    let after = ran(&all());
+    let titles = |ran: &[Value]| ran.iter().map(|ran| ran["title"].clone()).collect::<Vec<_>>();
+    assert_eq!(titles(&after), titles(&before), "every command, in order");
+    assert_eq!(after[499], before[499], "what shows first is whole");
+    let output = |ran: &Value| ran["output"].as_str().unwrap().to_owned();
+    assert!(output(&after[0]).starts_with('…') && output(&after[0]).ends_with('0'), "cut short");
+    assert!(output(&after[0]).len() <= 500);
+    // Only as many as needed are cut.
+    let whole = after.iter().zip(&before).filter(|(after, before)| after == before).count();
+    assert!((300..450).contains(&whole), "{whole} of 500 are whole");
 }
 
 #[test]
