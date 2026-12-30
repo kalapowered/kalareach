@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! A plugin that does a little of everything, for the program `small.py`. It follows the book that
 //! the program writes, types where that takes words, and puts its questions on the phone.

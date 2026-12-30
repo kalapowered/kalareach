@@ -6,12 +6,12 @@
 crates/kr/src/agents/claude/ *
 crates/kr/src/agents/mod.rs claude
 crates/kr/src/cli/hook.rs claude
+crates/kr/src/cli/hook_rules.rs claude
 crates/kr/src/cli/mod.rs claude
 crates/kr/src/hold/mod.rs claude
 crates/kr/src/hub/run.rs claude
 crates/kr/src/hub/session.rs claude
 crates/kr/src/main.rs claude
-crates/kr/src/shell/mod.rs claude
 
 # Codex's own code, which belongs in its plugin.
 crates/kr/src/agents/codex/ *
@@ -19,7 +19,6 @@ crates/kr/src/agents/mod.rs codex
 crates/kr/src/agents/screen.rs codex
 crates/kr/src/hub/session.rs codex
 crates/kr/src/hub/waits.rs codex
-crates/kr/src/shell/mod.rs codex
 
 # OpenCode's own code, which belongs in its plugin.
 crates/kr/src/agents/opencode/ *
@@ -28,7 +27,6 @@ crates/kr/src/agents/screen.rs opencode
 crates/kr/src/agents/terminal_card.rs go opencode
 crates/kr/src/hub/session.rs opencode
 crates/kr/src/hub/waits.rs opencode
-crates/kr/src/shell/mod.rs opencode
 
 # How editors are read and typed into, which belongs in their plugins.
 crates/kr/src/agents/screen.rs nano pico vim
@@ -43,6 +41,7 @@ crates/kr-core/src/session.rs nano
 # Which program runs or is installed, by its name. The plugins' manifests have to say it.
 crates/kr/src/agents/apps/find.rs bun cmd deno npm
 crates/kr/src/change.rs claude codex opencode
+crates/kr/src/system/mod.rs tmux
 
 # What a shell reads and does: its scripts, start files, quoting and aliases. It belongs in the plugin
 # of each shell.
