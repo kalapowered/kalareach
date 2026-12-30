@@ -197,11 +197,12 @@ a_window_opens() {
         fail "a new window doesn't work"
 }
 
-# In a window that stays: a program of this name that takes the whole screen and waits.
+# In a window that stays: a program of this name that takes the whole screen and waits. A script of a
+# shell would count as the shell.
 opens() { # program
-    in_box "printf '#!/bin/bash\\ntput smcup\\nread -r line\\n' >/usr/local/bin/\$1 && chmod +x /usr/local/bin/\$1"
+    in_box "cp /bin/cat /usr/local/bin/\$1 && tput smcup >/tmp/full"
     id=\$(in_box "cd /root && \$kr new --shell /bin/bash")
-    "\$engine" exec -d \$box sh -c "(sleep 2; printf '\$1\r'; sleep 900) | script -qfec '\$kr window \$id' /tmp/\$1 >/dev/null 2>&1" >/dev/null
+    "\$engine" exec -d \$box sh -c "(sleep 2; printf '\$1 /tmp/full -\r'; sleep 900) | script -qfec '\$kr window \$id' /tmp/\$1 >/dev/null 2>&1" >/dev/null
 }
 logs() { # within seconds, text
     in_box "timeout \$1 sh -c 'until grep -q \"\$2\" /root/.kalareach/kr.log; do sleep 0.5; done'" || fail "the log doesn't say '\$2'"
