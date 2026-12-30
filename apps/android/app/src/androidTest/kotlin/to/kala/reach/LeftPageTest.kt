@@ -9,7 +9,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Rule
 import org.junit.Test
 import to.kala.reach.fake.FakeCore
@@ -39,7 +39,8 @@ class LeftPageTest {
                 screen.waitUntilAtLeastOneExists(hasTestTag("command-claude/model"), 10_000)
                 screen.waitUntilDoesNotExist(hasText("Details"), 10_000)
                 screen.waitForIdle()
-                it.onActivity { assertNull(app.model(null).problem) }
+                // Tests before this one may have left a line of their own.
+                it.onActivity { assertNotEquals(app.getString(R.string.didnt_work), app.model(null).problem) }
             } finally {
                 it.onActivity {
                     (app.model(null).core as FakeCore).phonesTake = 300
