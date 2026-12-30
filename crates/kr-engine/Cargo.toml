@@ -10,7 +10,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
-kr-plugin-api = { path = "../../plugins/api" }
+kr-plugin-api.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 serde.workspace = true
