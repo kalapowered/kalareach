@@ -59,7 +59,8 @@ fun NeedsYouHost(model: AppModel, mayRise: Boolean) {
     }
     val shown = held ?: waiting.firstOrNull()?.takeIf { mayRise }
     SideEffect { current = shown?.id }
-    if (shown != null) NeedsYouSheet(model, shown, waiting.count { it.id != shown.id })
+    // A sheet of its own for each: one that was dragged away stays down, also with the next in it.
+    if (shown != null) key(shown.id) { NeedsYouSheet(model, shown, waiting.count { it.id != shown.id }) }
 }
 
 @Composable
