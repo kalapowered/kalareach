@@ -46,6 +46,10 @@ import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionState
 import androidx.compose.foundation.layout.widthIn
 import to.kala.reach.design.FolderText
+import to.kala.reach.design.Beside
+import to.kala.reach.design.lastPart
+import to.kala.reach.design.widthOf
+import androidx.compose.ui.platform.LocalDensity
 
 val Session.signal: Signal
     get() = if (needsYou) Signal.NeedsYou else when (val s = state) {
@@ -101,40 +105,53 @@ fun SessionRow(
             }
         }
         Column(Modifier.weight(1f).padding(vertical = Space.s)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // The name and the folder share what the state leaves.
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        Words.name(res, session),
-                        // Quieter while away, and still easy to read; the moon says why.
-                        style = Type.bodyStrong, color = if (faded) p.inkSecond else p.ink,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp),
+            val name = Words.name(res, session)
+            val folder = Words.folder(session.folder, home)
+            val nameWidth = widthOf(name, Type.bodyStrong)
+            val folderLeast = widthOf(lastPart(folder), Type.monoSmall)
+            val space = with(LocalDensity.current) { Space.xs.roundToPx() }
+            Beside(
+                firstNeeds = nameWidth + space + folderLeast,
+                first = {
+                    Beside(
+                        atEnd = false, firstNeeds = nameWidth, secondNeeds = folderLeast,
+                        first = {
+                            Text(
+                                name,
+                                // Quieter while away, and still easy to read; the moon says why.
+                                style = Type.bodyStrong, color = if (faded) p.inkSecond else p.ink,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        second = { FolderText(folder, Type.monoSmall, color = p.inkThird) },
                     )
-                    Spacer(Modifier.width(Space.xs))
-                    FolderText(Words.folder(session.folder, home), Type.monoSmall, Modifier.weight(1f, fill = false), p.inkThird)
-                }
-                Spacer(Modifier.width(Space.xs))
-                Text(
-                    words,
-                    style = if (needs) Type.footnoteStrong else Type.footnote,
-                    color = if (needs) p.amberText else p.inkSecond,
-                    maxLines = 1,
-                )
-                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(20.dp), tint = p.inkThird)
-            }
+                },
+                second = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            words,
+                            style = if (needs) Type.footnoteStrong else Type.footnote,
+                            color = if (needs) p.amberText else p.inkSecond,
+                        )
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(20.dp), tint = p.inkThird)
+                    }
+                },
+            )
             when {
                 needs && ask != null -> {
-                    // A long question is cut, never how long it has waited.
-                    Row {
-                        Text(
-                            askShort(ask), Modifier.weight(1f, fill = false), style = Type.secondary,
-                            color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            " · " + Words.span(res, now - ask.since.toLong()),
-                            style = Type.secondary, color = p.inkSecond, maxLines = 1,
-                        )
-                    }
+                    Beside(
+                        atEnd = false,
+                        between = { Text(" · ", style = Type.secondary, color = p.inkSecond) },
+                        first = {
+                            Text(
+                                askShort(ask), style = Type.secondary, color = p.inkSecond,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        second = {
+                            Text(Words.span(res, now - ask.since.toLong()), style = Type.secondary, color = p.inkSecond)
+                        },
+                    )
                     val detail = (ask.what as? AskWhat.Permission)?.detail
                     if (!detail.isNullOrBlank()) {
                         Text(detail, style = Type.monoSmall, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)

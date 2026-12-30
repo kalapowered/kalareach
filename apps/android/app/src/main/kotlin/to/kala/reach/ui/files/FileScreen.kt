@@ -175,7 +175,7 @@ fun FileScreen(model: AppModel, machine: String, path: String, name: String, mim
         Row(Modifier.fillMaxWidth().padding(horizontal = Space.xxs), verticalAlignment = Alignment.CenterVertically) {
             IconAction(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back), { model.go(Go.Back) })
             Column(Modifier.weight(1f)) {
-                Text(name, Modifier.semantics { heading() }, style = Type.bodyStrong, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                Text(name, Modifier.semantics { heading() }, style = Type.bodyStrong, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
                 Text(
                     stringResource(R.string.on_machine, model.card(machine)?.machine?.name.orEmpty()),
                     style = Type.caption, color = p.inkThird, maxLines = 1,

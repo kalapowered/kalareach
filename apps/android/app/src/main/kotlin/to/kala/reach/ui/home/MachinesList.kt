@@ -319,7 +319,7 @@ private fun MachineHeader(model: AppModel, card: MachineCard, now: Long) {
                 Text(
                     card.machine.name,
                     Modifier.weight(1f, fill = false).semantics { heading() },
-                    style = Type.title, color = if (away) p.inkThird else p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = Type.title, color = if (away) p.inkThird else p.ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = p.inkThird)
             }

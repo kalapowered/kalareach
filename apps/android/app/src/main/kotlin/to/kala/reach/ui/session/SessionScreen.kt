@@ -225,7 +225,7 @@ private fun TopBar(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         title, Modifier.weight(1f, fill = false).semantics { heading() }, style = Type.bodyStrong,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                     Icon(Icons.Rounded.ExpandMore, null, tint = p.inkThird)
                 }

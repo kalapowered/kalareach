@@ -77,6 +77,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import to.kala.reach.design.FolderText
 import uniffi.kr_core.Trouble
+import to.kala.reach.design.Beside
+import to.kala.reach.design.lastPart
+import to.kala.reach.design.widthOf
 
 @Composable
 fun NewSessionSheet(model: AppModel, request: NewSession) {
@@ -254,9 +257,15 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.width(28.dp)) { if (on) Icon(Icons.Rounded.Check, null, tint = p.sageText) }
-                FolderText(Words.folder(path, home), Type.mono, Modifier.weight(1f))
+                val shown = Words.folder(path, home)
                 if (path == model.prefs.lastFolder(id)) {
-                    Text(stringResource(R.string.used_last), style = Type.footnote, color = p.inkThird)
+                    Beside(
+                        Modifier.weight(1f), firstNeeds = widthOf(lastPart(shown), Type.mono),
+                        first = { FolderText(shown, Type.mono) },
+                        second = { Text(stringResource(R.string.used_last), style = Type.footnote, color = p.inkThird) },
+                    )
+                } else {
+                    FolderText(shown, Type.mono, Modifier.weight(1f))
                 }
             }
             HorizontalDivider(Modifier.padding(start = Space.page + 28.dp), color = p.lineSoft)

@@ -15,6 +15,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 
+/** The least of a folder that is shown: its last part, after the mark for what was left out. */
+fun lastPart(path: String): String {
+    val at = path.indices.lastOrNull { it > 0 && (path[it] == '/' || path[it] == '\\') }
+    return if (at == null) path else "…" + path.substring(at)
+}
+
 @Composable
 fun FolderText(path: String, style: TextStyle, modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
     val measurer = rememberTextMeasurer()

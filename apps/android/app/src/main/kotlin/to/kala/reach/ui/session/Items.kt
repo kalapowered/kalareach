@@ -98,6 +98,8 @@ import uniffi.kr_wire.TodoState
 import uniffi.kr_wire.What
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import to.kala.reach.design.Beside
+import androidx.compose.ui.unit.Dp
 
 /** Lines of output shown before "show all". */
 private const val SHORT = 12
@@ -406,8 +408,18 @@ private fun ToolRow(
                 else Icon(icon, null, Modifier.size(18.dp), tint = p.inkThird)
             }
             Spacer(Modifier.width(Space.s))
-            // A long title gives way to the mark after it, which would otherwise be squeezed to nothing
-            // and wrap letter by letter.
+            // What says how it went stands beside, or below where the words need the whole line.
+            val end = @Composable {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    trailing()
+                    if (content != null) {
+                        Icon(
+                            if (open) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            null, Modifier.size(18.dp), tint = p.inkThird,
+                        )
+                    }
+                }
+            }
             val alone = detail.isNullOrBlank()
             if (under && !alone) {
                 Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
@@ -417,24 +429,26 @@ private fun ToolRow(
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Spacer(Modifier.width(Space.xs))
+                end()
             } else {
-                Text(
-                    title, if (alone) Modifier.weight(1f) else Modifier.widthIn(max = 200.dp), style = Type.secondaryStrong,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                if (!alone) {
-                    Text(
-                        detail.orEmpty(), Modifier.padding(start = 6.dp).weight(1f), style = Type.monoSmall,
-                        color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Spacer(Modifier.width(Space.xs))
-            trailing()
-            if (content != null) {
-                Icon(
-                    if (open) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    null, Modifier.size(18.dp), tint = p.inkThird,
+                Beside(
+                    Modifier.weight(1f),
+                    first = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                title, Modifier.widthIn(max = if (alone) Dp.Unspecified else 200.dp), style = Type.secondaryStrong,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!alone) {
+                                Text(
+                                    detail.orEmpty(), Modifier.padding(start = 6.dp).weight(1f, fill = false), style = Type.monoSmall,
+                                    color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    },
+                    second = end,
                 )
             }
         }
@@ -656,8 +670,8 @@ private fun Card(icon: ImageVector, title: String, note: String, action: String,
             contentAlignment = Alignment.Center,
         ) { Icon(icon, null, tint = p.inkSecond) }
         Column(Modifier.weight(1f).padding(horizontal = Space.s)) {
-            Text(title, style = Type.secondaryStrong, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-            Text(note, style = Type.footnote, color = p.inkThird, maxLines = 1)
+            Text(title, style = Type.secondaryStrong, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+            Text(note, style = Type.footnote, color = p.inkThird)
         }
         Text(action, style = Type.secondaryStrong, color = if (enabled) p.sageText else p.inkThird)
     }
