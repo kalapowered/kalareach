@@ -47,6 +47,8 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
         eprintln!("opencode: command not found");
         return ExitCode::from(127);
     };
+    // First, while nothing else runs in this process.
+    let blind = spare_the_watcher();
     if let Some(plan) = args::plan(&args)
         && sys::on_a_terminal()
         && crate::window::inside()
@@ -56,6 +58,9 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
         // Before the runtime, which may start threads.
         let watch = sys::watch(UNDO.as_bytes(), &[&socket]);
         crate::hub::log::start();
+        if blind {
+            tracing::warn!("no inotify instance is left, so OpenCode watches no files");
+        }
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
             match runtime.block_on(stand_in(&opencode, &plan, socket, watch.as_ref())) {
                 Ok(code) => return code,
@@ -66,6 +71,29 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
         }
     }
     sys::plain(&opencode, &args)
+}
+
+/// On Linux, OpenCode's file watcher waits for ever, and its server with it, when the person has
+/// no inotify instance left. Then it is told to watch nothing, so that it starts. True if so.
+fn spare_the_watcher() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // Two: one for the watcher library and one for its runtime.
+        // SAFETY: plain calls, and the descriptors are closed again at once.
+        let tried = [(); 2].map(|()| unsafe { libc::inotify_init1(libc::IN_CLOEXEC) });
+        let room = tried.iter().all(|&instance| instance >= 0);
+        for instance in tried.into_iter().filter(|&instance| instance >= 0) {
+            // SAFETY: it was just made here.
+            unsafe { libc::close(instance) };
+        }
+        if !room {
+            // SAFETY: no other thread runs yet.
+            unsafe { std::env::set_var("OPENCODE_DISABLE_FILEWATCHER", "1") };
+        }
+        !room
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 /// Removes our socket however we leave.
