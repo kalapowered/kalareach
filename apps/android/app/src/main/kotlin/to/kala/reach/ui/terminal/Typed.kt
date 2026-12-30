@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 package to.kala.reach.ui.terminal
 
+import java.util.Arrays
+
 private const val ESCAPE = '\u001b'
 
 /** How a paste starts. */
@@ -54,15 +56,39 @@ internal fun typed(bytes: ByteArray): ByteArray {
 /** Whether text would run something if it were typed as it is: it has a line end, and more than that. */
 internal fun runsLines(text: String) = text.any { it == '\r' || it == '\n' } && text.any { !it.isISOControl() }
 
-/** The pastes that the terminal view has yet to hand back, so that they aren't taken for a keyboard's text. */
+/** The least a paste that comes back in pieces starts with: the view hands it over in far larger ones. */
+private const val PIECE = 4096
+
+/**
+ * The pastes that the terminal view has yet to hand back, so that they aren't taken for a keyboard's
+ * text: that would paste them again, without end. A long one comes back in pieces, which may cut a
+ * letter in two, so they are compared as bytes.
+ */
 internal class Pastes {
-    private val due = mutableListOf<String>()
+    /** [whole] is what comes back, known from the first piece; [had] is how much of it has. */
+    private class Due(val text: String, var whole: ByteArray? = null, var had: Int = 0)
+
+    private val due = mutableListOf<Due>()
 
     fun expect(text: String) {
-        due += text
+        due += Due(text)
     }
 
-    /** Whether [piece] is one of them as the view hands it over: as it is, or between the marks. */
-    fun handsBack(piece: String) = due.indexOfFirst { piece == it || piece == "$PASTING$it$PASTED" }
-        .also { if (it >= 0) due.removeAt(it) } >= 0
+    /** Whether [piece] is the next of one of them as the view hands it over: as it is, or between the marks. */
+    fun handsBack(piece: ByteArray): Boolean {
+        val paste = due.firstOrNull { paste ->
+            val whole = paste.whole
+            if (whole != null) return@firstOrNull whole.goesOn(paste.had, piece)
+            // The first piece is the whole of a short paste, or a good part of a long one.
+            paste.whole = listOf(paste.text, "$PASTING${paste.text}$PASTED").map { it.toByteArray() }
+                .firstOrNull { it.goesOn(0, piece) && (piece.size == it.size || piece.size >= PIECE) }
+            paste.whole != null
+        } ?: return false
+        paste.had += piece.size
+        if (paste.had == paste.whole?.size) due.remove(paste)
+        return true
+    }
+
+    private fun ByteArray.goesOn(from: Int, piece: ByteArray) = piece.size <= size - from &&
+        Arrays.equals(this, from, from + piece.size, piece, 0, piece.size)
 }

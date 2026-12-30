@@ -204,7 +204,7 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
     fun send(data: ByteArray) {
         val bytes = legacy(data)
         val text = bytes.decodeToString()
-        if (pastes.handsBack(text)) return type(bytes)
+        if (pastes.handsBack(bytes)) return type(bytes)
         // A keyboard's clipboard key puts its text in as one piece. Typed, each line of it would run.
         if (runsLines(text)) {
             mods.off()

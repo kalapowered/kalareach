@@ -57,6 +57,8 @@ class TypedTest {
         for (key in listOf("\r", "\n", "\r\n", "\u001b\r", "echo", "a\tb", "\u001b[A")) assertFalse(runsLines(key))
     }
 
+    private fun Pastes.handsBack(piece: String) = handsBack(piece.toByteArray())
+
     @Test
     fun a_paste_that_comes_back_is_known_once() {
         val pastes = Pastes()
@@ -67,5 +69,32 @@ class TypedTest {
         assertTrue(pastes.handsBack("\u001b[200~c\nd\u001b[201~"))
         assertTrue(pastes.handsBack("a\nb"))
         assertFalse(pastes.handsBack("a\nb"))
+    }
+
+    @Test
+    fun a_long_paste_that_comes_back_in_pieces_is_known_to_its_end() {
+        val text = (0 until 900).joinToString("") { "$it: Größe, naïve, 🎉 and a line end\n" }
+        for (whole in listOf(text, "\u001b[200~$text\u001b[201~").map { it.toByteArray() }) {
+            val pastes = Pastes()
+            pastes.expect(text)
+            // What a person typed just before isn't taken for its start.
+            assertFalse(pastes.handsBack(text.substring(0, 1)))
+            // As the view hands it over: every 16 KB or so, wherever a letter happens to be.
+            val cuts = (0 until whole.size step 16_391).map { whole.copyOfRange(it, minOf(it + 16_391, whole.size)) }
+            assertTrue(cuts.size > 2)
+            for (piece in cuts) assertTrue(pastes.handsBack(piece))
+            assertFalse(pastes.handsBack(cuts.last()))
+        }
+    }
+
+    @Test
+    fun the_mark_at_the_end_may_come_alone() {
+        val text = "x\n".repeat(8_192)
+        val pastes = Pastes()
+        pastes.expect(text)
+        assertTrue(pastes.handsBack("\u001b[200~$text"))
+        // A program's question in between is answered as ever.
+        assertFalse(pastes.handsBack("\u001b[?1;2c"))
+        assertTrue(pastes.handsBack("\u001b[201~"))
     }
 }
