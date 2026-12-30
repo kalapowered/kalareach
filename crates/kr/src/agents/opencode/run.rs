@@ -24,8 +24,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
 
-const OPENCODE: Wraps =
-    Wraps { name: link::NAME, npm: r"node_modules\@opencode\cli\bin\opencode.exe" };
+const OPENCODE: Wraps = Wraps { name: link::NAME, packages: &["@opencode/cli"] };
 
 /// A start that takes longer than this is said to take its time.
 const SLOW: Duration = Duration::from_secs(2);

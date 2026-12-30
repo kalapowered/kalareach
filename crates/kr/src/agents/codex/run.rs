@@ -20,7 +20,7 @@ use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-const CODEX: Wraps = Wraps { name: link::NAME, npm: r"node_modules\@openai\codex\bin\codex.js" };
+const CODEX: Wraps = Wraps { name: link::NAME, packages: &["@openai/codex"] };
 
 /// How long our part may take to start before plain Codex runs instead. An old computer just after
 /// a restart is slow, and so is a first start that a virus scanner looks at. A Codex that runs

@@ -2,7 +2,7 @@
 
 //! What a stand-in asks of Windows: the console, its events, and jobs that end what we started.
 
-use super::real_program;
+use super::{npm, real_program};
 use crate::system;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -57,14 +57,16 @@ pub fn group_runs(process: u32) -> bool {
     system::alive(process)
 }
 
-/// npm puts a program in place as a `.cmd` script. `cmd` takes no argument with a line break in
-/// it, and asks "Terminate batch job (Y/N)?" after Ctrl+C, so we run what the script would: `npm`,
-/// from the folder that the script is in.
-pub fn command(program: &Path, npm: &str) -> std::process::Command {
-    let script = program.extension().is_some_and(|end| end.eq_ignore_ascii_case("cmd"));
-    let ran = script.then(|| program.with_file_name(npm)).filter(|ran| ran.is_file());
-    match ran {
-        Some(script) if script.extension().is_some_and(|end| end == "js") => {
+/// The program, or what npm's script for it runs.
+pub fn command(program: &Path, packages: &[&str]) -> std::process::Command {
+    let ends = |file: &Path, with: &[&str]| {
+        let end = file.extension().unwrap_or_default();
+        with.iter().any(|one| end.eq_ignore_ascii_case(one))
+    };
+    let behind = ends(program, &["cmd"]).then(|| npm::behind(program, packages)).flatten();
+    match behind {
+        Some(native) if ends(&native, &["exe"]) => std::process::Command::new(native),
+        Some(script) if ends(&script, &["js", "mjs", "cjs"]) => {
             let beside = program.with_file_name("node.exe");
             match beside.is_file().then_some(beside).or_else(|| real_program("node")) {
                 Some(node) => {
@@ -75,8 +77,7 @@ pub fn command(program: &Path, npm: &str) -> std::process::Command {
                 None => std::process::Command::new(program),
             }
         }
-        Some(native) => std::process::Command::new(native),
-        None => std::process::Command::new(program),
+        _ => std::process::Command::new(program),
     }
 }
 
@@ -100,9 +101,8 @@ pub fn plain(name: &str, mut program: std::process::Command, args: &[OsString]) 
         status
     });
     match ran {
-        Ok(status) => {
-            ExitCode::from(status.code().and_then(|code| code.try_into().ok()).unwrap_or(1))
-        }
+        // As it is: codes have 32 bits here, and an `ExitCode` has eight.
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(why) => {
             eprintln!("{name}: {why}");
             ExitCode::from(126)

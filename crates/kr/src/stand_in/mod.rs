@@ -10,17 +10,8 @@
 //! Nothing here knows a program. What one needs is in its [`Wraps`] and in what it does with a
 //! [`Place`].
 
-// Until the first plugin stands in with them.
-#[allow(dead_code)]
-mod about;
-#[allow(dead_code)]
-mod drive;
-#[allow(dead_code)]
-mod json;
-#[allow(dead_code)]
-mod kept;
-#[allow(dead_code)]
-mod links;
+#[cfg(any(windows, test))]
+mod npm;
 mod piped;
 mod screen;
 #[cfg_attr(windows, path = "sock_windows.rs")]
@@ -58,8 +49,8 @@ const LEAVE: Duration = Duration::from_secs(2);
 pub struct Wraps {
     /// What people type.
     pub name: &'static str,
-    /// What npm's `.cmd` script for it runs on Windows, from the folder that the script is in.
-    pub npm: &'static str,
+    /// The packages of npm that it comes in.
+    pub packages: &'static [&'static str],
 }
 
 /// Which of `names` this process was started as, through our shim or as `kr <name>`, and the words
@@ -119,7 +110,7 @@ pub fn launch<P, S: Future<Output = Result<ExitCode, &'static str>>>(
             }
         }
     }
-    sys::plain(name, sys::command(&program, wraps.npm), args)
+    sys::plain(name, sys::command(&program, wraps.packages), args)
 }
 
 /// Where the main process finds the `kr` that stands in front of a terminal's program, by its
@@ -186,7 +177,7 @@ impl Place {
 
     /// The program, to be given its words.
     pub fn command(&self) -> Command {
-        Command::from(sys::command(&self.program, self.wraps.npm))
+        Command::from(sys::command(&self.program, self.wraps.packages))
     }
 
     /// Listens on one of the two sockets. Only this person can reach it.
