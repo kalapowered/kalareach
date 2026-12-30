@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -34,6 +35,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
@@ -78,6 +80,7 @@ import to.kala.reach.model.isOnScreen
 import to.kala.reach.ui.session.DiffView
 import to.kala.reach.ui.session.Markdown
 import to.kala.reach.ui.session.openLink
+import to.kala.reach.ui.session.reachedEnd
 import uniffi.kr_wire.Answer
 import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Os
@@ -200,7 +203,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     // wrap anew, and the same place may be past what was never on screen.
     val shape = LocalConfiguration.current.let { Triple(it.screenWidthDp, it.screenHeightDp, it.fontScale) }
     val detail = remember(shape, what.detail) { ScrollState(0) }
-    val changes = remember(shape, diff) { ScrollState(0) }
+    val changes = remember(shape, diff) { LazyListState() }
     var read by remember(shape, what.detail, diff) { mutableStateOf(false) }
     var readInFull by remember(shape, diff) { mutableStateOf(false) }
     var inFull by remember { mutableStateOf(false) }
@@ -255,7 +258,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
             changes,
         )
         // More than fits here, or the computer sent only its start: say so, and open what there is.
-        val more = changes.maxValue in 1 until Int.MAX_VALUE
+        val more by remember(changes) { derivedStateOf { changes.canScrollForward || changes.canScrollBackward } }
         if (cut) {
             Text(
                 stringResource(R.string.not_all_shown), Modifier.padding(bottom = Space.xs),

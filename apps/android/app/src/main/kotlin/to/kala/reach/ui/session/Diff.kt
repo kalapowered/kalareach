@@ -5,17 +5,18 @@
 package to.kala.reach.ui.session
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -30,7 +31,7 @@ import to.kala.reach.design.Space
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 
-internal data class Line(val number: Int?, val mark: Char, val text: String)
+internal data class Line(val number: Int?, val mark: Char, val text: String, val goesOn: Boolean = false)
 
 internal fun parse(diff: String, under: String): List<Line> {
     // Where the lines are in the file is known only from a hunk's header; without one, no numbers.
@@ -96,32 +97,54 @@ internal fun parse(diff: String, under: String): List<Line> {
     }
     // A single file that stands above the change already isn't named a second time.
     val files = lines.filter { it.mark == 'f' }
-    if (files.size == 1 && files[0].text in under) lines.removeAll { it.mark == 'f' }
+    // Alone it is all there is of an empty file, and then it is what has to be seen.
+    if (files.size == 1 && lines.size > 1 && files[0].text in under) lines.removeAll { it.mark == 'f' }
     return lines
 }
 
+/** As much of a line as is drawn in one piece. */
+private const val PIECE = 1_000
+
+/** A line of a whole file, as in built code, goes on in pieces: drawn at once it stops the app. */
+private fun pieces(line: Line): List<Line> {
+    if (line.text.length <= PIECE) return listOf(line)
+    val pieces = mutableListOf<Line>()
+    var at = 0
+    while (at < line.text.length) {
+        var end = minOf(at + PIECE, line.text.length)
+        if (end < line.text.length && line.text[end - 1].isHighSurrogate()) end--
+        pieces.add(line.copy(number = line.number.takeIf { at == 0 }, text = line.text.substring(at, end), goesOn = at > 0))
+        at = end
+    }
+    return pieces
+}
+
+/** The last line has been laid out in view, down to its end. */
+val LazyListState.reachedEnd get() = layoutInfo.totalItemsCount > 0 && !canScrollForward
+
 @Composable
-fun DiffView(diff: String, under: String, modifier: Modifier = Modifier, down: ScrollState = rememberScrollState()) {
+fun DiffView(diff: String, under: String, modifier: Modifier = Modifier, down: LazyListState = rememberLazyListState()) {
     val p = kala
-    val lines = remember(diff, under) { parse(diff, under) }
+    // A change that holds only names, as of a mode or of an empty file, shows them as they came.
+    val lines = remember(diff, under) {
+        parse(diff, under).ifEmpty { diff.lines().map { Line(null, ' ', it) } }.flatMap(::pieces)
+    }
     val numbered = lines.any { it.number != null }
     val added = p.ok.copy(alpha = 0.14f)
     val removed = p.danger.copy(alpha = 0.14f)
-    // Long lines wrap: nothing of a change is off to the side, where nobody would look.
-    Column(
-        modifier
-            .clip(RoundedCornerShape(Radius.small))
-            .background(p.fill)
-            .verticalScroll(down)
-            .padding(vertical = Space.xs),
+    // Long lines wrap: nothing of a change is off to the side, where nobody would look. Only what is
+    // in view is made: a change may have thousands of lines.
+    LazyColumn(
+        modifier.clip(RoundedCornerShape(Radius.small)).background(p.fill), down,
+        contentPadding = PaddingValues(vertical = Space.xs),
     ) {
-        for (line in lines) {
+        items(lines) { line ->
             if (line.mark == 'f') {
                 Text(
                     line.text, Modifier.fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xxs),
                     style = Type.monoSmall, color = p.ink, fontWeight = FontWeight.Bold,
                 )
-                continue
+                return@items
             }
             Row(
                 Modifier.fillMaxWidth().background(
@@ -142,7 +165,7 @@ fun DiffView(diff: String, under: String, modifier: Modifier = Modifier, down: S
                 }
                 val ink = if (line.mark == '@') p.inkThird else p.ink
                 // The mark stands apart, so that a wrapped line goes on under its own words.
-                Text(if (line.mark == '@') "  " else "${line.mark} ", style = Type.monoSmall, color = ink)
+                Text(if (line.mark == '@' || line.goesOn) "  " else "${line.mark} ", style = Type.monoSmall, color = ink)
                 Text(line.text, Modifier.weight(1f).padding(end = Space.s), style = Type.monoSmall, color = ink)
             }
         }

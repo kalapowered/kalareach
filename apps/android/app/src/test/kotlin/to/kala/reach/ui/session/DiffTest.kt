@@ -26,5 +26,7 @@ class DiffTest {
         val diff = "--- /w/a.rs\n+++ /w/a.rs\n@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@\n-c\n+d\n"
         assertEquals(emptyList<String>(), files(diff))
         assertEquals(listOf("/w/a.rs"), files(diff, under = "Write anywhere in /w"))
+        // An empty file has nothing else to be seen before Allow.
+        assertEquals(listOf("/w/a.rs"), files("--- /dev/null\n+++ /w/a.rs\n@@ -0,0 +0,0 @@\n"))
     }
 }

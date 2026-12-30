@@ -4,10 +4,10 @@
 
 package to.kala.reach.ui.asks
 
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
@@ -35,6 +35,7 @@ import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.ui.session.DiffView
+import to.kala.reach.ui.session.reachedEnd
 
 @Composable
 fun FullChange(file: String, diff: String, cut: Boolean, seen: () -> Unit, close: () -> Unit) {
@@ -42,10 +43,8 @@ fun FullChange(file: String, diff: String, cut: Boolean, seen: () -> Unit, close
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
         // Where it was scrolled to at one width says nothing at another: see the card.
         val shape = LocalConfiguration.current.let { Triple(it.screenWidthDp, it.screenHeightDp, it.fontScale) }
-        val down = remember(shape, diff) { ScrollState(0) }
-        LaunchedEffect(down) {
-            snapshotFlow { down.maxValue != Int.MAX_VALUE && down.value >= down.maxValue }.collect { if (it) reached() }
-        }
+        val down = remember(shape, diff) { LazyListState() }
+        LaunchedEffect(down) { snapshotFlow { down.reachedEnd }.collect { if (it) reached() } }
         Column(Modifier.fillMaxSize().background(kala.ground).padding(Space.page)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // All of each path: its end is the file's name. Many of them scroll in their own place.
