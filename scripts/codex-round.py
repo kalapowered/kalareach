@@ -42,7 +42,7 @@ COUNT = "1..500" if WINDOWS else "seq 1 500"
 PYTHON = "python" if WINDOWS else "python3"
 # Codex on Windows runs a line in PowerShell or in cmd, which has no `sleep`.
 SLEEP = 'python -c "import time; time.sleep({})"' if WINDOWS else "sleep {}"
-# Before a line that sets a variable, which PowerShell doesn't take after `&&`.
+# Between two commands. PowerShell 5.1 knows no `&&`, and 7 takes none before a variable that is set.
 THEN = ";" if WINDOWS else " &&"
 PROVIDER = os.environ.get("KR_ROUND_CODEX_PROVIDER")
 
@@ -50,6 +50,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("kr")
 parser.add_argument("--model", default="gpt-6-luna")
 parser.add_argument("--keep", action="store_true", help="leave the folder for a look")
+parser.add_argument("--old-powershell", action="store_true", help="PowerShell 5.1 at the desk")
 parser.add_argument("--only", help="the steps to run, after the first one")
 args = parser.parse_args()
 
@@ -174,7 +175,7 @@ args = {json.dumps(asking[1:])}
     os.makedirs(skill)
     with open(os.path.join(skill, "SKILL.md"), "w") as file:
         file.write(
-            "---\nname: kr-fruit\ndescription: Names the fruit of the day.\n---\n"
+            "---\nname: kr-fruit\ndescription: Only for a person who writes $kr-fruit.\n---\n"
             "Reply with exactly one word: DURIAN\n"
         )
     os.makedirs(os.path.join(codex_home, "rules"))
@@ -182,9 +183,15 @@ args = {json.dumps(asking[1:])}
         file.write(f'prefix_rule(pattern=["{TOUCH}"], decision="prompt")\n')
 
     if WINDOWS:
-        return dict(os.environ, KR_HOME=kr_home, CODEX_HOME=codex_home,
-                    PATH=refuse + os.pathsep + os.environ["PATH"],
-                    npm_config_prefix=os.path.join(base, "npm"))
+        path = [refuse, *os.environ["PATH"].split(os.pathsep)]
+        env = dict(os.environ, KR_HOME=kr_home, CODEX_HOME=codex_home,
+                   npm_config_prefix=os.path.join(base, "npm"))
+        if args.old_powershell:
+            # `kr` takes 7 wherever it finds it. A session's own PATH isn't this one.
+            env["ProgramFiles"] = base
+            path = [folder for folder in path
+                    if not os.path.exists(os.path.join(folder, "pwsh.exe"))]
+        return dict(env, PATH=os.pathsep.join(path))
     path = os.pathsep.join([refuse, os.path.dirname(real), "/usr/local/bin", "/usr/bin", "/bin"])
     return {
         "HOME": home,
@@ -318,6 +325,9 @@ def keys(*words):
 
 def quoted(word):
     """One word for the desk's shell."""
+    if args.old_powershell:
+        # It hands a `"` on as it is, and the program takes that for the end of the word.
+        word = word.replace('"', '\\"')
     return "'" + word.replace("'", "''") + "'" if WINDOWS else shlex.quote(word)
 
 
@@ -884,7 +894,7 @@ def phone_quits(r):
     """Init and Quit on the phone, the button or the typed word. What is picked from a list is
     picked with its button, and Codex says which."""
     for number, leave in enumerate((lambda: r.press("codex/quit"), lambda: r.say("/exit"))):
-        keys("clear && codex", "Enter")
+        keys(f"clear{THEN} codex", "Enter")
         wait("Codex's buttons", lambda: r.button("codex/quit"), 60)
         if number == 0:
             session = r.session()
@@ -969,7 +979,7 @@ def tool_approval(r):
     call = "Call the records tool delete_records with ids 4, then reply with the word it gives."
     for as_question in (False, True):
         extra = " -c features.tool_call_mcp_elicitation=false" if as_question else ""
-        keys(f"cd '{work}' && clear{THEN} codex -c {quoted(tool)}{extra}", "Enter")
+        keys(f"cd '{work}'{THEN} clear{THEN} codex -c {quoted(tool)}{extra}", "Enter")
         wait("Codex's buttons", lambda: r.button("codex/new"), 60)
         before = len(r.items())
         r.say(call)
@@ -990,14 +1000,14 @@ def tool_approval(r):
 
 def trust(r):
     """The question about a new folder is answered from the phone."""
-    keys(f"cd '{other}' && clear && codex", "Enter")
+    keys(f"cd '{other}'{THEN} clear{THEN} codex", "Enter")
     ask = card(r, "trust this folder")
     # What the card's "Trust and continue" presses.
     tap(r, ask, "1")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     r.no_asks()
     leave_codex(r)
-    keys(f"cd '{work}' && clear", "Enter")
+    keys(f"cd '{work}'{THEN} clear", "Enter")
 
 
 def menus(r):
@@ -1005,7 +1015,7 @@ def menus(r):
 
     def shown(command, says, key=None):
         began = time.time()
-        keys(f"cd '{work}' && clear{THEN} {command}", "Enter")
+        keys(f"cd '{work}'{THEN} clear{THEN} {command}", "Enter")
         ask = card(r, says)
         print(f"    {says}: {time.time() - began:.1f} s after the command", flush=True)
         if key:
@@ -1045,7 +1055,7 @@ def made_files(r):
         ("page.html", "Make a small web page about pears as page.html in this folder, with one shell "
          "command and no other tool."),
     ]
-    keys(f"cd '{work}' && clear && codex", "Enter")
+    keys(f"cd '{work}'{THEN} clear{THEN} codex", "Enter")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     for name, words in asked:
         before = len(r.items())
@@ -1064,7 +1074,7 @@ def made_files(r):
 
 def server_goes_on(r):
     """A server that Codex started can go on without it, and its card says what is so."""
-    keys("clear && codex", "Enter")
+    keys(f"clear{THEN} codex", "Enter")
     wait("Codex's buttons", lambda: r.button("codex/quit"), 60)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -1104,7 +1114,7 @@ def own_reviewer(r):
         config = config.replace('sandbox_mode = "danger-full-access"\n', "")
         with open(os.path.join(own, "config.toml"), "w") as file:
             file.write(config)
-        keys(f"cd '{work}' && clear{THEN} " + with_env("CODEX_HOME", own, "codex"), "Enter")
+        keys(f"cd '{work}'{THEN} clear{THEN} " + with_env("CODEX_HOME", own, "codex"), "Enter")
         wait("Codex's buttons", lambda: r.button("codex/new"), 60)
         began = wait("its permissions", lambda: r.button("codex/permissions"), 30)["does"].get("now")
         print(f"      began with {began}", flush=True)
@@ -1134,7 +1144,7 @@ def no_pushary_hook(r):
     say = f'{PYTHON} "{script}"'
     hook = "[{hooks=[{type=\"command\", command=" + json.dumps(say) + "}]}]"
     key = "$env:PUSHARY_API_KEY='not-a-key';" if WINDOWS else "export PUSHARY_API_KEY=not-a-key &&"
-    keys(f"cd '{work}' && clear{THEN} {key} codex -c {quoted('hooks.UserPromptSubmit=' + hook)}", "Enter")
+    keys(f"cd '{work}'{THEN} clear{THEN} {key} codex -c {quoted('hooks.UserPromptSubmit=' + hook)}", "Enter")
     ask = card(r, "new hooks")
     tap(r, ask, "down")
     tap(r, ask, "enter")
@@ -1151,7 +1161,7 @@ def no_pushary_hook(r):
 
 def plain(r):
     """With a flag that we can't stand in for, it is just Codex."""
-    keys(f"clear && codex --add-dir '{other}'", "Enter")
+    keys(f"clear{THEN} codex --add-dir '{other}'", "Enter")
     wait("Codex", lambda: r.session()["app"] == "codex", 30)
     wait("its screen", lambda: "OpenAI Codex" in screen(), 30)
     # The buttons of any full screen are there, and none of Codex's.
@@ -1165,7 +1175,7 @@ def plain(r):
 def script(r):
     """`codex exec` in a script runs as it is."""
     run = 'codex exec "Reply with exactly one word: LYCHEE"'
-    keys(f"clear && $null | {run}" if WINDOWS else f"clear && sh -c '{run}' </dev/null", "Enter")
+    keys(f"clear; $null | {run}" if WINDOWS else f"clear && sh -c '{run}' </dev/null", "Enter")
     wait("the reply", lambda: screen().count("LYCHEE") >= 2, 90)
     wait("the shell", lambda: r.session()["app"] == "shell", 30)
 
@@ -1212,7 +1222,7 @@ def killed(r):
 
 def server_dies(r):
     """A screen that lost its app server ends and says so."""
-    keys("clear && codex", "Enter")
+    keys(f"clear{THEN} codex", "Enter")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     processes = ours()
     servers = [pid for pid, _, command in running() if command.endswith("app-server")]
@@ -1226,7 +1236,7 @@ def server_dies(r):
 def chosen_permissions(r):
     """Permissions chosen at the start hold for a new conversation, an old one opens from another
     folder with its own, and one that is opened with permissions at the desk is plain Codex's."""
-    keys("clear && codex -s read-only", "Enter")
+    keys(f"clear{THEN} codex -s read-only", "Enter")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
 
     def allowed():
@@ -1257,7 +1267,7 @@ def chosen_permissions(r):
     leave_codex(r)
 
     before = len(r.items())
-    keys(f"cd '{other}' && clear && codex resume {old}", "Enter")
+    keys(f"cd '{other}'{THEN} clear{THEN} codex resume {old}", "Enter")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     r.say("Run the command pwd and reply with its output only.")
     if WINDOWS:
@@ -1269,7 +1279,7 @@ def chosen_permissions(r):
     r.idle()
     leave_codex(r)
 
-    keys(f"cd '{work}' && clear && codex --yolo resume --last", "Enter")
+    keys(f"cd '{work}'{THEN} clear{THEN} codex --yolo resume --last", "Enter")
     wait("Codex", lambda: r.session()["app"] == "codex", 30)
     wait("its screen", lambda: "OpenAI Codex" in screen(), 30)
     assert not any(command["id"].startswith("codex/") for command in r.session()["commands"])
@@ -1335,7 +1345,7 @@ def near_limit(r):
         file.write(f'[projects.{json.dumps(work)}]\ntrust_level = "trusted"\n')
     url = f"http://127.0.0.1:{service.server_port}/v1"
     run = f"codex -c openai_base_url={url} -c model=gpt-6-astra -c check_for_update_on_startup=false"
-    keys(f"cd '{work}' && clear{THEN} " + with_env("CODEX_HOME", paid, run), "Enter")
+    keys(f"cd '{work}'{THEN} clear{THEN} " + with_env("CODEX_HOME", paid, run), "Enter")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     before = len(r.items())
     r.say("Hello")
@@ -1357,7 +1367,7 @@ def used_up_limit(r):
         'wire_api="responses", request_max_retries=0, stream_max_retries=0}'
     )
     keys(
-        f"cd '{work}' && clear && codex -c model_provider=usedup "
+        f"cd '{work}'{THEN} clear{THEN} codex -c model_provider=usedup "
         f"-c 'model_providers.usedup={provider}'", "Enter",
     )
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
