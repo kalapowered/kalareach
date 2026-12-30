@@ -8,9 +8,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -25,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -35,10 +38,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.times
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
 import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
 import org.commonmark.ext.gfm.tables.TableBlock
@@ -177,23 +183,62 @@ private fun Table(table: TableBlock, whole: Boolean, onLink: (String) -> Unit) {
         if (section is TableHead || section is TableBody) section.children().filterIsInstance<TableRow>().map { head to it }
         else emptySequence()
     }.toList()
-    val across = rememberScrollState()
-    Box(if (whole) Modifier else Modifier.fadeEnd(across).horizontalScroll(across)) {
-        val width = if (whole) Modifier.fillMaxWidth() else Modifier.width(IntrinsicSize.Max)
-        Column(Modifier.clip(RoundedCornerShape(Radius.small)).background(p.fill).then(width)) {
-            for ((head, row) in rows) {
-                Row(Modifier.padding(horizontal = Space.s, vertical = 6.dp)) {
-                    for (cell in row.children().filterIsInstance<TableCell>()) {
-                        Box((if (whole) Modifier.weight(1f) else Modifier.width(140.dp)).padding(end = Space.s)) {
-                            Inline(cell, if (head) Type.secondaryStrong else Type.secondary, onLink)
-                        }
-                    }
-                }
-                HorizontalDivider(color = p.lineSoft)
+    val words = longestWords(rows.map { it.second })
+    val shape = Modifier.clip(RoundedCornerShape(Radius.small)).background(p.fill)
+    if (whole) {
+        BoxWithConstraints {
+            // Somewhat smaller letters, if that keeps every word in one piece.
+            val room = maxWidth - Space.s * (words.size + 2) - 1.dp * words.size
+            val scale = (room / words.fold(1.dp) { all, one -> all + one }).coerceIn(0.7f, 1f)
+            Column(shape.fillMaxWidth()) {
+                Rows(rows, scale, onLink) { at -> Modifier.weight((words[at] * scale + Space.s).value) }
+            }
+        }
+    } else {
+        val across = rememberScrollState()
+        Box(Modifier.fadeEnd(across).horizontalScroll(across)) {
+            Column(shape.width(IntrinsicSize.Max)) {
+                Rows(rows, 1f, onLink) { at -> Modifier.width((words[at] + Space.s).coerceAtLeast(140.dp)) }
             }
         }
     }
 }
+
+@Composable
+private fun Rows(rows: List<Pair<Boolean, TableRow>>, scale: Float, onLink: (String) -> Unit, width: RowScope.(Int) -> Modifier) {
+    for ((head, row) in rows) {
+        val style = (if (head) Type.secondaryStrong else Type.secondary).let {
+            // Through dp: with large text on, half the sp is more than half as wide.
+            with(LocalDensity.current) {
+                it.copy(fontSize = (it.fontSize.toDp() * scale).toSp(), lineHeight = (it.lineHeight.toDp() * scale).toSp())
+            }
+        }
+        Row(Modifier.padding(horizontal = Space.s, vertical = 6.dp)) {
+            row.cells().forEachIndexed { at, cell ->
+                Box(width(at).padding(end = Space.s)) {
+                    Inline(cell, style, onLink)
+                }
+            }
+        }
+        HorizontalDivider(color = kala.lineSoft)
+    }
+}
+
+private fun TableRow.cells() = children().filterIsInstance<TableCell>()
+
+/** How wide the longest word of each column is. One that no column could hold, such as a path, counts as 200 dp. */
+@Composable
+private fun longestWords(rows: List<TableRow>): List<Dp> {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return List(rows.maxOfOrNull { it.cells().count() } ?: 0) { at ->
+        val longest = rows.flatMap { row -> row.cells().elementAtOrNull(at)?.let(::plain).orEmpty().split(' ', '\n') }.maxBy { it.length }
+        val wide = measurer.measure(longest, Type.secondaryStrong, softWrap = false, maxLines = 1).size.width
+        with(density) { wide.toDp() }.coerceIn(20.dp, 200.dp)
+    }
+}
+
+private fun plain(node: Node): String = buildAnnotatedString { inline(node, TextLinkStyles(), SpanStyle(), {}) }.text
 
 @Composable
 private fun Inline(node: Node, style: TextStyle, onLink: (String) -> Unit) {
