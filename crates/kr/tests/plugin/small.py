@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The program that the plugin `small` is for. It says what it did in a file, asks before it runs
-something, and takes words where it draws ">"."""
+something, and shows what was typed behind ">" until an Enter."""
 
 import json, os, select, subprocess, sys, termios, time, tty
 
@@ -57,7 +57,7 @@ try:
         if words.endswith(b"\r"):
             works(words[:-1].decode())
             words = b""
-            show(">")
+        show("> " + words.decode() if words else ">")
 finally:
     termios.tcsetattr(0, termios.TCSADRAIN, before)
     print()
