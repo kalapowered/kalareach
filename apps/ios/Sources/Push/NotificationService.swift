@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 // Every push arrives sealed. This opens the seal and writes the real text and buttons. What can't be
-// opened gets fixed words and no buttons: whoever delivers a push puts no words on the screen, and
-// nobody can allow something that they cannot read.
+// opened gets fixed words and no buttons, so that nobody can allow something that they cannot read.
+// Only our server's plain notices have words of their own, and no buttons.
 
 import UIKit
 @preconcurrency import UserNotifications
