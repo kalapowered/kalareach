@@ -190,20 +190,20 @@ fn packed_each(rows: &[&String]) -> String {
     chars.filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
 
-/// What the question about a folder says beside itself, in short words: only what it really shows.
+/// What the question about a folder says between the folder and its answers.
 pub fn trust_facts(rows: &[String]) -> String {
-    let shown = packed(rows);
-    let asks = ["trustthisfolder?", "trustthisrepository?"];
-    let below = asks.iter().find_map(|asks| Some(shown.rsplit_once(asks)?.1));
-    let shown = below.unwrap_or(&shown);
-    let mut facts = String::new();
-    if shown.contains("runcodewithoutasking") {
-        facts.push_str(" Files there can run code without asking.");
-    }
-    if shown.contains("thissessiononly") {
-        facts.push_str(" A yes lasts for this session only.");
-    }
-    facts
+    let asks = |row: &String| {
+        ["trustthisfolder?", "trustthisrepository?"].contains(&packed_each(&[row]).as_str())
+    };
+    let below = rows.iter().rposition(asks).map_or(rows.len(), |at| at + 1);
+    let rows: Vec<&str> = rows[below..].iter().map(|row| row.trim()).collect();
+    // The folder is what comes first.
+    let parts = rows.split(|row| row.is_empty()).filter(|part| !part.is_empty()).skip(1);
+    let parts = parts.take_while(|part| !part[0].trim_start_matches(['❯', ' ']).starts_with("No,"));
+    let said = parts.map(|part| part.join(" "));
+    said.fold(String::new(), |all, part| {
+        all + " " + part.split(" Learn more").next().unwrap_or_default()
+    })
 }
 
 /// The repository that the question is about, which stands below it.
@@ -751,13 +751,15 @@ mod tests {
         );
         let trust = "  Trust this folder?\n  Yes, I trust  this folder\n  enter to  confirm";
         assert!(dialog(&rows(trust)).is_some());
-        let home = "Trust this folder?\n/home/sam\nThis is your home folder, so Yes lasts for this\n\
-                    session only.\nFiles here can run code without asking. Learn more\n\u{276f} No, exit";
+        let home = " Trust this folder?\n\n /home/sam\n\n This is your home folder, so Yes lasts for \
+                    this\n session only.\n\n Files here can run code without asking. Learn more: \
+                    https://x.y\n\n \u{276f} No, exit\n   Yes, I trust this folder";
         assert_eq!(
             trust_facts(&rows(home)),
-            " Files there can run code without asking. A yes lasts for this session only."
+            " This is your home folder, so Yes lasts for this session only. Files here can run code \
+             without asking."
         );
-        assert_eq!(trust_facts(&rows("Trust this folder?\n/tmp/x\n\u{276f} No, exit")), "");
+        assert_eq!(trust_facts(&rows("Trust this folder?\n\n/tmp/x\n\n\u{276f} No, exit")), "");
         let all = rows(
             " Trust this repository?\n\n /home/sam/projects/sh\n op\n\n Files here can run code without \
              asking. Learn more\n\n \u{276f} No, exit\n   Yes, I trust this repository\n\n \
@@ -765,7 +767,7 @@ mod tests {
         );
         assert_eq!(dialog(&all).and_then(|dialog| dialog.asks), Some(&TRUST_ALL));
         assert_eq!(repository(&all).as_deref(), Some("/home/sam/projects/shop"));
-        assert_eq!(trust_facts(&all), " Files there can run code without asking.");
+        assert_eq!(trust_facts(&all), " Files here can run code without asking.");
         // The screen begins below the name.
         assert!(dialog(&all[5..]).is_none());
         let home = rows(
