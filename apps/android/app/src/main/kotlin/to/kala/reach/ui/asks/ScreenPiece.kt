@@ -110,12 +110,14 @@ private fun unframed(rows: List<String>): List<String> = rows
  * to guess: a cut could lose its title, or the price of what Enter buys.
  */
 private fun wordsAbove(rows: List<String>, headline: String): String {
+    // Any blank counts, as the core that made the buttons counts them.
+    fun blank(c: Char) = c.isWhitespace() || Character.isSpaceChar(c)
     val menu = rows.indexOfLast { row ->
-        val words = row.trimStart { it in " │┃║❯›▶" }
-        words.startsWith("1. ") || words.startsWith("1) ")
+        val words = row.trimStart { blank(it) || it in "│┃║❯›▶" }
+        words.length > 2 && words[0] == '1' && words[1] in ".)" && blank(words[2])
     }
     val lines = mutableListOf<String>()
-    for (row in rows.take(menu.coerceAtLeast(0))) {
+    for (row in if (menu < 0) rows else rows.take(menu)) {
         val line = row.trim { it in " │┃║" }
         // One blank row stands for a run of them, and none leads.
         if (line.isNotEmpty() && line.all { it in RULE } || line.isEmpty() && lines.lastOrNull().isNullOrEmpty()) continue
