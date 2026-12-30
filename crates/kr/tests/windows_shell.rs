@@ -37,8 +37,18 @@ fn set_up(root: &Path) -> PathBuf {
     // Windows looks for viruses in a new program before its first start, which takes seconds. At a
     // person's computer `kr setup` was that start.
     assert!(Command::new(&kr).arg("--version").output().unwrap().status.success());
+    // Each time that an unsigned `kr` starts PowerShell 7, Windows looks at all of `kr` first. For
+    // one as large as a debug build that takes longer than the lines wait for a signed one.
+    let join = root.join(r"shell\join.ps1");
+    let text = fs::read_to_string(&join).unwrap();
+    assert!(text.contains(WAITS));
+    fs::write(&join, text.replace(WAITS, WAITS_HERE)).unwrap();
     root.join(r"shell\start.ps1")
 }
+
+/// How long the lines wait for an answer, in milliseconds.
+const WAITS: &str = "WaitForExit(1500)";
+const WAITS_HERE: &str = "WaitForExit(6000)";
 
 /// What a phone gets of a session: its output, byte for byte.
 struct Watcher {
@@ -225,7 +235,7 @@ fn check(shell: &Path) {
         \"/d /s /c `\"ping -n 4 127.0.0.1 >nul & `\"$kr`\" new --shell `\"$shell`\"`\"\"";
     let signed_in = "$desktop -and ([DateTime]::Now - $desktop.StartTime).TotalMinutes -lt 3";
     assert!(was.contains(ask) && was.contains(signed_in));
-    let was = was.replace(ask, late);
+    let was = was.replace(ask, late).replace(WAITS_HERE, WAITS);
     for (now, joins) in [("$true", true), ("$false", false)] {
         fs::write(&lines, was.replace(signed_in, now)).unwrap();
         let before = sessions(&machine);
