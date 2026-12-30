@@ -66,9 +66,8 @@ enum PushHooks {
         // wrote: whoever delivers a push could pass it by and put other words over the note.
         let keep = KeychainStore()
         guard let sealed = shown.userInfo["kr"] as? String,
-              let mark = shown.userInfo["mark"] as? String,
-              mark == (try? NoteChecks.mark(sealed, keep: keep)),
-              let opened = try? openNote(sealed: sealed, keep: keep)
+              let opened = try? openNote(sealed: sealed, keep: keep),
+              wrote(shown, sealed: sealed, note: opened.note, keep: keep)
         else {
             await say("That didn't work. Open the app to try again.", on: press, failed: true)
             return
@@ -101,6 +100,20 @@ enum PushHooks {
         } catch {
             await say("That didn't reach \(opened.machine). Open the app to try again.", on: press, failed: true)
         }
+    }
+
+    /// The extension marks what it writes.
+    private static func wrote(
+        _ shown: UNNotificationContent, sealed: String, note: Note, keep: KeychainStore
+    ) -> Bool {
+        if let mark = shown.userInfo["mark"] {
+            return mark as? String == (try? NoteChecks.mark(sealed, keep: keep))
+        }
+        // Builds up to 122672 marked nothing, and their notifications stay on the screen when the app
+        // is updated: one with no mark has to show the note as it is. Remove this once no notification
+        // of such a build can be on a screen any more: two days after the last phone left it.
+        return shown.title == note.title && shown.body == note.body && shown.subtitle.isEmpty
+            && shown.categoryIdentifier == PushCategories.identifier(for: note.what)
     }
 
     private static func answer(to response: UNNotificationResponse, note: Note) -> (Answer, String)? {
