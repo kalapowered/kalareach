@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 #
 # Writes Resources/Licences.txt, the notices the app must carry: every Rust crate in the core's
-# build for the iPhone, and SwiftTerm. Run it after the dependencies change.
+# build for the iPhone, and SwiftTerm. Macros run while the app is built and aren't in it. Run this
+# after the dependencies change.
 
 import collections
 import json
@@ -18,7 +19,7 @@ def run(*command):
 
 
 tree = run("cargo", "tree", "--locked", "-p", "kr-core", "--target", "aarch64-apple-ios",
-           "-e", "normal", "--prefix", "none", "-f", "{p}")
+           "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}")
 wanted = {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
 packages = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1"))["packages"]
 
