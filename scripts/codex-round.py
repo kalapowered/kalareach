@@ -1498,10 +1498,17 @@ def open_desk(main_process, env):
     assert got["got"] == "started", got
     desk.update(main=main_process, id=got["session"])
     wait("PowerShell", lambda: "PS " in screen(), 30)
-    time.sleep(2)
-    keys("'version ' + $PSVersionTable.PSVersion.Major", "Enter")
     version = 5 if args.old_powershell else 7
-    wait(f"PowerShell {version}", lambda: f"\nversion {version}" in screen(), 10)
+
+    def answers():
+        # On a busy computer it shows its prompt long before it reads a key.
+        with contextlib.suppress(AssertionError):
+            keys("C-c")
+            keys("'version ' + $PSVersionTable.PSVersion.Major", "Enter")
+        time.sleep(2)
+        return f"\nversion {version}" in screen()
+
+    wait(f"PowerShell {version}", answers, 60)
     refuse = os.path.join(base, "no-updates")
     keys(f"function prompt {{ 'ready> ' }}; $env:CODEX_HOME='{codex_home}'; "
          f"$env:PATH='{refuse};' + $env:PATH; . '{os.path.join(kr_home, 'shell', 'start.ps1')}'; clear",
