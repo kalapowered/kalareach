@@ -31,7 +31,7 @@ struct MachinesList: View {
                     .plainRow(top: Space.m)
             }
 
-            ForEach(model.machines) { card in
+            ForEach(model.shownMachines) { card in
                 MachineHeader(card: card)
                     .plainRow(top: Space.l, bottom: Space.xxs)
 
@@ -73,7 +73,8 @@ struct MachinesList: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(device.name).font(Type.machineName).foregroundStyle(.inkThird)
-                        Text("Signed in to your account").font(Type.note).foregroundStyle(.inkThird)
+                        Text(model.tookThisPhoneOff(device.id) ? "This phone was removed from it" : "Signed in to your account")
+                            .font(Type.note).foregroundStyle(.inkThird)
                     }
                     Spacer(minLength: Space.s)
                     Button("Add") { model.join = JoinRequest(kind: .computer(device)) }
@@ -264,7 +265,7 @@ struct LinkLine: View {
                     Text("Offline, last seen \(Words.ago(since))")
                 }
             case .removed:
-                Text("This phone was removed on that computer")
+                Text("This phone was removed from that computer")
             case .updateApp:
                 Text("Update KalaReach on this phone to connect")
                     .foregroundStyle(.danger)

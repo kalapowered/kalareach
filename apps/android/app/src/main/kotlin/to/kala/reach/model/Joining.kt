@@ -6,6 +6,7 @@ package to.kala.reach.model
 
 import uniffi.kr_core.AccountCard
 import uniffi.kr_core.AccountDevice
+import uniffi.kr_core.MachineLink
 
 /** What a comparison of numbers is for. */
 sealed interface JoinKind {
@@ -29,6 +30,14 @@ val AppModel.signedIn get() = account.email != null
 
 /** The computers of the account that this phone doesn't have yet. */
 val AppModel.newComputers get() = account.devices.filter { it.computer && !it.here }
+
+/** A computer that took this phone off and is still on the account has one row: the account's. */
+fun AppModel.tookThisPhoneOff(computer: String) =
+    machines.any { it.machine.id == computer && it.link == MachineLink.Removed }
+val AppModel.shownMachines
+    get() = machines.filterNot { card ->
+        card.link == MachineLink.Removed && newComputers.any { it.id == card.machine.id }
+    }
 
 /** Whether another phone of the account was there first, and can let this one in. */
 val AccountCard.hasOlderPhone

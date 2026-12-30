@@ -37,6 +37,15 @@ extension AppModel {
     /// The computers of the account that this phone doesn't have yet.
     var newComputers: [AccountDevice] { account.devices.filter { $0.computer && !$0.here } }
 
+    /// A computer that took this phone off and is still on the account has one row: the account's,
+    /// which can add it again.
+    func tookThisPhoneOff(_ computer: String) -> Bool {
+        machines.contains { $0.machine.id == computer && $0.gone }
+    }
+    var shownMachines: [MachineCard] {
+        machines.filter { card in !(card.gone && newComputers.contains { $0.id == card.machine.id }) }
+    }
+
     /// Whether another phone of the account was there first, and can let this one in.
     var hasOlderPhone: Bool { account.hasOlderPhone }
 

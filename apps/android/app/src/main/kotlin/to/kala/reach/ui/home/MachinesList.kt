@@ -77,6 +77,8 @@ import to.kala.reach.model.JoinKind
 import to.kala.reach.model.JoinRequest
 import to.kala.reach.model.needsYou
 import to.kala.reach.model.newComputers
+import to.kala.reach.model.shownMachines
+import to.kala.reach.model.tookThisPhoneOff
 import to.kala.reach.model.NewSession
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
@@ -104,7 +106,7 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
 
     LazyColumn(modifier, state = list, contentPadding = PaddingValues(bottom = 96.dp)) {
         item("title") { PageTitle(stringResource(R.string.machines), summary(model)) }
-        for (card in model.machines.sortedByDescending { it.machine.id == model.newest }) {
+        for (card in model.shownMachines.sortedByDescending { it.machine.id == model.newest }) {
             val id = card.machine.id
             item("m-$id") { MachineHeader(model, card, now) }
             if (card.link is MachineLink.Away || card.link == MachineLink.Removed || card.link == MachineLink.UpdateApp) continue
@@ -169,7 +171,9 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(device.name, style = Type.title, color = kala.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(stringResource(R.string.signed_in_to_your_account), style = Type.footnote, color = kala.inkThird)
+                    val gone = model.tookThisPhoneOff(device.id)
+                    val note = if (gone) R.string.removed_from_it else R.string.signed_in_to_your_account
+                    Text(stringResource(note), style = Type.footnote, color = kala.inkThird)
                 }
                 val add = stringResource(R.string.add_named, device.name)
                 TextAction(

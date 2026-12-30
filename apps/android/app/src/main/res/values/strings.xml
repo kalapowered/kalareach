@@ -197,7 +197,7 @@
     <string name="remove_phone">Remove phone</string>
     <string name="remove_phone_body">It can no longer reach %1$s.</string>
     <string name="removed">Removed</string>
-    <string name="removed_there">This phone was removed on that computer.</string>
+    <string name="removed_there">This phone was removed from that computer.</string>
     <string name="removing">Removing</string>
     <string name="rename">Rename</string>
     <string name="reply">Reply</string>
@@ -364,6 +364,7 @@
     <string name="signed_in_as">Signed in as</string>
     <string name="signed_in_named">Signed in as %1$s</string>
     <string name="signed_in_to_your_account">Signed in to your account</string>
+    <string name="removed_from_it">This phone was removed from it</string>
     <string name="still_in">%2$s can still get into %1$s.</string>
     <string name="still_in_off">%2$s can still get into %1$s. That stops when %1$s is online.</string>
     <string name="cut_off_by_hand">To remove %2$s from %1$s, type kr remove there.</string>

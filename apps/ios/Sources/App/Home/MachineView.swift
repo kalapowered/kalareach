@@ -48,7 +48,7 @@ struct MachineView: View {
             Text(card.machine.updating ? "Updating KalaReach" : card.machine.system)
         case .connecting: Text("Connecting")
         case .away(let since): Text("\(Image(systemName: "moon")) Offline, last seen \(Words.ago(since))")
-        case .removed: Text("This phone was removed on that computer")
+        case .removed: Text("This phone was removed from that computer")
         case .updateApp: Text("Update KalaReach on this phone to connect")
         }
     }
