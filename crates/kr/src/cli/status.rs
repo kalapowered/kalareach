@@ -128,7 +128,8 @@ fn draw(
         let _ = writeln!(text, "{}", paint(line, Tone::Look, colours));
     }
     if let Some(at) = status.tried {
-        let line = format!("Somebody tried a used code, {}. Check the phones above.", ago(at, now));
+        let check = if status.phones.is_empty() { "" } else { " Check the phones above." };
+        let line = format!("Somebody tried a used code, {}.{check}", ago(at, now));
         let _ = writeln!(text, "{}", paint(&line, Tone::Look, colours));
     }
     if let Some(after) = sleeps {
@@ -432,6 +433,11 @@ Sessions
 Answer on your phone, or type kr open 1.
 ";
         assert_eq!(draw(&status, None, &[], false, NOW, false), expected);
+
+        let phones = std::mem::take(&mut status.phones);
+        let text = draw(&status, None, &[], false, NOW, false);
+        assert!(text.contains("\nSomebody tried a used code, 5 min ago.\n"), "{text}");
+        status.phones = phones;
 
         status.reach = Reach::NoNetwork { since: NOW - 180_000 };
         let text = draw(&status, None, &[], false, NOW, false);
