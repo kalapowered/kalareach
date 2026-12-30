@@ -40,8 +40,13 @@ pub fn add(file: &Path, lines: &[u8], like: &StartFile) -> io::Result<()> {
     let old = old.unwrap_or_default();
     let found = find(&old, file)?;
     let made = found.as_ref().map_or(made, |found| found.made);
-    let mut block =
-        [FIRST, b" new terminal windows join by themselves. Delete these lines to stop."].concat();
+    let top = top(&old, like);
+    let (from, to) = found.map_or((top, top), |found| (found.from, found.to));
+    // What has to stay first may be the whole file, and its last line may have no end.
+    let open = from == old.len() && narrow(&old).0.last().is_some_and(|&last| last != b'\n');
+    let mut block = if open { end.as_bytes().to_vec() } else { Vec::new() };
+    block.extend(FIRST);
+    block.extend(b" new terminal windows join by themselves. Delete these lines to stop.");
     if made {
         block.push(b' ');
         block.extend(MADE);
@@ -53,8 +58,6 @@ pub fn add(file: &Path, lines: &[u8], like: &StartFile) -> io::Result<()> {
         let units = String::from_utf8_lossy(&block).encode_utf16().collect::<Vec<_>>();
         block = units.into_iter().flat_map(u16::to_le_bytes).collect();
     }
-    let top = top(&old, like);
-    let (from, to) = found.map_or((top, top), |found| (found.from, found.to));
     let new = [&old[..from], &block, &old[to..]].concat();
     if new == old {
         return Ok(());
@@ -347,6 +350,15 @@ mod tests {
         add(&profile, b". x").unwrap();
         let with = fs::read_to_string(&profile).unwrap();
         assert!(with.starts_with(&format!("{head}# >>> KalaReach:")), "{with}");
+        // Also where nothing comes behind it, not even the end of the line.
+        fs::write(&profile, "using namespace System.IO").unwrap();
+        add(&profile, b". x").unwrap();
+        add(&profile, b". y").unwrap();
+        let with = fs::read_to_string(&profile).unwrap();
+        assert!(with.starts_with("using namespace System.IO\r\n# >>> KalaReach:"), "{with}");
+        assert!(with.contains(". y") && !with.contains(". x"));
+        remove(&profile).unwrap();
+        assert_eq!(fs::read_to_string(&profile).unwrap(), "using namespace System.IO\r\n");
         // Another shell may have other signs, or none, and then this is no comment.
         let like = StartFile { after: vec!["using ".to_owned()], ..StartFile::default() };
         assert_eq!(top(head.as_bytes(), &like), head.find("<#").unwrap());
