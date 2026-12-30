@@ -1139,7 +1139,8 @@ async fn a_phone_follows_a_real_shell() {
         (open && shell.now().state == SessionState::Idle).then_some(())
     })
     .await;
-    shell.say("x", Vec::new());
+    // A message is no password.
+    shell.press("enter");
     shell.done(line).await;
     shell.back().await;
     shell.prompt().await;
@@ -1149,7 +1150,7 @@ async fn a_phone_follows_a_real_shell() {
     let line = "python3 ./docker exec -it web sh";
     shell.start_program(line).await;
     shell.open(line).await;
-    shell.say("x", Vec::new());
+    shell.press("enter");
     shell.done(line).await;
     shell.back().await;
     shell.prompt().await;
