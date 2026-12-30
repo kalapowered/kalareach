@@ -75,7 +75,9 @@ mod tests {
         let root = Path::new("/home/it's \\ \u{a3} $(x) `y`/.kalareach");
         for shell in Shell::one_of_each() {
             let scripts = shell.scripts();
-            assert_eq!(scripts.len(), shell.facts().scripts.len(), "{}", shell.name());
+            let named = shell.facts().scripts.iter();
+            let here = named.filter(|file| !file.not_on.contains(&crate::plugins::here()));
+            assert_eq!(scripts.len(), here.count(), "{} lacks a script", shell.name());
             for (file, text) in scripts {
                 let text = filled(&shell, text, root, &root.join("bin/kr")).unwrap();
                 assert!(!["{root}", "{kr}", "{bin}"].iter().any(|name| text.contains(name)));

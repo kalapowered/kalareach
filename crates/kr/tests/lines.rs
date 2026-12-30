@@ -793,3 +793,33 @@ fn kr_stops_and_goes_on_a_network_drive_too() {
     assert_eq!(names(&home.0.join(".kalareach")), ["versions"]);
     assert_eq!(names(&home.0.join(".kalareach/versions")), ["before"]);
 }
+
+/// Also out of a file that the shell read only at the time of the setup, and with the folders that
+/// were made for the lines.
+#[test]
+fn uninstall_leaves_the_start_files_as_they_were() {
+    let home = Home::new("/bin/bash");
+    let kr = |args: &[&str]| {
+        let ran = home.command(env!("CARGO_BIN_EXE_kr"), "/bin/bash").args(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stdout));
+    };
+    let read = |name: &str| fs::read_to_string(home.0.join(name)).unwrap_or_default();
+    let has = |name: &str| read(name).contains("# >>> KalaReach:");
+    assert!(has(".bashrc") && has(".zshrc") && has(".config/fish/conf.d/kalareach.fish"));
+
+    // Not exported, so only zsh can say it.
+    fs::write(home.0.join(".zshenv"), "ZDOTDIR=$HOME/zsh\necho hello\n").unwrap();
+    fs::create_dir(home.0.join("zsh")).unwrap();
+    fs::write(home.0.join("zsh/.zshrc"), "PROMPT='% '\n").unwrap();
+    kr(&["setup"]);
+    assert!(has("zsh/.zshrc"));
+    fs::remove_file(home.0.join(".zshenv")).unwrap();
+
+    kr(&["uninstall", "--yes"]);
+    let key = "export PUSHARY_API_KEY=not-a-key\n";
+    assert_eq!(read("zsh/.zshrc"), "PROMPT='% '\n");
+    assert_eq!(read(".zshrc"), format!("PROMPT='PS> '\n{key}"));
+    assert_eq!(read(".bashrc"), format!("PS1='PS> '\n{key}"));
+    assert!(home.0.join(".config/fish/config.fish").exists());
+    assert!(!home.0.join(".config/fish/conf.d").exists());
+}
