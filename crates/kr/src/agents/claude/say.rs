@@ -19,17 +19,6 @@ pub(super) const DRAW: Duration = Duration::from_secs(2);
 /// How long it may take to clear its prompt, or to end, once it has Enter.
 const TAKE: Duration = Duration::from_secs(5);
 
-/// What stood in the prompt before, so that a message can tell a person's words from its own.
-/// Both as `screen::prompt` reads them.
-#[derive(Default)]
-pub struct Before {
-    /// The last message, as it was drawn when Enter was pressed on it.
-    ours: Option<String>,
-    /// The line that was last put aside for somebody. Claude Code brings it back, also where a
-    /// panel or a later message hides that.
-    theirs: Option<String>,
-}
-
 /// What became of a message.
 #[derive(Clone, Copy)]
 pub enum Said {
@@ -45,7 +34,7 @@ pub enum Said {
     Cut,
 }
 
-/// `draft`: somebody may have left a half-written line at the desk. `idle`: no turn runs. `now`:
+/// `draft`: somebody typed at the desk since the last message. `idle`: no turn runs. `now`:
 /// don't wait for what Claude Code does at the moment. Every key goes to Claude Code alone: once it has ended or left
 /// the terminal to another program, the rest is dropped, or a shell would run it.
 pub async fn message(
@@ -63,10 +52,7 @@ pub async fn message(
     }
     let rows = screen.rows();
     let mut there = screen::prompt(&rows);
-    let (ours, theirs) = {
-        let before = lock(&screen.last);
-        (before.ours.clone(), before.theirs.clone())
-    };
+    let ours = lock(&screen.last).clone();
     // Claude Code puts a message back into its prompt when a hook of the person's blocks it, and
     // this one would be added to it. Ctrl+C empties the prompt, but it stops a turn too, so only
     // at rest and only while the prompt is exactly what that message was.
@@ -75,8 +61,7 @@ pub async fn message(
     // A draft that the person put aside with Ctrl+S themselves: another Ctrl+S would bring it back
     // under the message, or lose it for a line that stands there. So bring it back first, and it
     // is theirs like any other line.
-    let stashed = !clear && footer(&rows).contains("draftstashed");
-    if stashed {
+    if !clear && stashed(&rows) {
         // While messages wait, an empty prompt says how to take them back.
         let empty = |held: &String| held == "❯" || held.contains("pressuptoeditqueued");
         if !there.as_ref().is_some_and(empty) {
@@ -94,24 +79,19 @@ pub async fn message(
             return Ok(Said::Cut);
         }
         until(screen, DRAW, |rows| screen::prompt(rows) != there).await;
-    } else if stashed
-        || draft
-        || returned
-        || there.as_deref().is_some_and(pasted_in)
-        || there.is_some() && there == theirs
-    {
-        // Ctrl+S puts it aside, and Claude Code brings it back after the message.
-        if let Some(line) = there.clone().filter(|line| line != "❯") {
-            lock(&screen.last).theirs = Some(line);
-        }
+    } else if there.as_deref() != Some("❯") {
+        // Whatever stands there is somebody's, or an example that Claude Code shows in an empty
+        // prompt, where this key does nothing. Ctrl+S puts it aside, and Claude Code brings it
+        // back after the message.
         if !screen.type_in(cx, b"\x13").await? {
             return Ok(Said::Cut);
         }
         sleep(Duration::from_millis(150)).await;
-        if screen::prompt(&screen.rows()).is_some_and(|held| pasted_in(&held)) {
+        let left = screen::prompt(&screen.rows());
+        if left.as_deref().is_some_and(pasted_in) {
             return Ok(Said::Occupied);
         }
-        aside = true;
+        aside = left != there;
     }
     // There the words would be a command of the person's shell, waiting for their Enter.
     if screen::command_prompt(&screen.rows()) {
@@ -152,7 +132,7 @@ pub async fn message(
         return Ok(Said::Kept);
     }
     let entered = screen::prompt(&rows).filter(|_| held(&rows));
-    lock(&screen.last).ours.clone_from(&entered);
+    lock(&screen.last).clone_from(&entered);
     if !screen.type_in(cx, b"\r").await? {
         return Ok(Said::Cut);
     }
@@ -200,7 +180,7 @@ pub fn got(said: Result<Said, hold::Closed>) -> Got {
 /// Empties the prompt of the message that was just typed and not taken, where that is sure: the
 /// prompt is exactly what it was at Enter, nothing is in front of it and no turn runs.
 pub async fn take_out(cx: &Cx, screen: &Screen, idle: bool) -> bool {
-    let ours = lock(&screen.last).ours.clone();
+    let ours = lock(&screen.last).clone();
     let rows = screen.rows();
     let in_front = screen::mode(&rows).is_some() && screen::panel(&rows).is_none();
     let sure = idle && in_front && !turns(&rows) && ours.is_some() && screen::prompt(&rows) == ours;
@@ -257,6 +237,11 @@ fn footer(rows: &[String]) -> String {
     let rule = |row: &String| row.trim_start().starts_with("────");
     let below = rows.iter().rposition(rule).map_or(0, |at| at + 1);
     rows[below..].concat().split_whitespace().collect()
+}
+
+/// Whether Claude Code holds a draft that somebody put aside: it says so below its prompt.
+pub(super) fn stashed(rows: &[String]) -> bool {
+    footer(rows).contains("draftstashed")
 }
 
 /// Whether the footer says that a turn runs.
@@ -329,7 +314,7 @@ mod tests {
         assert!(turns(&rows("  manual mode on \u{b7} esc to interrupt")));
         // Only the footer says it, not what the conversation shows above the prompt.
         assert!(!turns(&rows("  manual mode on")));
-        assert!(footer(&rows("  ? for shortcuts      draft stashed ")).contains("draftstashed"));
+        assert!(stashed(&rows("  ? for shortcuts      draft stashed ")));
         assert!(pasted_in(&screen::prompt(&rows("")).unwrap()));
     }
 }

@@ -83,12 +83,17 @@ async fn take_back(
     screen: &Screen,
     me: &Follower,
     last: &str,
-    draft: bool,
     cleared: &mut bool,
 ) -> Result<bool, hold::Closed> {
-    // While messages wait, an empty box says how to take them back.
+    // While messages wait, an empty box says how to take them back. What else stands there is
+    // somebody's and is put aside. Where a draft is put aside already, that would lose it, so
+    // then only Claude Code's own Esc is left, as at the desk.
     let theirs = |held: String| held != "❯" && !held.contains("pressuptoeditqueued");
-    let aside = draft || screen::prompt(&screen.rows()).is_some_and(theirs);
+    let rows = screen.rows();
+    let aside = screen::prompt(&rows).is_some_and(theirs);
+    if aside && say::stashed(&rows) {
+        return screen.type_in(cx, ESC).await;
+    }
     if aside {
         if !screen.type_in(cx, STASH).await? {
             return Ok(false);
@@ -133,7 +138,6 @@ async fn press_stop(
     screen: &Screen,
     me: &Follower,
     keyboard: &Mutex<()>,
-    draft: bool,
 ) -> Result<bool, hold::Closed> {
     // Nothing else is being typed once this has the keyboard, and then it is known what waits.
     let _turn = keyboard.lock().await;
@@ -144,7 +148,7 @@ async fn press_stop(
     };
     let mut cleared = false;
     tell(me, Msg::Taking);
-    let pressed = take_back(cx, screen, me, last, draft, &mut cleared).await;
+    let pressed = take_back(cx, screen, me, last, &mut cleared).await;
     tell(me, Msg::Took { cleared });
     pressed
 }
@@ -167,12 +171,11 @@ impl Follow {
 
     /// `holds`: what waits is kept back.
     fn press_esc(&mut self, holds: bool, done: Done) {
-        let draft = self.draft();
         let (cx, screen, me) = (self.cx.clone(), self.screen.clone(), self.me.clone());
         let keyboard = Arc::clone(&self.keyboard);
         tokio::spawn(async move {
             let pressed = match holds {
-                true => press_stop(&cx, &screen, &me, &keyboard, draft).await,
+                true => press_stop(&cx, &screen, &me, &keyboard).await,
                 false => screen.type_in(&cx, ESC).await,
             };
             let got = match pressed {

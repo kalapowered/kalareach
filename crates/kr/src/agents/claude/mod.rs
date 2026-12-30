@@ -55,7 +55,8 @@ pub struct Screen {
     /// Told of each output, for the follower when it is at rest.
     stirred: Arc<Notify>,
     /// What the prompt held around the last message.
-    last: Arc<Mutex<say::Before>>,
+    /// The last message, as `screen::prompt` read it when Enter was pressed on it.
+    last: Arc<Mutex<Option<String>>>,
 }
 
 #[derive(Default)]
