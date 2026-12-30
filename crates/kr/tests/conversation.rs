@@ -1554,3 +1554,84 @@ async fn a_list_that_the_shell_opens_shows_as_a_screen() {
     assert!(working().is_some(), "{:?}", shell.now().state);
     shell.done("sleep 3; echo got 102").await;
 }
+
+/// What a person allows is what they saw. A question keeps its number for as long as it reads the
+/// same, also over a restart; one that reads differently is another question.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_is_only_for_what_was_shown() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    let price = machine.home.join("work/price");
+    let costs = |money: &str| std::fs::write(&price, format!("price = 10 {money}\n")).unwrap();
+    costs("euros");
+    // A program that is taken for Claude Code by its name, and that asks to change the file.
+    let claude = machine.home.join("claude");
+    let script = r#"#!/usr/bin/env python3
+import json, os, subprocess
+home = os.environ["HOME"]
+event = {"hook_event_name": "PermissionRequest", "session_id": "a", "cwd": home + "/work",
+         "tool_name": "Edit", "permission_mode": "default",
+         "tool_input": {"file_path": home + "/work/price", "old_string": "10", "new_string": "20"}}
+said = subprocess.run([home + "/.kalareach/bin/kr", "hook", "claude"], input=json.dumps(event),
+                      capture_output=True, text=True).stdout
+with open(home + "/decision", "w") as f:
+    f.write(said)
+input()
+"#;
+    std::fs::write(&claude, script).unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    shell.start_program(claude.to_str().unwrap()).await;
+
+    // The one question that waits, once the phone is connected to a `kr` that has it.
+    let asked = |other_than: &str| {
+        let cards = shell.phone.cards.lock().unwrap();
+        let card = cards.first().filter(|card| card.link == MachineLink::Connected)?;
+        card.asks.first().filter(|ask| ask.id != other_than).cloned()
+    };
+    let reads = |ask: &kr_wire::Ask, money: &str| {
+        let kr_wire::AskWhat::Permission { diff: Some(diff), .. } = &ask.what else {
+            panic!("{ask:?}")
+        };
+        diff.contains(&format!("+price = 20 {money}"))
+    };
+    let allow = |id: String| {
+        let (core, machine) = (shell.core.clone(), shell.machine.clone());
+        async move { core.answer(machine, id, kr_wire::Answer::Allow { always: None }).await }
+    };
+    let refused = |answer: Result<(), Trouble>| match answer {
+        Err(Trouble::Refused { text, .. }) => text,
+        other => panic!("{other:?}"),
+    };
+
+    let first = wait("the question", || asked("")).await;
+    assert!(reads(&first, "euros"), "{first:?}");
+
+    // While `kr` restarts, the file changes: the old notification must not allow the new text.
+    machine.restart_after(|_| costs("pounds"));
+    let second =
+        wait("the question as it reads now", || asked("").filter(|ask| reads(ask, "pounds"))).await;
+    let why = refused(allow(first.id.clone()).await);
+    assert_eq!(why, "It doesn't wait for an answer any more.");
+    assert_ne!(second.id, first.id);
+
+    // The same while `kr` runs.
+    costs("francs");
+    let why = refused(allow(second.id.clone()).await);
+    assert_eq!(why, "The file changed. Look again.");
+    let third = wait("the question again", || asked(&second.id)).await;
+    assert!(reads(&third, "francs"), "{third:?}");
+    assert!(third.changed.starts_with("The file changed. Look again. "), "{third:?}");
+    assert!(std::fs::read_to_string(machine.home.join("decision")).is_err(), "nothing was allowed");
+
+    // A restart alone changes nothing: the number stays, and so an old notification still works.
+    machine.restart();
+    let same = wait("the question after a restart", || asked("")).await;
+    assert_eq!(same.id, third.id);
+    allow(third.id.clone()).await.expect("allowed");
+    let decision = machine.home.join("decision");
+    wait("the decision", || {
+        std::fs::read_to_string(&decision).ok().filter(|said| said.contains("\"allow\""))
+    })
+    .await;
+}

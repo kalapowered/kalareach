@@ -41,18 +41,30 @@ const TAKE: Duration = Duration::from_secs(16);
 /// An answer. Call [`Reply::taken`] when the agent really has it.
 pub struct Reply {
     pub answer: Answer,
-    told: oneshot::Sender<bool>,
+    told: oneshot::Sender<Told>,
+}
+
+/// What became of an answer, as whoever asked knows it.
+enum Told {
+    Taken,
+    Unsure,
+    Refused(&'static str),
 }
 
 impl Reply {
     /// Tells the phone that it worked. Dropping the reply tells it that it didn't.
     pub fn taken(self) {
-        let _ = self.told.send(true);
+        let _ = self.told.send(Told::Taken);
     }
 
     /// Tells the phone that nobody knows whether it worked.
     pub fn unsure(self) {
-        let _ = self.told.send(false);
+        let _ = self.told.send(Told::Unsure);
+    }
+
+    /// Tells the phone why the answer doesn't count. The ask is over.
+    pub fn refused(self, why: &'static str) {
+        let _ = self.told.send(Told::Refused(why));
     }
 }
 
@@ -284,13 +296,14 @@ impl Hub {
             return gone();
         }
         match timeout(TAKE, wait).await {
-            Ok(Ok(true)) => {
+            Ok(Ok(Told::Taken)) => {
                 (ending.how, ending.from) = (how, from);
                 Got::Done
             }
+            Ok(Ok(Told::Refused(why))) => no(Why::NotNow, why),
             Ok(Err(_)) => gone(),
             // Not to be known, or not yet: the agent is still at it.
-            Ok(Ok(false)) | Err(_) => {
+            Ok(Ok(Told::Unsure)) | Err(_) => {
                 ending.unsure = true;
                 may_have()
             }

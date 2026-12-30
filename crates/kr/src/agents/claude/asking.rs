@@ -2,11 +2,15 @@
 
 //! What Claude Code waits for. An ask belongs to the hook process that brought it. Whoever answers
 //! first wins: a phone, somebody at the desk, or Claude Code going on without it.
+//!
+//! A person only ever allows what they saw. So the id that the phones know says what is shown as
+//! well as which hook asks: a question that reads differently is another question.
 
 use super::ask;
 use super::follow::{Follow, Msg};
 use crate::hub::{AskTicket, Cx, HookReply, Reply, now};
-use kr_wire::{AskWhat, What};
+use data_encoding::HEXLOWER;
+use kr_wire::{Answer, Ask, AskWhat, What};
 use serde_json::Value;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -42,7 +46,7 @@ impl Open {
 }
 
 impl Follow {
-    pub(super) fn ask(&mut self, id: String, event: &Value, hook: HookReply) {
+    pub(super) fn ask(&mut self, from: String, event: &Value, hook: HookReply) {
         // While a subagent in the background waits for us, the desk shows no dialog. Somebody who
         // may be there gets a moment to press a key.
         let desk = self.cx.desk();
@@ -51,28 +55,58 @@ impl Follow {
             && now().saturating_sub(desk.typed) < AT_DESK
         {
             let (cx, me) = (self.cx.clone(), self.me.clone());
-            tokio::spawn(unless_at_desk(cx, desk.typed, me, id, event.clone(), hook));
+            tokio::spawn(unless_at_desk(cx, desk.typed, me, from, event.clone(), hook));
             return;
         }
-        self.ask_phones(id, event, hook);
+        self.ask_phones(from, event, hook);
     }
 
-    pub(super) fn ask_phones(&mut self, id: String, event: &Value, hook: HookReply) {
+    /// `from` is the hook's own id: it stays while the hook asks again after a restart.
+    pub(super) fn ask_phones(&mut self, from: String, event: &Value, hook: HookReply) {
+        let card = card(&self.cx, &from, event, &self.before_plan);
+        let agent = event["agent_id"].as_str().map(str::to_owned);
+        let tool = event["tool_name"].as_str().unwrap_or_default();
+        let call = self.call_of(&agent, tool, &event["tool_input"]);
+        self.put_card(call, card, from, event, hook);
+    }
+
+    /// The question reads differently than the one that was allowed: it takes its place.
+    pub(super) fn ask_again(
+        &mut self,
+        old: &str,
+        card: Ask,
+        from: String,
+        event: &Value,
+        hook: HookReply,
+    ) {
+        match self.asks.get(old) {
+            // Claude Code is gone.
+            None => {}
+            // Decided at the computer while the files were being read.
+            Some(open) if open.settle.is_none() => {
+                self.ask_over(old.to_owned(), Some("Answered at the computer".to_owned()));
+            }
+            // Not `ask_over`: the call and its row go on to the new card.
+            Some(_) => {
+                let call = self.asks.remove(old).and_then(|open| open.call);
+                self.put_card(call, card, from, event, hook);
+            }
+        }
+    }
+
+    fn put_card(
+        &mut self,
+        call: Option<String>,
+        card: Ask,
+        from: String,
+        event: &Value,
+        hook: HookReply,
+    ) {
         let tool = event["tool_name"].as_str().unwrap_or_default().to_owned();
         let input = event["tool_input"].clone();
-        let suggestions = event["permission_suggestions"].clone();
         let agent = event["agent_id"].as_str().map(str::to_owned);
-        let call = self.call_of(&agent, &tool, &input);
-        // In full, from where Claude Code is now: a `cd` moves it away from the session's folder.
-        let mut files = ask::files(&tool, &input, event["cwd"].as_str().unwrap_or_default());
-        let shown = ask::shown(&tool, &input, &mut files);
-        let mut what = ask::what(&tool, &shown, &suggestions);
-        if tool == "ExitPlanMode"
-            && let AskWhat::Permission { detail, .. } = &mut what
-        {
-            *detail = format!("{}\n\n{detail}", ask::after_plan(&self.before_plan));
-        }
-        let (title, detail) = ask::headline(&what);
+        let id = card.id.clone();
+        let (title, detail) = ask::headline(&card.what);
         // Claude Code can write the plan before this one into its transcript's line for the call.
         if tool == "ExitPlanMode"
             && let Some(call) = &call
@@ -88,7 +122,8 @@ impl Follow {
             }
             // Allowing a run is about that run's row, and a phone shows the two as one.
             Some(call) => format!("{call}/ask"),
-            None => format!("ask:{id}"),
+            // By the hook: the same row, however often its card is made.
+            None => format!("ask:{from}"),
         };
         let line = What::Asked {
             ask: id.clone(),
@@ -97,21 +132,12 @@ impl Follow {
             reply: None,
         };
         self.cx.put(item.clone(), line);
-        let ticket = self.cx.ask_change(id.clone(), "Claude Code", what, &files);
+        let ticket = self.cx.put_ask(card);
         let (settle, settled) = oneshot::channel();
-        let open = Open {
-            call,
-            tool: tool.clone(),
-            input: input.clone(),
-            agent,
-            item,
-            title,
-            detail,
-            settle: Some(settle),
-        };
+        let open = Open { call, tool, input, agent, item, title, detail, settle: Some(settle) };
         self.asks.insert(id.clone(), open);
-        let back = self.before_plan.clone();
-        let asking = Asking { tool, input, suggestions, back };
+        let (cx, back) = (self.cx.clone(), self.before_plan.clone());
+        let asking = Asking { cx, from, event: event.clone(), back };
         tokio::spawn(wait(ticket, hook, settled, asking, id, self.me.clone()));
         self.palette();
     }
@@ -224,11 +250,40 @@ async fn unless_at_desk(
     }
 }
 
+const CHANGED: &str = "The file changed. Look again.";
+
+/// What a phone is shown of a request for permission now, under an id that says so. `back` is the
+/// permission mode before a plan.
+fn card(cx: &Cx, from: &str, event: &Value, back: &str) -> Ask {
+    let tool = event["tool_name"].as_str().unwrap_or_default();
+    let input = &event["tool_input"];
+    // In full, from where Claude Code is now: a `cd` moves it away from the session's folder.
+    let mut files = ask::files(tool, input, event["cwd"].as_str().unwrap_or_default());
+    let shown = ask::shown(tool, input, &mut files);
+    let mut what = ask::what(tool, &shown, &event["permission_suggestions"]);
+    if tool == "ExitPlanMode"
+        && let AskWhat::Permission { detail, .. } = &mut what
+    {
+        *detail = format!("{}\n\n{detail}", ask::after_plan(back));
+    }
+    let mut card = cx.change_ask("Claude Code", what, &files);
+    card.id = shown_id(from, &card);
+    card
+}
+
+/// 32 hex digits, so that it goes into a push as it is (see `kr_net::ask_id`).
+fn shown_id(from: &str, card: &Ask) -> String {
+    let all = (from, &card.what, card.partly_shown, card.see_first, &card.changed);
+    let bytes = serde_json::to_vec(&all).expect("wire types always serialise");
+    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    HEXLOWER.encode(&digest.as_ref()[..16])
+}
+
 /// What a waiting ask was about.
 struct Asking {
-    tool: String,
-    input: Value,
-    suggestions: Value,
+    cx: Cx,
+    from: String,
+    event: Value,
     /// The permission mode before a plan.
     back: String,
 }
@@ -255,8 +310,30 @@ async fn wait(
     };
     let reply = match end {
         End::Phone(Some(reply)) => {
-            let Asking { tool, input, suggestions, back } = &asking;
-            match ask::output(&reply.answer, tool, input, suggestions, back) {
+            let Asking { cx, from, event, back } = asking;
+            // A yes is for what was on the screen: a file may have changed under it since.
+            if matches!(reply.answer, Answer::Allow { .. } | Answer::Replies { .. }) {
+                let mut card = card(&cx, &from, &event, &back);
+                if card.id != id {
+                    reply.refused(CHANGED);
+                    // The new card says so too: the old one is gone before its answer is read.
+                    // It stands where the size of the change does, which every view shows.
+                    card.changed = format!("{CHANGED} {}", card.changed).trim_end().to_owned();
+                    if let Some(me) = me.upgrade() {
+                        let _ = me.send(Msg::AskAgain {
+                            old: id,
+                            card: Box::new(card),
+                            from,
+                            event,
+                            hook,
+                        });
+                    }
+                    return;
+                }
+            }
+            let tool = event["tool_name"].as_str().unwrap_or_default();
+            let (input, suggestions) = (&event["tool_input"], &event["permission_suggestions"]);
+            match ask::output(&reply.answer, tool, input, suggestions, &back) {
                 Some(output) => {
                     let words = ask::in_words(&reply.answer);
                     if hook.send(output).await {

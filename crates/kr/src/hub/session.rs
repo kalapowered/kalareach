@@ -389,8 +389,7 @@ impl Cx {
         self.ask_change(id, app_name, what, &Files::default())
     }
 
-    /// Asks the person about a change to these files: also says how much changes, and whether
-    /// they have to see all of it before they allow it.
+    /// Asks the person about a change to these files.
     pub fn ask_change(
         &self,
         id: impl Into<String>,
@@ -398,6 +397,19 @@ impl Cx {
         what: AskWhat,
         files: &Files,
     ) -> AskTicket {
+        let mut ask = self.change_ask(app_name, what, files);
+        ask.id = id.into();
+        self.put_ask(ask)
+    }
+
+    /// Puts it in front of the person on their phones.
+    pub fn put_ask(&self, ask: Ask) -> AskTicket {
+        self.hub.ask(ask)
+    }
+
+    /// The ask about a change to these files as a phone will show it, still without an id: also
+    /// says how much changes, and whether all of it has to be seen before it is allowed.
+    pub fn change_ask(&self, app_name: &str, what: AskWhat, files: &Files) -> Ask {
         let info = self.info();
         let folder = info.as_ref().map(|info| info.folder.clone()).unwrap_or_default();
         let changed = match &what {
@@ -409,8 +421,8 @@ impl Cx {
         // A change with nothing to show for it can't be seen before it is allowed.
         let nothing = !files.paths.is_empty() && changed.is_empty();
         let see_first = nothing || change::see_first_soon(files, &folder, &paths::home());
-        self.hub.ask(Ask {
-            id: id.into(),
+        Ask {
+            id: String::new(),
             session: self.session.clone(),
             app: info.as_ref().and_then(|info| info.app.clone()).unwrap_or_default(),
             app_name: app_name.to_owned(),
@@ -423,7 +435,7 @@ impl Cx {
             partly_shown: see_first && files.unshown,
             see_first,
             changed,
-        })
+        }
     }
 
     /// Types these bytes into the terminal, once. What is meant for a program in front goes to

@@ -18,7 +18,7 @@ use crate::agents::terminal_card::TerminalCard;
 use crate::hub::{Cx, Done, Hook, HookReply, Queued, now};
 use crate::link::file_ref;
 use crate::system::{self, Program};
-use kr_wire::{Got, PickChoice, SessionState, What, When, Why};
+use kr_wire::{Ask, Got, PickChoice, SessionState, What, When, Why};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -123,6 +123,14 @@ pub enum Msg {
         ask: String,
         reply: Option<String>,
     },
+    /// What a yes was for reads differently now: `card` takes the place of `old`.
+    AskAgain {
+        old: String,
+        card: Box<Ask>,
+        from: String,
+        event: Value,
+        hook: HookReply,
+    },
     Catalog(Catalog),
     /// The ports below Claude Code, before a command and at any time.
     PortsBefore(BTreeSet<u16>),
@@ -188,6 +196,8 @@ pub struct Kept {
     /// When this Claude Code started, for what the transcript says waited before.
     #[serde(default)]
     began: u64,
+    /// The card of a plan says what follows it, so it has to read the same after a restart.
+    before_plan: String,
 }
 
 /// A message that waits until Claude Code can take it.
@@ -410,6 +420,9 @@ impl Follow {
             Msg::Restore(blob) => self.restore(&blob),
             Msg::Shown => self.palette(),
             Msg::AskOver { ask, reply } => self.ask_over(ask, reply),
+            Msg::AskAgain { old, card, from, event, hook } => {
+                self.ask_again(&old, *card, from, &event, hook);
+            }
             Msg::Typing(typed, heard) => {
                 // A message that was never written down is forgotten in time.
                 let old = now().saturating_sub(WRITES);
@@ -1091,6 +1104,7 @@ impl Follow {
             mode: self.mode.clone(),
             bypass: self.bypass,
             unwritten: Some(self.live.unwritten()),
+            before_plan: self.before_plan.clone(),
         };
         *self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = kept;
     }
@@ -1109,6 +1123,7 @@ impl Follow {
         self.reading.began = kept.began;
         let knows = kept.unwritten.is_some();
         self.live.restore(kept.unwritten.unwrap_or_default());
+        self.before_plan = kept.before_plan;
         if let Some(path) = kept.transcript {
             self.load(path, kept.read, knows);
             self.past = self.path.as_deref().map(past::conversations).unwrap_or_default();
