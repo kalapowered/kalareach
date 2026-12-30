@@ -77,6 +77,8 @@ struct OwnPhone {
 struct LetIn {
     key: String,
     name: String,
+    /// When the number was tapped there, which a removal made after it outranks.
+    at: Millis,
     grants: Vec<Grant>,
 }
 
@@ -316,13 +318,14 @@ fn got_computer(shared: &Shared, key: &str) {
 
 /// A phone that this one compared digits with.
 fn met(shared: &Shared, key: &str, name: &str) {
-    change(shared, |written| {
-        written.removed.retain(|removed| removed != key);
-        written.mine.retain(|phone| phone.key != key);
-        let phone = OwnPhone { key: key.to_owned(), name: name.to_owned(), compared: now() };
-        written.mine.push(phone);
-        written.given = None;
-    });
+    change(shared, |written| meet(written, key, name, now()));
+}
+
+fn meet(written: &mut Written, key: &str, name: &str, compared: Millis) {
+    written.removed.retain(|removed| removed != key);
+    written.mine.retain(|phone| phone.key != key);
+    written.mine.push(OwnPhone { key: key.to_owned(), name: name.to_owned(), compared });
+    written.given = None;
 }
 
 /// For so long after a wrong number no new phone is let in, so that nobody can try the numbers one
@@ -342,7 +345,7 @@ fn hold_back(shared: &Shared) {
 }
 
 fn keep_let_in(shared: &Shared, key: &str, name: &str, grants: Vec<Grant>) {
-    let let_in = LetIn { key: key.to_owned(), name: name.to_owned(), grants };
+    let let_in = LetIn { key: key.to_owned(), name: name.to_owned(), at: now(), grants };
     change(shared, |written| written.let_in = Some(let_in));
 }
 
@@ -356,18 +359,27 @@ fn older_phone(shared: &Shared, key: &str) -> bool {
         phone.map(|phone| phone.added)
     };
     let older = matches!((added(key), added(&me)), (Some(theirs), Some(mine)) if theirs < mine);
-    older && !written.unwanted
+    // Nor a second one while the first still waits for Done.
+    older && !written.unwanted && written.let_in.is_none()
 }
 
 /// The person saw which phone let this one in and it was them, so what it gave is used.
 fn confirm_let_in(shared: &Arc<Shared>) {
-    let Some(let_in) = lock(&shared.account.written).let_in.clone() else { return };
-    met(shared, &let_in.key, &let_in.name);
-    change(shared, |written| written.let_in = None);
+    let mut taken = None;
+    // In one write, so that the screen can't come back after Done.
+    change(shared, |written| {
+        taken = written.let_in.take();
+        if let Some(let_in) = &taken {
+            meet(written, &let_in.key, &let_in.name, let_in.at);
+        }
+    });
+    let Some(let_in) = taken else { return };
     // The computers come by themselves: some may be off.
     let shared = shared.clone();
     shared.handle.clone().spawn(async move {
         if let Ok(endpoint) = shared.net.endpoint().await {
+            // Not beside a refresh, which takes them too.
+            let _one = shared.account.one.lock().await;
             sync::take(&shared, &endpoint, &let_in.grants).await;
         }
         let _ = sync::refresh(&shared).await;
@@ -377,6 +389,12 @@ fn confirm_let_in(shared: &Arc<Shared>) {
 /// Somebody else is in the account. What came is thrown away at once, then everybody is signed out
 /// of the account, this phone too. If our server can't be told, the next look at the account does.
 async fn reject_let_in(shared: &Shared) -> Result<(), Trouble> {
+    // Not beside a refresh, which could say it at the same time and make one of the two look late.
+    let _one = shared.account.one.lock().await;
+    if shared.account.signed().is_none() {
+        change(shared, |written| written.let_in = None);
+        return Err(Trouble::here(GONE_ALREADY));
+    }
     change(shared, |written| {
         written.let_in = None;
         written.unwanted = true;
@@ -384,14 +402,27 @@ async fn reject_let_in(shared: &Shared) -> Result<(), Trouble> {
     sign_everybody_out(shared).await
 }
 
+/// Said when our server no longer knew this phone, so nothing that it said counted: somebody may
+/// have removed it first.
+const GONE_ALREADY: &str = "This phone had already been signed out, so others may still be signed \
+    in. Change your email password, then sign in and delete the account.";
+const LATER: &str = "Everybody is signed out as soon as this phone can reach KalaReach. Change \
+    your email password.";
+
 async fn sign_everybody_out(shared: &Shared) -> Result<(), Trouble> {
     let Some(signed) = shared.account.signed() else { return Ok(()) };
-    let (_endpoint, server) = server(shared).await?;
-    match server.sign_out_all(shared.net.key(), &signed.at).await {
-        Ok(()) | Err(AccountError::SignedOut) => {}
-        Err(error) => return Err(trouble(error)),
+    let Ok((_endpoint, server)) = server(shared).await else {
+        return Err(Trouble::here(LATER));
+    };
+    let said = server.sign_out_all(shared.net.key(), &signed.at).await;
+    match said {
+        Ok(()) => forget_sign_in(shared, true),
+        Err(AccountError::SignedOut) => {
+            forget_sign_in(shared, true);
+            return Err(Trouble::here(GONE_ALREADY));
+        }
+        Err(_) => return Err(Trouble::here(LATER)),
     }
-    forget_sign_in(shared, true);
     Ok(())
 }
 

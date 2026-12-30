@@ -377,7 +377,9 @@ async fn new_phone(
         .find(|device| device.id == id)
         .map_or_else(|| "the new phone".to_owned(), |device| device.name);
     let dialled = async {
-        let ask = format!("Open KalaReach on {name} and keep it in front.");
+        let ask = format!(
+            "On {name}, open KalaReach and tap Ask your other phone to add this one, under Account."
+        );
         let Some(connection) = connect(endpoint, id).await else {
             return Err(format!("Can't reach {name}. {ask}"));
         };
@@ -495,6 +497,10 @@ async fn wait(
         if let Err(error) = comparison.theirs().await {
             if matches!(error, JoinError::Declined | JoinError::Wrong) {
                 steps.over();
+            }
+            // Its word, not something seen here.
+            if matches!(error, JoinError::Wrong) {
+                return Err(format!("Your other phone says: {WRONG}"));
             }
             return Err(broke(error));
         }

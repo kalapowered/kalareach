@@ -753,7 +753,7 @@ async fn a_new_phone_takes_nothing_before_done_and_one_wrong_number_ends_it() {
     .await;
     let _dialling = later.core.add_phone(new.id(), later.seen.clone());
     let (why, _) = refused(&later).await;
-    assert!(why.starts_with("Open KalaReach on Nina's iPad"), "{why}");
+    assert!(why.starts_with("On Nina's iPad, open KalaReach"), "{why}");
     assert_eq!(new.account().let_in, None);
     drop(waiting);
 
@@ -806,8 +806,19 @@ async fn a_new_phone_takes_nothing_before_done_and_one_wrong_number_ends_it() {
     assert!(testing::book().account(OWNER).devices.is_empty());
     assert_eq!(phones(&machine), 1, "what was paired stays paired");
 
-    // A wrong number ends the request, and no next one can be made for a while.
+    // The other phone took this one off first: That wasn't me can't promise that it went too.
     old.sign_in_as(OWNER).await;
+    new.sign_in_as(OWNER).await;
+    let (_waiting, letting, shown, _) = asks(&new, &old).await;
+    letting.pick(shown);
+    assert!(matches!(new.ended().await, JoinStep::Done { .. }), "{:?}", new.step());
+    old.core.remove_device(new.id()).await.expect("removed");
+    let why = new.core.reject_let_in().await.expect_err("signed out before");
+    assert!(format!("{why:?}").contains("already been signed out"), "{why:?}");
+    wait("signed out", || new.account().email.is_none()).await;
+    assert_eq!(new.account().let_in, None);
+
+    // A wrong number ends the request, and no next one can be made for a while.
     new.sign_in_as(OWNER).await;
     let (_waiting, letting, shown, numbers) = asks(&new, &old).await;
     let wrong = numbers.into_iter().find(|number| *number != shown).expect("five of them");
@@ -815,7 +826,7 @@ async fn a_new_phone_takes_nothing_before_done_and_one_wrong_number_ends_it() {
     let (why, again) = refused(&old).await;
     assert!(why.starts_with("That wasn't the number") && !again, "{why}");
     let (why, again) = refused(&new).await;
-    assert!(why.starts_with("That wasn't the number") && !again, "{why}");
+    assert!(why.starts_with("Your other phone says: That wasn't the number") && !again, "{why}");
     looked("it held back", &old, |card| {
         card.devices.iter().any(|d| d.id == new.id() && d.held_back)
     })
