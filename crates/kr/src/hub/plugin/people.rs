@@ -18,6 +18,9 @@ use tokio::time::{Instant, sleep, sleep_until};
 /// phone waits, which is shorter for a button.
 pub const ANSWER: Duration = Duration::from_secs(40);
 const BUTTON: Duration = Duration::from_secs(5);
+/// How long an answer to a question may still be typed or printed. The phone gives up a little later
+/// and says that nobody knows, so nothing may happen after that.
+pub const TO_A_QUESTION: Duration = Duration::from_secs(14);
 /// How long words wait for a program that isn't ready for them.
 const READY: Duration = Duration::from_secs(20);
 /// How long it may take to say that it is at a Stop, before the host presses the key.

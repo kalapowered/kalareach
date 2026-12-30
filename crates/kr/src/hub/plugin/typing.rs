@@ -229,7 +229,7 @@ impl Follower {
                 open.and_then(|open| open.answered_at())
             }
         };
-        let lasts = |since: Instant| since.elapsed() < people::ANSWER;
+        let lasts = |since: Instant| since.elapsed() < people::TO_A_QUESTION;
         since.is_some_and(|since| lasts(since) && !self.cx.stopped_since(since))
     }
 
