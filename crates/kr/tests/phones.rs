@@ -666,6 +666,8 @@ fn window_at_the_desk(machine: &mut Machine, id: &str) -> kr_hold::Conn {
     let mut start = kr_hold::Start::new(id, socket.clone(), "/bin/sh".into(), folder, env);
     start.from_window = true;
     start.size = TermSize { cols: 80, rows: 24 };
+    // What `/bin/sh` runs as: on a Mac it is bash.
+    start.shells = ["sh", "bash", "dash"].map(String::from).to_vec();
     let mut holder = machine::kr(&machine.home)
         .arg("hold")
         .stdin(std::process::Stdio::piped())
