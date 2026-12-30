@@ -319,7 +319,7 @@ impl Cx {
                 let (seen, id) = left.card.clone()?;
                 let (terminal, answered) = left.answers.unwrap_or((u64::MAX, false));
                 let typed = Keys { terminal, below: 0 };
-                Some(Known { seen, id, typed, answered })
+                Some(Known { seen, id, typed, answered, stands_since: u64::MAX })
             }),
             saved: left.map(|left| (left.format, left.blob)).filter(|(_, blob)| !blob.is_empty()),
             hears: true,

@@ -62,8 +62,8 @@ pub struct TerminalCard {
     stopped: bool,
     since: Option<Instant>,
     up: Option<Up>,
-    /// The card that the main process before this one had up. The same screen is the same question
-    /// to the phones, which have rung for it.
+    /// The card that was up before, also in the main process before this one. The same screen is the
+    /// same question to the phones, which have rung for it.
     known: Option<Known>,
     /// Whoever knows the program says which keys answer what is on the screen.
     pub given: Vec<String>,
@@ -74,6 +74,8 @@ pub struct TerminalCard {
     /// How often somebody had typed when the screen came to read as it does. A key after that may
     /// have answered it.
     pub typed: Keys,
+    /// Since which picture the rows read as they do, where somebody counts the pictures.
+    pub stands_since: u64,
     /// What a command asks that no plugin knows, in place of all of `given`.
     pub offer: Option<Offer>,
 }
@@ -94,7 +96,7 @@ impl Keys {
     }
 }
 
-/// What a later main process needs, to tell that its card is this one and may be answered.
+/// What a later card needs, to tell that it is this one and may be answered.
 #[derive(Clone)]
 pub struct Known {
     /// The picture that the phones have, and the card's id.
@@ -104,6 +106,8 @@ pub struct Known {
     pub typed: Keys,
     /// By a phone, on that picture.
     pub answered: bool,
+    /// See [`TerminalCard::stands_since`]. Later rows that read the same are another dialog.
+    pub stands_since: u64,
 }
 
 pub struct Offer {
@@ -228,7 +232,7 @@ impl TerminalCard {
         let answered = up.pressed.as_ref().is_some_and(|pressed| {
             pressed.on == seen && pressed.answers && !pressed.refused.load(Ordering::Relaxed)
         });
-        Some(Known { seen, id, typed, answered })
+        Some(Known { seen, id, typed, answered, stands_since: self.stands_since })
     }
 
     pub fn restore(&mut self, kept: Option<Known>) {
@@ -323,7 +327,9 @@ impl TerminalCard {
         let mut key = None;
         match &mut self.up {
             None if since.elapsed() >= WAITS && !rows.is_empty() => {
-                let known = self.known.take().filter(|known| known.seen == seen);
+                let same =
+                    |known: &Known| known.seen == seen && self.stands_since <= known.stands_since;
+                let known = self.known.take().filter(same);
                 // Keys in a session that an earlier version holds are counted anew.
                 let typed = known.as_ref().map_or(self.typed, |known| known.typed.min(self.typed));
                 let answered = known.as_ref().is_some_and(|known| known.answered);

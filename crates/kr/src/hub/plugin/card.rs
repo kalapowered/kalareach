@@ -63,15 +63,20 @@ impl Follower {
         asks: Option<Card>,
     ) -> Option<(Key, BTreeMap<u16, String>)> {
         let Some(asks) = asks else {
+            // While its rows stay as they are it is the same dialog, and one answer is all that it
+            // gets: the instance after one that failed only says of it again that it waits.
+            let known = card.kept();
             card.close();
+            card.restore(known);
             self.state().card = None;
             return None;
         };
-        let (rows, typed, app_cursor) = {
+        let (rows, typed, stands_since, app_cursor) = {
             let state = self.state();
             let picture = &state.picture;
             let rows = picture.rows(asks.picture, &asks.rows);
-            (rows, picture.typed_before(&asks.rows), picture.now().app_cursor)
+            let typed = picture.typed_before(&asks.rows);
+            (rows, typed, picture.stands_since(&asks.rows), picture.now().app_cursor)
         };
         // The screen has gone on, and the plugin's next word about it is on its way.
         let Some((_, rows)) = rows.filter(|(then, now)| then == now) else {
@@ -80,7 +85,7 @@ impl Follower {
         };
         let only_back = asks.only_back || terminal_card::buys(&rows, Some(&self.module().manifest));
         (card.given, card.says, card.types) = (asks.keys, asks.says, asks.types);
-        card.typed = typed;
+        (card.typed, card.stands_since) = (typed, stands_since);
         let module = self.module();
         let name = module.name();
         let key = card.look(&self.cx, &rows, app_cursor, name, Some(&asks.text), only_back);

@@ -106,9 +106,19 @@ impl Picture {
 
     /// How often somebody had typed when these rows came to read as they do now.
     pub fn typed_before(&self, lines: &[u16]) -> Keys {
-        let changed = |change: &&Change| lines.iter().any(|line| change.rows.contains_key(line));
-        let came = self.before.iter().rev().find(changed).or(self.before.front());
+        let came = self.came(lines).or(self.before.front());
         came.map(|change| change.typed).unwrap_or_default()
+    }
+
+    /// The number of the picture in which these rows came to read as they do now. 0 where that is
+    /// too long ago to know.
+    pub fn stands_since(&self, lines: &[u16]) -> u64 {
+        self.came(lines).map_or(0, |change| change.picture)
+    }
+
+    fn came(&self, lines: &[u16]) -> Option<&Change> {
+        let changed = |change: &&Change| lines.iter().any(|line| change.rows.contains_key(line));
+        self.before.iter().rev().find(changed)
     }
 
     /// Whether it is as somebody took it to be.

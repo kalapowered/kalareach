@@ -738,6 +738,22 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     tokio::time::sleep(Duration::from_millis(2300)).await;
     press_again(&id, seen, 1).await;
 
+    // The same where the module fails, and its next instance says that the same dialog waits.
+    shell.say("slowly", Vec::new());
+    let (id, seen) = card(id).await;
+    press(&id, seen, "1").await.unwrap();
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("break", Vec::new());
+    wait("the end of the module", || {
+        let refused = shell.phone.refused.lock().unwrap();
+        refused.as_ref().is_some_and(|refused| !refused.is_empty()).then_some(())
+    })
+    .await;
+    wait("no card", || dialogs().is_empty().then_some(())).await;
+    let (id, seen) = card(String::new()).await;
+    let answered = press_again(&id, seen, 2).await;
+    assert!(answered.starts_with("It was answered just now"), "{answered}");
+
     // The same where another main process has the card by then.
     shell.say("slowly", Vec::new());
     let (id, seen) = card(id).await;
@@ -756,7 +772,7 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     };
     let there = tokio::time::timeout(Duration::from_secs(30), there).await;
     let (id, seen) = there.expect("the card again");
-    let answered = press_again(&id, seen, 2).await;
+    let answered = press_again(&id, seen, 3).await;
     assert!(answered.starts_with("It was answered just now"), "{answered}");
 
     // The same where the answer is given at the computer.
@@ -767,7 +783,7 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     desk.attach(kr_hold::From::Now).unwrap();
     desk.sender().unwrap().input(1, b"\r").unwrap();
     tokio::time::sleep(Duration::from_millis(2300)).await;
-    let answered = press_again(&id, seen, 3).await;
+    let answered = press_again(&id, seen, 4).await;
     assert!(answered.starts_with("Something was typed already"), "{answered}");
     drop(desk);
 
@@ -777,7 +793,7 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     id = new;
     shell.press("enter");
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let answered = press_again(&id, seen, 4).await;
+    let answered = press_again(&id, seen, 5).await;
     assert!(answered.starts_with("Something was typed already"), "{answered}");
 
     // Nobody has the session open, as with an answer from a notification, so it is drawn rarely.
