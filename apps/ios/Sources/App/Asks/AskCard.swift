@@ -35,7 +35,7 @@ struct AskCard: View {
                 if plan {
                     prose(detail)
                 } else {
-                    command(detail, within: diff?.isEmpty == false ? inFolder(detail) : nil)
+                    command(detail, within: diff?.isEmpty == false ? fromFolder(detail) : nil)
                 }
                 if roomy, let why, !why.isEmpty {
                     Text(why).font(Type.second).foregroundStyle(.inkSecond)
@@ -128,11 +128,14 @@ struct AskCard: View {
         .accessibilityIdentifier("ask-card")
     }
 
-    /// A changed file inside the folder the agent works in is named from there.
-    private func inFolder(_ path: String) -> String? {
+    /// A changed file inside the folder the agent works in, named as the notification names it: from
+    /// that folder's name on, or from "~" where it is the home folder.
+    private func fromFolder(_ path: String) -> String? {
         let folder = open.ask.folder
-        guard !folder.isEmpty, path.hasPrefix(folder + "/") || path.hasPrefix(folder + "\\") else { return nil }
-        return String(path.dropFirst(folder.count + 1))
+        // More than one line says more than a path, so it stays as it came.
+        guard !folder.isEmpty, !path.contains("\n"),
+              path.hasPrefix(folder + "/") || path.hasPrefix(folder + "\\") else { return nil }
+        return Words.lastPart(folder, home: open.machine.home) + path.dropFirst(folder.count)
     }
 
     /// "Claude Code wants to run a command".
