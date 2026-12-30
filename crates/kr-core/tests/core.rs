@@ -700,6 +700,35 @@ async fn a_slow_screen_loses_no_output_over_a_reconnect() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_phone_removed_at_the_computer_keeps_none_of_its_conversations() {
+    let fake = Fake::start().await;
+    let phone = paired("removed-there", &fake).await;
+    let kept = || {
+        let talks = std::fs::read_dir(format!("{}/talk", phone.folder)).into_iter().flatten();
+        talks.filter(|file| file.is_ok()).count()
+    };
+    let _talk =
+        phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    phone.say(&fake, "private");
+    wait("the item", || said(&phone.screen) == ["private"]).await;
+    wait("the conversation to be written down", || kept() == 1).await;
+
+    fake.remove_phones();
+    wait("the removal", || phone.screen.cards.lock().unwrap()[0].link == MachineLink::Removed)
+        .await;
+    wait("nothing kept", || kept() == 0).await;
+    // What is sent from a screen that is still open is refused on it, and written nowhere.
+    phone.say(&fake, "too late");
+    wait("the refusal", || phone.screen.sending.lock().unwrap().iter().any(|s| s.failed.is_some()))
+        .await;
+    // Nor is anything written back by a save that comes later.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(kept(), 0);
+    let unsent = std::fs::read_to_string(format!("{}/outbox.json", phone.folder)).expect("written");
+    assert!(!unsent.contains("too late"), "{unsent}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_removed_machine_hears_of_it_later_and_nothing_else() {
     let fake = Fake::start().await;
     let phone = paired("removal", &fake).await;

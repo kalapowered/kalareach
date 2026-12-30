@@ -148,6 +148,18 @@ impl Model {
         Model { machines, order, outbox, ..Model::default() }
     }
 
+    /// Whether what was said to or by this computer is written down: it is one of this phone's, and
+    /// hasn't removed it. A screen that still shows one goes on to, from memory.
+    pub(crate) fn keeps(&self, machine: &str) -> bool {
+        self.machines.iter().any(|record| record.machine.id == machine && !record.removed)
+    }
+
+    /// What was said and is to be written down.
+    pub(crate) fn kept_outbox(&self) -> Outbox {
+        let kept = self.outbox.0.iter().filter(|out| self.keeps(&out.machine));
+        Outbox(kept.cloned().collect())
+    }
+
     /// The sessions of a machine whose conversations are on screen.
     pub(crate) fn watched(&mut self, machine: &str) -> Vec<String> {
         let talks = self.talks.iter_mut().filter(|(key, _)| key.0 == machine);

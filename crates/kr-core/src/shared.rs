@@ -185,6 +185,7 @@ impl Shared {
             let model = self.model();
             let talks: Vec<_> = changed
                 .iter()
+                .filter(|key| model.keeps(&key.0))
                 .filter_map(|key| {
                     Some((talk_file(&key.0, &key.1), model.talks.get(key)?.written()))
                 })
@@ -192,8 +193,7 @@ impl Shared {
             let mut machines = model.machines.clone();
             machines.iter_mut().for_each(forget_aliases);
             let saved = Saved { machines, leaving: lock(&self.leaving).clone() };
-            let outbox = Outbox(model.outbox.0.clone());
-            (saved, model.order.clone(), outbox, talks)
+            (saved, model.order.clone(), model.kept_outbox(), talks)
         };
         let kept = self.folder.write(MACHINES, &saved);
         self.folder.write(PALETTE, &order);
@@ -208,7 +208,7 @@ impl Shared {
     /// taken back or sent must not be forgotten with it.
     pub(crate) fn save_outbox(&self) {
         let _one = lock(&self.saving);
-        let outbox = Outbox(self.model().outbox.0.clone());
+        let outbox = self.model().kept_outbox();
         self.folder.write(OUTBOX, &outbox);
     }
 
@@ -363,7 +363,10 @@ impl Shared {
             model.talks.retain(|key, _| key.0 != machine);
             model.outbox.0.retain(|out| out.machine != machine);
         });
-        self.forget_files(machine, &[]);
+        {
+            let _saving = lock(&self.saving);
+            self.forget_files(machine, &[]);
+        }
         self.save_now();
         if leaving {
             self.handle.spawn(goodbye::say(self.clone(), machine.to_owned(), pairing));
@@ -418,7 +421,8 @@ impl Shared {
         }
     }
 
-    /// The machine doesn't know this phone any more.
+    /// The machine doesn't know this phone any more. Nothing of its conversations stays on the
+    /// phone's disk, nor what still waited to go to it (Model::keeps).
     pub(crate) fn removed_there(&self, machine: &str) {
         self.update(|model| {
             // A pairing that broke off at the last step and never happened leaves nothing behind.
@@ -431,6 +435,13 @@ impl Shared {
             }
         });
         let _ = self.secrets.change_machines(|list| list.retain(|kept| kept.id != machine));
+        {
+            // Not while a save is under way, which could write one of them back.
+            let _saving = lock(&self.saving);
+            self.forget_files(machine, &[]);
+        }
+        // Now, and not with the next save: the system may end the app before that.
+        self.save_outbox();
     }
 
     // What machines say.

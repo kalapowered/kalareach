@@ -113,6 +113,13 @@ impl Fake {
         look(&self.state.lock().unwrap().done)
     }
 
+    /// The person removes the phone at the computer, which says so as it closes.
+    pub fn remove_phones(&self) {
+        for connection in self.connections.lock().unwrap().drain(..) {
+            connection.close(closed::NOT_PAIRED.into(), b"");
+        }
+    }
+
     /// Every connection breaks, as when the network goes.
     pub fn drop_connections(&self) {
         for connection in self.connections.lock().unwrap().drain(..) {
