@@ -16,6 +16,9 @@ class LinkTargetTest {
             assertEquals(link, "/tmp/x/calc.py", file(link))
         }
         assertEquals("/home/sam/shop/src/app.ts", file("src/app.ts:42"))
+        assertEquals("/home/sam/shop/README.md", file("README.md#usage"))
+        assertEquals("/home/sam/shop/README.md", file("README.md?plain=1"))
+        assertEquals("/tmp/notes/C#.md", file("/tmp/notes/C#.md"))
         assertEquals("/home/sam/shop/Makefile", file("./Makefile:3"))
         assertEquals("/abs/My Project/Über.md", file("/abs/My%20Project/%C3%9Cber.md:3"))
         assertEquals("/abs/My Project/My Report.md", file("/abs/My Project/My Report.md:3"))

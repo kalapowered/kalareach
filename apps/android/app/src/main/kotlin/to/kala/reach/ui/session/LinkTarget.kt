@@ -22,6 +22,9 @@ private val FOR_APPS = Regex("^(mailto|tel|sms|geo|data|intent|market|javascript
 /** A line, or lines, named after a file: ":12", ":12:5", "#L12", "#L12C3-L14C9". */
 private val PLACE = Regex("""(?:(?::\d+){1,2}|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$""")
 
+/** An anchor or a query. One with a dot in it is taken for a part of the name, as in "C#.md". */
+private val AFTER = Regex("""[#?][^/\\.#?]*$""")
+
 private val ON_ITSELF = Regex("""^(?:localhost|127\.0\.0\.1):\d""")
 private val DRIVE = Regex("""^[A-Za-z]:[\\/]""")
 private val ESCAPED = Regex("(?:%[0-9A-Fa-f]{2})+")
@@ -37,7 +40,7 @@ internal fun linkTarget(link: String, folder: String?): LinkTarget {
         // "file://host/path": the host is the computer itself.
         if (path.startsWith("//")) path = "/" + path.substring(2).substringAfter('/')
     }
-    path = PLACE.replace(path, "")
+    path = AFTER.replace(PLACE.replace(path, ""), "")
     if (path.isEmpty() || path.startsWith("#") || SCHEME.containsMatchIn(path)) return LinkTarget.Nowhere
     path = ESCAPED.replace(path) { escaped ->
         val bytes = escaped.value.split('%').drop(1).map { it.toInt(16).toByte() }
