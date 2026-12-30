@@ -2745,9 +2745,12 @@ fn a_hook_never_holds_up_its_agent() {
     assert!(hook(&id, asks).contains("deny"));
 }
 
-/// What `kr` said, and whether it succeeded.
+/// What `kr` said in a terminal of its own, and whether it succeeded.
 fn said(home: &Home, args: &[&str]) -> (bool, String) {
-    let run = home.kr(args).stdin(Stdio::null()).output().unwrap();
+    let mut kr = home.kr(args);
+    // Where these tests run may be a window that `kr new` leaves alone.
+    kr.env("TERM", "xterm-256color").env_remove("TERM_PROGRAM").env_remove("TMUX");
+    let run = kr.stdin(Stdio::null()).output().unwrap();
     let words = String::from_utf8_lossy(&run.stdout) + String::from_utf8_lossy(&run.stderr);
     (run.status.success(), words.into_owned())
 }
