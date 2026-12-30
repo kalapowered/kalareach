@@ -62,7 +62,7 @@ struct ConversationPane: View {
         }
         // Only what the person does: a reply that comes later must not move the view from under them.
         .onChange(of: store.sending.count) { old, new in if new > old { acted += 1 } }
-        .onChange(of: commands?.onItsWay) { _, sent in if sent != nil { acted += 1 } }
+        .onChange(of: commands?.pressed) { _, _ in acted += 1 }
         .onChange(of: visible) { _, visible in if !visible { typing = false } }
     }
 

@@ -114,7 +114,7 @@ fun ScreenPane(
         if (store.sending.size > said) hand.scrolled = 0
         said = store.sending.size
     }
-    LaunchedEffect(commands.sending) { if (commands.sending != null) hand.scrolled = 0 }
+    LaunchedEffect(commands.pressed) { hand.scrolled = 0 }
     LaunchedEffect(typing, acted) { hand.scrolled = 0 }
     fun press(key: String) {
         acted++

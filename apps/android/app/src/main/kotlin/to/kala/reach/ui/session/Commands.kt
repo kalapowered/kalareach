@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -99,6 +100,10 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     var sending by mutableStateOf<String?>(null)
         private set
 
+    /** Counts what the person pressed, keys too, after which a screen follows its cursor again. */
+    var pressed by mutableIntStateOf(0)
+        private set
+
     fun reload() {
         entries = model.core.palette(ref.machine, ref.session)
     }
@@ -120,6 +125,7 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
             return
         }
         val front = (if (value == null) shown else askedOf ?: shown) ?: return
+        pressed++
         // A key is one step through a menu and the next one follows at once, so nothing is greyed.
         if (command.isKey) {
             model.scope.launch {

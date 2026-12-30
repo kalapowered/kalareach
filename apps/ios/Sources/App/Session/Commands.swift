@@ -12,6 +12,8 @@ final class Commands {
     private(set) var entries: [PaletteEntry] = []
     /// The command on its way to the computer. Meanwhile the palette takes no taps.
     private(set) var onItsWay: String?
+    /// Counts what the person pressed, keys too, after which a screen follows its cursor again.
+    private(set) var pressed = 0
     @ObservationIgnored private var taps = 0
     /// The command waiting for its line of text.
     var filling: PaletteCommand?
@@ -60,6 +62,7 @@ final class Commands {
         }
         guard let front else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        pressed += 1
         if command.isKey { return key(command, front) }
         taps += 1
         let tap = taps
