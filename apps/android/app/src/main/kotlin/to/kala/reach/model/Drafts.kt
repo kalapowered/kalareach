@@ -18,13 +18,14 @@ fun KeepDrafts(model: AppModel) {
     rememberSaveable(saver = drafts(model)) { model }
 }
 
-private fun drafts(model: AppModel) = Saver<AppModel, ArrayList<ArrayList<Any?>>>(
+internal fun drafts(model: AppModel) = Saver<AppModel, ArrayList<ArrayList<Any?>>>(
     save = {
         var room = MOST
         val all = ArrayList<ArrayList<Any?>>()
         for ((ref, kept) in model.drafts()) {
+            // Only the one that doesn't fit is left out.
+            if (kept.text.length > room) continue
             room -= kept.text.length
-            if (room < 0) break
             all += arrayListOf(ref.machine, ref.session, kept.text, kept.over?.toLong(), kept.awaited, ArrayList(kept.files))
         }
         all
