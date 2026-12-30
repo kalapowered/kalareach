@@ -33,6 +33,8 @@ const WHOLE: usize = 256 << 10;
 const WAIT: usize = 64;
 /// How soon we look again whether it can be told more.
 const AGAIN: Duration = Duration::from_millis(2);
+/// The proxy goes by such a word, so a shorter one would make a request ours that isn't.
+const WORD: usize = 16;
 
 /// The answer to one act. The words are for the log.
 pub type Answer = Box<dyn FnOnce(Result<(), (Error, String)>) + Send>;
@@ -164,9 +166,11 @@ pub async fn drive(
             biased;
             how = stops.next(drive.screen.runs()), if drive.going.is_none() => {
                 drive.going = Some((how.code, Instant::now() + LAST));
-                drive.screen.leave(&how).await;
+                let left = drive.screen.leave(&how);
+                let broke = beside(&mut drive.server, drive.proxy.as_ref(), left).await;
                 drive.no_screen();
                 drive.tell(Happened::Signal { code: how.code.into(), gone: !how.restore });
+                drive.broke(broke);
             }
             () = at(drive.going.map(|(_, until)| until)) => {
                 break Over::Left(drive.going.map_or(1, |(code, _)| code));
@@ -186,10 +190,7 @@ pub async fn drive(
                 let of = drive.drawn.unwrap_or_default();
                 drive.ended(Side::Screen, of, code, drive.shown.is_none());
             }
-            (of, code, silent) = ended(&mut drive.server) => {
-                drive.let_go();
-                drive.ended(Side::Server, of, code, silent);
-            }
+            broke = ended(&mut drive.server, drive.proxy.as_ref()) => drive.broke(Some(broke)),
             Some(head) = head(&mut heads) => {
                 let Head { number: head, method, path, headers } = head;
                 drive.tell(Happened::Head { head, method, path, headers });
@@ -225,15 +226,37 @@ pub async fn drive(
 }
 
 /// The server's number and exit code, once it has broken, and whether all that it said is here.
-async fn ended(server: &mut Option<Server>) -> (u64, u8, bool) {
+type Broke = (u64, u8, bool);
+
+async fn ended(server: &mut Option<Server>, proxy: Option<&Proxy>) -> Broke {
     match server {
         Some(server) if !server.over => {
             let code = server.process.ended().await;
+            // Before anything else: its port may be anybody's from now on.
+            if let Some(proxy) = proxy {
+                proxy.aim(None);
+            }
             server.over = true;
             server.input = None;
             (server.number, code, server.silent)
         }
         _ => std::future::pending().await,
+    }
+}
+
+/// Does what takes a while, and still sees at once when the server breaks.
+async fn beside(
+    server: &mut Option<Server>,
+    proxy: Option<&Proxy>,
+    work: impl Future<Output = ()>,
+) -> Option<Broke> {
+    let mut work = std::pin::pin!(work);
+    let mut broke = None;
+    loop {
+        tokio::select! {
+            () = &mut work => return broke,
+            now = ended(server, proxy) => broke = Some(now),
+        }
     }
 }
 
@@ -261,6 +284,12 @@ impl Drive<'_> {
         self.rests.push(Rest { side, of, code, until: Instant::now() + REST });
         if silent {
             self.said_all(side);
+        }
+    }
+
+    fn broke(&mut self, broke: Option<Broke>) {
+        if let Some((of, code, silent)) = broke {
+            self.ended(Side::Server, of, code, silent);
         }
     }
 
@@ -505,6 +534,9 @@ impl Drive<'_> {
     ) -> Result<(), (Error, String)> {
         let refused = |words: &str| Err((Error::NotAllowed, words.to_owned()));
         let Some(proxy) = &self.proxy else { return refused("its manifest asks for no proxy") };
+        if change.is_empty() || change.iter().any(|(ours, _)| ours.len() < WORD) {
+            return refused("a request can't be told by a word that short");
+        }
         // The address is good for as long as the process that has it.
         if self.server.as_ref().is_none_or(|server| server.over) {
             return refused("no server runs");
@@ -543,10 +575,12 @@ impl Drive<'_> {
 
     /// Ends the screen, and says nothing about it.
     async fn end_screen(&mut self) {
-        if self.screen.runs() {
-            self.screen.stop().await;
-        }
+        let broke = match self.screen.runs() {
+            true => beside(&mut self.server, self.proxy.as_ref(), self.screen.stop()).await,
+            false => None,
+        };
         self.no_screen();
+        self.broke(broke);
     }
 
     /// `conn`: only to that connection.

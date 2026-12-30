@@ -17,6 +17,7 @@ echo $$ >>"$0.pids"
 case $1 in
 serve) exec cat ;;
 draw) exec sleep 60 ;;
+stays) trap '' TERM HUP INT; exec sleep 60 ;;
 fails) echo last; exit 3 ;;
 floods) seq 100000 ;;
 endless) head -c 1000001 /dev/zero | tr '\0' x | sed 's/x/é/g'; echo; cat ;;
@@ -38,6 +39,10 @@ type Line = (Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf);
 impl Test {
     /// Runs in a thread of its own runtime's, as the module isn't `Send`.
     fn new(name: &str) -> Test {
+        Test::with(name, None)
+    }
+
+    fn with(name: &str, proxy: Option<(Proxy, mpsc::UnboundedReceiver<Head>)>) -> Test {
         let folder = std::env::temp_dir().join(format!("kr-si-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
@@ -61,7 +66,7 @@ impl Test {
                 let _ = tell.send((happened, tail.to_vec()));
             };
             let keeps_up = Box::new(move || does.get());
-            drive(&place, &at, None, Module { tell: Box::new(tell), keeps_up, asks: asked }).await
+            drive(&place, &at, proxy, Module { tell: Box::new(tell), keeps_up, asks: asked }).await
         });
         Test { folder, told, asks, ran: Some(ran), count: Default::default(), keeps_up }
     }
@@ -267,6 +272,52 @@ fn a_new_connection_ends_the_last_one_and_gets_none_of_its_replies() {
         assert_eq!(test.message().await.2.as_deref(), Some("1"));
         drop((new, to_new));
         assert!(matches!(test.next().await.0, H::Disconnected));
+        test.act(Act::Leave { code: 0, text: None }).await.unwrap();
+        assert_eq!(test.over().await, Ok(0));
+    });
+}
+
+/// The port may be anybody's from then on, and a screen can take a while to end.
+#[test]
+fn nothing_goes_to_a_server_that_broke_while_the_screen_ends() {
+    local(async {
+        let proxy = Proxy::listen().await.unwrap();
+        let front = proxy.0.url().strip_prefix("http://").unwrap().to_owned();
+        let test = Test::with("port", Some(proxy));
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!("http://{}", port.local_addr().unwrap());
+        let aim = |ours: &[&str]| {
+            let change =
+                ours.iter().map(|ours| ((*ours).to_owned(), "theirs".to_owned())).collect();
+            test.act(Act::Proxy { target: target.clone(), change, show: Vec::new() })
+        };
+        test.serve("serve").await;
+        // Every request has such a word.
+        assert_eq!(aim(&[""]).await, Err(Error::NotAllowed));
+        assert_eq!(aim(&["the-long-word-of-ours", "GET"]).await, Err(Error::NotAllowed));
+        assert_eq!(aim(&[]).await, Err(Error::NotAllowed));
+        aim(&["the-long-word-of-ours"]).await.unwrap();
+        test.draw("stays").await;
+        while test.pids().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut screen = tokio::net::TcpStream::connect(&front).await.unwrap();
+        screen.write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n").await.unwrap();
+        let (_server, _) = port.accept().await.unwrap();
+        let closed = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            // SAFETY: takes no pointer. The process is this test's own.
+            unsafe { libc::kill(test.pids()[0] as libc::pid_t, libc::SIGKILL) };
+            let read = tokio::io::AsyncReadExt::read(&mut screen, &mut [0; 1]).await;
+            assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+            Instant::now()
+        };
+        let ended = async {
+            test.act(Act::EndScreen).await.unwrap();
+            Instant::now()
+        };
+        let (closed, ended) = tokio::join!(closed, ended);
+        assert!(closed + Duration::from_secs(1) < ended, "it was closed only after the screen");
         test.act(Act::Leave { code: 0, text: None }).await.unwrap();
         assert_eq!(test.over().await, Ok(0));
     });
