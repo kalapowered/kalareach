@@ -83,6 +83,8 @@ import org.connectbot.terminal.TerminalAccessibilityOptions
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.TerminalEmulatorFactory
 import to.kala.reach.R
+import to.kala.reach.design.Dark
+import to.kala.reach.design.Light
 import to.kala.reach.design.Space
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
@@ -237,23 +239,25 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
     var keyboard by rememberSaveable { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
 
+    // The look that the program believes in and chose its colours for. Where nobody knows it, the phone's.
+    val look = if (session.dark ?: p.dark) Dark else Light
     // A line that scrolls away keeps the colours it was drawn with, so the colours are set before
-    // anything is drawn, and a change of theme draws it all again.
-    val remote = remember(ref, p.dark) {
+    // anything is drawn, and another look draws it all again.
+    val remote = remember(ref, look) {
         Remote(model, mods).also { remote ->
             remote.emulator = TerminalEmulatorFactory.create(
                 looper = Looper.getMainLooper(),
                 initialRows = 24,
                 initialCols = 80,
-                defaultForeground = p.ttyText,
-                defaultBackground = p.tty,
+                defaultForeground = look.ttyText,
+                defaultBackground = look.tty,
                 onKeyboardInput = remote::send,
                 // What a program prints never writes the clipboard, so there is no onClipboardCopy.
                 autoDetectUrls = true,
                 maxScrollbackLines = 5000,
             )
-            remote.emulator.setAnsiPalette((if (p.dark) ANSI_DARK else ANSI_LIGHT).map { it.toArgb() }.toIntArray())
-            remote.emulator.setDefaultColors(p.ttyText.toArgb(), p.tty.toArgb())
+            remote.emulator.setAnsiPalette((if (look.dark) ANSI_DARK else ANSI_LIGHT).map { it.toArgb() }.toIntArray())
+            remote.emulator.setDefaultColors(look.ttyText.toArgb(), look.tty.toArgb())
         }
     }
     val emulator = remote.emulator
@@ -377,7 +381,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
             }
             val description = stringResource(R.string.terminal)
             // The waiting words sit over the scrolled grid, not inside it.
-            Box(Modifier.weight(1f).fillMaxWidth().background(p.tty), contentAlignment = Alignment.Center) {
+            Box(Modifier.weight(1f).fillMaxWidth().background(look.tty), contentAlignment = Alignment.Center) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -425,8 +429,8 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                         initialFontSize = textSize.sp,
                         minFontSize = textSize.sp,
                         maxFontSize = textSize.sp,
-                        backgroundColor = p.tty,
-                        foregroundColor = p.ttyText,
+                        backgroundColor = look.tty,
+                        foregroundColor = look.ttyText,
                         keyboardEnabled = true,
                         // A screen reader is told of each new line. An agent and a full-screen
                         // program redraw without end, which would never stop being read out: their
@@ -473,8 +477,8 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                     // Over the picture from before, when there is one.
                     Text(
                         stringResource(R.string.connecting_terminal),
-                        if (remote.drawn) Modifier.background(p.tty).padding(Space.s) else Modifier,
-                        style = Type.secondary, color = p.inkThird, textAlign = TextAlign.Center,
+                        if (remote.drawn) Modifier.background(look.tty).padding(Space.s) else Modifier,
+                        style = Type.secondary, color = look.inkThird, textAlign = TextAlign.Center,
                     )
                 }
             }
