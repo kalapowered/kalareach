@@ -35,8 +35,6 @@ const EXTRA: &[&str] = &[
 ];
 #[cfg(unix)]
 const SYSTEM: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
-#[cfg(windows)]
-const SYSTEM: &[&str] = &[];
 
 /// What to type to start each program that was found, by id.
 static COMMANDS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
@@ -173,7 +171,16 @@ fn folders() -> (Vec<PathBuf>, Vec<PathBuf>) {
 pub fn usual_folders() -> impl Iterator<Item = PathBuf> {
     let home = paths::home();
     let extra = EXTRA.iter().map(move |dir| home.join(dir));
-    extra.chain(SYSTEM.iter().map(PathBuf::from))
+    #[cfg(unix)]
+    let system = SYSTEM.iter().map(PathBuf::from);
+    // An installer adds its folder to the PATH, and only what starts after that has it.
+    #[cfg(windows)]
+    let system = system::environment()
+        .into_iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        .flat_map(|(_, path)| std::env::split_paths(&path).collect::<Vec<_>>())
+        .filter(|folder| folder.is_absolute());
+    extra.chain(system)
 }
 
 fn modified(dir: &Path) -> Option<SystemTime> {
