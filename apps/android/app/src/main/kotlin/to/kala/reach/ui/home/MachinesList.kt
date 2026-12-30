@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -41,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -344,19 +346,26 @@ private fun MachineHeader(model: AppModel, card: MachineCard, now: Long) {
 
 /** Swiping a row to the left ends its session. TalkBack offers the same as an action. */
 @Composable
-private fun Swipeable(onEnd: () -> Unit, content: @Composable () -> Unit) {
+internal fun Swipeable(onEnd: () -> Unit, content: @Composable () -> Unit) {
     val p = kala
     val state = rememberSwipeToDismissBoxState()
     val end = stringResource(R.string.end_session)
     val scope = rememberCoroutineScope()
+    val ends by rememberUpdatedState(onEnd)
+    // The box runs a new onDismiss again for a row that still counts as swiped, so it is given one and
+    // the same: an update of the list would otherwise end the session a second time.
+    val dismiss = remember(state) {
+        { _: SwipeToDismissBoxValue ->
+            ends()
+            scope.launch { state.reset() }
+            Unit
+        }
+    }
     SwipeToDismissBox(
         state = state,
         enableDismissFromStartToEnd = false,
         // Once the row has settled, or the finger's own movement would end the way back.
-        onDismiss = {
-            onEnd()
-            scope.launch { state.reset() }
-        },
+        onDismiss = dismiss,
         modifier = Modifier.semantics {
             customActions = listOf(CustomAccessibilityAction(end) { onEnd(); true })
         },
