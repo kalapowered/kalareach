@@ -34,6 +34,7 @@ import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Machine
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
+import uniffi.kr_wire.SessionState
 
 data class SessionRef(val machine: String, val session: String)
 
@@ -399,7 +400,8 @@ class AppModel(
         val name = Words.name(context.resources, session)
         // A full-screen program waits idle with what isn't saved.
         if (session.isAgent || session.kind == SessionKind.SCREEN) return name
-        if (!session.working) return null
+        // A command that waits for an answer runs as much as one that works.
+        if (!session.working && session.state !is SessionState.NeedsYou) return null
         return session.line.ifEmpty { name }
     }
 

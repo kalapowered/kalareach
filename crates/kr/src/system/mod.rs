@@ -54,7 +54,7 @@ pub use terminal::{
 #[cfg(unix)]
 pub use unix::{
     Unshown, alive, append_private, folder_of, forget_typed, line_mode, login_shell, make_private,
-    member, on_its_own, private_folder, program, random, replace, room_for_files, sudo_asks,
+    member, modes, on_its_own, private_folder, program, random, replace, room_for_files, sudo_asks,
     unshown,
 };
 #[cfg(windows)]
@@ -71,6 +71,19 @@ pub use wsl::{
 
 use kr_wire::Os;
 use std::path::PathBuf;
+
+/// How a terminal takes what is typed into it: a whole line at a time or key by key, and whether
+/// it shows it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Modes {
+    pub lines: bool,
+    pub echo: bool,
+}
+
+#[cfg(windows)]
+pub fn modes(_tty: &str) -> Option<Modes> {
+    None
+}
 
 /// Windows doesn't say whether what is typed shows.
 #[cfg(windows)]

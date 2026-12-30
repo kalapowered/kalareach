@@ -62,6 +62,21 @@ pub struct TerminalCard {
     /// A digit that on the screen at hand only moves to its choice: Enter goes in with it, so that
     /// its button does what it says.
     pub confirms: Option<char>,
+    /// What to offer in place of the usual keys, where whoever shows the card knows better.
+    pub offer: Option<Offer>,
+}
+
+pub struct Offer {
+    pub keys: Vec<String>,
+    /// Those of them that are typed as they are written: "y", or "yes".
+    pub typed: Vec<String>,
+    /// With Enter behind them, where the system reads the line.
+    pub enter: bool,
+    /// What a phone pressed goes in at this look. Not at one that only shows what is new, which may
+    /// come before it is known that nothing more was printed.
+    pub answer: bool,
+    /// Part of which picture this is: it goes up when something else has typed.
+    pub stamp: u64,
 }
 
 struct Up {
@@ -72,15 +87,57 @@ struct Up {
     seen: u64,
     /// Only Esc is offered and taken: the rest is for the terminal.
     back_only: bool,
-    /// The picture that the last key of a phone went in on, and when.
-    pressed: Option<(u64, Instant)>,
+    /// The last key of a phone that went in.
+    pressed: Option<Pressed>,
     /// A key that `tapped` has taken in and `look` has not.
     next: Option<Tap>,
 }
 
+struct Pressed {
+    /// The picture that it went in on.
+    on: u64,
+    at: Instant,
+    /// It answers, so that no second key goes in on the same picture, however long that one stays.
+    answers: bool,
+    /// It sends the answer, so that whatever the screen holds next is something else.
+    sends: bool,
+}
+
 impl TerminalCard {
+    /// Whether what is on the screen now is another thing to answer than what the card shows: other
+    /// words, or anything at all after a key that sent an answer.
+    pub fn moved_on(&self, headline: &str, rows: &[String], offer: &Offer) -> bool {
+        self.up.as_ref().is_some_and(|up| {
+            up.headline != headline
+                || up.pressed.as_ref().is_some_and(|pressed| pressed.sends)
+                    && up.seen != of_command(&piece(rows), offer.stamp)
+        })
+    }
+
+    /// Takes it off the phone, as answered.
+    pub fn close(&mut self) {
+        self.since = None;
+        if let Some(up) = self.up.take() {
+            // Not by whom: after a phone's arrow key, the person may have finished at the desk.
+            up.ticket.answered_here("Closed");
+        }
+    }
+
     pub fn up(&self) -> bool {
         self.up.is_some()
+    }
+
+    /// What waits has waited long enough already, so that its card goes up at the next look.
+    pub fn settled(&mut self) {
+        self.since = self.since.or_else(|| Instant::now().checked_sub(WAITS));
+    }
+
+    /// Refuses what a phone pressed before it could have seen what was printed last.
+    pub fn turn_away(&mut self) {
+        let Some(up) = &mut self.up else { return };
+        while let Some(tap) = up.next.take().or_else(|| up.taps.try_recv().ok()) {
+            let _ = tap.done.send(no(Why::NotNow, "The screen changed. Look again."));
+        }
     }
 
     /// Something waits, and its card comes when it has waited a moment.
@@ -116,23 +173,31 @@ impl TerminalCard {
         cut: bool,
     ) {
         let Some(headline) = waits else {
-            self.since = None;
-            if let Some(up) = self.up.take() {
-                // Not by whom: after a phone's arrow key, the person may have finished at the desk.
-                up.ticket.answered_here("Closed");
-            }
+            self.close();
             return;
         };
         let since = *self.since.get_or_insert_with(Instant::now);
         let rows = piece(rows);
-        let seen = picture(&rows);
+        let offer = self.offer.as_ref();
+        let seen = match offer {
+            Some(offer) => of_command(&rows, offer.stamp),
+            None => picture(&rows),
+        };
         let back_only = cut || buys(&rows);
         let shown = |rows: Vec<String>| {
             let text = match headline {
                 "" if back_only => "Answer this one in the terminal.",
                 headline => headline,
             };
-            let keys = if back_only { vec!["esc".to_owned()] } else { keys(&rows) };
+            let keys = match offer {
+                // Only where the program knows of Esc: elsewhere it may be "any key".
+                Some(offer) if back_only => {
+                    offer.keys.iter().filter(|key| *key == "esc").cloned().collect()
+                }
+                _ if back_only => vec!["esc".to_owned()],
+                Some(offer) => offer.keys.clone(),
+                None => keys(&rows),
+            };
             AskWhat::InTerminal { text: text.to_owned(), keys, rows, seen }
         };
         match &mut self.up {
@@ -153,8 +218,16 @@ impl TerminalCard {
                     headline.clone_into(&mut up.headline);
                     up.ticket.show(shown(rows));
                 }
-                while let Some(tap) = up.next.take().or_else(|| up.taps.try_recv().ok()) {
-                    match key_bytes(&tap.key, app_cursor) {
+                while offer.is_none_or(|offer| offer.answer)
+                    && let Some(tap) = up.next.take().or_else(|| up.taps.try_recv().ok())
+                {
+                    let typed = offer.filter(|offer| offer.typed.contains(&tap.key));
+                    let bytes = match typed {
+                        Some(offer) if offer.enter => Some(format!("{}\r", tap.key).into_bytes()),
+                        Some(_) => Some(tap.key.clone().into_bytes()),
+                        None => key_bytes(&tap.key, app_cursor),
+                    };
+                    match bytes {
                         _ if tap.seen != seen => {
                             let text = "The screen changed. Look again.";
                             let _ = tap.done.send(no(Why::NotNow, text));
@@ -167,9 +240,10 @@ impl TerminalCard {
                             let _ = tap.done.send(no(Why::NotNow, text));
                         }
                         Some(_)
-                            if up
-                                .pressed
-                                .is_some_and(|(on, at)| on == seen && at.elapsed() < SHOWS) =>
+                            if up.pressed.as_ref().is_some_and(|pressed| {
+                                pressed.on == seen
+                                    && (pressed.answers || pressed.at.elapsed() < SHOWS)
+                            }) =>
                         {
                             let text = "A key was just pressed. Look again.";
                             let _ = tap.done.send(no(Why::NotNow, text));
@@ -178,7 +252,14 @@ impl TerminalCard {
                             if self.confirms.is_some_and(|digit| tap.key == digit.to_string()) {
                                 bytes.push(b'\r');
                             }
-                            up.pressed = Some((seen, Instant::now()));
+                            let enter = tap.key == "enter" || tap.key == "esc";
+                            up.pressed = Some(Pressed {
+                                on: seen,
+                                at: Instant::now(),
+                                // An agent's dialog may stay on the same picture for its next step.
+                                answers: offer.is_some() && (enter || typed.is_some()),
+                                sends: enter || typed.is_some_and(|offer| offer.enter),
+                            });
                             let cx = cx.clone();
                             tokio::spawn(async move {
                                 let got = match cx.type_to(program, &bytes).await {
@@ -210,10 +291,27 @@ fn piece(rows: &[String]) -> Vec<String> {
     rows.skip_while(String::is_empty).collect()
 }
 
+/// Which picture of a command's screen this is. Two of its questions may differ by a number
+/// alone, so only a spinner's own glyphs are left out, which turn under a question that waits.
+fn of_command(rows: &[String], stamp: u64) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    stamp.hash(&mut hasher);
+    for row in rows {
+        for c in row.chars() {
+            (if spins(c) { '*' } else { c }).hash(&mut hasher);
+        }
+        '\n'.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn spins(c: char) -> bool {
+    matches!(c, '✻' | '✽' | '✶' | '✳' | '✢' | '·' | '\u{2800}'..='\u{28ff}')
+}
+
 /// The same for two screens that differ only in what moves by itself: counts and spinners.
 fn picture(rows: &[String]) -> u64 {
     let mut hasher = DefaultHasher::new();
-    let spins = |c| matches!(c, '✻' | '✽' | '✶' | '✳' | '✢' | '·' | '\u{2800}'..='\u{28ff}');
     for row in rows {
         // A spinner's row counts seconds and tokens. Elsewhere only a time or a share moves by
         // itself: "file-12" and "file-13" are two questions.

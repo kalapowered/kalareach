@@ -4,6 +4,7 @@
 //! the modules that turn that program into a conversation and a palette.
 
 use super::password::{self, Asker, Question};
+use super::waits::{self, Waits};
 use super::{AskTicket, Hub, Queued, attach, ran, stash};
 use crate::agents::aliases::Alias;
 use crate::agents::screen::reopen::{Arrival, Reopen};
@@ -530,6 +531,7 @@ pub(super) struct Task {
     /// The name of the terminal, which says whether what is typed shows.
     tty: String,
     question: Question,
+    waits: Waits,
     /// What the module for this program said that it needs to go on.
     resume: Option<(String, Vec<u8>)>,
     startup: Option<String>,
@@ -630,6 +632,7 @@ impl Task {
             ends_when_left: start.ends_when_left,
             tty: String::new(),
             question: Question::default(),
+            waits: Waits::default(),
             resume,
             startup,
             startup_at,
@@ -666,6 +669,8 @@ impl Task {
             // A question may have been open before this task came, whoever typed before that.
             self.question.over();
             self.question.soon();
+            // As may another question, with nothing new printed.
+            self.waits.printed();
         }
         self.describe();
         loop {
@@ -684,7 +689,8 @@ impl Task {
                     }
                     Some(News::Size(size)) => self.resized(size),
                     Some(News::Desk(desk)) => self.at_the_desk(desk),
-                    Some(News::Typed(_)) => {}
+                    // What a phone typed by its keyboard.
+                    Some(News::Typed(_)) => self.waits.overtaken(),
                     Some(News::Ended) => break self.cx.hub.ended(&self.cx.session),
                     // The holder is gone without a word, for example because the computer stops.
                     None => break self.cx.hub.lost(&self.cx.session),
@@ -709,6 +715,8 @@ impl Task {
                     self.unmarked();
                 }
                 () = at(self.question.look) => self.look_for_question().await,
+                () = at(self.waits.look) => self.look_for_ask(false),
+                () = self.waits.tapped() => self.answer_ask().await,
                 () = at(self.recheck) => self.recheck().await,
                 () = at(self.save) => self.save().await,
                 () = at(self.leave) => self.leave().await,
@@ -747,6 +755,7 @@ impl Task {
         self.view.dark(self.cx.hub.dark());
         let marks = self.view.output(bytes);
         self.question.printed(bytes);
+        self.waits.printed();
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.
         self.shell.under(self.is_agent());
@@ -860,10 +869,11 @@ impl Task {
                     self.arriving = None;
                     self.asked_no_more();
                     self.early = false;
+                    let asked = self.waits.command_over();
                     if let Some(command) = self.command.take() {
                         // A person may have been answering what it asked. An answer that comes
                         // late mustn't reach the shell, which would run it.
-                        if command.since.elapsed() >= ANSWERING {
+                        if asked || command.since.elapsed() >= ANSWERING {
                             self.number += 1;
                             self.describe();
                         }
@@ -979,6 +989,7 @@ impl Task {
         self.desk = desk;
         if typed {
             self.answered_here();
+            self.waits.overtaken();
         }
         // A window that was asked for and came after the session had started is that window all
         // the same: closing it is closing a window.
@@ -1073,9 +1084,43 @@ impl Task {
     /// A password question began or ended: the session waits for the person, or goes on.
     fn tell_question(&mut self) {
         let open = self.question.open();
+        if open.is_some() {
+            // A password has a line of its own on a phone, in place of any card.
+            self.look_for_ask(false);
+        }
         self.shell.asks(&self.cx, open.is_some(), self.over.is_none());
         self.cx.hub.update(&self.cx.session, |live| live.password = open);
         self.changed();
+    }
+
+    /// Looks whether a program that runs has asked something and waits, and says so on a card.
+    /// `answer`: what a phone pressed on the card goes in.
+    fn look_for_ask(&mut self, answer: bool) {
+        // Without marks, a program in front is all that we know of work going on. An agent's own
+        // module says what it asks, and the password line what is not to be shown.
+        let runs = if self.marked { self.command.is_some() } else { self.program.is_some() };
+        let may =
+            runs && !self.is_agent() && !self.view.full_screen() && self.question.open().is_none();
+        let shell = shell_name();
+        let (pid, name) = match &self.program {
+            Some(program) => (program.pid, program.name.as_str()),
+            None => (self.shell_pid, shell.as_str()),
+        };
+        let front = may.then(|| waits::Front { pid, name, tty: &self.tty });
+        self.waits.look(&self.cx, &self.view, front, answer);
+        self.shell.waits(&self.cx, self.waits.up(), self.over.is_none());
+    }
+
+    /// A phone pressed a key on the card, having read the screen as it was. With more printed
+    /// since, that may be another question, or the shell's prompt.
+    async fn answer_ask(&mut self) {
+        match self.cx.hold.info().await {
+            Ok(info) if info.next <= self.view.offset() => {
+                self.look_for_ask(true);
+                self.waits.typed();
+            }
+            _ => self.waits.turn_away(),
+        }
     }
 
     /// Types what a phone sent for a password question, into the program that asked and no other.
@@ -1267,6 +1312,7 @@ impl Task {
         }
         self.full_screen = full_screen;
         self.question.soon();
+        self.waits.printed();
         let had = self.over.is_some();
         // The same program may get a new module, as when it takes the whole screen.
         let untyped = match &mut self.over {
@@ -1601,6 +1647,19 @@ impl Task {
             let why = "Codex is still starting. Send this again in a moment.";
             let _ = done.send(agents::no(Why::NotNow, why));
             return;
+        }
+        // With a card up, words for the program may be meant for the question on it. With more
+        // printed since, that one may be gone, and the shell behind it would run them.
+        if !stops_line
+            && self.waits.up()
+            && self.cx.hold.info().await.is_ok_and(|info| info.next > self.view.offset())
+        {
+            let text = "Nothing was sent: something new was printed. Look, then send it again.";
+            let _ = done.send(agents::no(Why::NotNow, text));
+            return;
+        }
+        if matches!(act, Act::Say { .. } | Act::Run { .. } | Act::Press { .. }) {
+            self.waits.overtaken();
         }
         // Words for the conversation are kept there, and these might be the password: an app from
         // before the password line sends it this way, and so does one that hasn't heard of the

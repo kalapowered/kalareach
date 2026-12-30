@@ -164,12 +164,8 @@ pub enum Unshown {
     Keys,
 }
 
-/// Whether the terminal keeps what is typed until a line ends. A look that fails counts as yes.
-pub fn line_mode(tty: &str) -> bool {
-    modes(tty).is_none_or(|now| now.c_lflag & libc::ICANON != 0)
-}
-
-fn modes(tty: &str) -> Option<libc::termios> {
+/// What the terminal is set to now. None when it can't be asked.
+fn set_to(tty: &str) -> Option<libc::termios> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK);
     let line = options.open(tty).ok()?;
@@ -178,9 +174,20 @@ fn modes(tty: &str) -> Option<libc::termios> {
     (unsafe { libc::tcgetattr(line.as_raw_fd(), &mut now) } == 0).then_some(now)
 }
 
+pub fn modes(tty: &str) -> Option<super::Modes> {
+    let now = set_to(tty)?;
+    let on = |bit| now.c_lflag & bit != 0;
+    Some(super::Modes { lines: on(libc::ICANON), echo: on(libc::ECHO) })
+}
+
+/// Whether the terminal keeps what is typed until a line ends. A look that fails counts as yes.
+pub fn line_mode(tty: &str) -> bool {
+    modes(tty).is_none_or(|now| now.lines)
+}
+
 /// None while what is typed shows, and for a program that takes the keys raw.
 pub fn unshown(tty: &str) -> Option<Unshown> {
-    let now = modes(tty)?;
+    let now = set_to(tty)?;
     if now.c_lflag & libc::ECHO != 0 {
         return None;
     }

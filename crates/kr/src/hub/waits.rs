@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Whether the program in front waits for an answer, and the card that a phone gets for it: the
+//! question, the screen, and what to press.
+
+use crate::agents::terminal_card::{Offer, TerminalCard};
+use crate::hub::Cx;
+use crate::system;
+use crate::term::{Seen, View, asked};
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// Output has stopped this long before what is on the screen counts as a question.
+const STILL: Duration = Duration::from_millis(1200);
+/// Longer where only a ":" says so: a line of a log or a script stops like that for a moment too.
+const UNSURE: Duration = Duration::from_secs(5);
+/// While the card is up, how soon the screen is looked at after new output.
+const AGAIN: Duration = Duration::from_millis(300);
+
+pub struct Waits {
+    card: TerminalCard,
+    /// When to look at the screen.
+    pub look: Option<Instant>,
+    /// A card was up since the last command ended.
+    carded: bool,
+    printed: Instant,
+    typed: Option<Instant>,
+    /// Goes up with what was typed by another way than the card, so that a button tapped before
+    /// that isn't taken after it.
+    stamp: u64,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        let (card, look, typed) = (TerminalCard::default(), None, None);
+        Self { card, look, carded: false, printed: Instant::now(), typed, stamp: 0 }
+    }
+}
+
+/// Who may be asking.
+pub struct Front<'a> {
+    pub pid: u32,
+    pub name: &'a str,
+    pub tty: &'a str,
+}
+
+impl Waits {
+    /// Something was printed, or there is another reason to look again.
+    pub fn printed(&mut self) {
+        self.printed = Instant::now();
+        if self.card.up() {
+            // More output doesn't put it off, so that a card goes also under a spinner.
+            self.look.get_or_insert(self.printed + AGAIN);
+        } else {
+            self.look = Some(self.printed + STILL);
+        }
+    }
+
+    /// Something was typed, at the desk or by a phone.
+    pub fn typed(&mut self) {
+        self.typed = Some(Instant::now());
+    }
+
+    /// Something else than a button of the card was typed.
+    pub fn overtaken(&mut self) {
+        self.typed();
+        self.stamp += 1;
+        if self.card.up() {
+            self.look.get_or_insert(Instant::now() + AGAIN);
+        }
+    }
+
+    pub fn up(&self) -> bool {
+        self.card.up()
+    }
+
+    /// Returns when a phone has pressed a key on the card.
+    pub async fn tapped(&mut self) {
+        self.card.tapped().await;
+    }
+
+    pub fn turn_away(&mut self) {
+        self.card.turn_away();
+    }
+
+    /// The command that may have asked has ended. True if it had asked something.
+    pub fn command_over(&mut self) -> bool {
+        self.card.withdraw();
+        std::mem::take(&mut self.carded)
+    }
+
+    /// Looks at the screen, and puts up, changes or takes away the card. `front` is None while
+    /// nothing runs that could ask. `answer`: what a phone pressed goes in now.
+    pub fn look(&mut self, cx: &Cx, view: &View, front: Option<Front<'_>>, answer: bool) {
+        self.look = None;
+        if front.is_none() && !self.card.up() {
+            return;
+        }
+        let rows = view.text_rows();
+        let (row, column) = view.cursor();
+        let found = front.as_ref().and_then(|front| {
+            asked(&Seen {
+                rows: &rows,
+                wraps: &view.wraps(),
+                cols: view.cols(),
+                cursor: (row.into(), column.into()),
+                end: view.row_end(row).into(),
+                cursor_shown: view.cursor_shown(),
+                reads_lines: view.reads_lines(),
+                modes: system::modes(front.tty),
+            })
+        });
+        // A line above the cursor that a key was typed at, with nothing printed since, is a line
+        // that somebody has answered.
+        let found = found
+            .filter(|asked| !asked.above || self.typed.is_none_or(|typed| self.printed > typed));
+        let (pid, name) = front.map_or((0, ""), |front| (front.pid, front.name));
+        // Some programs rename themselves to nothing that reads as a name.
+        let name = if name.is_empty() { "Terminal" } else { name };
+        let (text, offer) = match found {
+            Some(asked) => {
+                let now = Instant::now();
+                if asked.unsure && !self.card.up() && now < self.printed + UNSURE {
+                    self.look = Some(self.printed + UNSURE);
+                    return;
+                }
+                let offer = Offer {
+                    keys: asked.keys,
+                    typed: asked.typed,
+                    enter: asked.enter,
+                    answer,
+                    stamp: self.stamp,
+                };
+                // Another question gets another card, so that a phone hears of it, and only once
+                // it has stood still: it must not appear under a finger.
+                if self.card.moved_on(&asked.text, &rows, &offer) {
+                    self.card.close();
+                    self.look = Some(now + STILL);
+                    return;
+                }
+                // The output has stopped already, which is what a card waits for.
+                self.card.settled();
+                (Some(asked.text), Some(offer))
+            }
+            None => (None, None),
+        };
+        self.card.offer = offer;
+        self.card.look(cx, &rows, (view.app_cursor(), pid), name, text.as_deref(), false);
+        self.carded |= self.card.up();
+    }
+}

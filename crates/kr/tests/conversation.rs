@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! What a phone sees of a real shell: an item for each command and nothing else, full screens as
-//! text, nano, a REPL, web apps and files. It runs with the login shell of the account, so that zsh,
+//! text, nano, a REPL, web apps, files and questions. It runs with the login shell of the account, so that zsh,
 //! bash and fish can each be tried. `KR_CLOCK_SECS` sets how long the prompt's clock runs.
 
 #![cfg(unix)]
@@ -12,7 +12,8 @@ mod machine;
 
 use kr_core::*;
 use kr_wire::{
-    Item, RunState, ScreenText, Session, SessionKind, SessionState, TermSize, What, When,
+    Answer, AskWhat, Item, RunState, ScreenText, Session, SessionKind, SessionState, TermSize,
+    What, When,
 };
 use machine::{Machine, SOON};
 use std::collections::{BTreeMap, HashMap};
@@ -1257,4 +1258,133 @@ async fn pico_is_started_again_for_a_second_file() {
     for file in [&second_at, &third_at, &fourth_at] {
         let _ = std::fs::remove_file(file);
     }
+}
+
+/// A list that is moved in with the cursor out of sight, as `gh` and `npm create` draw one.
+const PICK: &str = r#"
+import os, termios, tty
+before = termios.tcgetattr(0)
+tty.setraw(0)
+os.write(1, b"\x1b[?25l? Pick a colour\r\n> red\r\n  green\r\n")
+key = os.read(0, 8)
+termios.tcsetattr(0, termios.TCSADRAIN, before)
+os.write(1, b"\x1b[?25hgot " + key.hex().encode() + b"\r\n")
+"#;
+
+/// Takes its keys one at a time, says nothing about them until it is stopped, and then says which.
+const QUIET: &str = r#"
+import os, tty
+tty.setcbreak(0)
+os.write(1, b"Go on? [y/N] ")
+got = b""
+try:
+    while True:
+        got += os.read(0, 8)
+except KeyboardInterrupt:
+    os.write(1, b"\r\ngot " + got.hex().encode() + b".\r\n")
+"#;
+
+/// What a card for something asked in the terminal holds.
+struct Card {
+    ask: String,
+    text: String,
+    keys: Vec<String>,
+    seen: u64,
+}
+
+impl Shell {
+    fn card(&self) -> Option<Card> {
+        let cards = self.phone.cards.lock().unwrap();
+        let asks = cards.iter().flat_map(|card| &card.asks);
+        asks.filter(|ask| ask.session == self.session).find_map(|ask| match &ask.what {
+            AskWhat::InTerminal { text, keys, seen, .. } => {
+                let (ask, text, keys) = (ask.id.clone(), text.clone(), keys.clone());
+                Some(Card { ask, text, keys, seen: *seen })
+            }
+            _ => None,
+        })
+    }
+
+    async fn carded(&self, text: &str) -> Card {
+        wait(text, || self.card().filter(|card| card.text == text)).await
+    }
+
+    /// At the prompt again after the command of this line, as the phone hears it, with no card.
+    async fn over(&self, line: &str) {
+        // A long line is cut short there.
+        let start = &line[..line.len().min(20)];
+        wait(&format!("{line} over"), || {
+            let now = self.now();
+            (now.state == SessionState::Idle && now.detail.starts_with(start)).then_some(())
+        })
+        .await;
+        wait("no card", || self.card().is_none().then_some(())).await;
+    }
+
+    async fn tap(&self, card: &Card, key: &str) {
+        let answer = Answer::Key { key: key.to_owned(), seen: card.seen };
+        let tap = self.core.answer(self.machine.clone(), card.ask.clone(), answer);
+        tap.await.expect(key);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_in_the_line_is_put_in_front_of_the_person() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+
+    // A question in a line: the card says it, with what to press, and the session needs the person.
+    let line = r#"bash -c 'read -p "Delete it? [y/N] " a; echo got-$a'"#;
+    shell.say(line, Vec::new());
+    let card = shell.carded("Delete it? [y/N]").await;
+    assert_eq!(card.keys, ["y", "n", "enter"]);
+    wait("needs you", || {
+        let needs = matches!(shell.now().state, SessionState::NeedsYou { .. });
+        (needs && shell.now().line == "Delete it? [y/N]").then_some(())
+    })
+    .await;
+    shell.tap(&card, "y").await;
+    let done = shell.done(line).await;
+    assert!(done.output.trim_end().ends_with("got-y"), "{}", done.output);
+    shell.over(line).await;
+
+    // Where one key is read, no Enter goes with it: that would answer the next question, which
+    // gets a card of its own.
+    let line = r#"bash -c 'read -rsn1 -p "Build it? [y/N] " a; echo; read -p "Name it: " b; echo got-$a-$b'"#;
+    shell.say(line, Vec::new());
+    let card = shell.carded("Build it? [y/N]").await;
+    shell.tap(&card, "y").await;
+    let next = shell.carded("Name it:").await;
+    assert_ne!(next.ask, card.ask);
+    shell.say("kala", Vec::new());
+    let done = shell.done(line).await;
+    assert!(done.output.trim_end().ends_with("got-y-kala"), "{}", done.output);
+    shell.over(line).await;
+
+    // A menu is moved in with the arrows.
+    std::fs::write(machine.home.join("work/pick.py"), PICK).unwrap();
+    shell.say("python3 pick.py", Vec::new());
+    let card = shell.carded("Pick a colour").await;
+    assert_eq!(card.keys, ["up", "down", "left", "right", "enter", "esc"]);
+    shell.tap(&card, "down").await;
+    let done = shell.done("python3 pick.py").await;
+    assert!(done.output.trim_end().ends_with("got 1b5b42"), "{}", done.output);
+    shell.over("python3 pick.py").await;
+
+    // A key that answers goes in once, however long the program says nothing about it. Meanwhile
+    // the command waits, which is when an app has no Stop button of its own.
+    std::fs::write(machine.home.join("work/quiet.py"), QUIET).unwrap();
+    shell.say("python3 quiet.py", Vec::new());
+    let card = shell.carded("Go on? [y/N]").await;
+    shell.tap(&card, "y").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let again = Answer::Key { key: "y".to_owned(), seen: card.seen };
+    let again = shell.core.answer(shell.machine.clone(), card.ask.clone(), again).await;
+    assert!(again.is_err(), "the same key went in twice");
+    shell.button("shell/stop", None).await;
+    let done = shell.done("python3 quiet.py").await;
+    assert!(done.output.contains("got 79."), "{}", done.output);
+    shell.over("python3 quiet.py").await;
 }

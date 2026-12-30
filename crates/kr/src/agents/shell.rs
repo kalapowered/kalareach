@@ -271,6 +271,18 @@ impl Shell {
         }
     }
 
+    /// Something is asked in the line, or no longer is: a command that waits can be stopped by a
+    /// button, as apps show their own only while one works.
+    pub fn waits(&mut self, cx: &Cx, waits: bool, alone: bool) {
+        if let Some(run) = &self.run
+            && run.waits(cx, &self.links, waits)
+            // A program in front that has buttons of its own keeps them.
+            && alone
+        {
+            cx.commands(self.palette(cx));
+        }
+    }
+
     /// A password is asked for, so the running command waits.
     pub fn asks(&mut self, cx: &Cx, asks: bool, alone: bool) {
         if let Some(run) = &self.run {
@@ -337,7 +349,7 @@ impl Shell {
             command.folder = Some(self.folder.clone());
         }
         self.run = Some(run::Run::start(cx, &self.links, command));
-        cx.commands(palette::running());
+        cx.commands(palette::running(false));
     }
 
     fn end(&mut self, cx: &Cx, exit: Option<i32>) {
@@ -396,7 +408,10 @@ impl Shell {
         if self.live.is_some() {
             agents::numbered(screen::keys_palette())
         } else if let Some(run) = &self.run {
-            if run.asking() { palette::asking() } else { palette::running() }
+            match (run.asking(), run.waiting()) {
+                (true, _) => palette::asking(),
+                (false, waits) => palette::running(waits),
+            }
         } else {
             let folders = (&self.folders, self.folder.as_str());
             palette::prompt(&cx.apps(), self.aliases_now(), &self.history, folders)

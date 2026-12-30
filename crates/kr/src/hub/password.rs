@@ -119,6 +119,8 @@ pub fn prompt(view: &View) -> Option<String> {
     let words = above.to_lowercase();
     words
         .split(|c: char| !c.is_alphanumeric())
-        .any(|word| matches!(word, "password" | "passphrase" | "passcode" | "pin"))
+        .any(|word| {
+            matches!(word, "password" | "passphrase" | "passcode" | "pin" | "token" | "secret")
+        })
         .then(|| above.to_owned())
 }

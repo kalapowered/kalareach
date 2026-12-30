@@ -524,6 +524,11 @@ impl View {
         draw::row(self.emulator.term.grid(), i32::from(row.min(self.size.rows - 1)))
     }
 
+    /// How many columns the screen has.
+    pub fn cols(&self) -> usize {
+        self.size.cols.into()
+    }
+
     /// Row and column, from zero.
     pub fn cursor(&self) -> (u16, u16) {
         let point = self.emulator.term.grid().cursor.point;

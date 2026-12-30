@@ -20,7 +20,7 @@ pub mod made;
 pub mod opencode;
 pub mod screen;
 mod shell;
-mod terminal_card;
+pub(crate) mod terminal_card;
 mod typing;
 pub mod which;
 
@@ -98,6 +98,13 @@ impl Front {
     pub fn unmarked(&mut self, cx: &Cx, view: &View) {
         if let Front::Shell(shell) = self {
             shell.unmarked(cx, view);
+        }
+    }
+
+    /// The running command has asked something in the line, or no longer does.
+    pub fn waits(&mut self, cx: &Cx, waits: bool, alone: bool) {
+        if let Front::Shell(shell) = self {
+            shell.waits(cx, waits, alone);
         }
     }
 

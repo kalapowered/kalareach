@@ -48,9 +48,10 @@ pub fn prompt(
     agents::numbered(all)
 }
 
-/// While a command runs: the app has its own button to stop it.
-pub fn running() -> Vec<PaletteCommand> {
-    agents::numbered(vec![
+/// While a command runs. The app has its own button to stop it, except while the command `waits`
+/// for an answer.
+pub fn running(waits: bool) -> Vec<PaletteCommand> {
+    let mut all = vec![
         // A question with a menu, as `npm create` asks, is answered with the arrows.
         button("shell/up", "Up", "↑", ""),
         button("shell/down", "Down", "↓", ""),
@@ -59,7 +60,11 @@ pub fn running() -> Vec<PaletteCommand> {
         button("shell/no", "n", "n", ""),
         button("shell/tab", "Tab", "⇥", ""),
         button("shell/escape", "Esc", "Esc", ""),
-    ])
+    ];
+    if waits {
+        all.push(button("shell/stop", "Stop", "^C", "stop"));
+    }
+    agents::numbered(all)
 }
 
 /// While a command asks for a password, where Enter, y and n would be words for it. An app that has

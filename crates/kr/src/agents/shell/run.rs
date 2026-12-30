@@ -95,6 +95,8 @@ pub struct Command {
     pub interactive: bool,
     /// A password is asked for now.
     asks: bool,
+    /// Something is asked in the line now, and a card shows it.
+    waits: bool,
     pub output: Output,
     /// What still comes is the shell's own.
     over: bool,
@@ -118,6 +120,7 @@ impl Command {
             dropped: false,
             interactive: false,
             asks: false,
+            waits: false,
             output,
             over: false,
             preview: None,
@@ -158,7 +161,7 @@ impl Command {
         }
         // A program that took the keyboard runs, but nobody waits for it: it waits.
         let state = match self.state {
-            RunState::Running if self.interactive || self.asks => RunState::Open,
+            RunState::Running if self.interactive || self.asks || self.waits => RunState::Open,
             state => state,
         };
         cx.put(
@@ -232,6 +235,20 @@ impl Run {
         if std::mem::replace(&mut command.asks, asks) != asks {
             command.put(cx, links);
         }
+    }
+
+    /// True if this is news.
+    pub fn waits(&self, cx: &Cx, links: &Links, waits: bool) -> bool {
+        let mut command = self.command();
+        let news = std::mem::replace(&mut command.waits, waits) != waits;
+        if news {
+            command.put(cx, links);
+        }
+        news
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.command().waits
     }
 
     pub fn asking(&self) -> bool {
