@@ -106,7 +106,7 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
             return
         }
         let card = Shown(id: UUID(), card: CardView(
-            whole: whole, waits: !fromTheStart, wide: view.bounds.width, most: most, fits: room >= most,
+            whole: whole, waits: !fromTheStart, wide: view.bounds.width, most: most, fits: fits,
             seen: { [weak self] in self?.offer() },
             tall: { [weak self] height in self?.fit(height) }))
         if let host {
@@ -131,8 +131,12 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
 
     private var screen: CGFloat { view.window?.screen.bounds.height ?? 800 }
 
-    /// The most that the card takes: what is left, but enough to read in and not nearly all.
-    private var most: CGFloat { min(max(room, screen * 0.25), screen * 0.4).rounded(.down) }
+    /// Whether that is enough to read in.
+    private var fits: Bool { room >= screen * 0.25 }
+
+    /// The most that the card takes: what is left, but not nearly all. With large text the system scrolls
+    /// its own words away, and there is room.
+    private var most: CGFloat { (fits ? min(room, screen * 0.4) : screen * 0.4).rounded(.down) }
 
     /// What the system's words and buttons take, by the sizes of the system's own text. A little too much
     /// rather than too little.

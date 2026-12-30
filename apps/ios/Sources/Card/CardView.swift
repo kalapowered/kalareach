@@ -165,6 +165,8 @@ struct CardView: View {
     private func more(_ text: String) -> some View {
         Text(text)
             .font(Type.noteStrong)
+            // It lies over the words, so it doesn't grow with them for ever.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .foregroundStyle(.amberText)
             .padding(.horizontal, Space.s)
             .padding(.vertical, 6)
