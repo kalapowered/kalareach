@@ -10,7 +10,8 @@ use crate::agents::{self, NAME_THE_FILE, quoter, unnamed};
 use crate::hold;
 use crate::hub::{Cx, Done, Mail, Queued, now};
 use crate::link::file_ref;
-use kr_wire::{Got, What, Why};
+use kr_wire::{What, Why};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::pin::pin;
 use std::time::Duration;
@@ -38,11 +39,14 @@ const BUSY: &str = "Not sent: what runs now didn't read your message. Write it a
                     that program. Tap Send, and it is typed as a command when this one is over.";
 const MAY_HAVE: &str = "Your message may have gone in as the answer to a password question. Tap Send \
                         if it is still to run when this command is over.";
+const CUT_OFF: &str = "Your message may have gone in already: KalaReach was stopped at that moment. Tap Send \
+                       if it is still to run when this command is over.";
 /// A prompt whose editor never says that it reads, as where a start file writes over the mark, is
 /// taken to read by then.
 const LATE_EDITOR: Duration = Duration::from_millis(1500);
 
-struct Line {
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Line {
     id: String,
     text: String,
     files: Vec<String>,
@@ -118,6 +122,8 @@ pub struct Waiting {
     /// When the prompt was drawn, until a line is typed there or a command runs.
     pub prompted: Option<Instant>,
     count: u32,
+    /// Who said the lines that aren't saved yet.
+    unsaved: Vec<Done>,
 }
 
 impl Waiting {
@@ -169,7 +175,7 @@ impl Shell {
             files: files.to_vec(),
         };
         // Whoever sent it need not wait for the program: Stop must not queue up behind this.
-        let _ = done.send(Got::Done);
+        self.waiting.unsaved.push(done);
         let free = self.waiting.offered.is_none();
         let behind = !cx.queued(SHELL_LINES).is_empty();
         let listens = |reader: &Reader| self.waiting.listens(*reader) && reader.takes(text, behind);
@@ -337,6 +343,24 @@ impl Shell {
         } else if self.waiting.read == Some(offered.reader.front) {
             keep_from(cx, id, BUSY);
         }
+    }
+
+    /// Who hears that a line has arrived as soon as it is saved. A main process that is killed
+    /// after that leaves it to the next one.
+    pub fn unsaved(&mut self) -> Vec<Done> {
+        std::mem::take(&mut self.waiting.unsaved)
+    }
+
+    /// The line that a program is being offered, while nothing in the conversation shows it.
+    pub(super) fn unseen(&self) -> Option<Line> {
+        let offered = self.waiting.offered.as_ref()?;
+        (!offered.shown).then(|| offered.line.clone())
+    }
+
+    /// An earlier main process was killed while it offered this line.
+    pub(super) fn cut_off(&self, cx: &Cx, line: &Line) {
+        show(cx, line);
+        keep_from(cx, &line.id, CUT_OFF);
     }
 
     /// The line that a program is being offered right now.

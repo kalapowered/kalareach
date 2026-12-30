@@ -72,6 +72,14 @@ impl Machine {
         self.socket();
     }
 
+    /// Ends it as a crash does, without a word, and starts the next one.
+    #[allow(dead_code, reason = "only the conversation tests use it")]
+    pub fn kill(&mut self) {
+        self.main.kill().unwrap();
+        self.main.wait().unwrap();
+        self.turn_on();
+    }
+
     /// Does `between` while no main process runs.
     pub fn restart_after(&mut self, between: impl FnOnce(&Path)) {
         self.stop();

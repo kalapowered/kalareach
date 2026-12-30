@@ -105,6 +105,7 @@ struct Stash {
     #[serde(default)]
     aliases: Vec<Alias>,
     run: Option<Saved>,
+    offered: Option<waiting::Line>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -762,6 +763,7 @@ impl Shell {
             folders: self.folders.clone(),
             aliases: self.own_aliases().cloned().unwrap_or_default(),
             run,
+            offered: self.unseen(),
         })
         .ok()
     }
@@ -782,6 +784,9 @@ impl Shell {
         self.folders = stash.folders;
         // Not offered for new sessions: another session may have handed over newer ones since.
         self.aliases.insert(String::new(), stash.aliases);
+        if let Some(line) = stash.offered {
+            self.cut_off(cx, &line);
+        }
         let Some(saved) = stash.run else { return };
         let mut output = run::Output::new(saved.cols);
         output.raw = BASE64.decode(saved.raw.as_bytes()).unwrap_or_default();

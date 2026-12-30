@@ -3159,6 +3159,41 @@ async fn a_stop_that_comes_too_late_holds_what_waits() {
     assert!(!machine.home.join("work/three").exists(), "a held line ran");
 }
 
+/// The main process is killed just after a phone has heard that its lines arrived. The next one has
+/// them, and only the person sends them.
+#[tokio::test(flavor = "multi_thread")]
+async fn lines_that_wait_outlive_the_main_process() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run("echo zero").await;
+    let work = machine.home.join("work");
+    // One alone is still being offered to the program then, and has no row yet.
+    for (name, lines) in [("one", vec!["touch one"]), ("two", vec!["cd ..", "touch work/two"])] {
+        shell.start_program("sleep 9").await;
+        for line in &lines {
+            shell.say(line, Vec::new());
+            wait("it arrived", || shell.core.unconfirmed().is_empty().then_some(())).await;
+        }
+        // A row can be here a moment before the machine's word for it.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        machine.kill();
+        let mut held = Vec::new();
+        for line in &lines {
+            held.push(wait("held", || shell.waits(line).filter(|row| row.2)).await.0);
+        }
+        shell.back().await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!work.join(name).exists(), "a line ran by itself");
+        for (line, id) in lines.iter().zip(&held) {
+            shell.row("held/send", id).await;
+            assert_eq!(shell.done(line).await.state, RunState::Good);
+        }
+        assert!(work.join(name).exists(), "it didn't run");
+    }
+}
+
 /// A message of two lines comes while a loop of the shell's own runs, which ends a moment later.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_lines_that_come_as_a_loop_ends_run_once() {

@@ -833,6 +833,7 @@ impl Task {
         self.shell.hold_waiting(&self.cx);
         self.describe();
         loop {
+            self.keep_said().await;
             self.stopped();
             self.type_waiting().await;
             let (answers_by, types_at) = match &self.shell {
@@ -1893,6 +1894,19 @@ impl Task {
             live.program = program;
         });
         self.cx.kind(kind);
+    }
+
+    /// Whoever said a line that waits hears so once a killed main process can't lose it any more.
+    async fn keep_said(&mut self) {
+        let Front::Shell(shell) = &mut self.shell else { return };
+        let said = shell.unsaved();
+        if said.is_empty() {
+            return;
+        }
+        self.save().await;
+        for done in said {
+            let _ = done.send(Got::Done);
+        }
     }
 
     /// Leaves what the next main process needs with the session.
