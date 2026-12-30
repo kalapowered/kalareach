@@ -197,7 +197,9 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
                     progress = progress,
                     onCode = { text ->
                         // While it says why it stopped, the picture that stays in front isn't tried again.
-                        if (progress.problem == null && clean(text).length == LENGTH && job?.isActive != true) pair(text)
+                        // Nor after "Type the code instead": the camera sees one more before it is gone,
+                        // and why that one failed would stand under the empty places.
+                        if (camera && progress.problem == null && clean(text).length == LENGTH && job?.isActive != true) pair(text)
                     },
                     typeInstead = {
                         camera = false
