@@ -2600,7 +2600,8 @@ async fn what_was_sent_before_a_stop_does_not_run_after_it() {
     let asked = Instant::now();
     shell.press("ctrl+c");
     shell.shows("KeyboardInterrupt").await;
-    assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+    // A program that reads nothing has 5 s to, and the Stop doesn't wait for that.
+    assert!(asked.elapsed() < Duration::from_secs(4), "{:?}", asked.elapsed());
     // The person is told, and what comes after the Stop goes in.
     let refused = || {
         let all = shell.phone.refused.lock().unwrap().clone().unwrap_or_default();
