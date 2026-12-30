@@ -14,6 +14,8 @@ struct Arrows: View {
     var wide = false
 
     @State private var holds = 0
+    /// The arrow that the latest finger is on.
+    @State private var holding: TerminalController.Arrow?
     @State private var repeating: Task<Void, Never>?
     @State private var sent = false
     @State private var dragged: CGSize?
@@ -47,7 +49,7 @@ struct Arrows: View {
         .buttonStyle(PressStyle(scale: 0.92))
         .gesture(Hold(
             began: { _ in begin(direction) },
-            moved: { move($1) },
+            moved: { move(direction, $1) },
             ended: { end(direction, lifted: $0) }))
         .accessibilityLabel(name)
         .accessibilityIdentifier("arrow-\(name.lowercased())")
@@ -55,6 +57,7 @@ struct Arrows: View {
 
     private func begin(_ direction: TerminalController.Arrow) {
         held = true
+        holding = direction
         holds += 1
         sent = false
         dragged = nil
@@ -71,7 +74,8 @@ struct Arrows: View {
     }
 
     /// One step for every 14 points across and every 28 up or down.
-    private func move(_ by: CGSize) {
+    private func move(_ direction: TerminalController.Arrow, _ by: CGSize) {
+        guard holding == direction else { return }
         if dragged == nil {
             guard hypot(by.width, by.height) > 6 else { return }
             repeating?.cancel()
@@ -92,6 +96,8 @@ struct Arrows: View {
     }
 
     private func end(_ direction: TerminalController.Arrow, lifted: Bool) {
+        // A finger that another one took over from has nothing more to say.
+        guard holding == direction else { return }
         repeating?.cancel()
         // Lifted before anything repeated: that was a slow tap.
         if lifted, !sent, dragged == nil { press(direction) }
