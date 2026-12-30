@@ -16,7 +16,7 @@ mod console;
 
 use console::{Terminal, sessions};
 use kr_hold::{Conn, From, proto::Msg};
-use machine::{Machine, SOON};
+use machine::{Machine, SOON, script};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -308,9 +308,9 @@ fn a_git_bash_window_is_at_rest_from_its_first_prompt_on() {
     let quote = |path: &str| format!("'{}'", path.replace('\\', r"'\\'"));
     let scripts = [
         ("alone.sh", include_str!("../src/shell/scripts/alone.sh")),
-        ("start.bash", include_str!("../../../plugins/bash/scripts/start.bash")),
-        ("join.bash", include_str!("../../../plugins/bash/scripts/join.bash")),
-        ("marks.bash", include_str!("../../../plugins/bash/scripts/marks.bash")),
+        ("start.bash", script("bash", "start.bash")),
+        ("join.bash", script("bash", "join.bash")),
+        ("marks.bash", script("bash", "marks.bash")),
     ];
     for (name, script) in scripts {
         fs::write(root.join("shell").join(name), filled(script, &root, quote)).unwrap();

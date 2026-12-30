@@ -2049,6 +2049,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kr-codex"
+version = "0.1.0"
+dependencies = [
+ "kr-plugin",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "kr-core"
 version = "0.1.0"
 dependencies = [
@@ -2125,6 +2135,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kr-opencode"
+version = "0.1.0"
+dependencies = [
+ "kr-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kr-plugin"
 version = "0.1.0"
 dependencies = [
@@ -2148,9 +2167,12 @@ dependencies = [
 name = "kr-plugins"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "kr-bash",
  "kr-cmd",
+ "kr-codex",
  "kr-fish",
+ "kr-opencode",
  "kr-plugin",
  "kr-powershell",
  "kr-sh",

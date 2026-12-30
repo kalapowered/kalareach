@@ -17,7 +17,7 @@ use kr_wire::{
     Answer, AskOver, AskWhat, Item, RunState, ScreenText, Session, SessionKind, SessionState,
     TermSize, What, When,
 };
-use machine::{Machine, SOON};
+use machine::{Machine, SOON, script};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -444,9 +444,9 @@ fn start_files(home: &Path) {
     std::fs::create_dir_all(home.join(".config/fish")).unwrap();
     let (quoted, kr) = (format!("'{}'", root.display()), format!("'{}/bin/kr'", root.display()));
     let marks = [
-        ("marks.zsh", include_str!("../../../plugins/zsh/scripts/marks.zsh")),
-        ("marks.bash", include_str!("../../../plugins/bash/scripts/marks.bash")),
-        ("marks.fish", include_str!("../../../plugins/fish/scripts/marks.fish")),
+        ("marks.zsh", script("zsh", "marks.zsh")),
+        ("marks.bash", script("bash", "marks.bash")),
+        ("marks.fish", script("fish", "marks.fish")),
     ];
     for (name, script) in marks {
         let hides = "'claude' 'codex' 'opencode' 'PUSHARY_API_KEY='";

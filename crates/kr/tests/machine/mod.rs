@@ -194,6 +194,13 @@ impl Drop for Machine {
     }
 }
 
+/// A script that a shell's plugin brings: "marks.zsh".
+#[allow(dead_code, reason = "only the tests that set up a shell by themselves use it")]
+pub fn script(shell: &str, name: &str) -> &'static str {
+    let mut files = kr_plugins::files(shell).iter();
+    files.find(|(file, _)| file.rsplit('/').next() == Some(name)).expect("the plugin has it").1
+}
+
 /// `kr` in this home, with our own relay and server.
 pub fn kr(home: &Path) -> Command {
     let local = kr_net::testing::local();

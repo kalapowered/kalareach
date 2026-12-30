@@ -19,7 +19,7 @@ mod machine;
 
 use kr_core::*;
 use kr_wire::{Answer, Item, TermSize, What, When};
-use machine::{Machine, read, write};
+use machine::{Machine, read, script, write};
 use serde_json::json;
 use std::collections::HashMap;
 use std::process::Command;
@@ -237,7 +237,7 @@ fn lines(path: &std::path::Path) -> Vec<String> {
 fn shell_marks(machine: &Machine) {
     let home = &machine.home;
     let root = home.join(".kalareach");
-    let marks = include_str!("../../../plugins/bash/scripts/marks.bash")
+    let marks = script("bash", "marks.bash")
         .replace("{root}", &format!("'{}'", root.display()))
         .replace("{kr}", &format!("'{}/bin/kr'", root.display()))
         .replace("{hides}", "'claude' 'PUSHARY_API_KEY='");
