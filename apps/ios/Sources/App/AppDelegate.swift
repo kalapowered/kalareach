@@ -102,7 +102,10 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
             if joined != "nobody" { return [] }
         }
         // A push's words come from outside and could name a number, so none shows over numbers.
-        if case .ready(let model) = launch, model.comparing { return [] }
+        // That everybody was signed out is kept in the list, to be read afterwards.
+        if case .ready(let model) = launch, model.comparing {
+            return info["kr_joined"] != nil ? [.list] : []
+        }
         // What is on screen needs no banner over it. What became of a button always does.
         if info["outcome"] == nil, case .ready(let model) = launch,
            let machine = info["machine"] as? String, let session = info["session"] as? String,

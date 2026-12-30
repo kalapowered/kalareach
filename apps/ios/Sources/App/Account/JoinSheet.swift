@@ -23,19 +23,28 @@ struct JoinSheet: View {
     /// "Not me" was tapped about a new phone, which is still on the account.
     @State private var turnedAway = false
     @State private var problem: String?
+    @State private var removing = false
+    /// Why "That wasn't me" is not finished.
+    @State private var unfinished = ""
 
     /// `signingOut`: "That wasn't me" was tapped and our server has yet to hear of it.
     private enum Answer { case done, notMe, signingOut }
 
     var body: some View {
-        VStack(spacing: Space.l) {
-            content
+        // Large text must not push a button out of reach.
+        GeometryReader { space in
+            ScrollView {
+                VStack(spacing: Space.l) {
+                    content
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 520)
+                .padding(.horizontal, Space.page)
+                .padding(.vertical, Space.l)
+                .frame(maxWidth: .infinity, minHeight: space.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: 520)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, Space.page)
-        .padding(.vertical, Space.l)
         .presentationDetents(detents)
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(Radius.sheet)
@@ -70,9 +79,11 @@ struct JoinSheet: View {
             if case .done = now, !isNewPhone { true } else { false }
         }
         .task(id: step) {
-            guard case .done = step, !isNewPhone else { return }
-            try? await Task.sleep(for: .seconds(2.2))
-            dismiss()
+            guard case .done = step else { return }
+            // On a new phone the closing screen is coming. If the other phone has left meanwhile,
+            // nothing is.
+            guard (try? await Task.sleep(for: .seconds(isNewPhone ? 3 : 2.2))) != nil else { return }
+            if !isNewPhone || (model.account.letIn == nil && answer == nil && !answering) { dismiss() }
         }
         .task(id: answer) {
             guard answer == .done else { return }
@@ -101,6 +112,9 @@ struct JoinSheet: View {
     private var content: some View {
         if let answer {
             answered(answer)
+        } else if answering {
+            title("Signing everybody out")
+            ProgressView().controlSize(.large)
         } else if let letIn {
             closing(letIn)
         } else if case .phone(let device) = request.kind {
@@ -116,7 +130,7 @@ struct JoinSheet: View {
         switch step {
         case nil, .connecting, .pick:
             // The name as it was when this came up, before anything was dialled.
-            title("\(device.name) wants into your account")
+            title("\(device.name) wants to join your account")
             note("It can then open terminals on your computers.")
             if case .pick(let numbers) = step {
                 note("Tap the number it shows.")
@@ -148,6 +162,7 @@ struct JoinSheet: View {
             if turnedAway {
                 if let problem { Text(problem).font(Type.second).foregroundStyle(.danger) }
                 Button("Remove it from your account") { remove(device) }.buttonStyle(.primary)
+                    .disabled(removing)
                     .accessibilityIdentifier("remove-phone")
             } else if again {
                 Button("Try again", action: start).buttonStyle(.primary)
@@ -242,7 +257,6 @@ struct JoinSheet: View {
             Button("That wasn't me", action: reject).buttonStyle(.plainLink)
                 .accessibilityIdentifier("not-me")
         }
-        .disabled(answering)
         .settled()
     }
 
@@ -258,7 +272,7 @@ struct JoinSheet: View {
             Button("Close") { dismiss() }.buttonStyle(.plainLink)
         case .signingOut:
             title("Nothing from that phone is used")
-            note("Everybody is signed out as soon as this phone can reach KalaReach. Change your email password.")
+            note(unfinished)
             Button("Close") { dismiss() }.buttonStyle(.plainLink)
         }
     }
@@ -326,6 +340,7 @@ struct JoinSheet: View {
                 try await model.core.rejectLetIn()
                 answer = .notMe
             } catch {
+                unfinished = Trouble.words(error)
                 answer = .signingOut
             }
             answering = false
@@ -333,6 +348,7 @@ struct JoinSheet: View {
     }
 
     private func remove(_ device: AccountDevice) {
+        removing = true
         problem = nil
         Task {
             do {
@@ -341,6 +357,7 @@ struct JoinSheet: View {
             } catch {
                 problem = Trouble.words(error)
             }
+            removing = false
         }
     }
 
