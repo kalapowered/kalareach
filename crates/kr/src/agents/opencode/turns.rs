@@ -149,7 +149,9 @@ impl Turns {
         let source = &asked["source"];
         let message = source["messageID"].as_str().unwrap_or_default();
         let call = source["id"].as_str().filter(|_| source["type"] == "tool");
-        let item = call.map(|call| format!("{}/ask", items::call_row(message, call)));
+        let has = |id: &str| self.cx.has(id);
+        let row = |call| items::standing(items::call_row(message, call), has);
+        let item = call.map(|call| format!("{}/ask", row(call)));
         self.ask(&asked["id"], session, Shown::Permission(asked.clone()), item);
     }
 

@@ -307,6 +307,15 @@ pub fn call_row(message: &str, call: &str) -> String {
     format!("{message}:{call}")
 }
 
+/// The id that such a row has in this conversation. Up to 0.1.1283 it was the call's own id, and
+/// such a row stays what it is through an update. This can go once nobody updates from there.
+pub fn standing(row: String, has: impl Fn(&str) -> bool) -> String {
+    match row.split_once(':') {
+        Some((_, call)) if !has(&row) && has(call) => call.to_owned(),
+        _ => row,
+    }
+}
+
 fn assistant(id: &str, message: &Value, folder: &str) -> Vec<Shown> {
     let (mut texts, mut thoughts) = (0, 0);
     let mut all = Vec::new();
@@ -381,6 +390,12 @@ mod tests {
         let shown = super::message(&message, "/work");
         let ids: Vec<&str> = shown.iter().map(|shown| shown.id.as_str()).collect();
         assert_eq!(ids, ["msg_1:r0", "msg_1:call_1", "msg_1:call_2", "msg_1:t0"]);
+        // One that an older `kr` put there under the call's id is still that row, and a file of it
+        // too.
+        let there = |id: &str| ["call_1", "call_1:1", "msg_1:t0"].contains(&id);
+        let standing = |id: &str| super::standing(id.to_owned(), there);
+        let ids = ["msg_1:call_1", "msg_1:call_1:1", "msg_1:call_2", "msg_1:t0"].map(standing);
+        assert_eq!(ids, ["call_1", "call_1:1", "msg_1:call_2", "msg_1:t0"]);
         let What::Ran { title, state, output, exit, took, .. } = &shown[1].what else {
             panic!("{:?}", shown[1].what)
         };

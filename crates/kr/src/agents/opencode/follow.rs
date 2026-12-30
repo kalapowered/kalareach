@@ -61,8 +61,8 @@ enum News {
 
 /// A tool call that goes on.
 struct Call {
-    /// The message that made it, which is part of its row's id.
-    message: String,
+    /// The id of its row.
+    row: String,
     name: String,
     input: Value,
     metadata: Value,
@@ -502,7 +502,10 @@ impl Follow {
             if running {
                 self.going_on(message, &mut running_calls);
             }
-            listed.extend(items::message(message, &folder).into_iter().map(|shown| (shown, at)));
+            listed.extend(items::message(message, &folder).into_iter().map(|mut shown| {
+                shown.id = items::standing(shown.id, |id| self.cx.has(id));
+                (shown, at)
+            }));
         }
         // The conversation may be there already, or its newest part: from before a restart or an
         // update. What is older than that and isn't there would be added after the newest, so it
@@ -574,13 +577,13 @@ impl Follow {
 
     /// Keeps what the live events of an unfinished message will add to.
     fn going_on(&mut self, message: &Value, running: &mut HashSet<String>) {
-        let Some(id) = message["id"].as_str() else { return };
+        let Some(message_id) = message["id"].as_str() else { return };
         let mut texts = 0;
         for content in message["content"].as_array().into_iter().flatten() {
             match content["type"].as_str() {
                 Some("text") => {
                     let text = content["text"].as_str().unwrap_or_default().to_owned();
-                    self.texts.insert(items::part(id, 't', texts), text);
+                    self.texts.insert(items::part(message_id, 't', texts), text);
                     texts += 1;
                 }
                 // "streaming" while the model still writes what the call gets.
@@ -594,7 +597,7 @@ impl Follow {
                     running.insert(id.to_owned());
                     // One that we know keeps its start and what reads its output.
                     let call = self.calls.entry(id.to_owned()).or_insert_with(|| Call {
-                        message: message["id"].as_str().unwrap_or_default().to_owned(),
+                        row: items::standing(items::call_row(message_id, id), |id| self.cx.has(id)),
                         name: content["name"].as_str().unwrap_or_default().to_owned(),
                         input: Value::Null,
                         metadata: Value::Null,
@@ -779,7 +782,7 @@ impl Follow {
                 let id = data["id"].as_str().unwrap_or_default();
                 let name = data["name"].as_str().unwrap_or_default().to_owned();
                 let call = Call {
-                    message: message.to_owned(),
+                    row: items::call_row(message, id),
                     name,
                     input: Value::Null,
                     metadata: Value::Null,
@@ -889,9 +892,8 @@ impl Follow {
     fn show(&mut self, id: &str, status: &str, content: &Value, error: &Value) {
         let folder = self.folder();
         let Some(call) = self.calls.get(id) else { return };
-        let row = items::call_row(&call.message, id);
         let tool = Tool {
-            id: &row,
+            id: &call.row,
             name: &call.name,
             input: &call.input,
             status,
