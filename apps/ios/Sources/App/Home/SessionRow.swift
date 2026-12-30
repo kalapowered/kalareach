@@ -95,9 +95,8 @@ struct SessionRow: View {
             case .permission(let title, let detail, let detailIs, _, _, _):
                 second("\(Words.wants(title, "Wants to")), waiting \(waited)")
                 if detailIs == .text {
-                    // A plan is Markdown: the row has its first line, without the marks.
-                    let line = detail.split(whereSeparator: \.isNewline).first.map { String($0.drop { "# ".contains($0) }) } ?? ""
-                    Text((try? AttributedString(markdown: line)) ?? AttributedString(line))
+                    // The first line, without the sign of a heading.
+                    Text(detail.split(whereSeparator: \.isNewline).first?.drop { "# ".contains($0) } ?? "")
                         .font(Type.second).foregroundStyle(.ink).lineLimit(1)
                 } else {
                     Text(detail).font(Type.monoNote).foregroundStyle(.ink).lineLimit(1)

@@ -31,7 +31,8 @@ struct AskCard: View {
             switch open.ask.what {
             case .permission(let title, let detail, let detailIs, let why, let diff, let always):
                 headline(wants(title))
-                let plan = detailIs == .text && !detail.isEmpty
+                // One line stays as it came: Markdown would take signs out of a path.
+                let plan = detailIs == .text && detail.contains("\n")
                 if plan {
                     prose(detail)
                 } else {
