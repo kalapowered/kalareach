@@ -62,11 +62,11 @@ jobs:
       # A test follows the account's own shell, which on a person's Mac is zsh.
       - if: runner.os == 'macOS'
         run: sudo chsh -s /bin/zsh "$USER"
-      # A test of a list that the shell opens does nothing where fzf is missing.
+      # Tests of a list that the shell opens and of tmux panes do nothing where fzf or tmux is missing.
       - if: matrix.do == 'test' && runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf tmux
       - if: matrix.do == 'integration-tests'
-        run: command -v fzf || brew install fzf
+        run: for t in fzf tmux; do command -v $t || brew install $t; done
       - if: matrix.do == 'test'
         timeout-minutes: 15
         run: cargo test --workspace --locked --no-fail-fast
