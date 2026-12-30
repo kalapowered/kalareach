@@ -433,7 +433,7 @@ impl Follow {
         // update. What is older than that and isn't there would be added after the newest, so it
         // stays out.
         let held: Vec<bool> = listed.iter().map(|(shown, _)| self.cx.has(&shown.id)).collect();
-        let newest = held.iter().rposition(|held| *held);
+        let newest = newest_held(&listed, &held);
         for (number, (shown, at)) in listed.into_iter().enumerate() {
             if let What::Wrote { text, .. } = &shown.what {
                 self.words = items::line(text, 120);
@@ -892,5 +892,38 @@ async fn watch(api: Api, shell: String, call: String, news: mpsc::UnboundedSende
         if news.send(News::Output { call, output: output.clone() }).is_err() {
             return;
         }
+    }
+}
+
+/// The last item of a history that is in the conversation already, of those that the person didn't
+/// say. A message of theirs is in it from when it was queued, which can be before replies that it
+/// was taken after: those must not count as older than it.
+fn newest_held(listed: &[(Shown, u64)], held: &[bool]) -> Option<usize> {
+    let ours = |((shown, _), held): (&(Shown, u64), &bool)| {
+        *held && !matches!(shown.what, What::Said { .. })
+    };
+    listed.iter().zip(held).rposition(ours)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_queued_message_taken_while_kr_was_away_hides_no_reply() {
+        // A reply that the phone has, the one that came while kr was away, and the message that
+        // waited: the phone has had it since it was queued.
+        let messages = [
+            json!({"id": "msg_1", "type": "assistant", "content": [{"type": "text", "text": "A"}]}),
+            json!({"id": "msg_2", "type": "assistant", "content": [{"type": "text", "text": "B"}]}),
+            json!({"id": "msg_3", "type": "user", "text": "queued"}),
+        ];
+        let listed: Vec<(Shown, u64)> = messages
+            .iter()
+            .flat_map(|message| items::message(message, "/w"))
+            .map(|shown| (shown, 0))
+            .collect();
+        assert_eq!(listed.len(), 3);
+        assert_eq!(newest_held(&listed, &[true, false, true]), Some(0));
     }
 }
