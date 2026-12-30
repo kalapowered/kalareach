@@ -197,6 +197,10 @@
     <string name="point_at_code">Point the camera at the code</string>
     <string name="previous_session">Previous session</string>
     <string name="privacy">Privacy</string>
+    <!-- The words under the name on the first screen: these two lines belong together. -->
+    <string name="top_line">Reach your terminals from anywhere.</string>
+    <string name="proof_it_is">Open source. End-to-end encrypted.</string>
+    <string name="proof_it_needs">No SSH, no VPN, no account.</string>
     <string name="program_asks">%1$s asks</string>
     <string name="program_has_question">%1$s has a question</string>
     <string name="program_needs_you">%1$s is waiting for you</string>
@@ -270,7 +274,6 @@
     <string name="stop">Stop</string>
     <string name="stopped">Stopped</string>
     <string name="support">Support</string>
-    <string name="tagline">Remote control for your terminals</string>
     <string name="tell_instead">Tell it what to do instead</string>
     <string name="tell_instead_hint">What should it do instead?</string>
     <string name="terminal">Terminal</string>

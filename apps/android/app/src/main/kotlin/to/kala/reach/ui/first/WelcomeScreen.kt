@@ -58,6 +58,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,35 +78,44 @@ import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 
+/** Below this the picture would be a smudge, so it goes. */
+private val LeastScene = 72.dp
+
+/** On a phone this low, both steps are in view only if the two quieter ways share a line. */
+private val LowPhone = 640.dp
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WelcomeScreen(model: AppModel) {
     val p = kala
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-        // The picture takes at most a quarter, so both steps and both buttons show on a small phone.
         val art = maxHeight * 0.24f
+        val low = maxHeight < LowPhone
         Column(Modifier.fillMaxSize().padding(horizontal = Space.page)) {
-            Column(
-                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                DoorScene(Modifier.padding(top = Space.xs).heightIn(max = art).height(art))
-                Wordmark(size = 34.sp, mark = false)
-                Text(
-                    stringResource(R.string.tagline),
-                    Modifier.padding(top = Space.xs, bottom = Space.l),
-                    style = Type.secondary, color = p.inkSecond, textAlign = TextAlign.Center,
-                )
-                Column(Modifier.widthIn(max = 520.dp)) {
-                    InstallStep { windows ->
-                        Step(1, stringResource(if (windows) R.string.run_in_powershell else R.string.run_on_computer))
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val room = maxHeight
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = room),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // The picture gets what the words leave, so both steps show on a small phone.
+                    BoxWithConstraints(Modifier.weight(1f, fill = false).padding(top = Space.xs)) {
+                        if (maxHeight >= LeastScene) DoorScene(Modifier.height(minOf(maxHeight, art)))
                     }
-                    Spacer(Modifier.height(Space.l))
-                    Step(2, stringResource(R.string.scan_shown_code))
-                    Text(
-                        stringResource(R.string.or_type_it),
-                        Modifier.padding(start = 30.dp), style = Type.secondary, color = p.inkSecond,
-                    )
-                    Spacer(Modifier.height(Space.m))
+                    Wordmark(size = 34.sp, mark = false)
+                    TopLine(Modifier.padding(top = 6.dp, bottom = if (low) Space.m else Space.l))
+                    Column(Modifier.widthIn(max = 520.dp)) {
+                        InstallStep { windows ->
+                            Step(1, stringResource(if (windows) R.string.run_in_powershell else R.string.run_on_computer))
+                        }
+                        Spacer(Modifier.height(Space.s))
+                        Step(2, stringResource(R.string.scan_shown_code))
+                        Text(
+                            stringResource(R.string.or_type_it),
+                            Modifier.padding(start = 30.dp), style = Type.secondary, color = p.inkSecond,
+                        )
+                        Spacer(Modifier.height(Space.m))
+                    }
                 }
             }
             Column(
@@ -118,14 +128,42 @@ fun WelcomeScreen(model: AppModel) {
                     Modifier.widthIn(max = 520.dp).fillMaxWidth(),
                     icon = Icons.Rounded.QrCodeScanner,
                 )
-                TextAction(stringResource(R.string.type_the_code), { model.go(Go.Pair(scan = false)) })
-                // The code comes first; an account is for those who want one.
-                TextAction(
-                    model.account.email?.let { stringResource(R.string.signed_in_named, it) }
-                        ?: stringResource(R.string.sign_in),
-                    { model.go(Go.Account) },
-                    Modifier.testTag("open-account"),
-                    color = p.inkSecond,
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Space.l, Alignment.CenterHorizontally),
+                    maxItemsInEachRow = if (low) 2 else 1,
+                ) {
+                    TextAction(stringResource(R.string.type_the_code), { model.go(Go.Pair(scan = false)) })
+                    // The code comes first; an account is for those who want one.
+                    TextAction(
+                        model.account.email?.let { stringResource(R.string.signed_in_named, it) }
+                            ?: stringResource(R.string.sign_in),
+                        { model.go(Go.Account) },
+                        Modifier.testTag("open-account"),
+                        color = p.inkSecond,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** What it is for, and why to trust it. The second line breaks between its halves alone, if it can. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TopLine(modifier: Modifier) {
+    Column(modifier, Arrangement.spacedBy(Space.xxs), Alignment.CenterHorizontally) {
+        Text(
+            stringResource(R.string.top_line),
+            style = Type.bodyStrong.copy(lineBreak = LineBreak.Heading), color = kala.ink, textAlign = TextAlign.Center,
+        )
+        FlowRow(
+            Modifier.semantics(mergeDescendants = true) {},
+            horizontalArrangement = Arrangement.spacedBy(Space.xxs, Alignment.CenterHorizontally),
+        ) {
+            listOf(R.string.proof_it_is, R.string.proof_it_needs).forEach { half ->
+                Text(
+                    stringResource(half),
+                    style = Type.footnote.copy(lineBreak = LineBreak.Heading), color = kala.inkSecond, textAlign = TextAlign.Center,
                 )
             }
         }
@@ -136,7 +174,7 @@ fun WelcomeScreen(model: AppModel) {
 private fun Step(number: Int, text: String) {
     Row(Modifier.padding(bottom = Space.xxs).semantics(mergeDescendants = true) { heading() }) {
         Text("$number", Modifier.width(30.dp), style = Type.title, color = kala.sageText)
-        Text(text, style = Type.bodyStrong, modifier = Modifier.padding(top = 3.dp))
+        Text(text, Modifier.padding(top = 3.dp), style = Type.bodyStrong.copy(lineBreak = LineBreak.Heading))
     }
 }
 
@@ -164,7 +202,7 @@ internal fun InstallStep(inset: Dp = 30.dp, heading: @Composable (windows: Boole
     // The Windows line runs in PowerShell alone: the older command window can't read it.
     heading(windows == 1)
     Column(Modifier.padding(start = inset)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
             listOf(R.string.mac_or_linux, R.string.windows).forEachIndexed { i, name ->
                 val on = windows == i
                 Box(
@@ -187,7 +225,8 @@ internal fun InstallStep(inset: Dp = 30.dp, heading: @Composable (windows: Boole
             val cut = command.indexOf("https://")
             // All of the line has to be there, so with large text it shrinks further than the text does.
             val least = with(LocalDensity.current) { 9.dp.toSp() }
-            Column {
+            // No lower for Windows, whose longer line is smaller: nothing moves under the finger that chooses.
+            Column(Modifier.heightIn(min = 36.dp), verticalArrangement = Arrangement.Center) {
                 listOf(command.substring(0, cut).trim(), command.substring(cut)).forEach { line ->
                     BasicText(
                         line,
@@ -216,7 +255,13 @@ internal fun InstallStep(inset: Dp = 30.dp, heading: @Composable (windows: Boole
                 icon = Icons.Rounded.ContentCopy,
             )
         }
-        FlowRow(itemVerticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xxs)) {
+        // As high for Windows, for the same reason.
+        FlowRow(
+            Modifier.heightIn(min = TouchTarget),
+            horizontalArrangement = Arrangement.spacedBy(Space.xxs),
+            verticalArrangement = Arrangement.Center,
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(stringResource(R.string.one_line), style = Type.caption, color = p.inkThird)
             if (windows == 0) {
                 TextAction(
