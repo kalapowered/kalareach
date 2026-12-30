@@ -53,9 +53,9 @@ pub use terminal::{
 };
 #[cfg(unix)]
 pub use unix::{
-    Unshown, alive, append_private, folder_of, forget_typed, is_on_its_own, line_mode, login_shell,
-    make_private, member, modes, on_its_own, picking, private_folder, process, program, random,
-    replace, room_for_files, sudo_asks, unshown,
+    Unshown, alive, append_private, folder_of, forget_typed, is_main, is_on_its_own, line_mode,
+    login_shell, make_private, member, modes, on_its_own, picking, private_folder, process,
+    program, random, replace, room_for_files, sudo_asks, unshown,
 };
 #[cfg(windows)]
 pub use windows::{
@@ -70,7 +70,7 @@ pub use wsl::{
 };
 
 use kr_wire::Os;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// How a terminal takes what is typed into it: a whole line at a time or key by key, and whether
 /// it shows it.
@@ -185,6 +185,12 @@ pub fn windows_coming_back() -> bool {
     return mac::windows_coming_back();
     #[cfg(not(target_os = "macos"))]
     false
+}
+
+/// Opens a file to lock it, for reading and writing: NFSv4 gives an exclusive lock only on what was
+/// opened for writing, and a shared one only on what was opened for reading.
+pub fn lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::options().create(true).truncate(false).read(true).write(true).open(path)
 }
 
 /// Changes with every start of the computer.

@@ -3,7 +3,7 @@
 //! `kr stop` and `kr start`: off for as long as the person wants. Sessions keep running in their
 //! holders either way.
 
-use crate::{paths, setup, system, update, window};
+use crate::{hub, paths, setup, system, update, window};
 use std::fmt::Write;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -16,7 +16,11 @@ pub fn stop(args: &[String]) -> ExitCode {
     if let Some(refused) = refused("stop", args) {
         return refused;
     }
-    if system::switched_off() && !runs() {
+    if let Some(name) = hub::elsewhere() {
+        eprintln!("KalaReach runs on {name}, which shares this home folder. Type kr stop there.");
+        return ExitCode::FAILURE;
+    }
+    if system::switched_off() && !hub::runs() {
         println!("KalaReach is off already. Turn it on with kr start.");
         return ExitCode::SUCCESS;
     }
@@ -90,7 +94,7 @@ fn refused(command: &str, args: &[String]) -> Option<ExitCode> {
 fn ended() -> bool {
     let start = Instant::now();
     let mut asked = None;
-    while runs() {
+    while hub::runs() {
         // One that is just starting has not said its number yet.
         if let Some(main) = update::main_process() {
             match asked {
@@ -110,12 +114,4 @@ fn ended() -> bool {
         std::thread::sleep(Duration::from_millis(100));
     }
     true
-}
-
-/// Whether a main process holds its lock. Where that can't be told, it is taken to.
-fn runs() -> bool {
-    match std::fs::File::open(paths::main_lock()) {
-        Ok(lock) => lock.try_lock().is_err(),
-        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-    }
 }

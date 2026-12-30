@@ -227,6 +227,13 @@ pub fn unshown(tty: &str) -> Option<Unshown> {
     lines_end.then_some(Unshown::Keys)
 }
 
+/// Whether this process is a `kr main`. An emulator, as for a container of another kind of
+/// processor, stands before it.
+pub fn is_main(pid: u32) -> bool {
+    let kr = |word: &str| Path::new(word).file_name().is_some_and(|name| name == "kr");
+    os::args(pid).windows(2).any(|words| kr(&words[0]) && words[1] == "main")
+}
+
 /// A process of the group in front, also one whose file is hidden from us. In a pipeline it need
 /// not be the first, which may be over.
 pub fn member(front: u32) -> Option<u32> {

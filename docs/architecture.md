@@ -17,6 +17,8 @@ If there is a conflict between this and the code, change the code or the docs.
 
 Local sockets are Unix sockets in a user-readable-only directory, or on Windows user-readable-only named pipes. We don't use TCP because it could be accessed by all users or webpages open on the computer. The exception is OpenCode, which is accessed only via TCP. The server for `kr opencode` runs on 127.0.0.1 with a random password, the terminal screen and KalaReach reach it through an address of `kr`'s own on 127.0.0.1, and `kr` does not use a server that answers a request without the password. Note that admins on a computer can access anything on the computer, including KalaReach, and on Windows so can the SYSTEM account.
 
+Where several computers share one home folder, KalaReach runs on one of them. Locks reach across, sockets don't, so every holder keeps a lock as long as it lives, and a socket is cleared away only if nobody has its lock.
+
 ## Starting a session
 
 Installation modifies the actual startup file used by the user's shell by adding a few lines. These lines start a session only in an interactive shell that is not already a session, not inside an IDE and not a script.

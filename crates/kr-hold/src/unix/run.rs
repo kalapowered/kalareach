@@ -73,7 +73,8 @@ fn close_what_we_were_handed() {
 }
 
 fn hold(start: Start) -> io::Result<()> {
-    let Some(listener) = socket::listen(&start.socket)? else {
+    // The lock says, for as long as this process lives, that it does.
+    let Some((listener, _lock)) = socket::listen(&start.socket)? else {
         say("there");
         return Ok(());
     };
@@ -83,7 +84,7 @@ fn hold(start: Start) -> io::Result<()> {
     }) {
         Ok(started) => started,
         Err(e) => {
-            let _ = std::fs::remove_file(&start.socket);
+            socket::remove(&start.socket);
             let why = format!("can't start {}: {e}", start.shell.display());
             return Err(io::Error::new(e.kind(), why));
         }
@@ -122,7 +123,7 @@ fn hold(start: Start) -> io::Result<()> {
     say("ok");
     quiet()?;
     holder.keep();
-    let _ = std::fs::remove_file(&start.socket);
+    socket::remove(&start.socket);
     Ok(())
 }
 

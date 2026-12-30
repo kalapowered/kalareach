@@ -8,7 +8,7 @@ use crate::hub::ToMain;
 use crate::hub::client::Main;
 use crate::shell::{self, Shell};
 use crate::update::{self, versions};
-use crate::{link, paths, plugins};
+use crate::{hub, link, paths, plugins};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -33,6 +33,12 @@ fn uninstall(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(name) = hub::elsewhere() {
+        println!(
+            "KalaReach runs on {name}, which shares this home folder. Type kr uninstall there."
+        );
+        return ExitCode::FAILURE;
+    }
     if !yes && !confirmed(windowless().len()) {
         println!("Nothing was removed.");
         return ExitCode::FAILURE;
@@ -209,9 +215,8 @@ fn remove_tree(folder: &Path) -> std::io::Result<()> {
 
 /// Waits a moment until no main process holds its lock.
 fn ended() -> bool {
-    let Ok(lock) = std::fs::File::open(paths::main_lock()) else { return true };
     for _ in 0..50 {
-        if lock.try_lock().is_ok() {
+        if !hub::runs() {
             return true;
         }
         std::thread::sleep(Duration::from_millis(100));

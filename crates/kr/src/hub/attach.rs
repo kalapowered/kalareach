@@ -102,7 +102,9 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     // Once to ask where to go on, and then from there.
     let (info, left) = {
         let Ok((client, _)) = Client::attach(id, screen(), From::Now).await else {
-            forget_dead(id);
+            // It waits for locks, which on a network drive can take a while.
+            let id = id.to_owned();
+            let _ = tokio::task::spawn_blocking(move || forget_dead(&id)).await;
             return false;
         };
         let Ok(info) = client.info().await else { return false };
@@ -261,15 +263,9 @@ pub(super) async fn replace_restored(hub: &Arc<Hub>, new: &str, folder: &str) {
     }
 }
 
-/// A socket that nothing answers on: its holder was killed.
 #[cfg(unix)]
 fn forget_dead(id: &str) {
-    let socket = paths::session_socket(id);
-    if std::os::unix::net::UnixStream::connect(&socket)
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
-    {
-        let _ = std::fs::remove_file(socket);
-    }
+    kr_hold::forget_dead(&paths::session_socket(id));
 }
 
 /// The file that stands for the socket, and no pipe: its holder was killed.

@@ -6,7 +6,7 @@
 
 #[cfg(windows)]
 use super::task;
-use crate::paths;
+use crate::{hub, paths};
 use anyhow::{Context, bail};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -78,9 +78,10 @@ pub fn ensure_main() -> anyhow::Result<()> {
     if answers() || switched_off() {
         return Ok(());
     }
-    // Where the main process can't have its folders, it never answers, and waiting for it only
-    // delays saying why.
-    crate::hub::folders().map(drop).with_context(|| {
+    // Where the main process can't have its lock or its folders, it never answers, and waiting for it
+    // only delays saying why.
+    not_elsewhere()?;
+    hub::folders().map(drop).with_context(|| {
         format!("KalaReach didn't start. It can't write in {}", paths::root().display())
     })?;
     // A test has a home of its own, which the installed service doesn't serve.
@@ -103,10 +104,23 @@ pub fn ensure_main() -> anyhow::Result<()> {
     if !started || !wait(Duration::from_secs(15)) {
         detach().context("KalaReach didn't start")?;
         if !wait(Duration::from_secs(5)) {
+            // Two computers may have started it at once.
+            not_elsewhere()?;
             bail!("KalaReach didn't start. Restart this computer. Log: {}", log());
         }
     }
     Ok(())
+}
+
+/// Only one computer with this home folder can run it.
+fn not_elsewhere() -> anyhow::Result<()> {
+    match hub::elsewhere() {
+        Some(name) => bail!(
+            "KalaReach runs on {name}, which shares this home folder. Your phones can connect only \
+             to that computer."
+        ),
+        None => Ok(()),
+    }
 }
 
 fn log() -> String {

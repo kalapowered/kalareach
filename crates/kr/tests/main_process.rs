@@ -9,7 +9,7 @@ use kr_hold::{Conn, From, Start};
 use kr_wire::TermSize;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -1544,4 +1544,85 @@ fn kr_stop_keeps_it_off_until_kr_start() {
     assert!(started && words.trim() == "KalaReach is on.", "{words}");
     assert_eq!(status(&home)[0]["session"]["id"], id);
     assert!(said(&home, &["start"]).1.contains("on already"));
+}
+
+/// Kills a holder without a word, and waits until its lock is free.
+fn kill_holder(home: &Home, session: &str, holder: u32) {
+    // SAFETY: a plain system call, with the number of a process that the test started.
+    assert_eq!(unsafe { libc::kill(holder as i32, libc::SIGKILL) }, 0);
+    let lock = std::fs::File::options().write(true).open(home.0.join("run/held").join(session));
+    let lock = lock.unwrap();
+    until("its lock is free", || lock.try_lock().is_ok());
+}
+
+#[test]
+fn one_home_on_two_computers_loses_no_session() {
+    let home = Home::new("shared");
+    for id in ["far", "dead"] {
+        home.window_session(id);
+    }
+    // A drive shares files and locks between computers, and no sockets: a session on another one
+    // is a socket here that refuses, with a holder that lives.
+    let far = home.holder("far").info().unwrap().holder;
+    drop(UnixListener::bind(home.0.join("refuses")).unwrap());
+    // At once, as a holder without its socket ends its session.
+    std::fs::rename(home.0.join("refuses"), home.socket("far")).unwrap();
+    // One left by a holder that made no lock yet.
+    drop(UnixListener::bind(home.socket("old")).unwrap());
+    let dead = home.holder("dead").info().unwrap().holder;
+    kill_holder(&home, "dead", dead);
+
+    let look = || {
+        let main = Main::start(&home);
+        until("what is dead is gone", || {
+            !home.socket("dead").exists() && !home.socket("old").exists()
+        });
+        main.stop();
+    };
+    look();
+    assert!(home.socket("far").exists());
+    kill_holder(&home, "far", far);
+    let _main = Main::start(&home);
+    until("nothing is left of it", || {
+        ["run/s", "run/held"]
+            .iter()
+            .all(|folder| std::fs::read_dir(home.0.join(folder)).unwrap().next().is_none())
+    });
+}
+
+#[test]
+fn a_main_process_on_another_computer_is_named_and_left_alone() {
+    let home = Home::new("other");
+    Main::start(&home).stop();
+    let mut stranger = Command::new("sleep").arg("60").spawn().unwrap();
+    // What the main process on the other computer has on the drive that both share.
+    let held = [
+        ("main.lock", "another-start\nlogin1\n".to_owned()),
+        ("update.pid", stranger.id().to_string()),
+    ]
+    .map(|(name, text)| {
+        let path = home.0.join("run").join(name);
+        std::fs::write(&path, text).unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.lock().unwrap();
+        file
+    });
+    for command in ["status", "stop"] {
+        let start = Instant::now();
+        let (done, words) = said(&home, &[command]);
+        assert!(!done && words.contains("KalaReach runs on login1"), "{words}");
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+    assert!(!home.0.join("off").exists());
+
+    // One from before has written no name. Its number is some other program's here all the same.
+    std::fs::write(home.0.join("run/main.lock"), "").unwrap();
+    let mut stop = home.kr(&["stop"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    until("it is asked to stop", || home.0.join("off").exists());
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(stranger.try_wait().unwrap().is_none());
+    drop(held);
+    assert!(stop.wait().unwrap().success());
+    stranger.kill().unwrap();
+    stranger.wait().unwrap();
 }

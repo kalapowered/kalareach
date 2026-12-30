@@ -3,10 +3,10 @@
 //! `kr main`: the one main process of this person. It can be killed at any moment and goes on where
 //! it was, because what it knows about a session is kept by the session's holder.
 
-use super::{Hub, Staying, attach, list, log, settings, start};
+use super::{Hub, Staying, attach, list, lock, log, settings, start};
 use crate::{agents, link, paths, push, shell, system, update};
 use kr_wire::{Event, Machine, MachineSettings};
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -93,30 +93,20 @@ pub(super) fn renumber(socket: &std::path::Path) -> std::io::Result<()> {
     kr_hold::windows::pipe::renumber(socket, &number)
 }
 
-/// The folders and the file of the lock, which the main process needs before anything else. Where
-/// they can't be had, as on a disk that has turned read-only, none can start.
-pub fn folders() -> std::io::Result<File> {
-    for folder in [paths::root(), paths::run(), paths::sockets()] {
-        system::private_folder(&folder)?;
-        system::make_private(&folder)?;
-    }
-    File::options().create(true).truncate(false).write(true).open(paths::main_lock())
-}
-
 /// The folders, and the lock that says who the main process is. Nothing if another one has it.
 fn prepare() -> anyhow::Result<Option<File>> {
-    let lock = folders()?;
+    let lock = lock::folders()?;
     // One that takes over waits for the lock. Windows can't turn one main process into its
     // successor, and elsewhere a child that was just being started may still hold it.
     if std::env::args().any(|arg| arg == "--replace") {
         lock.lock()?;
-    } else {
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Ok(None),
-            // Not a sign that one runs: it counts as a start that failed.
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
+    // An error is no sign that one runs: it counts as a start that failed.
+    } else if !lock::take(&lock)? {
+        return Ok(None);
+    }
+    // On a full disk it runs all the same.
+    if let Err(error) = lock::sign(&lock) {
+        tracing::warn!("can't write which computer this is: {error}");
     }
     Ok(Some(lock))
 }

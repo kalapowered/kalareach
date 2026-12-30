@@ -16,6 +16,7 @@ mod list;
 #[cfg_attr(unix, path = "listen_unix.rs")]
 #[cfg_attr(windows, path = "listen_windows.rs")]
 mod listen;
+mod lock;
 pub mod log;
 mod password;
 mod proto;
@@ -31,8 +32,9 @@ mod waits;
 mod watch;
 
 pub use asks::{AskTicket, Reply, Tap};
+pub use lock::{elsewhere, folders, runs};
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
-pub use run::{folders, main};
+pub use run::main;
 pub use session::{Cx, Done, Hook, HookReply, Mail, now};
 pub use talk::Queued;
 

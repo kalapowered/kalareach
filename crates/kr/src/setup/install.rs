@@ -5,6 +5,7 @@
 
 use super::{interrupt, next, traces, uninstall};
 use crate::agents::apps;
+use crate::hub;
 use crate::paths;
 use crate::plugins;
 use crate::shell;
@@ -33,6 +34,9 @@ pub fn run(args: &[String]) -> ExitCode {
     let taken = std::fs::read_dir(&root).is_ok_and(|mut entries| entries.next().is_some());
     if taken && !uninstall::is_ours(&root) {
         return failed("KR_HOME names a folder with other things in it. Name an empty one.");
+    }
+    if let Some(name) = hub::elsewhere() {
+        return failed(&format!("it runs on {name}, which shares this home folder."));
     }
     interrupt::hold();
     let existed = root.exists();

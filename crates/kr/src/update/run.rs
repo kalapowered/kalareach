@@ -8,7 +8,7 @@
 //! look, or to move to a newer version: with SIGHUP, or on Windows with a named event.
 
 use super::{VERSION, state, versions};
-use crate::paths;
+use crate::{paths, system};
 use std::fs::{File, TryLockError};
 use std::time::Duration;
 
@@ -189,7 +189,7 @@ const LOCK: &str = if cfg!(windows) { "update.running" } else { "update.pid" };
 fn lock_file() -> std::io::Result<File> {
     // Never the folder above it: where KalaReach was taken off, nothing comes back.
     let _ = std::fs::create_dir(paths::run());
-    File::options().create(true).truncate(false).write(true).open(paths::run().join(LOCK))
+    system::lock_file(&paths::run().join(LOCK))
 }
 
 fn announce() -> Option<File> {
@@ -203,14 +203,21 @@ fn announce() -> Option<File> {
     Some(lock)
 }
 
-/// The number of the main process, if one runs.
+/// The number of the main process, if one runs on this computer.
 pub fn main_process() -> Option<u32> {
     // Shared, so that two who look at once don't take each other for the main process.
     if !matches!(lock_file().ok()?.try_lock_shared(), Err(TryLockError::WouldBlock)) {
         return None;
     }
     let number = std::fs::read_to_string(paths::run().join("update.pid")).ok()?;
-    number.trim().parse().ok()
+    let number = number.trim().parse().ok()?;
+    // Where the main process runs on another computer with this home folder, that number is some
+    // other program's here, or nobody's.
+    #[cfg(unix)]
+    if !system::is_main(number) {
+        return None;
+    }
+    Some(number)
 }
 
 fn chance() -> u64 {
