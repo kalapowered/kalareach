@@ -621,16 +621,12 @@ impl Task {
                 () = at(self.settled) => {
                     self.settled = None;
                     self.look_in_front().await;
-                    if !self.marked && self.over.is_none() {
-                        self.shell.unmarked(&self.cx, &self.view);
-                    }
+                    self.unmarked();
                 }
                 () = at(self.overdue) => {
                     self.overdue = None;
                     self.shell.overdue();
-                    if !self.marked && self.over.is_none() {
-                        self.shell.unmarked(&self.cx, &self.view);
-                    }
+                    self.unmarked();
                 }
                 () = at(self.question.look) => self.look_for_question().await,
                 () = at(self.recheck) => self.recheck().await,
@@ -1274,6 +1270,15 @@ impl Task {
         });
     }
 
+    /// A shell that has printed no mark shows its screen.
+    fn unmarked(&mut self) {
+        if !self.marked && self.over.is_none() {
+            self.shell.unmarked(&self.cx, &self.view);
+            // It goes by another name from here.
+            self.describe();
+        }
+    }
+
     /// The name, the program and the front number, as the phones see them.
     fn describe(&mut self) {
         let known = self.program.as_ref().and_then(agents::apps::known);
@@ -1285,6 +1290,9 @@ impl Task {
             (Some(app), ..) => app.name.clone(),
             (None, Some(command), _) if !command.line.is_empty() => short(&command.line),
             (None, _, Some(program)) => program.name.clone(),
+            // The apps say "Terminal" for a shell by its name only while it shows its commands,
+            // which one without our lines, as Git Bash and Command Prompt, never does.
+            _ if !self.marked && self.shell.shows_screen() => "Terminal".to_owned(),
             _ => shell_name(),
         };
         let kind = match known {
