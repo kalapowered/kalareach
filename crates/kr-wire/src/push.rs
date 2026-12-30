@@ -52,6 +52,42 @@ pub struct Note {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub cut_ok: bool,
+    /// All of an ask whose words a notification cuts, for a phone that draws it on a card of its
+    /// own: base64 of the raw deflate of a [`Whole`] as JSON. `what` stays as it is for a phone
+    /// without the card, so one offers nothing for words that are cut off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub whole: Option<String>,
+}
+
+/// What [`Note::whole`] holds.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Whole {
+    /// The folder the agent works in, with the home folder written as `~`.
+    #[serde(default)]
+    pub folder: String,
+    /// "Wants to run a command".
+    pub title: String,
+    /// The command or the question, in full. For a change, the files, one a line.
+    pub text: String,
+    /// How much a change changes: "30 lines added". Empty for anything else.
+    #[serde(default)]
+    pub changed: String,
+    /// The lines of a change: "+new", "-old", and "path:" above the lines of each of several files.
+    #[serde(default)]
+    pub lines: Vec<String>,
+    /// Allow may be offered once all of this has been shown. Never for a question.
+    #[serde(default)]
+    pub allow: bool,
+    /// For one question with choices, its id; nothing for anything else.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<NoteChoice>,
+    /// Something else than a choice can be typed.
+    #[serde(default)]
+    pub free: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

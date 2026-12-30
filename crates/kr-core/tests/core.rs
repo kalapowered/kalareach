@@ -425,6 +425,7 @@ async fn the_next_start_and_the_notifications() {
         sent: 0,
         open: None,
         cut_ok: false,
+        whole: None,
     };
     let mut sealed = serde_json::to_vec(&note).unwrap();
     let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &seal).unwrap());
@@ -1405,6 +1406,7 @@ async fn an_answer_from_a_notification_gets_through_while_the_app_starts_up() {
         sent: 0,
         open: None,
         cut_ok: false,
+        whole: None,
     };
     let keys = phone.keep.clone();
     let started = Instant::now();
@@ -1437,6 +1439,7 @@ async fn an_answer_does_not_wait_for_another_that_cannot_get_through() {
         sent: 0,
         open: None,
         cut_ok: false,
+        whole: None,
     };
     // A button for a computer that is off, and then one for this computer.
     let off = SecretKey::generate().public().to_string();

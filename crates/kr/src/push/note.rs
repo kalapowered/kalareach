@@ -3,9 +3,12 @@
 //! The words of a notification and what its buttons do.
 
 use crate::change::{self, Line};
+use data_encoding::BASE64;
+use flate2::{Compression, write::DeflateEncoder};
 use kr_net::hides;
-use kr_wire::push::{MAX_NOTE, Note, NoteChoice, NoteWhat};
+use kr_wire::push::{MAX_NOTE, Note, NoteChoice, NoteWhat, Whole};
 use kr_wire::{Ask, AskWhat, Machine, Question, Session};
+use std::io::Write as _;
 
 /// How many buttons a question gets, the one for typing included: an agent's four choices and
 /// something of one's own.
@@ -14,6 +17,8 @@ const TITLE: usize = 100;
 const BODY: usize = 600;
 const CHOICE: usize = 40;
 const CUT: &str = "Only the start is shown";
+/// More than this never fits in a push, however well it packs.
+const MOST_WHOLE: usize = 32 * 1024;
 /// What an opened notification shows on a phone that is not wide, with text of the usual size:
 /// about this many rows of this many narrow letters (see `width`). The rest is cut off without a
 /// word.
@@ -42,7 +47,10 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
         sent: 0,
         open: None,
         cut_ok,
+        whole: None,
     };
+    // All of it, for the card, where the notification cuts the words.
+    let mut long = None;
     // Where what is shown may not be all of it.
     let mut partly = false;
     // A change inside the session's folder is there to be allowed from the lock screen, also when
@@ -66,6 +74,12 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
                     // One that is shown whole here may not be whole on a phone with larger text,
                     // and nothing there would say so: the phone then wants all of it.
                     cut_ok = !ask.see_first && !partly && shows == Shows::Start;
+                    if shows != Shows::All {
+                        let held = ask.partly_shown
+                            || detail.chars().any(hides)
+                            || ask.see_first && unseen;
+                        long = Some(whole_change(machine, ask, title, detail, diff, !held));
+                    }
                     body
                 }
                 // Anything else is allowed only where all of it is on the screen, and one that has
@@ -73,6 +87,16 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
                 None => {
                     let body = permission(title, detail);
                     partly |= ask.see_first || !on_screen(&body);
+                    if !on_screen(&body) {
+                        let held = ask.partly_shown || ask.see_first || detail.chars().any(hides);
+                        long = Some(Whole {
+                            folder: at_home(&ask.folder, &machine.home),
+                            title: wants(title),
+                            text: each_line(detail),
+                            allow: !held,
+                            ..Whole::default()
+                        });
+                    }
                     body
                 }
             };
@@ -81,13 +105,25 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
         AskWhat::Question { questions } => match questions.as_slice() {
             [one] => match choices(one) {
                 Some(choices) => {
+                    let body = one_line(&one.text);
+                    if !on_screen(&body) {
+                        long = Some(Whole {
+                            folder: at_home(&ask.folder, &machine.home),
+                            title: format!("{} asks", ask.app_name),
+                            text: each_line(&one.text),
+                            question: one.id.clone(),
+                            choices: choices.clone(),
+                            free: one.free,
+                            ..Whole::default()
+                        });
+                    }
                     let what = NoteWhat::Question {
                         ask: ask.id.clone(),
                         question: one.id.clone(),
                         choices,
                         free: one.free,
                     };
-                    (one_line(&one.text), what)
+                    (body, what)
                 }
                 None => (one_line(&one.text), needs_you()),
             },
@@ -103,7 +139,72 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     if partly || body.chars().count() > BODY {
         what = needs_you();
     }
-    note(body, what, cut_ok)
+    let mut note = note(body, what, cut_ok);
+    note.whole = long.as_ref().and_then(packed);
+    note
+}
+
+/// All of a change to files, with its lines.
+fn whole_change(
+    machine: &Machine,
+    ask: &Ask,
+    title: &str,
+    detail: &str,
+    diff: &str,
+    allow: bool,
+) -> Whole {
+    let named = |path: &str| change::named(path, &ask.folder, &machine.home);
+    let anywhere = detail.starts_with(ANYWHERE);
+    let moved = |line: &str| line.split(" -> ").map(named).collect::<Vec<_>>().join(" → ");
+    let lines = change::lines(diff);
+    let several = lines.iter().filter(|line| matches!(line, Line::File(_))).count() > 1;
+    Whole {
+        folder: at_home(&ask.folder, &machine.home),
+        title: if anywhere { wants(&one_line(detail)) } else { wants(title) },
+        text: if anywhere {
+            String::new()
+        } else {
+            detail.lines().map(moved).map(|names| one_line(&names)).collect::<Vec<_>>().join("\n")
+        },
+        changed: ask.changed.clone(),
+        lines: lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::File(path) => (several || anywhere).then(|| format!("{}:", named(path))),
+                Line::Added(text) => Some(format!("+{}", plain(text))),
+                Line::Removed(text) => Some(format!("-{}", plain(text))),
+            })
+            .collect(),
+        allow,
+        ..Whole::default()
+    }
+}
+
+/// The folder as its owner writes it.
+fn at_home(folder: &str, home: &str) -> String {
+    match folder.strip_prefix(home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with(['/', '\\'])) => {
+            format!("~{rest}")
+        }
+        _ => folder.to_owned(),
+    }
+}
+
+/// The lines as they are, each with nothing in it that hides.
+fn each_line(text: &str) -> String {
+    let lines: Vec<String> = text.split('\n').map(plain).collect();
+    lines.join("\n").trim_end().to_owned()
+}
+
+/// [`Note::whole`] of this, or nothing where it is too much to try.
+fn packed(whole: &Whole) -> Option<String> {
+    let json = serde_json::to_vec(whole).expect("wire types always serialise");
+    if json.len() > MOST_WHOLE {
+        return None;
+    }
+    let mut out = DeflateEncoder::new(Vec::new(), Compression::best());
+    out.write_all(&json).ok()?;
+    Some(BASE64.encode(&out.finish().ok()?))
 }
 
 /// Whether all of these words are on the screen where a notification is opened.
@@ -329,6 +430,7 @@ pub fn finished(machine: &Machine, session: &Session, at: u64, failed: bool) -> 
         sent: 0,
         open: None,
         cut_ok: false,
+        whole: None,
     }
 }
 
@@ -344,6 +446,7 @@ pub fn paired(machine: &Machine, phone: &str, name: &str, at: u64) -> Note {
         sent: 0,
         open: None,
         cut_ok: false,
+        whole: None,
     }
 }
 
@@ -359,6 +462,7 @@ pub fn code_used(machine: &Machine, at: u64) -> Note {
         sent: 0,
         open: None,
         cut_ok: false,
+        whole: None,
     }
 }
 
@@ -374,6 +478,7 @@ pub fn removed(machine: &Machine, name: &str, at: u64) -> Note {
         sent: 0,
         open: None,
         cut_ok: false,
+        whole: None,
     }
 }
 
@@ -395,6 +500,19 @@ pub fn bytes(note: &Note) -> Vec<u8> {
             return json;
         }
         if note.open.take().is_some() {
+            continue;
+        }
+        // The card has all the words, so the notification needs only its start: still all of what a
+        // phone asks to see before it offers Allow for a change.
+        if note.whole.is_some() {
+            let asked: usize =
+                note.body.split_inclusive('\n').take(3).map(|line| line.chars().count()).sum();
+            let short = Note { body: clip(&note.body, (KEPT / 2).max(asked + 1)), ..note.clone() };
+            let json = serde_json::to_vec(&short).expect("wire types always serialise");
+            if json.len() <= MAX_NOTE {
+                return json;
+            }
+            note.whole = None;
             continue;
         }
         if let NoteWhat::Permission { ask } | NoteWhat::Question { ask, .. } = &note.what {
@@ -708,6 +826,54 @@ mod tests {
         asked.folder = "/w/tides".into();
         let note = ask(&machine(), &asked);
         assert_eq!((note.what, note.cut_ok), (needs_you(), false));
+    }
+
+    fn whole_of(note: &Note) -> Whole {
+        let packed = BASE64.decode(note.whole.as_deref().expect("all of it").as_bytes()).unwrap();
+        serde_json::from_reader(flate2::read::DeflateDecoder::new(packed.as_slice())).unwrap()
+    }
+
+    #[test]
+    fn an_ask_whose_words_are_cut_carries_all_of_them_for_the_card() {
+        let command = format!("echo {} && echo {}", "ä".repeat(200), "🎉".repeat(100));
+        let note = ask(&machine(), &waiting(run(&command)));
+        assert_eq!(note.what, needs_you());
+        let whole = whole_of(&note);
+        assert_eq!((whole.text, whole.allow), (command, true));
+        // A short one is all on the screen as it is.
+        assert_eq!(ask(&machine(), &waiting(run("ls"))).whole, None);
+
+        let mut long = question(3, false, true);
+        long.text = "Which of these should the service keep its data in? ".repeat(8);
+        let note = ask(&machine(), &waiting(AskWhat::Question { questions: vec![long.clone()] }));
+        let whole = whole_of(&note);
+        assert_eq!((whole.question.as_str(), whole.choices.len(), whole.free), ("q", 3, true));
+        assert_eq!(whole.text.trim(), long.text.trim());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_change_fits_a_push_with_its_lines_or_keeps_what_allow_is_offered_for() {
+        let folder = "/Users/riley/tides";
+        // Lines that pack well and lines that don't, from a few to more than a push can hold.
+        for count in [10, 60, 300, 3000] {
+            let diff: String =
+                (0..count).map(|n| format!("+line {n} {:x}\n", n * 2_654_435_761_u64)).collect();
+            let asked =
+                edit(&format!("{folder}/a/much/longer/path/to/the/page.html"), &diff, false);
+            let mut note = ask(&machine(), &asked);
+            note.sent = u64::MAX;
+            note.open = Some(vec!["0123456789abcdef0123456789abcdef".into(); 8]);
+            let sent = bytes(&note);
+            assert!(sent.len() <= MAX_NOTE);
+            let sent: Note = serde_json::from_slice(&sent).unwrap();
+            assert_eq!((sent.what.clone(), sent.cut_ok), (allowed(), true), "{count}");
+            let head = format!("\n{count} lines added\nOnly the start is shown\n");
+            assert!(sent.body.contains(&head), "{count}: {}", sent.body);
+            if count == 10 {
+                assert_eq!(whole_of(&sent).lines.len(), 10);
+            }
+        }
     }
 
     #[test]
