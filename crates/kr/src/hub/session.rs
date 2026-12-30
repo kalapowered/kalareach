@@ -2051,8 +2051,8 @@ impl Task {
                 matches!(&self.shell, Front::Shell(shell) if shell.waits_for_prompt(&self.cx));
             if ctrl_c && waits {
                 self.shell.hold_waiting(&self.cx);
-                why = "That command had already ended. The lines that waited are not sent. Tap \
-                       Send under one to run it.";
+                why = "That command had already ended. The lines that still waited are not sent. \
+                       Tap Send under one to run it.";
             }
             let _ = done.send(agents::no(Why::NotNow, why));
             return;
