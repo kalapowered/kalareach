@@ -8,6 +8,7 @@ package to.kala.reach.ui.web
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.view.ViewGroup
 import android.webkit.HttpAuthHandler
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -68,6 +69,14 @@ import kotlin.coroutines.cancellation.CancellationException
 private class Asked(val page: String?)
 
 private fun asked(request: WebResourceRequest) = Asked(request.url.toString().takeIf { request.method == "GET" })
+
+/**
+ * Compose gives a view without layout sizes "as high as its content", and a web view then tells the
+ * page that it is no height at all: what is 100vh high, as nearly every page has, collapses.
+ */
+internal fun WebView.fillsItsPlace() {
+    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+}
 
 /** Asks for a page once more. The shown address with a `#` would only scroll, so it is reloaded. */
 private fun WebView.loadAgain(page: String) {
@@ -185,6 +194,7 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                 AndroidView(
                     factory = { context ->
                         WebView(context).apply {
+                            fillsItsPlace()
                             val proxy = open.proxy(path)
                             WebStores.use(this, machine, model.prefs)
                             settings.javaScriptEnabled = true

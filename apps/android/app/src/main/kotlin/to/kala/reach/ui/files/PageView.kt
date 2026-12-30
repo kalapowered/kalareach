@@ -32,6 +32,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayInputStream
 import to.kala.reach.R
 import to.kala.reach.design.Type
+import to.kala.reach.ui.web.fillsItsPlace
 
 private val OUTSIDE = setOf("http", "https", "mailto")
 /** What the page brings with it. */
@@ -100,6 +101,7 @@ fun PageView(html: String) {
     AndroidView(
         factory = { context ->
             WebView(context).apply {
+                fillsItsPlace()
                 settings.javaScriptEnabled = false
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
