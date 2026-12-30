@@ -3,6 +3,7 @@
 //! One task per session. It follows the holder's output, knows which program is in front, and owns
 //! the modules that turn that program into a conversation and a palette.
 
+use super::list::Agent;
 use super::password::{self, Asker, Question};
 use super::waits::{self, Waits};
 use super::{AskTicket, Hub, Queued, Times, attach, ran, stash};
@@ -66,6 +67,8 @@ const LATE: Duration = Duration::from_secs(8);
 /// was open before. The terminal app may only be starting, and its folder must still be there then.
 const LATE_AFTER_LOGIN: Duration = Duration::from_secs(30);
 const LOGIN: Duration = Duration::from_secs(180);
+/// A computer that goes down ends an agent long before us at times.
+const GOES_DOWN: Duration = Duration::from_secs(30);
 /// macOS takes no longer line.
 const LONGEST_PASSWORD: usize = 1000;
 
@@ -251,6 +254,54 @@ impl Cx {
     /// Rings for all who wait on it when a phone comes to look.
     pub fn arrived(&self) -> Arc<Notify> {
         self.hub.arrived(&self.session)
+    }
+
+    /// The program in front is an agent, in a conversation that its command opens again when these
+    /// words follow it. After a restart of the computer a phone offers that. It is forgotten when
+    /// the agent leaves.
+    pub fn goes_on(&self, app: &str, name: &str, opens: &str) {
+        self.hub.update(&self.session, |live| {
+            live.untouched = false;
+            let typed = live.ran.split_whitespace().next().unwrap_or_default().to_owned();
+            live.agent = Some(Agent {
+                app: app.to_owned(),
+                name: name.to_owned(),
+                opens: opens.to_owned(),
+                typed,
+                folder: live.info.folder.clone(),
+                ..Agent::default()
+            });
+        });
+    }
+
+    /// The person has left the agent, or begun a conversation without a message, which can't be
+    /// opened again.
+    pub fn nothing_to_open(&self) {
+        self.hub.update(&self.session, |live| {
+            live.agent.take_if(|agent| !agent.stopped);
+        });
+    }
+
+    /// Nothing is to open again, unless this is the computer that goes down.
+    fn agent_left(&self) {
+        let left = self.hub.live(&self.session, |live| {
+            let agent = live.agent.as_mut().filter(|agent| !agent.stopped);
+            agent.map(|agent| agent.left = true).is_some()
+        });
+        if left == Some(true) {
+            let (hub, session) = (self.hub.clone(), self.session.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(GOES_DOWN).await;
+                hub.update(&session, |live| {
+                    live.agent.take_if(|agent| agent.left);
+                });
+            });
+        }
+    }
+
+    /// The agent that a restart of the computer ended here.
+    pub fn stopped_agent(&self) -> Option<Agent> {
+        self.hub.live(&self.session, |live| live.agent.clone())?.filter(|agent| agent.stopped)
     }
 
     pub fn info(&self) -> Option<Session> {
@@ -924,6 +975,9 @@ impl Task {
                             live.ran = ran::shown(whole);
                         }
                         live.info.active = since;
+                        if let Some(agent) = &mut live.agent {
+                            agent.passed = agent.stopped;
+                        }
                         live.restored = false;
                         live.untouched = false;
                     });
@@ -1507,6 +1561,14 @@ impl Task {
         let unreached = self.unconnected != 0
             && matches!(self.over, Some(Front::Codex(_) | Front::OpenCode(_)));
         let same = !unreached && program == self.program && kept.is_none_or(|kept| kept == pid);
+        // This main process may have seen no program yet, so only what the last one saw can tell.
+        let moved = match kept {
+            Some(kept) => kept != pid,
+            None => !one_program(&self.program, &program),
+        };
+        if moved || kept == Some(0) {
+            self.cx.agent_left();
+        }
         if same && (full_screen == self.full_screen || self.is_agent()) {
             self.full_screen = full_screen;
             return;
@@ -1562,11 +1624,6 @@ impl Task {
                 && self.command.is_none()
                 && program.is_some()
                 && info.front != info.shell;
-            // This main process has seen no program yet, so only what the last one saw can tell.
-            let moved = match kept {
-                Some(kept) => kept != pid,
-                None => !one_program(&self.program, &program),
-            };
             self.program = program;
             if moved {
                 self.number += 1;

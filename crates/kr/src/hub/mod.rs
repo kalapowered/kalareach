@@ -203,6 +203,8 @@ struct Live {
     unused: u32,
     /// Another main process had it, and its program has reported nothing to this one.
     taken_over: bool,
+    /// What opens its agent's conversation again after a reboot.
+    agent: Option<list::Agent>,
 }
 
 impl Live {
@@ -235,6 +237,12 @@ impl Live {
             && self.info.app.as_deref() == Some("shell")
             && self.info.kind == SessionKind::Shell;
         self.info.detail = if at_the_prompt { self.ran.clone() } else { String::new() };
+        let stopped = self.agent.as_ref().filter(|agent| agent.stopped && !agent.passed);
+        if let Some(agent) = stopped.filter(|_| at_the_prompt) {
+            self.info.detail = format!("{} stopped", agent.name);
+            // Where the iPhone's list looks.
+            self.info.line.clone_from(&self.info.detail);
+        }
     }
 }
 
@@ -291,7 +299,7 @@ fn offered(apps: &[InstalledApp]) -> Vec<InstalledApp> {
 }
 
 /// A shell reports the folder it went to, the system the folder behind the links.
-fn same_folder(one: &str, other: &str) -> bool {
+pub fn same_folder(one: &str, other: &str) -> bool {
     let real = |folder: &str| std::fs::canonicalize(folder).unwrap_or_else(|_| folder.into());
     one == other || real(one) == real(other)
 }
@@ -655,14 +663,11 @@ impl Hub {
         }
     }
 
+    /// What was so of a session when its holder went without a word, which is newer than what the
+    /// list said at the start.
     fn entry(&self, session: &str) -> Option<list::Entry> {
-        self.state().before.iter().find(|entry| entry.id == session).cloned()
-    }
-
-    /// Whether nobody had used a session when its holder went without a word, which is newer than
-    /// what the list said at the start.
-    fn lost_untouched(&self, session: &str) -> Option<bool> {
-        self.state().lost.iter().find(|entry| entry.id == session).map(|entry| entry.untouched)
+        let state = self.state();
+        state.lost.iter().chain(&state.before).find(|entry| entry.id == session).cloned()
     }
 
     fn recent(&self) -> Vec<String> {
@@ -684,6 +689,7 @@ impl Hub {
                 restored: live.restored,
                 unused: live.unused,
                 start: false,
+                agent: live.agent.clone(),
             })
             .collect();
         for entry in &open {
@@ -749,14 +755,39 @@ impl Hub {
 
     /// Lets the window's session stand for a restored one that hasn't started. False if it has
     /// taken a place already.
-    fn stand_for(&self, window: &str, number: u32) -> bool {
+    fn stand_for(&self, window: &str, number: u32, agent: Option<list::Agent>) -> bool {
         let mut state = self.state();
         if !state.sessions.contains_key(window) || !state.stood_for.insert(window.to_owned()) {
             return false;
         }
         renumber(&mut state, window, number);
         self.list.notify_one();
+        drop(state);
+        self.hand_over(window, agent);
         true
+    }
+
+    /// The window's session is the one now that an agent ran in before the reboot.
+    fn hand_over(&self, window: &str, agent: Option<list::Agent>) {
+        let Some(agent) = agent else { return };
+        let note = start::agent_note(&agent);
+        let mut taken = false;
+        self.update(window, |live| {
+            // Somebody may have opened a conversation there already.
+            taken = live.agent.is_none();
+            if taken {
+                live.agent = Some(agent);
+            }
+        });
+        if taken {
+            let what = What::Note { text: note, bad: false };
+            let id = "restarted".to_owned();
+            self.put(window, Item { id, rev: 0, place: 0, at: now(), what, from: None });
+            if let Some(mail) = self.mail_of(window) {
+                // For its button.
+                let _ = mail.try_send(Mail::Apps);
+            }
+        }
     }
 
     /// Id and folder of each session that fits. Comparing folders asks the file system, which
@@ -801,9 +832,11 @@ impl Hub {
         }
         let live = state.sessions.get_mut(restored)?;
         live.restored = false;
-        let (mail, number) = (live.mail.clone(), live.number);
+        let (mail, number, agent) = (live.mail.clone(), live.number, live.agent.take());
         renumber(&mut state, window, number);
         self.list.notify_one();
+        drop(state);
+        self.hand_over(window, agent);
         Some(mail)
     }
 
@@ -892,6 +925,7 @@ impl Hub {
             restored: live.restored,
             unused: live.unused,
             start: false,
+            agent: live.agent,
         });
         drop(state);
         self.send(Event::Ended { session: session.to_owned() });
@@ -963,9 +997,10 @@ impl Hub {
         let Some(live) = sessions.get_mut(session) else { return };
         let before = live.info.clone();
         let kept = (live.had_window, live.untouched, live.restored);
+        let agent = live.agent.clone();
         change(live);
         live.refresh(asks);
-        if (live.had_window, live.untouched, live.restored) != kept {
+        if (live.had_window, live.untouched, live.restored) != kept || live.agent != agent {
             self.list.notify_one();
         }
         if live.info != before {
@@ -1121,6 +1156,7 @@ impl Hub {
             unused: 0,
             restored: false,
             taken_over: false,
+            agent: None,
             info,
         });
     }

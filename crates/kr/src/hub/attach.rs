@@ -32,6 +32,7 @@ pub struct Pending {
     /// And how many restarts it has come back through without use.
     pub unused: u32,
     pub number: u32,
+    pub agent: Option<super::list::Agent>,
     /// This main process makes the session itself, so no other one has answered its programs.
     pub made_here: bool,
 }
@@ -134,9 +135,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     let untouched = !pending.restored
         && pending.startup.is_none()
         && phone_typed == 0
-        && hub
-            .lost_untouched(id)
-            .unwrap_or_else(|| entry.as_ref().map_or(newcomer, |entry| entry.untouched));
+        && entry.as_ref().map_or(newcomer, |entry| entry.untouched);
     let folder = shown
         .filter(|folder| !folder.is_empty())
         .or_else(|| entry.as_ref().map(|entry| entry.folder.clone()))
@@ -234,6 +233,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         restored,
         unused,
         taken_over: !newcomer,
+        agent: pending.agent.or_else(|| entry.and_then(|entry| entry.agent)),
     });
     let cx = Cx::new(hub.clone(), id.to_owned(), client);
     if let Some(note) = pending.note {

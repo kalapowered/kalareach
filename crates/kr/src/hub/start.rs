@@ -270,6 +270,11 @@ pub fn due(hub: &Hub, mut saved: list::Saved) -> Vec<list::Entry> {
             entry.id = from_key(&format!("{} {}", entry.id, saved.boot));
             entry.restored = true;
             entry.start = true;
+            // Not one from before the last restart that the person has left behind.
+            entry.agent.take_if(|agent| agent.passed);
+            if let Some(agent) = &mut entry.agent {
+                agent.stopped = true;
+            }
         }
         if let Err(error) = list::write(&saved) {
             tracing::warn!("couldn't write the list of sessions: {error}");
@@ -290,6 +295,10 @@ async fn somebody_there(hub: &Hub) {
     }
 }
 
+pub(super) fn agent_note(agent: &list::Agent) -> String {
+    format!("The computer restarted while {} was running here.", agent.name)
+}
+
 /// The sessions that were open start again in their folders.
 pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
     if due.is_empty() {
@@ -306,12 +315,15 @@ pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
         // A window that the system opened again after the restart stands for one that had one.
         if entry.had_window
             && let Some(window) = hub.window_session_in(&entry.folder).await
-            && hub.stand_for(&window, entry.number)
+            && hub.stand_for(&window, entry.number, entry.agent.clone())
         {
             hub.forget_later(&entry.id);
             continue;
         }
-        let note = format!("Started again after {name} restarted.");
+        let note = match &entry.agent {
+            Some(agent) => agent_note(agent),
+            None => format!("Started again after {name} restarted."),
+        };
         let note = Some(note);
         let pending = Pending {
             note,
@@ -319,6 +331,7 @@ pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
             unused: entry.unused,
             number: entry.number,
             had_window: entry.had_window,
+            agent: entry.agent.clone(),
             ..Pending::default()
         };
         hub.pending(&entry.id, pending);

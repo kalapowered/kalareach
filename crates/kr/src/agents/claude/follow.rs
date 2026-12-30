@@ -365,6 +365,11 @@ pub struct Follow {
     pub(super) behind: Option<String>,
 }
 
+/// The person said something. A conversation that `/clear` began has only that at first.
+fn is_message(what: &What) -> bool {
+    matches!(what, What::Said { text, queued: false, .. } if text != "/clear")
+}
+
 impl Follow {
     pub fn new(
         cx: Cx,
@@ -721,6 +726,10 @@ impl Follow {
             "SessionEnd" => {
                 self.settle_all();
                 self.turn_over(SessionState::Idle);
+                // Left by the person, and not ended by a computer that goes down.
+                if event["reason"] == "prompt_input_exit" {
+                    self.cx.nothing_to_open();
+                }
             }
             _ => {}
         }
@@ -1007,6 +1016,14 @@ impl Follow {
         Some(self.path.as_deref()?.file_stem()?.to_str()?.to_owned())
     }
 
+    /// So that a phone can open it again after a restart of the computer.
+    fn goes_on(&self) {
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+        if let Some(conversation) = self.conversation().filter(|id| id.bytes().all(plain)) {
+            self.cx.goes_on("claude", "Claude Code", &format!("--resume {conversation}"));
+        }
+    }
+
     /// The same, unless Claude Code writes down another: it may have gone there while the main
     /// process was away, and no hook says so until the next message.
     fn conversation_now(&self) -> Option<String> {
@@ -1120,17 +1137,22 @@ impl Follow {
         // A conversation that is opened anew is read back until there is enough to scroll
         // through: pictures and large results make a few entries of many bytes.
         let mut back = TAIL;
-        let (mut entries, end) = loop {
+        let (mut entries, end, whole) = loop {
             let start = lines::start_of(&path, length.saturating_sub(back));
             let (entries, end) = self.read_from(&path, start, shown);
             if shown > 0 || start == 0 || back >= FURTHEST || entries.len() >= HISTORY {
-                break (entries, end);
+                break (entries, end, start == 0);
             }
             back *= 4;
         };
         let mut entries = entries.split_off(entries.len().saturating_sub(HISTORY));
         self.path = Some(path);
         self.keep_ids(&mut entries, shown > 0 && knows);
+        // One without a message yet can't be opened again.
+        match whole && !self.reading.talked {
+            true => self.cx.nothing_to_open(),
+            false => self.goes_on(),
+        }
         // Read from the start, the conversation may be there already, or only its newest part: from
         // before a restart or an update. What is older than the first item that is there would be
         // added after the newest. After a restart the rest is read from where it was left, and all of
@@ -1202,6 +1224,7 @@ impl Follow {
                     self.reading.popped.clear();
                 }
                 for entry in read {
+                    self.reading.talked |= is_message(&entry.what);
                     if at < shown {
                         if let Some(output) = entry.output_at {
                             self.outputs.insert(entry.id, output);
@@ -1350,6 +1373,9 @@ impl Follow {
         }
         let Some(entry) = self.set_aside(entry) else { return };
         let mut what = entry.what;
+        if is_message(&what) {
+            self.goes_on();
+        }
         match &what {
             // An old record: this message is out of Claude Code again.
             What::Said { queued: false, .. } if self.cx.is_held(&entry.id) => return,

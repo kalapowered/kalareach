@@ -131,6 +131,8 @@ pub struct Reading {
     /// No person asked for the newest turn: work in the background has ended, or another agent
     /// said something.
     pub news: bool,
+    /// The person has said something in this conversation.
+    pub talked: bool,
     /// Claude has given its answer. Hooks may still run before the turn is over.
     pub answered: bool,
     /// A Stop hook has sent Claude on, as `/goal` does: the end that is written next is none.

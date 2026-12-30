@@ -13,8 +13,15 @@ pub fn prompt(
     aliases: &[Alias],
     history: &VecDeque<String>,
     (folders, folder): (&VecDeque<String>, &str),
+    stopped: Option<&str>,
 ) -> Vec<PaletteCommand> {
-    let mut all: Vec<PaletteCommand> = apps
+    let goes_on = stopped.map(|agent| PaletteCommand {
+        start: true,
+        // In front of what is used every day.
+        used: u32::MAX,
+        ..button("shell/continue", &format!("Continue in {agent}"), "", "resume")
+    });
+    let starts = apps
         .iter()
         // Those for aliases are for a new session. Here the shell's own list says it.
         .filter(|app| !app.id.starts_with("alias/"))
@@ -32,8 +39,8 @@ pub fn prompt(
                 (None, Some(ask)) => fill(&id, &start, &hint, &app.icon, ask),
                 (None, None) => button(&id, &start, &hint, &app.icon),
             }
-        })
-        .collect();
+        });
+    let mut all: Vec<PaletteCommand> = goes_on.into_iter().chain(starts).collect();
     all.extend(aliases::buttons(aliases));
     if !history.is_empty() {
         let choices = history.iter().rev().take(15).map(|line| choice(line)).collect();

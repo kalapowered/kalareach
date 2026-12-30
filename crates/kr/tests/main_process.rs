@@ -1456,6 +1456,78 @@ fn asked(uuid: &str, text: &str) -> Value {
     json!({ "type": "user", "uuid": uuid, "message": { "content": text } })
 }
 
+/// A restart of the computer ends Claude Code. Its session comes back as a shell that says so and
+/// opens the conversation again at a tap, or a window that opens in its place does.
+#[test]
+fn a_conversation_goes_on_after_a_restart_of_the_computer() {
+    for windowed in [false, true] {
+        let name = if windowed { "goes-on-window" } else { "goes-on" };
+        let (claude, main) = StandIn::start(name, &[asked("u1", "Make a file")]);
+        let home = &claude.home;
+        let window = windowed.then(|| home.holder_as_window(&claude.id));
+        until("it is written down", || {
+            let entry = home.list()["sessions"][0].clone();
+            entry["agent"]["opens"] == "--resume conversation" && entry["had_window"] == windowed
+        });
+        drop(main);
+        drop(window);
+        home.holder(&claude.id).close().unwrap();
+        until("the holder is gone", || !home.socket(&claude.id).exists());
+        let mut list = home.list();
+        list["boot"] = json!("an earlier one");
+        std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+
+        let main = Main::start(home);
+        let _window = windowed.then(|| {
+            home.window_session("window");
+            let window = home.holder_as_window("window");
+            Socket::open(home).ask(json!({ "to": "announce", "session": "window" }));
+            window
+        });
+        let session = || status(home).first().map(|one| one["session"].clone()).unwrap_or_default();
+        let offered = || {
+            let session = session();
+            let first = session["commands"][0].clone();
+            (!windowed || session["id"] == "window")
+                && session["detail"] == "Claude Code stopped"
+                && first["name"] == "Continue in Claude Code"
+        };
+        until("it is there", || !windowed || session()["id"] == "window");
+        until("it is back", || session()["id"].is_string());
+        // As a shell with our lines does.
+        let id = session()["id"].as_str().unwrap().to_owned();
+        home.type_into(&id, &format!("printf '\\033]133;A;aid={id}\\007'\r"));
+        until("it is offered", || offered() && status(home).len() == 1);
+        assert_eq!(session()["line"], "Claude Code stopped");
+        // Nobody has used it, and an update comes.
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(offered(), "{}", session());
+        main.stop();
+        let _main = Main::start(home);
+        until("it is offered still", offered);
+
+        let session = session();
+        let items = || {
+            let older = json!({ "do": "older", "session": session["id"], "before": 1u64 << 62,
+                                "limit": 50 });
+            call(home, older, None).to_string()
+        };
+        let said = "The computer restarted while Claude Code was running here.";
+        assert!(items().contains(said), "{}", items());
+        let run = json!({ "do": "run", "session": session["id"], "front": session["front"],
+                          "command": "shell/continue" });
+        assert_eq!(call(home, run, Some("continue"))["got"], "done");
+        let printed = || {
+            let mut socket = Socket::open(home);
+            let head = socket.ask(json!({ "to": "snapshot", "session": session["id"] }));
+            let mut screen = vec![0; head["len"].as_u64().unwrap() as usize];
+            socket.0.read_exact(&mut screen).unwrap();
+            String::from_utf8_lossy(&screen).into_owned()
+        };
+        until("it is typed", || printed().contains("claude --resume conversation"));
+    }
+}
+
 /// Claude Code goes on while the main process is away for an update: a sentence, then a task is
 /// ticked. The task's line was shown before, and the sentence must not get lost behind that.
 #[test]

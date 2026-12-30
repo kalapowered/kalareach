@@ -44,6 +44,30 @@ pub struct Entry {
     pub unused: u32,
     /// Its holder is still to be started, after a reboot.
     pub start: bool,
+    pub agent: Option<Agent>,
+}
+
+/// The coding agent whose conversation a session is in. A reboot ends it, and what is noted here
+/// opens the conversation again.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Agent {
+    /// Its plugin.
+    pub app: String,
+    pub name: String,
+    /// What follows its command, such as `--resume 40f2a499`.
+    pub opens: String,
+    /// The first word of the line that started it, which may be an alias.
+    pub typed: String,
+    /// It opens the conversation only here.
+    pub folder: String,
+    /// The computer restarted, and it hasn't been opened since.
+    pub stopped: bool,
+    /// But something else was run.
+    pub passed: bool,
+    /// The agent has left. That may be the first sign that the computer goes down.
+    #[serde(skip)]
+    pub left: bool,
 }
 
 pub fn load() -> Saved {

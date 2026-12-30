@@ -542,7 +542,9 @@ impl Shell {
             }
         } else {
             let folders = (&self.folders, self.folder.as_str());
-            palette::prompt(&cx.apps(), self.aliases_now(), &self.history, folders)
+            let stopped = cx.stopped_agent();
+            let stopped = stopped.as_ref().map(|agent| agent.name.as_str());
+            palette::prompt(&cx.apps(), self.aliases_now(), &self.history, folders, stopped)
         }
     }
 
@@ -624,6 +626,29 @@ impl Shell {
             ("shell/clear", _) if self.run.is_none() => agents::type_in(cx, b"\x0c").await,
             ("shell/history", Some(line)) => self.submit(cx, line).await,
             ("shell/folder", Some(folder)) => self.submit(cx, &self.go(folder)).await,
+            ("shell/continue", _) => {
+                let Some(agent) = cx.stopped_agent() else { return agents::not_now() };
+                let here = cx.info().map(|info| info.folder).unwrap_or_default();
+                let there = agent.folder.clone();
+                let same = move || crate::hub::same_folder(&there, &here);
+                if system::aside(same).await != Some(true) {
+                    let text = format!("Go to {} first. The conversation is there.", agent.folder);
+                    return agents::no(Why::NotNow, &text);
+                }
+                // An alias of the person's may do more than start it.
+                let alias =
+                    |alias: &&Alias| alias.name == agent.typed && alias.only_starts(&agent.app);
+                let reads = self.reads();
+                let start = match self.aliases_now().iter().find(alias) {
+                    Some(alias) => Some(alias.name.clone()),
+                    None => {
+                        let word = |program: String| to_run(&program, &reads);
+                        apps::start_line(&agent.app, "", word, quoter(&reads))
+                    }
+                };
+                let Some(start) = start else { return agents::not_now() };
+                self.submit(cx, &format!("{start} {}", agent.opens)).await
+            }
             _ => {
                 if let Some(app) = command.strip_prefix("start/") {
                     let value = value.unwrap_or_default();

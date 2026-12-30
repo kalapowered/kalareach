@@ -54,6 +54,29 @@ pub struct Alias {
     pub agent: bool,
 }
 
+impl Alias {
+    /// It starts this agent, and has neither words for it nor a conversation of its own. One that
+    /// is cut short may have more.
+    pub fn only_starts(&self, app: &str) -> bool {
+        let own = ["-c", "--continue", "-r", "--resume", "resume", "-w", "--worktree", "-s"];
+        let more = |word: &str| {
+            own.iter().any(|own| word.split('=').next() == Some(*own))
+                || word.contains(['"', '\'', ';', '&', '|', '…'])
+        };
+        let mut words = self.means.split_whitespace();
+        if words.clone().any(more) {
+            return false;
+        }
+        let name = |word: &str| word.rsplit('/').next().unwrap_or_default().to_owned();
+        let agent = |word: &str| !word.contains('=') && name(word).contains(app);
+        let program = words.find(|word| agent(word));
+        // `claude review` says something to it, and `claude-wrapper run` doesn't.
+        program.is_some_and(|program| {
+            name(program) != app || words.next().is_none_or(|word| word.starts_with('-'))
+        })
+    }
+}
+
 /// What the shell's start script printed, and the end of its history.
 pub fn read(shell: &str, printed: &str, history: &str) -> Vec<Alias> {
     let defined: HashMap<String, String> = defined(shell, printed)
@@ -281,6 +304,35 @@ mod tests {
 
     fn summary(aliases: &[Alias]) -> Vec<(&str, &str, u32, bool)> {
         aliases.iter().map(|a| (a.name.as_str(), a.means.as_str(), a.uses, a.agent)).collect()
+    }
+
+    #[test]
+    fn an_alias_that_only_starts_an_agent_is_told_apart() {
+        let only_starts = |means: &str| {
+            let alias = Alias { name: "c".into(), means: means.into(), uses: 0, agent: true };
+            alias.only_starts("claude")
+        };
+        for starts in [
+            "claude",
+            "claude --model haiku --permission-mode manual",
+            "env -u ANTHROPIC_API_KEY claude-wrapper run --dangerously-skip-permissions",
+            "/opt/bin/claude --verbose",
+        ] {
+            assert!(only_starts(starts), "{starts}");
+        }
+        for more in [
+            "claude review",
+            "claude --resume",
+            "claude --resume=abc",
+            "claude \"fix the tests\"",
+            "claude; clear",
+            "cd ~/shop && claude",
+            "claude --append-system-prompt-file a/very/long/path…",
+            "codex",
+            "c2",
+        ] {
+            assert!(!only_starts(more), "{more}");
+        }
     }
 
     #[test]
