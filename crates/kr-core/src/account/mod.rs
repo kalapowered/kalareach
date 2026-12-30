@@ -217,6 +217,7 @@ fn trouble(error: AccountError) -> Trouble {
         AccountError::WrongCode | AccountError::CodeGone => {
             Trouble::BadCode { text: error.to_string() }
         }
+        AccountError::Full => Trouble::Full { text: error.to_string() },
         _ => Trouble::here(error.to_string()),
     }
 }
@@ -237,13 +238,19 @@ async fn send_code(shared: &Shared, email: &str) -> Result<(), Trouble> {
     server.send_code(shared.net.key(), email.trim()).await.map_err(trouble)
 }
 
-async fn sign_in(shared: &Arc<Shared>, email: &str, code: &str) -> Result<AccountCard, Trouble> {
+async fn sign_in(
+    shared: &Arc<Shared>,
+    email: &str,
+    code: &str,
+    alone: bool,
+) -> Result<AccountCard, Trouble> {
     let (_endpoint, server) = server(shared).await?;
     let name = plain_name(&shared.setup.phone, "Phone");
     let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     let email = email.trim().to_lowercase();
+    let key = shared.net.key();
     let mut at =
-        server.sign_in(shared.net.key(), &email, &code, "phone", &name).await.map_err(trouble)?;
+        server.sign_in(key, &email, &code, "phone", &name, alone).await.map_err(trouble)?;
     // The address as the person typed it, not as the server says it.
     at.email = email;
     let signed = Signed { at };
@@ -458,7 +465,14 @@ impl Core {
     /// Returns the account as it is then: the watcher may hear of it a moment later.
     pub async fn sign_in(&self, email: String, code: String) -> Result<AccountCard, Trouble> {
         let shared = self.shared.clone();
-        self.on_runtime(async move { sign_in(&shared, &email, &code).await }).await
+        self.on_runtime(async move { sign_in(&shared, &email, &code, false).await }).await
+    }
+
+    /// `sign_in` after `Trouble::Full`, once the person has said so: signs every other computer
+    /// and phone out of the account and this one in. The same code is still good.
+    pub async fn sign_in_alone(&self, email: String, code: String) -> Result<AccountCard, Trouble> {
+        let shared = self.shared.clone();
+        self.on_runtime(async move { sign_in(&shared, &email, &code, true).await }).await
     }
 
     pub async fn sign_out(&self) -> Result<(), Trouble> {

@@ -352,7 +352,8 @@ extension Trouble {
     static func words(_ error: any Error) -> String {
         guard let trouble = error as? Trouble else { return "That didn't work." }
         switch trouble {
-        case .Refused(_, let text), .NoAnswer(let text), .NotPaired(let text), .BadCode(let text), .Here(let text):
+        case .Refused(_, let text), .NoAnswer(let text), .NotPaired(let text), .BadCode(let text), .Full(let text),
+            .Here(let text):
             return text
         }
     }

@@ -62,8 +62,23 @@ fn signed_in(email: Option<String>, setup: bool) -> anyhow::Result<bool> {
             println!("Not signed in.");
             return Ok(setup);
         }
-        let code = code.chars().filter(|c| !c.is_whitespace()).collect();
-        match asked(&mut main, &ToMain::SignInCode { email: email.clone(), code })? {
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let to = |alone| ToMain::SignInCode { email: email.clone(), code: code.clone(), alone };
+        let got = match step(&mut main, &to(false))? {
+            Some(got) => got,
+            // The account is full, maybe by somebody who had the mail once.
+            None => {
+                let answer = typed(
+                    "This account is full. Sign everything else out and carry on here? [y/N] ",
+                )?;
+                if !answer.eq_ignore_ascii_case("y") && !answer.eq_ignore_ascii_case("yes") {
+                    println!("Not signed in.");
+                    return Ok(setup);
+                }
+                asked(&mut main, &to(true))?
+            }
+        };
+        match got {
             Got::Done => break,
             Got::No { failure } if failure.why == Why::NotNow => println!("{}", failure.text),
             Got::No { failure } => anyhow::bail!("{}", failure.text),
@@ -96,10 +111,16 @@ pub fn sign_out() -> ExitCode {
 }
 
 fn asked(main: &mut Main, to: &ToMain) -> anyhow::Result<Got> {
+    step(main, to)?.ok_or_else(|| anyhow::anyhow!("This version of kr can't read the answer."))
+}
+
+/// Nothing where the answer is that the account is full.
+fn step(main: &mut Main, to: &ToMain) -> anyhow::Result<Option<Got>> {
     // A request to our server can take a few tries, and so can the connection after an install.
     main.wait_for(Some(Duration::from_secs(60)))?;
     match main.ask(to)? {
-        FromMain::Got { got } => Ok(got),
+        FromMain::Got { got } => Ok(Some(got)),
+        FromMain::Full => Ok(None),
         _ => anyhow::bail!("This version of kr can't read the answer."),
     }
 }

@@ -100,7 +100,7 @@ impl std::fmt::Display for AccountError {
             AccountError::CodeGone => "That code no longer works. Start again.",
             AccountError::TooMany(_) => "KalaReach got too many requests. Try again later.",
             AccountError::SignedOut => "This device is signed out.",
-            AccountError::Full => "This account has too many devices. Remove one first.",
+            AccountError::Full => "This account is full.",
             AccountError::Refused => "That didn't work. Check what you typed.",
             AccountError::NotSaved => "Couldn't save the sign-in. Try again.",
             AccountError::NoMail => {
@@ -142,6 +142,8 @@ impl Accounts {
         }
     }
 
+    /// `alone` signs every other device out of the account. It is how somebody gets back into a
+    /// full one, after `Full`: the same code is still good.
     pub async fn sign_in(
         &self,
         key: &SecretKey,
@@ -149,8 +151,12 @@ impl Accounts {
         code: &str,
         kind: &str,
         name: &str,
+        alone: bool,
     ) -> Result<SignedIn, AccountError> {
-        let body = json!({"email": email, "code": code, "kind": kind, "name": name});
+        let mut body = json!({"email": email, "code": code, "kind": kind, "name": name});
+        if alone {
+            body["signout"] = true.into();
+        }
         self.ask(Method::POST, key, "/signin/code", None, body).await
     }
 

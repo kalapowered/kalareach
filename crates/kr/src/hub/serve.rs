@@ -223,9 +223,14 @@ async fn answer(
             };
             say(write, &FromMain::Got { got }).await
         }
-        ToMain::SignInCode { email, code } => {
+        ToMain::SignInCode { email, code, alone } => {
             let got = match link(hub, read).await? {
-                Ok(link) => signed(link.sign_in(&email, &code).await),
+                Ok(link) => match link.sign_in(&email, &code, alone).await {
+                    Err(AccountError::Full) if !alone => {
+                        return say(write, &FromMain::Full).await;
+                    }
+                    step => signed(step),
+                },
                 Err(_) => no(Why::Other, "This computer can't sign in. Type kr status --details."),
             };
             say(write, &FromMain::Got { got }).await

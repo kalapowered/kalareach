@@ -77,6 +77,9 @@ pub enum ToMain {
     SignInCode {
         email: String,
         code: String,
+        /// Sign every other device out of the account: the answer to `FromMain::Full`.
+        #[serde(default)]
+        alone: bool,
     },
     SignOut,
     Remove {
@@ -98,6 +101,8 @@ pub enum FromMain {
     Got {
         got: Got,
     },
+    /// To `SignInCode`: the code is right and the account takes no more devices.
+    Full,
     /// `len` bytes of escape sequences follow, outside any frame.
     Snapshot {
         offset: u64,

@@ -6,7 +6,7 @@
 
 mod accounts;
 
-pub use accounts::{Account, Book, CODE, book};
+pub use accounts::{Account, Book, CODE, MOST_DEVICES, book};
 
 use crate::intro::signed_text;
 use data_encoding::BASE64URL_NOPAD;

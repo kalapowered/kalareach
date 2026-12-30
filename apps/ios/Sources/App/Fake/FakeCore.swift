@@ -147,6 +147,9 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
 
     func sendCode(email: String) async throws {}
     func signIn(email: String, code: String) async throws -> AccountCard { try await world.signIn(email, code) }
+    func signInAlone(email: String, code: String) async throws -> AccountCard {
+        try await world.signIn(email, code, alone: true)
+    }
     func signOut() async throws { await world.signOut() }
     func deleteAccount() async throws { await world.signOut() }
     func refreshAccount() async throws {}

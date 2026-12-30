@@ -17,6 +17,9 @@ pub enum Trouble {
     /// The code is wrong, used, or too old.
     #[error("{text}")]
     BadCode { text: String },
+    /// The code is right and the account takes no more devices: offer `sign_in_alone`.
+    #[error("{text}")]
+    Full { text: String },
     /// Something on this phone went wrong.
     #[error("{text}")]
     Here { text: String },

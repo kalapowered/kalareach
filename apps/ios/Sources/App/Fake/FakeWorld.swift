@@ -41,8 +41,9 @@ final class FakeWorld {
         didSet { accountListener?.account(account: account) }
     }
 
-    func signIn(_ email: String, _ code: String) throws -> AccountCard {
+    func signIn(_ email: String, _ code: String, alone: Bool = false) throws -> AccountCard {
         if code != "123456" { throw Trouble.BadCode(text: "That isn't the code. Try again.") }
+        if email.hasPrefix("full@"), !alone { throw Trouble.Full(text: "This account is full.") }
         var signed = FakeData.account
         signed.email = email
         account = signed

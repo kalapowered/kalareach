@@ -26,6 +26,8 @@ Your new phone will then display "You let this phone in on", together with the n
 
 Nothing from your existing phone is used on the new phone until you press Done, and if you quit the app before that it will prompt you again when you restart it. Tapping the wrong number cancels the prompt, and the phone you used will not allow any new phones to be added for ten minutes. If you don't have a second phone available, run `kr pair` on your computers and compare there, or use the code as described above.
 
+An account takes 20 computers and phones. When it is full, signing in with the code asks whether to sign everything else out and carry on. Somebody who only had your email once, and filled the account, can't keep you out that way.
+
 ### Removing
 
 If you remove a phone from another phone, it is removed from your account and your computers. As soon as each signed-in computer learns of this, it disconnects the phone from itself. This happens in a few seconds if the phone that you remove it from can connect to the computer. If not, it can take up to five minutes from when the computer is on and can connect to our server. It closes the phone's connections there, and the phone can't connect again unless it is added again there. Your terminals are unaffected. Your other phones are informed, and on the computer `kr status` will report that your account removed the phone.

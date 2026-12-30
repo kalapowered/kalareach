@@ -11,6 +11,8 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 /// The code that every mail has here.
 pub const CODE: &str = "123456";
+/// The most devices that an account takes.
+pub const MOST_DEVICES: usize = 20;
 
 #[derive(Default)]
 pub struct Account {
@@ -72,9 +74,22 @@ pub(super) fn handle(request: &Request, now: u64) -> (&'static str, String) {
                 book.accounts.push(Account { id, email: email.clone(), ..Account::default() });
             }
             let token = format!("token-{made}");
-            book.tokens.insert(key.clone(), token.clone());
             let account = book.account(&email);
             account.devices.retain(|device| device.key != key);
+            let alone = body["signout"] == true;
+            if account.devices.len() >= MOST_DEVICES && !alone {
+                return refuse("409 Conflict", "full");
+            }
+            let out: Vec<Listed> =
+                if alone { account.devices.drain(..).collect() } else { Vec::new() };
+            if alone {
+                account.grants.clear();
+            }
+            for device in out {
+                book.tokens.remove(&device.key);
+            }
+            book.tokens.insert(key.clone(), token.clone());
+            let account = book.account(&email);
             let (kind, name) = (word("kind"), word("name"));
             let listed = Listed { key, kind, name, added: now, phones: None };
             account.devices.push(listed);

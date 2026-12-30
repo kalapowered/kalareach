@@ -142,6 +142,11 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     override suspend fun sendCode(email: String) = delay(300)
 
     override suspend fun signIn(email: String, code: String): AccountCard {
+        if (email.startsWith("full@")) throw Trouble.Full("This account is full.")
+        return signInAlone(email, code)
+    }
+
+    override suspend fun signInAlone(email: String, code: String): AccountCard {
         delay(300)
         if (code != "123456") throw Trouble.BadCode("That isn't the code. Try again.")
         val signed = FakeData.account().copy(email = email)

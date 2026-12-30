@@ -330,6 +330,8 @@
     <string name="no_curl">No curl? Use wget</string>
     <string name="use_curl">Use curl instead</string>
     <string name="account">Account</string>
+    <string name="account_full">This account is full</string>
+    <string name="account_full_note">Sign everything else out and carry on here? The others each need a new code by email to sign in again.</string>
     <string name="account_why">Sign in with the same address on your computer, and it shows up here. To add it, you match a number.</string>
     <string name="add">Add</string>
     <string name="add_named">Add %1$s</string>
@@ -356,6 +358,7 @@
     <string name="remove_phone_note">It leaves your account, and your computers stop letting it in.</string>
     <string name="send_me_a_code">Send me a code</string>
     <string name="sign_in">Sign in</string>
+    <string name="sign_others_out">Sign the others out</string>
     <string name="sign_out">Sign out</string>
     <string name="sign_out_note">Signing out takes no access away. To do that, remove the phone or computer above.</string>
     <string name="signed_in_as">Signed in as</string>

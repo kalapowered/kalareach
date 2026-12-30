@@ -14,6 +14,8 @@ struct AccountView: View {
     @State private var problem: String?
     @State private var join: JoinRequest?
     @State private var removing: AccountDevice?
+    /// The address of a full account that the code was right for.
+    @State private var full: String?
     @FocusState private var typing: Bool
 
     var body: some View {
@@ -43,6 +45,16 @@ struct AccountView: View {
             titleVisibility: .visible, presenting: removing
         ) { device in
             Button("Remove", role: .destructive) { run { try await model.core.removeDevice(device: device.id) } }
+        }
+        .alert(
+            "This account is full",
+            isPresented: Binding(get: { full != nil }, set: { if !$0 { full = nil } }),
+            presenting: full
+        ) { address in
+            Button("Sign the others out", role: .destructive) { signIn(address, alone: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Sign everything else out and carry on here? The others each need a new code by email to sign in again.")
         }
         // A sheet that asks for something doesn't rise over the keyboard.
         .onChange(of: typing) { _, typing in model.typing = typing }
@@ -221,13 +233,19 @@ struct AccountView: View {
         }
     }
 
-    private func signIn(_ address: String) {
+    private func signIn(_ address: String, alone: Bool = false) {
         run {
-            let account = try await model.core.signIn(email: address, code: code)
-            mailed = nil
-            code = ""
-            // A new phone beside an older one waits for it straight away.
-            if account.hasOlderPhone, !model.hasMachines { join = JoinRequest(kind: .waiting) }
+            do {
+                let account = alone
+                    ? try await model.core.signInAlone(email: address, code: code)
+                    : try await model.core.signIn(email: address, code: code)
+                mailed = nil
+                code = ""
+                // A new phone beside an older one waits for it straight away.
+                if account.hasOlderPhone, !model.hasMachines { join = JoinRequest(kind: .waiting) }
+            } catch Trouble.Full {
+                full = address
+            }
         }
     }
 

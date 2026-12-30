@@ -166,11 +166,13 @@ impl Link {
         Ok(())
     }
 
-    pub async fn sign_in(&self, email: &str, code: &str) -> Result<(), AccountError> {
+    /// `alone` signs every other device out of the account: see `Accounts::sign_in`.
+    pub async fn sign_in(&self, email: &str, code: &str, alone: bool) -> Result<(), AccountError> {
         let (server, _busy) = self.server().await?;
         let name = self.inner.hub.machine().name;
         let name = kr_net::plain_name(&name, "Computer");
-        let mut signed = server.sign_in(&self.inner.key, email, code, "machine", &name).await?;
+        let key = &self.inner.key;
+        let mut signed = server.sign_in(key, email, code, "machine", &name, alone).await?;
         // The address as the person typed it, which is what gets printed: not what the server says.
         signed.email = email.to_lowercase();
         *self.inner.account.mailed() = None;

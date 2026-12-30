@@ -19,6 +19,10 @@ use kr_wire::{Door, Event, Grant, Hello, JOIN_ALPN, Join, MAX_JOIN_FRAME, Open, 
 use machine::{Machine, SOON, Socket, read, write};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::fd::FromRawFd;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -1277,4 +1281,124 @@ async fn a_computer_that_could_not_save_a_removal_does_not_say_that_it_has_looke
     mode(&root, 0o700);
     mode(&list, 0o600);
     wait("the computer to have it on its disk", || new.account().waiting.is_empty()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_account_is_cleared_by_whoever_reads_its_mail_when_they_say_so() {
+    const OWNER: &str = "dee@example.com";
+    let machine = Machine::start();
+    let phone = Phone::new(&machine, "phone", "Dee's iPhone", Arc::default());
+    let fill = || {
+        let mut book = testing::book();
+        let devices = &mut book.account(OWNER).devices;
+        while devices.len() < testing::MOST_DEVICES {
+            let key = SecretKey::generate().public().to_string();
+            let (kind, name) = ("phone".into(), "Somebody".into());
+            devices.push(Listed { key, kind, name, added: now(), phones: None });
+        }
+    };
+    let other = Phone::new(&machine, "other", "Dee's Pixel", Arc::default());
+    other.sign_in_as(OWNER).await;
+    fill();
+
+    phone.core.send_code(OWNER.into()).await.expect("a code is mailed");
+    let full = phone.core.sign_in(OWNER.into(), testing::CODE.into()).await;
+    assert!(matches!(full, Err(Trouble::Full { .. })), "{full:?}");
+    assert!(phone.account().email.is_none());
+    let card = phone.core.sign_in_alone(OWNER.into(), testing::CODE.into()).await;
+    assert!(card.expect("signed in").devices.is_empty());
+    assert_eq!(testing::book().account(OWNER).devices.len(), 1);
+    looked("the other to be signed out", &other, |card| card.email.is_none()).await;
+
+    // `kr sign-in` asks the same on a computer.
+    fill();
+    let said = ask(&machine, json!({"to": "sign_in", "email": OWNER}));
+    assert_eq!(said["got"]["got"], "done", "{said}");
+    let code = json!({"to": "sign_in_code", "email": OWNER, "code": testing::CODE});
+    let said = ask(&machine, code.clone());
+    assert_eq!(said["from"], "full", "{said}");
+    let mut alone = code;
+    alone["alone"] = true.into();
+    let said = ask(&machine, alone);
+    assert_eq!(said["got"]["got"], "done", "{said}");
+    assert_eq!(testing::book().account(OWNER).devices.len(), 1);
+}
+
+/// Runs `kr sign-in` in a terminal and types each answer after its question. Returns the screen up
+/// to `last`.
+#[cfg(unix)]
+fn sign_in_at_a_terminal(home: &Path, email: &str, answers: &[(&str, &str)], last: &str) -> String {
+    let (mut screen, mut keys) = (0, 0);
+    // SAFETY: fills in the two descriptors.
+    let opened = unsafe {
+        libc::openpty(
+            &mut screen,
+            &mut keys,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
+    for end in [screen, keys] {
+        // SAFETY: sets a flag on a descriptor of our own.
+        unsafe { libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    // SAFETY: both were just opened, and nothing else owns them.
+    let (mut screen, keys) = unsafe { (File::from_raw_fd(screen), File::from_raw_fd(keys)) };
+    let mut command = machine::kr(home);
+    command.args(["sign-in", email]);
+    command.stdin(keys.try_clone().unwrap()).stdout(keys.try_clone().unwrap()).stderr(keys);
+    let mut kr = command.spawn().expect("kr starts");
+    drop(command);
+    let (read, chunks) = std::sync::mpsc::channel();
+    let mut from = screen.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut chunk = [0; 4096];
+        while let Ok(n @ 1..) = from.read(&mut chunk) {
+            let _ = read.send(chunk[..n].to_vec());
+        }
+    });
+    let mut seen = Vec::new();
+    let mut until = |wanted: &str| {
+        while !String::from_utf8_lossy(&seen).contains(wanted) {
+            let chunk = chunks.recv_timeout(SOON);
+            let screen = String::from_utf8_lossy(&seen).into_owned();
+            seen.extend(chunk.unwrap_or_else(|_| panic!("no {wanted:?} on {screen:?}")));
+        }
+    };
+    for (question, answer) in answers {
+        until(question);
+        screen.write_all(format!("{answer}\n").as_bytes()).unwrap();
+    }
+    until(last);
+    let _ = kr.kill();
+    let _ = kr.wait();
+    String::from_utf8_lossy(&seen).into_owned()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn kr_sign_in_on_a_full_account_signs_nothing_out_without_a_yes() {
+    const OWNER: &str = "vic@example.com";
+    let machine = Machine::start();
+    let phone = Phone::new(&machine, "phone", "Vic's iPhone", Arc::default());
+    phone.sign_in_as(OWNER).await;
+    while testing::book().account(OWNER).devices.len() < testing::MOST_DEVICES {
+        let key = SecretKey::generate().public().to_string();
+        let (kind, name) = ("phone".into(), "Somebody".into());
+        let listed = Listed { key, kind, name, added: now(), phones: None };
+        testing::book().account(OWNER).devices.push(listed);
+    }
+
+    let code = ("Type it here: ", testing::CODE);
+    let asked = "This account is full. Sign everything else out and carry on here? [y/N] ";
+    let home = machine.home.clone();
+    let no = sign_in_at_a_terminal(&home, OWNER, &[code, ("[y/N] ", "")], "Not signed in.");
+    assert!(no.contains(asked), "{no}");
+    assert_eq!(testing::book().account(OWNER).devices.len(), testing::MOST_DEVICES);
+
+    let yes = sign_in_at_a_terminal(&home, OWNER, &[code, ("[y/N] ", "y")], "Signed in.");
+    assert!(yes.contains(asked), "{yes}");
+    assert_eq!(testing::book().account(OWNER).devices.len(), 1);
 }

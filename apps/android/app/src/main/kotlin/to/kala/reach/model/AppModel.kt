@@ -533,6 +533,7 @@ fun troubleWords(e: Throwable): String? = when (e) {
     is Trouble.NoAnswer -> e.text
     is Trouble.NotPaired -> e.text
     is Trouble.BadCode -> e.text
+    is Trouble.Full -> e.text
     is Trouble.Here -> e.text
     else -> null
 }

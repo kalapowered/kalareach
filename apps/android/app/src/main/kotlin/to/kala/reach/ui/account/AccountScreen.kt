@@ -73,6 +73,8 @@ fun AccountScreen(model: AppModel) {
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<AccountDevice?>(null) }
+    // The address of a full account that the code was right for.
+    var full by rememberSaveable { mutableStateOf<String?>(null) }
     val account = model.account
 
     DisposableEffect(Unit) {
@@ -104,8 +106,13 @@ fun AccountScreen(model: AppModel) {
         }
     }
 
-    fun signIn(address: String) = run {
-        val signed = model.core.signIn(address, code)
+    fun signIn(address: String, alone: Boolean = false) = run {
+        val signed = try {
+            if (alone) model.core.signInAlone(address, code) else model.core.signIn(address, code)
+        } catch (e: Trouble.Full) {
+            full = address
+            return@run
+        }
         mailed = null
         code = ""
         // A new phone beside an older one waits for it straight away.
@@ -240,6 +247,14 @@ fun AccountScreen(model: AppModel) {
             stringResource(R.string.remove),
             onDismiss = { removing = null },
         ) { run { model.core.removeDevice(device.id) } }
+    }
+    full?.let { address ->
+        Confirm(
+            stringResource(R.string.account_full),
+            stringResource(R.string.account_full_note),
+            stringResource(R.string.sign_others_out),
+            onDismiss = { full = null },
+        ) { signIn(address, alone = true) }
     }
 }
 
