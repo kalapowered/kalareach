@@ -284,12 +284,19 @@ impl Screen {
                 if plugin.is_none_or(|plugin| plugin.submit == Submit::Line) {
                     // Enter goes by itself a moment later, as from a person: Codex and others
                     // take one that comes with the words for a line of a paste.
+                    // Where the terminal keeps typing until a line ends, nothing says before
+                    // Enter whether the words were read.
+                    let each_key = !cx.line_mode().await;
                     let got = agents::type_in(cx, &bytes).await;
                     if got != Got::Done {
                         return got;
                     }
-                    tokio::time::sleep(BEFORE_ENTER).await;
-                    bytes = vec![b'\r'];
+                    sleep(BEFORE_ENTER).await;
+                    let got = agents::type_in(cx, b"\r").await;
+                    // A word such as less's "q" ends the program by itself: it was read, and
+                    // nobody is left to take Enter.
+                    let ended = each_key && got != Got::Done && !system::alive(self.pid);
+                    return if ended { Got::Done } else { got };
                 }
             }
         }

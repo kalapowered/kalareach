@@ -344,6 +344,12 @@ impl Cx {
         }
     }
 
+    /// Whether the terminal keeps what is typed until a line ends. Also true where no look can be
+    /// taken.
+    pub async fn line_mode(&self) -> bool {
+        self.hold.info().await.map_or(true, |info| system::line_mode(&info.tty))
+    }
+
     /// Types these bytes for one program, and only while it is the one that reads: false once it
     /// isn't, and then nothing of them is left for what comes after it.
     pub async fn type_to(&self, program: u32, bytes: &[u8]) -> Result<bool, hold::Closed> {

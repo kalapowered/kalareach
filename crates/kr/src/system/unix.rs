@@ -164,15 +164,24 @@ pub enum Unshown {
     Keys,
 }
 
-/// None while what is typed shows, and for a program that takes the keys raw.
-pub fn unshown(tty: &str) -> Option<Unshown> {
+/// Whether the terminal keeps what is typed until a line ends. A look that fails counts as yes.
+pub fn line_mode(tty: &str) -> bool {
+    modes(tty).is_none_or(|now| now.c_lflag & libc::ICANON != 0)
+}
+
+fn modes(tty: &str) -> Option<libc::termios> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK);
     let line = options.open(tty).ok()?;
     // SAFETY: termios is plain data, and the call gets a pointer to one.
     let mut now: libc::termios = unsafe { std::mem::zeroed() };
-    if unsafe { libc::tcgetattr(line.as_raw_fd(), &mut now) } != 0 || now.c_lflag & libc::ECHO != 0
-    {
+    (unsafe { libc::tcgetattr(line.as_raw_fd(), &mut now) } == 0).then_some(now)
+}
+
+/// None while what is typed shows, and for a program that takes the keys raw.
+pub fn unshown(tty: &str) -> Option<Unshown> {
+    let now = modes(tty)?;
+    if now.c_lflag & libc::ECHO != 0 {
         return None;
     }
     if now.c_lflag & libc::ICANON != 0 {
