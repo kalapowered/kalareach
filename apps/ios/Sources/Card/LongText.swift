@@ -64,7 +64,11 @@ struct LongText: View {
         var start = 0
         while start < string.length {
             let count = max(1, CTTypesetterSuggestLineBreak(setter, start, Double(max(width, 1))))
-            lines.append(string.substring(with: NSRange(location: start, length: count)).trimmingCharacters(in: .newlines))
+            // The spaces at a break hang over the edge there, however many they are. Drawn, they would
+            // push the words out of sight.
+            var line = Substring(string.substring(with: NSRange(location: start, length: count)))
+            while line.last?.isWhitespace == true { line.removeLast() }
+            lines.append(String(line))
             start += count
         }
         return lines
