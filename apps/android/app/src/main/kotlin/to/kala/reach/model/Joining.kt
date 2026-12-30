@@ -68,7 +68,9 @@ fun AppModel.offerIfNew() {
     }
     val new = account.devices.filter {
         !it.here && (it.computer || (it.newer && it.getsInto.isEmpty())) && !it.heldBack &&
-            it.id !in prefs.declined && it.id !in offeredNow
+            it.id !in prefs.declined && it.id !in offeredNow &&
+            // Somebody took this phone off it: adding it again is for the person to start.
+            !tookThisPhoneOff(it.id)
     }
     // A phone that waits comes before a computer, which can wait.
     val device = new.firstOrNull { !it.computer } ?: new.firstOrNull() ?: return

@@ -68,6 +68,8 @@ extension AppModel {
         let new = account.devices.filter {
             !$0.here && ($0.computer || ($0.newer && $0.getsInto.isEmpty)) && !$0.heldBack
                 && !declined.contains($0.id) && !offeredNow.contains($0.id)
+                // Somebody took this phone off it: adding it again is for the person to start.
+                && !tookThisPhoneOff($0.id)
         }
         // A phone that waits comes before a computer, which can wait.
         guard let device = new.first(where: { !$0.computer }) ?? new.first else { return }
