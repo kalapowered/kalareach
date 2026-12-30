@@ -660,6 +660,52 @@ fn what_nobody_ever_used_does_not_come_back_after_a_restart_of_the_computer() {
     until("both are back once more", || back() == used);
 }
 
+/// A holder can be too slow to answer while the main process starts, as on a computer that has run
+/// out of memory. Its session stays in the list, because the computer may restart before it is
+/// looked at again a minute later. One whose holder has died by then goes.
+#[test]
+fn a_session_that_does_not_answer_at_first_stays_in_the_list() {
+    let home = Home::new("silent");
+    let main = Main::start(&home);
+    let [slow, dead] = ["one", "two"].map(|key| start(&home, key));
+    [&slow, &dead].iter().for_each(|id| use_it(&home, id));
+    until("both are listed", || all_used(&home, 2));
+    drop(main);
+    let [to_go_on, to_die] =
+        [&slow, &dead].map(|id| home.holder(id).info().unwrap().holder.cast_signed());
+    let signal = |holder, signal| {
+        // SAFETY: a signal to a process that this test started.
+        assert_eq!(unsafe { libc::kill(holder, signal) }, 0);
+    };
+    [to_go_on, to_die].iter().for_each(|holder| signal(*holder, libc::SIGSTOP));
+
+    let _main = Main::start(&home);
+    let new = start(&home, "three");
+    let listed = || {
+        let list = home.list();
+        let sessions = list["sessions"].as_array().unwrap();
+        let mut ids: Vec<String> =
+            sessions.iter().map(|one| one["id"].as_str().unwrap().to_owned()).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let sorted = |mut ids: Vec<&String>| {
+        ids.sort_unstable();
+        ids.into_iter().cloned().collect::<Vec<_>>()
+    };
+    until("the list is written", || listed().contains(&new));
+    assert_eq!(listed(), sorted(vec![&slow, &dead, &new]));
+    assert_eq!(status(&home).len(), 1);
+
+    signal(to_go_on, libc::SIGCONT);
+    signal(to_die, libc::SIGKILL);
+    let start = Instant::now();
+    while listed() != sorted(vec![&slow, &new]) || status(&home).len() != 2 {
+        assert!(start.elapsed() < Duration::from_secs(90), "{:?}", listed());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 /// Terminal apps open their windows again after a restart, all at once. Each takes the place of a
 /// session that had a window, and none takes one that a phone started without.
 #[test]

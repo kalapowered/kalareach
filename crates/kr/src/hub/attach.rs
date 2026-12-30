@@ -71,8 +71,13 @@ pub async fn keep_trying(hub: Arc<Hub>, mut missing: Vec<String>) {
         sleep(Duration::from_secs(60)).await;
         let mut still = Vec::new();
         for id in missing {
-            if !attach(&hub, &id).await && paths::session_socket(&id).exists() {
+            if attach(&hub, &id).await {
+                continue;
+            }
+            if paths::session_socket(&id).exists() {
                 still.push(id);
+            } else {
+                hub.forget_later(&id);
             }
         }
         missing = still;

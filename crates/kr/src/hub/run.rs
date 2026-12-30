@@ -146,6 +146,7 @@ async fn serve() -> anyhow::Result<bool> {
 
     let missing = attach::all(&hub).await;
     if !missing.is_empty() {
+        missing.iter().for_each(|id| hub.keep_silent(id));
         tokio::spawn(attach::keep_trying(hub.clone(), missing));
     }
     // What was open before the computer restarted starts again, without holding up the phones.

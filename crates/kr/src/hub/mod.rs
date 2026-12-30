@@ -632,9 +632,9 @@ impl Hub {
     fn remember(&self, saved: &list::Saved) {
         let mut state = self.state();
         state.recent.clone_from(&saved.recent);
-        state.before.clone_from(&saved.sessions);
         // Ids of an earlier start of the computer may come again, on new sessions.
         if saved.boot == system::boot_id() {
+            state.before.clone_from(&saved.sessions);
             state.stood_for = saved.stood_for.iter().cloned().collect();
             state.told = saved.told;
         }
@@ -837,6 +837,19 @@ impl Hub {
     fn keep_for_later(&self, entry: list::Entry) {
         self.state().lost.push(entry);
         self.list.notify_one();
+    }
+
+    /// The holder of a session is there and doesn't answer. What the list said of it stays there
+    /// until it does or is gone, because the computer may restart before that.
+    fn keep_silent(&self, session: &str) {
+        let mut state = self.state();
+        let State { sessions, lost, before, .. } = &mut *state;
+        if !sessions.contains_key(session)
+            && !lost.iter().any(|entry| entry.id == session)
+            && let Some(entry) = before.iter().find(|entry| entry.id == session)
+        {
+            lost.push(entry.clone());
+        }
     }
 
     fn forget_later(&self, session: &str) {
