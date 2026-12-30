@@ -83,6 +83,7 @@ import to.kala.reach.ui.session.openLink
 import to.kala.reach.ui.session.reachedEnd
 import uniffi.kr_wire.Answer
 import uniffi.kr_wire.AskWhat
+import uniffi.kr_wire.DetailIs
 import uniffi.kr_wire.Os
 import uniffi.kr_wire.Question
 import uniffi.kr_wire.QuestionReply
@@ -224,8 +225,9 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         Box(Modifier.padding(vertical = Space.xs).heightIn(max = if (compact) 128.dp else 200.dp).verticalScroll(detail)) {
             Text(inside, style = Type.mono, color = p.ink)
         }
-    } else if (what.title == PLAN && what.detail.isNotBlank()) {
-        // A plan is prose to be read: it is set as prose, with the room to read it in.
+    } else if (what.detailIs == DetailIs.TEXT && '\n' in what.detail.trim()) {
+        // A plan, say, is prose to be read: it is set as prose, with the room to read it in. One line
+        // stays as it came: it may name a folder, and Markdown would take signs out of that.
         val room = (LocalConfiguration.current.screenHeightDp * 2 / 5).dp
         Box(
             Modifier.fillMaxWidth().padding(vertical = Space.xs).heightIn(max = room)
@@ -304,7 +306,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     // A screen reader says what each answer is for: it reads a button without what stands above it.
     // Only what can be said in full is said, so that nobody allows the start of something.
     val said = (inside ?: what.detail).trim()
-        .takeIf { it.isNotEmpty() && it.length <= 120 && '\n' !in it && what.title != PLAN }
+        .takeIf { it.isNotEmpty() && it.length <= 120 && '\n' !in it }
     // The words alone don't tell an edit from a write over, or what runs outside the sandbox.
     val subject = if (said == null) what.title else "${what.title}: $said"
     val denyName = stringResource(R.string.deny_what, subject)
@@ -352,9 +354,6 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         }
     }
 }
-
-/** What the computer calls a request to start on a plan. */
-internal const val PLAN = "Start on this plan"
 
 /**
  * A file inside [folder] as the notification names it: from that folder's name on, or from "~" where

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.rounded.Check
@@ -88,7 +89,6 @@ import to.kala.reach.model.Words
 import to.kala.reach.model.isAgent
 import to.kala.reach.model.troubleWords
 import to.kala.reach.ui.Confirm
-import to.kala.reach.ui.asks.PLAN
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
@@ -248,12 +248,10 @@ fun ItemView(
                 }
             }
             // What was asked, and under it what was answered. A question has no detail and stands as it
-            // is; a permission has what it was asked for.
+            // is, and so does a plan, which was written above; any other permission has what it was for.
             is What.Asked -> Column {
                 Text(
-                    // A plan stands above as it was written, so it isn't said again here.
                     if (what.detail.isBlank()) what.title
-                    else if (what.title == PLAN) wanted(what.title, R.string.asked_to)
                     else "${wanted(what.title, R.string.asked_to)} · ${what.detail}",
                     style = Type.footnote, color = p.inkThird, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
@@ -558,7 +556,7 @@ private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, asked: Run
     val running = ran.state == RunState.RUNNING && asked == null
     ToolRow(
         // "Ran npm test" has said "npm test": the title gets the room.
-        toolSign(ran.title, ran.detail), ran.title, ran.detail.takeIf { !" ${ran.title} ".contains(" $it ") },
+        sign(ran.icon), ran.title, ran.detail.takeIf { !" ${ran.title} ".contains(" $it ") },
         running = running,
         trailing = { if (asked != null) AskMark(asked) else if (!running) RunMark(ran.state, ran.exit, ran.took) },
         content = if (ran.output.isBlank() && !ran.more) null else {
@@ -568,24 +566,16 @@ private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, asked: Run
     )
 }
 
-/** The sign of what was done, as on the iPhone. */
-private fun toolSign(title: String, detail: String): ImageVector {
-    val parts = title.split(' ', limit = 2)
-    val known = when (parts.first().lowercase()) {
-        "read", "opened", "open" -> Icons.Outlined.Description
-        "edited", "edit", "wrote", "write", "created", "update", "updated" -> Icons.Outlined.Edit
-        "searched", "search", "grep", "glob", "found", "look" -> Icons.Outlined.Search
-        "fetched", "fetch", "browsed" -> Icons.Outlined.Language
-        "ran", "run" -> Icons.Outlined.Terminal
-        "asked" -> Icons.AutoMirrored.Outlined.HelpOutline
-        else -> null
-    }
-    // "Read Checkout.tsx": then the detail is empty, or says which file or folder.
-    val isPath = ' ' !in detail && (detail.startsWith("/") || detail.drop(1).startsWith(":\\"))
-    val namesAThing = parts.size == 2 && known != null && (detail.isEmpty() || detail.endsWith(parts[1]) || isPath)
-    // A command, whatever its sentence begins with. "server: tool" is not one.
-    return if (detail.isNotEmpty() && !namesAThing && !parts.first().endsWith(":")) Icons.Outlined.Terminal
-    else known ?: Icons.Outlined.CheckCircle
+/** The sign of what was done, by the name that the computer gives it. */
+private fun sign(icon: String): ImageVector = when (icon) {
+    "command" -> Icons.Outlined.Terminal
+    "file" -> Icons.Outlined.Description
+    "edit" -> Icons.Outlined.Edit
+    "folder" -> Icons.Outlined.Folder
+    "search" -> Icons.Outlined.Search
+    "web" -> Icons.Outlined.Language
+    "help" -> Icons.AutoMirrored.Outlined.HelpOutline
+    else -> Icons.Outlined.CheckCircle
 }
 
 /** A command and what it printed. */

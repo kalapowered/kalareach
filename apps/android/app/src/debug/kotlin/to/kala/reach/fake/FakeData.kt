@@ -376,7 +376,8 @@ object FakeData {
         took: Int? = null,
         folder: String? = null,
         more: Boolean = false,
-    ) = What.Ran(title, detail, state, output, more, exit, took?.toULong(), folder)
+        icon: String = "",
+    ) = What.Ran(title, detail, state, output, more, exit, took?.toULong(), folder, icon)
 
     private const val E = "\u001b"
 
@@ -384,9 +385,9 @@ object FakeData {
         "claude", "site" -> listOf(
             item(1, What.Said("Add a discount code field to checkout.", emptyList(), false), 600),
             item(2, What.Thought("The checkout page is Checkout.tsx. Codes need a table first.")),
-            item(3, ran("Read Checkout.tsx", "src/pages/Checkout.tsx", exit = null, took = 200)),
+            item(3, ran("Read Checkout.tsx", "src/pages/Checkout.tsx", exit = null, took = 200, icon = "file")),
             item(4, What.Edited(file("Checkout.tsx", 4200, "text/plain"), false, 48u, 6u, diff)),
-            item(5, ran("Ran npm test", "npm test", output = "Test Files  12 passed (12)\n     Tests  $E[32m42 passed$E[0m (42)\n", took = 6100)),
+            item(5, ran("Ran npm test", "npm test", output = "Test Files  12 passed (12)\n     Tests  $E[32m42 passed$E[0m (42)\n", took = 6100, icon = "command")),
             item(6, What.Wrote(written, false)),
             item(7, What.File(file("discount-flow.png", 184_000, "image/png"))),
             item(8, What.Link("http://localhost:5173/checkout", 5173u, "Shop", true)),

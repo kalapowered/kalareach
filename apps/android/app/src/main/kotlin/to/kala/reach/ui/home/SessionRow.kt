@@ -42,6 +42,7 @@ import to.kala.reach.model.Words
 import to.kala.reach.model.needsYou
 import uniffi.kr_wire.Ask
 import uniffi.kr_wire.AskWhat
+import uniffi.kr_wire.DetailIs
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionState
 import androidx.compose.foundation.layout.widthIn
@@ -154,9 +155,15 @@ fun SessionRow(
                             Text(Words.span(res, now - ask.since.toLong()), style = Type.secondary, color = p.inkSecond)
                         },
                     )
-                    val detail = (ask.what as? AskWhat.Permission)?.detail
-                    if (!detail.isNullOrBlank()) {
-                        Text(start(detail), style = Type.monoSmall, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val wants = ask.what as? AskWhat.Permission
+                    if (!wants?.detail.isNullOrBlank()) {
+                        val text = wants.detailIs == DetailIs.TEXT
+                        Text(
+                            // Of a plan its first line, without the sign of a heading.
+                            start(wants.detail).let { if (text) it.trimStart('#', ' ') else it },
+                            style = if (text) Type.secondary else Type.monoSmall, color = p.ink, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 says -> Text(
