@@ -6,9 +6,9 @@
 use super::api::Api;
 use super::asks::{self, Wanted};
 use super::shared::Shared;
-use super::waiting::Waiting;
+use super::waiting::{Shown, Waiting};
 use crate::hub::{Cx, now};
-use kr_wire::{AskWhat, SessionState};
+use kr_wire::SessionState;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -32,8 +32,6 @@ pub struct Turns {
     shared: Arc<Shared>,
     /// Of `kr opencode`, for the ids of its asks.
     pub instance: String,
-    /// Where the conversation on the screen works.
-    pub folder: String,
     since: Option<u64>,
     ended: SessionState,
     state: Option<SessionState>,
@@ -51,7 +49,6 @@ impl Turns {
             cx,
             shared,
             instance: String::new(),
-            folder: String::new(),
             since: None,
             ended: SessionState::Idle,
             state: None,
@@ -112,7 +109,7 @@ impl Turns {
             "form.created" => {
                 let form = &data["form"];
                 let session = form["sessionID"].as_str().unwrap_or_default();
-                self.ask(&form["id"], session, asks::form(form), None);
+                self.ask(&form["id"], session, Shown::Form(asks::form(form)), None);
             }
             "permission.replied" => {
                 self.answered(&data["requestID"], asks::words(&data["reply"]));
@@ -151,28 +148,17 @@ impl Turns {
         let source = &asked["source"];
         let call = source["id"].as_str().filter(|_| source["type"] == "tool");
         let item = call.map(|call| format!("{call}/ask"));
-        // We know where the conversation on the screen works, and no other. Elsewhere a name that
-        // isn't in full has to be seen.
-        let shown = self.shared.state().session.as_deref() == Some(session);
-        let folder = if shown { self.folder.as_str() } else { "" };
-        self.ask(&asked["id"], session, asks::permission(asked, folder), item);
+        self.ask(&asked["id"], session, Shown::Permission(asked.clone()), item);
     }
 
     /// `item` is the line in the conversation, for one that has a place of its own there.
-    fn ask(
-        &mut self,
-        request: &Value,
-        session: &str,
-        asked: (AskWhat, Wanted),
-        item: Option<String>,
-    ) {
+    fn ask(&mut self, request: &Value, session: &str, shown: Shown, item: Option<String>) {
         let (Some(request), Some(api)) = (request.as_str(), self.shared.state().api.clone()) else {
             return;
         };
         if self.asks.contains_key(request) {
             return;
         }
-        let (what, wanted) = asked;
         let (desk, elsewhere) = oneshot::channel();
         let ask = format!("opencode-{}-{request}", self.instance);
         let waiting = Waiting {
@@ -183,10 +169,10 @@ impl Turns {
             request: request.to_owned(),
             item: item.unwrap_or_else(|| ask.clone()),
             ask,
-            wanted,
+            wanted: Wanted::Terminal,
         };
         self.asks.insert(request.to_owned(), (session.to_owned(), desk));
-        self.waiting.spawn(waiting.run(what, elsewhere));
+        self.waiting.spawn(waiting.run(shown, elsewhere));
     }
 
     /// OpenCode has an answer, ours or the desk's.
@@ -277,7 +263,7 @@ impl Turns {
         }
         for form in reload.forms.iter().flatten() {
             let session = form["sessionID"].as_str().unwrap_or_default();
-            self.ask(&form["id"], session, asks::form(form), None);
+            self.ask(&form["id"], session, Shown::Form(asks::form(form)), None);
         }
         self.publish();
     }

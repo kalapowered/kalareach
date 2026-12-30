@@ -326,9 +326,21 @@ fn card(cx: &Cx, from: &str, event: &Value, back: &str) -> Ask {
     let tool = event["tool_name"].as_str().unwrap_or_default();
     let input = &event["tool_input"];
     // In full, from where Claude Code is now: a `cd` moves it away from the session's folder.
+    let suggestions = &event["permission_suggestions"];
     let mut files = ask::files(tool, input, event["cwd"].as_str().unwrap_or_default());
+    // A folder that Claude Code offers to work in can be a link too.
+    let folders = ask::offered_folders(suggestions).into_iter();
+    files.names.extend(folders.map(|folder| (folder.clone(), folder)));
     let shown = ask::shown(tool, input, &mut files);
-    let mut what = ask::what(tool, &shown, &event["permission_suggestions"]);
+    let mut what = ask::what(tool, &shown, suggestions);
+    // A `cd` moves where a command runs, and nothing in the command says so.
+    let session = cx.info().map(|info| info.folder);
+    if matches!(tool, "Bash" | "PowerShell")
+        && let Some(at) = event["cwd"].as_str().filter(|at| session.as_deref() != Some(*at))
+        && let AskWhat::Permission { detail, .. } = &mut what
+    {
+        detail.push_str(&format!("\nin {at}"));
+    }
     if tool == "ExitPlanMode"
         && let AskWhat::Permission { detail, .. } = &mut what
     {

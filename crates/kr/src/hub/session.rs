@@ -9,7 +9,7 @@ use super::{AskTicket, Hub, Queued, attach, ran, stash};
 use crate::agents::aliases::Alias;
 use crate::agents::screen::reopen::{Arrival, Reopen};
 use crate::agents::{self, Front, Shell};
-use crate::change::{self, Files};
+use crate::change::Files;
 use crate::hold::{self, Client, Desk, News};
 use crate::paths;
 use crate::system::{self, Program};
@@ -407,35 +407,9 @@ impl Cx {
         self.hub.ask(ask)
     }
 
-    /// The ask about a change to these files as a phone will show it, still without an id: also
-    /// says how much changes, and whether all of it has to be seen before it is allowed.
+    /// The ask about a change to these files as a phone will show it, still without an id.
     pub fn change_ask(&self, app_name: &str, what: AskWhat, files: &Files) -> Ask {
-        let info = self.info();
-        let folder = info.as_ref().map(|info| info.folder.clone()).unwrap_or_default();
-        let changed = match &what {
-            AskWhat::Permission { diff: Some(diff), .. } if !files.paths.is_empty() => {
-                change::size(diff, files)
-            }
-            _ => String::new(),
-        };
-        // A change with nothing to show for it can't be seen before it is allowed.
-        let nothing = !files.paths.is_empty() && changed.is_empty();
-        let see_first = nothing || change::see_first_soon(files, &folder, &paths::home());
-        Ask {
-            id: String::new(),
-            session: self.session.clone(),
-            app: info.as_ref().and_then(|info| info.app.clone()).unwrap_or_default(),
-            app_name: app_name.to_owned(),
-            folder,
-            // The hub says when.
-            since: 0,
-            what,
-            // A change that has to be seen is not seen where part of it is in none of its lines. The
-            // hub adds what it has to cut.
-            partly_shown: see_first && files.unshown,
-            see_first,
-            changed,
-        }
+        self.hub.change_ask(&self.session, app_name, what, files)
     }
 
     /// Types these bytes into the terminal, once. What is meant for a program in front goes to

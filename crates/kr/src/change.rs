@@ -3,6 +3,8 @@
 //! Changes to files that an agent asks about: what they add and remove, and whether a person has to
 //! have seen all of one before they allow it.
 
+use crate::really::{UNCHECKED, leads, really};
+use crate::system;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
@@ -31,6 +33,9 @@ pub struct Files {
     pub whole: Option<&'static str>,
     /// Part of what changes is not in the diff: what is in a file that moves, say.
     pub unshown: bool,
+    /// Files that the card names besides these, such as one that is read: each as the card has it,
+    /// and in full.
+    pub names: Vec<(String, String)>,
 }
 
 /// One line of a diff that says something: the name of a file, or a line that comes or goes.
@@ -126,14 +131,28 @@ pub fn resolved(path: &str, from: &str) -> String {
     from.join(path).display().to_string()
 }
 
-/// `see_first`, but never long in coming: a folder on a mount that is gone, or one that macOS is
-/// asking somebody about, must not hold the hub. What can't be looked at in time has to be seen.
-pub fn see_first_soon(files: &Files, folder: &str, home: &Path) -> bool {
-    if files.paths.is_empty() {
-        return files.more;
+/// `see_first`, and what is to be said beside the files that the card names (see `really`): each
+/// name as the card has it, and the words. Never long in coming: a folder on a mount that is gone,
+/// or one that macOS is asking somebody about, must not hold the hub. What can't be looked at in
+/// time has to be seen, and is said to be unchecked.
+pub fn look(files: &Files, folder: &str, home: &Path) -> (bool, Vec<(String, String)>) {
+    let itself = files.paths.iter().map(|path| (path.clone(), path.clone()));
+    let named: Vec<(String, String)> = itself.chain(files.names.iter().cloned()).collect();
+    if named.is_empty() {
+        return (files.more, Vec::new());
     }
+    let unchecked = named.iter().map(|(shown, _)| (shown.clone(), UNCHECKED.to_owned())).collect();
+    // A card that only names a file to read has no change to see.
+    let changes = files.more || !files.paths.is_empty();
     let (files, folder, home) = (files.clone(), folder.to_owned(), home.to_owned());
-    soon(move || see_first(&files, &folder, &home)).unwrap_or(true)
+    soon(move || {
+        let notes = named
+            .into_iter()
+            .filter_map(|(shown, full)| Some((shown, really(&full, &folder, &home)?)));
+        let notes = notes.collect();
+        (see_first(&files, &folder, &home), notes)
+    })
+    .unwrap_or((changes, unchecked))
 }
 
 /// Does this on a thread of its own, and waits for it only a moment.
@@ -160,6 +179,9 @@ pub fn whole_lines(
 }
 
 fn lines_of(path: &Path, old: &str, new: &str, every: bool) -> Option<(String, String, bool)> {
+    if system::elsewhere(path) || leads(path).is_none() {
+        return None;
+    }
     let about = std::fs::metadata(path).ok()?;
     if !path.is_absolute() || !about.is_file() || about.len() > MOST_READ || old.is_empty() {
         return None;
@@ -204,10 +226,16 @@ pub fn see_first(files: &Files, folder: &str, home: &Path) -> bool {
     if !folder.is_absolute() || everything || looked_in(folder) || looked_in(&real_folder) {
         return true;
     }
-    files.paths.iter().any(|path| {
-        let path = Path::new(path);
-        // A name from somewhere that we don't know can lead anywhere.
-        if !path.is_absolute() {
+    files.paths.iter().any(|name| {
+        let path = Path::new(name);
+        // A name from somewhere that we don't know can lead anywhere, and so can one with a space
+        // at an end, which some programs drop.
+        if !path.is_absolute() || name.trim() != name {
+            return true;
+        }
+        // Nor is a file on another computer opened to find that out, also through a link: to look
+        // at one there hands that computer the person's login (Windows).
+        if system::elsewhere(path) || leads(path).is_none() {
             return true;
         }
         // It has to be inside by the name it has here, and by where that leads, since a link can
@@ -382,6 +410,7 @@ mod tests {
         for unsure in ["a.rs", "~/notes.txt", " /etc/hosts"] {
             assert!(elsewhere(unsure), "{unsure}");
         }
+        assert!(elsewhere(&format!("{} ", full("a.rs"))));
         assert!(elsewhere(&full(&"a/".repeat(LONG))));
         // One file of several is enough, and so is a yes that lets more through later.
         assert!(see_first(&files(&[&full("a.rs"), &full(".zshrc")]), &full(""), &home));

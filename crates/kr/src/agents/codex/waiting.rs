@@ -105,7 +105,10 @@ impl Waiting {
     pub async fn run(self, what: AskWhat, mut answered: mpsc::UnboundedReceiver<Answered>) {
         self.show(None);
         let files = match &self.wanted {
-            For::Request { kind: Kind::Files(files), .. } => files.clone(),
+            For::Request {
+                kind: Kind::Files(files) | Kind::Command { files, .. } | Kind::Access { files, .. },
+                ..
+            } => files.clone(),
             _ => Files::default(),
         };
         let mut ticket: AskTicket = self.cx.ask_change(self.ask.clone(), "Codex", what, &files);

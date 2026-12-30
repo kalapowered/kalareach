@@ -13,6 +13,9 @@ use std::borrow::Borrow;
 const LINE: usize = 16 * 1024;
 /// A plan can be approved with edits going through from then on.
 const EDITS: &str = "edits";
+/// What Claude Code's "accept edits" lets it do without asking.
+const EDITING: &str =
+    "Then it changes files without asking, also with rm, mv and cp in this folder.";
 
 /// What a plain Allow on a plan leads to, from the mode that was on before it. Auto can't be set
 /// by a hook: Claude Code then takes a yes for "accept edits".
@@ -74,7 +77,7 @@ pub fn what(tool: &str, input: &Value, suggestions: &Value) -> AskWhat {
         "ExitPlanMode" => vec![Choice {
             id: EDITS.to_owned(),
             name: "Yes, and accept edits".to_owned(),
-            detail: String::new(),
+            detail: EDITING.to_owned(),
         }],
         _ => always(suggestions),
     };
@@ -133,6 +136,12 @@ pub fn files(tool: &str, input: &Value, from: &str) -> Files {
     let key = match tool {
         "Edit" | "Write" => "file_path",
         "NotebookEdit" => "notebook_path",
+        // What the card names to be read is looked at too: a link can lead it anywhere.
+        "Read" | "Glob" | "Grep" => {
+            let path = input[if tool == "Read" { "file_path" } else { "path" }].as_str();
+            let names = path.map(|path| (path.to_owned(), change::resolved(path, from)));
+            return Files { names: names.into_iter().collect(), ..Files::default() };
+        }
         _ => return Files::default(),
     };
     let path = input[key].as_str().map(|path| change::resolved(path, from));
@@ -149,6 +158,7 @@ pub fn files(tool: &str, input: &Value, from: &str) -> Files {
             _ => None,
         },
         unshown: cell,
+        names: Vec::new(),
     }
 }
 
@@ -224,6 +234,15 @@ fn whole(each: &[impl Borrow<str>]) -> Option<String> {
     (!words.is_empty() && words.chars().count() <= 80).then_some(words)
 }
 
+/// The folders that a yes would let Claude Code work in, where a button offers that.
+pub fn offered_folders(suggestions: &Value) -> Vec<String> {
+    let each = suggestions.as_array().into_iter().flatten();
+    let offered = each.filter(|one| !always(&json!([one])).is_empty());
+    let folders = offered.filter(|one| one["type"] == "addDirectories");
+    let folders = folders.flat_map(|one| one["directories"].as_array().into_iter().flatten());
+    folders.filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
 fn always(suggestions: &Value) -> Vec<Choice> {
     let suggestions = suggestions.as_array().into_iter().flatten().enumerate();
     suggestions
@@ -234,11 +253,8 @@ fn always(suggestions: &Value) -> Vec<Choice> {
             };
             let name = match suggestion["type"].as_str()? {
                 "addRules" if suggestion["behavior"] == "allow" => {
-                    let rules = each("rules").into_iter().map(|rule| {
-                        let what = rule["ruleContent"].as_str().or(rule["toolName"].as_str());
-                        what.unwrap_or_default().to_owned()
-                    });
-                    format!("Always allow {}", whole(&rules.collect::<Vec<_>>())?)
+                    let rules: Vec<_> = each("rules").iter().map(covers).collect();
+                    format!("Always allow {}", whole(&rules)?)
                 }
                 "setMode" if suggestion["mode"] == "acceptEdits" => "Allow all edits".to_owned(),
                 "addDirectories" => {
@@ -248,16 +264,35 @@ fn always(suggestions: &Value) -> Vec<Choice> {
                 }
                 _ => return None,
             };
-            let detail = match suggestion["destination"].as_str() {
+            let how_long = match suggestion["destination"].as_str() {
                 Some("session") => "Until Claude Code quits",
                 Some("localSettings") => "In this project, for you",
                 Some("projectSettings") => "In this project, for everybody",
                 Some("userSettings") => "Everywhere",
                 _ => "",
             };
-            Some(Choice { id: number.to_string(), name, detail: detail.to_owned() })
+            let detail = match suggestion["type"] == "setMode" {
+                true => format!("{EDITING} {how_long}").trim_end().to_owned(),
+                false => how_long.to_owned(),
+            };
+            Some(Choice { id: number.to_string(), name, detail })
         })
         .collect()
+}
+
+/// All that a rule of Claude Code's lets through, in words.
+fn covers(rule: &Value) -> String {
+    let tool = rule["toolName"].as_str().unwrap_or_default();
+    let shell = matches!(tool, "Bash" | "PowerShell");
+    match rule["ruleContent"].as_str() {
+        None if shell => "every command".to_owned(),
+        None => tool.to_owned(),
+        Some(start) if shell => match start.strip_suffix(":*").or(start.strip_suffix(" *")) {
+            Some(start) => format!("commands that start with `{start}`"),
+            None => start.to_owned(),
+        },
+        Some(content) => format!("{tool} {content}"),
+    }
 }
 
 fn set_mode(mode: &str) -> Value {
@@ -404,5 +439,23 @@ mod tests {
         };
         assert_eq!(diff.as_deref(), Some("+print(1)\n"));
         assert!(files("Bash", &json!({ "command": "ls" }), "/w").paths.is_empty());
+        let w = std::env::temp_dir().display().to_string();
+        let read = files("Read", &json!({ "file_path": "docs/a" }), &w);
+        assert_eq!(read.names, [("docs/a".to_owned(), change::resolved("docs/a", &w))]);
+    }
+
+    #[test]
+    fn a_card_says_what_its_yes_covers() {
+        let input = json!({ "command": "curl x", "dangerouslyDisableSandbox": true });
+        let rules = json!([{ "type": "addRules", "behavior": "allow", "destination": "localSettings",
+            "rules": [{ "toolName": "Bash", "ruleContent": "curl:*" },
+                      { "toolName": "Read", "ruleContent": "//etc/**" }] },
+            { "type": "setMode", "mode": "acceptEdits", "destination": "session" }]);
+        let AskWhat::Permission { title, always, .. } = what("Bash", &input, &rules) else {
+            panic!("not a permission")
+        };
+        assert_eq!(title, "Run a command outside the sandbox");
+        assert_eq!(always[0].name, "Always allow commands that start with `curl`, Read //etc/**");
+        assert!(always[1].detail.contains("rm, mv and cp"));
     }
 }

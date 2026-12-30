@@ -8,6 +8,8 @@
 use super::session::now;
 use super::{Hub, Who};
 use crate::agents::no;
+use crate::change::{self, Files};
+use crate::{paths, really};
 use kr_net::hides;
 use kr_wire::{Answer, Ask, AskOver, AskWhat, Event, Got, Why};
 use std::collections::BTreeMap;
@@ -186,6 +188,41 @@ impl Hub {
     pub fn open_asks(&self) -> (u64, Vec<String>) {
         let state = self.state();
         (now(), state.asks.open.keys().cloned().collect())
+    }
+
+    /// The ask about a change to these files as a phone will show it, still without an id: also
+    /// says how much changes, and whether all of it has to be seen before it is allowed.
+    pub fn change_ask(&self, session: &str, app_name: &str, what: AskWhat, files: &Files) -> Ask {
+        let info = self.session(session);
+        let folder = info.as_ref().map(|info| info.folder.clone()).unwrap_or_default();
+        let changed = match &what {
+            AskWhat::Permission { diff: Some(diff), .. } if !files.paths.is_empty() => {
+                change::size(diff, files)
+            }
+            _ => String::new(),
+        };
+        // A change with nothing to show for it can't be seen before it is allowed.
+        let nothing = !files.paths.is_empty() && changed.is_empty();
+        let (risky, notes) = change::look(files, &folder, &paths::home());
+        let see_first = nothing || risky;
+        let mut what = what;
+        // Nobody allows what leads elsewhere than the card says.
+        let odd = really::noted(&mut what, files, &notes);
+        Ask {
+            id: String::new(),
+            session: session.to_owned(),
+            app: info.as_ref().and_then(|info| info.app.clone()).unwrap_or_default(),
+            app_name: app_name.to_owned(),
+            folder,
+            // The hub says when.
+            since: 0,
+            what,
+            // A change that has to be seen is not seen where part of it is in none of its lines. The
+            // hub adds what it has to cut.
+            partly_shown: odd || see_first && files.unshown,
+            see_first,
+            changed,
+        }
     }
 
     /// Puts something in front of the person on all their phones.

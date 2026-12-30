@@ -16,6 +16,13 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 
+/// What there is to ask.
+pub enum Shown {
+    Form((AskWhat, Wanted)),
+    /// A permission, as OpenCode tells of it.
+    Permission(Value),
+}
+
 /// OpenCode's own "approve everything" answers within a moment. Nobody needs to hear of that.
 const MOMENT: Duration = Duration::from_millis(300);
 /// OpenCode has this long to take a phone's answer. The hub waits a little longer.
@@ -38,13 +45,23 @@ pub struct Waiting {
 impl Waiting {
     /// Ends when somebody has answered. `elsewhere` says in words what the desk answered, and
     /// closes when nobody has to answer any more.
-    pub async fn run(self, what: AskWhat, mut elsewhere: oneshot::Receiver<String>) {
-        if !matches!(self.wanted, Wanted::Terminal) {
+    pub async fn run(mut self, shown: Shown, mut elsewhere: oneshot::Receiver<String>) {
+        if !matches!(shown, Shown::Form((_, Wanted::Terminal))) {
             tokio::select! {
                 () = sleep(MOMENT) => {}
                 _ = &mut elsewhere => return,
             }
         }
+        let (what, wanted) = match shown {
+            Shown::Form(form) => form,
+            // Answered at the desk while the call was read: there is no card to show.
+            Shown::Permission(asked) => tokio::select! {
+                biased;
+                _ = &mut elsewhere => return,
+                card = self.permission(&asked) => card,
+            },
+        };
+        self.wanted = wanted;
         let (title, detail) = match &what {
             AskWhat::Permission { title, detail, .. } => (title.clone(), detail.clone()),
             // A question's line in the conversation is the question, with the answer under it.
@@ -113,6 +130,24 @@ impl Waiting {
             let (ask, reply) = (self.ask.clone(), Some(words));
             self.cx.put(self.item.clone(), What::Asked { ask, title, detail, reply });
         }
+    }
+
+    /// What a permission's card says. The request names a part of what runs at most, so the call
+    /// that asks is read from the conversation, with where that works.
+    async fn permission(&self, asked: &Value) -> (AskWhat, Wanted) {
+        let source = &asked["source"];
+        let path = format!("/api/session/{}", self.session);
+        let call = async {
+            let message = source["messageID"].as_str().filter(|_| source["type"] == "tool")?;
+            let message = self.api.get(&format!("{path}/message/{message}")).await.ok()?;
+            let parts = message["content"].as_array()?;
+            parts.iter().find(|part| part["type"] == "tool" && part["id"] == source["id"]).cloned()
+        };
+        let (call, session) = tokio::join!(call, self.api.get(&path));
+        let works = session.ok();
+        let works = works.as_ref().and_then(|session| session["location"]["directory"].as_str());
+        let folder = self.cx.info().map(|info| info.folder).unwrap_or_default();
+        asks::permission(asked, works.unwrap_or_default(), &folder, call.as_ref())
     }
 
     /// Whether OpenCode still has this request. Not knowing, we take it that it has.

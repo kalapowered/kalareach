@@ -21,11 +21,16 @@ mod palette;
 mod prepare;
 mod proxy;
 mod run;
+mod runs;
 mod screen;
 mod server;
 mod shared;
 mod turns;
 mod waiting;
+
+/// The card of a permission, for a test of what reaches a phone.
+#[cfg(all(test, unix))]
+pub(crate) use asks::{Wanted, permission};
 
 use crate::hub::Cx;
 use crate::system::Program;

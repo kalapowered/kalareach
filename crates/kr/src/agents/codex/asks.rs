@@ -9,12 +9,13 @@ use serde_json::{Map, Value, json};
 
 /// How to write the answer to a request.
 pub enum Kind {
-    /// A command or network access, with what "don't ask again" would send.
-    Command { always: Vec<(String, Value)> },
+    /// A command or network access, with what "don't ask again" would send, and the files and
+    /// folders that the card names.
+    Command { always: Vec<(String, Value)>, files: Files },
     /// Changes to these files.
     Files(Files),
-    /// More access, as asked for.
-    Access { permissions: Value },
+    /// More access, as asked for, and the files and folders that the card names.
+    Access { permissions: Value, files: Files },
     /// Questions, and the ids of those whose answers aren't to be shown.
     Questions { secret: Vec<String> },
     /// A tool of some MCP server, with the ways to remember a yes.
@@ -37,14 +38,15 @@ pub fn ask(
         "item/fileChange/requestApproval" => files(params, why, item),
         "item/permissions/requestApproval" => {
             let permissions = params["permissions"].clone();
+            let mut files = Files::default();
             let what = AskWhat::Permission {
                 title: "Give Codex more access".into(),
-                detail: access(&permissions),
+                detail: access(&permissions, &mut files.names),
                 why,
                 diff: None,
                 always: vec![choice("session", "Yes, for the rest of this conversation", "")],
             };
-            (what, Kind::Access { permissions })
+            (what, Kind::Access { permissions, files })
         }
         "item/tool/requestUserInput" => {
             let asked = params["questions"].as_array()?;
@@ -98,7 +100,10 @@ fn files(params: &Value, why: Option<String>, item: Option<&Value>) -> (AskWhat,
         diffs.push(format!("--- {path}\n+++ {}\n{diff}", new.unwrap_or(path)));
     }
     let detail = match params["grantRoot"].as_str() {
-        Some(root) => format!("Write anywhere in {root}"),
+        Some(root) => {
+            files.names.push((root.to_owned(), root.to_owned()));
+            format!("Write anywhere in {root}")
+        }
         // Nobody can say yes to what we can't show.
         None if paths.is_empty() => {
             let text = "Answer in the terminal: Codex wants to change files.";
@@ -111,7 +116,11 @@ fn files(params: &Value, why: Option<String>, item: Option<&Value>) -> (AskWhat,
         detail,
         why,
         diff: (!diffs.is_empty()).then(|| diffs.join("\n")),
-        always: vec![choice("session", "Yes, and don't ask again for these files", "")],
+        always: vec![choice(
+            "session",
+            "Yes, and don't ask again for these files",
+            "In this conversation",
+        )],
     };
     (what, Kind::Files(files))
 }
@@ -140,9 +149,11 @@ fn command(params: &Value, why: Option<String>, folder: &str) -> (AskWhat, Kind)
     if let Some(prefix) = params["proposedExecpolicyAmendment"].as_array()
         && offers("acceptWithExecpolicyAmendment")
     {
-        let words = prefix.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
+        // Words as a shell reads them, so that one with a space doesn't read as two.
+        let words: Vec<&str> = prefix.iter().filter_map(Value::as_str).collect();
+        let words = shlex::try_join(words.iter().copied()).unwrap_or_else(|_| words.join(" "));
         let name = format!("Yes, and don't ask again for commands that start with `{words}`");
-        always.push(choice("prefix", &name, ""));
+        always.push(choice("prefix", &name, EVERYWHERE));
         let amendment = json!({ "execpolicy_amendment": prefix });
         sends.push(("prefix".to_owned(), json!({ "acceptWithExecpolicyAmendment": amendment })));
     }
@@ -155,7 +166,7 @@ fn command(params: &Value, why: Option<String>, folder: &str) -> (AskWhat, Kind)
             continue;
         };
         let id = format!("host-{number}");
-        always.push(choice(&id, &format!("Yes, and always allow {host}"), ""));
+        always.push(choice(&id, &format!("Yes, and always allow {host}"), EVERYWHERE));
         let apply = json!({ "network_policy_amendment": amendment });
         sends.push((id, json!({ "applyNetworkPolicyAmendment": apply })));
     }
@@ -169,19 +180,25 @@ fn command(params: &Value, why: Option<String>, folder: &str) -> (AskWhat, Kind)
         (None, Some("writeStdin")) => ("Send input to a running command", line.unwrap_or_default()),
         (None, _) => ("Run a command", line.unwrap_or_default()),
     };
+    let mut files = Files::default();
     if let Some(cwd) = params["cwd"].as_str().filter(|cwd| *cwd != folder) {
         detail.push_str(&format!("\nin {cwd}"));
+        files.names.push((cwd.to_owned(), cwd.to_owned()));
     }
     let extra = &params["additionalPermissions"];
     if !extra.is_null() {
-        detail.push_str(&format!("\nwith more access:\n{}", access(extra)));
+        let access = access(extra, &mut files.names);
+        detail.push_str(&format!("\nwith more access:\n{access}"));
     }
     let what = AskWhat::Permission { title: title.into(), detail, why, diff: None, always };
-    (what, Kind::Command { always: sends })
+    (what, Kind::Command { always: sends, files })
 }
 
-/// The extra access in words.
-fn access(permissions: &Value) -> String {
+/// Where Codex keeps a rule that isn't for one conversation.
+const EVERYWHERE: &str = "In every project, from now on";
+
+/// The extra access in words, and the files and folders that it names.
+fn access(permissions: &Value, names: &mut Vec<(String, String)>) -> String {
     let mut wanted = Vec::new();
     if permissions["network"]["enabled"] == true {
         wanted.push("Use the network".to_owned());
@@ -190,6 +207,7 @@ fn access(permissions: &Value) -> String {
     for (key, verb) in [("read", "Read"), ("write", "Write to")] {
         for path in files[key].as_array().into_iter().flatten().filter_map(Value::as_str) {
             wanted.push(format!("{verb} {path}"));
+            names.push((path.to_owned(), path.to_owned()));
         }
     }
     for entry in files["entries"].as_array().into_iter().flatten() {
@@ -198,6 +216,9 @@ fn access(permissions: &Value) -> String {
             Some("write") => "Write to",
             _ => "No access to",
         };
+        if let Some(path) = entry["path"]["path"].as_str() {
+            names.push((path.to_owned(), path.to_owned()));
+        }
         let line = format!("{verb} {}", place(&entry["path"]));
         if !wanted.contains(&line) {
             wanted.push(line);
@@ -265,7 +286,7 @@ fn elicitation(params: &Value) -> (AskWhat, Kind) {
         .iter()
         .map(|how| match how.as_str() {
             "session" => choice(how, "Yes, for the rest of this conversation", ""),
-            _ => choice(how, "Yes, and don't ask again", ""),
+            _ => choice(how, "Yes, and don't ask again", EVERYWHERE),
         })
         .collect();
     let server = params["serverName"].as_str().unwrap_or_default();
@@ -310,7 +331,7 @@ pub fn reply(kind: &Kind, answer: &Answer) -> Option<(Value, Option<String>)> {
     let result = match kind {
         // "decline" lets Codex carry on with its turn, whatever it listed.
         Kind::Command { .. } if !allow => json!({ "decision": "decline" }),
-        Kind::Command { always: sends } => match always {
+        Kind::Command { always: sends, .. } => match always {
             Some(id) => json!({ "decision": sends.iter().find(|(known, _)| known == id)?.1 }),
             None => json!({ "decision": "accept" }),
         },
@@ -319,7 +340,7 @@ pub fn reply(kind: &Kind, answer: &Answer) -> Option<(Value, Option<String>)> {
             (true, None) => "accept",
             (true, Some(_)) => "acceptForSession",
         }}),
-        Kind::Access { permissions } => match (allow, always) {
+        Kind::Access { permissions, .. } => match (allow, always) {
             (false, _) => json!({ "permissions": {} }),
             (true, None) => json!({ "permissions": permissions, "scope": "turn" }),
             (true, Some(_)) => json!({ "permissions": permissions, "scope": "session" }),
