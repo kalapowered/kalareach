@@ -492,7 +492,10 @@ pub async fn answer_from_push(
         .map_err(|_| Trouble::unreachable(&name))?
         .map_err(|_| closed())?;
     let result = deliver(&endpoint, machine, &name, &hello, request, begin, deadline).await;
-    // Outside the limit: an answer that was confirmed at the last moment has arrived.
-    let _ = timeout(Duration::from_secs(1), endpoint.close()).await;
+    // Outside the limit: an answer that was confirmed at the last moment has arrived. The close
+    // goes on by itself after a second: cut off half way, the endpoint would run on, with this
+    // phone's key, and take the app's place at the relay.
+    let closing = tokio::spawn(async move { endpoint.close().await });
+    let _ = timeout(Duration::from_secs(1), closing).await;
     result
 }

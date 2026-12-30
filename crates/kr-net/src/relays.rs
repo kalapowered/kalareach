@@ -126,7 +126,9 @@ async fn carries(relay: &RelayUrl) -> bool {
         dialled.is_ok() && accepted.is_some()
     };
     let met = timeout(MEET_WITHIN, meet).await.unwrap_or(false);
-    tokio::join!(here.close(), there.close());
+    // On a task of its own, as whoever asked may give up meanwhile: an endpoint whose close is cut
+    // off half way runs on.
+    let _ = tokio::spawn(async move { tokio::join!(here.close(), there.close()) }).await;
     met
 }
 
