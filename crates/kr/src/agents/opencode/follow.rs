@@ -15,7 +15,7 @@ use crate::agents::looks::Looks;
 use crate::agents::made;
 use crate::agents::shell::links::Links;
 use crate::agents::terminal_card::TerminalCard;
-use crate::hub::{Cx, now};
+use crate::hub::{Cx, now, older_elsewhere};
 use kr_wire::What;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -36,6 +36,8 @@ const OUTPUT: usize = 256 * 1024;
 /// The server loads what there is to pick from over a few events. This long after the first of
 /// them, it is read once.
 const SOON: Duration = Duration::from_millis(300);
+/// How many of a conversation's messages are read, from the end. The server gives no more at once.
+const LATEST: usize = 200;
 
 /// What the module's own tasks bring back.
 enum News {
@@ -459,7 +461,8 @@ impl Follow {
         self.tasks.spawn(async move {
             let path = format!("/api/session/{session}");
             let (of_messages, of_inbox) = (format!("{path}/message"), format!("{path}/inbox"));
-            let newest = [("limit", "200"), ("order", "desc")];
+            let limit = LATEST.to_string();
+            let newest = [("limit", limit.as_str()), ("order", "desc")];
             let mut read = None;
             for wait in [0, 1, 5] {
                 sleep(Duration::from_secs(wait)).await;
@@ -506,6 +509,9 @@ impl Follow {
         // stays out.
         let held: Vec<bool> = listed.iter().map(|(shown, _)| self.cx.has(&shown.id)).collect();
         let newest = newest_held(&listed, &held);
+        if messages.len() >= LATEST && newest.is_none() {
+            self.cx.put(format!("older:{session}"), older_elsewhere());
+        }
         for (number, (shown, at)) in listed.into_iter().enumerate() {
             if let What::Wrote { text, .. } = &shown.what {
                 self.words = items::line(text, 120);

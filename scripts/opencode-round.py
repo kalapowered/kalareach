@@ -602,6 +602,27 @@ def quit(r):
     wait("it to be forgotten", lambda: opens_again(r) is None, 5)
 
 
+def long_one(r):
+    """A conversation that is longer than what is read of it says so at its start."""
+    said = "Older messages are only in the terminal."
+    for length, first in [(199, ["Row 1", "Row 2"]), (260, [said, "Row 61"])]:
+        session = f"ses_{length:026}"
+        talk = lambda number: {"id": f"msg_{length:013}{number:013}", "type": "user", "files": [],
+                               "time": {"created": number}, "text": f"Row {number}"}
+        tokens = {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}
+        info = {"id": session, "projectID": "global", "title": "Long", "cost": 0, "tokens": tokens,
+                "location": {"directory": work}, "time": {"created": 1, "updated": length}}
+        with open(os.path.join(home, "long.json"), "w") as file:
+            json.dump({"info": info, "messages": [talk(n + 1) for n in range(length)]}, file)
+        before = len(r.items())
+        keys(f"clear && opencode session import ~/long.json && opencode --session {session}", "Enter")
+        last = lambda item: item["text"] == f"Row {length}"
+        wait("the last row", lambda: r.find("said", last, before), 60)
+        texts = [item["text"] for item in r.items()[before:] if item["is"] in ("note", "said")]
+        assert texts[:2] == first, texts[:3]
+        quit(r)
+
+
 def plain(r):
     """A command that doesn't open the screen runs as it is."""
     keys("clear && opencode --version", "Enter")
@@ -711,7 +732,7 @@ def computer_restarts(r):
 STEPS = [
     talk, told, phone_allows, phone_denies, desk_allows, desk_shell, question, own_words, files, made,
     queue, stop, held, interrupt_compact, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
-    left_from_phone, started_from_phone, killed, computer_restarts,
+    left_from_phone, started_from_phone, killed, long_one, computer_restarts,
 ]
 
 
