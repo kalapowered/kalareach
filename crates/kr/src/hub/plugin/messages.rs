@@ -34,7 +34,9 @@ impl Follower {
             };
             Waits { item, stands, message: talk::message(queued) }
         };
-        let ours = waits.unwrap_or_default().into_iter().filter(|(.., one)| self.may_have(one));
+        let me = self.me();
+        let may = |one: &Queued| one.of.as_ref().is_some_and(|of| me.may_follow(of));
+        let ours = waits.unwrap_or_default().into_iter().filter(|(.., one)| may(one));
         ours.map(one).collect()
     }
 
@@ -43,23 +45,15 @@ impl Follower {
         Owner { plugin: self.module().id.clone(), pid, started }
     }
 
-    /// Whether this message is this process's, or was one's of the same program that has ended.
-    fn may_have(&self, message: &Queued) -> bool {
-        message
-            .of
-            .as_ref()
-            .is_some_and(|of| *of == self.me() || of.plugin == self.module().id && !of.is_there())
-    }
-
     /// Takes this message up, so that no other instance does. False if it is another's.
     pub(super) fn takes_up(&self, item: &str) -> bool {
         let Some(message) = self.cx.waiting(item) else { return true };
-        let (cx, me, was) = (&self.cx, self.me(), message.of.as_ref());
-        if was == Some(&me) {
+        let (cx, me) = (&self.cx, self.me());
+        let Some(was) = message.of.as_ref().filter(|of| me.may_follow(of)) else { return false };
+        if was.is(&me) {
             return true;
         }
-        let owned = self.may_have(&message)
-            && cx.hub.live(&cx.session, |live| live.talk.owned(item, was, &me)) == Some(true);
+        let owned = cx.hub.live(&cx.session, |live| live.talk.owned(item, was, &me)) == Some(true);
         if owned {
             cx.hub.plugins.waits_but(&cx.session, self);
         }
@@ -226,8 +220,9 @@ impl Follower {
 
     /// Whether it is on its way to this program, so that a key that sends it may follow.
     pub(super) fn has_begun(&self, item: &str) -> bool {
-        let me = self.me();
-        self.cx.waiting(item).is_some_and(|message| message.sent && message.of == Some(me))
+        self.cx
+            .waiting(item)
+            .is_some_and(|message| message.sent && message.of.is_some_and(|of| of.is(&self.me())))
     }
 
     /// Whether this message still may go to the program: nobody has held or deleted it, and no Stop

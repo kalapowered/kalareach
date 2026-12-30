@@ -70,14 +70,27 @@ pub struct Queued {
 
 /// The process that a waiting message is for, as two of the same program can have the same
 /// conversation: one that is suspended and one that went on with it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Owner {
+    /// Empty where only the program itself can tell whether it knows the conversation: a version
+    /// from before plugins held it back, and didn't say for which one.
+    // Remove this once no version from before plugins is updated any more.
     pub plugin: String,
     pub pid: u32,
     pub started: u64,
 }
 
 impl Owner {
+    pub fn is(&self, other: &Owner) -> bool {
+        (self.pid, self.started) == (other.pid, other.started)
+    }
+
+    /// Whether this process may have what was the other's.
+    pub fn may_follow(&self, other: &Owner) -> bool {
+        let same = other.plugin.is_empty() || other.plugin == self.plugin;
+        self.is(other) || same && !other.is_there()
+    }
+
     /// Whether it still runs, suspended or not.
     pub fn is_there(&self) -> bool {
         kr_hold::started(self.pid).is_some_and(|started| started == self.started)
@@ -307,29 +320,34 @@ impl Talk {
 
     /// This message is this process's from now on. `was`: whose it was at the last look, as two
     /// may want it at the same time.
-    pub fn owned(&mut self, id: &str, was: Option<&Owner>, by: &Owner) -> bool {
-        let message = self.queued.get_mut(id).filter(|message| message.of.as_ref() == was);
-        message.map(|message| message.of = Some(by.clone())).is_some()
+    pub fn owned(&mut self, id: &str, was: &Owner, by: &Owner) -> bool {
+        let of = self.queued.get_mut(id).and_then(|message| message.of.as_mut());
+        let of = of.filter(|of| of.is(was));
+        of.map(|of| (of.pid, of.started) = (by.pid, by.started)).is_some()
     }
 
     /// The process that it belongs to begins to send it. False if that has begun before, and where a
     /// stop holds it: only one may send it.
     pub fn begins(&mut self, id: &str, by: &Owner) -> bool {
         let held = self.item(id).is_some_and(is_held);
-        let ours = |message: &&mut Queued| message.of.as_ref() == Some(by) && !message.sent;
+        let is_by = |message: &Queued| message.of.as_ref().is_some_and(|of| of.is(by));
+        let ours = |message: &&mut Queued| is_by(message) && !message.sent;
         let message = self.queued.get_mut(id).filter(|_| !held).filter(ours);
         message.map(|message| message.sent = true).is_some()
     }
 
     /// Those from before plugins are this process's, which was in front then, and it may have them:
-    /// that version didn't say so. The shell's lines are its own.
+    /// that version didn't say so. One that is held may be of one that had ended. The shell's lines
+    /// are its own.
     // Remove this once no version from before plugins is updated any more.
     pub fn all_owned(&mut self, by: &Owner) {
         let held: Vec<String> =
             self.items.iter().filter(|item| is_held(item)).map(|item| item.id.clone()).collect();
         for (id, one) in &mut self.queued {
             if one.of.is_none() && one.conversation != SHELL_LINES {
-                (one.of, one.sent) = (Some(by.clone()), !held.contains(id));
+                one.sent = !held.contains(id);
+                let plugin = if one.sent { by.plugin.clone() } else { String::new() };
+                one.of = Some(Owner { plugin, ..*by });
             }
         }
     }
@@ -700,6 +718,7 @@ mod tests {
             text: id.to_owned(),
             files: Vec::new(),
             send,
+            of: Some(Owner::default()),
             ..Queued::default()
         };
         let what = message.row(true, false);
@@ -923,8 +942,8 @@ mod tests {
         message(&mut talk, "one");
         assert!(!talk.begins("one", &owner(1)), "it is nobody's yet");
         // Two want it at the same time, and both have seen that it was nobody's.
-        assert!(talk.owned("one", None, &owner(1)));
-        assert!(!talk.owned("one", None, &owner(2)) && !talk.begins("one", &owner(2)));
+        assert!(talk.owned("one", &Owner::default(), &owner(1)));
+        assert!(!talk.owned("one", &Owner::default(), &owner(2)) && !talk.begins("one", &owner(2)));
         assert!(talk.begins("one", &owner(1)) && !talk.begins("one", &owner(1)));
         assert_eq!(talk.sent(), ["one"]);
         // The program has it. What the holder keeps may still say that it waits.
@@ -934,7 +953,7 @@ mod tests {
         assert!(talk.sent().is_empty());
 
         message(&mut talk, "two");
-        talk.owned("two", None, &owner(1));
+        talk.owned("two", &Owner::default(), &owner(1));
         talk.hold("s", "two");
         assert!(!talk.begins("two", &owner(1)), "a stop holds it");
     }
@@ -943,7 +962,7 @@ mod tests {
     fn a_held_message_that_was_sent_waits_for_word_of_it_after_a_crash() {
         let mut talk = Talk::new("e".into());
         message(&mut talk, "one");
-        talk.owned("one", None, &owner(1));
+        talk.owned("one", &Owner::default(), &owner(1));
         talk.hold("s", "one");
         let before = serde_json::to_vec(&talk).unwrap();
         talk.claim_any("s", "one").unwrap();
@@ -963,7 +982,7 @@ mod tests {
     fn a_message_that_was_held_at_last_does_not_go_out_after_a_crash() {
         let mut talk = Talk::new("e".into());
         message(&mut talk, "one");
-        talk.owned("one", None, &owner(1));
+        talk.owned("one", &Owner::default(), &owner(1));
         assert!(talk.begins("one", &owner(1)));
         let before = serde_json::to_vec(&talk).unwrap();
         talk.hold("s", "one");
@@ -991,6 +1010,7 @@ mod tests {
     fn a_message_from_before_plugins_may_be_with_its_program() {
         let mut talk = Talk::new("e".into());
         ["waits", "held", "line"].iter().for_each(|id| message(&mut talk, id));
+        talk.queued.values_mut().for_each(|message| message.of = None);
         talk.hold("s", "held");
         let line = Queued { conversation: SHELL_LINES.into(), ..Queued::default() };
         talk.queue("line", line);
@@ -998,5 +1018,27 @@ mod tests {
         assert_eq!(talk.sent(), ["waits"]);
         let of = |id: &str| talk.queued[id].of.as_ref().map(|of| of.pid);
         assert_eq!((of("waits"), of("held"), of("line")), (Some(1), Some(1), None));
+    }
+
+    #[test]
+    fn a_held_message_from_before_plugins_goes_to_the_program_that_knows_it() {
+        let mut talk = Talk::new("e".into());
+        ["waits", "held"].iter().for_each(|id| message(&mut talk, id));
+        talk.hold("s", "held");
+        // Another program was in front, or only the shell.
+        for front in [owner(u32::MAX), Owner::default()] {
+            talk.queued.values_mut().for_each(|message| message.of = None);
+            talk.all_owned(&front);
+            // One that doesn't know the conversation refuses, and ends. The next may have it.
+            for plugin in ["other", "small"] {
+                let me = Owner { plugin: plugin.into(), ..owner(u32::MAX - 1) };
+                let was = talk.queued["held"].of.clone().unwrap();
+                assert!(me.may_follow(&was));
+                assert!(talk.owned("held", &was, &me));
+            }
+        }
+        let other = Owner { plugin: "other".into(), ..owner(1) };
+        talk.queued.get_mut("waits").unwrap().of = Some(owner(u32::MAX));
+        assert!(!other.may_follow(talk.queued["waits"].of.as_ref().unwrap()));
     }
 }
