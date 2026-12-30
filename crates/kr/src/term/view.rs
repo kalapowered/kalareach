@@ -529,6 +529,11 @@ impl View {
         std::mem::take(&mut self.replies)
     }
 
+    /// Whether the ground is dark that these replies name. None if nothing asked for it.
+    pub fn told(&mut self) -> Option<bool> {
+        self.emulator.told.take()
+    }
+
     fn mode(&self) -> TermMode {
         *self.emulator.term.mode()
     }

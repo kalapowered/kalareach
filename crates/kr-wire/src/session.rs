@@ -100,6 +100,11 @@ pub struct Session {
     #[serde(default)]
     #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub takes_files: bool,
+    /// Whether the terminal that the program in front was told about is dark. Terminal is drawn that
+    /// way, or by the phone's own look if nobody knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub dark: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

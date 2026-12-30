@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, oneshot};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep_until, timeout};
 
 /// After a mark or a pause in the output, this long until it looks which program is in front.
 const LOOK: Duration = Duration::from_millis(80);
@@ -772,6 +772,11 @@ pub(super) struct Task {
     view: View,
     size: TermSize,
     desk: Desk,
+    /// Who has the terminal: a process group, or zero for the shell.
+    group: u32,
+    /// Who asked last whether the terminal is dark, and what they heard: from us, or from a window
+    /// that is gone. Nothing while that window is there.
+    told: Option<(u32, Option<bool>)>,
     /// The shell is always there. Programs come in front of it and go.
     shell: Front,
     over: Option<Front>,
@@ -888,6 +893,7 @@ impl Task {
         let mut prompt_in = None;
         let mut left_full = false;
         let mut desk = Desk::default();
+        let mut told = None;
         let hidden = cx.hub.live(&cx.session, |live| live.hidden).unwrap_or_default();
         if let Some(resumed) = start.resumed {
             // The number of one that has ended may be another's by now, and that one is new.
@@ -924,6 +930,7 @@ impl Task {
             desk.typed = resumed.typed.unwrap_or(u64::MAX);
             prompt_in = resumed.prompt_in.map(PathBuf::from);
             left_full = resumed.left_full;
+            told = resumed.told.filter(|_| !another);
         }
         shell.shown(&cx, &start.view);
         let startup = start.startup.or(left_over);
@@ -937,6 +944,8 @@ impl Task {
             view: start.view,
             size: start.size,
             desk,
+            group: 0,
+            told,
             shell,
             over: None,
             program: None,
@@ -1208,6 +1217,9 @@ impl Task {
         if cfg!(windows) {
             take_out(&mut replies, WHAT_WE_ARE);
         }
+        if let Some(dark) = self.view.told().filter(|_| end > self.old) {
+            self.asked_ground(dark).await;
+        }
         if !self.desk.window && !replies.is_empty() && end > self.old {
             self.cx.answer(&replies);
         }
@@ -1232,6 +1244,30 @@ impl Task {
             self.startup_at = Some(now + PROMPT);
         }
         self.changed();
+    }
+
+    /// A program asks whether its terminal is dark. A window's terminal answers that, or else we do
+    /// right behind this. Who asks waits, and so is still in front, which the last look may be too
+    /// old to know. Nobody waits for long: a holder that is busy costs only this note.
+    async fn asked_ground(&mut self, dark: bool) {
+        self.told = None;
+        if let Ok(Ok(info)) = timeout(Duration::from_secs(1), self.cx.hold.info()).await {
+            self.group = group(&info);
+            // What a command runs in the shell's own group, as in `$(...)`, isn't the shell.
+            if self.group != 0 || self.command.is_none() {
+                self.told = Some((self.group, (!self.desk.window).then_some(dark)));
+            }
+        }
+        self.look.get_or_insert(Instant::now() + LOOK);
+        self.show_ground();
+    }
+
+    /// Whether the terminal that the program in front knows is dark: as it heard, which a window
+    /// that opens later doesn't change, or else as the window at the desk is.
+    fn show_ground(&self) {
+        let heard = self.told.filter(|(group, _)| *group == self.group).and_then(|(_, dark)| dark);
+        let dark = heard.or(self.desk.dark);
+        self.cx.hub.update(&self.cx.session, |live| live.info.dark = dark);
     }
 
     /// The program that the command runs took the keyboard: it waits for the person, and so does
@@ -1457,7 +1493,14 @@ impl Task {
         // These only ever go up.
         desk.keys = desk.keys.max(self.desk.keys);
         desk.stops = desk.stops.max(self.desk.stops);
+        // Who heard it from a window keeps to that after the window has closed.
+        if desk.dark.is_none()
+            && let Some((_, heard)) = &mut self.told
+        {
+            *heard = heard.or(self.desk.dark);
+        }
         self.desk = desk;
+        self.show_ground();
         if typed {
             self.answered_here();
             self.shell.hold_waiting(&self.cx);
@@ -1956,6 +1999,8 @@ impl Task {
             shell.runs_in(info.shell);
         }
         self.shell_pid = info.shell;
+        self.group = group(&info);
+        self.show_ground();
         let program = match info.front {
             0 => None,
             shell if shell == info.shell => system::picking(shell),
@@ -2283,6 +2328,7 @@ impl Task {
             // A folder whose name isn't text can't be written down as it is.
             prompt_in: self.prompt_in.as_ref().map(|at| at.to_string_lossy().into_owned()),
             left_full: self.left_full,
+            told: self.told,
             plugins: self.cx.hub.plugins.stash(&self.cx.session),
         };
         let (hub, session) = (&self.cx.hub, &self.cx.session);
@@ -2846,6 +2892,11 @@ fn is_prompt(row: &str, cursor: usize) -> bool {
         row.strip_suffix('%').is_some_and(|row| row.ends_with(|c: char| c.is_ascii_digit()));
     let behind = row.chars().count() + 1 == cursor;
     row.ends_with(['$', '#', '%', '>']) && behind && !share && !names_secret(row)
+}
+
+/// Who has the terminal, or zero for the shell.
+fn group(info: &kr_hold::proto::Info) -> u32 {
+    if info.front == info.shell { 0 } else { info.front }
 }
 
 /// Whether two looks found one program, as a person sees it. A runtime that hands over to another

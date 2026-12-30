@@ -94,6 +94,8 @@ pub struct Parts {
     pub prompt_in: Option<String>,
     /// The prompt is on a full screen that a command left on.
     pub left_full: bool,
+    /// The process group that asked last whether the terminal is dark, and what it heard.
+    pub told: Option<(u32, Option<bool>)>,
     pub plugins: Vec<Left>,
 }
 
@@ -134,6 +136,7 @@ pub struct Resumed {
     pub typed: Option<u64>,
     pub prompt_in: Option<String>,
     pub left_full: bool,
+    pub told: Option<(u32, Option<bool>)>,
     pub plugins: Vec<Left>,
 }
 
@@ -180,6 +183,8 @@ struct Head {
     prompt_in: Option<String>,
     #[serde(default)]
     left_full: bool,
+    #[serde(default)]
+    told: Option<(u32, Option<bool>)>,
     talk: Talk,
     /// The lengths of what follows the head.
     snapshot: usize,
@@ -188,10 +193,6 @@ struct Head {
     /// With the length of what each of them saved.
     #[serde(default)]
     plugins: Vec<(Left, usize)>,
-}
-
-fn yes() -> bool {
-    true
 }
 
 fn yes() -> bool {
@@ -226,6 +227,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         hidden: kept.hidden,
         prompt_in: parts.prompt_in.clone(),
         left_full: parts.left_full,
+        told: parts.told,
         talk: kept.talk,
         snapshot: parts.snapshot.len(),
         shell: parts.shell.as_ref().map(Vec::len),
@@ -320,6 +322,7 @@ fn unpack(blob: &[u8]) -> Option<Unpacked> {
             typed: head.typed,
             prompt_in: head.prompt_in,
             left_full: head.left_full,
+            told: head.told,
             plugins,
         },
     })

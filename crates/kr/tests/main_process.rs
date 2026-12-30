@@ -461,39 +461,154 @@ fn conversation(home: &Home, session: &str) -> String {
     call(home, older, None).to_string()
 }
 
+/// Runs this in a terminal of its own, whose other end the test has.
+fn on_a_terminal(mut command: Command) -> (std::fs::File, Child) {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    let (mut master, mut slave) = (0, 0);
+    let (name, modes, size) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: fills in the two descriptors.
+    let opened = unsafe { libc::openpty(&mut master, &mut slave, name, modes, size) };
+    assert_eq!(opened, 0);
+    // SAFETY: both were just opened, and nothing else owns them.
+    let (master, slave) =
+        unsafe { (std::fs::File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    command.stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave);
+    // SAFETY: both calls are allowed between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+            Ok(())
+        })
+    };
+    (master, command.spawn().unwrap())
+}
+
+/// Asks its terminal for the colour of the ground, and once more after each line.
+const ASKS: &str = r#"
+import os, termios, tty
+line = ""
+while line != "end":
+    before = termios.tcgetattr(0)
+    tty.setraw(0)
+    os.write(1, b"\x1b]11;?\x07")
+    answer = b""
+    while not answer.endswith(b"\x07"):
+        answer += os.read(0, 1)
+    termios.tcsetattr(0, termios.TCSADRAIN, before)
+    with open("heard", "a") as heard:
+        heard.write("x")
+    line = input()
+"#;
+
+/// Terminal on a phone is drawn as the program in front heard that its terminal looks, from us or
+/// from a window, or else as the window at the desk is.
+#[test]
+fn a_session_says_whether_its_terminal_is_dark() {
+    let home = Home::new("ground");
+    std::fs::write(home.0.join("work/asks.py"), ASKS).unwrap();
+    let main = Main::start(&home);
+    let id = start(&home, "ground");
+    let dark = || status(&home)[0]["session"]["dark"].as_bool();
+    let look = |dark: bool| call(&home, json!({ "do": "appearance", "dark": dark }), None);
+    let heard = |times: u64| {
+        let file = home.0.join("work/heard");
+        until("the program has its answer", || {
+            std::fs::metadata(&file).is_ok_and(|heard| heard.len() == times)
+        });
+    };
+    look(true);
+    assert_eq!(dark(), None, "nobody knows");
+
+    // With no window we answer, by the phone's look. The program keeps to that, whatever the phone
+    // looks like later, and so does the next main process.
+    home.type_into(&id, "python3 asks.py\r");
+    heard(1);
+    until("the first program was told", || dark() == Some(true));
+    look(false);
+    assert_eq!(dark(), Some(true));
+    main.stop();
+    let _main = Main::start(&home);
+    until("it is found again", || status(&home).first().is_some_and(|_| dark() == Some(true)));
+    home.type_into(&id, "end\r");
+    until("nobody knows again", || dark().is_none());
+
+    // A window says it by its variable, and an answer of its terminal says it better.
+    look(false);
+    let has_window = || status(&home)[0]["session"]["window"] == true;
+    let window = || {
+        let mut window = home.kr(&["window", &id]);
+        window.env("COLORFGBG", "15;0");
+        let (mut terminal, mut window) = on_a_terminal(window);
+        let (said, hears) = std::sync::mpsc::channel();
+        let mut reads = terminal.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut bytes = [0; 4096];
+            while let Ok(length @ 1..) = reads.read(&mut bytes) {
+                let _ = said.send(bytes[..length].to_vec());
+            }
+        });
+        until("the window shows it", has_window);
+        let types = move |line: &str, ground: &str| {
+            terminal.write_all(line.as_bytes()).unwrap();
+            let mut shown = Vec::new();
+            until("the terminal is asked", || {
+                shown.extend(hears.try_iter().flatten());
+                shown.windows(6).any(|part| part == b"\x1b]11;?")
+            });
+            terminal.write_all(format!("\x1b]11;rgb:{ground}\x07").as_bytes()).unwrap();
+        };
+        let closes = move || {
+            window.kill().unwrap();
+            window.wait().unwrap();
+        };
+        (types, closes)
+    };
+    let (mut types, mut closes) = window();
+    until("the window's variable counts", || dark() == Some(true));
+    let front = || status(&home)[0]["session"]["front"].clone();
+    let shell = front();
+    types("python3 asks.py\r", "ffff/ffff/ffff");
+    heard(2);
+    until("the program is seen", || front() != shell);
+    until("the answer counts", || dark() == Some(false));
+    types("\r", "1e1e/1e1e/1e1e");
+    heard(3);
+    until("the newer answer counts", || dark() == Some(true));
+
+    // The program still believes that when the window is gone, until we tell it something else.
+    closes();
+    until("the window is gone", || !has_window());
+    assert_eq!(dark(), Some(true));
+    home.type_into(&id, "\r");
+    heard(4);
+    until("the program was told", || dark() == Some(false));
+    // The next window changes nothing for it before it asks again.
+    let (mut types, mut closes) = window();
+    assert_eq!(dark(), Some(false));
+    types("\r", "1e1e/1e1e/1e1e");
+    heard(5);
+    until("the second window's answer counts", || dark() == Some(true));
+    closes();
+    until("the second window is gone", || !has_window());
+    assert_eq!(dark(), Some(true));
+    home.type_into(&id, "end\r");
+    until("nobody knows once more", || dark().is_none());
+}
+
 /// A window that finds no main process starts one, with a watcher that starts it again when it dies.
 /// The watcher is nobody's child: a window goes on to be a shell when its session can't be shown,
 /// and a shell never waits for what it didn't start.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_main_process_that_a_window_starts_is_nobodys_child_and_comes_back() {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    use std::os::unix::process::CommandExt;
     let home = Home::new("adopt");
     let _stopped = Stopped(&home);
     home.window_session("abc234");
-    let (mut master, mut slave) = (0, 0);
-    let name = std::ptr::null_mut();
-    // SAFETY: fills in the two descriptors.
-    let opened =
-        unsafe { libc::openpty(&mut master, &mut slave, name, std::ptr::null(), std::ptr::null()) };
-    assert_eq!(opened, 0);
-    // SAFETY: both were just opened, and nothing else owns them.
-    let (master, slave) =
-        unsafe { (std::fs::File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-    let mut window = home.kr(&["window", "abc234"]);
-    window.stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave);
-    // SAFETY: both calls are allowed between fork and exec.
-    unsafe {
-        window.pre_exec(|| {
-            libc::setsid();
-            libc::ioctl(0, libc::TIOCSCTTY, 0);
-            Ok(())
-        })
-    };
-    let mut window = window.spawn().unwrap();
+    let (terminal, mut window) = on_a_terminal(home.kr(&["window", "abc234"]));
     // What it shows is read, so that it never waits for that.
-    std::thread::spawn(move || std::io::copy(&mut &master, &mut std::io::sink()));
+    std::thread::spawn(move || std::io::copy(&mut &terminal, &mut std::io::sink()));
     until("the main process answers", || UnixStream::connect(home.0.join("run/main")).is_ok());
     let parent = |pid: &str| {
         let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();

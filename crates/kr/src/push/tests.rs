@@ -169,6 +169,7 @@ fn session(kind: SessionKind, state: SessionState) -> Session {
         detail: String::new(),
         password: None,
         takes_files: false,
+        dark: None,
     }
 }
 

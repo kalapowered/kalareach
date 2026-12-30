@@ -66,6 +66,8 @@ pub struct Emulator {
     muted: bool,
     /// The screen that shows the session draws light text on a dark ground.
     pub dark: bool,
+    /// The ground that the last answer named is dark.
+    pub told: Option<bool>,
     /// Lines of scrollback that it keeps for this many columns.
     history: fn(u16) -> usize,
 }
@@ -75,7 +77,15 @@ impl Emulator {
         let size = sane(size);
         let events = Events::default();
         let term = Term::new(config(history(size.cols)), &Dim(size), events.clone());
-        Emulator { term, parser: Processor::new(), events, muted: false, dark: false, history }
+        Emulator {
+            term,
+            parser: Processor::new(),
+            events,
+            muted: false,
+            dark: false,
+            told: None,
+            history,
+        }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
@@ -123,6 +133,9 @@ impl Emulator {
                 Event::ColorRequest(index, answer) => {
                     let set = self.term.colors()[index];
                     let color = set.unwrap_or_else(|| default_color(index, self.dark));
+                    if index == GROUND {
+                        self.told = Some(kr_vt::dark([color.r, color.g, color.b]));
+                    }
                     out.extend(answer(color).bytes());
                 }
                 Event::TextAreaSizeRequest(answer) => out.extend(answer(cell).bytes()),
@@ -156,6 +169,9 @@ fn config(history: usize) -> Config {
     Config { scrolling_history: history, ..Config::default() }
 }
 
+/// The number that the emulator gives the ground.
+const GROUND: usize = 257;
+
 /// The colours that a program hears about when no window is there to say its own: those that a
 /// phone draws its terminal with.
 fn default_color(index: usize, dark: bool) -> Rgb {
@@ -177,7 +193,7 @@ fn default_color(index: usize, dark: bool) -> Rgb {
             Rgb { r: grey, g: grey, b: grey }
         }
         // 256 is the text, 257 the ground, and the cursor and the rest are like the text.
-        257 => rgb(ground),
+        GROUND => rgb(ground),
         _ => rgb(text),
     }
 }

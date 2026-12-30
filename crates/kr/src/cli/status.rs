@@ -353,6 +353,7 @@ mod tests {
             detail: String::new(),
             password: None,
             takes_files: false,
+            dark: None,
         }
     }
 
