@@ -75,10 +75,11 @@ pub enum PairError {
 impl std::fmt::Display for PairError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         out.write_str(match self {
+            // Capitals are part of a code, and three wrong ones end it.
             PairError::NothingShowing => {
-                "No computer shows that code. Check it, or run kr pair again."
+                "No computer shows that code. Check the capital letters too, or run kr pair again."
             }
-            PairError::Wrong => "That code doesn't match. Check it and try again.",
+            PairError::Wrong => "That code doesn't match. Check the capital letters too.",
             PairError::Over => "That code has expired. Run kr pair again.",
             PairError::Used => {
                 "Another phone has used this code. If that wasn't you, type kr remove on your computer."
