@@ -31,7 +31,7 @@ mod wasm;
 
 pub use code::{Code, Native};
 pub use contained::is_contained;
-pub use files::May;
+pub use files::{May, Readable};
 pub use http::Local;
 pub use instance::{Down, Host, Instance};
 pub use kr_plugin_api as api;

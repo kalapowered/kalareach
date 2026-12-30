@@ -8,6 +8,7 @@ use super::talk::Talk;
 use crate::hold::{Client, Closed};
 use kr_wire::{SessionState, TermSize};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A version from before plugins reads and writes the same. It skips what it doesn't know, so an
 /// update that is taken back goes on from here and not from what was before it.
@@ -30,6 +31,9 @@ pub struct Left {
     pub card: Option<(u64, String)>,
     /// The plugin's own number for what it saved.
     pub format: u32,
+    /// Where its program keeps its files, as a hook said.
+    #[serde(default)]
+    pub config: BTreeMap<String, String>,
     #[serde(skip)]
     pub blob: Vec<u8>,
 }

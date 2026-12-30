@@ -7,10 +7,10 @@
 use super::asking::Asking;
 use super::front::in_another_terminal;
 use super::wants::yes;
-use super::{Follower, people, process};
+use super::{Follower, lock, people, process};
 use crate::hub::Cx;
 use crate::hub::session::{Hook, HookReply, now};
-use crate::plugins::Module;
+use crate::plugins::{Module, module};
 use crate::system;
 use kr_engine::Asked;
 use kr_plugin_api::{self as api, Error, Event};
@@ -34,6 +34,13 @@ pub struct Waiting {
     order: Option<oneshot::Sender<Order>>,
     /// The instance that there is now has been told.
     pub heard: bool,
+}
+
+impl Waiting {
+    /// Its process waits, and nothing was printed for it.
+    pub fn is_open(&self) -> bool {
+        self.order.is_some()
+    }
 }
 
 enum Order {
@@ -122,6 +129,7 @@ fn to_its_own(
 
 impl Follower {
     fn hook(self: &Arc<Self>, told: api::Hook, event: Value, reply: Option<HookReply>) {
+        self.learns(&told);
         let id = told.id.clone();
         let (order, orders) = oneshot::channel();
         let order = reply.is_some().then_some(order);
@@ -161,6 +169,16 @@ impl Follower {
                 }
             }
         });
+    }
+
+    /// A hook runs with the variables of its program, so it knows where that keeps its files. The
+    /// instance may read there what its manifest names, and nothing else.
+    fn learns(&self, told: &api::Hook) {
+        let allow = &self.module.manifest.allow;
+        let mut named = told.env.clone();
+        named.retain(|name, folder| allow.config.contains_key(name) && !folder.is_empty());
+        self.reads.add(module::readable(allow, &named));
+        lock(&self.config).extend(named);
     }
 
     /// Tells a new instance of the hooks that still wait.

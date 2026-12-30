@@ -3,7 +3,7 @@
 //! What an instance runs in. The engine keeps it from everything that isn't handed to it, and calls
 //! this on the instance's own thread.
 
-use super::{Follower, wants};
+use super::{Follower, lock, wants};
 use crate::link::files_folder;
 use crate::plugins::module;
 use crate::{stand_in, system};
@@ -148,7 +148,9 @@ impl Follower {
 
 /// The folders of its program, as they are for this process.
 fn configs(follower: &Follower) -> BTreeMap<String, String> {
-    let set = |variable: &str| system::variable(follower.process.pid, variable);
+    let said = lock(&follower.config).clone();
+    let its = |variable: &str| system::variable(follower.process.pid, variable);
+    let set = |variable: &str| said.get(variable).cloned().or_else(|| its(variable));
     let set = |variable: &str| set(variable).or_else(|| std::env::var(variable).ok());
     module::configs(&follower.module.manifest.allow, set)
 }
@@ -167,8 +169,9 @@ fn may(follower: &Arc<Follower>) -> May {
     }
     read.extend(module::readable(allow, &configs(follower)));
     let program = (!allow.run.is_empty()).then(|| own_program(follower)).flatten();
+    follower.reads.add(read);
     May {
-        read,
+        read: follower.reads.clone(),
         own: module::files(&follower.module.id),
         elsewhere: system::elsewhere,
         run: program,

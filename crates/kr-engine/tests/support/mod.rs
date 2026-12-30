@@ -166,7 +166,7 @@ pub fn folder(name: &str) -> PathBuf {
 /// It may read `theirs` in this folder, and write into `own`.
 pub fn may(folder: &Path) -> May {
     May {
-        read: vec![folder.join("theirs")],
+        read: vec![folder.join("theirs")].into(),
         own: folder.join("own"),
         elsewhere: |path| path.starts_with("/net"),
         run: None,

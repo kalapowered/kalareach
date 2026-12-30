@@ -182,7 +182,7 @@ fn may(module: &Module, place: &Place, folder: &Path, config: &BTreeMap<String, 
     let lines = allow.run.clone();
     let program = || kr_engine::Program { path: place.program.clone(), before: Vec::new(), lines };
     May {
-        read,
+        read: read.into(),
         own,
         elsewhere: system::elsewhere,
         run: (!allow.run.is_empty()).then(program),

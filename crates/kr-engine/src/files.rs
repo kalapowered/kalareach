@@ -9,7 +9,7 @@ use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The most that one request reads. A line of a transcript can have a picture in it.
@@ -21,8 +21,7 @@ const ENTRIES: usize = 50_000;
 /// session.
 #[derive(Clone)]
 pub struct May {
-    /// Files, and folders with all that is in them. In full, and they need not be there.
-    pub read: Vec<PathBuf>,
+    pub read: Readable,
     /// The folder that it writes in.
     pub own: PathBuf,
     /// Whether a path leads to another computer, also through a link: even to look there would hand
@@ -47,6 +46,32 @@ pub fn failed(why: &io::Error) -> Failed {
     (error, why.to_string())
 }
 
+/// Files, and folders with all that is in them. In full, and they need not be there. The host can add
+/// to them while an instance runs, and the instance has them from then on.
+#[derive(Clone, Default)]
+pub struct Readable(Arc<RwLock<Vec<PathBuf>>>);
+
+impl Readable {
+    pub fn add(&self, more: Vec<PathBuf>) {
+        let mut all = self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for one in more {
+            if !all.contains(&one) {
+                all.push(one);
+            }
+        }
+    }
+
+    fn all(&self) -> Vec<PathBuf> {
+        self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+}
+
+impl From<Vec<PathBuf>> for Readable {
+    fn from(all: Vec<PathBuf>) -> Readable {
+        Readable(Arc::new(RwLock::new(all)))
+    }
+}
+
 impl May {
     /// The path, if it may be read. A link that somebody made in one of the folders is followed,
     /// as the program itself does: people keep their settings elsewhere that way. The plugin can
@@ -61,7 +86,8 @@ impl May {
         if (self.elsewhere)(asked) {
             return Err((Error::NotAllowed, format!("{path} is on another computer")));
         }
-        let mut roots = self.read.iter().chain([&self.own]);
+        let read = self.read.all();
+        let mut roots = read.iter().chain([&self.own]);
         if roots.clone().any(|root| asked.starts_with(root)) {
             return Ok(asked.to_owned());
         }

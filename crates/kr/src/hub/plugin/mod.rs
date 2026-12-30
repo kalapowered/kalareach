@@ -37,10 +37,10 @@ use super::{Cx, stash};
 use crate::hold;
 use crate::plugins::{Module, module};
 use crate::system;
-use kr_engine::Instance;
+use kr_engine::{Instance, Readable};
 use kr_plugin_api::{self as api, Event, Show};
 use screen::Picture;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -68,6 +68,10 @@ pub struct Follower {
     /// Whoever holds this may not ask for `state`: the instance's own thread tells its first news
     /// with `state` held, and needs this for it.
     instance: Mutex<Option<Instance>>,
+    /// Where its program keeps its files, by the variables of the manifest, as a hook of it said. Not
+    /// every system tells the variables of a process.
+    config: Mutex<BTreeMap<String, String>>,
+    reads: Readable,
     /// Held while a message that waits is changed, so that what the instance is told of them and
     /// what it did itself come in one order.
     messages: Mutex<()>,
@@ -174,7 +178,8 @@ impl Plugins {
             resumed.over.take_if(|(name, _)| module::with_id(name).is_some())
         {
             let (pid, started) = (resumed.program, 0);
-            left.push(stash::Left { plugin, pid, started, card: None, format: 0, blob });
+            let config = BTreeMap::new();
+            left.push(stash::Left { plugin, pid, started, card: None, format: 0, config, blob });
         }
         lock(&self.left).extend(left.into_iter().map(|left| (session.to_owned(), left)));
     }
@@ -260,6 +265,7 @@ impl Cx {
         let left = plugins.take_left(&self.session, &module.id, &process);
         let (jobs, typed) = mpsc::unbounded_channel();
         let (cards, card) = watch::channel(card::Wanted::default());
+        let config = left.as_ref().map(|left| left.config.clone()).unwrap_or_default();
         let state = State {
             front,
             was_front: front.is_some(),
@@ -277,6 +283,8 @@ impl Cx {
             runtime: Handle::current(),
             state: Mutex::new(state),
             instance: Mutex::default(),
+            config: Mutex::new(config),
+            reads: Readable::default(),
             messages: Mutex::default(),
             keyboard: Arc::default(),
             jobs,
@@ -363,6 +371,7 @@ impl Follower {
             started: self.process.started,
             card: state.card.clone(),
             format,
+            config: lock(&self.config).clone(),
             blob,
         })
     }
