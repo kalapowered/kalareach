@@ -3,13 +3,14 @@
 #
 # A newer plugin reaches an installed kr through the signed list, without a new kr, and starts the
 # shell of the next window. Lists that must change nothing: signed by another key, with a damaged
-# module, with a lower number, with a module for a newer kr. And a module that fails gives way to the
-# one in kr.
+# module, with a lower number, with a module for a newer kr, or with one that doesn't work. A module
+# that fails later gives way to the one in kr. And the list goes on under the next kr, until one comes
+# that has newer plugins itself.
 #
 #   release/test/plugins.sh [<commit> [<plugins folder>]]
 #
-# Builds the commit (HEAD by default) and three sets of plugins on $BUILD_HOST, and runs them in a
-# container there. The plugins are those that the commit names, or a folder with their sources. All
+# Builds the commit (HEAD by default), three times, and four sets of plugins on $BUILD_HOST, and runs
+# them in a container there. The plugins are those that the commit names, or a folder with their sources. All
 # of it trusts only a key that is made for this run. It needs $KR_RELEASE_CONFIG, see release.sh.
 
 set -euo pipefail
@@ -80,31 +81,50 @@ modules ours
 bash_answers 'let mut answer = answer(call); if let Answer::Launch(launch) = &mut answer { launch.env.insert("PLUGIN".to_owned(), "newer".to_owned()); } answer'
 modules newer
 mv lib.rs plugins/bash/src/lib.rs
-bash_answers 'assert!(!matches!(call, Call::Launch { .. }), "as this test wants"); answer(call)'
+bash_answers 'assert!(!matches!(&call, Call::Launch { session, .. } if session != "selftest"), "as this test wants"); answer(call)'
 modules failing
+mv lib.rs plugins/bash/src/lib.rs
+bash_answers 'assert!(!matches!(call, Call::Launch { .. }), "as this test wants"); answer(call)'
+modules broken
 
-version=0.1.90001
-echo 5 >ours/SERIAL
-(
-    cd src
-    export KR_VERSION=\$version KR_PLUGINS='$remote/ours'
-    export CARGO_TARGET_DIR='$BUILD_DIR/target-update-test' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
-    export RUSTFLAGS='$LINUX_RUSTFLAGS' $QUICK_BUILD
-    cargo zigbuild --quiet --release --locked -p kr --target x86_64-unknown-linux-musl
-    cp "\$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/kr" ../kr
-)
-mkdir -p "dl/\$version" home
-gzip -n -c kr >"dl/\$version/kr-linux-x86_64.gz"
 sign() { # body out [key]
     { openssl pkeyutl -sign -inkey "\${3:-key.pem}" -rawin -in "\$1" | base64 -w 0; printf '\n'; cat "\$1"; } >"\$2"
 }
-printf '{"channel":"test","version":"%s","files":{"linux-x86_64":{"path":"%s/kr-linux-x86_64.gz","sha256":"%s","size":%s,"unpacked":%s}}}\n' \
-    "\$version" "\$version" "\$(sha256sum "dl/\$version/kr-linux-x86_64.gz" | cut -d' ' -f1)" \
-    "\$(stat -c %s "dl/\$version/kr-linux-x86_64.gz")" "\$(stat -c %s kr)" >body
-sign body dl/test.manifest
+version() { # version, the number of its set of plugins
+    echo "\$2" >ours/SERIAL
+    (
+        cd src
+        export KR_VERSION=\$1 KR_PLUGINS='$remote/ours'
+        export CARGO_TARGET_DIR='$BUILD_DIR/target-update-test' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
+        export RUSTFLAGS='$LINUX_RUSTFLAGS' $QUICK_BUILD
+        cargo zigbuild --quiet --release --locked -p kr --target x86_64-unknown-linux-musl
+        cp "\$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/kr" ../kr
+    )
+    mkdir -p "dl/\$1" home
+    gzip -n -c kr >"dl/\$1/kr-linux-x86_64.gz"
+    printf '{"channel":"test","version":"%s","files":{"linux-x86_64":{"path":"%s/kr-linux-x86_64.gz","sha256":"%s","size":%s,"unpacked":%s}}}\n' \
+        "\$1" "\$1" "\$(sha256sum "dl/\$1/kr-linux-x86_64.gz" | cut -d' ' -f1)" \
+        "\$(stat -c %s "dl/\$1/kr-linux-x86_64.gz")" "\$(stat -c %s kr)" >"\$1.body"
+}
+version 0.1.90003 100
+version 0.1.90002 5
+version 0.1.90001 5
+sign 0.1.90001.body dl/test.manifest
 for set in ours newer failing; do
     KR_HOME=\$PWD/home ./kr plugins pack "\$set" dl >"\$set.list"
 done
+# One that doesn't work can't be packed, so the list with it is made of another one.
+if KR_HOME=\$PWD/home ./kr plugins pack broken dl >/dev/null 2>said; then echo "FAILED: it packs a broken plugin"; exit 1; fi
+grep -q "bash.wasm: .*as this test wants" said || { cat said; exit 1; }
+python3 - <<'PY'
+import gzip, hashlib, json
+list, module = json.load(open("failing.list")), open("broken/bash.wasm", "rb").read()
+packed, name = gzip.compress(module), hashlib.sha256(module).hexdigest()
+path = "plugins/%s.wasm.gz" % name
+open("dl/" + path, "wb").write(packed)
+list["modules"]["bash"].update(sha256=name, path=path, size=len(packed), unpacked=len(module))
+json.dump(list, open("broken.list", "w"))
+PY
 # Puts a list there. The last word changes it, as Python on the list.
 offer() { # set number [key] [change]
     python3 - "\$1.list" "\$2" "\${4:-pass}" <<'PY'
@@ -114,7 +134,7 @@ list["channel"], list["serial"] = "test", int(sys.argv[2])
 exec(sys.argv[3])
 json.dump(list, open("body", "w"))
 PY
-    sign body dl/test.plugins "\${3:-key.pem}"
+    sign body dl/plugins/test.list "\${3:-key.pem}"
 }
 
 engine=\$(command -v podman || command -v docker)
@@ -128,10 +148,15 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s port ] && break; sleep 0.3; done
     docker.io/library/debian:trixie sleep 1800 >/dev/null
 in_box() { "\$engine" exec \$box sh -c "\$1"; }
 kr=/root/.kalareach/bin/kr
-fail() { echo "FAILED: \$*"; in_box 'ls -l /root/.kalareach/modules; cat /root/.kalareach/modules/left-out; tail -20 /root/.kalareach/kr.log' || true; exit 1; }
+fail() { echo "FAILED: \$*"; in_box 'cd /root/.kalareach; ls -l modules; head modules/*.left-out; tail -20 kr.log' || true; exit 1; }
 hash_in() { sha256sum "\$1/bash.wasm" | cut -d' ' -f1; }
 in_use() { in_box "\$kr plugins --hashes" | sed -n 's/  bash.wasm\$//p'; }
 uses() { [ "\$(in_use)" = "\$(hash_in "\$1")" ] || fail "\$2: bash's plugin isn't the one of \$1"; }
+# After a new kr took over, its main process looks through the modules first.
+comes_to_use() {
+    for _ in \$(seq 30); do [ "\$(in_use)" != "\$(hash_in "\$1")" ] || return 0; sleep 1; done
+    uses "\$1" "\$2"
+}
 # What the plugin told the shell of a new window. The main process looks for a new list once a minute.
 told() {
     id=\$(in_box "cd /root && \$kr new --shell /bin/bash")
@@ -157,7 +182,7 @@ say "A newer plugin"
 offer newer 10
 in_box "\$kr update --details" >said || { cat said; fail "kr update"; }
 uses newer "after kr update"
-[ "\$(in_box 'ls /root/.kalareach/modules | wc -l')" = 1 ] || fail "it fetched more than the one that changed"
+[ "\$(in_box 'ls /root/.kalareach/modules/*.wasm | wc -l')" = 1 ] || fail "it fetched more than the one that changed"
 starts_with newer
 echo "  bash is started by the newer one, without a new kr"
 
@@ -181,9 +206,13 @@ offer newer 22 key.pem 'list["modules"]["bash"]["interface"] = 1000'
 in_box "\$kr update" >/dev/null
 uses ours "a module for a newer kr"
 echo "  a module for a newer kr: the one in kr"
+offer broken 23
+in_box "\$kr update" >/dev/null
+uses ours "a module that doesn't work"
+echo "  a module that doesn't work: the one in kr"
 
 say "A plugin that fails"
-offer failing 23
+offer failing 24
 in_box "\$kr update" >/dev/null
 uses failing "after kr update"
 starts_with ''
@@ -191,11 +220,26 @@ uses ours "after it failed"
 in_box "timeout 70 sh -c 'until grep -q \"a newer plugin is left out, bash: .*as this test wants\" /root/.kalareach/kr.log; do sleep 1; done'" ||
     fail "the log doesn't say it"
 echo "  the shell starts all the same, by the one in kr"
-offer newer 24
+offer newer 25
 in_box "\$kr update" >/dev/null
 starts_with newer
 uses newer "after a better one came"
 echo "  and the next one on the list counts again"
+
+say "A newer kr"
+is_at() { [ "\$(in_box "\$kr --version")" = "kr \$1" ] || fail "it is at \$(in_box "\$kr --version")"; }
+sign 0.1.90002.body dl/test.manifest
+in_box "\$kr update" >/dev/null
+is_at 0.1.90002
+comes_to_use newer "after the update of kr"
+starts_with newer
+echo "  with older plugins: it goes on with those of the list"
+sign 0.1.90003.body dl/test.manifest
+in_box "\$kr update" >/dev/null
+is_at 0.1.90003
+uses ours "after an update to a kr with newer plugins"
+starts_with ''
+echo "  with newer plugins: they are in use"
 
 in_box "\$kr uninstall --yes >/dev/null && ! test -e /root/.kalareach" || fail "uninstall left something"
 echo ok
