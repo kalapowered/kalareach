@@ -47,11 +47,11 @@ fn a_long_message_may_be_more_work() {
     // The JSON of a hook that holds a whole file. The limit for a short one is reached by a part.
     let plugin = Plugin::start("long", Limits { work: 10_000_000, ..limits() });
     let value = "a line of a file with \"quotes\"\n".repeat(4 << 15);
-    let want = Want::Keep { name: "file".into(), value: Some(value.clone()) };
+    let want = Want::Links { text: value.clone() };
     plugin.ask(want, &[]);
     plugin.hear("the request", |heard| match heard {
         Heard::Want(_, want, _) => {
-            assert!(matches!(&**want, Want::Keep { value: Some(came), .. } if *came == value));
+            assert!(matches!(&**want, Want::Links { text } if *text == value));
             Some(())
         }
         Heard::Down(down) => panic!("{down:?}"),

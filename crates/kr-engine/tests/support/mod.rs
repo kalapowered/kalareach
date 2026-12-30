@@ -86,6 +86,7 @@ impl Host for Notes {
             program: String::new(),
             home: String::new(),
             uploads: String::new(),
+            own: String::new(),
             config: Default::default(),
             off: false,
         };

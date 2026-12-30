@@ -96,7 +96,7 @@ impl Module {
         if self.code.only_answers() {
             return Err("it can't follow its program".to_owned());
         }
-        let host = host(configs(&self.manifest.allow, |_| None));
+        let host = host(&self.id, configs(&self.manifest.allow, |_| None));
         let starts = |role| {
             let start = Start { host: host.clone(), role, can: Vec::new() };
             self.code.starts(&start, &self.limits()).map_err(|why| why.to_string())
@@ -406,8 +406,13 @@ pub(super) fn all_own() -> Vec<Module> {
     modules.filter_map(|path| own(&super::name_of(&path))).collect()
 }
 
+/// What the plugin of this id keeps on this computer.
+pub fn files(id: &str) -> PathBuf {
+    paths::root().join("plugin-files").join(id)
+}
+
 /// What every instance hears of this computer and this `kr`. `config` is from [`configs`].
-pub fn host(config: BTreeMap<String, String>) -> api::Host {
+pub fn host(id: &str, config: BTreeMap<String, String>) -> api::Host {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     api::Host {
         os: super::here(),
@@ -416,6 +421,7 @@ pub fn host(config: BTreeMap<String, String>) -> api::Host {
         program: std::env::current_exe().map(|path| text(&path)).unwrap_or_default(),
         home: text(&paths::home()),
         uploads: text(&files_folder()),
+        own: text(&files(id)),
         config,
         off: false,
     }

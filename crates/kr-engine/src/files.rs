@@ -2,7 +2,7 @@
 
 //! Files for a plugin: those that it may read, and a folder of its own to write in.
 
-use crate::api::{Error, FileInfo, Millis, Reply};
+use crate::api::{Error, FileInfo, Millis, OWN_BYTES, OWN_FILES, Reply, is_file_name};
 use crate::http::Local;
 use crate::processes::Program;
 use std::ffi::OsStr;
@@ -14,8 +14,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The most that one request reads. A line of a transcript can have a picture in it.
 const MOST: u64 = 64 << 20;
-/// What a plugin can keep in its own folder.
-const OWN: u64 = 64 << 20;
 /// No folder that is looked at has more.
 const ENTRIES: usize = 50_000;
 
@@ -191,21 +189,22 @@ const LEFT: Duration = Duration::from_secs(600);
 
 /// Writes a file of the plugin's own, whole or not at all.
 pub fn write(own: &Path, name: &str, bytes: &[u8]) -> Result<(), Failed> {
-    if !plain(name) {
+    if !is_file_name(name) {
         return Err((Error::NotAllowed, format!("{name} can't be the name of a file")));
     }
     let _turn = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut others = 0;
+    let (mut others, mut size) = (0, bytes.len() as u64);
     for entry in std::fs::read_dir(own).into_iter().flatten().flatten() {
         let Ok(about) = entry.metadata() else { continue };
         let old = || about.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LEFT));
         if entry.file_name().to_string_lossy().starts_with(NEW) && old() {
             let _ = std::fs::remove_file(entry.path());
         } else if entry.file_name() != OsStr::new(name) {
-            others += about.len();
+            others += 1;
+            size += about.len();
         }
     }
-    if others + bytes.len() as u64 > OWN {
+    if others >= OWN_FILES || size > OWN_BYTES as u64 {
         return Err((Error::TooLarge, "its folder is full".into()));
     }
     let new = own.join(format!("{NEW}{}", std::process::id()));
@@ -224,22 +223,13 @@ pub fn write(own: &Path, name: &str, bytes: &[u8]) -> Result<(), Failed> {
 
 /// Takes one away. None there is as good.
 pub fn remove(own: &Path, name: &str) -> Result<(), Failed> {
-    if !plain(name) {
+    if !is_file_name(name) {
         return Err((Error::NotAllowed, format!("{name} can't be the name of a file")));
     }
     match std::fs::remove_file(own.join(name)) {
         Err(why) if why.kind() != io::ErrorKind::NotFound => Err(failed(&why)),
         _ => Ok(()),
     }
-}
-
-/// A name that is one file in a folder, on every system.
-fn plain(name: &str) -> bool {
-    let fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-    (1..=100).contains(&name.len())
-        && name.chars().all(fine)
-        && !name.starts_with('.')
-        && !name.ends_with('.')
 }
 
 /// Makes a folder that only this person can read.

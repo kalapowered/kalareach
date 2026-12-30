@@ -4,7 +4,7 @@
 
 mod support;
 
-use kr_engine::api::{Error, Http, On, Reply, Want};
+use kr_engine::api::{Error, Http, OWN_FILES, On, Reply, Want};
 use kr_engine::{Limits, Stream, Wrong};
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -58,6 +58,12 @@ fn it_writes_only_into_its_own_folder() {
     assert!(matches!(remove("6"), Reply::Done) && matches!(remove("6"), Reply::Done));
     assert_eq!(failed(&remove("../theirs")), Error::NotAllowed);
     assert!(matches!(write("7", &large), Reply::Done));
+    let there = std::fs::read_dir(plugin.folder.join("own")).unwrap().count();
+    for one in there..OWN_FILES {
+        std::fs::write(plugin.folder.join(format!("own/small-{one}")), "").unwrap();
+    }
+    assert_eq!(failed(&write("one-more", b"")), Error::TooLarge);
+    assert!(matches!(write("hooks.json", b"three"), Reply::Done));
 }
 
 #[test]

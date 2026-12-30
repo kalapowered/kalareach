@@ -6,7 +6,7 @@
 use super::{Follower, wants};
 use crate::link::files_folder;
 use crate::plugins::module;
-use crate::{paths, stand_in, system};
+use crate::{stand_in, system};
 use kr_engine::{Asked, Down, Instance, Level, May};
 use kr_plugin_api::{Event, On, Program, Role, Start, Want};
 use std::collections::BTreeMap;
@@ -122,7 +122,7 @@ impl Follower {
         self.shows_another_way();
         (
             Start {
-                host: module::host(configs(self)),
+                host: module::host(&self.module.id, configs(self)),
                 role: Role::Program(program),
                 can: Vec::new(),
             },
@@ -169,7 +169,7 @@ fn may(follower: &Arc<Follower>) -> May {
     let program = (!allow.run.is_empty()).then(|| own_program(follower)).flatten();
     May {
         read,
-        own: paths::root().join("plugin-files").join(&follower.module.id),
+        own: module::files(&follower.module.id),
         elsewhere: system::elsewhere,
         run: program,
         http: allow.http.then(|| module::serves(follower.process.pid)).flatten(),

@@ -38,7 +38,7 @@ impl Host for Terminal {
         };
         (
             Start {
-                host: module::host(Default::default()),
+                host: module::host("test", Default::default()),
                 role: Role::StandIn(about),
                 can: Vec::new(),
             },

@@ -6,7 +6,7 @@
 use super::drive::{Answer, Asks, Module as Driven, drive};
 use super::{Place, Proxy, Wraps};
 use crate::plugins::{Module, Plugin, module};
-use crate::{paths, plugins, system};
+use crate::{plugins, system};
 use kr_engine::{Asked, Down, Instance, Level, Limits, May};
 use kr_plugin_api::manifest::StandInRules;
 use kr_plugin_api::stand_in::StandIn;
@@ -117,7 +117,8 @@ struct Host {
 impl kr_engine::Host for Host {
     fn start(&self, _fresh: bool) -> (Start, Vec<u8>) {
         let role = Role::StandIn(self.about.clone());
-        (Start { host: module::host(self.config.clone()), role, can: Vec::new() }, Vec::new())
+        let host = module::host(&self.module.id, self.config.clone());
+        (Start { host, role, can: Vec::new() }, Vec::new())
     }
 
     fn want(&self, asked: Asked, want: Want, tail: Vec<u8>) {
@@ -179,7 +180,7 @@ fn may(module: &Module, place: &Place, folder: &Path, config: &BTreeMap<String, 
         read.extend(allow.above.iter().map(|name| above.join(name)));
     }
     read.extend(module::readable(allow, config));
-    let own = paths::root().join("plugin-files").join(&module.id);
+    let own = module::files(&module.id);
     let lines = allow.run.clone();
     let program = || kr_engine::Program { path: place.program.clone(), before: Vec::new(), lines };
     May {
