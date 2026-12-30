@@ -104,7 +104,9 @@ impl InFront {
             if news {
                 state.picture.anew();
             }
-            (news, state.show.clone())
+            let show = state.show.clone();
+            seen(&mut state.show);
+            (news, show)
         };
         if news {
             self.follower.tell(Event::Front { number });
@@ -332,6 +334,9 @@ impl Follower {
         note(&mut state.show, show.clone());
         let another = way(&state.show.screen) != before;
         let (front, was_front) = (state.front.is_some(), state.was_front);
+        if was_front {
+            seen(&mut state.show);
+        }
         drop(state);
         if show.ready == Some(true) {
             self.ready(true);
@@ -350,11 +355,12 @@ impl Follower {
     /// Shows what the instance wants to be shown, while it is in front.
     fn show(&self, show: &Show) {
         let cx = &self.cx;
-        if let Some(state) = show.state {
-            cx.state(talk::state(state));
-        }
+        // Before the state: phones ring for a turn that has ended, and show its last line.
         if let Some(line) = &show.line {
             cx.line(line.clone());
+        }
+        if let Some(state) = show.state {
+            cx.state(talk::state(state));
         }
         if let Some(commands) = &show.commands {
             cx.commands(talk::commands(&self.module.id, commands));
@@ -376,14 +382,17 @@ impl Follower {
     }
 }
 
+/// Whoever comes back to it has seen by then what had finished. Before it is in front the first
+/// time, nobody has: a turn can end while no `kr` is there, and phones ring for it after that.
+fn seen(last: &mut Show) {
+    if let Some(state @ api::SessionState::Finished { .. }) = &mut last.state {
+        *state = api::SessionState::Idle;
+    }
+}
+
 /// Keeps what an instance wants to be shown for when it is in front again.
 fn note(last: &mut Show, show: Show) {
     let Show { state, line, commands, can_queue, takes_files, screen, ready } = show;
-    // Whoever comes back to it has seen by then what had finished.
-    let state = state.map(|state| match state {
-        api::SessionState::Finished { .. } => api::SessionState::Idle,
-        state => state,
-    });
     last.state = state.or(last.state);
     last.line = line.or(last.line.take());
     last.commands = commands.or(last.commands.take());
