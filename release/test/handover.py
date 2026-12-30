@@ -229,6 +229,8 @@ def main():
     serve()
     computer()
     version = install("new.gz")
+    # Claude Code asks about the folder when it opens, and a phone has to answer.
+    pair(PHONES[0])
     handovers()
     for each in Handover.every:
         pair(each.phone)

@@ -153,7 +153,9 @@ def look():
             if now.get(part) != one.was.get(part):
                 expect(f"{one.name}: its {part} is as before", False, [one.was.get(part), now.get(part)])
         running = processes(one.id)
-        lost = [words for key, words in one.processes.items() if key not in running]
+        # An agent's own command ends by itself, and the next one begins.
+        lost = [words for key, words in one.processes.items()
+                if key not in running and "until-go" not in words]
         expect(f"{one.name}: the same {len(one.processes)} processes", not lost, lost)
         # A card for something that listens comes and goes with it, so it is looked at by itself.
         had, rows = ([row["id"] for row in rows if row["is"] != "link"] for rows in (one.had, one.rows()))

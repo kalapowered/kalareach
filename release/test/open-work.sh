@@ -80,18 +80,18 @@ plugins=src/new/plugins
 CARGO_TARGET_DIR=\$PWD/target/modules sh "\$plugins/build.sh" "\$PWD/modules" >modules.log 2>&1 || { tail -30 modules.log; exit 1; }
 cp "\$plugins"/programs/*.toml modules/
 echo 1 >modules/SERIAL
-# Built as for a release, however long that takes: what runs the plugins depends on how it is
-# optimised. A target folder for each tree: cargo gives a crate one file name in all of them.
-build() { # tree version
+# The new one is built as for a release, however long that takes. A target folder for each tree: cargo
+# gives a crate one file name in all of them.
+build() { # tree version settings...
     (
         cd "src/\$1"
         export KR_VERSION=\$2 KR_PLUGINS='$remote/modules' CARGO_TARGET_DIR='$remote/target/'\$1
-        export CARGO_ZIGBUILD_ZIG_PATH='$ZIG' RUSTFLAGS='$LINUX_RUSTFLAGS'
+        export CARGO_ZIGBUILD_ZIG_PATH='$ZIG' RUSTFLAGS='$LINUX_RUSTFLAGS' "\${@:3}"
         cargo zigbuild --quiet --release --locked -p kr --target x86_64-unknown-linux-musl
     )
     gzip -n -c "target/\$1/x86_64-unknown-linux-musl/release/kr" >"given/\$1.gz"
 }
-build old $old
+build old $old $QUICK_BUILD
 build new $new
 mkdir -p given/dl/$new
 ln given/new.gz given/dl/$new/kr-linux-x86_64.gz
