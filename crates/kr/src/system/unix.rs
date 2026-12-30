@@ -86,6 +86,13 @@ pub fn picking(shell: u32) -> Option<Program> {
         .find_map(|pid| process(pid).filter(|program| names::picker(&program.name, &program.args)))
 }
 
+/// Whether tmux or the like runs in this group, which in a start file of bash or fish is the
+/// shell's own.
+pub fn has_panes(group: u32) -> bool {
+    let has = |pid| process(pid).is_some_and(|program| names::multiplexer(&program.name));
+    os::members(group).into_iter().any(has)
+}
+
 /// This one process, whatever leads its group.
 pub fn process(pid: u32) -> Option<Program> {
     let (path, args) = (os::exe(pid)?, os::args(pid));
@@ -221,6 +228,15 @@ pub fn modes(tty: &str) -> Option<super::Modes> {
     let now = set_to(tty)?;
     let on = |bit| now.c_lflag & bit != 0;
     Some(super::Modes { lines: on(libc::ICANON), echo: on(libc::ECHO) })
+}
+
+/// Whether a line editor has the terminal, as at a shell's prompt: each key comes at once, and Enter
+/// as itself or, in zsh, in place of Ctrl+J. A program that waits for any key leaves both as they
+/// were.
+pub fn edits(tty: &str) -> Option<bool> {
+    let now = set_to(tty)?;
+    let own_enter = now.c_iflag & libc::ICRNL == 0 || now.c_iflag & libc::INLCR != 0;
+    Some(now.c_lflag & libc::ICANON == 0 && own_enter)
 }
 
 /// Whether the terminal keeps what is typed until a line ends. A look that fails counts as yes.

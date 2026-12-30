@@ -61,6 +61,8 @@ const ON_THE_WAY: Duration = Duration::from_secs(2);
 const PROMPT: Duration = Duration::from_millis(1500);
 /// How long a Codex that was typed may take to come to the front.
 const CODEX_DUE: Duration = Duration::from_secs(15);
+/// What is on the screen has stood there this long when a person answers it.
+const SEEN: Duration = Duration::from_millis(700);
 /// A shell with our marks has printed one by now, also one that is slow to start.
 const OVERDUE: Duration = Duration::from_secs(6);
 /// How long a window that was asked for may still take, after the session has started without it.
@@ -712,6 +714,13 @@ pub(super) struct Task {
     startup_at: Option<Instant>,
     /// The line of the question that the start file asks.
     asks_first: Option<String>,
+    /// Something was typed into the terminal since the session began, so a program that runs before
+    /// the shell's first mark may be what that started.
+    fed: bool,
+    /// The person has seen what is there in place of the shell's first prompt, and sent a line for it.
+    looked: bool,
+    /// When lines that wait for the first prompt wait for the person instead, unless it has come.
+    asks_to_look: Option<Instant>,
     /// A Codex that was typed here and hasn't come to the front yet, and until when that is waited
     /// for.
     codex_due: Option<Instant>,
@@ -772,6 +781,7 @@ impl Task {
         let mut resume = None;
         let mut kept = None;
         let mut left_over = None;
+        let mut fed = false;
         // So that a move while no main process looked is still seen.
         let mut prompt_in = None;
         let mut left_full = false;
@@ -795,6 +805,7 @@ impl Task {
             });
             resume = resumed.over;
             left_over = resumed.startup;
+            fed = resumed.fed;
             prompt_in = resumed.prompt_in.map(PathBuf::from);
             left_full = resumed.left_full;
         }
@@ -831,6 +842,9 @@ impl Task {
             startup,
             startup_at,
             asks_first: None,
+            fed,
+            looked: false,
+            asks_to_look: None,
             codex_due: None,
             last_output: now,
             look: Some(now),
@@ -940,6 +954,8 @@ impl Task {
                     }
                 }
                 () = at(self.question.look) => self.look_for_question().await,
+                // `type_waiting` looks at every turn.
+                () = at(self.asks_to_look) => {}
                 () = at(self.waits.look) => self.look_for_ask(false),
                 () = self.waits.tapped() => self.answer_ask().await,
                 () = at(self.recheck) => self.recheck().await,
@@ -1482,6 +1498,7 @@ impl Task {
         {
             screen.stay();
         }
+        self.fed |= keys;
         if stopped {
             self.shell.hold_waiting(&self.cx);
             self.shell.taken_over(true);
@@ -1612,6 +1629,32 @@ impl Task {
         }
     }
 
+    /// Something other than the shell's prompt reads, before the shell has printed a mark.
+    fn start_file_runs(&self) -> bool {
+        // tmux has prompts of its own. An update may be a script for a shell, and what bash starts
+        // here is in its own group, where it isn't seen, but at their own prompts these shells edit
+        // the line.
+        let prompts = |name: &str| system::is_shell(name) || system::is_multiplexer(name);
+        self.program.as_ref().is_some_and(|program| !prompts(&program.name))
+            || system::edits(&self.tty) == Some(false)
+                && ["bash", "zsh", "fish"].contains(&self.own_shell().as_str())
+    }
+
+    /// The session has just begun, and the shell isn't at its first prompt yet. zsh gives each
+    /// program of its start file the keyboard, which would read a line for the shell or have it
+    /// thrown away.
+    async fn begins(&mut self) -> bool {
+        !self.marked
+            && !self.fed
+            && self.desk.typed == 0
+            && self.startup.is_none()
+            && self.command.is_none()
+            && self.over.is_none()
+            // What is in front may be what the desk has started since the holder's last news.
+            && self.cx.hold.info().await.is_ok_and(|info| info.desk.typed == 0)
+            && (self.start_file_asks().await || self.start_file_runs())
+    }
+
     /// Whether the shell still runs its start file and that asks something, as oh-my-zsh does
     /// before it updates and `ssh-add` for a passphrase. What is typed then is the answer.
     async fn start_file_asks(&mut self) -> bool {
@@ -1619,14 +1662,9 @@ impl Task {
             self.asks_first = None;
             return false;
         }
-        // What the question led to runs before the prompt: an update, an editor. tmux has a prompt
-        // of its own. An update may be a script for a shell, and what bash starts here is in its
-        // own group, where it isn't seen, but these shells' own prompts don't read whole lines.
+        // What the question led to runs before the prompt: an update, an editor.
         let modes = system::modes(&self.tty);
-        let prompts = |name: &str| system::is_shell(name) || name == "tmux";
-        let runs = self.program.as_ref().is_some_and(|program| !prompts(&program.name))
-            || modes.is_some_and(|now| now.lines)
-                && ["bash", "zsh", "fish"].contains(&self.own_shell().as_str());
+        let runs = self.start_file_runs();
         if self.view.full_screen() {
             return self.asks_first.is_some() && runs;
         }
@@ -1676,6 +1714,7 @@ impl Task {
         self.startup_at = None;
         let Some(line) = self.startup.take() else { return };
         self.await_codex(&line);
+        self.fed = true;
         let _ = self.cx.type_in(format!("{line}\r").as_bytes()).await;
         // Kept at once, so that a main process that takes over doesn't type it again.
         self.save().await;
@@ -1999,6 +2038,7 @@ impl Task {
             shell: self.shell.stash(),
             over,
             startup: self.startup.clone(),
+            fed: self.fed,
             // A folder whose name isn't text can't be written down as it is.
             prompt_in: self.prompt_in.as_ref().map(|at| at.to_string_lossy().into_owned()),
             left_full: self.left_full,
@@ -2145,7 +2185,10 @@ impl Task {
             && id.starts_with("line-")
         {
             let got = match self.cx.claim(id, agents::SHELL_LINES) {
-                Ok(_) => Got::Done,
+                Ok(_) => {
+                    self.looked = true;
+                    Got::Done
+                }
                 Err(why) => why,
             };
             let _ = done.send(got);
@@ -2213,8 +2256,17 @@ impl Task {
         let for_line = matches!(act, Act::Say { .. })
             && line.is_some_and(|line| (line.front..=self.number).contains(&front));
         let current = front == number && !gone && !taken;
+        // Before the first prompt it may be the answer to what the start file asks: on a card, or
+        // on the screen.
+        let first = matches!(act, Act::Say { .. })
+            && current
+            && !self.marked
+            && self.over.is_none()
+            && self.command.is_none();
+        let answers = first && self.waits.up();
         // Or behind lines that wait for the prompt, which it must not jump.
         let behind = matches!(act, Act::Say { .. })
+            && !answers
             && self.over.is_none()
             && self.command.is_none()
             && matches!(&self.shell, Front::Shell(shell) if shell.waits_for_prompt(&self.cx));
@@ -2225,7 +2277,13 @@ impl Task {
             && self.plain_end.is_some_and(|(started, at)| {
                 at.elapsed() < ON_THE_WAY && (started..=self.number).contains(&front)
             });
-        if !stops_line && !for_line && !current && !on_the_way {
+        // Or for the first prompt. A button's line is never an answer.
+        let early = match &act {
+            Act::Say { .. } => self.begins().await,
+            Act::Run { command, .. } => agents::is_line(command) && self.begins().await,
+            _ => false,
+        };
+        if !stops_line && !for_line && !current && !on_the_way && !early {
             let mut why = "The program changed before this arrived, so nothing was done.";
             // Stop comes too late for its command, but it means what waits for that to end too.
             let waits =
@@ -2320,12 +2378,21 @@ impl Task {
         // A phone that has seen the command start and no program of it yet means the command
         // line, and whatever program that brings in front: its words are offered to it.
         let unseen = !taken && self.command.as_ref().is_some_and(|line| line.front == front);
-        let now = self.reader(asked);
-        // A question that the shell asks between two programs is one that the phone hasn't seen.
-        let sees = |now: &agents::Reader| current || unseen && !(now.shell && now.may_ask);
+        let now = match first {
+            true => self.in_front(asked),
+            false => self.reader(asked),
+        };
+        let sees = |now: &agents::Reader| match first {
+            // It gets the line if it reads now, and else the line waits: the card stays while what
+            // an answer has started runs, and the next line is for the prompt.
+            true => answers || self.shows_first(),
+            // A question that the shell asks between two programs is one that the phone hasn't seen.
+            false => current || unseen && !(now.shell && now.may_ask),
+        };
         let reader = now.filter(sees);
-        let asked_now = reader.is_none() && now.is_some_and(|now| now.may_ask);
-        if (for_line || behind || on_the_way)
+        // Before the first prompt a line that answers nothing is for that prompt.
+        let asked_now = !first && reader.is_none() && now.is_some_and(|now| now.may_ask);
+        if (for_line || behind || on_the_way || early)
             && let Act::Say { text, files, .. } = &act
             && let Front::Shell(shell) = &mut self.shell
         {
@@ -2334,6 +2401,14 @@ impl Task {
         }
         cx.to = self.program.as_ref().filter(|_| !stops_line).map(|program| program.pid);
         let agent = self.is_agent();
+        // Lines that wait for a shell without our lines may start a program, and what is said to
+        // that doesn't wait behind the rest of them.
+        let reads = !self.marked && self.fed && self.start_file_runs();
+        if let Front::Shell(shell) = &mut self.shell {
+            shell.begins(early || !answers && !reads && shell.waits_for_prompt(&cx));
+        }
+        // An answer to a card starts nothing that a later line could be for.
+        self.fed |= matches!(act, Act::Say { .. } | Act::Run { .. }) && !early && !asked;
         let module = self.over.as_mut().unwrap_or(&mut self.shell);
         let got = match act {
             // It answers itself, because the program may not be ready to take it yet.
@@ -2369,9 +2444,26 @@ impl Task {
         }
     }
 
+    /// Something stands on the phones' screens before the shell's first prompt, for long enough that
+    /// what a person sends may be the answer to it.
+    fn shows_first(&self) -> bool {
+        let Front::Shell(shell) = &self.shell else { return false };
+        // Words that are followed by nothing are how a program asks. With none there, one that
+        // reads all the same is what the start file has ended in.
+        shell.shows_screen()
+            && self.last_output.elapsed() >= SEEN
+            && (self.view.cursor().1 > 0 || shell.is_overdue())
+            // Without our lines it may be the prompt, where this must not jump what waits.
+            && (self.start_file_runs() || crate::shell::has_lines(&self.own_shell()))
+    }
+
     /// The program of the command that runs, as one that a line can be offered to.
     fn reader(&self, asks: bool) -> Option<agents::Reader> {
         self.command.as_ref().filter(|line| self.over.is_none() && !line.interactive)?;
+        self.in_front(asks)
+    }
+
+    fn in_front(&self, asks: bool) -> Option<agents::Reader> {
         let program = self.program.as_ref().map_or(self.shell_pid, |program| program.pid);
         let name = self.program.as_ref().map_or("", |program| program.name.as_str());
         // The card of a question may take some seconds.
@@ -2381,7 +2473,10 @@ impl Task {
         let on_row = |is: &dyn Fn(&str) -> bool| {
             self.view.text_rows().get(usize::from(row)).is_some_and(|row| is(row))
         };
-        let may_ask = asks || question.is_some() || cfg!(windows) && on_row(&names_secret);
+        // So does a line editor before the shell's first prompt.
+        let edits = !self.marked && system::edits(&self.tty) == Some(true);
+        let secret = cfg!(windows) && on_row(&names_secret);
+        let may_ask = asks || question.is_some() || edits || secret;
         let sure = asks || question.is_some_and(|asked| !asked.unsure);
         let blind =
             LOCAL_RELAYS.contains(&name) && !sure && !on_row(&|row| is_prompt(row, column.into()));
@@ -2398,14 +2493,37 @@ impl Task {
         if let Front::Shell(shell) = &mut self.shell {
             shell.go_on(&self.cx, &self.view).await;
         }
-        if self.command.is_none()
-            && self.over.is_none()
-            && self.question.open().is_none()
-            && (!self.view.full_screen() || self.left_full)
-            && let Front::Shell(shell) = &mut self.shell
-        {
-            shell.type_waiting(&self.cx).await;
+        let asks_to_look = self.asks_to_look.take();
+        let waits = matches!(&self.shell, Front::Shell(shell) if shell.waits_for_prompt(&self.cx));
+        if !waits || self.command.is_some() || self.question.open().is_some() {
+            return;
         }
+        // Of a start file that ends in tmux no prompt comes: the prompts are in there.
+        let front = self.program.as_ref().map_or(self.shell_pid, |program| program.pid);
+        let covered = self.view.full_screen() && !self.left_full;
+        let panes = !self.marked && covered && system::has_panes(front);
+        if !panes && (self.over.is_some() || covered) || !self.marked && self.start_file_runs() {
+            return;
+        }
+        let name = self.own_shell();
+        let Front::Shell(shell) = &mut self.shell else { return };
+        // A line that was sent before that is for the shell's prompt, and this may be anything: a
+        // question that the start file asks in a line editor, or what runs in a tmux from before.
+        if !self.marked
+            && !self.looked
+            && (panes || shell.is_overdue() && crate::shell::has_lines(&name))
+        {
+            // fish opens its editor before it says that this is its prompt.
+            let now = Instant::now();
+            let printed = self.cx.hold.info().await.map_or(0, |info| info.next);
+            match asks_to_look {
+                Some(at) if at > now => self.asks_to_look = asks_to_look,
+                Some(_) if printed <= self.view.offset() => shell.look_first(&self.cx),
+                _ => self.asks_to_look = Some(now + SEEN),
+            }
+            return;
+        }
+        self.fed |= shell.type_waiting(&self.cx, panes).await;
     }
 
     async fn press(&mut self, cx: &Cx, keys: &[String]) -> Got {

@@ -43,6 +43,8 @@ const MAY_HAVE: &str = "Your message may have gone in as the answer to a passwor
                         if it is still to run when this command is over.";
 const CUT_OFF: &str = "Your message may have gone in already: KalaReach was stopped at that moment. Tap Send \
                        if it is still to run when this command is over.";
+const LOOK_FIRST: &str = "Not sent yet: no prompt of your shell has come so far. Look at the screen, then \
+                          tap Send, and it is typed there.";
 /// A prompt whose editor never says that it reads, as where a start file writes over the mark, is
 /// taken to read by then.
 const LATE_EDITOR: Duration = Duration::from_millis(1500);
@@ -189,7 +191,8 @@ impl Shell {
         // Whoever sent it need not wait for the program: Stop must not queue up behind this.
         self.waiting.unsaved.get_or_insert_default().push(done);
         let free = self.waiting.offered.is_none();
-        let behind = !cx.queued(SHELL_LINES).is_empty();
+        // Before its first mark the shell isn't at its prompt, and its start file may ask anything.
+        let behind = self.marked && !cx.queued(SHELL_LINES).is_empty();
         let mut listens =
             |reader: &Reader| self.waiting.listens(*reader) && reader.takes(text, behind);
         match reader.filter(|reader| free && listens(reader)) {
@@ -312,7 +315,7 @@ impl Shell {
                     cx.put(id.to_owned(), message.row(false, false));
                 }
                 // The shell's line editor may have taken it: its command takes the row.
-                if offered.reader.shell {
+                if offered.reader.shell && self.marked {
                     self.waiting.typed = Some((id.to_owned(), offered.typed.clone()));
                 }
             }
@@ -330,7 +333,7 @@ impl Shell {
                 let reader = Reader { asks: offered.reader.asks, ..now };
                 if reader.blind {
                     keep_from(cx, &next, MAY_ASK);
-                } else if reader.takes(&message.text, waits.first() != Some(&next)) {
+                } else if reader.takes(&message.text, self.marked && waits.first() != Some(&next)) {
                     self.offer(cx, line(next, &message), reader, true);
                 } else if reader.asks {
                     keep(cx, &next);
@@ -397,6 +400,13 @@ impl Shell {
         self.waiting.offered.is_some() || !cx.queued(SHELL_LINES).is_empty()
     }
 
+    /// Something else has the terminal than the prompt that the lines wait for.
+    pub fn look_first(&mut self, cx: &Cx) {
+        if let Some(first) = cx.queued(SHELL_LINES).first() {
+            keep_from(cx, first, LOOK_FIRST);
+        }
+    }
+
     /// The person stops the command or types at the desk, or a program takes the keyboard: what waits
     /// was written for the prompt as it was, and now only the person sends it.
     pub fn hold_waiting(&mut self, cx: &Cx) {
@@ -417,8 +427,9 @@ impl Shell {
         (at > Instant::now() && self.waits_for_prompt(cx)).then_some(at)
     }
 
-    /// Types the first line that waits, if the shell is at its prompt and reads.
-    pub async fn type_waiting(&mut self, cx: &Cx) {
+    /// Types the first line that waits, if the shell is at its prompt and reads. Says whether it did.
+    /// Something else with a prompt may have taken the place of the shell.
+    pub async fn type_waiting(&mut self, cx: &Cx, other: bool) -> bool {
         // A line that goes on by design brings no prompt: the next one is its rest.
         let goes_on = self
             .unrun
@@ -427,21 +438,28 @@ impl Shell {
         let held = self.unrun.is_some() && !goes_on || self.asking.is_some() || self.half.is_some();
         let busy = self.run.is_some() || held || self.waiting.offered.is_some();
         let late = self.waiting.prompted.is_some_and(|at| at.elapsed() >= LATE_EDITOR);
-        if !(self.ready || late || goes_on) || busy {
-            return;
+        // Without our lines it never says that it is at its prompt.
+        let silent = !self.marked && (self.overdue || other);
+        if !(self.ready || late || goes_on || silent) || busy {
+            return false;
         }
-        let Some(id) = cx.queued(SHELL_LINES).into_iter().next() else { return };
-        let Some(message) = cx.waiting(&id) else { return };
+        let Some(id) = cx.queued(SHELL_LINES).into_iter().next() else { return false };
+        let Some(message) = cx.waiting(&id) else { return false };
         let Line { id, text, files } = line(id, &message);
         // zsh says that it reads and only then turns on bracketed paste, without which the first
         // of two lines runs at once and its program gets the second. A shell that answers the key
         // reads by then: remove this with `asides`.
         let old = self.asides == Some(false);
         if old && !self.paste && !late && !goes_on && text.contains('\n') {
-            return;
+            return false;
         }
-        // As any line at the prompt: what reads there is the shell that drew it.
-        self.type_at_prompt(cx, Typing { text, files, of: Of::Row(id), own: false }).await;
+        let line = Typing { text, files, of: Of::Row(id), own: false };
+        match silent {
+            true => self.type_line(cx, line, b"", None).await,
+            // As any line at the prompt: what reads there is the shell that drew it.
+            false => self.type_at_prompt(cx, line).await,
+        }
+        true
     }
 
     /// Gives the line that is being offered its row, if it has none yet.

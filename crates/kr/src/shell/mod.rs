@@ -18,12 +18,12 @@ mod unix;
 #[cfg(unix)]
 pub use files::{quoted, write_files};
 #[cfg(unix)]
-pub use unix::{add, remove, reread, shells};
+pub use unix::{add, has_lines, remove, reread, shells};
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{add, forget_policy, refresh, remove, shells, write_files};
+pub use windows::{add, forget_policy, has_lines, refresh, remove, shells, write_files};
 
 /// The programs that `kr` stands in front of, to connect them. A name goes in here only together
 /// with `kr` acting as that program when it is run by it, or the program stops working. On Windows

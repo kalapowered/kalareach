@@ -32,6 +32,8 @@ pub struct Parts {
     pub over: Option<(String, Vec<u8>)>,
     /// What is still to be typed at the first prompt.
     pub startup: Option<String>,
+    /// Something was typed since the session began.
+    pub fed: bool,
     /// Where the shell's process was at its last prompt.
     pub prompt_in: Option<String>,
     /// The prompt is on a full screen that a command left on.
@@ -67,6 +69,7 @@ pub struct Resumed {
     pub shell: Option<Vec<u8>>,
     pub over: Option<(String, Vec<u8>)>,
     pub startup: Option<String>,
+    pub fed: bool,
     pub prompt_in: Option<String>,
     pub left_full: bool,
 }
@@ -95,6 +98,9 @@ struct Head {
     number: u32,
     #[serde(default)]
     startup: Option<String>,
+    // An earlier version doesn't say, and then a line is typed as that one did.
+    #[serde(default = "yes")]
+    fed: bool,
     #[serde(default)]
     restored: Option<bool>,
     #[serde(default)]
@@ -110,6 +116,10 @@ struct Head {
     snapshot: usize,
     shell: Option<usize>,
     over: Option<(String, usize)>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
@@ -131,6 +141,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         active: kept.active,
         number: kept.number,
         startup: parts.startup.clone(),
+        fed: parts.fed,
         restored: kept.restored,
         phone_typed: kept.phone_typed,
         hidden: kept.hidden,
@@ -218,6 +229,7 @@ pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
             shell,
             over,
             startup: head.startup,
+            fed: head.fed,
             prompt_in: head.prompt_in,
             left_full: head.left_full,
         },

@@ -51,6 +51,11 @@ if ((Get-ExecutionPolicy -Scope CurrentUser) -eq 'RemoteSigned' -and -not (Test-
     Set-ExecutionPolicy Undefined -Scope CurrentUser -Force -ErrorAction SilentlyContinue
 }";
 
+/// Nothing tells a prompt here from a question before it, so this can't be relied on.
+pub fn has_lines(_name: &str) -> bool {
+    false
+}
+
 pub fn shells() -> Vec<Shell> {
     Shell::ALL.into_iter().filter(|&shell| program(shell).is_some()).collect()
 }

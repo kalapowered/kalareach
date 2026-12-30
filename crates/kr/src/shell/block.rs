@@ -73,6 +73,12 @@ pub fn refresh(file: &Path, lines: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Whether the lines are in this file.
+#[cfg(unix)]
+pub fn is_in(file: &Path) -> bool {
+    fs::read(file).is_ok_and(|content| find(&content, file).is_ok_and(|found| found.is_some()))
+}
+
 pub fn remove(file: &Path) -> io::Result<()> {
     let old = match fs::read(file) {
         Ok(old) => old,

@@ -38,6 +38,12 @@ pub fn add(shell: Shell) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether the shell of this name loads our lines, so that it says when it is at its prompt.
+pub fn has_lines(name: &str) -> bool {
+    let shell = Shell::ALL.into_iter().find(|shell| shell.joins() && shell.name() == name);
+    shell.is_some_and(|shell| reads(shell, &home()).iter().any(|file| block::is_in(file)))
+}
+
 /// The start file that a window which is open already loads, to get what a new one gets. bash on a
 /// Mac has two with the lines, and its windows there are login shells, which read the second.
 pub fn reread(shell: Shell) -> PathBuf {
