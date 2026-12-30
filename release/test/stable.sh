@@ -39,23 +39,27 @@ openssl genpkey -algorithm ed25519 -out "$work/key.pem"
 key=$(openssl pkey -in "$work/key.pem" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
 
 echo "== Building four versions"
+# The scripts run from this copy too: they trust the keys that they find in it.
+src=$work/src
+mkdir "$src"
+git -C "$repo" archive "${1:-HEAD}" | tar -x -C "$src"
+python3 - "$src/brand/src/lib.rs" "$key" <<'PY'
+import re, sys
+path = sys.argv[1]
+keys = 'pub const RELEASE_KEYS: [&str; 2] = ["%s"; 2];' % sys.argv[2]
+text, found = re.subn(r"pub const RELEASE_KEYS: \[&str; 2\] = \[.*?\];", keys, open(path).read(), flags=re.S)
+assert found == 1
+open(path, "w").write(text)
+PY
 # The names are of this computer, so they are filled in here.
 # shellcheck disable=SC2029
-git -C "$repo" archive "${1:-HEAD}" |
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$src" -cf - . |
     ssh "$BUILD_HOST" "rm -rf '${remote:?}' && mkdir -p '$remote/src' && tar -xm -C '$remote/src'"
 # shellcheck disable=SC2087
 ssh "$BUILD_HOST" bash -s <<EOF
 set -euo pipefail
 ${BUILD_SETUP:-}
 cd '$remote/src'
-python3 - "$key" <<'PY'
-import re, sys
-path = "brand/src/lib.rs"
-keys = 'pub const RELEASE_KEYS: [&str; 2] = ["%s"; 2];' % sys.argv[1]
-text, found = re.subn(r"pub const RELEASE_KEYS: \[&str; 2\] = \[.*?\];", keys, open(path).read(), flags=re.S)
-assert found == 1
-open(path, "w").write(text)
-PY
 # One run at a time: cargo gives two copies of the source the same files in the target folder, and
 # one run would take the other's program.
 exec 9>'$BUILD_DIR/test-builds.lock'
@@ -74,7 +78,7 @@ done
 EOF
 
 scp -q -r "$BUILD_HOST:$remote/dl" "$work/dl"
-git -C "$repo" show "${1:-HEAD}:install/install.sh" >"$work/dl/install.sh"
+cp "$src/install/install.sh" "$work/dl/"
 sign() { # body out
     { openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$1" | base64 | tr -d '\n'; printf '\n'; cat "$1"; } >"$2"
 }
@@ -103,8 +107,9 @@ mkdir -p "$(dirname "$FOLDER/${4#*/}")" && cp "$6" "$FOLDER/${4#*/}"
 PUT
 chmod 755 "$work/put"
 printf '%s\n' "WORK='$work/release'" "SIGNING_KEY='$work/key.pem'" "BUCKET=rehearsal" \
-    "export FOLDER='$work/dl'" "WRANGLER='$work/put'" "DOWNLOADS_URL=$downloads" >"$work/config"
-promote() { KR_RELEASE_CONFIG=$work/config "$repo/release/release.sh" --promote "$1" | sed 's/^/  /'; }
+    "export FOLDER='$work/dl'" "WRANGLER='$work/put'" "DOWNLOADS_URL=$downloads" \
+    "BUILD_HOST='$BUILD_HOST'" "BUILD_DIR='$remote'" >"$work/config"
+promote() { KR_RELEASE_CONFIG=$work/config "$src/release/release.sh" --promote "$1" | sed 's/^/  /'; }
 
 engine=$(ssh "$BUILD_HOST" 'command -v podman || command -v docker')
 # shellcheck disable=SC2029

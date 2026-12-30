@@ -173,6 +173,18 @@ if [ -n "$promote" ]; then
         fi
     fi
     channel_files stable "$out/body" "$out"
+    # Its computers never had the test versions in between.
+    if [ -n "$at" ]; then
+        say "Updating $at to $promote before anybody else does"
+        rm -rf "${out:?}/dl"
+        mkdir -p "$out/dl/$promote"
+        cp "$out/stable.manifest" "$out/dl/"
+        file=$(jq -r '.files["linux-x86_64"].path' "$out/body")
+        curl -sS -f "$downloads/$file" -o "$out/dl/$file"
+        KR_DOWNLOADS=$downloads BUILD_HOST=${BUILD_HOST:-} BUILD_DIR=${BUILD_DIR:-} \
+            "$repo/release/test/update-from-published.sh" "$at" "$promote" "$out/dl" stable ||
+            die "$at can't update to $promote"
+    fi
     say "Publishing $promote as the stable version"
     put stable.manifest "$out/stable.manifest"
     put stable.txt "$out/stable.txt"
