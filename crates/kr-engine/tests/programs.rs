@@ -42,6 +42,7 @@ fn shell(plugin: &str) -> Plugin {
         may.run = Some(Program {
             path: path.into(),
             before: before.iter().map(Into::into).collect(),
+            set: Vec::new(),
             lines: [SHORT, LONG, LEAVES, MARKS].map(|line| vec![line.into()]).to_vec(),
         });
         may.elsewhere = |path| {

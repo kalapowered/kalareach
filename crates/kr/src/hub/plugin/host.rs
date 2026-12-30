@@ -147,12 +147,15 @@ impl Follower {
     }
 }
 
+/// Where this process has the files of its program, if one of its variables says so.
+fn config(follower: &Follower, variable: &str) -> Option<String> {
+    let said = lock(&follower.config).get(variable).cloned();
+    said.or_else(|| system::variable(follower.process.pid, variable))
+}
+
 /// The folders of its program, as they are for this process.
 fn configs(follower: &Follower) -> BTreeMap<String, String> {
-    let said = lock(&follower.config).clone();
-    let its = |variable: &str| system::variable(follower.process.pid, variable);
-    let set = |variable: &str| said.get(variable).cloned().or_else(|| its(variable));
-    let set = |variable: &str| set(variable).or_else(|| std::env::var(variable).ok());
+    let set = |variable: &str| config(follower, variable).or_else(|| std::env::var(variable).ok());
     module::configs(&follower.module.manifest.allow, set)
 }
 
@@ -183,15 +186,16 @@ fn may(follower: &Arc<Follower>) -> May {
 /// The program that the process runs, as it can be started once more.
 fn own_program(follower: &Follower) -> Option<kr_engine::Program> {
     let process = &follower.process;
-    let lines = follower.module.manifest.allow.run.clone();
+    let allow = &follower.module.manifest.allow;
+    let lines = allow.run.clone();
+    // It answers for the settings of this process, which need not be those of the main process.
+    let set = |name: &String| Some((name.clone(), config(follower, name)?));
+    let set = allow.config.keys().filter_map(set).collect();
     if let Some(rules) = follower.module.manifest.stand_in.as_ref().filter(|_| process.stand_in) {
         let path = stand_in::real_program(&rules.command)?;
-        return Some(kr_engine::Program { path, before: Vec::new(), lines });
+        return Some(kr_engine::Program { path, before: Vec::new(), set, lines });
     }
-    let path = PathBuf::from(&process.path);
-    // Something else may run it, which is told the script first, behind options of its own.
-    let own = system::own_args(&path, &process.args).len();
-    let before = process.args.get(1..process.args.len() - own).unwrap_or_default();
+    let before = plugins::started_as(&process.path, &process.args)?;
     let before = before.iter().map(OsString::from).collect();
-    Some(kr_engine::Program { path, before, lines })
+    Some(kr_engine::Program { path: PathBuf::from(&process.path), before, set, lines })
 }

@@ -124,7 +124,7 @@ async fn a_module_follows_its_program() {
 
     // Python runs it, so its version is asked of Python with everything up to its own name.
     shell.say("version", Vec::new());
-    shell.wrote("version: small 3").await;
+    shell.wrote("version: small 3 in moved").await;
 
     // Questions, with both answers.
     for (allow, wrote) in [(true, "ran it"), (false, "didn't run it")] {

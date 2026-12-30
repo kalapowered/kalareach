@@ -6,7 +6,7 @@ something, and shows what was typed behind ">" until an Enter."""
 import json, os, select, signal, subprocess, sys, termios, time, tty
 
 if sys.argv[1:] == ["--version"]:
-    print("small 3")
+    print("small 3 in", os.path.basename(os.environ.get("SMALL_HOME", "")))
     sys.exit()
 home = os.environ.get("SMALL_HOME") or os.path.expanduser("~/.small")
 os.makedirs(home, exist_ok=True)

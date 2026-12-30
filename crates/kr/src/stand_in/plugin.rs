@@ -185,7 +185,8 @@ fn may(module: &Module, place: &Place, folder: &Path, config: &BTreeMap<String, 
     read.extend(module::readable(allow, config));
     let own = module::files(&module.id);
     let lines = allow.run.clone();
-    let program = || kr_engine::Program { path: place.program.clone(), before: Vec::new(), lines };
+    let path = place.program.clone();
+    let program = || kr_engine::Program { path, before: Vec::new(), set: Vec::new(), lines };
     May {
         read: read.into(),
         own,

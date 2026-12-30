@@ -27,6 +27,8 @@ pub struct Program {
     pub path: PathBuf,
     /// What comes before its own arguments: the script that Node runs.
     pub before: Vec<OsString>,
+    /// Variables that it gets with other values than we have.
+    pub set: Vec<(String, String)>,
     /// What the plugin may give it, word for word.
     pub lines: Vec<Vec<String>>,
 }
@@ -69,6 +71,7 @@ pub fn start(
     }
     let mut command = Command::new(&program.path);
     command.args(&program.before).args(&run.args).current_dir(folder);
+    command.envs(program.set.iter().map(|(name, value)| (name, value)));
     for name in &run.unset {
         match name.strip_suffix('*') {
             Some(start) => {
