@@ -4,11 +4,12 @@
 
 open-work.sh starts this in a container, as one person. In each round phones send everything at once:
 a line to a shell at its prompt and to one that is busy, a line typed into the terminal, a tap on a
-button, and to each agent a message, one more while it works, Allow, and the answer to a question. In
-the middle of that the main process is killed, at the n-th write of one of its threads, so that round by
-round every place between two writes has its turn. Then all of it is given time, and each thing must
-have run once. It may also not have run at all, if the phone says so: a message that wasn't sent, one
-that is held, a question that is still open.
+button, and to each agent a message, one more while it works, Send for one that is held, Allow, and the
+answer to a question. In the middle of that the main process is killed, at the n-th write of one of its
+threads, so that round by round every place between two writes has its turn. Then all of it is given
+time, and each thing must have run once. It may also not have run at all, if the phone says so: a
+message that wasn't sent, one that is held, a question that is still open. Where kr can't know whether
+it ran, it has to say that.
 
     handover.py <first write> <last write> [<step>]
 """
@@ -66,9 +67,9 @@ def kill_at(write_):
     return tracer
 
 
-def last_writes():
+def writes():
     with open(f"{HOME}/strace.log") as log:
-        return [line.strip()[:170] for line in log if "KILL" not in line and "attached" not in line][-3:]
+        return [line.strip()[:170] for line in log if "KILL" not in line and "attached" not in line]
 
 
 class Handover:
@@ -129,6 +130,8 @@ def handovers():
         Handover(asks.name, asks, lambda _, one=asks: ("answer", one.card, "allow"))
         Handover(question.name, question, lambda _, one=question: ("answer", one.card, "choose", one.apple),
                  apples(question))
+        held = open_agent(agent, f"{agent}-held")
+        Handover(held.name, held, lambda _, one=held: ("run", one.id, "held/send", one.message))
 
 
 def begin(number):
@@ -147,6 +150,17 @@ def begin(number):
             person.keys(one.name, "-l", text)
             time.sleep(0.4)
             person.keys(one.name, "Enter")
+    for agent in AGENTS:
+        # What waits when the person stops an agent is held, until they tap Send.
+        one = Open.every[f"{agent}-held"]
+        type_line(one.name, "do run sh ~/until-go.sh")
+        working = wait(lambda one=one: one.now()["state"]["is"] == "working", 40)
+        phone(PHONES[0], "say", one.id, f"do run echo {number} >> ~/ran-{agent}-held", "1")
+        phone(PHONES[0], "run", one.id, f"{agent}/stop")
+        held = wait(lambda one=one: [row["id"] for row in one.rows() if row.get("held")], 40)
+        if not working or not held:
+            raise SystemExit(f"FAILED: {one.name} holds nothing\n{screen(one.name)}\n{one.rows()[-4:]}")
+        one.message = held[-1]
     for agent in AGENTS:
         for part in ("asks", "question"):
             one = Open.every[f"{agent}-{part}"]
@@ -191,7 +205,7 @@ def round_(number, version):
     before = main_pid()
     with concurrent.futures.ThreadPoolExecutor(len(Handover.every)) as phones:
         # The test phone looks around for a second and a half before it sends, except for these.
-        soon = [each for each in Handover.every if each.name == "tap" or each.name.endswith("-asks")]
+        soon = [each for each in Handover.every if each.name.split("-")[-1] in ("tap", "asks", "held")]
         sent = [phones.submit(each.hand_over, number) for each in Handover.every if each not in soon]
         time.sleep(1.2)
         tracer = kill_at(number)
@@ -210,18 +224,20 @@ def round_(number, version):
     for each in Handover.every:
         wait(lambda each=each: each.ran(number), 12)
     time.sleep(2)
-    wrong = []
+    wrong, not_run = [], []
     for each in Handover.every:
         ran, told = each.ran(number), each.told(number)
+        if not ran and told:
+            not_run.append(f"{each.name} not, {told}")
         if ran > 1:
             wrong.append(f"{each.name} ran {ran} times")
         elif not ran and not told:
             wrong.append(f"{each.name} was lost without a word: {each.said} {each.of.rows()[-3:]}")
-        elif ran and told and told != "still asks":
+        elif ran and told and told != "still asks" and "may not have" not in told:
             wrong.append(f"{each.name} ran, and yet: {told}")
-    counts = " ".join(f"{each.name}:{each.ran(number)}" for each in Handover.every)
-    expect(f"killed at write {number}{'' if early else ' (after 5 s, no such write)'}: {counts}", not wrong,
-           "\n    ".join([*wrong, "the last writes:", *last_writes()]))
+    when = f"at write {number} of a thread, after {len(writes())} in all" if early else "after 5 s"
+    expect(f"killed {when}: once, but {not_run}" if not_run else f"killed {when}: each once", not wrong,
+           "\n    ".join([*wrong, "the last writes:", *writes()[-3:]]))
     end(number)
 
 
