@@ -216,6 +216,13 @@ struct NewSessionSheet: View {
                 }
                 .accessibilityIdentifier("app-terminal")
             }
+            if !card.apps.contains(where: \.agent) {
+                Text("Install Claude Code or Codex on this computer, and its button appears here.")
+                    .font(Type.note)
+                    .foregroundStyle(.inkSecond)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("no-agents")
+            }
         }
     }
 
