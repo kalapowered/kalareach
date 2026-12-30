@@ -2765,6 +2765,10 @@ async fn a_waiting_line_answers_no_password_question() {
     // Each gives what it runs a terminal of its own, which takes a line at once.
     if cfg!(target_os = "linux") {
         lines.push("script -qec 'python3 secret.py' /dev/null");
+        // What looks like a prompt at first sight is none.
+        lines.push(r#"script -qec 'printf "Reading 45%%"; python3 secret.py' /dev/null"#);
+        lines.push(r#"script -qec 'printf "Reading 45%% "; python3 secret.py' /dev/null"#);
+        lines.push(r#"script -qec 'printf "Loading ##"; python3 secret.py' /dev/null"#);
     }
     let sudo = std::process::Command::new("sudo").args(["-n", "true"]).output();
     if sudo.is_ok_and(|done| done.status.success()) {
@@ -2910,6 +2914,56 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
     let done = shell.done(asks).await;
     assert!(done.output.contains("hi Riley"), "{}", done.output);
     wait("the next command", || work.join("after").exists().then_some(())).await;
+}
+
+/// sudo and its like take a line at once, whether something behind them reads or not. A shell there
+/// that stands at its prompt does.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_goes_to_a_shell_behind_sudo() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run("echo zero").await;
+    let work = machine.home.join("work");
+    // Inside the quotes: a bash that runs one command for somebody drops the prompt it is given.
+    let mut lines = vec![
+        r#"script -qec "env PS1='in-here# ' sh" /dev/null"#,
+        r#"script -qec "env PS1='db> ' sh" /dev/null"#,
+    ];
+    let sudo = std::process::Command::new("sudo").args(["-n", "true"]).output();
+    if sudo.is_ok_and(|done| done.status.success()) {
+        lines.push("sudo env PS1='root# ' sh");
+    }
+    for (at, line) in lines.into_iter().enumerate() {
+        shell.start_program(line).await;
+        let output = || {
+            shell.items().into_iter().rev().find_map(|item| match item.what {
+                What::Ran { title, output, .. } if title == line => Some(plain(&output)),
+                _ => None,
+            })
+        };
+        let prompt = || {
+            let output = output()?;
+            output.trim_end().ends_with(['#', '>']).then_some(())
+        };
+        wait("its prompt", prompt).await;
+        let file = format!("there-{at}");
+        shell.say(&format!("touch {file}"), Vec::new());
+        wait("it ran", || work.join(&file).exists().then_some(())).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        // While something runs there that may ask for a password, nothing goes in.
+        shell.say("sleep 3", Vec::new());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.say("touch later", Vec::new());
+        let id = wait("held", || shell.waits("touch later").filter(|row| row.2)).await.0;
+        shell.row("held/delete", &id).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        shell.say("exit", Vec::new());
+        shell.back().await;
+        assert!(!work.join("later").exists());
+    }
 }
 
 /// Stop is tapped as a command ends by itself and the first line that waited begins. It is too late

@@ -2191,11 +2191,14 @@ impl Task {
         // The card of a question may take some seconds.
         let question = waits::asked_on(&self.view, &self.tty);
         // On Windows nothing but its words says that a secret is asked for.
-        let row = usize::from(self.view.cursor().0);
-        let secret = || self.view.text_rows().get(row).is_some_and(|row| names_secret(row));
-        let may_ask = asks || question.is_some() || cfg!(windows) && secret();
+        let (row, column) = self.view.cursor();
+        let on_row = |is: &dyn Fn(&str) -> bool| {
+            self.view.text_rows().get(usize::from(row)).is_some_and(|row| is(row))
+        };
+        let may_ask = asks || question.is_some() || cfg!(windows) && on_row(&names_secret);
         let sure = asks || question.is_some_and(|asked| !asked.unsure);
-        let blind = LOCAL_RELAYS.contains(&name) && !sure;
+        let blind =
+            LOCAL_RELAYS.contains(&name) && !sure && !on_row(&|row| is_prompt(row, column.into()));
         let (front, shell) = (self.number, program == self.shell_pid);
         (program != 0).then_some(agents::Reader { program, front, shell, asks, may_ask, blind })
     }
@@ -2229,6 +2232,17 @@ impl Task {
         }
         agents::type_in(cx, &bytes).await
     }
+}
+
+/// Whether a shell's prompt stands here, or a database's, which reads a line and no secret: the
+/// cursor is one space behind its sign. A number with a percent sign says how far something has
+/// come.
+fn is_prompt(row: &str, cursor: usize) -> bool {
+    let row = row.trim_end();
+    let share =
+        row.strip_suffix('%').is_some_and(|row| row.ends_with(|c: char| c.is_ascii_digit()));
+    let behind = row.chars().count() + 1 == cursor;
+    row.ends_with(['$', '#', '%', '>']) && behind && !share && !names_secret(row)
 }
 
 /// Whether two looks found one program, as a person sees it. A runtime that hands over to another
