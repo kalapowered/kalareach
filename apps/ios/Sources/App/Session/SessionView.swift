@@ -21,6 +21,7 @@ struct SessionView: View {
     @State private var web: WebTarget?
     /// A file that a link in a reply names, while it comes.
     @State private var linked: String?
+    @State private var linkedDone = 0.0
 
     init(ref: SessionRef) { _ref = State(initialValue: ref) }
 
@@ -35,8 +36,16 @@ struct SessionView: View {
                 ref: ref, session: session, screenTitle: store.screen?.title, pane: $pane, move: move,
                 end: { if let session, model.wouldStop(session) == nil { model.end(ref) } else { closing = true } })
             LinkNotice(link: card?.link ?? store.link)
-            if let linked, let name = linked.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last {
-                QuietLine(text: "Getting \(name)", busy: true)
+            if let name = linked?.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last {
+                HStack(spacing: Space.s) {
+                    let part = linkedDone > 0 ? ", \(linkedDone.formatted(.percent.precision(.fractionLength(0))))" : ""
+                    QuietLine(text: "Getting \(name)\(part)", busy: true)
+                    Button("Cancel") { linked = nil }
+                        .font(Type.noteStrong)
+                        .foregroundStyle(.sageText)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("cancel-getting")
+                }
             }
             ZStack {
                 ConversationPane(
@@ -63,7 +72,7 @@ struct SessionView: View {
             linked = path
             return .handled
         }
-        .modifier(LinkedFile(machine: ref.machine, path: $linked))
+        .modifier(LinkedFile(machine: ref.machine, path: $linked, done: $linkedDone))
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             model.onScreen = ref

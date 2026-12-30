@@ -31,8 +31,10 @@ private struct Showing: ViewModifier {
 /// Fetches the file that a link in a reply names, and shows it. One that doesn't come says why.
 struct LinkedFile: ViewModifier {
     let machine: String
-    /// The path asked for. Nil again when it has come, or hasn't.
+    /// The path asked for. Nil again when it has come, or hasn't, or to stop asking.
     @Binding var path: String?
+    /// How much of it is here, from 0 to 1.
+    @Binding var done: Double
 
     @Environment(AppModel.self) private var model
     @State private var shown: URL?
@@ -41,14 +43,21 @@ struct LinkedFile: ViewModifier {
         content
             .task(id: path) {
                 guard let path else { return }
+                done = 0
+                let progress = TransferRelay { done = $0 }
                 do {
-                    let progress = TransferRelay(limit: .max) { _ in }
-                    let local = try await model.core.download(machine: machine, path: path, progress: progress)
+                    // "Cancel", or leaving the session, ends the download and not only the wait.
+                    let local = try await withTaskCancellationHandler {
+                        try await model.core.download(machine: machine, path: path, progress: progress)
+                    } onCancel: {
+                        progress.stop()
+                    }
                     shown = URL(fileURLWithPath: local)
                 } catch {
                     if !Task.isCancelled { model.problem = Trouble.words(error) }
                 }
-                self.path = nil
+                // Cancelled, the path is already nil or another one.
+                if !Task.isCancelled { self.path = nil }
             }
             .shows($shown)
     }
