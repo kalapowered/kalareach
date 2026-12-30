@@ -990,7 +990,18 @@ impl Task {
     }
 
     pub async fn run(mut self) {
+        // An earlier version said neither which line it was offering nor whether somebody typed.
+        let known = self.desk.typed != u64::MAX;
+        let waited = match &self.shell {
+            Front::Shell(shell) => shell.waited(&self.cx),
+            _ => None,
+        };
+        // Without a command that can still run, the lines are held.
+        self.waited = waited.clone().map(|_| String::new());
         if let Ok(info) = self.cx.hold.info().await {
+            if known {
+                self.waited = waited;
+            }
             if self.ends_when_left && info.desk.window {
                 self.recheck = Some(Instant::now() + WINDOW_DUE + Duration::from_millis(500));
             }
@@ -1003,7 +1014,6 @@ impl Task {
             if let Front::Shell(shell) = &mut self.shell {
                 // Its name is said from the first word on.
                 shell.runs_in(info.shell);
-                self.waited = shell.waited(&self.cx);
             }
             // A question may have been open before this task came, whoever typed before that.
             self.question.over();
@@ -1091,14 +1101,19 @@ impl Task {
     /// Lines that waited when the last main process stopped go on waiting if the command before
     /// them still runs: no prompt came since, where one could have been typed.
     fn go_on_waiting(&mut self) {
-        let caught_up = self.view.offset() >= self.old;
-        let decided = |command: &mut String| caught_up || command.is_empty();
-        let Some(command) = self.waited.take_if(decided) else { return };
         let Front::Shell(shell) = &mut self.shell else { return };
-        if shell.still_runs(&command) {
+        let Some(command) = &self.waited else { return };
+        let runs = shell.still_runs(command);
+        // As soon as it is over: what is saved next says that another command runs.
+        if !runs || self.view.offset() >= self.old {
+            self.waited = None;
+        }
+        if runs {
             return;
         }
         shell.hold_waited(&self.cx);
+        // A line that a phone sent before it knew of that is refused below.
+        self.plain_end = None;
         // What a phone still has for the shell may count on such a line, as `rm` does on a `cd`. So
         // it is refused, and stays on the phone until the person has seen this.
         if self.resume.is_none() && self.over.is_none() {
@@ -1156,13 +1171,12 @@ impl Task {
 
     async fn output(&mut self, offset: u64, bytes: &[u8]) {
         let end = offset + bytes.len() as u64;
-        if offset > self.view.offset()
+        if self.view.skip_to(offset)
             && let Some(command) = &mut self.waited
         {
             // Nobody knows what ended in what is missing.
             command.clear();
         }
-        self.view.skip_to(offset);
         self.view.dark(self.cx.hub.dark());
         let marks = self.view.output(bytes);
         self.left_full &= self.view.full_screen();
@@ -2496,6 +2510,7 @@ impl Task {
                 }
                 Err(why) => why,
             };
+            self.save().await;
             let _ = done.send(got);
             return;
         }
@@ -2514,6 +2529,8 @@ impl Task {
             let got = match self.cx.delete_held(value.as_deref().unwrap_or_default()) {
                 true => {
                     self.cx.hub.plugins.waits(&self.cx.session);
+                    // A main process that is killed now would let it run.
+                    self.save().await;
                     Got::Done
                 }
                 false => agents::no(Why::NothingThere, "That message isn't waiting any more."),

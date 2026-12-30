@@ -137,9 +137,10 @@ impl View {
         self.size
     }
 
-    /// What comes next starts at `offset`, because the holder dropped what was before it.
-    pub fn skip_to(&mut self, offset: u64) {
-        if offset > self.scanner.consumed() {
+    /// What comes next starts at `offset`. True if the holder dropped something before it.
+    pub fn skip_to(&mut self, offset: u64) -> bool {
+        let dropped = offset > self.scanner.consumed();
+        if dropped {
             // Cancels a sequence that was only half there.
             self.emulator.unmute();
             if contained(|| self.emulator.feed(b"\x18")).is_none() {
@@ -147,6 +148,7 @@ impl View {
             }
             self.scanner = Scanner::new(offset);
         }
+        dropped
     }
 
     /// Takes the next output and says which marks were in it.

@@ -370,7 +370,7 @@ impl Shell {
                 } else if reader.takes(&message.text, self.marked && waits.first() != Some(&next)) {
                     self.offer(cx, line(next, &message), reader, true);
                 } else if answered {
-                    keep(cx, &next);
+                    keep_rest(cx, &next);
                 }
             } else if offered.reader.for_it() {
                 // The one that asked has gone.
@@ -478,6 +478,8 @@ impl Shell {
         self.waiting.taken_back += 1;
         for id in cx.queued(SHELL_LINES) {
             keep(cx, &id);
+            // A main process that is killed now would let it run.
+            self.must_save();
         }
     }
 

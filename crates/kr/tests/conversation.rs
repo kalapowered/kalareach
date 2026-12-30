@@ -4147,6 +4147,40 @@ async fn lines_go_on_waiting_when_the_main_process_starts_again() {
     }
 }
 
+/// A line is deleted, or held by a Stop, and then the main process is killed. The command before it
+/// goes on, and nothing comes behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_that_was_taken_back_stays_so_after_a_kill() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run("echo zero").await;
+    let (work, go) = (machine.home.join("work"), machine.home.join("work/go"));
+    let busy = r#"sh -c "trap '' INT; while [ ! -e go ]; do sleep 0.1; done""#;
+    for deleted in [true, false] {
+        shell.start_program(busy).await;
+        shell.say("touch back", Vec::new());
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let (id, ..) = wait("it waits", || shell.waits("touch back").filter(|row| row.1)).await;
+        match deleted {
+            true => shell.row("held/delete", &id).await,
+            false => {
+                shell.press("ctrl+c");
+                wait("held", || shell.waits("touch back").filter(|row| row.2)).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        machine.kill();
+        std::fs::write(&go, "").unwrap();
+        shell.back().await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!work.join("back").exists(), "deleted: {deleted}");
+        assert_eq!(shell.waits("touch back").is_some_and(|row| row.2), !deleted);
+        std::fs::remove_file(&go).unwrap();
+    }
+}
+
 /// Somebody types at the computer while the shell of a session that is to start a program still
 /// starts. The program's line doesn't join theirs, and the person sends it later.
 #[tokio::test(flavor = "multi_thread")]
