@@ -61,11 +61,11 @@ fun AttachButton(store: ConversationStore, problem: (String) -> Unit) {
             val app = context.applicationContext
             store.attach(photo.name, unreadable) {
                 withContext(Dispatchers.IO) {
+                    // What the camera wrote says where it was taken, so it never goes as it is.
                     runCatching {
                         val folder = File(app.cacheDir, "outgoing/${UUID.randomUUID()}").apply { mkdirs() }
                         File(folder, photo.name).also { savePhoto(ImageDecoder.createSource(photo), it) }
-                    }.onSuccess { photo.parentFile?.deleteRecursively() }.getOrNull()
-                        ?: photo.takeIf { it.length() > 0 }
+                    }.getOrNull().also { photo.parentFile?.deleteRecursively() }
                 }
             }
         } else {
