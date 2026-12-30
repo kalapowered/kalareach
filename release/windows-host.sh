@@ -47,6 +47,8 @@ Set-Content '$dir/job.ps1' -Value @'
 ${WINDOWS_SETUP:-}
 \$env:CARGO_TARGET_DIR = '$dir/target'
 \$env:KR_PLUGINS = '$dir/plugins'
+# rustup and cargo look for the repository's settings from where they stand.
+Set-Location '$dir/src'
 \$code = 1
 try { & '$dir/src/release/build-windows.ps1' -Version '$version' -Out '$dir/out' *> '$dir/log'; \$code = 0 }
 catch { \$_ | Out-String | Add-Content '$dir/log' }

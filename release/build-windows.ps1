@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 #
-# Builds kr.exe for `release.sh --windows <folder>`, on a Windows computer with cargo. It takes the
-# console that Microsoft publishes for programs to ship, which draws what the one in Windows drops.
+# Builds kr.exe on a Windows computer with cargo, for windows-host.sh. It takes the console that Microsoft
+# publishes for programs to ship, which draws what the one in Windows drops. It runs in the folder of
+# the sources.
 #
 #   pwsh release/build-windows.ps1 -Version <version> -Out <folder>
 #
@@ -53,6 +54,8 @@ Copy-Item $built (Join-Path $Out 'kr.exe')
 $env:KR_HOME = Join-Path ([IO.Path]::GetTempPath()) "kr-$([Guid]::NewGuid())"
 $said = @("$((Get-FileHash -Algorithm SHA256 $built).Hash.ToLower())  kr.exe")
 $said += & $built plugins --hashes
+if ($LASTEXITCODE -ne 0) { throw 'kr.exe does not say which plugins it has.' }
 $said += & $built selftest | Select-Object -Last 1
+if ($LASTEXITCODE -ne 0) { throw 'kr.exe fails its own check.' }
 [IO.File]::WriteAllText((Join-Path $Out 'said'), ($said -join "`n") + "`n")
 Remove-Item -Recurse -Force $env:KR_HOME -ErrorAction SilentlyContinue
