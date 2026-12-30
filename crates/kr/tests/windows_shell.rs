@@ -179,7 +179,7 @@ fn check(shell: &Path) {
     assert!(phone.seen[..phone.matched].contains("half\r\n"), "{:?}", phone.seen);
 
     // A program that its plugin hides a variable from doesn't get it, and the next prompt has it again.
-    let ready = format!("\x1b]133;B;aid={session};aside=1\x07");
+    let ready = format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07");
     phone.type_in(b"$env:PUSHARY_API_KEY = 'k' + 'ey'\r");
     phone.until(&ready);
     phone.type_in(
