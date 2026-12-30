@@ -10,120 +10,145 @@ pub struct Dialog {
     /// What it ends with, on one of the last two rows that are drawn. A dialog that has been
     /// answered may stay on the screen, with more below it.
     end: &'static str,
-    /// The question whether to trust the folder, which a phone can answer.
-    pub trust: bool,
+    /// A question that a phone can answer.
+    pub asks: Option<&'static YesNo>,
     pub text: &'static str,
 }
 
+/// The two answers of such a question, in the words that stand on the screen.
+#[derive(Debug, PartialEq)]
+pub struct YesNo {
+    pub yes: &'static str,
+    pub no: &'static str,
+    /// Yes stands above no.
+    pub yes_first: bool,
+}
+
+/// Whether to trust the folder, which comes before Claude Code starts.
+pub const TRUST: YesNo =
+    YesNo { yes: "Yes, I trust this folder", no: "No, exit", yes_first: false };
+/// Whether nobody is to be asked any more, with the cursor on yes.
+pub const AUTO: YesNo = YesNo {
+    yes: "Yes, set auto mode as my default permission mode",
+    no: "No, keep manual mode",
+    yes_first: true,
+};
+
 const SIGN_IN_CODE: &str = "Claude Code waits for the sign-in code.";
 
-const DIALOGS: [Dialog; 18] = [
+const DIALOGS: [Dialog; 19] = [
+    Dialog {
+        words: &["makeautomodeyourdefaultpermissionmode?", "no,keepmanualmode"],
+        end: "esctodecline",
+        asks: Some(&AUTO),
+        text: "Claude Code asks whether auto mode is to be the default.",
+    },
     Dialog {
         words: &["trustthisfolder"],
         end: "entertoconfirm",
-        trust: true,
+        asks: Some(&TRUST),
         text: "Claude Code asks whether you trust this folder.",
     },
     Dialog {
         words: &["selectloginmethod", "claudeaccountwithsubscription"],
         // The last words of its third choice, which a narrow terminal breaks before.
         end: "vertexai",
-        trust: false,
+        asks: None,
         text: "Claude Code asks you to sign in.",
     },
     Dialog {
         words: &["oautherror"],
         end: "pressentertoretry",
-        trust: false,
+        asks: None,
         text: "Claude Code didn't take the sign-in code. Press Enter to try again with a new link.",
     },
     // Its last row says what Esc does, which changes with what was typed.
-    Dialog { words: &["pastecodehereifprompted"], end: "esc", trust: false, text: SIGN_IN_CODE },
+    Dialog { words: &["pastecodehereifprompted"], end: "esc", asks: None, text: SIGN_IN_CODE },
     Dialog {
         words: &["choosethetextstyle"],
         end: "entertocontinue",
-        trust: false,
+        asks: None,
         text: "Choose a text style for Claude Code.",
     },
     // Older ones end with the preview of the theme, and so does /theme.
     Dialog {
         words: &["choosethetextstyle"],
         end: "todisable)",
-        trust: false,
+        asks: None,
         text: "Choose a text style for Claude Code.",
     },
     Dialog {
         words: &["securitynotes"],
         end: "pressentertocontinue",
-        trust: false,
+        asks: None,
         text: "Read Claude Code's security notes.",
     },
     Dialog {
         words: &["loginsuccessful"],
         end: "entertocontinue",
-        trust: false,
+        asks: None,
         text: "Claude Code is signed in.",
     },
     Dialog {
         words: &["updatestoconsumerterms"],
         end: "",
-        trust: false,
+        asks: None,
         text: "Claude Code asks you to accept new terms.",
     },
     Dialog {
         words: &["newmcpserverfoundin"],
         end: "entertoconfirm",
-        trust: false,
+        asks: None,
         text: "Claude Code asks about the tool servers of this folder.",
     },
     // With more than one of them it lists them, and Esc turns all down.
     Dialog {
         words: &["newmcpserversfoundin"],
         end: "esctorejectall",
-        trust: false,
+        asks: None,
         text: "Claude Code asks about the tool servers of this folder.",
     },
     // `claude --resume`: the list comes before the first hook.
     Dialog {
         words: &["resumesession", "entertoresume"],
         end: "esctoclose",
-        trust: false,
+        asks: None,
         text: "Claude Code asks which conversation to resume.",
     },
     Dialog {
         words: &["detectedacustomapikey"],
         end: "entertoconfirm",
-        trust: false,
+        asks: None,
         text: "Claude Code asks about an API key that it found.",
     },
     Dialog {
         words: &["allowexternalclaude.mdfileimports"],
         end: "entertoconfirm",
-        trust: false,
+        asks: None,
         text: "Claude Code asks whether CLAUDE.md may read files from elsewhere.",
     },
     Dialog {
         words: &["bypasspermissionsmode", "youacceptallresponsibility"],
         end: "entertoconfirm",
-        trust: false,
+        asks: None,
         text: "Claude Code asks if it may run without asking.",
     },
     Dialog {
         words: &["backgroundworkisrunning", "exitandstoptasks"],
         end: "entertoconfirm",
-        trust: false,
+        asks: None,
         text: "Claude Code asks what to do with the work that still runs.",
     },
     Dialog {
         words: &["autocompactnowdefaultsto"],
         end: "",
-        trust: false,
+        asks: None,
         text: "Claude Code asks when it should summarise a long conversation.",
     },
     Dialog {
         words: &["resumefromsummary", "resumefullsession"],
         end: "",
-        trust: false,
+        asks: None,
         text: "Claude Code asks how to resume a long conversation.",
     },
 ];
@@ -167,6 +192,14 @@ pub fn trust_facts(rows: &[String]) -> String {
         facts.push_str(" A yes lasts for this session only.");
     }
     facts
+}
+
+/// What stands between the question about auto mode and its answers.
+pub fn auto_facts(rows: &[String]) -> String {
+    let asks = rows.iter().rposition(|row| row.trim_end().ends_with('?'));
+    let below = rows[asks.map_or(rows.len(), |at| at + 1)..].iter().map(|row| row.trim());
+    let facts = below.take_while(|row| !row.trim_start_matches(['❯', ' ']).starts_with("Yes,"));
+    facts.filter(|row| !row.is_empty()).fold(String::new(), |all, row| all + " " + row)
 }
 
 /// A dialog stands where the prompt and its footer stand, so a screen with the footer has none:
@@ -487,7 +520,7 @@ mod tests {
     fn an_answered_dialog_with_more_below_it_is_not_asked_again() {
         let dialog_rows = "Trust this folder?\n\u{276f} No, exit\n  Yes, I trust this folder\n\
                            enter to confirm \u{00b7} esc to cancel";
-        assert!(dialog(&rows(dialog_rows)).is_some_and(|dialog| dialog.trust));
+        assert_eq!(dialog(&rows(dialog_rows)).and_then(|dialog| dialog.asks), Some(&TRUST));
         let later = format!("{dialog_rows}\nClaude Code didn't start.\n$ claude\n");
         assert!(dialog(&rows(&later)).is_none());
     }
@@ -659,6 +692,18 @@ mod tests {
         assert!(!list(&other));
         assert_eq!(named(&other), Some("reply with two"));
         assert_eq!(named(&rows("────────\n❯ \n────────\n  ⏸ manual mode on")), None);
+    }
+
+    #[test]
+    fn the_question_about_auto_mode_can_be_answered() {
+        let asks = "Make auto mode your default permission mode?\n\n Auto mode lets Claude handle\n \
+                    prompts by itself.\n\n\u{276f} Yes, set auto mode as my default permission mode\n  \
+                    No, keep manual mode\n\n enter to confirm \u{b7} esc to decline";
+        assert_eq!(dialog(&rows(asks)).and_then(|dialog| dialog.asks), Some(&AUTO));
+        assert_eq!(auto_facts(&rows(asks)), " Auto mode lets Claude handle prompts by itself.");
+        // Declined, and its words are a part of the conversation.
+        let over = format!("{asks}\n  \u{23f8} manual mode on");
+        assert!(dialog(&rows(&over)).is_none());
     }
 
     #[test]

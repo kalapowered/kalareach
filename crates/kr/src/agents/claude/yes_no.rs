@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The question whether to trust a folder, which Claude Code asks before it starts and which no
-//! hook reports. It can be answered from a phone: the keys go to the dialog while it is in front.
+//! The questions with a yes and a no that no hook reports: whether to trust a folder, which Claude
+//! Code asks before it starts, and whether auto mode is to be the default. They can be answered
+//! from a phone: the keys go to the dialog while it is in front.
 
 use super::Screen;
-use super::screen;
+use super::screen::{self, TRUST, YesNo};
 use crate::hub::{AskTicket, Cx};
 use crate::system;
 use kr_wire::{Answer, AskWhat, Choice, Question, What};
@@ -13,24 +14,35 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep};
 
-const YES: &str = "Yes, I trust this folder";
-const NO: &str = "No, exit";
+/// This much of an answer tells it from the other one.
+const START: usize = 10;
 /// How long the screen may take to follow a key.
 const FOLLOWS: Duration = Duration::from_secs(3);
 
 /// Puts the question on the phone and in the conversation. Sending on the returned end says that
 /// it was answered at the terminal.
-pub fn ask(cx: &Cx, screen: &Screen, pid: u32, id: String) -> oneshot::Sender<()> {
-    let title = format!("Do you trust the files in {}?", named(system::folder_of(pid).as_deref()));
+pub fn ask(
+    cx: &Cx,
+    screen: &Screen,
+    pid: u32,
+    asks: &'static YesNo,
+    id: String,
+) -> oneshot::Sender<()> {
+    let rows = screen.rows();
+    let (title, beside) = if *asks == TRUST {
+        let folder = named(system::folder_of(pid).as_deref());
+        (format!("Do you trust the files in {folder}?"), screen::trust_facts(&rows))
+    } else {
+        ("Make auto mode your default permission mode?".to_owned(), screen::auto_facts(&rows))
+    };
     let item = format!("ask:{id}");
     let line =
         What::Asked { ask: id.clone(), title: title.clone(), detail: String::new(), reply: None };
     cx.put(item.clone(), line);
-    let beside = screen::trust_facts(&screen.rows());
-    let ticket = cx.ask(id.clone(), "Claude Code", question(format!("{title}{beside}")));
+    let ticket = cx.ask(id.clone(), "Claude Code", question(format!("{title}{beside}"), asks));
     let (settle, settled) = oneshot::channel();
     let asked = Asked { id, item, title };
-    let dialog = Dialog { cx: cx.clone(), screen: screen.clone(), pid };
+    let dialog = Dialog { cx: cx.clone(), screen: screen.clone(), pid, asks };
     tokio::spawn(wait(ticket, settled, dialog, asked));
     settle
 }
@@ -40,6 +52,7 @@ struct Dialog {
     cx: Cx,
     screen: Screen,
     pid: u32,
+    asks: &'static YesNo,
 }
 
 struct Asked {
@@ -58,16 +71,16 @@ fn named(folder: Option<&Path>) -> String {
     }
 }
 
-fn question(text: String) -> AskWhat {
+fn question(text: String, asks: &YesNo) -> AskWhat {
     let choice = |id: &str, name: &str| Choice {
         id: id.to_owned(),
         name: name.to_owned(),
         detail: String::new(),
     };
     let question = Question {
-        id: "trust".to_owned(),
+        id: "yes-no".to_owned(),
         text,
-        choices: vec![choice("yes", YES), choice("no", NO)],
+        choices: vec![choice("yes", asks.yes), choice("no", asks.no)],
         many: false,
         free: false,
         secret: false,
@@ -110,7 +123,7 @@ async fn wait(
         Some(reply) => match wanted(&reply.answer) {
             Some(yes) if dialog.choose(yes).await => {
                 reply.taken();
-                if yes { YES } else { NO }
+                if yes { dialog.asks.yes } else { dialog.asks.no }
             }
             // Dropping the reply tells the phone that it didn't work.
             _ => "Not answered",
@@ -122,19 +135,29 @@ async fn wait(
 
 impl Dialog {
     fn in_front(&self) -> bool {
-        screen::dialog(&self.screen.rows()).is_some_and(|dialog| dialog.trust)
+        self.on(&self.screen.rows())
+    }
+
+    fn on(&self, rows: &[String]) -> bool {
+        screen::dialog(rows).is_some_and(|dialog| dialog.asks == Some(self.asks))
     }
 
     /// Moves the cursor to the answer and presses Enter. It presses Enter only while the dialog is
     /// in front and the cursor is seen on that answer. A later Claude Code that draws it otherwise
     /// is left to the person.
     async fn choose(&self, yes: bool) -> bool {
-        let words = if yes { "yes,itrustthisfolder" } else { "no,exit" };
-        let arrow: &[u8] = if yes { b"\x1b[B" } else { b"\x1b[A" };
-        let cursor = || screen::cursor(&self.screen.rows());
+        let words = super::say::packed(if yes { self.asks.yes } else { self.asks.no });
+        let arrow: &[u8] = if yes == self.asks.yes_first { b"\x1b[A" } else { b"\x1b[B" };
+        // Both from one look. A narrow terminal breaks an answer, and shows its start beside the
+        // cursor.
+        let cursor = || {
+            let rows = self.screen.rows();
+            screen::cursor(&rows).filter(|_| self.on(&rows))
+        };
         for _ in 0..3 {
-            let Some(at) = cursor().filter(|_| self.in_front()) else { return false };
-            if at.contains(words) {
+            let Some(at) = cursor() else { return false };
+            let start = at.trim_start_matches('❯');
+            if at.contains(&words) || start.chars().count() >= START && words.starts_with(start) {
                 // "No" ends Claude Code, and its screen then stays as it was.
                 return self.screen.type_in(&self.cx, b"\r").await.is_ok_and(|typed| typed)
                     && until(|| !self.in_front() || !system::alive(self.pid)).await;

@@ -5,7 +5,7 @@
 
 use super::follow::{Follow, Msg};
 use super::held::By;
-use super::{first_start, links, screen, trust};
+use super::{first_start, links, screen, yes_no};
 use crate::hub::now;
 use crate::system;
 use kr_wire::{SessionState, What};
@@ -40,7 +40,7 @@ impl Follow {
                 self.cx.put(id, what);
             }
             self.card.withdraw();
-            self.trust = None;
+            self.yes_no = None;
             self.watch_sign_in(&[]);
             return false;
         }
@@ -63,7 +63,8 @@ impl Follow {
         true
     }
 
-    /// The question about a new folder comes before Claude Code starts, and a phone can answer it.
+    /// A phone can answer what is asked with a yes and a no. The question about a new folder comes
+    /// before Claude Code starts.
     fn watch_dialog(&mut self, rows: &[String]) {
         let known = screen::dialog(rows);
         // Setting up, signing in and what else waits for a key come before the first hook. A phone
@@ -73,27 +74,32 @@ impl Follow {
         if known.is_some() || waits || first_start::greets(rows) && !screen::input(rows) {
             self.quiet_since = Instant::now();
         }
-        let asks = self.connected.is_none() && known.is_some_and(|dialog| dialog.trust);
-        match (asks, self.trust.take()) {
-            (true, None) => {
-                // Under the id that a main process before this one asked it under, if it did.
-                let id = self.trust_id.take().unwrap_or_else(|| {
-                    system::random::<16>().iter().map(|b| format!("{b:02x}")).collect()
-                });
-                self.trust_id = Some(id.clone());
-                let settle = trust::ask(&self.cx, &self.screen, self.program.pid, id);
-                self.trust = Some(settle);
+        let asks = known.and_then(|dialog| dialog.asks);
+        let asks = asks.filter(|asks| **asks != screen::TRUST || self.connected.is_none());
+        // Where another one follows at once, the first is over, and the next look finds the other.
+        let asks = asks.filter(|asks| self.yes_no.as_ref().is_none_or(|(open, _)| open == asks));
+        match (asks, self.yes_no.take()) {
+            (Some(asks), None) => {
+                // Under the id that a main process before this one asked the same under, if it did.
+                let known = self.yes_no_id.take().filter(|(yes, _)| yes == asks.yes);
+                let id = known.map_or_else(
+                    || system::random::<16>().iter().map(|b| format!("{b:02x}")).collect(),
+                    |(_, id)| id,
+                );
+                self.yes_no_id = Some((asks.yes.to_owned(), id.clone()));
+                let settle = yes_no::ask(&self.cx, &self.screen, self.program.pid, asks, id);
+                self.yes_no = Some((asks, settle));
             }
-            (true, shown) => self.trust = shown,
+            (Some(_), shown) => self.yes_no = shown,
             // Its task has ended if a phone answered it.
-            (false, Some(settle)) => {
-                self.trust_id = None;
+            (None, Some((_, settle))) => {
+                self.yes_no_id = None;
                 let _ = settle.send(());
             }
-            (false, None) => {
+            (None, None) => {
                 // One that was answered while kr was away won't be asked again.
                 if self.connected.is_some() {
-                    self.trust_id = None;
+                    self.yes_no_id = None;
                 }
                 if self.connected.is_none() && !self.silent && self.quiet_since.elapsed() > SILENT {
                     self.silent = true;
@@ -166,8 +172,7 @@ impl Follow {
         self.look_for_reasons();
         // While we type, for a message or a picker, what is on the screen is our doing.
         let Ok(_free) = self.keyboard.try_lock() else { return };
-        let trusting = self.trust.as_ref().is_some_and(|open| !open.is_closed());
-        if !self.asks.is_empty() || trusting {
+        if !self.asks.is_empty() || self.asks_yes_no() {
             self.card.withdraw();
             return;
         }

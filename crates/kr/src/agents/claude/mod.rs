@@ -33,8 +33,8 @@ mod tools;
 /// How a change that isn't made yet reads, for the other agents' cards too.
 pub(crate) use tools::change as changed_lines;
 mod transcript;
-mod trust;
 mod watch;
+mod yes_no;
 
 pub use hook::{Step, before as before_hook};
 pub use plugin::prepare;
