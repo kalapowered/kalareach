@@ -63,10 +63,11 @@ fn wait(pipe: libc::c_int, undo: &[u8], sockets: &[CString]) -> ! {
             for socket in sockets {
                 libc::unlink(socket.as_ptr());
             }
+            // One that has died too left the terminal as it was.
             if libc::kill(screen, libc::SIGTERM) == 0 {
                 libc::sleep(1);
-                libc::write(1, undo.as_ptr().cast(), undo.len());
             }
+            libc::write(1, undo.as_ptr().cast(), undo.len());
         }
         libc::_exit(0)
     }

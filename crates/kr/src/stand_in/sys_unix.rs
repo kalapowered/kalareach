@@ -207,6 +207,12 @@ impl Terminal {
 
     /// Undoes what a screen that didn't end by itself left behind.
     pub fn undo(&self, switched_on: &str) {
+        // Behind another program, or the shell after Ctrl+Z, it isn't ours to change, and trying to
+        // would stop us.
+        // SAFETY: takes no pointer.
+        if unsafe { libc::tcgetpgrp(0) != libc::getpgrp() } {
+            return;
+        }
         let mut out = std::io::stdout();
         let _ = out.write_all(switched_on.as_bytes()).and_then(|()| out.flush());
         if let Some(saved) = &self.0 {
