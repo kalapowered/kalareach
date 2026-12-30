@@ -381,11 +381,11 @@ enum FakeData {
             cards[0].asks = [trust]
         case "dialog-list":
             cards[0].asks = [list]
-        case "question":
+        case "question", "two-questions":
             cards[0].sessions.insert(
                 session("release", "Claude Code", app: "claude", folder: home + "/work/app",
                         state: .needsYou(since: ago(200)), kind: .agent), at: 0)
-            cards[0].asks = [release]
+            cards[0].asks = name == "two-questions" ? [release, migration] : [release]
         case "nano":
             cards[0].asks = []
             cards[0].sessions = [

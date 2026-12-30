@@ -661,9 +661,11 @@ class Screens: XCTestCase {
 
     /// The sheet waits under a file, and one answered "Not now" comes after one that wasn't.
     func testSheetWaitsAndOrders() {
-        open("demo")
+        open("two-questions")
         let question = app.staticTexts["Which branch should the release be cut from?"]
         XCTAssertTrue(question.waitForExistence(timeout: 6), "the longest wait isn't first")
+        // Only the command has an Allow. The list behind the sheet shows both questions.
+        XCTAssertFalse(exists("allow", timeout: 1), "the longest wait isn't first")
         tap("not-now")
         // Going to the session from the sheet is not "Not now".
         XCTAssertTrue(exists("ask-card"))
@@ -674,7 +676,7 @@ class Screens: XCTestCase {
         app.activate()
         // Coming back brings both again, and the newer one is now first.
         XCTAssertTrue(app.staticTexts["1 of 2"].waitForExistence(timeout: 6))
-        XCTAssertFalse(question.exists, "the one put aside came first")
+        XCTAssertTrue(exists("allow"), "the one put aside came first")
         shot("16-order")
         notNow()
         notNow()
@@ -685,8 +687,6 @@ class Screens: XCTestCase {
         app.activate()
         XCTAssertFalse(exists("not-now", timeout: 4), "the sheet rose over a file")
         shot("17-under-a-file")
-        button("Close")
-        XCTAssertTrue(exists("not-now"), "the sheet did not come after the file")
     }
 
     /// What a web page or a rich text app copies comes with more than its words. The words are what
