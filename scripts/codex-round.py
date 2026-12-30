@@ -956,9 +956,11 @@ def card(r, says, seconds=30):
 
     ask = wait(f"the card: {says}", open_card, seconds)
     what = ask["what"]
-    # The way to sign in is picked by its number.
-    needed = {"1", "2", "3"} if says == "sign in" else {"enter", "esc"}
-    assert what["rows"] and needed <= set(what["keys"]), what
+    # The way to sign in is picked by its number, and so is what to do with an update, where Enter
+    # alone would start it.
+    picked = {"sign in": {"1", "2", "3"}, "offers an update": {"1", "2", "3", "esc"}}
+    assert what["rows"] and picked.get(says, {"enter", "esc"}) <= set(what["keys"]), what
+    assert says != "offers an update" or "enter" not in what["keys"], what
     assert r.session()["state"]["is"] == "needs_you"
     return ask
 
@@ -1003,34 +1005,35 @@ def key_for_an_older_menu(r):
         session = r.session()
         r.main.call(do="press", session=session["id"], front=session["front"], keys=["enter"])
 
-    began, refused = model(), 0
-    for late in (0, 0.02, 0.1):
-        for enter in (lambda: keys("Enter"), by_phone):
-            keys("C-u")
-            keys("/model")
-            time.sleep(0.5)
-            keys("Enter")
-            ask = card(r, "")
-            rows = [row for row in map(number, ask["what"]["rows"]) if row]
-            # In both menus this is something else than what holds now.
-            other = next(row[1] for row in rows if row[1] != "1" and "(current)" not in row[2])
-            # The last key at the computer is long enough ago.
-            time.sleep(2.2)
-            enter()
-            time.sleep(late)
-            answer = {"is": "key", "key": other, "seen": ask["what"]["seen"]}
-            got = r.main.call(do="answer", ask=ask["id"], answer=answer)
-            assert got["got"] == "no", (late, got)
-            refused += 1
-            wait("the menu for the effort", lambda: "Reasoning" in screen(), 10)
-            time.sleep(1)
-            assert "Reasoning" in screen(), "the key went into the newer menu"
-            keys("Escape")
-            time.sleep(0.5)
-            keys("Escape")
-            r.no_asks()
-            assert model() == began, (late, model())
-    print(f"      {refused} keys refused", flush=True)
+    def by_desk():
+        keys("Enter")
+
+    # Nothing says when a key at the computer has arrived, so there not at once.
+    began = model()
+    for late, enter in [(0, by_phone)] * 5 + [(0.02, by_desk), (0.02, by_phone), (0.1, by_desk)]:
+        keys("C-u")
+        keys("/model")
+        time.sleep(0.5)
+        keys("Enter")
+        ask = card(r, "")
+        rows = [row for row in map(number, ask["what"]["rows"]) if row]
+        # In both menus this is something else than what holds now.
+        other = next(row[1] for row in rows if row[1] != "1" and "(current)" not in row[2])
+        # The last key at the computer is long enough ago.
+        time.sleep(2.2)
+        enter()
+        time.sleep(late)
+        answer = {"is": "key", "key": other, "seen": ask["what"]["seen"]}
+        got = r.main.call(do="answer", ask=ask["id"], answer=answer)
+        assert got["got"] == "no", (late, got)
+        wait("the menu for the effort", lambda: "Reasoning" in screen(), 10)
+        time.sleep(1)
+        assert "Reasoning" in screen(), "the key went into the newer menu"
+        keys("Escape")
+        time.sleep(0.5)
+        keys("Escape")
+        r.no_asks()
+        assert model() == began, (late, model())
 
 
 def tool_approval(r):
