@@ -55,9 +55,10 @@ pub fn read_own(id: &str, text: &str) -> Result<Plugin, String> {
     if plugin.version > 1 {
         let table = parse::<toml::Table>(text)?;
         let program = table.get("program").and_then(Value::as_table);
-        let inside = program.is_some_and(|program| program.contains_key("checkouts"));
+        let has = |key: &&str| program.is_some_and(|program| program.contains_key(&key[8..]));
+        let more = ["program.checkouts", "program.inside"].into_iter().find(has);
         let odd = table.keys().map(String::as_str).find(|key| !OWN.contains(key));
-        if let Some(key) = odd.or(inside.then_some("program.checkouts")) {
+        if let Some(key) = odd.or(more) {
             return Err(format!("{key} counts only in the files that come with KalaReach"));
         }
     }
@@ -147,7 +148,8 @@ fn check(plugin: &Plugin) -> Result<(), String> {
     let kinds = plugin.shell.iter().flat_map(|shell| &shell.kinds);
     let stands_for = plugin.stand_in.iter().map(|rules| &rules.command);
     let mut names = program.commands.iter().chain(kinds.map(|kind| &kind.name)).chain(stands_for);
-    if program.commands.is_empty() && plugin.shell.is_none() || names.clone().any(odd) {
+    let nameless = plugin.shell.is_none() && program.inside.is_empty();
+    if program.commands.is_empty() && nameless || names.clone().any(odd) {
         return Err("commands needs the plain names that the program runs under".into());
     }
     let ending = |name: &String| {
@@ -165,6 +167,15 @@ fn check(plugin: &Plugin) -> Result<(), String> {
     }
     if names.any(ending) {
         return Err("write the name of a Windows program without .exe".into());
+    }
+    // The shells' scripts read these variables.
+    let letter = |c: char| c.is_ascii_alphabetic() || c == '_';
+    let variable = |rule: &String| {
+        let name = rule.split_once('=').map_or(&**rule, |(name, _)| name);
+        name.starts_with(letter) && name.chars().all(|c| letter(c) || c.is_ascii_digit())
+    };
+    if !program.inside.iter().all(variable) {
+        return Err("inside needs variables, as in NAME or NAME=value".into());
     }
     // They are looked for in the whole path of what runs, where a short word may be anywhere.
     if program.packages.iter().any(|part| !part.contains(['/', '-']) || part.contains('\\')) {
@@ -269,6 +280,7 @@ mod tests {
         for more in [
             "[program]\ncommands = ['x']\n[allow]\nhttp = true",
             "[program]\ncommands = ['x']\ncheckouts = ['.x']",
+            "[program]\ncommands = ['x']\ninside = ['X']",
             "[program]\ncommands = ['x']\n[session.env]\nA = 'b'",
         ] {
             assert!(own(more).unwrap().contains("counts only in the files"), "{more}");

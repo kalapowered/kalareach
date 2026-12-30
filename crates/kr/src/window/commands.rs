@@ -231,8 +231,7 @@ pub fn new(args: &[String]) -> ExitCode {
     }
     // The shell reads standard output: a name to open, "@" and a name where this terminal is the
     // window that a phone asked for, "-" for nothing to do, or else why not.
-    if inside() || more_rights_than_usual() || !console_to_show_it() || crate::system::in_a_panel()
-    {
+    if inside() || left_alone() || more_rights_than_usual() || !console_to_show_it() {
         println!("-");
         return ExitCode::SUCCESS;
     }
@@ -268,6 +267,25 @@ pub fn new(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether the lines in a start file leave this terminal alone: it is in an editor or in a pane of
+/// tmux and its like, or it can't draw. In all of them, typing `kr` still starts a session.
+pub fn left_alone() -> bool {
+    let term = std::env::var("TERM").unwrap_or_default();
+    let cant_draw = match &*term {
+        "dumb" => true,
+        "" => cfg!(unix),
+        // Linux's own console: many start their desktop from its login, which only works there.
+        // Over ssh from such a console the terminal is another one.
+        #[cfg(unix)]
+        "linux" => tty::on_the_console(),
+        _ => false,
+    };
+    cant_draw
+        || std::env::var_os("KR_OFF").is_some()
+        || !plugins::around().is_empty()
+        || system::in_a_panel()
 }
 
 /// Git's own window can come without a console for the programs of Windows

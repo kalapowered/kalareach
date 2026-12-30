@@ -19,9 +19,21 @@ pub fn on_a_terminal() -> bool {
 
 /// The name of the terminal on standard input, such as "/dev/ttys004".
 pub fn name() -> Option<OsString> {
+    name_of(0)
+}
+
+/// The terminal is `/dev/tty1` or the like. The install script gives us no input, so that it is
+/// found by our output.
+pub fn on_the_console() -> bool {
+    let name = [0, 1, 2].into_iter().find_map(name_of).unwrap_or_default();
+    let number = name.to_str().and_then(|name| name.strip_prefix("/dev/tty"));
+    number.is_some_and(|number| number.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+fn name_of(fd: RawFd) -> Option<OsString> {
     let mut buffer = vec![0u8; 512];
     // SAFETY: the buffer is as long as the call is told.
-    let failed = unsafe { libc::ttyname_r(0, buffer.as_mut_ptr().cast(), buffer.len()) };
+    let failed = unsafe { libc::ttyname_r(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
     let end = buffer.iter().position(|&byte| byte == 0)?;
     buffer.truncate(end);
     (failed == 0).then(|| OsString::from_vec(buffer))

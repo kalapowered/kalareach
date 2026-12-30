@@ -3,9 +3,9 @@
 //! The last thing that setup says: what to type next. The window that ran the install was open
 //! before the lines in its shell's start file were there, so it needs a line typed to join.
 
-use crate::paths;
 use crate::shell::{Start, typed};
 use crate::shells::{Marks, Shell};
+use crate::{paths, plugins, window};
 
 /// The shell that the person is in.
 pub struct Current {
@@ -42,13 +42,13 @@ pub fn say(fresh: bool, added: &[Start]) {
                 let (windows, others) = windows(added);
                 println!("New {windows} windows show up on your phone by themselves.");
                 // Said below in full where this window is one of those.
-                if !left_alone() {
+                if !window::left_alone() {
                     println!("{others} don't: type kr there.");
                 }
             }
             if has_it {
                 println!();
-            } else if left_alone() {
+            } else if window::left_alone() {
                 println!("KalaReach leaves windows like this one alone. To add it, type:");
                 type_this(&full_path(&current.name));
             } else if fresh {
@@ -82,7 +82,10 @@ pub fn say(fresh: bool, added: &[Start]) {
 /// Which windows join by themselves, and which don't. On Windows each shell has its own.
 fn windows(added: &[Start]) -> (String, String) {
     if cfg!(unix) {
-        return ("terminal".to_owned(), "Terminals in editors and tmux".to_owned());
+        let all = plugins::all();
+        let panes = all.iter().filter(|plugin| plugin.program.panes).map(|plugin| &*plugin.name);
+        let others: Vec<&str> = std::iter::once("Terminals in editors").chain(panes).collect();
+        return ("terminal".to_owned(), list(&others));
     }
     let names: Vec<&str> = added.iter().map(|start| start.shell.name()).collect();
     // "PowerShell" says "Windows PowerShell" too.
@@ -123,35 +126,6 @@ fn full_path(shell: &str) -> String {
         return shell.to_run(&path).unwrap_or(path);
     }
     typed(&paths::bin(), &shell)
-}
-
-/// Whether the shell lines leave this window alone.
-#[cfg(unix)]
-fn left_alone() -> bool {
-    use std::os::fd::AsFd;
-    // The install script gives us no input, so that the terminal is found by our output.
-    let Ok(terminal) = std::io::stdout().as_fd().try_clone_to_owned() else { return false };
-    let mut list = std::process::Command::new("sh");
-    list.arg(paths::root().join("shell/alone.sh")).stdin(terminal);
-    std::env::var_os("KR_OFF").is_some()
-        || list.status().is_ok_and(|status| status.success())
-        || crate::system::in_a_panel()
-}
-
-/// The same as in the `join.ps1` of PowerShell's plugin.
-#[cfg(windows)]
-fn left_alone() -> bool {
-    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    let value = |name: &str| std::env::var(name).unwrap_or_default();
-    std::env::var_os("KR_OFF").is_some()
-        || ["TMUX", "STY", "ZELLIJ", "INSIDE_EMACS", "VIM_TERMINAL", "NVIM", "ZED_TERM"]
-            .into_iter()
-            .any(set)
-        || value("TERM") == "dumb"
-        || ["vscode", "zed"].contains(&value("TERM_PROGRAM").as_str())
-        || value("TERMINAL_EMULATOR").starts_with("JetBrains")
-        || value("__CFBundleIdentifier") == "com.apple.dt.Xcode"
-        || value("__CFBundleIdentifier").starts_with("com.jetbrains.")
 }
 
 /// The program that started the install. The install script says which process that was, because

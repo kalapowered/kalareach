@@ -7,7 +7,6 @@
 //! - `start.rs`: which start files get the line, at setup, after an update and at uninstall.
 //! - `block.rs`: puts lines into a file and takes them out again.
 //! - `files.rs`: writes the scripts, and the names that `kr` stands in for programs under.
-//! - `scripts/alone.sh`: which windows are left alone.
 //! - `unix.rs`, `windows.rs`: which shells a person has, and what only that system needs.
 
 mod block;

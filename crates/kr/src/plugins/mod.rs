@@ -93,6 +93,21 @@ pub fn hides() -> Vec<String> {
     commands.into_iter().chain(sets).collect()
 }
 
+/// The programs in whose terminals this process runs.
+pub fn around() -> Vec<Arc<Plugin>> {
+    let is_set = |rule: &String| {
+        let (name, value) = rule.split_once('=').map_or((&**rule, None), |(n, v)| (n, Some(v)));
+        let is = std::env::var(name).unwrap_or_default();
+        match value.map(|value| value.strip_suffix('*').ok_or(value)) {
+            Some(Ok(start)) => is.starts_with(start),
+            Some(Err(value)) => is == value,
+            None => !is.is_empty(),
+        }
+    };
+    let around = |plugin: &&Arc<Plugin>| plugin.program.inside.iter().any(is_set);
+    all().iter().filter(around).cloned().collect()
+}
+
 /// `kr <word>` runs this program with `kr` in its place.
 pub fn stands_in(word: &str) -> bool {
     let is_it = |rules: &StandInRules| rules.command == word && !rules.only_env;
@@ -249,9 +264,10 @@ fn load() -> Vec<Arc<Plugin>> {
         }
     }
     // One whose every command another file has taken has no program left.
-    let left = all
-        .into_values()
-        .filter(|plugin| !plugin.program.commands.is_empty() || plugin.shell.is_some());
+    let left = all.into_values().filter(|plugin| {
+        let program = &plugin.program;
+        !(program.commands.is_empty() && program.inside.is_empty()) || plugin.shell.is_some()
+    });
     let mut all: Vec<Arc<Plugin>> = left.map(Arc::new).collect();
     all.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     all

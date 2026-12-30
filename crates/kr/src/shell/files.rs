@@ -10,15 +10,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Every shell has sh or itself run it, to see whether a window is left alone.
-const ALONE: (&str, &str) = ("shell/alone.sh", include_str!("scripts/alone.sh"));
-
 /// Writes the files as this version of `kr` has them.
 pub fn write_files() -> io::Result<()> {
     let root = paths::root();
     system::folder(&root.join("shell"))?;
     system::folder(&root.join("shims"))?;
-    let mut set = vec![(root.join(ALONE.0), ALONE.1.to_owned())];
+    let mut set = Vec::new();
     for shell in Shell::one_of_each() {
         for (file, text) in shell.scripts() {
             let text = filled(&shell, text, &root, &paths::bin())?;
