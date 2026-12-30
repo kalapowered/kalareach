@@ -15,10 +15,12 @@ use std::process::{Command, Stdio};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
 
-const SCRIPTS: [(&str, &str); 3] = [
-    ("start.ps1", include_str!("scripts/start.ps1")),
+/// The one that loads the others comes last: an update writes them while shells start.
+const SCRIPTS: [(&str, &str); 4] = [
     ("join.ps1", include_str!("scripts/join.ps1")),
     ("marks.ps1", include_str!("scripts/marks.ps1")),
+    ("window.ps1", include_str!("scripts/window.ps1")),
+    ("start.ps1", include_str!("scripts/start.ps1")),
 ];
 /// Git Bash's are those of Linux and macOS, with the paths as it writes them.
 const BASH: [(&str, &str); 3] = [

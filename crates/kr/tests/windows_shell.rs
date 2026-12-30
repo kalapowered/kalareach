@@ -29,6 +29,7 @@ fn set_up(root: &Path) -> PathBuf {
     fs::create_dir_all(root.join("bin")).unwrap();
     let scripts = [
         ("start.ps1", include_str!("../src/shell/scripts/start.ps1")),
+        ("window.ps1", include_str!("../src/shell/scripts/window.ps1")),
         ("join.ps1", include_str!("../src/shell/scripts/join.ps1")),
         ("marks.ps1", include_str!("../src/shell/scripts/marks.ps1")),
     ];
@@ -134,6 +135,23 @@ fn check(shell: &Path) {
     phone.type_in(b"cd C:\\Windows\r");
     phone.until("/C%3A/Windows\x07");
 
+    // A PowerShell that is started to run something gets no marks, and so no PSReadLine, whose
+    // classes an installer would find. One that stays at a prompt after that gets them.
+    let inner = format!("& '{}' -NoLogo -NoProfile -ExecutionPolicy Bypass", shell.display());
+    let run = format!("-c '. {}; ''mod='' + [bool](Get-Module PSReadLine)'\r", start.display());
+    phone.type_in(format!("{inner} {run}").as_bytes());
+    phone.until("mod=False");
+    phone.until(&format!("\x1b]133;B;aid={session}\x07"));
+    phone.type_in(format!("{inner} -NoExit {run}").as_bytes());
+    phone.until("mod=True");
+    phone.until(&format!("\x1b]133;B;aid={session}\x07"));
+    phone.type_in(b"echo inner\r");
+    phone.until(&format!("\x1b]133;C;cmdline_url=echo%20inner;aid={session}\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session}\x07"));
+    phone.type_in(b"exit\r");
+    phone.until(&format!("\x1b]133;D;0;aid={session}\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session}\x07"));
+
     // A half-typed line makes way for a command from the phone, and comes back after it.
     phone.type_in(b"'ha' + 'lf'");
     std::thread::sleep(Duration::from_secs(1));
@@ -149,6 +167,21 @@ fn check(shell: &Path) {
     // The window ends as the shell in the session does.
     phone.type_in(b"exit 7\r");
     assert_eq!(window.ended(), 7);
+
+    // A window that is opened to run something runs it, also where PowerShell 5.1 is given it without
+    // a switch. (7 takes that for a file.)
+    let command = format!(". {}; 'r' + 'an'", start.display());
+    let before = sessions(&machine);
+    let five = shell.ends_with("powershell.exe");
+    for switch in [Some("-c"), None].into_iter().filter(|switch| switch.is_some() || five) {
+        let mut args = vec!["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass"];
+        args.extend(switch);
+        args.push(&command);
+        let mut window = Terminal::open(&machine.home, shell, &args);
+        window.until("ran");
+        assert_eq!(window.ended(), 0);
+        assert_eq!(sessions(&machine), before);
+    }
 
     // A `kr` that waits for something leaves the prompt after a moment. `cmd` waits for a line.
     let kr = root.join(r"bin\kr.exe");

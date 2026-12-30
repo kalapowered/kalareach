@@ -1,27 +1,33 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 # Written by kr, which replaces this file: changes here are lost.
-# Loaded at the top of the PowerShell profile. It does nothing when kr is gone.
+# Loaded at the top of the PowerShell profile, so also by every PowerShell that an installer or a
+# script starts. Such a one has to be as Windows has it, and quick. So whatever nobody types into
+# stops here, before anything of kr's is loaded, and without a cmdlet, as the first loads a module.
 
-function global:__kr_start {
-    $kr = '@BIN@\kr.exe'
-    if (-not [IO.File]::Exists($kr)) { return }
-    if ($env:Path.Split(';') -notcontains '@BIN@') { $env:Path = '@BIN@;' + $env:Path }
-    # Only a window that somebody types into.
+& {
+    # An editor's own PowerShell, or one that reads from a pipe or writes to one.
     if ($Host.Name -ne 'ConsoleHost' -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
         return
     }
-    # A window that was opened from a session has the variable and isn't one, so kr is asked.
-    if ($env:KR_SESSION) {
-        # With a time limit: a program that hangs must not hold the profile.
-        $ask = New-Object Diagnostics.ProcessStartInfo $kr, 'new --inside'
-        $ask.UseShellExecute = $false
-        try {
-            $asked = [Diagnostics.Process]::Start($ask)
-            if (-not $asked.WaitForExit(1500)) { $asked.Kill(); return }
-        } catch { return }
-        if ($asked.ExitCode -eq 0) { . '@ROOT@\shell\marks.ps1'; return }
+    # Whether it was started to run something, and whether it stays at a prompt after that. A switch
+    # can be cut short: -c, -f, -noni.
+    $runs = $stays = $value = $false
+    $words = [Environment]::GetCommandLineArgs()
+    for ($at = 1; $at -lt $words.Length; $at++) {
+        if ($words[$at] -notmatch '^[-/]') {
+            # What the switch before it is set to, or else what to run.
+            if (-not $value) { $runs = $true; break }
+            $value = $false
+            continue
+        }
+        $name = $words[$at].TrimStart('-', '/')
+        # -Command and -File: all that follows belongs to what is run.
+        if ($name -match '^(c(?!onf|us)|f)') { $runs = $true; break }
+        # -EncodedCommand and -NonInteractive.
+        if ($name -match '^(e$|ec$|en|noni)') { $runs = $true }
+        if ($name -match '^noe') { $stays = $true }
+        $value = $name -notmatch '^(no|sta|mta|login|i$|int)'
     }
-    . '@ROOT@\shell\join.ps1'
+    if ($runs -and -not $stays) { return }
+    . '@ROOT@\shell\window.ps1'
 }
-__kr_start
-Remove-Item function:__kr_start
