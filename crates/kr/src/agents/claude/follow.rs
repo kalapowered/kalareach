@@ -1080,6 +1080,10 @@ impl Follow {
 
     /// So that a phone can open it again after a restart of the computer.
     fn goes_on(&self) {
+        // One that has left may still read its last lines while the next one runs.
+        if !system::alive(self.program.pid) {
+            return;
+        }
         let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
         if let Some(conversation) = self.conversation().filter(|id| id.bytes().all(plain)) {
             let opens = format!("--resume {conversation}");
