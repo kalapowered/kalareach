@@ -9,6 +9,7 @@ struct MachineView: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var phones: [Phone]?
     @State private var phonesFailure: String?
     @State private var renaming = false
@@ -174,6 +175,8 @@ struct MachineView: View {
             .bottomBand()
         }
         .task(id: card.link.isConnected) { await loadPhones() }
+        // A phone may have been added or removed elsewhere while the app was away.
+        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await loadPhones() } } }
         .alert("Add a phone", isPresented: $adding) {
         } message: {
             Text("On \(card.machine.name), type kr pair and point the other phone at the code.")
