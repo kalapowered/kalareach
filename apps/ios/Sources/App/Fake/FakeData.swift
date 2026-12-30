@@ -331,6 +331,17 @@ enum FakeData {
             if let i = cards[0].sessions.firstIndex(where: { $0.id == "claude" }) { cards[0].sessions[i].state = .idle }
         case "edit", "edit-see":
             cards[0].asks = [edit(seeFirst: name == "edit-see")]
+        case "edit-files":
+            // Two files with the line ends of Windows, and a third that goes.
+            var ask = edit(seeFirst: false)
+            let diff = "--- C:\\shop\\total.ts\n+++ C:\\shop\\total.ts\n@@ -4,2 +4,2 @@\n-  return sum;\r\n+  return sum - off;\r\n }\r\n"
+                + "\n--- C:\\shop\\codes.ts\n+++ C:\\shop\\codes.ts\n@@ -0,0 +1,1 @@\n+export const codes = [\"SPRING\"];\r\n"
+                + "\n--- C:\\shop\\old.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-export {};\r\n"
+            ask.what = .permission(
+                title: "Edit files", detail: "C:\\shop\\total.ts\nC:\\shop\\codes.ts\nC:\\shop\\old.ts", why: nil,
+                diff: diff, always: [])
+            ask.changed = "2 lines added, 2 removed, 1 file deleted"
+            cards[0].asks = [ask]
         case "edit-old":
             var ask = edit(seeFirst: false)
             ask.changed = ""

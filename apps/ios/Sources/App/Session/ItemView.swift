@@ -717,7 +717,7 @@ private struct EditedLine: View {
 
             if open {
                 VStack(alignment: .leading, spacing: Space.xs) {
-                    // Above the lines, which are many in a new file: most people want to see the file itself.
+                    if !diff.isEmpty { DiffView(diff: diff, under: file.path) }
                     FileCard(machine: machine, file: file, label: "Open the file")
                     if !diff.isEmpty { DiffView(diff: diff) }
                 }

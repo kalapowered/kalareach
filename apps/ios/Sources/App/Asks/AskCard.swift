@@ -47,8 +47,8 @@ struct AskCard: View {
                         .foregroundStyle(.inkSecond)
                         .accessibilityIdentifier("ask-changed")
                 }
-                let longChange = diff.map(isLong) == true
-                if let diff, !diff.isEmpty { change(diff, long: longChange) }
+                let longChange = diff.map { isLong($0, of: detail) } == true
+                if let diff, !diff.isEmpty { change(diff, of: detail, long: longChange) }
                 // The computer couldn't send all of it, it hides characters, or it is a change that has
                 // to be seen and has nothing to show: no Allow from here.
                 let hidden = open.ask.partlyShown || open.ask.seeFirst && (diff ?? "").isEmpty
@@ -156,16 +156,16 @@ struct AskCard: View {
         }
     }
 
-    private func isLong(_ diff: String) -> Bool {
-        DiffView.isCut(diff, most: Self.changeLines) || changeHeight.map { $0 > changeLimit } ?? true
+    private func isLong(_ diff: String, of detail: String) -> Bool {
+        DiffView.isCut(diff, under: detail, most: Self.changeLines) || changeHeight.map { $0 > changeLimit } ?? true
     }
 
     /// As much of the change as fits. A tap shows all of it.
-    private func change(_ diff: String, long: Bool) -> some View {
+    private func change(_ diff: String, of detail: String, long: Bool) -> some View {
         Button {
             whole = true
         } label: {
-            DiffView(diff: diff, most: Self.changeLines, wraps: true)
+            DiffView(diff: diff, under: detail, most: Self.changeLines, wraps: true)
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { changeHeight = $0 }
                 .frame(height: min(changeHeight ?? changeLimit, changeLimit), alignment: .top)
@@ -265,7 +265,7 @@ private struct WholeAsk: View {
                     if !open.ask.changed.isEmpty {
                         Text(open.ask.changed).font(Type.noteStrong).foregroundStyle(.inkSecond)
                     }
-                    if let diff, !diff.isEmpty { DiffView(diff: diff, most: .max, wraps: true) }
+                    if let diff, !diff.isEmpty { DiffView(diff: diff, under: detail, most: .max, wraps: true) }
                     PermissionAnswer(open: open, always: always, answering: model.answering[open.id], allows: allows)
                         .settled()
                     AnswerFailed(answering: model.answering[open.id])
