@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// Every command: the pinned ones first, in an order the person can drag, then the rest by use. Hidden
-// ones are at the bottom, one tap from coming back.
+// Every command in one list, in the order of the rows above the bar. The pinned ones come first, in an
+// order the person can drag. Hidden ones are at the bottom, one tap from coming back.
 
 import SwiftUI
 
@@ -23,40 +23,16 @@ struct PaletteSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                let pinned = commands.pinned.filter(matches)
-                if !pinned.isEmpty {
-                    Section {
-                        ForEach(pinned, id: \.command.id) { row($0) }
-                            .onMove { from, to in
-                                guard let first = from.first else { return }
-                                commands.movePin(pinned[first].command, to: to > first ? to - 1 : to)
-                            }
-                            .moveDisabled(!find.isEmpty)
-                    } header: {
-                        SectionTitle("Pinned")
+                let shown = commands.shown.filter(matches)
+                Section {
+                    ForEach(shown, id: \.command.id) { entry in
+                        row(entry).moveDisabled(!entry.pinned || !find.isEmpty)
                     }
-                }
-                let rest = commands.shown.filter { !$0.pinned && matches($0) }
-                let own = rest.filter { !$0.command.isAlias && !$0.command.isSkill }
-                if !own.isEmpty {
-                    Section {
-                        ForEach(own, id: \.command.id) { row($0) }
-                    }
-                }
-                let skills = rest.filter(\.command.isSkill)
-                if !skills.isEmpty {
-                    Section {
-                        ForEach(skills, id: \.command.id) { row($0) }
-                    } header: {
-                        SectionTitle("Skills")
-                    }
-                }
-                let aliases = rest.filter(\.command.isAlias)
-                if !aliases.isEmpty {
-                    Section {
-                        ForEach(aliases, id: \.command.id) { row($0) }
-                    } header: {
-                        SectionTitle("Your aliases")
+                    .onMove { from, to in
+                        guard let moved = from.first.map({ shown[$0] }) else { return }
+                        // Only the pinned ones have an order of the person's. Below them is the last place.
+                        let before = shown.prefix(to).filter { $0.pinned && $0 != moved }
+                        commands.movePin(moved.command, to: before.count)
                     }
                 }
                 let hidden = commands.entries.filter { $0.hidden && matches($0) }
@@ -70,12 +46,15 @@ struct PaletteSheet: View {
                                     .buttonStyle(.borderless)
                                     .frame(minHeight: 44)
                             }
+                            .listRowBackground(Color.surface)
                         }
                     } header: {
                         SectionTitle("Hidden")
                     }
                 }
             }
+            // Without the place that a list keeps for a first heading.
+            .contentMargins(.top, Space.xs, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .background(Color.sheet)
             // Why one failed is said here: the conversation's own line is under this sheet.
@@ -108,7 +87,7 @@ struct PaletteSheet: View {
     private func row(_ entry: PaletteEntry) -> some View {
         let command = entry.command
         let sent = commands.onItsWay == command.id
-        return Button {
+        return RowButton {
             switch command.does {
             case .pick: picking = command
             case .fill: commands.run(command)
@@ -127,6 +106,10 @@ struct PaletteSheet: View {
                 if sent {
                     ProgressView().controlSize(.small)
                 } else {
+                    if entry.pinned {
+                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.inkThird)
+                            .accessibilityLabel("Pinned")
+                    }
                     // What it is in the terminal, for people who know it by that.
                     Text(command.hint).font(Type.monoSmall).foregroundStyle(.inkThird)
                     if case .pick = command.does {
@@ -134,8 +117,6 @@ struct PaletteSheet: View {
                     }
                 }
             }
-            .frame(minHeight: 32)
-            .contentShape(Rectangle())
         }
         .disabled(commands.onItsWay != nil)
         .opacity(commands.onItsWay == nil || sent ? 1 : 0.4)
@@ -158,7 +139,7 @@ struct PaletteSheet: View {
     private func choices(_ command: PaletteCommand) -> some View {
         if case .pick(let list, let now) = command.does {
             List(list) { choice in
-                Button {
+                RowButton {
                     commands.run(command, value: choice.id)
                     dismiss()
                 } label: {
@@ -172,13 +153,41 @@ struct PaletteSheet: View {
                         Spacer()
                         if choice.id == now { Image(systemName: "checkmark").foregroundStyle(.sageText) }
                     }
-                    .frame(minHeight: 32)
-                    .contentShape(Rectangle())
                 }
             }
+            .contentMargins(.top, Space.xs, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .background(Color.sheet)
             .navigationTitle(command.name)
+        }
+    }
+}
+
+/// A row that is one button, on the app's own surface. A list shows the touch only on its own grey.
+private struct RowButton<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder let label: Label
+    @State private var pressed = false
+
+    var body: some View {
+        Button(action: action) {
+            label
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .padding(.horizontal, Space.page)
+                .padding(.vertical, 14)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(Told(pressed: $pressed))
+        .alignmentGuide(.listRowSeparatorTrailing) { $0.width - Space.page }
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.surface.overlay(pressed ? Color.fill : .clear))
+    }
+
+    private struct Told: ButtonStyle {
+        @Binding var pressed: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.onChange(of: configuration.isPressed) { _, now in pressed = now }
         }
     }
 }
