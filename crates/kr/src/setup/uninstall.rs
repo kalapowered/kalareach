@@ -149,12 +149,14 @@ fn remove_each() -> bool {
     let made = traces::read();
     let root = paths::root();
     let program = paths::program_root();
-    if is_ours(&root)
-        && let Err(error) = remove_ours(&root)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        println!("Couldn't remove {}: {error}", root.display());
-        clean = false;
+    if is_ours(&root) {
+        match remove_ours(&root) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                println!("Couldn't remove {}: {error}", root.display());
+                clean = false;
+            }
+            _ => say_what_stays(),
+        }
     }
     // Windows has the program in a folder of its own, under our name.
     if program != root
@@ -206,11 +208,53 @@ fn remove_ours(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// On a network drive some folders can't go before what runs from them has ended, and that is also
+/// this program itself.
+fn say_what_stays() {
+    let stay: Vec<String> = [paths::run(), paths::versions()]
+        .iter()
+        .filter(|folder| folder.exists())
+        .map(|folder| folder.display().to_string())
+        .collect();
+    if cfg!(unix) && !stay.is_empty() {
+        println!("Once your terminals are closed, delete {}.", stay.join(" and "));
+    }
+}
+
+#[cfg(windows)]
 fn remove_tree(folder: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    return std::fs::remove_dir_all(folder);
-    #[cfg(windows)]
     super::windows::remove_tree(folder)
+}
+
+/// Removes a folder with all that can go. On a network drive what still runs, as in an open terminal,
+/// can't: it stays under a name that starts with ".nfs" until it ends.
+#[cfg(unix)]
+fn remove_tree(folder: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind::{DirectoryNotEmpty, NotFound, ResourceBusy};
+    use std::os::unix::ffi::OsStrExt;
+    match std::fs::remove_dir_all(folder) {
+        Err(error) if matches!(error.kind(), DirectoryNotEmpty | ResourceBusy) => {}
+        done => return done,
+    }
+    let mut kept = false;
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_name().as_bytes().starts_with(b".nfs") {
+            kept = true;
+            continue;
+        }
+        let removed = match entry.file_type()?.is_dir() {
+            true => remove_tree(&path),
+            false => std::fs::remove_file(&path),
+        };
+        match removed {
+            // A session that just ended has taken its files along.
+            Err(error) if error.kind() != NotFound => return Err(error),
+            _ => kept |= path.exists(),
+        }
+    }
+    if kept { Ok(()) } else { std::fs::remove_dir(folder) }
 }
 
 /// Waits a moment until no main process holds its lock.

@@ -130,11 +130,7 @@ pub fn sync_folder(folder: &Path) {
 
 /// Says that this process runs from its version, for as long as it lives.
 pub fn mark_in_use() {
-    let Ok(file) =
-        File::options().create(true).truncate(false).write(true).open(folder(VERSION).join(IN_USE))
-    else {
-        return;
-    };
+    let Ok(file) = crate::system::lock_file(&folder(VERSION).join(IN_USE)) else { return };
     if file.lock_shared().is_ok() {
         std::mem::forget(file);
     }

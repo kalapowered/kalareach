@@ -730,3 +730,66 @@ fn fish_gives_no_pushary_and_keeps_its_prompt_without_kr() {
     a_slow_answer(&home, shell);
     some_windows_are_left_alone(&home, shell);
 }
+
+/// Files as an NFSv4 drive has them. An exclusive lock goes only on one opened for writing and a
+/// shared one only on one opened for reading, and what still runs can't be removed: the system gives
+/// it a name that starts with ".nfs". Folders are locked on this computer alone.
+const NFS4: &str = r#"
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+int flock(int file, int how) {
+    struct stat what;
+    int mode = fcntl(file, F_GETFL) & O_ACCMODE;
+    int refused = (how & LOCK_EX) && mode == O_RDONLY || (how & LOCK_SH) && mode == O_WRONLY;
+    if (refused && fstat(file, &what) == 0 && S_ISREG(what.st_mode)) {
+        errno = EBADF;
+        return -1;
+    }
+    return syscall(SYS_flock, file, how);
+}
+int unlinkat(int folder, const char *path, int flags) {
+    const char *name = strrchr(path, '/');
+    if (strncmp(name ? name + 1 : path, ".nfs", 4) == 0) {
+        errno = EBUSY;
+        return -1;
+    }
+    return syscall(SYS_unlinkat, folder, path, flags);
+}
+"#;
+
+#[test]
+fn kr_stops_and_goes_on_a_network_drive_too() {
+    let home = Home::new("/bin/bash");
+    let (source, library) = (home.0.join("nfs4.c"), home.0.join("nfs4.so"));
+    fs::write(&source, NFS4).unwrap();
+    let mut cc = Command::new("cc");
+    cc.args(["-w", "-shared", "-fPIC", "-o"]).arg(&library).arg(&source);
+    assert!(cc.status().unwrap().success());
+    let kr = |args: &[&str]| {
+        let mut kr = home.command(env!("CARGO_BIN_EXE_kr"), "/bin/bash");
+        let ran = kr.args(args).env("LD_PRELOAD", &library).output().unwrap();
+        let words = String::from_utf8_lossy(&ran.stdout) + String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{args:?}: {words}");
+        words.into_owned()
+    };
+    assert!(kr(&["stop"]).contains("KalaReach is off"));
+    assert!(kr(&["start"]).contains("KalaReach is on"));
+
+    // What a terminal that is still open runs.
+    let used = home.0.join(".kalareach/versions/before");
+    fs::create_dir_all(&used).unwrap();
+    fs::write(used.join(".nfs0001"), "").unwrap();
+    let words = kr(&["uninstall", "--yes"]);
+    assert!(words.contains("Once your terminals are closed, delete"), "{words}");
+    let names = |folder: &Path| -> Vec<String> {
+        let names = fs::read_dir(folder).unwrap().flatten();
+        names.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+    };
+    assert_eq!(names(&home.0.join(".kalareach")), ["versions"]);
+    assert_eq!(names(&home.0.join(".kalareach/versions")), ["before"]);
+}
