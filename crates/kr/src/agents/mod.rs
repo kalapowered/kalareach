@@ -19,6 +19,7 @@ pub mod codex;
 mod looks;
 pub mod made;
 pub mod opencode;
+mod runs;
 pub mod screen;
 mod shell;
 pub(crate) mod terminal_card;

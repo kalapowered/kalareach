@@ -1123,12 +1123,12 @@ mod tests {
             "--- plot.py\n+++ plot.py\n@@ -1 +1 @@\n-savefig('chart.png')\n+savefig('bars.png')";
         let files = json!({ "files": [{ "file": "/w/plot.py", "patch": patch }] });
         name_files(&mut turn, "edit", &Value::Null, &files, at);
-        let shell = json!({ "command": "x ../plot.py a.pdf", "workdir": "out" });
+        let shell = json!({ "command": "python3 ../plot.py a.pdf", "workdir": "out" });
         name_files(&mut turn, "shell", &shell, &Value::Null, at);
         let mut named = made::in_command("chart.png", Path::new("/w"), at, &[]);
         named.extend(made::in_command("bars.png", Path::new("/w"), at, &[]));
         named.extend(made::in_command(
-            "plot.py a.pdf",
+            "python3 plot.py a.pdf",
             Path::new("/w/out"),
             at,
             &["/w/plot.py".into()],

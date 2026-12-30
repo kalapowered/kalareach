@@ -4,6 +4,7 @@
 //! phone. What an edit tool wrote shows as an edit already. Keys and `.env` files stay on the
 //! computer.
 
+use crate::agents::runs;
 use crate::hub::Cx;
 use crate::really::away;
 use crate::system;
@@ -35,11 +36,6 @@ const WANTED: &[&str] = &[
 
 /// The longest script that is read for the names in it.
 const SCRIPT: u64 = 256 * 1024;
-/// Files that are read and not run. Such a list can name what another program is fetching.
-const LISTS: &[&str] = &[
-    "txt", "log", "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml", "lock",
-    "list",
-];
 
 /// Endings of files that hold keys or settings with keys.
 const SECRET: &[&str] =
@@ -59,8 +55,8 @@ pub struct Turn {
     pub reply: String,
     /// What its commands name, and what it wrote with an edit tool.
     pub named: Vec<Named>,
-    /// The files that the conversation shows already, by their edits and pictures. A command names
-    /// the scripts among them, so an edit is noted before the command that comes after it.
+    /// The files that the conversation shows already, by their edits and pictures. A command runs
+    /// scripts among them, so an edit is noted before the command that comes after it.
     pub shown: Vec<PathBuf>,
 }
 
@@ -78,21 +74,16 @@ pub struct Named {
     script: bool,
 }
 
-/// The names in a command that begins `at` in `folder`, and the scripts that it names among those
-/// that the turn has `edited`.
+/// The names in a command that begins `at` in `folder`, and the scripts that it runs among those
+/// that the turn has `edited`. One that it only reads or commits may be at work in another window.
 pub fn in_command(command: &str, folder: &Path, at: SystemTime, edited: &[PathBuf]) -> Vec<Named> {
     let named = |name: &str, script: bool| {
         let (name, folder) = (name.to_owned(), folder.to_owned());
         Named { name, folder, at, script }
     };
-    let runs = |path: &&PathBuf| {
-        let mut words = pieces(command).map(|word| Path::new(word).file_name());
-        let ending = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-        extension(path).is_none()
-            && !LISTS.contains(&ending.as_str())
-            && path.file_name().is_some_and(|name| words.any(|word| word == Some(name)))
-    };
-    let scripts = edited.iter().filter(runs).map(|path| named(&path.to_string_lossy(), true));
+    let ran = if edited.is_empty() { Vec::new() } else { runs::scripts(command) };
+    let scripts = edited.iter().filter(|path| runs::is_one(&ran, path));
+    let scripts = scripts.map(|path| named(&path.to_string_lossy(), true));
     wanted(command).map(|name| named(name, false)).chain(scripts).collect()
 }
 
@@ -205,16 +196,13 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// What may name a file of a wanted kind.
+/// What may name a file of a wanted kind: single words, then what stands in quotes, which may have
+/// spaces.
 fn wanted(text: &str) -> impl Iterator<Item = &str> {
-    pieces(text).filter(|name| extension(Path::new(name)).is_some())
-}
-
-/// Single words, then what stands in quotes, which may have spaces.
-fn pieces(text: &str) -> impl Iterator<Item = &str> {
     let quoted = text.lines().flat_map(|line| line.split(['"', '\'', '`']).skip(1));
     // In `python3 -c "save(\"chart.png\")"` a name ends before the backslash of its quote.
-    words(text).chain(quoted).map(|name| name.trim_end_matches('\\'))
+    let names = words(text).chain(quoted).map(|name| name.trim_end_matches('\\'));
+    names.filter(|name| extension(Path::new(name)).is_some())
 }
 
 /// Where a name points, from `folder`. A web address points nowhere here.
@@ -454,8 +442,8 @@ mod tests {
             std::fs::write(folder.join(file), "x").expect("a file");
         }
         let run = |command: &str, at| in_command(command, &folder, at, &turn.shown);
-        let early = run("ls; cat fetch.txt", turn.since);
-        let late = run("python3 plot.py fetch.py", SystemTime::now() + STEP * 2);
+        let early = run("git add fetch.py fetch.txt && cat fetch.py plot.py", turn.since);
+        let late = run("python3 plot.py", SystemTime::now() + STEP * 2);
         let now = run("cd . && python3 ./plot.py", turn.since);
         for (named, files) in [(early, &[][..]), (late, &[]), (now, &["chart.png"])] {
             turn.named = named;

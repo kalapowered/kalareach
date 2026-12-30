@@ -1374,7 +1374,7 @@ mod tests {
         let mut named = made::in_command("chart.png", Path::new("/w"), at, &[]);
         named.extend(made::in_command("bars.png", Path::new("/w"), at, &[]));
         named.extend(made::in_command(
-            "plot.py a.pdf",
+            "python3 plot.py a.pdf",
             Path::new("/w/out"),
             at,
             &["/w/plot.py".into()],
