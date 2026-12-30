@@ -1230,6 +1230,47 @@ async fn a_phone_follows_a_real_shell() {
     machine.sessions.push(third);
 }
 
+/// A tmux server of a test's own, ended with the test. It is found by the path of its socket.
+struct Tmux(String);
+
+impl Tmux {
+    /// What it says of the window in front, in tmux's format.
+    fn says(&self, format: &str) -> String {
+        let shows = ["-S", &self.0, "display-message", "-p", format];
+        let out = std::process::Command::new("tmux").args(shows).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+}
+
+impl Drop for Tmux {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("tmux").args(["-S", &self.0, "kill-server"]).output();
+    }
+}
+
+/// The next pane comes alone, at the full width of a phone's screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn tmux_goes_to_the_next_pane_and_shows_it_alone() {
+    if std::process::Command::new("tmux").arg("-V").output().is_err() {
+        return;
+    }
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    let tmux = Tmux(machine.home.join("tmux").display().to_string());
+    shell.start_program(&format!("tmux -S {} -f /dev/null new-session", tmux.0)).await;
+    let window = || tmux.says("#{window_panes} #{pane_index} #{window_zoomed_flag}");
+    let becomes = |wanted: &'static str| wait(wanted, move || (window() == wanted).then_some(()));
+    shell.button("tmux/split", None).await;
+    becomes("2 1 0").await;
+    shell.button("tmux/zoom", None).await;
+    becomes("2 1 1").await;
+    shell.button("tmux/pane", None).await;
+    becomes("2 0 1").await;
+    shell.button("tmux/pane", None).await;
+    becomes("2 1 1").await;
+}
+
 /// The pico of this system, which a Mac calls nano. On Linux it comes with Alpine, or `KR_PICO` says
 /// where it is.
 fn pico() -> Option<PathBuf> {

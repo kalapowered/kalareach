@@ -6,6 +6,13 @@ order = 39
 start = '{command} new-session -A -s main'
 quit = '<ctrl+b>d'
 
+# A phone is narrow: one pane at its full width reads best.
+[[button]]
+id = 'zoom'
+name = 'Zoom pane'
+hint = '^B z'
+keys = '<ctrl+b>z'
+
 [[button]]
 id = 'new-window'
 name = 'New window'
@@ -43,11 +50,12 @@ name = 'Split top and bottom'
 hint = '^B "'
 keys = '<ctrl+b>"'
 
+# tmux shows all panes again when another is chosen, so the zoom follows it.
 [[button]]
 id = 'pane'
 name = 'Next pane'
-hint = '^B o'
-keys = '<ctrl+b>o'
+hint = '^B o ^B z'
+keys = '<ctrl+b>o<pause><ctrl+b>z'
 
 [[button]]
 id = 'scroll'
