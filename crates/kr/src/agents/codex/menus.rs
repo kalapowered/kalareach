@@ -152,11 +152,11 @@ const READING: [&str; 2] = ["T R A N S C R I P T", "D I F F"];
 /// box, and may answer to Enter. `cursor` is the row of the cursor, where it shows.
 pub fn takes_words(rows: &[String], cursor: Option<usize>) -> bool {
     // A box that asks for a name or a goal says how to leave it. In vim's other modes letters
-    // are commands.
+    // are commands: the mode stands apart, so that such a word in a title is not it.
     let dialog = |row: &String| {
-        row.contains("esc back")
-            || row.contains("esc normal mode")
-            || row.split_whitespace().any(|word| word == "NORMAL" || word == "REPLACE")
+        let apart = format!("  {}", row.trim());
+        ["esc back", "esc normal mode"].iter().any(|how| row.contains(how))
+            || ["  NORMAL", "  REPLACE"].iter().any(|mode| apart.contains(mode))
     };
     let Some(cursor) = cursor else { return false };
     // What is written in the box may say anything: only what stands above and below it counts.
@@ -458,6 +458,12 @@ mod tests {
             let cursor = screen.iter().position(|row| row.starts_with('›')).unwrap_or(0);
             assert!(!takes_words(&screen, Some(cursor)), "{dialog}");
         }
+        // vim's mode, with the placeholder of an empty box, and a title that only has the word.
+        for footer in ["  NORMAL · ? for shortcuts", "  gpt-6 · ~/work      NORMAL | Plan"] {
+            let screen = rows(&format!("› Ask Codex to do anything\n\n{footer}"));
+            assert!(!takes_words(&screen, Some(0)), "{footer}");
+        }
+        assert!(takes_words(&rows("› \n\n  gpt-6 · ~/work · add REPLACE INTO"), Some(0)));
         assert!(is_up(&composer, Some(2)));
         // The box of its start, and then the same with a menu that has a middle dot.
         assert!(!is_up(
