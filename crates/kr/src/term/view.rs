@@ -289,6 +289,13 @@ impl View {
                             self.prompt_end = None;
                         }
                         Mark::Ready { .. } => {
+                            // The person's own settings may have left out bash's marks for the end
+                            // of a command and for a new prompt.
+                            if shell.ps1 && self.extra.running {
+                                self.extra.running = false;
+                                self.prompt_end = None;
+                                mark(Mark::Prompt);
+                            }
                             let (row, cells, shown) = self.around_cursor();
                             // Without a new prompt, bash draws the same one again, also in front of
                             // what is typed there.

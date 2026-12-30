@@ -3,7 +3,7 @@
 # shell is in (OSC 7), so that the phone can follow. Nothing that you see changes.
 
 (( ${+__kr_marks} )) && return 0
-typeset -g __kr_marks=1 __kr_ran=0 __kr_pwd= __kr_esc_was= __kr_going= __kr_spelt=
+typeset -g __kr_marks=1 __kr_ran=0 __kr_pwd= __kr_esc_was= __kr_going= __kr_put= __kr_spelt=
 # A shell started inside this one finds it set, and hands nothing over as the session's own.
 [[ ${KR_SHELL-} == $KR_SESSION:* ]] || export KR_SHELL=$KR_SESSION:$$
 typeset -ga __kr_kept=()
@@ -82,8 +82,21 @@ __kr_preexec() {
 __kr_line_ready() {
   # zsh has drawn by now what stands there already, such as a line that was put aside.
   local typed=$PREBUFFER$BUFFER
+  # What was put aside is back. Where more is to be read already, such as the second line of what a
+  # phone sent, that would be added to it: so it comes back at the prompt after this one.
+  if [[ -n $__kr_put && -n $BUFFER ]]; then
+    if (( PENDING )); then
+      zle .push-line -n 1
+    else
+      typeset -g __kr_put=
+    fi
+  fi
   print -n "\e]133;B;aid=$KR_SESSION;aside=1${typed:+;typed=1}\a" >$TTY
-  [[ -z $__kr_going ]] || __kr_gone
+  if [[ -n $__kr_going ]]; then
+    typeset -g __kr_going=
+    # Not where something else put a line there, as `print -z` does. kr asks once more.
+    [[ -n $BUFFER ]] || __kr_gone
+  fi
 }
 
 # kr's own claude and codex come first, so that they are connected however they are started.
@@ -105,6 +118,7 @@ __kr_aside() {
     REGION_ACTIVE=0
     # Where a line goes on, this ends here, and the line is aside at the prompt that zsh draws then.
     zle .push-input -n 1 || { __kr_going=; return 1 }
+    typeset -g __kr_put=1
   fi
   __kr_gone
 }
@@ -113,7 +127,7 @@ __kr_aside() {
 __kr_gone() {
   typeset -g __kr_going=
   if [[ -z $__kr_spelt && ( -o correct || -o correct_all ) ]]; then
-    typeset -g __kr_spelt=1 __kr_words=${CORRECT_IGNORE-} __kr_files=${CORRECT_IGNORE_FILE-}
+    typeset -g __kr_spelt=${+CORRECT_IGNORE}${+CORRECT_IGNORE_FILE} __kr_words=${CORRECT_IGNORE-} __kr_files=${CORRECT_IGNORE_FILE-}
     typeset -g CORRECT_IGNORE='*' CORRECT_IGNORE_FILE='*'
   fi
   print -n "\e]133;S;aid=$KR_SESSION\a" >$TTY
@@ -122,9 +136,11 @@ __kr_gone() {
 # Before what was typed runs, which may set these itself.
 __kr_spells() {
   [[ -n $__kr_spelt ]] || return 0
-  typeset -g __kr_spelt= CORRECT_IGNORE=$__kr_words CORRECT_IGNORE_FILE=$__kr_files
-  [[ -n $__kr_words ]] || unset CORRECT_IGNORE
-  [[ -n $__kr_files ]] || unset CORRECT_IGNORE_FILE
+  typeset -g CORRECT_IGNORE=$__kr_words CORRECT_IGNORE_FILE=$__kr_files
+  # Which of the two there were.
+  [[ $__kr_spelt == 1* ]] || unset CORRECT_IGNORE
+  [[ $__kr_spelt == *1 ]] || unset CORRECT_IGNORE_FILE
+  typeset -g __kr_spelt=
 }
 
 # With the usual keys, a lone Esc waits for the key after it. When that is the phone's, its first byte

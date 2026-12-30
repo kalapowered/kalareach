@@ -122,7 +122,8 @@ if not set -q __kr_marks
     # That one is typed letter by letter, so vi keys must not be left where letters are commands. kr
     # types it only once this has said that nothing else stands there.
     function __kr_aside
-        set -l line (commandline | string collect)
+        # Its lines one by one, as fish drops the last of the new lines at the end of a text.
+        set -l line (commandline)
         if test -n "$line"
             set -g __kr_saved $line
             set -g __kr_cursor (commandline -C)

@@ -48,8 +48,10 @@ pub struct Shell {
     told: String,
     /// The shell prints our marks, so it can be asked to put a half typed line aside.
     marked: bool,
-    /// It answers that with a mark.
-    asides: bool,
+    /// It answers that with a mark. Once it is known.
+    asides: Option<bool>,
+    /// It shows that a line goes on, and can't put aside what it has of that.
+    goes_on: bool,
     /// Lines that wait for that mark.
     asking: Option<typing::Asking>,
     /// The shell is cmd, which reads quotes and folders in its own way. Once it is known.
@@ -89,7 +91,8 @@ pub struct Shell {
 #[serde(default)]
 struct Stash {
     marked: bool,
-    asides: bool,
+    asides: Option<bool>,
+    goes_on: bool,
     ready: bool,
     folder: String,
     told: String,
@@ -218,6 +221,7 @@ impl Shell {
             let before = &bytes[next..place(marked.from).max(next)];
             match &marked.mark {
                 Mark::Started { line } => {
+                    self.goes_on = false;
                     (self.unrun, self.between, self.ready) = (None, false, false);
                     self.not_typed(typing::STARTED);
                     self.waiting.prompted = None;
@@ -242,7 +246,7 @@ impl Shell {
                 }
                 Mark::Prompt => {
                     self.add(cx, before, cols);
-                    self.between = false;
+                    (self.between, self.goes_on) = (false, false);
                     // A line that the shell couldn't read runs nothing, so there is no item of it.
                     // What the shell said about it is all there is to show.
                     if let Some(line) = self.unrun.take()
@@ -266,7 +270,12 @@ impl Shell {
                     cx.commands(self.palette(cx));
                 }
                 Mark::Ready { asides } => {
-                    (self.marked, self.ready, self.asides) = (true, true, *asides);
+                    (self.marked, self.ready, self.asides) = (true, true, Some(*asides));
+                    self.goes_on = false;
+                    continue;
+                }
+                Mark::GoesOn => {
+                    self.goes_on = self.run.is_none();
                     continue;
                 }
                 Mark::Aside => {
@@ -571,8 +580,8 @@ impl Shell {
         if unnamed(text, files) {
             return answer(cx, done, agents::no(Why::Unsupported, NAME_THE_FILE));
         }
-        let of = Of::Phone(done);
-        self.say_line(cx, Typing { text: text.to_owned(), files: files.to_vec(), of }).await;
+        let (text, files) = (text.to_owned(), files.to_vec());
+        self.say_line(cx, Typing { text, files, of: Of::Phone(done), own: false }).await;
     }
 
     /// Types it at the prompt, or has it wait for the next one.
@@ -586,10 +595,10 @@ impl Shell {
             Some(before) => !before.more,
             // It draws the prompt. One that an earlier version set up may not have told of that:
             // see `asides`.
-            None => self.between || self.asides && !self.ready,
+            None => self.between || self.asides != Some(false) && !self.ready && !self.goes_on,
         };
         match line {
-            Typing { text, files, of: Of::Phone(done) } if early => {
+            Typing { text, files, of: Of::Phone(done), .. } if early => {
                 self.say_later(cx, None, &text, &files, done);
             }
             line => self.type_at_prompt(cx, line).await,
@@ -604,11 +613,8 @@ impl Shell {
         if self.stuck() {
             return answer(cx, done, agents::no(Why::NotNow, STUCK));
         }
-        // A button's command is a line of its own, and no rest of one that goes on.
-        if self.unrun.take_if(|line| line.more).is_some() {
-            self.ready = true;
-        }
-        self.say(cx, line, &[], done).await;
+        let (text, of) = (line.to_owned(), Of::Phone(done));
+        self.say_line(cx, Typing { text, files: Vec::new(), of, own: true }).await;
     }
 
     pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
@@ -727,6 +733,7 @@ impl Shell {
         serde_json::to_vec(&Stash {
             marked: self.marked,
             asides: self.asides,
+            goes_on: self.goes_on,
             ready: self.ready,
             folder: self.folder.clone(),
             told: self.told.clone(),
@@ -742,7 +749,13 @@ impl Shell {
 
     pub fn restore(&mut self, cx: &Cx, blob: &[u8]) {
         let Ok(stash) = serde_json::from_slice::<Stash>(blob) else { return };
-        (self.marked, self.asides, self.ready) = (stash.marked, stash.asides, stash.ready);
+        (self.marked, self.goes_on, self.ready) = (stash.marked, stash.goes_on, stash.ready);
+        // An earlier version said nothing of it. See `type_at_prompt`.
+        self.asides = Some(stash.asides.unwrap_or_default());
+        if self.marked && !self.ready {
+            // What it waited for may have come and gone, so it is asked in a moment.
+            self.waiting.prompted = Some(Instant::now());
+        }
         self.folder = stash.folder;
         self.told = stash.told;
         self.seen = stash.seen;

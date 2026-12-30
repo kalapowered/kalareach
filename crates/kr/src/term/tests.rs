@@ -444,6 +444,31 @@ fn knows_whether_something_stands_at_the_prompt() {
     }
 }
 
+/// What bash prints with its PS1 and its PS2.
+#[test]
+fn bash_says_where_a_line_goes_on_and_where_a_command_is_over() {
+    let marks = |view: &mut View, bytes: &str| -> Vec<Mark> {
+        view.output(bytes.as_bytes()).into_iter().map(|marked| marked.mark).collect()
+    };
+    let mut view = View::new(SIZE, 0, "here");
+    let ready = || Mark::Ready { asides: true };
+    let first = "\x1b]133;A;aid=here\x07$ \x1b]133;B;aid=here;aside=1;ps1=1\x07";
+    assert_eq!(marks(&mut view, first), [Mark::Prompt, ready()]);
+    assert_eq!(marks(&mut view, "echo \\\r\n\x1b]133;P;k=s;aid=here\x07> "), [Mark::GoesOn]);
+    // bash 3.2 may show PS1 there.
+    let again = "\r\n$ \x1b]133;B;aid=here;aside=1;ps1=1;more=1\x07";
+    assert_eq!(marks(&mut view, again), [Mark::GoesOn]);
+    // Where somebody's PROMPT_COMMAND has lost ours, PS1 is all that comes after a command.
+    let started = Mark::Started { line: Some("ls".into()) };
+    assert_eq!(marks(&mut view, "\r\n\x1b]133;C;cmdline_url=ls;aid=here\x07"), [started]);
+    // A shell in this one that was handed PS1.
+    let inner = "$ \x1b]133;B;aid=here;aside=1;ps1=\x07";
+    assert_eq!(marks(&mut view, inner), [ready()]);
+    let bare = "\r\n$ \x1b]133;B;aid=here;aside=1;ps1=1\x07";
+    assert_eq!(marks(&mut view, bare), [Mark::Prompt, ready()]);
+    assert_eq!(marks(&mut view, bare), [ready()]);
+}
+
 #[test]
 fn names_that_hide_keys_are_refused() {
     let mut view = View::new(SIZE, 0, "here");

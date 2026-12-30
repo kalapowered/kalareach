@@ -40,6 +40,8 @@ pub(super) struct Typing {
     pub text: String,
     pub files: Vec<String>,
     pub of: Of,
+    /// A button's line, which is no rest of one that goes on.
+    pub own: bool,
 }
 
 /// A line that waits for the shell's word that nothing else stands at its prompt.
@@ -62,14 +64,17 @@ impl Shell {
             return;
         }
         // What is said after a line that waits for more is the rest of it.
-        if self.unrun.is_some() {
+        if self.unrun.is_some() && !line.own {
             return self.type_line(cx, line, b"").await;
+        }
+        if self.goes_on {
+            return give_back(cx, line, agents::no(Why::NotNow, IN_THE_WAY));
         }
         let key = set_aside(&self.reads());
         // A program that the shell runs to pick something has no such key. And a shell that an
         // earlier version set up doesn't answer it: remove `asides` once none of those is open.
         let shell = |pid| system::program(pid).is_some_and(|it| system::is_shell(&it.name));
-        if !self.asides || !cx.program().is_none_or(shell) {
+        if self.asides == Some(false) || !cx.program().is_none_or(shell) {
             return self.type_line(cx, line, &key).await;
         }
         let since = Instant::now();
@@ -121,6 +126,10 @@ impl Shell {
         };
         let Some(Asking { cx, line, behind, .. }) = self.asking.take() else { return };
         if said == Got::Done {
+            if line.own {
+                // The line that waited for more has made way.
+                self.unrun = None;
+            }
             self.type_line(&cx, line, b"").await;
             for line in behind {
                 self.say_line(&cx, line).await;
@@ -128,10 +137,7 @@ impl Shell {
             return;
         }
         for line in [line].into_iter().chain(behind) {
-            match line.of {
-                Of::Phone(done) => answer(&cx, done, said.clone()),
-                Of::Row(id) => keep(&cx, &id),
-            }
+            give_back(&cx, line, said.clone());
         }
     }
 
@@ -179,6 +185,14 @@ impl Shell {
                 }
             }
         }
+    }
+}
+
+/// Says why a line wasn't typed.
+fn give_back(cx: &Cx, line: Typing, why: Got) {
+    match line.of {
+        Of::Phone(done) => answer(cx, done, why),
+        Of::Row(id) => keep(cx, &id),
     }
 }
 

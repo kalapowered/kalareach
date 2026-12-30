@@ -285,7 +285,7 @@ impl Shell {
         let Some(message) = cx.waiting(&id) else { return };
         let Line { id, text, files } = line(id, &message);
         // As any line at the prompt: what reads there is the shell that drew it.
-        self.type_at_prompt(cx, Typing { text, files, of: Of::Row(id) }).await;
+        self.type_at_prompt(cx, Typing { text, files, of: Of::Row(id), own: false }).await;
     }
 
     /// Gives the line that is being offered its row, if it has none yet.

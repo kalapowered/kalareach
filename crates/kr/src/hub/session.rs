@@ -1070,6 +1070,7 @@ impl Task {
                 }
                 Mark::OutputOver
                 | Mark::Aside
+                | Mark::GoesOn
                 | Mark::Title(_)
                 | Mark::Bell
                 | Mark::FullScreen(_)

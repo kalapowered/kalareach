@@ -17,6 +17,9 @@ pub enum Mark {
     Ready {
         asides: bool,
     },
+    /// The shell waits for the rest of a line, and can't put aside what it has of it (OSC 133 P with
+    /// `k=s`, or B with `more=1`).
+    GoesOn,
     /// The shell has put aside what stood at its prompt, for a line from a phone (OSC 133 S).
     Aside,
     /// A command starts, with its line if the shell gave it (OSC 133 C).
@@ -66,6 +69,8 @@ pub struct ShellMark<'a> {
     pub again: bool,
     /// This shell marks its prompts and nothing of its commands, as cmd.
     pub silent: bool,
+    /// This is a part of bash's PS1, which it shows only once the command before has ended.
+    pub ps1: bool,
     /// Something stands at the prompt already.
     pub typed: bool,
 }
@@ -79,6 +84,8 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
     let mut silent = false;
     let mut asides = false;
     let mut typed = false;
+    let mut ps1 = false;
+    let mut more = false;
     let mut line = None;
     let mut exit = None;
     for (i, part) in parts.enumerate() {
@@ -88,6 +95,9 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
             Some(("said", _)) => silent = true,
             Some(("aside", _)) => asides = true,
             Some(("typed", _)) => typed = true,
+            Some(("ps1", value)) => ps1 = value == "1",
+            Some(("more", _)) => more = true,
+            Some(("k", kind)) => more = kind.starts_with('s'),
             // What a shell ran may be typed again from a phone, so no key may hide in it.
             Some(("cmdline_url", value)) => {
                 line = Some(percent(value)).filter(|line| !hides_keys(line, &['\n', '\t']));
@@ -99,14 +109,15 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
     }
     let mark = match letter {
         "A" => Mark::Prompt,
-        "B" => Mark::Ready { asides },
+        "B" if !more => Mark::Ready { asides },
+        "B" | "P" if more => Mark::GoesOn,
         "S" => Mark::Aside,
         "C" => Mark::Started { line },
         "D" => Mark::Ended { exit },
         "E" => Mark::OutputOver,
         _ => return None,
     };
-    Some(ShellMark { mark, aid, again, silent, typed })
+    Some(ShellMark { mark, aid, again, silent, ps1, typed })
 }
 
 /// `7;file://host/Users/me/My%20Things`

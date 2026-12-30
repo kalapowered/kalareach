@@ -2081,19 +2081,40 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
         *shell.phone.refused.lock().unwrap() = None;
     };
     if shell.name == "bash" {
-        // Where a line goes on, bash can't put its start aside.
-        terminal.type_in(b"echo goes \\\r".to_vec());
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        refuses("echo second").await;
-        terminal.type_in(b"on\r".to_vec());
-        assert_eq!(shell.done("echo goes on").await.output.trim(), "goes on");
-        shell.back().await;
+        // Where a line goes on, bash can't put its start aside, and what stands there stays. The
+        // same behind a key that runs a function, after which bash 3.2 shows the usual prompt there.
+        for (key, word) in [("", "goes"), ("\x1b[0n", "runs")] {
+            terminal.type_in(format!("{key}echo {word} \\\r").into_bytes());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            terminal.type_in(b"o".to_vec());
+            refuses("echo second").await;
+            terminal.type_in(b"n\r".to_vec());
+            let done = shell.done(&format!("echo {word} on")).await;
+            assert_eq!(done.output.trim(), format!("{word} on"));
+            shell.back().await;
+        }
     }
     if shell.name != "fish" {
         // A line that comes before a slow prompt is there waits for it.
         shell.run(r#"[ -z "$ZSH_VERSION" ] || setopt promptsubst; PS1='$(sleep 3)$ '"#).await;
         assert_eq!(shell.run("echo early").await.output.trim(), "early");
         shell.run("PS1='$ '").await;
+    }
+
+    if shell.name == "zsh" {
+        // What comes behind a loop that the shell runs itself isn't added to the desk's line.
+        terminal.type_in(b"echo desk-".to_vec());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.say("t=$((SECONDS+3)); while [ $SECONDS -lt $t ]; do :; done", Vec::new());
+        let works = || matches!(shell.now().state, SessionState::Working { .. }).then_some(());
+        wait("the loop runs", works).await;
+        shell.say("echo phone", Vec::new());
+        assert_eq!(shell.done("echo phone").await.output.trim(), "phone");
+        shell.back().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        terminal.type_in(b"line\r".to_vec());
+        assert_eq!(shell.done("echo desk-line").await.output.trim(), "desk-line");
+        shell.back().await;
     }
 
     let nothing = match shell.name.as_str() {
@@ -2176,7 +2197,7 @@ async fn bash_with_settings_of_its_own() {
     start_files(&machine.home);
     let start_file = machine.home.join(".bashrc");
     let mut lines = std::fs::read_to_string(&start_file).unwrap();
-    lines.push_str("HISTCONTROL=ignoreboth\nPROMPT_COMMAND='history -a'\n");
+    lines.push_str("HISTCONTROL=ignoreboth\nPROMPT_COMMAND='history -a 2>/dev/null'\n");
     std::fs::write(&start_file, lines).unwrap();
     let (shell, _talk, _watch) = start(&mut machine).await;
     shell.prompt().await;

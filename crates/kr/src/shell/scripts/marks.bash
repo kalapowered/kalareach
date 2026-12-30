@@ -8,8 +8,8 @@
 [[ ${KR_SHELL-} == "$KR_SESSION":* ]] || export KR_SHELL=$KR_SESSION:$$
 __kr_marks=1 __kr_installed= __kr_ran=0 __kr_waiting= __kr_saved= __kr_point=0 __kr_pwd=
 __kr_number= __kr_line= __kr_history=
-__kr_c=('' '')
-__kr_new= __kr_booted= __kr_hooked= __kr_fixed= __kr_more=0 __kr_later=
+__kr_c=('' '' ';more=1')
+__kr_new= __kr_booted= __kr_hooked= __kr_fixed= __kr_more=0 __kr_later= __kr_drawn=0 __kr_at=0
 __kr_kept=()
 ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) && __kr_new=1
 
@@ -92,7 +92,7 @@ __kr_restore() {
 # bash 3.2 has no PS0, so the DEBUG trap tells when a command starts. bash-preexec takes that trap
 # over, so with it this is one of its functions instead.
 __kr_started() {
-  __kr_waiting= __kr_ran=1
+  __kr_waiting= __kr_ran=1 __kr_drawn=0
   __kr_output
 }
 
@@ -120,15 +120,21 @@ __kr_last() {
   fi
   __kr_path
   printf '\033]133;A;aid=%s\007' "$KR_SESSION"
+  # Once a key has run a function, bash 3.2 shows PS1 also where a line goes on. So there the mark says
+  # whether PS1 has been shown before since this, and the history has got a line since then, which it
+  # doesn't get from a `!word` that it can't find. A shell in this one may have been handed PS1, but
+  # not __kr_marks.
+  local more=
+  [[ -n $__kr_new ]] || more='${__kr_c[(__kr_more=__kr_drawn++*(__kr_fixed<1)?HISTCMD>__kr_at:(__kr_at=HISTCMD)*0)*2]}'
   case ${PS1-} in
     *'133;B'*) ;;
-    *) PS1="${PS1-}"'\[\033]133;B;aid='"$KR_SESSION"';aside=1\007\]' ;;
+    *) PS1="${PS1-}"'\[\033]133;B;aid='"$KR_SESSION"';aside=1;ps1=${__kr_marks-}'"$more"'\007\]' ;;
   esac
-  # And what bash shows where a line goes on, which says so to __kr_empty.
-  __kr_more=0 __kr_later=
+  # And what bash shows where a line goes on, which says so to kr and to __kr_empty.
+  __kr_more=0 __kr_later= __kr_drawn=0
   case ${PS2-} in
-    *__kr_more*) ;;
-    *) ! shopt -q promptvars || PS2='${__kr_c[__kr_more=1]}'"${PS2-}" ;;
+    *'133;P'*) ;;
+    *) PS2='\[\033]133;P;k=s${__kr_c[__kr_more=1]};aid='"$KR_SESSION"'\007\]'"${PS2-}" ;;
   esac
   __kr_read_history
   __kr_history=$__kr_number
@@ -255,6 +261,11 @@ __kr_wrap() {
   fi
 }
 
+# Whether $1 is one of the commands in $2. bash writes a command with spaces of its own.
+__kr_within() {
+  [[ ${2//[[:space:]]/} == *"${1//[[:space:]]/}"* ]]
+}
+
 # Before a command, $1: a start file that was read again may have set PROMPT_COMMAND anew, without
 # ours. $2 is the status of the command before.
 __kr_rewrap() {
@@ -263,7 +274,7 @@ __kr_rewrap() {
   local theirs="${PROMPT_COMMAND[*]-}"
   __kr_wrap || return 0
   # What runs now is the first of what it was set to, so the command before has just ended.
-  if [[ $theirs == *"$1"* ]]; then
+  if __kr_within "$1" "$theirs"; then
     __kr_first "$2"
     __kr_last
   fi
@@ -336,7 +347,7 @@ __kr_debug() {
     fi
     # A start file that set PROMPT_COMMAND anew took __kr_boot out of it, and what runs now is the
     # first of what it set: the last moment for the marks of the first prompt.
-    if [[ -n $replaced && "${PROMPT_COMMAND[*]-}" == *"$BASH_COMMAND"* ]]; then
+    if [[ -n $replaced ]] && __kr_within "$BASH_COMMAND" "${PROMPT_COMMAND[*]-}"; then
       __kr_booted=1
       __kr_last
     fi
@@ -344,8 +355,8 @@ __kr_debug() {
   if [[ -z $__kr_new ]]; then
     [[ -n $__kr_fixed || ${PROMPT_COMMAND-} == __kr_first*__kr_last ]] ||
       __kr_rewrap "$BASH_COMMAND" "$code"
-    if [[ -z $__kr_hooked && -n $__kr_waiting && $BASH_COMMAND != __kr_* &&
-      ${PROMPT_COMMAND-} != *"$BASH_COMMAND"* ]]; then
+    if [[ -z $__kr_hooked && -n $__kr_waiting && $BASH_COMMAND != __kr_* ]] &&
+      ! __kr_within "$BASH_COMMAND" "${PROMPT_COMMAND-}"; then
       __kr_started
     fi
     [[ -n $__kr_hooked ||
