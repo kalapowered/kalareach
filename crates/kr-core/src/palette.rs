@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! The order of the palette: the pins in the person's order, then what is used most, then the
-//! machine's own order, and the hidden ones at the end. Old use counts for less as time goes on.
-//! What is only in the whole list comes after what is in the row, so that both begin alike.
+//! machine's own order, and the hidden ones at the end. Old use counts for less as time goes on, and
+//! what ends a program counts as never used. What is only in the whole list comes after what is in
+//! the row, so that both begin alike.
 //!
 //! While a session is open its buttons keep their places, so that a finger finds each one where it
 //! was. The order is worked out again when the session is opened, and when another program that we
@@ -88,6 +89,8 @@ impl Order {
             // Until it was used here, what the machine knows.
             let count = held.counts.get(&command.id).copied();
             let count = count.unwrap_or_else(|| command.used.saturating_mul(USE));
+            // What ends the program is used once each time, and would be under the thumb at the next.
+            let count = if command.icon == "exit" { 0 } else { count };
             (std::cmp::Reverse(count), command.order)
         });
         for command in new {
@@ -282,6 +285,24 @@ mod tests {
         ids(&mut order, Some("editor"), &[command("editor/exit", 0, 9)]);
         let saves = [command("editor/exit", 0, 9), command("editor/save-open", 1, 0)];
         assert_eq!(ids(&mut order, Some("editor"), &saves), ["editor/save-open", "editor/exit"]);
+    }
+
+    #[test]
+    fn what_ends_the_program_never_comes_to_the_front_by_its_use() {
+        let exit = |used| PaletteCommand { icon: "exit".into(), ..command("nano/exit", 1, used) };
+        let commands = [command("nano/save", 0, 0), exit(9), command("nano/find", 2, 0)];
+        let mut order = Order::default();
+        (0..3).for_each(|_| order.used("nano/exit", 9, 1));
+        assert_eq!(
+            ids(&mut order, Some("nano"), &commands),
+            ["nano/save", "nano/exit", "nano/find"]
+        );
+        order.used("nano/find", 0, 1);
+        order.open(&session(), 2);
+        assert_eq!(
+            ids(&mut order, Some("nano"), &commands),
+            ["nano/find", "nano/save", "nano/exit"]
+        );
     }
 
     #[test]
