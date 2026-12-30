@@ -7,6 +7,12 @@ submit = "text"
 quit = '<esc>:q<enter>'
 
 [[button]]
+id = 'write'
+name = 'Insert text'
+hint = 'i'
+keys = 'i'
+
+[[button]]
 id = 'save'
 name = 'Save'
 hint = ':w'
@@ -53,9 +59,3 @@ name = 'Go to line'
 hint = ':'
 keys = '<esc>:{value}<enter>'
 ask = 'Line number'
-
-[[button]]
-id = 'write'
-name = 'Insert text'
-hint = 'i'
-keys = 'i'
