@@ -59,6 +59,8 @@ enum News {
 
 /// A tool call that goes on.
 struct Call {
+    /// The message that made it, which is part of its row's id.
+    message: String,
     name: String,
     input: Value,
     metadata: Value,
@@ -586,6 +588,7 @@ impl Follow {
                     running.insert(id.to_owned());
                     // One that we know keeps its start and what reads its output.
                     let call = self.calls.entry(id.to_owned()).or_insert_with(|| Call {
+                        message: message["id"].as_str().unwrap_or_default().to_owned(),
                         name: content["name"].as_str().unwrap_or_default().to_owned(),
                         input: Value::Null,
                         metadata: Value::Null,
@@ -770,6 +773,7 @@ impl Follow {
                 let id = data["id"].as_str().unwrap_or_default();
                 let name = data["name"].as_str().unwrap_or_default().to_owned();
                 let call = Call {
+                    message: message.to_owned(),
                     name,
                     input: Value::Null,
                     metadata: Value::Null,
@@ -879,8 +883,9 @@ impl Follow {
     fn show(&mut self, id: &str, status: &str, content: &Value, error: &Value) {
         let folder = self.folder();
         let Some(call) = self.calls.get(id) else { return };
+        let row = items::call_row(&call.message, id);
         let tool = Tool {
-            id,
+            id: &row,
             name: &call.name,
             input: &call.input,
             status,

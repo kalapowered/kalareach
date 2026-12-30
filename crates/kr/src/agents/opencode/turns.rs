@@ -5,6 +5,7 @@
 
 use super::api::Api;
 use super::asks::{self, Wanted};
+use super::items;
 use super::shared::Shared;
 use super::waiting::{Shown, Waiting};
 use crate::hub::{Cx, now};
@@ -146,8 +147,9 @@ impl Turns {
     /// two as one.
     fn permission(&mut self, asked: &Value, session: &str) {
         let source = &asked["source"];
+        let message = source["messageID"].as_str().unwrap_or_default();
         let call = source["id"].as_str().filter(|_| source["type"] == "tool");
-        let item = call.map(|call| format!("{call}/ask"));
+        let item = call.map(|call| format!("{}/ask", items::call_row(message, call)));
         self.ask(&asked["id"], session, Shown::Permission(asked.clone()), item);
     }
 

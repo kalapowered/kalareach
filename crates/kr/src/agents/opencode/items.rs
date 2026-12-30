@@ -301,6 +301,12 @@ pub fn part(message: &str, kind: char, number: u64) -> String {
     format!("{message}:{kind}{number}")
 }
 
+/// The id of a tool call's row. A model's server may give the same call id again in a later
+/// message, and a row with the id of an older one would take its place.
+pub fn call_row(message: &str, call: &str) -> String {
+    format!("{message}:{call}")
+}
+
 fn assistant(id: &str, message: &Value, folder: &str) -> Vec<Shown> {
     let (mut texts, mut thoughts) = (0, 0);
     let mut all = Vec::new();
@@ -323,8 +329,9 @@ fn assistant(id: &str, message: &Value, folder: &str) -> Vec<Shown> {
             }
             "tool" => {
                 let state = &content["state"];
+                let row = call_row(id, content["id"].as_str().unwrap_or_default());
                 let call = Tool {
-                    id: content["id"].as_str().unwrap_or_default(),
+                    id: &row,
                     name: content["name"].as_str().unwrap_or_default(),
                     input: &state["input"],
                     status: state["status"].as_str().unwrap_or_default(),
@@ -373,7 +380,7 @@ mod tests {
         ] });
         let shown = super::message(&message, "/work");
         let ids: Vec<&str> = shown.iter().map(|shown| shown.id.as_str()).collect();
-        assert_eq!(ids, ["msg_1:r0", "call_1", "call_2", "msg_1:t0"]);
+        assert_eq!(ids, ["msg_1:r0", "msg_1:call_1", "msg_1:call_2", "msg_1:t0"]);
         let What::Ran { title, state, output, exit, took, .. } = &shown[1].what else {
             panic!("{:?}", shown[1].what)
         };
