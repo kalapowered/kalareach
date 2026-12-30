@@ -116,9 +116,10 @@ struct ConversationPane: View {
     /// a pull turns the pages, so the row of commands leaves both out.
     private var leftOut: Set<String> {
         guard let commands, let screen = store.screen else { return [] }
-        let keys = ["up", "down", "left", "right"] + (screen.edits ? ["page-up", "page-down"] : [])
-        let ids = commands.shown.map(\.command.id)
-        return Set(ids.filter { id in keys.contains { id.hasSuffix("/\($0)") } })
+        let has = { (command: PaletteCommand, keys: [String]) in keys.contains { command.id.hasSuffix("/\($0)") } }
+        return Set(commands.shown.map(\.command).filter {
+            $0.isKey && has($0, ["up", "down", "left", "right"]) || screen.edits && has($0, ["page-up", "page-down"])
+        }.map(\.id))
     }
 
     /// Goes at once, without the pause that a command has.

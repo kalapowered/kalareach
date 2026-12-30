@@ -225,14 +225,17 @@ extension PaletteCommand {
     /// One of the person's own shell aliases.
     var isAlias: Bool { id.hasPrefix("alias/") }
 
+    /// It asks for nothing before it runs.
+    private var runs: Bool { if case .run = does { true } else { false } }
+
     /// It stops what runs. A skill, an alias or a program of the person's own may be called "stop" too.
-    var stops: Bool { !isAlias && !start && !id.hasPrefix("start/") && id.drop { $0 != "/" } == "/stop" }
+    var stops: Bool { runs && !isAlias && !start && !id.hasPrefix("start/") && id.drop { $0 != "/" } == "/stop" }
 
     /// It stands for a key of the keyboard and does no more than that key. An "up" that starts something
     /// has another hint.
     var isKey: Bool {
         let parts = id.split(separator: "/")
-        return parts.count == 2 && Self.keys[String(parts[1])] == hint
+        return runs && parts.count == 2 && Self.keys[String(parts[1])] == hint
     }
 
     private static let keys = [
