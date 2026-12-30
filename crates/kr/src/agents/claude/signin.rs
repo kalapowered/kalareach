@@ -6,8 +6,8 @@
 use super::follow::Follow;
 use super::{palette, say, screen};
 use crate::agents::no;
-use crate::hub::Done;
-use kr_wire::{What, Why};
+use crate::hub::{Done, now};
+use kr_wire::{SessionState, What, Why};
 use std::sync::Arc;
 
 impl Follow {
@@ -32,6 +32,15 @@ impl Follow {
             self.cx.put(item(url), What::Wrote { text, writing: false });
         }
         self.sign_in = link;
+        if changed {
+            // There is no card for this, and without a word the list of sessions says "Ready".
+            let asks = self.sign_in.is_some();
+            self.cx.state(match asks {
+                true => SessionState::NeedsYou { since: now() },
+                false => SessionState::Idle,
+            });
+            self.cx.line(if asks { "Waits for the code to sign in" } else { "" });
+        }
         if changed && self.connected.is_some() {
             self.palette();
         } else if changed {
