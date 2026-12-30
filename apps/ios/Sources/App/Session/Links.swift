@@ -48,7 +48,32 @@ extension URL {
     }
 }
 
+/// Names a reply's files by their whole path, from the folder the reply was written in: the session
+/// may have moved to another since.
+private struct LinksStart: ViewModifier {
+    let folder: String?
+    @Environment(\.openURL) private var open
+
+    func body(content: Content) -> some View {
+        content.environment(\.openURL, OpenURLAction { url in
+            open(whole(url) ?? url)
+            return .handled
+        })
+    }
+
+    private func whole(_ url: URL) -> URL? {
+        guard let folder, folder.hasPrefix("/") || folder.firstMatch(of: /^[A-Za-z]:/) != nil,
+              !url.opensOutside, let path = url.computerFile(in: folder), path.hasPrefix(folder),
+              let escaped = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        else { return nil }
+        return URL(string: (path.hasPrefix("/") ? "file://" : "file:///") + escaped)
+    }
+}
+
 extension View {
+    /// The files that a reply's links name are read from this folder, where the reply gives one.
+    func linksStart(in folder: String?) -> some View { modifier(LinksStart(folder: folder)) }
+
     /// An address tapped inside opens in the browser, or here where it means the computer itself.
     /// `other` says what becomes of an address that doesn't mean the computer.
     func opensLinks(

@@ -29,7 +29,7 @@ struct ItemView: View {
                 SaidBubble(text: text, files: files.map(\.name), note: queued ? queuedNote : nil, outlined: queued)
             }
         case .wrote(let text, let writing):
-            MarkdownView(text: text, writing: writing)
+            MarkdownView(text: text, writing: writing).linksStart(in: item.from)
         case .thought(let text):
             ThoughtLine(text: text)
         case .ran(let title, let detail, let state, let output, let more, let exit, let took, let folder):
