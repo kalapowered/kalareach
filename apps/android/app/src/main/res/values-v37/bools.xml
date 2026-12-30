@@ -3,7 +3,7 @@
 <resources>
     <!-- Android 17 can lose the order to take its start picture away when a tap on a notification
          unlocks the phone. The picture then lies over the app for good. A see-through activity gets
-         none; MainActivity makes itself solid again once its first page is drawn. Both can go once
-         Google has repaired it in every version that has it. -->
+         none. MainActivity draws one of its own first, and is solid from then on. All of this can go
+         once Google has repaired it in every version that has it. -->
     <bool name="no_start_picture">true</bool>
 </resources>

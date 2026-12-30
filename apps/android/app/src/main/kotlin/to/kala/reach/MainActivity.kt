@@ -36,7 +36,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        seeThrough = resources.getBoolean(R.bool.no_start_picture)
         // Nothing of another app's is drawn over Allow.
         window.setHideOverlayWindows(true)
         unsent = savedInstanceState?.getBundle(UNSENT)
@@ -45,30 +44,47 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) asked = intent
         fake = intent.getStringExtra("fake")
         intent = Intent(this, MainActivity::class.java)
-        val screens = ComposeView(this).apply {
+        screens = ComposeView(this).apply {
             setContent {
                 val model = model
                 if (model != null) Root(model) else Failed(failed?.let(::troubleWords), ::begin)
             }
         }
-        setContentView(KeysFirst(this).apply { addView(screens) })
+        page = KeysFirst(this)
+        setContentView(page)
+        if (resources.getBoolean(R.bool.no_start_picture)) window.setBackgroundDrawableResource(R.drawable.start) else fill()
         begin()
     }
 
-    /** Its theme says so, only that the system shows no start picture; see no_start_picture. */
-    private var seeThrough = false
+    private lateinit var page: KeysFirst
+    private lateinit var screens: ComposeView
+
+    /** Which start this is; none while the activity is stopped. */
+    private var start: Any? = null
 
     /**
-     * Solid before its first page is drawn, it would be black until then. Asked for at each start, as
-     * the system may stop it again before anything is drawn, and then no word of that page comes.
+     * Fills the window once its start picture is out. Android waits a second for a window's first
+     * frame and then shows it black, and a busy phone can need longer for a whole page. A stop takes
+     * the window's surface away, and right after an unlock Android 17 stops the app and starts it
+     * again: only a frame of the present start counts.
      */
-    private fun solidOnceDrawn() {
-        val page = window.decorView
-        page.viewTreeObserver.registerFrameCommitCallback {
-            page.post {
-                if (seeThrough) setTranslucent(false)
-                seeThrough = false
-            }
+    private fun fillOnceDrawn() {
+        val now = Any()
+        start = now
+        val fill = Runnable { if (start === now) fill() }
+        page.viewTreeObserver.registerFrameCommitCallback { page.post(fill) }
+        page.invalidate()
+        // Rather a black moment than a picture that stays.
+        page.postDelayed(fill, 3_000)
+    }
+
+    private fun fill() {
+        if (screens.parent != null) return
+        page.addView(screens)
+        if (resources.getBoolean(R.bool.no_start_picture)) {
+            window.setBackgroundDrawableResource(R.color.ground)
+            // Its theme says see-through only so that the system shows no picture of its own.
+            setTranslucent(false)
         }
     }
 
@@ -82,10 +98,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (seeThrough) solidOnceDrawn()
+        if (screens.parent == null) fillOnceDrawn()
         // What the keys are sealed with can be out of reach for a moment, right after the phone was
         // switched on for one.
         begin()
+    }
+
+    override fun onStop() {
+        start = null
+        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
