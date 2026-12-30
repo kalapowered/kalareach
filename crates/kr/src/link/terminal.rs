@@ -226,11 +226,22 @@ async fn show(
                         pump.behind = false;
                         continue;
                     };
-                    // By its size, and slowly while it can't get any further: in the middle of
-                    // a sequence, the view stays where that began.
-                    let pause = Duration::from_secs_f64(bytes.len() as f64 / RATE).min(2 * SETTLE);
+                    // Slowly while it can't get any further: in the middle of a sequence, the
+                    // view stays where that began.
                     let stuck = shown.replace(offset) == Some(offset);
-                    next_screen = Instant::now() + pause.max(if stuck { SETTLE } else { SCREENS });
+                    let least = if stuck { SETTLE } else { SCREENS };
+                    if offset < pump.sent {
+                        // Behind what went out, so it would take the phone back. The output goes
+                        // on as it is once the flood is over, if none of it was dropped.
+                        if flood.under() <= Instant::now() {
+                            pump.resume();
+                        }
+                        next_screen = Instant::now() + least;
+                        continue;
+                    }
+                    // By its size. The longest a big one waits still lets the phone see it move.
+                    let pause = Duration::from_secs_f64(bytes.len() as f64 / RATE);
+                    next_screen = Instant::now() + pause.min(10 * SETTLE).max(least);
                     settled = Instant::now() + SETTLE;
                     pump.draw(offset, size, bytes, false);
                     // While the flood goes on, what this screen doesn't show waits for the next.
@@ -257,6 +268,7 @@ async fn show(
     if (pump.behind || pump.history)
         && let Some((offset, size, bytes)) = hub.snapshot(session, HISTORY).await
         && offset >= pump.sent
+        && (pump.behind || bytes.len() <= HISTORY)
     {
         pump.draw(offset, size, bytes, true);
     }
@@ -396,11 +408,7 @@ impl Pump {
     /// Goes on without a screen to draw. After a gap, from an empty one that says what happened,
     /// so that the newest output is seen and none of it is taken to follow what came before.
     fn skip(&mut self) {
-        let kept = self.pieces.iter().find_map(|piece| match piece {
-            Piece::Bytes { offset, .. } => Some(*offset),
-            Piece::Size(..) => None,
-        });
-        if let Some(offset) = kept.filter(|&at| at > self.sent) {
+        if let Some(offset) = self.kept().filter(|&at| at > self.sent) {
             let note = b"\x1bc[Some output was skipped here.]\r\n".to_vec();
             self.draw(offset, self.size, note, true);
         }
@@ -409,11 +417,29 @@ impl Pump {
     /// Takes the screen with its history, unless it is older than what the phone has: the view
     /// that draws it goes back to the start of a sequence that isn't complete, and can lag.
     fn draw_history(&mut self, offset: u64, size: TermSize, bytes: Vec<u8>) -> bool {
+        // A screen that takes all that history may take by itself comes without: the phone has it.
+        if bytes.len() > HISTORY {
+            self.history = false;
+            return true;
+        }
         let older = offset < self.next || offset == self.next && size != self.size;
         if !older {
             self.draw(offset, size, bytes, true);
         }
         !older
+    }
+
+    /// The offset of the oldest output that is kept.
+    fn kept(&self) -> Option<u64> {
+        self.pieces.iter().find_map(|piece| match piece {
+            Piece::Bytes { offset, .. } => Some(*offset),
+            Piece::Size(..) => None,
+        })
+    }
+
+    /// Goes on with the output as it is, if none of it was dropped since what the phone has.
+    fn resume(&mut self) {
+        self.behind = self.kept().is_some_and(|at| at > self.sent);
     }
 
     /// Takes a fresh screen that shows the output up to `offset`, and goes on from there.
@@ -438,11 +464,7 @@ impl Pump {
             self.pieces.pop_front();
         }
         // What was kept may start after the screen ends. Then another screen is needed.
-        let kept = self.pieces.iter().find_map(|piece| match piece {
-            Piece::Bytes { offset, .. } => Some(*offset),
-            Piece::Size(..) => None,
-        });
-        self.behind = kept.is_some_and(|at| at > offset);
+        self.behind = self.kept().is_some_and(|at| at > offset);
         self.next = self.next.max(offset);
         self.sent = offset;
         // A screen that is too big for a frame would end the stream. An empty one doesn't.
