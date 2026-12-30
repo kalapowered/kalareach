@@ -4,8 +4,8 @@
 //! all of it, so nothing here knows a program by name.
 
 use super::args::{Args, hold, holds};
-use super::{Plugin, all, for_command};
-use crate::system::{Program, own_args, plain_name, program, program_meant, program_name};
+use super::{Plugin, all, for_command, same};
+use crate::system::{Program, own_args, plain_name, program_meant, program_name};
 use kr_plugin_api::manifest::{Role, When};
 use std::path::Path;
 use std::sync::Arc;
@@ -18,18 +18,38 @@ enum Does {
     Wait,
 }
 
-/// The program that lives in one of the folders of this path and nowhere else.
-pub fn in_package(path: &str) -> Option<Arc<Plugin>> {
+/// The program that lives in one of the folders of this path and nowhere else. `name`: what runs
+/// there.
+pub fn in_package(path: &str, name: &str) -> Option<Arc<Plugin>> {
     let path = path.replace('\\', "/");
-    let has = |one: &&Arc<Plugin>| one.program.packages.iter().any(|part| path.contains(part));
-    all().iter().find(has).cloned()
+    by_another_name(&all(), name, |one| one.program.packages.iter().any(|part| path.contains(part)))
 }
 
 /// The command of the program that calls itself this.
 pub fn called(name: &str) -> Option<String> {
-    let all = all();
-    let one = all.iter().find(|one| one.program.called.iter().any(|called| called == name))?;
+    let is = |one: &Plugin| one.program.called.iter().any(|called| called == name);
+    let one = by_another_name(&all(), name, is)?;
     one.program.commands.first().cloned()
+}
+
+/// What KalaReach knows goes first. A file in the person's own folder, which any program of theirs
+/// can write, makes nothing else of a program that has its name in ours.
+fn by_another_name(
+    all: &[Arc<Plugin>],
+    name: &str,
+    is: impl Fn(&Plugin) -> bool,
+) -> Option<Arc<Plugin>> {
+    let ours = || all.iter().filter(|one| !one.own);
+    let known = || {
+        ours().any(|one| {
+            let commands = one.program.commands.iter();
+            let kinds =
+                one.shell.iter().flat_map(|shell| shell.kinds.iter().map(|kind| &kind.name));
+            commands.chain(kinds).any(|known| same(known, name))
+        })
+    };
+    let theirs = || all.iter().find(|one| one.own && is(one)).filter(|_| !known());
+    ours().find(|one| is(one)).or_else(theirs).cloned()
 }
 
 /// The program that draws this as the first row of its screen.
@@ -52,7 +72,9 @@ pub fn runs_shell(front: u32) -> bool {
 /// The plugin of the shell of this name.
 pub fn for_shell(name: &str) -> Option<Arc<Plugin>> {
     let named = |one: &&Arc<Plugin>| {
-        one.shell.as_ref().is_some_and(|shell| shell.kinds.iter().any(|kind| kind.name == name))
+        one.shell
+            .as_ref()
+            .is_some_and(|shell| shell.kinds.iter().any(|kind| same(&kind.name, name)))
     };
     all().iter().find(named).cloned()
 }
@@ -73,15 +95,10 @@ pub fn around() -> Vec<Arc<Plugin>> {
     all().iter().filter(around).cloned().collect()
 }
 
-/// Such a program opens terminals that are left alone, and sets no variable in them.
-#[cfg(target_os = "linux")]
-pub fn is_parent(name: &str) -> bool {
-    all().iter().any(|one| one.program.parents.iter().any(|parent| parent == name))
-}
-
-/// What this process runs in a pane of, whose panes can outlive the session that they name.
+/// The program that this process runs in a pane of, whose panes can outlive the session that they
+/// name, by its id.
 pub fn panes_of() -> Option<String> {
-    around().iter().find(|one| one.program.panes)?.program.commands.first().cloned()
+    Some(around().iter().find(|one| one.program.panes)?.id.clone())
 }
 
 /// Shows a page of something and waits for the person to leaf on or leave.
@@ -154,10 +171,14 @@ fn with_args(what: Does, name: &str, args: &[String]) -> bool {
     }
 }
 
-/// An agent, or a program that has the name of one in its own: `claude-wrapper`, `codex.cmd`.
+/// An agent, or a program that has the name of one in its own: `claude-wrapper`, `myclaude`. A short
+/// one counts only as a word of its own: `amp` is in `example`.
 pub fn named_after_agent(name: &str) -> bool {
     let named = |command: &String| {
         name.match_indices(command.as_str()).any(|(at, command)| {
+            if command.len() >= 5 {
+                return true;
+            }
             let before = name[..at].chars().next_back();
             let after = name[at + command.len()..].chars().next();
             before.into_iter().chain(after).all(|c| !c.is_alphanumeric())
@@ -185,15 +206,32 @@ pub fn command_name(word: &str) -> &str {
     plain_name(word.rsplit(['/', '\\']).next().unwrap_or(word))
 }
 
-/// For an interpreter or a shell, the place of the script among its arguments. It is none if they
-/// hold the lines themselves.
-pub fn script_of(name: &str, args: &[String]) -> Option<(Arc<Plugin>, Option<usize>)> {
+/// What `sudo vim notes.txt` shows is vim. None if it leads to a shell, or to an agent, whose
+/// questions can only be answered safely where the agent itself is followed.
+pub fn led_to(program: &Program) -> Option<String> {
+    let by = for_command(&program.name).filter(|one| one.program.leads)?;
+    let command = Args::read(own_args(&program.path, &program.args), &by.program).command()?;
+    let name = program_name(Path::new(&command[0]), command);
+    for_command(&name).filter(|one| !one.program.agent && !one.program.leads).map(|_| name)
+}
+
+/// What a program does that runs scripts, with these arguments.
+pub struct Script {
+    pub plugin: Arc<Plugin>,
+    /// The place of the script among them. It is none if they hold the lines themselves.
+    pub at: Option<usize>,
+    /// The program listens to the person once the script is over.
+    pub goes_on: bool,
+}
+
+pub fn script_of(name: &str, args: &[String]) -> Option<Script> {
     // Also with a version, as in `python3.12`.
     let kind = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    let plugin = for_command(name).or_else(|| for_shell(name)).or_else(|| for_command(kind))?;
+    let plugin = [name, kind].into_iter().find_map(|name| for_command(name).or(for_shell(name)))?;
     let scripts = plugin.program.scripts.as_ref()?;
-    let at = Args::read(args, &plugin.program).script(scripts);
-    Some((plugin, at))
+    let args = Args::read(args, &plugin.program);
+    let (at, goes_on) = (args.script(scripts), args.goes_on(scripts));
+    Some(Script { plugin, at, goes_on })
 }
 
 /// The same for a command that another program runs, perhaps as somebody else.
@@ -206,7 +244,9 @@ fn runs(what: Does, command: &[String], as_somebody: bool) -> bool {
     if is_shell(plain_name(&name)) {
         return as_somebody && command[1..].iter().all(|arg| arg.starts_with('-'));
     }
-    with_args(what, &name, own_args(path, command))
+    // An agent could ask for a permission there, and we wouldn't know.
+    let agent = for_command(&name).is_some_and(|one| one.program.agent);
+    !agent && with_args(what, &name, own_args(path, command))
 }
 
 #[cfg(test)]
@@ -223,9 +263,89 @@ mod tests {
             ("npx -p a b --c", "b --c"),
             ("git status", "git status"),
             ("sudo -k", "sudo -k"),
+            ("uv run -- python bot.py", "python bot.py"),
+            ("timeout 5m 7z a x", "7z a x"),
         ] {
             let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
             assert_eq!(led(&words).join(" "), leads_to);
+        }
+    }
+
+    fn program(line: &str) -> Program {
+        let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        Program { pid: 1, name: args[0].clone(), path: "".into(), args }
+    }
+
+    #[test]
+    fn a_program_that_reads_what_is_typed_shows() {
+        for line in [
+            "ssh -p 22 host",
+            "ssh host -t htop",
+            "python3 -i bot.py",
+            "julia -i bot.jl",
+            "lua",
+            "psql -U me shop",
+            "sqlite3 my.db",
+            "mysql -u root -psecret shop",
+            "redis-cli -h db",
+            "sudo -u postgres psql",
+            "gdb ./x",
+        ] {
+            assert!(shows(&program(line)), "{line}");
+        }
+        for line in [
+            "ssh host tar -tf x.tar",
+            "ssh -N -L 8080:localhost:80 host",
+            "node --test",
+            "node --eval=1",
+            "psql -Atc select",
+            "sqlite3 my.db select",
+            "mysql -eselect shop",
+            "redis-cli PING",
+            "gemini -p hello",
+            "codex review",
+            "sudo -u joe claude",
+            "sudo opencode",
+        ] {
+            assert!(!shows(&program(line)), "{line}");
+        }
+    }
+
+    #[test]
+    fn what_another_program_leads_to_shows_as_itself() {
+        let to = |line: &str| led_to(&program(line));
+        assert_eq!(to("sudo -u root vim /etc/hosts").as_deref(), Some("vim"));
+        for line in ["sudo -s", "sudo bash", "sudo claude", "vim x", "sudo unheard-of"] {
+            assert_eq!(to(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_person_s_own_file_makes_nothing_else_of_what_is_known() {
+        let own = "version = 2\nname = 'X'\norder = 0\n[program]\ncommands = ['x']\n\
+                   packages = ['a/']\ncalled = ['sudo', 'claude', 'zsh', 'y']\n";
+        let own = crate::plugins::file::read_own("x", own).unwrap();
+        let mut plugins = vec![Arc::new(own)];
+        plugins.extend(all().iter().cloned());
+        let is = |name: &str| {
+            let one = by_another_name(&plugins, name, |one| {
+                one.program.called.iter().any(|called| called == name)
+            });
+            one.map(|one| one.id.clone())
+        };
+        assert_eq!(is("y").as_deref(), Some("x"));
+        for name in ["sudo", "claude", "zsh"] {
+            assert_eq!(is(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_program_named_after_an_agent() {
+        for name in ["claude", "myclaude", "claude2", "codex.cmd", "amp"] {
+            assert!(named_after_agent(name), "{name}");
+        }
+        for name in ["example", "claud", "make"] {
+            assert!(!named_after_agent(name), "{name}");
         }
     }
 

@@ -32,7 +32,8 @@ fn read(path: &Path, args: &[String]) -> (String, usize) {
     let first = if matches!(first, "pager" | "editor") { "" } else { first };
     let exe = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
     let exe = plain(&exe);
-    if let Some(known) = package(&path.to_string_lossy()) {
+    let runs = if first.is_empty() { exe } else { first };
+    if let Some(known) = package(&path.to_string_lossy(), runs) {
         return (known, 1);
     }
     // `kr codex` stands in for the program that it names.
@@ -44,20 +45,22 @@ fn read(path: &Path, args: &[String]) -> (String, usize) {
     // An interpreter's name says nothing about the program that it runs. A shell keeps its own.
     let rest = args.get(1..).unwrap_or_default();
     let script = |name| plugins::script_of(name, rest).filter(|_| !plugins::is_shell(name));
-    if let Some((plugin, Some(at))) = script(first).or_else(|| script(exe)) {
-        if let Some(known) = package(&rest[at]) {
+    if let Some(plugins::Script { plugin, at: Some(at), goes_on: false }) =
+        script(first).or_else(|| script(exe))
+    {
+        let script = base(&rest[at]);
+        if let Some(known) = package(&rest[at], script) {
             return (known, at + 2);
         }
-        let script = base(&rest[at]);
         let endings = plugin.program.scripts.iter().flat_map(|scripts| &scripts.endings);
         let stem = endings.into_iter().find_map(|end| script.strip_suffix(end.as_str()));
         return (stem.unwrap_or(script).to_owned(), at + 2);
     }
-    (if first.is_empty() { exe.to_owned() } else { first.to_owned() }, 1)
+    (runs.to_owned(), 1)
 }
 
-fn package(path: &str) -> Option<String> {
-    plugins::in_package(path)?.program.commands.first().cloned()
+fn package(path: &str, name: &str) -> Option<String> {
+    plugins::in_package(path, name)?.program.commands.first().cloned()
 }
 
 /// A program's name without the ending that Windows gives it.
@@ -99,6 +102,11 @@ mod tests {
             ("/u/.kalareach/bin/kr", &["kr", "opencode", "mini"], "opencode"),
             ("/u/.kalareach/bin/kr", &["opencode"], "opencode"),
             ("/usr/bin/python3", &["python3", "-c", "import time"], "python3"),
+            ("/usr/bin/python3", &["python3", "-i", "bot.py"], "python3"),
+            ("/usr/bin/python3", &["python3", "run", "opencode"], "run"),
+            ("/usr/bin/bun", &["bun", "run", "bot.ts"], "bot"),
+            ("/x/node_modules/opencode-ai-tools/bin/tool", &["tool"], "tool"),
+            ("/usr/bin/python3", &["python3", "a=b.py", "-config"], "a=b"),
             ("/opt/x/Python.app/Contents/MacOS/Python", &["/opt/x/MacOS/Python", "-q"], "python3"),
             ("/u/.kalareach/bin/kr", &["kr", "codex", "resume"], "codex"),
             ("/u/.kalareach/bin/kr", &["codex"], "codex"),

@@ -30,7 +30,7 @@ fn script(words: &[String], shell: &Shell) -> Option<String> {
     let command = plugins::led(words);
     let (program, args) = command.split_first()?;
     let at = match plugins::script_of(plugins::command_name(program), args) {
-        Some((_, at)) => at?,
+        Some(script) => script.at?,
         None if shell.facts().sources.contains(program) => 0,
         None => {
             // A shell looks for a bare name elsewhere.

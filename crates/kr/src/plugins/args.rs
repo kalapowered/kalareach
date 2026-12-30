@@ -9,8 +9,7 @@ use kr_plugin_api::manifest::{Program, Rule, Scripts, When};
 /// The arguments of a program, without its own name.
 pub struct Args<'a> {
     all: &'a [String],
-    /// How many of them are the program's own: those behind `--`, or of a command that it runs, are
-    /// not.
+    /// How many of them are the program's own: those behind `--`, and of what it runs, are not.
     own: usize,
     /// The single letters of options such as `-iu`, where it is known which of them take a value.
     letters: Vec<char>,
@@ -22,28 +21,52 @@ pub struct Args<'a> {
 
 impl<'a> Args<'a> {
     pub fn read(all: &'a [String], program: &Program) -> Args<'a> {
-        let long = |arg: &str| program.takes_value.iter().any(|one| one == arg);
+        let long = |arg: &String| program.takes_value.contains(arg);
         // Without a word about them, letters behind one dash may be anything, as in `-uroot`.
         let short: String = program
             .takes_value
             .iter()
+            .filter(|_| !program.whole_words)
             .filter_map(|one| {
                 let mut letters = one.strip_prefix('-')?.chars();
                 letters.next().filter(|letter| *letter != '-' && letters.next().is_none())
             })
             .collect();
-        let own = all.iter().position(|arg| arg == "--").unwrap_or(all.len());
+        let dashes = all.iter().position(|arg| arg == "--").unwrap_or(all.len());
         let ends = program.leads || program.scripts.is_some();
-        let mut args = Args { all, own, letters: Vec::new(), words: Vec::new(), command: None };
+        // `uv run bot.py`, `bun run bot.ts`. A script can have that name too: `python3 run bot`.
+        let endings = program.scripts.iter().flat_map(|scripts| &scripts.endings);
+        let is_script = |word: &String| endings.clone().any(|end| word.ends_with(end.as_str()));
+        let runs = |at: usize| {
+            let next = all[at + 1..].iter().find(|word| !word.starts_with('-'));
+            all[at] == "run" && (program.leads || next.is_some_and(is_script))
+        };
+        let mut before = program.before;
+        let mut args =
+            Args { all, own: dashes, letters: Vec::new(), words: Vec::new(), command: None };
         let mut at = 0;
         while let Some(arg) = all.get(at) {
             at += 1;
-            if at > args.own {
-                if args.command.is_none() && arg != "--" {
-                    args.word(arg, at - 1, ends);
+            if at > dashes + 1 || !arg.starts_with('-') {
+                let open = ends && args.command.is_none_or(runs);
+                // `sudo LANG=C make`
+                if open && program.leads && arg.contains('=') {
+                    continue;
                 }
-            } else if !arg.starts_with('-') {
-                args.word(arg, at - 1, ends);
+                if open && before > 0 {
+                    before -= 1;
+                    continue;
+                }
+                args.words.push(arg);
+                if open {
+                    args.command = Some(at - 1);
+                }
+                // From here on it is said to the other program.
+                let most = program.own_words.map_or(usize::MAX, |most| most as usize);
+                if args.words.len() > most || args.command.is_some_and(|at| !runs(at)) {
+                    args.own = args.own.min(at - 1);
+                    break;
+                }
             } else if arg.starts_with("--") || long(arg) {
                 at += usize::from(long(arg));
             } else if !short.is_empty() {
@@ -60,25 +83,14 @@ impl<'a> Args<'a> {
         args
     }
 
-    /// `ends`: this may be the command or the script, and what follows isn't the program's own.
-    fn word(&mut self, word: &'a str, at: usize, ends: bool) {
-        // `uv run bot.py`
-        let open = ends && self.command.is_none_or(|before| self.all[before] == "run");
-        // `sudo LANG=C make`, `timeout 5m make`
-        let time = word.trim_end_matches(['s', 'm', 'h', 'd']);
-        let time = !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit() || b == b'.');
-        if open && (word.contains('=') || time) {
-            return;
-        }
-        self.words.push(word);
-        if open {
-            self.command = Some(at);
-        }
-    }
-
     /// The command that the program runs, if it is one that does.
     pub fn command(&self) -> Option<&'a [String]> {
         self.command.map(|at| &self.all[at..])
+    }
+
+    /// It listens to the person once its script is over.
+    pub fn goes_on(&self, scripts: &Scripts) -> bool {
+        scripts.goes_on.iter().any(|one| self.has(one))
     }
 
     /// The place of the script that the program runs, unless it is given its lines as an argument, or
@@ -115,6 +127,7 @@ pub fn holds(rule: &Rule, args: &Args) -> bool {
         && !any(&rule.no)
         && (rule.first.is_empty() || args.all.first().is_some_and(|one| rule.first.contains(one)))
         && rule.words.is_none_or(|most| args.words.len() <= most as usize)
+        && rule.words_over.is_none_or(|most| args.words.len() > most as usize)
         && rule.shell_after.as_ref().is_none_or(|after| ends_with_a_shell(args.all, after))
 }
 
