@@ -1447,7 +1447,8 @@ impl Task {
                         live.untouched = false;
                     });
                     self.await_slow(&split);
-                    let front = self.number;
+                    // Its program was seen before this mark was read, and has a number already.
+                    let front = self.number - u64::from(self.early);
                     self.command = Some(Running {
                         line,
                         since: Instant::now(),
@@ -2271,6 +2272,11 @@ impl Task {
         if program.is_none() && !self.marked && soon > Instant::now() {
             self.look.get_or_insert(soon);
         }
+        // On Windows also a program that was started beside the prompt, which shares its console. It
+        // may end without a word.
+        if cfg!(windows) && self.marked && self.command.is_none() && program.is_some() {
+            self.look = Some(Instant::now() + BESIDE);
+        }
         // After a restart of the main process, what was in front may still be there. It keeps its
         // number, and what is known about it stays. If it has ended since, that is a change too.
         let now = program.as_ref().map(Program::id).unwrap_or_default();
@@ -2321,15 +2327,7 @@ impl Task {
         self.reads_by_itself();
         let shown = self.over.as_ref().and(program.as_ref()).map_or(0, |program| program.pid);
         self.cx.screen_is_of(shown);
-        let known = program.as_ref().and_then(agents::apps::known);
-        let came = match (&self.over, &self.due) {
-            (Some(_), Some((due, _))) => known.is_some_and(|known| known.id == due.id),
-            _ => false,
-        };
-        if came {
-            self.due = None;
-        }
-        self.waits.restless = self.unfollowed();
+        self.has_come(program.as_ref());
         if !same {
             // A list that the line editor opens is in front before any command is. What the line
             // then runs is not the list's.
