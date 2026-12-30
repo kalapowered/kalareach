@@ -7,7 +7,7 @@ use super::traces;
 use crate::hub::client::Main;
 use crate::hub::{FromMain, ToMain};
 use crate::shell;
-use crate::update::{self, versions};
+use crate::update::versions;
 use crate::{hub, link, paths, plugins};
 use kr_wire::Got;
 use std::io::{IsTerminal, Write};
@@ -148,10 +148,7 @@ fn remove_each() -> bool {
     if let Err(error) = crate::system::remove_service() {
         tracing::info!("service: {error:#}");
     }
-    if let Some(main) = update::main_process() {
-        update::end(main);
-    }
-    if !ended() {
+    if !hub::ended() {
         println!("KalaReach didn't stop, so the rest stays. Log out and in, then try again.");
         return false;
     }
@@ -275,17 +272,6 @@ fn remove_tree(folder: &Path) -> std::io::Result<()> {
         }
     }
     if kept { Ok(()) } else { std::fs::remove_dir(folder) }
-}
-
-/// Waits a moment until no main process holds its lock.
-fn ended() -> bool {
-    for _ in 0..50 {
-        if !hub::runs() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    false
 }
 
 /// `KR_HOME` can name any folder, so only one that setup marked is taken for ours.

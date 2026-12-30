@@ -34,7 +34,7 @@ mod watch;
 mod web_apps;
 
 pub use asks::{AskTicket, Reply, Tap};
-pub use lock::{elsewhere, folders, runs};
+pub use lock::{elsewhere, ended, folders, runs};
 pub use plugin::InFront;
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
 pub use run::main;

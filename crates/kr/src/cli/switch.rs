@@ -3,14 +3,9 @@
 //! `kr stop` and `kr start`: off for as long as the person wants. Sessions keep running in their
 //! holders either way.
 
-use crate::{hub, paths, setup, system, update, window};
+use crate::{hub, paths, setup, system, window};
 use std::fmt::Write;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
-
-/// The main process ends within a few seconds of being asked. One that hangs is ended then.
-const PATIENCE: Duration = Duration::from_secs(15);
-const GONE: Duration = Duration::from_secs(20);
 
 pub fn stop(args: &[String]) -> ExitCode {
     if let Some(refused) = refused("stop", args) {
@@ -29,7 +24,7 @@ pub fn stop(args: &[String]) -> ExitCode {
         eprintln!("KalaReach couldn't be switched off: {error:#}");
         return ExitCode::FAILURE;
     }
-    if !ended() {
+    if !hub::ended() {
         // Nothing changed, so nothing says that it did.
         let _ = system::switch(true);
         let log = paths::log();
@@ -54,7 +49,7 @@ pub fn start(args: &[String]) -> ExitCode {
     }
     // One that is still on its way out would answer, and then be gone.
     if system::switched_off() {
-        ended();
+        hub::ended();
     }
     if let Err(error) = system::switch(true).and_then(|()| system::ensure_main()) {
         eprintln!("{error:#}");
@@ -87,31 +82,4 @@ fn refused(command: &str, args: &[String]) -> Option<ExitCode> {
         return Some(ExitCode::FAILURE);
     }
     None
-}
-
-/// Asks the main process to end, ends it if it doesn't, and waits until it has. False if it is
-/// still there.
-fn ended() -> bool {
-    let start = Instant::now();
-    let mut asked = None;
-    while hub::runs() {
-        // One that is just starting has not said its number yet.
-        if let Some(main) = update::main_process() {
-            match asked {
-                None => {
-                    update::end(main);
-                    asked = Some(main);
-                }
-                // The one that was asked is gone, and a `kr start` brought the next.
-                Some(old) if old != main => return true,
-                Some(_) if start.elapsed() > PATIENCE => update::kill(main),
-                Some(_) => {}
-            }
-        }
-        if start.elapsed() > GONE {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    true
 }

@@ -6,7 +6,11 @@
 use crate::{paths, system, update};
 use std::fs::{File, TryLockError};
 use std::io::{self, ErrorKind, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// The main process ends within a few seconds of being asked. One that hangs is ended then.
+const PATIENCE: Duration = Duration::from_secs(15);
+const GONE: Duration = Duration::from_secs(20);
 
 /// The folders and the file of the lock, which the main process needs before anything else. Where
 /// they can't be had, as on a disk that has turned read-only, none can start.
@@ -61,6 +65,36 @@ fn held() -> io::Result<bool> {
 /// be told, one is taken to.
 pub fn runs() -> bool {
     held().unwrap_or(true)
+}
+
+/// Asks the main process to end, ends it if it doesn't, and waits until it has. False if it is
+/// still there.
+pub fn ended() -> bool {
+    let start = Instant::now();
+    let mut asked = None;
+    while runs() {
+        // One that is just starting has not said its number yet.
+        if let Some(main) = update::main_process() {
+            match asked {
+                Some(old) if old == main => {
+                    if start.elapsed() > PATIENCE {
+                        update::kill(main);
+                    }
+                }
+                // The one that was asked is gone, and a `kr start` brought the next.
+                Some(_) if !system::switched_off() => return true,
+                _ => {
+                    update::end(main);
+                    asked = Some(main);
+                }
+            }
+        }
+        if start.elapsed() > GONE {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
 }
 
 /// The name of the other computer with this home folder that the main process runs on.
