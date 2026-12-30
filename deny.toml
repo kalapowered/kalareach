@@ -5,12 +5,6 @@
 [graph]
 all-features = true
 
-[advisories]
-ignore = [
-    # 4.1.4 has the fix (see its changelog) and the database only names 5.1.0. spake2 needs 4.x.
-    { id = "RUSTSEC-2026-0620", reason = "fixed in curve25519-dalek 4.1.4" },
-]
-
 [licenses]
 allow = [
     "Apache-2.0",
