@@ -1327,8 +1327,9 @@ def dialogs(r):
     r.claude()
 
     # Claude Code's own question on the way out, with work still running.
+    mark = r.place()
     r.say(f"Run this with {TOOL} with run_in_background set to true: sleep 300 . Then say STARTED.")
-    r.wait("the answer", lambda: "STARTED" in r.said_by_claude(), 60)
+    r.wait("the answer", lambda: "STARTED" in r.said_by_claude(mark), 60)
     r.finished()
     r.desk(*"/exit", "enter")
     ask = card("backgroundworkisrunning")
