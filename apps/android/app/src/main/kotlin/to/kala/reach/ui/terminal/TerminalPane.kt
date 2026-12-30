@@ -198,9 +198,10 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                 defaultForeground = p.ttyText,
                 defaultBackground = p.tty,
                 onKeyboardInput = {
-                    val clean = typed(it)
+                    val bytes = legacy(it)
+                    val clean = typed(bytes)
                     // Held Ctrl and Alt are for a key, not for what is left of a longer piece.
-                    remote.type(if (clean === it) mods.apply(it) else clean)
+                    remote.type(if (clean === bytes) mods.apply(bytes) else clean)
                 },
                 // What a program prints never writes the clipboard, so there is no onClipboardCopy.
                 autoDetectUrls = true,
@@ -345,8 +346,12 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                             if (event.type != KeyEventType.KeyDown) {
                                 false
                             } else when {
-                                event.isCtrlPressed && event.key == Key.J -> { remote.type("\n".toByteArray()); true }
-                                event.isCtrlPressed && event.key == Key.I -> { remote.type("\t".toByteArray()); true }
+                                // As in a terminal on a desktop; Ctrl+V alone is for the program.
+                                event.isCtrlPressed && event.isShiftPressed && event.key == Key.V -> {
+                                    mods.off()
+                                    paste(context, emulator)
+                                    true
+                                }
                                 event.isShiftPressed && event.key == Key.Enter -> {
                                     remote.type((if (session.isAgent) "\u001b\r" else "\r").toByteArray())
                                     true

@@ -21,6 +21,23 @@ class TypedTest {
     }
 
     @Test
+    fun ctrl_with_a_key_sends_the_byte_a_terminal_always_has() {
+        fun sends(expected: String, given: String) = assertArrayEquals(expected.toByteArray(), legacy(given.toByteArray()))
+        sends("\u001b", "\u001b[91;5u")
+        sends("\r", "\u001b[109;5u")
+        sends("\n", "\u001b[106;5u")
+        sends("\t", "\u001b[105;5u")
+        sends("\u001f", "\u001b[47;5u")
+        sends("\u0000", "\u001b[32;5u")
+        sends("\u0008", "\u001b[127;5u")
+        sends("\r", "\u001b[13;5u")
+        sends("\u001b\r", "\u001b[109;7u")
+        for (other in listOf("\u001b[86;5u", "\u001b[13;2u", "\u001b[1;5C", "\u001b[A", "u", "\u001b[200~u")) {
+            sends(other, other)
+        }
+    }
+
+    @Test
     fun what_keys_and_the_terminal_send_stays() {
         for (key in listOf("\u0003", "\u001b", "\u007f", "\u001b[A", "\u001b[1;5C", "\u001bOP", "\u001bx", "\u001b\r", "\u001b\u007f", "\u001b\u0008", "\u001b\u0001", "\u001b\u0003", "é")) {
             assertSends(key, key)

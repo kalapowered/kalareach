@@ -125,6 +125,7 @@ class Modifiers {
                 in 'a'.code..'z'.code -> b - 'a'.code + 1
                 in '@'.code..'_'.code -> b - '@'.code
                 ' '.code -> 0
+                '/'.code -> 31
                 '?'.code -> 127
                 else -> b
             }

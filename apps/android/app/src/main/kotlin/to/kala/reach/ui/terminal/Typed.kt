@@ -7,6 +7,31 @@ private const val ESCAPE = '\u001b'
 private const val PASTED = "\u001b[201~"
 private val ENDS = listOf(PASTED, "\u001b\\", "\u0007")
 
+private val CSI_U = Regex("\u001b\\[(\\d{1,3});([5-8])u")
+
+/**
+ * The terminal library writes Ctrl with some keys as a `CSI u` sequence, whether or not the program
+ * asked for that. Shells and editors expect the byte a terminal has always sent: Ctrl+[ is Esc,
+ * Ctrl+M is Enter, Ctrl+/ undoes. With Alt the byte comes after an escape.
+ */
+internal fun legacy(bytes: ByteArray): ByteArray {
+    if (bytes.size < 6 || bytes[0] != ESCAPE.code.toByte() || bytes.last() != 'u'.code.toByte()) return bytes
+    val (key, modifiers) = CSI_U.matchEntire(String(bytes, Charsets.UTF_8))?.destructured ?: return bytes
+    val byte = when (val code = key.toInt()) {
+        9, 13, 27 -> code
+        127 -> 8
+        ' '.code, '2'.code, '@'.code -> 0
+        '6'.code -> 30
+        '/'.code -> 31
+        '?'.code -> 127
+        '['.code -> 27
+        'i'.code, 'j'.code, 'm'.code, 'I'.code, 'J'.code, 'M'.code -> code and 0x1f
+        else -> return bytes
+    }.toByte()
+    val alt = (modifiers.toInt() - 1) and 2 != 0
+    return if (alt) byteArrayOf(ESCAPE.code.toByte(), byte) else byteArrayOf(byte)
+}
+
 /**
  * What the terminal view is about to send. Text that a keyboard or a screen reader puts in, a copied
  * one among it, comes as one piece and passes by the view's paste handling, so its control
