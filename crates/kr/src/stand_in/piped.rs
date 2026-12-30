@@ -54,9 +54,11 @@ impl Piped {
         self.input.take()
     }
 
-    /// Its exit code, once it has ended.
+    /// Its exit code, once it has ended by itself. It broke then, and what it started goes with it.
     pub async fn ended(&mut self) -> u8 {
         let status = self.child.wait().await;
+        // Its group on Unix keeps the number for as long as somebody is in it.
+        self.tree.end();
         status.map_or(1, |status| sys::code_of(&status))
     }
 
@@ -83,6 +85,9 @@ impl Piped {
 
     /// Asks it to end, and ends it if it doesn't.
     pub async fn stop(mut self) {
+        if self.has_ended() {
+            return self.tree.end(); // by itself, just before
+        }
         if !self.ask().await {
             self.end();
         }
@@ -166,6 +171,19 @@ mod tests {
         assert!(is_gone(group).await);
         let (server, group) = shell(line, Apart::Session).await;
         drop(server);
+        assert!(is_gone(group).await);
+    }
+
+    #[tokio::test]
+    async fn one_that_breaks_takes_what_it_started_with_it() {
+        let line = "sleep 60 >/dev/null 2>&1 & echo here; exit 3";
+        let (mut server, group) = shell(line, Apart::Session).await;
+        assert_eq!(server.ended().await, 3);
+        assert!(is_gone(group).await);
+        // Also where nobody has noticed it yet.
+        let (server, group) = shell(line, Apart::Session).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        server.stop().await;
         assert!(is_gone(group).await);
     }
 
