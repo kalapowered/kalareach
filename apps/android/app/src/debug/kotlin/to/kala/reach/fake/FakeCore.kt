@@ -12,6 +12,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.os.Handler
 import android.os.Looper
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import uniffi.kr_core.AccountCard
 import uniffi.kr_core.Waiting
@@ -38,6 +39,7 @@ import uniffi.kr_core.TransferProgress
 import uniffi.kr_core.Trouble
 import uniffi.kr_core.Watch
 import uniffi.kr_core.WebApp
+import uniffi.kr_core.WebProxy
 import uniffi.kr_wire.Answer
 import uniffi.kr_core.Attachment
 import uniffi.kr_wire.FileRef
@@ -522,8 +524,13 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
             }
         }
         return object : WebApp(NoHandle) {
-            override fun url(path: String) = "http://localhost:${server.localPort}/${path.trimStart('/')}"
-            override suspend fun cut() = false
+            // The web view takes it for the door, whatever address it asks for.
+            override fun proxy(path: String) = WebProxy(
+                server.localPort.toUShort(), "kalareach", "fake", "fake",
+                "http://localhost:${server.localPort}/${path.trimStart('/')}",
+            )
+            // Nothing ever breaks here.
+            override suspend fun cut(): Boolean = awaitCancellation()
             override fun stop() {
                 runCatching { server.close() }
             }

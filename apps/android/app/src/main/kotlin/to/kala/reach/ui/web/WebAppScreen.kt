@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// A web app that runs on one of the person's machines, shown here. Its port is reachable on the
-// phone only while this screen is open.
+// A web app that runs on one of the person's machines, shown here. The core's door is reachable on
+// the phone only while this screen is open, and every localhost port that the page asks for is the
+// machine's ([PhonePorts]).
 
 package to.kala.reach.ui.web
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.webkit.HttpAuthHandler
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -34,7 +36,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,11 +58,11 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
+import to.kala.reach.model.PhonePorts
 import to.kala.reach.model.WebStores
 import uniffi.kr_core.WebApp
 import java.util.concurrent.atomic.AtomicReference
-
-private val LOCAL = setOf("localhost", "127.0.0.1", "[::1]", "::1")
+import kotlin.coroutines.cancellation.CancellationException
 
 /** One page that the web view asked for. No address when it sent a form, which must not go twice. */
 private class Asked(val page: String?)
@@ -91,42 +92,49 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
 
     val oldView = stringResource(R.string.update_web_view)
     val cutShort = stringResource(R.string.page_cut_short)
+    val portTaken = stringResource(R.string.page_port_taken)
+    // The door is open on the phone only as long as this screen shows it. One coroutine has it from
+    // start to end, so that it is closed however the screen goes.
     LaunchedEffect(machine, port, attempt) {
         failed = null
-        if (!WebStores.separate()) {
+        if (!WebStores.separate() || !PhonePorts.supported()) {
             failed = oldView
             return@LaunchedEffect
         }
+        var door: WebApp? = null
         try {
-            app = model.core.openWebApp(machine, port.toUShort())
-        } catch (e: Exception) {
-            failed = model.words(e)
-        }
-    }
-    // The port is open on the phone only as long as this screen shows it.
-    DisposableEffect(app) {
-        val open = app
-        onDispose { open?.stop() }
-    }
-    // A page that was loading when the connection broke is loaded again, once.
-    LaunchedEffect(app) {
-        val open = app ?: return@LaunchedEffect
-        while (open.cut()) {
-            // A tapped link counts from the tap, before the web view says that its page started.
-            if (!loading && view?.progress == 100) continue
-            val last = asked.get()
-            val page = last?.page ?: continue
-            val shown = view?.url
-            val again = page != loadedAgain && open.back()
-            // Nothing over a page that the person went on to meanwhile.
-            if (asked.get() !== last || view?.url != shown || failed != null) continue
-            if (again) {
+            val open = model.core.openWebApp(machine, port.toUShort())
+            door = open
+            // Before any page is asked for.
+            PhonePorts.use(open, open.proxy(path))
+            app = open
+            // A page that was loading when the connection broke is loaded again, once.
+            while (open.cut()) {
+                // A tapped link counts from the tap, before the web view says that its page started.
+                if (!loading && view?.progress == 100) continue
+                val last = asked.get()
+                val page = last?.page ?: continue
+                val shown = view?.url
+                val again = page != loadedAgain && open.back()
+                // Nothing over a page that the person went on to meanwhile.
+                if (asked.get() !== last || view?.url != shown || failed != null) continue
+                if (!again) {
+                    failed = cutShort
+                    app = null
+                    return@LaunchedEffect
+                }
                 loadedAgain = page
                 view?.loadAgain(page)
-            } else {
-                failed = cutShort
-                app = null
             }
+            // The core closed the door: something else on the phone has its port now.
+            failed = portTaken
+            app = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = model.words(e)
+        } finally {
+            door?.let { PhonePorts.end(it) }
         }
     }
     BackHandler(canGoBack) { view?.goBack() }
@@ -177,6 +185,7 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                 AndroidView(
                     factory = { context ->
                         WebView(context).apply {
+                            val proxy = open.proxy(path)
                             WebStores.use(this, machine, model.prefs)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
@@ -188,7 +197,7 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                     // Pages only: no file, content, intent or app address, whatever its host.
                                     if (request.url.scheme !in setOf("http", "https")) return true
-                                    if (request.url.host in LOCAL) {
+                                    if (PhonePorts.isPhone(request.url.host.orEmpty())) {
                                         // Only a chain's first address is intercepted.
                                         if (request.isRedirect && request.isForMainFrame) asked.set(asked(request))
                                         return false
@@ -204,6 +213,12 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                                     failed = context.getString(R.string.page_didnt_load)
                                     app = null
                                     return true
+                                }
+
+                                // The door asks who this is, under a name that only it knows. Anything
+                                // else that asks for a name and a password gets none, as before.
+                                override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {
+                                    if (realm == proxy.realm) handler.proceed(proxy.name, proxy.password) else handler.cancel()
                                 }
 
                                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -224,7 +239,8 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                                 override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                                     canGoBack = view.canGoBack()
                                     val shown = android.net.Uri.parse(url)
-                                    address = "localhost:$port" + (shown.path.orEmpty().takeIf { it != "/" }.orEmpty())
+                                    val at = shown.authority?.substringAfterLast('@') ?: "localhost:$port"
+                                    address = at + (shown.path.orEmpty().takeIf { it != "/" }.orEmpty())
                                 }
 
                                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -232,10 +248,13 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                                 }
                             }
                             view = this
-                            loadUrl(open.url(path))
+                            loadUrl(proxy.first)
                         }
                     },
-                    onRelease = { it.destroy() },
+                    onRelease = {
+                        WebStores.hush(it)
+                        it.destroy()
+                    },
                     modifier = Modifier.fillMaxSize().testTag("web"),
                 )
             }

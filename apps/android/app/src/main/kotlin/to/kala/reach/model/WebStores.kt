@@ -14,6 +14,9 @@ import androidx.webkit.WebViewFeature
 import uniffi.kr_core.webStore
 
 object WebStores {
+    /** The view that last took each machine's store. */
+    private val latest = mutableMapOf<String, WebView>()
+
     /**
      * Whether this phone's web view can keep one machine's pages apart from another's. An old one has
      * one store for all of them, and nothing it offers takes a service worker out of it, so no page
@@ -28,9 +31,25 @@ object WebStores {
     @SuppressLint("RequiresFeature")
     fun use(view: WebView, machine: String, prefs: Prefs) {
         val name = webStore(machine)
-        ProfileStore.getInstance().getOrCreateProfile(name)
+        val profile = ProfileStore.getInstance().getOrCreateProfile(name)
         WebViewCompat.setProfile(view, name)
+        latest[name] = view
+        profile.serviceWorkerController.serviceWorkerWebSettings.blockNetworkLoads = false
         prefs.webMachines += machine
+    }
+
+    /**
+     * Before [view] is taken apart: nothing more of its pages goes out, nor of the service workers
+     * that outlive them, until the machine's pages are shown again.
+     */
+    @SuppressLint("RequiresFeature")
+    fun hush(view: WebView) {
+        view.settings.blockNetworkLoads = true
+        val profile = WebViewCompat.getProfile(view)
+        // A newer view of the same machine may already show: its workers go on.
+        if (latest[profile.name] !== view) return
+        latest -= profile.name
+        profile.serviceWorkerController.serviceWorkerWebSettings.blockNetworkLoads = true
     }
 
     /** Removes what was stored by machines that this phone no longer knows. */
