@@ -254,14 +254,27 @@ async fn a_module_asks_about_files_and_starts_its_program_again() {
     assert_ne!(shell.now().front, before);
 }
 
+/// The folder of the kit that plugins are written with, as cargo has it for this `kr`.
+fn kit() -> PathBuf {
+    let asked = Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--locked"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output();
+    let known: serde_json::Value = serde_json::from_slice(&asked.unwrap().stdout).unwrap();
+    let mut packages = known["packages"].as_array().unwrap().iter();
+    let kit = packages.find(|package| package["name"] == "kr-plugin").unwrap();
+    Path::new(kit["manifest_path"].as_str().unwrap()).parent().unwrap().to_owned()
+}
+
+/// The example of the kit, and its program.
 fn parrot(home: &Path) {
-    let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let kit = kit();
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plugins");
     let build = Command::new(env!("CARGO"))
-        .args(["build", "--release", "--locked", "-p", "kr-plugin", "--example", "parrot"])
+        .args(["build", "--release", "--locked", "--example", "parrot"])
         .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
         .arg(&target)
-        .current_dir(&plugins)
+        .current_dir(&kit)
         .status();
     assert!(build.unwrap().success());
     let own = home.join(".kalareach/plugins");
@@ -269,7 +282,7 @@ fn parrot(home: &Path) {
     let module = target.join("wasm32-unknown-unknown/release/examples/parrot.wasm");
     std::fs::copy(module, own.join("parrot.wasm")).unwrap();
     std::fs::create_dir_all(home.join("work")).unwrap();
-    std::fs::copy(plugins.join("sdk/examples/parrot/parrot"), home.join("work/parrot")).unwrap();
+    std::fs::copy(kit.join("examples/parrot/parrot"), home.join("work/parrot")).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
