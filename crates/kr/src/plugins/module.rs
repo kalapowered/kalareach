@@ -263,6 +263,16 @@ pub fn stumbled(module: &Module, why: &str) {
     }
 }
 
+/// This one didn't do in time what it is there for. A busy computer can hold it up too, so one that the
+/// list brought gives way only if that happens twice within a day.
+pub fn stalled(module: &Module, why: &str) {
+    if let Some(hash) = &module.listed
+        && list::slow_again(&module.id, hash, why)
+    {
+        went_wrong(module, why);
+    }
+}
+
 /// Asks the plugin with this id. What a newer one can't answer goes to the one in this `kr`. If that
 /// one can, the newer one was at fault, and not the question.
 pub fn ask(id: &str, call: &Call) -> Option<Answer> {

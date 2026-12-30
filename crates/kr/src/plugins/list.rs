@@ -372,6 +372,10 @@ pub fn bytes(hash: &str) -> io::Result<Vec<u8>> {
 const SOUND: &str = "sound";
 /// It failed once, on what somebody sent it.
 const FAILED: &str = "failed";
+/// It was too slow once.
+const SLOW: &str = "slow";
+/// That counts for so long. Two starts on a busy computer, weeks apart, say nothing about it.
+const SLOW_LATELY: Duration = Duration::from_secs(24 * 60 * 60);
 /// It gave way to the one in this version, and why.
 const LEFT_OUT: &str = "left-out";
 
@@ -407,6 +411,13 @@ pub fn failed_again(id: &str, hash: &str, why: &str) -> bool {
     let again = note(hash, FAILED).exists();
     write_note(id, hash, FAILED, why);
     again
+}
+
+/// It was too slow. True if that is the second time within a day.
+pub fn slow_again(id: &str, hash: &str, why: &str) -> bool {
+    let before = std::fs::metadata(note(hash, SLOW)).and_then(|note| note.modified()).ok();
+    write_note(id, hash, SLOW, why);
+    before.is_some_and(|at| at.elapsed().is_ok_and(|age| age < SLOW_LATELY))
 }
 
 /// No process of this version of `kr` uses this module any more.
@@ -483,6 +494,7 @@ mod tests {
     use super::*;
     use flate2::{Compression, write::GzEncoder};
     use std::cell::{Cell, RefCell};
+    use std::time::SystemTime;
 
     thread_local! {
         pub static FOLDER: RefCell<PathBuf> = panic!("a test uses its own folder");
@@ -629,6 +641,20 @@ mod tests {
         pass_over_none();
         served.bring().await.unwrap();
         assert!(!served.has("one") && served.asked.get() == 1);
+    }
+
+    #[tokio::test]
+    async fn one_that_is_slow_gives_way_the_second_time_within_a_day() {
+        let served = Served::new(&[("one", module("one", "s"))]);
+        served.bring().await.unwrap();
+        let hash = &served.list.modules["one"].sha256;
+        assert!(!slow_again("one", hash, "it said nothing"));
+        let last = std::fs::File::options().write(true).open(note(hash, SLOW)).unwrap();
+        last.set_modified(SystemTime::now() - SLOW_LATELY).unwrap();
+        assert!(!slow_again("one", hash, "it said nothing"));
+        // A fault is another matter, and has its own count.
+        assert!(!failed_again("one", hash, "an odd message"));
+        assert!(slow_again("one", hash, "it said nothing"));
     }
 
     #[tokio::test]
