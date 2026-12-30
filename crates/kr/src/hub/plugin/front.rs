@@ -116,6 +116,9 @@ impl InFront {
         }
         cx.kind(self.kind());
         self.follower.show(&show);
+        if !plain && show.commands.is_none() {
+            cx.commands(Vec::new());
+        }
         if plain && self.follower.module.is_agent() {
             // Enter could allow something that its screen asks.
             cx.commands(agents::numbered(self.ways_out()));

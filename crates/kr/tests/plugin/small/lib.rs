@@ -19,7 +19,7 @@ kr_plugin::plugin!(manifest: "small.toml", start: start, call: call);
 const BOOK: &str = "book.jsonl";
 
 async fn start(started: Started) {
-    let Started { cx, mut events, start, .. } = started;
+    let Started { cx, mut events, start, saved } = started;
     if let Role::Program(program) = &start.role
         && let Some(parcel) = &program.parcel
     {
@@ -29,6 +29,10 @@ async fn start(started: Started) {
         let _ = kr_plugin::stand_in::act(Act::Plain, &[]).await;
         return;
     }
+    let before = saved.first().copied().unwrap_or_default();
+    let text = format!("Small's plugin has started {before} times before.");
+    cx.put(format!("start-{}-{before}", cx.process().pid), What::Note { text, bad: false });
+    cx.save(1, &[before + 1]);
     let (lines, mut heard) = mpsc::unbounded_channel();
     let Some(folder) = start.host.config.get("SMALL_HOME") else { return };
     let book = path::here().join(folder, BOOK);
@@ -83,17 +87,32 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
         Wish::Say { text, .. } if text == "break" => panic!("as the test wants it"),
         Wish::Say { text, .. } => match text.strip_prefix("open ") {
             Some(rest) => drop(spawn(open(cx.clone(), id, rest.to_owned(), done))),
-            None => drop(spawn(say(cx.clone(), id, text, done))),
+            None => {
+                let item = format!("said-{id}");
+                let said = Said { text: text.clone(), files: Vec::new() };
+                let conversation = "one".to_owned();
+                cx.queue(&item, Message { conversation, said, send: String::new() });
+                spawn(say(cx.clone(), item, text, done));
+            }
         },
+        Wish::SendHeld { item, message } => {
+            spawn(say(cx.clone(), item, message.said.text, done));
+        }
         Wish::Stop => {
             let cx = cx.clone();
             spawn(async move {
                 // If that is too late, the host has pressed Esc already.
-                if cx.on_it(id).await {
-                    let (on, only) = (On::Person { person: id }, cx.screen().only([0]));
-                    cx.type_if(b"\x1b", Type { on, only, ..Type::default() }).await;
+                if !cx.on_it(id).await {
+                    return;
                 }
-                let _ = done.send(Did::Done);
+                let (on, only) = (On::Person { person: id }, cx.screen().only([0]));
+                let typed = cx.type_if(b"\x1b", Type { on, only, ..Type::default() }).await;
+                let _ = done.send(match typed {
+                    Typed::Read => Did::Done,
+                    // Its screen has changed. Esc stops it all the same.
+                    Typed::No { .. } => Did::Plain,
+                    _ => Did::Unsure { text: "Look at Small: it may go on.".to_owned() },
+                });
             });
         }
         // The host knows best what to do without us.
@@ -157,11 +176,7 @@ fn dialog(cx: &Cx) {
 }
 
 /// Types the words where the prompt is, and nowhere else.
-async fn say(cx: Cx, person: u64, text: String, done: Done) {
-    let item = format!("said-{person}");
-    let said = Said { text: text.clone(), files: Vec::new() };
-    let message = Message { conversation: "one".to_owned(), said, send: String::new() };
-    cx.queue(&item, message);
+async fn say(cx: Cx, item: String, text: String, done: Done) {
     if !shows(&cx, ">", 10).await {
         cx.hold(&item);
         let _ = done.send(no(Why::NotNow, "Small is busy."));

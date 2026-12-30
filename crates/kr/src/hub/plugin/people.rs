@@ -146,20 +146,20 @@ impl Follower {
 
     /// What the module says became of a wish.
     pub(super) fn did(self: &Arc<Self>, id: u64, how: Did) {
+        let wish = self.state().people.get(&id).map(|person| person.wish.clone());
+        // It surely didn't go out, so it is the person's to send again.
+        if let (Did::No { .. } | Did::Plain, Some(Wish::SendHeld { item, .. })) = (&how, wish) {
+            let _order = lock(&self.messages);
+            if self.waits().iter().any(|one| one.item == item && one.stands != Stands::Held) {
+                self.cx.hold(&item);
+            }
+        }
         if matches!(how, Did::Plain) {
             let person = self.state().people.remove(&id);
             if let Some(Person { done, read, wish, .. }) = person {
                 self.plainly(wish, read, done);
             }
             return;
-        }
-        let wish = self.state().people.get(&id).map(|person| person.wish.clone());
-        // It surely didn't go out, so it is the person's to send again.
-        if let (Did::No { .. }, Some(Wish::SendHeld { item, .. })) = (&how, wish) {
-            let _order = lock(&self.messages);
-            if self.waits().iter().any(|one| one.item == item && one.stands != Stands::Held) {
-                self.cx.hold(&item);
-            }
         }
         self.answer(id, talk::got(how));
     }

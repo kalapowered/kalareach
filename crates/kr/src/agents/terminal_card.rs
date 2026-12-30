@@ -59,9 +59,19 @@ const AGREES: [&str; 3] = ["acceptterms", "consumerterms", "youagreeto"];
 
 /// `plain`: a command asks it, and no agent.
 pub fn buys(rows: &[String], plain: bool) -> bool {
-    let chars = rows.iter().flat_map(|row| row.chars()).filter(|c| !c.is_whitespace());
-    let shown: String = chars.flat_map(char::to_lowercase).collect();
+    let shown = unspaced(rows);
     BUYS.iter().any(|words| shown.contains(words) && !(plain && AGREES.contains(words)))
+}
+
+/// Whether any of these words is there, however the rows break them.
+pub fn says_any(rows: &[String], words: &[String]) -> bool {
+    let shown = unspaced(rows);
+    words.iter().any(|words| shown.contains(&unspaced(std::slice::from_ref(words))))
+}
+
+fn unspaced(rows: &[String]) -> String {
+    let chars = rows.iter().flat_map(|row| row.chars()).filter(|c| !c.is_whitespace());
+    chars.flat_map(char::to_lowercase).collect()
 }
 
 #[derive(Default)]

@@ -40,6 +40,14 @@ impl Shell {
         .await;
     }
 
+    async fn notes(&self, wanted: &str) {
+        wait(wanted, || {
+            let notes = |item: &Item| matches!(&item.what, What::Note { text, .. } if text.contains(wanted));
+            self.items().iter().any(notes).then_some(())
+        })
+        .await;
+    }
+
     fn wrote_count(&self, text: &str) -> usize {
         let is =
             |item: &Item| matches!(&item.what, What::Wrote { text: wrote, .. } if wrote == text);
@@ -129,10 +137,57 @@ async fn a_module_follows_its_program() {
     stop.await.expect("stopped");
     shell.wrote("stopped by b'\\x1b'").await;
 
-    // The main process is started again, and so is the module.
+    // The main process is started again, and so is the module, which gets back what it saved.
+    shell.notes("1 times").await;
     machine.restart();
     shell.say("still there", Vec::new());
     shell.wrote("you said still there").await;
+    shell.notes("2 times").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_stays_with_the_process_that_it_is_for() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    // The program is busy for longer than the module waits, and so the message is held.
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("wait", Vec::new());
+    wait("work", || matches!(shell.now().state, SessionState::Working { .. }).then_some(())).await;
+    shell.say("for the first", Vec::new());
+    let held = || {
+        shell.items().into_iter().find_map(|item| match item.what {
+            What::Said { text, held: true, .. } if text == "for the first" => Some(item.id),
+            _ => None,
+        })
+    };
+    let item = wait("the held message", held).await;
+    shell.wrote("waited").await;
+    let send = || {
+        let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+        let send = Some(item.clone());
+        shell.core.run(id.clone(), session.clone(), front, "held/send".to_owned(), send)
+    };
+
+    // Behind another one, it isn't that one's to have.
+    shell.say("sleep", Vec::new());
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    let refused = send().await.expect_err("not for this one");
+    assert!(refused.to_string().contains("another Small"), "{refused}");
+    shell.say("leave", Vec::new());
+    shell.prompt().await;
+
+    shell.start_program("fg").await;
+    shell.kind(SessionKind::Agent).await;
+    send().await.expect("sent");
+    shell.wrote("you said for the first").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

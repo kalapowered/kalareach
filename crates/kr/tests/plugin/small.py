@@ -3,7 +3,7 @@
 """The program that the plugin `small` is for. It says what it did in a file, asks before it runs
 something, and shows what was typed behind ">" until an Enter."""
 
-import json, os, select, subprocess, sys, termios, time, tty
+import json, os, select, signal, subprocess, sys, termios, time, tty
 
 home = os.environ.get("SMALL_HOME") or os.path.expanduser("~/.small")
 os.makedirs(home, exist_ok=True)
@@ -60,6 +60,11 @@ def works(words):
                 write("stopped by " + repr(os.read(0, 100)))
                 return
         write("waited")
+    elif words == "sleep":
+        # As Ctrl+Z does it.
+        termios.tcsetattr(0, termios.TCSADRAIN, before)
+        os.kill(os.getpid(), signal.SIGTSTP)
+        tty.setraw(0)
     else:
         write("you said " + words)
 
@@ -73,7 +78,7 @@ try:
     show(">")
     while True:
         words += os.read(0, 1000)
-        if words == b"\x04":
+        if words in (b"\x04", b"leave\r"):
             break
         if words.endswith(b"\r"):
             works(words[:-1].decode())
