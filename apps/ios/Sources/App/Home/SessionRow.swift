@@ -122,7 +122,9 @@ struct SessionRow: View {
     }
 
     private var lastLine: some View {
+        // The end of a command's line says how it went, so a long command loses its middle.
         Text(lastWords).font(session.kind == .shell ? Type.monoNote : Type.second).lineLimit(1)
+            .truncationMode(session.kind == .shell ? .middle : .tail)
     }
 
     private func second(_ text: String) -> some View {
