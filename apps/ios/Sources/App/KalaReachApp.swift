@@ -33,7 +33,7 @@ struct KalaReachApp: App {
         // iOS may start the app before the phone is first unlocked, when the keychain doesn't answer.
         if active, case .failed = delegate.launch { delegate.start() }
         guard case .ready(let model) = delegate.launch else { return }
-        guard active else { return Notifications.leave(core: model.core) }
+        guard active else { return Notifications.leave(model: model) }
         model.core.active(active: true)
         Task { await Notifications.refresh(core: model.core) }
     }

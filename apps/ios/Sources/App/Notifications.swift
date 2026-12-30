@@ -34,10 +34,15 @@ enum Notifications {
         UIApplication.shared.registerForRemoteNotifications()
     }
 
-    /// The app is going away. Somebody who closes it right after pairing still gets notifications:
-    /// what is left of setting them up is done before the connections close.
-    static func leave(core: any CoreProtocol) {
-        let busy = { @MainActor in Registration.shared.busy || core.pushBusy() || PushHooks.answering > 0 }
+    /// The app is going away. Somebody who closes it right after pairing still gets notifications,
+    /// and an answer tapped just before the phone was locked still arrives: both are done before the
+    /// connections close.
+    static func leave(model: AppModel) {
+        let core = model.core
+        let busy = { @MainActor in
+            Registration.shared.busy || core.pushBusy() || PushHooks.answering > 0
+                || model.answering.values.contains { $0.state == .sending }
+        }
         guard busy() else { return core.active(active: false) }
         // Unless the app is back in front meanwhile.
         let close = { @MainActor in
