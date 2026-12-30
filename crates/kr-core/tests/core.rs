@@ -828,6 +828,38 @@ async fn what_is_typed_offline_arrives_whole_or_not_at_all() {
     assert_eq!(fake.done(|d| d.typed.len()), typed + 2);
 }
 
+/// On a slow line that takes as long as an outage.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_typed_while_the_terminal_opens_is_for_the_program_of_then() {
+    let fake = Fake::start().await;
+    let phone = paired("opening", &fake).await;
+    fake.terminal_after.store(1_500, Ordering::SeqCst);
+    let open = async || {
+        let terminal = phone.terminal(&fake);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        terminal
+    };
+    let front = |phone: &Phone| phone.core.machines()[0].sessions[0].front;
+    let terminal = open().await;
+    terminal.type_in(b"make clean\r".to_vec());
+    let before = front(&phone);
+    fake.another_program();
+    wait("the other program", || front(&phone) != before).await;
+    wait("told", || phone.screen.problems.lock().unwrap().len() == 1).await;
+    terminal.type_in(b"y".to_vec());
+    wait("the next key", || fake.done(|d| d.typed == b"y")).await;
+
+    // Whoever leaves the page at once has typed it all the same.
+    terminal.type_in(b"es\r".to_vec());
+    terminal.stop();
+    wait("the last words", || fake.done(|d| d.typed == b"yes\r")).await;
+    let terminal = open().await;
+    terminal.type_in(b"ls\r".to_vec());
+    terminal.stop();
+    wait("the last words of the other", || fake.done(|d| d.typed == b"yes\rls\r")).await;
+    assert_eq!(phone.screen.problems.lock().unwrap().len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_said_offline_is_listed_until_the_computer_has_it() {
     let fake = Fake::start().await;

@@ -85,8 +85,9 @@ enum Show {
 }
 
 enum Ask {
-    /// Bytes, and when they were typed by the clock on the wall.
-    Type(Vec<u8>, u64),
+    /// Bytes, when they were typed by the clock on the wall, and the program that was in front then,
+    /// if the session was known.
+    Type(Vec<u8>, u64, Option<u64>),
     Fits(TermSize),
     Stop,
 }
@@ -102,6 +103,9 @@ pub fn asks_secret(line: String) -> bool {
 /// typed twice.
 #[derive(uniffi::Object)]
 pub struct RemoteTerminal {
+    shared: Arc<Shared>,
+    machine: String,
+    session: String,
     ask: mpsc::UnboundedSender<Ask>,
     stopped: Arc<AtomicBool>,
 }
@@ -109,7 +113,8 @@ pub struct RemoteTerminal {
 #[uniffi::export]
 impl RemoteTerminal {
     pub fn type_in(&self, bytes: Vec<u8>) {
-        let _ = self.ask.send(Ask::Type(bytes, now()));
+        let front = front(&self.shared, &self.machine, &self.session);
+        let _ = self.ask.send(Ask::Type(bytes, now(), front));
     }
 
     /// The size that would fit this phone's screen now. The terminal takes it with the next input.
@@ -149,9 +154,9 @@ pub(crate) fn open(
         Ok(remote) => {
             let terminal = Terminal {
                 shared: shared.clone(),
-                machine,
+                machine: machine.clone(),
                 remote,
-                session,
+                session: session.clone(),
                 screen: random_name(),
                 fits,
                 next: None,
@@ -177,7 +182,13 @@ pub(crate) fn open(
             let _ = show.try_send(Show::Ended);
         }
     }
-    Arc::new(RemoteTerminal { ask, stopped })
+    Arc::new(RemoteTerminal { shared, machine, session, ask, stopped })
+}
+
+/// The number of the program in front of the session, as this phone knows it.
+fn front(shared: &Shared, machine: &str, session: &str) -> Option<u64> {
+    let mut model = shared.model();
+    model.machine(machine)?.session(session).map(|session| session.front)
 }
 
 /// Calls the app, on a thread that may be held up as long as the view needs.
@@ -244,7 +255,7 @@ fn draw(
 struct Input {
     number: u64,
     at: u64,
-    /// `Session.front` when they were typed, if the session was known.
+    /// The program in front when they were typed.
     front: Option<u64>,
     bytes: Vec<u8>,
 }
@@ -396,7 +407,7 @@ impl Terminal {
                 changed = connections.changed() => if changed.is_err() { return },
                 changed = links.changed() => if changed.is_err() { return },
                 ask = self.asked.recv() => match ask {
-                    Some(Ask::Type(bytes, at)) => { self.keep(bytes, at, true); }
+                    Some(Ask::Type(bytes, at, front)) => { self.keep((bytes, at, front), true); }
                     Some(Ask::Fits(size)) => self.fits = size,
                     Some(Ask::Stop) | None => return,
                 },
@@ -404,15 +415,9 @@ impl Terminal {
         }
     }
 
-    /// The number of the program in front of the session, as this phone knows it.
-    fn front(&self) -> Option<u64> {
-        let mut model = self.shared.model();
-        model.machine(&self.machine)?.session(&self.session).map(|session| session.front)
-    }
-
     /// Numbers typed bytes and holds them until the machine has typed them. `away`: there is no
     /// connection, so what is held waits.
-    fn keep(&mut self, bytes: Vec<u8>, at: u64, away: bool) -> Vec<Term> {
+    fn keep(&mut self, (bytes, at, front): (Vec<u8>, u64, Option<u64>), away: bool) -> Vec<Term> {
         if away && self.lapsed {
             return Vec::new();
         }
@@ -431,7 +436,6 @@ impl Terminal {
                 .push_back(Show::Problem("That was too much to send at once, so it wasn't sent."));
             return Vec::new();
         }
-        let front = self.front();
         let pieces = bytes.chunks(PIECE).map(|piece| {
             self.number += 1;
             let (number, bytes) = (self.number, piece.to_vec());
@@ -457,7 +461,7 @@ impl Terminal {
     /// Before what waited goes out on a new connection: it must not be old, and the program that
     /// it was typed into must still be in front.
     fn check_held(&mut self) {
-        let front = self.front();
+        let front = front(&self.shared, &self.machine, &self.session);
         let changed = |input: &Input| input.front.is_some() && input.front != front;
         if self.unsure.iter().any(|input| too_old(input.at) || changed(input)) {
             self.lapse();
@@ -536,7 +540,20 @@ impl Terminal {
         };
         let mut out = writer(to);
         self.streaming = true;
+        // What was asked for while the stream opened waited for it as much.
+        let fits = self.fits;
+        while let Ok(ask) = self.asked.try_recv() {
+            match ask {
+                Ask::Type(bytes, at, front) => drop(self.keep((bytes, at, front), true)),
+                Ask::Fits(size) => self.fits = size,
+                // What was typed before that still goes.
+                Ask::Stop => break,
+            }
+        }
         self.check_held();
+        if self.fits != fits {
+            let _ = out.send(Term::Fits(self.fits));
+        }
         for Input { number, bytes, .. } in &self.unsure {
             let _ = out.send(Term::Input { number: *number, bytes: bytes.clone() });
         }
@@ -545,6 +562,14 @@ impl Terminal {
         let mut fetching: Option<Pin<Box<dyn Future<Output = Option<Fetched>> + Send>>> = None;
         loop {
             if self.stopped.load(Ordering::Relaxed) {
+                // The last key and the way out can be one gesture.
+                while let Ok(ask) = self.asked.try_recv() {
+                    if let Ask::Type(bytes, at, front) = ask {
+                        for frame in self.keep((bytes, at, front), false) {
+                            let _ = out.send(frame);
+                        }
+                    }
+                }
                 return Over::Done;
             }
             let room = self.show.clone();
@@ -620,8 +645,8 @@ impl Terminal {
                     Ok(None) | Err(_) => return Over::Again,
                 },
                 ask = self.asked.recv() => match ask {
-                    Some(Ask::Type(bytes, at)) => {
-                        for frame in self.keep(bytes, at, false) {
+                    Some(Ask::Type(bytes, at, front)) => {
+                        for frame in self.keep((bytes, at, front), false) {
                             let _ = out.send(frame);
                         }
                     }
