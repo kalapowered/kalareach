@@ -1228,6 +1228,12 @@ impl Task {
         }
     }
 
+    /// It is there, if this program in front is the one.
+    fn has_come(&mut self, program: Option<&Program>) {
+        let known = program.filter(|_| self.over.is_some()).and_then(agents::apps::known);
+        self.due.take_if(|(due, _)| known.is_some_and(|known| known.id == due.id));
+    }
+
     /// What is in front has a module that says itself what it does and asks. An editor's module only
     /// shows it: what `git commit` prints after its editor is the output of a command.
     fn is_followed(&self) -> bool {
@@ -1410,6 +1416,8 @@ impl Task {
                     self.look = None;
                     self.describe();
                     if std::mem::take(&mut self.early) {
+                        let program = self.program.clone();
+                        self.has_come(program.as_ref());
                         self.settle();
                         // It was looked at before this mark was read, and what the shell shows of
                         // a command that starts has gone over its buttons and its screen.
@@ -2254,14 +2262,7 @@ impl Task {
         }
         let shown = self.over.as_ref().and(program.as_ref()).map_or(0, |program| program.pid);
         self.cx.screen_is_of(shown);
-        let known = program.as_ref().and_then(agents::apps::known);
-        let came = match (&self.over, &self.due) {
-            (Some(_), Some((due, _))) => known.is_some_and(|known| known.id == due.id),
-            _ => false,
-        };
-        if came {
-            self.due = None;
-        }
+        self.has_come(program.as_ref());
         if !same {
             // A list that the line editor opens is in front before any command is. What the line
             // then runs is not the list's.

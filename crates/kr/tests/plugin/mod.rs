@@ -450,6 +450,33 @@ async fn a_stop_holds_words_that_a_module_takes_up_only_after_it() {
     shell.wrote("you said late tea").await;
 }
 
+/// A busy computer shows the program in front before it reads that its line has started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_came_before_its_mark_is_not_waited_for() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    // From a key, so that the shell says nothing of it.
+    let bind = match shell.name.as_str() {
+        "zsh" => "pick() { ./small </dev/tty }; zle -N pick; bindkey '^G' pick",
+        "bash" => r#"bind -x '"\C-g": ./small'"#,
+        _ => return,
+    };
+    shell.run(bind).await;
+    let size = TermSize { cols: 80, rows: 24 };
+    let (id, session) = (shell.machine.clone(), shell.session.clone());
+    let terminal = shell.core.terminal(id, session, size, shell.phone.clone());
+    terminal.type_in(b"\x07".to_vec());
+    shell.kind(SessionKind::Agent).await;
+    shell.say("mark", Vec::new());
+    shell.wrote("marked").await;
+    shell.say("good morning", Vec::new());
+    shell.wrote("you said good morning").await;
+}
+
 /// A module waits for the keyboard and gives up before it has it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wait_for_the_keyboard_that_is_given_up_leaves_it_free() {

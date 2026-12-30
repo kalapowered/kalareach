@@ -155,6 +155,11 @@ def works(words):
         show("Password:")
         time.sleep(2)
         tty.setraw(0)
+    elif words == "mark":
+        # The shell's word that this was started, as a busy computer reads it late.
+        mark = "\x1b]133;C;cmdline_url=.%2Fsmall;aid=" + os.environ["KR_SESSION"] + "\x07"
+        sys.stdout.write(mark)
+        write("marked")
     elif words == "crash":
         time.sleep(1)
         termios.tcsetattr(0, termios.TCSADRAIN, before)
