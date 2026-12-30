@@ -1010,6 +1010,8 @@ async fn a_module_loses_a_hook_or_what_became_of_it() {
     shell.kind(SessionKind::Agent).await;
     let yes = || Answer::Allow { always: None };
 
+    // The module may break before it can say that this went in.
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
     // The hook has printed it, whatever the module does then.
     shell.say("run print 0", Vec::new());
     let ask = shell.asked("print 0").await;
