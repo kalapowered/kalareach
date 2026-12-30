@@ -221,7 +221,7 @@ impl Follower {
             Some(Order::Let(asked)) => {
                 drop(reply);
                 yes(asked, true);
-                Some(true)
+                Some(false)
             }
             Some(Order::Give(to)) => {
                 // If nobody is there to take it, the program goes on without us.
