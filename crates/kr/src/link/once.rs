@@ -16,6 +16,7 @@ use std::future::Future;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -23,6 +24,8 @@ const KEEP_FOR: u64 = 24 * 60 * 60 * 1000;
 // Presses and scrolls count too, and those of one phone must not push out the message that
 // another one is still to send again.
 const KEEP: usize = 10_000;
+/// The shortest time between two tries to write all of it to a disk that doesn't take it.
+const AGAIN: Duration = Duration::from_secs(2);
 
 /// The phone's key and the request's.
 type Id = (String, String);
@@ -49,7 +52,12 @@ struct State {
     /// Oldest first, with when each was asked.
     order: VecDeque<(u64, Id)>,
     path: PathBuf,
+    /// None when the last write failed. The next one writes all of it.
     file: Option<File>,
+    /// When that was tried last in vain.
+    failed: Option<Instant>,
+    /// What is there couldn't be read, so it isn't written over.
+    keeps_off: bool,
     lines: usize,
 }
 
@@ -84,16 +92,15 @@ impl Once {
             order: VecDeque::new(),
             path,
             file: None,
+            failed: None,
+            keeps_off: read.is_none(),
             lines: 0,
         };
         for (id, (at, got)) in found.into_iter().skip(skip) {
             state.order.push_back((at, id.clone()));
             state.entries.insert(id, Entry::Done(got.unwrap_or_else(unsure)));
         }
-        // A file that couldn't be read is not written over.
-        if read.is_some() {
-            state.rewrite();
-        }
+        state.rewrite();
         Once { state: Arc::new(Mutex::new(state)) }
     }
 
@@ -187,28 +194,37 @@ impl State {
         }
     }
 
+    /// Notes what `entries` has by now too.
     fn append(&mut self, id: &Id, at: u64, got: Option<Got>) {
         let line = Line { phone: id.0.clone(), key: id.1.clone(), at, got };
         if let Some(file) = &mut self.file
             && let Ok(mut json) = serde_json::to_vec(&line)
         {
             json.push(b'\n');
+            self.lines += 1;
             if let Err(error) = file.write_all(&json) {
                 tracing::warn!("couldn't write {}: {error}", self.path.display());
+                // On a full disk there may be half a line now, and the next one would go behind it.
+                self.file = None;
             }
-            self.lines += 1;
         }
-        if self.lines > 3 * KEEP {
+        if self.file.is_none() || self.lines > 3 * KEEP {
             self.rewrite();
         }
     }
 
     /// Writes only what is still kept, and goes on appending to that.
     fn rewrite(&mut self) {
-        let written = self.write_new(&self.path.with_extension("new"));
-        match written {
+        if self.keeps_off || self.failed.is_some_and(|at| at.elapsed() < AGAIN) {
+            return;
+        }
+        self.failed = None;
+        match self.write_new(&self.path.with_extension("new")) {
             Ok((file, lines)) => (self.file, self.lines) = (Some(file), lines),
-            Err(error) => tracing::warn!("couldn't write {}: {error}", self.path.display()),
+            Err(error) => {
+                tracing::warn!("couldn't write {}: {error}", self.path.display());
+                self.failed = Some(Instant::now());
+            }
         }
     }
 
@@ -236,10 +252,54 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::{Once, too_late};
+    use super::{AGAIN, Once, lock, too_late};
     use kr_wire::Got;
+    use std::fs::File;
     use std::time::Duration;
     use tokio::time::Instant;
+
+    /// Whether a line is done once, also when the main process is another one in between.
+    async fn is_noted(once: &Once, file: &std::path::Path, key: &'static str) {
+        assert_eq!(once.run("phone", key, None, async { Got::Done }).await, Got::Done);
+        let next = Once::load(file.to_owned());
+        let got =
+            next.run("phone", key, None, async move { unreachable!("{key} ran twice") }).await;
+        assert_eq!(got, Got::Done);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn once_the_disk_takes_it_again_every_line_is_noted() {
+        let folder = std::env::temp_dir().join(format!("kr-once-full-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("replies.jsonl");
+        // It can't write when it starts, as on a full disk: a folder has the place of the new file.
+        let full = folder.join("replies.new");
+        std::fs::create_dir(&full).expect("a folder");
+        let once = Once::load(file.clone());
+        once.run("phone", "unnoted", None, async { Got::Done }).await;
+        std::fs::remove_dir(&full).expect("room again");
+        tokio::time::advance(AGAIN).await;
+        is_noted(&once, &file, "after the start").await;
+        // What was asked meanwhile is noted with it.
+        is_noted(&once, &file, "unnoted").await;
+
+        // It can't write while it runs.
+        lock(&once.state).file = Some(File::open(&file).expect("opened to read"));
+        is_noted(&once, &file, "after a failed write").await;
+        std::fs::remove_dir_all(&folder).expect("removed");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_is_not_written_over() {
+        let folder = std::env::temp_dir().join(format!("kr-once-off-{}", std::process::id()));
+        // A folder can't be read as a file, like one that belongs to somebody else.
+        let file = folder.join("replies.jsonl");
+        std::fs::create_dir_all(&file).expect("a folder");
+        let once = Once::load(file.clone());
+        assert_eq!(once.run("phone", "key", None, async { Got::Done }).await, Got::Done);
+        assert_eq!(std::fs::read_dir(&folder).expect("a folder").count(), 1);
+        std::fs::remove_dir_all(&folder).expect("removed");
+    }
 
     #[tokio::test]
     async fn what_comes_too_late_is_not_begun_and_what_was_begun_is_still_answered() {
