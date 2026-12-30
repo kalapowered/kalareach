@@ -18,14 +18,15 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout_at};
 
-/// Words go in like this, so that what comes up between them is seen.
-const PIECE: usize = 64;
+/// Words go in like this, so that what comes up between them is seen. Each piece costs a look, and an
+/// agent takes a much longer one for a paste.
+const PIECE: usize = 256;
 /// The time in which a program can open a dialog over one piece, before the next one.
 const BETWEEN: Duration = Duration::from_millis(10);
 /// How long it may take where the plugin doesn't say, and how much longer for each piece: a program
 /// may draw all of the words anew after every one.
 const WITHIN: Duration = Duration::from_secs(20);
-const EACH: Duration = Duration::from_millis(50);
+const EACH: Duration = Duration::from_millis(250);
 /// How long a picture may be behind what was printed.
 const BEHIND: Duration = Duration::from_millis(300);
 /// How long a key of a card may take to go in.
