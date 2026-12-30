@@ -2930,8 +2930,16 @@ async fn both_lines(before: bool) {
         wait("cat runs", || work.join(&out).exists().then_some(())).await;
         tokio::time::sleep(Duration::from_millis(700)).await;
         assert_eq!(std::fs::read_to_string(work.join(&out)).unwrap(), "", "try {at}");
-        shell.press("ctrl+d");
-        wait("the second line", || work.join(&second).exists().then_some(())).await;
+        // A key is refused while the phone hasn't heard yet which program is in front.
+        let mut pressed = None::<Instant>;
+        wait("the second line", || {
+            if pressed.is_none_or(|at| at.elapsed() > Duration::from_secs(4)) {
+                pressed = Some(Instant::now());
+                shell.press("ctrl+d");
+            }
+            work.join(&second).exists().then_some(())
+        })
+        .await;
         shell.back().await;
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -3630,9 +3638,10 @@ async fn a_loop_can_be_sent_line_by_line() {
 
 /// A program that turns to a secret question without throwing away what was typed before.
 const SECRET: &str = r#"
-import sys, termios, time
+import os, sys, termios, time
 print("works", flush=True)
-time.sleep(2)
+while not os.path.exists("ask"):
+    time.sleep(0.1)
 now = termios.tcgetattr(0)
 now[3] &= ~termios.ECHO
 termios.tcsetattr(0, termios.TCSANOW, now)
@@ -3655,8 +3664,10 @@ async fn a_waiting_line_answers_no_password_question() {
     shell.run("echo zero").await;
     let terminal = shell.terminal();
     std::fs::write(machine.home.join("work/secret.py"), SECRET).unwrap();
+    // Each asks once this is there.
+    let ask = machine.home.join("work/ask");
     let mut lines = vec![
-        r#"bash -c 'sleep 2; read -s -p "Password: " x; echo; echo "got <$x>"'"#,
+        r#"bash -c 'until [ -e ask ]; do sleep 0.1; done; read -s -p "Password: " x; echo; echo "got <$x>"'"#,
         "python3 secret.py",
     ];
     // Each gives what it runs a terminal of its own, which takes a line at once.
@@ -3679,9 +3690,11 @@ async fn a_waiting_line_answers_no_password_question() {
         shell.say(&then, Vec::new());
         wait("both wait", || shell.waits(&then).filter(|row| row.1)).await;
         wait("both wait", || shell.waits(&next).filter(|row| row.1)).await;
+        std::fs::write(&ask, "").unwrap();
         tokio::time::sleep(Duration::from_secs(3)).await;
         terminal.type_in(b"pw\r".to_vec());
         let done = shell.done(line).await;
+        std::fs::remove_file(&ask).unwrap();
         assert!(done.output.contains("got <pw>"), "{line}: {}", done.output);
         // It slept, so the line wasn't even tried on it. Only Linux tells.
         let tried = at == 0 && cfg!(target_os = "linux") && done.output.contains("echo next");
