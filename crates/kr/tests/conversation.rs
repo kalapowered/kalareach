@@ -3790,7 +3790,7 @@ async fn a_waiting_line_answers_no_password_question() {
     // Each asks once this is there.
     let ask = machine.home.join("work/ask");
     let mut lines = vec![
-        r#"bash -c 'until [ -e ask ]; do sleep 0.1; done; read -s -p "Password: " x; echo; echo "got <$x>"'"#,
+        r#"bash -c 'until [ -e ask ]; do sleep 1; done; read -s -p "Password: " x; echo; echo "got <$x>"'"#,
         "python3 secret.py",
     ];
     // Each gives what it runs a terminal of its own, which takes a line at once.
@@ -3813,6 +3813,8 @@ async fn a_waiting_line_answers_no_password_question() {
         shell.say(&then, Vec::new());
         wait("both wait", || shell.waits(&then).filter(|row| row.1)).await;
         wait("both wait", || shell.waits(&next).filter(|row| row.1)).await;
+        // One that may read is offered the line for a moment, although its row says that it waits.
+        tokio::time::sleep(Duration::from_secs(1)).await;
         std::fs::write(&ask, "").unwrap();
         tokio::time::sleep(Duration::from_secs(3)).await;
         terminal.type_in(b"pw\r".to_vec());
