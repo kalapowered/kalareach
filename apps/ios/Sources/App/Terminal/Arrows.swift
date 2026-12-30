@@ -13,6 +13,8 @@ struct Arrows: View {
     /// Across the whole width, each as wide as the next.
     var wide = false
 
+    /// A grey row takes no key. The hold is a recogniser of its own, so it is asked here.
+    @Environment(\.isEnabled) private var enabled
     @State private var holds = 0
     /// The arrow that the latest finger is on.
     @State private var holding: TerminalController.Arrow?
@@ -56,6 +58,7 @@ struct Arrows: View {
     }
 
     private func begin(_ direction: TerminalController.Arrow) {
+        guard enabled else { return }
         held = true
         holding = direction
         holds += 1
