@@ -360,7 +360,8 @@ private struct ToolLine: View {
                     mark.iconColumn()
                     Beside {
                         VStack(alignment: .leading, spacing: 1) {
-                            words.lineLimit(type.isAccessibilitySize ? 3 : 1).truncationMode(.middle).asWritten()
+                            // Cut only where a tap shows the rest.
+                            words.lineLimit(open ? nil : !hasMore ? 6 : type.isAccessibilitySize ? 3 : 2).asWritten()
                             if let command, !open {
                                 Text(command).font(Type.monoSmall).codeSize().foregroundStyle(.inkThird).lineLimit(1)
                                     .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -518,7 +519,10 @@ private struct CommandBlockItem: View {
             let place = type.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout())
             place {
-                if let folder { Text(folder).font(Type.monoSmall).codeSize().lineLimit(1).truncationMode(.head) }
+                if let folder {
+                    Text(folder).font(Type.monoSmall).codeSize().lineLimit(1).truncationMode(.head)
+                        .accessibilityLabel("Folder \(folder)")
+                }
                 Spacer(minLength: Space.xs)
                 Text(Words.clock(at))
             }
