@@ -3,7 +3,6 @@
 //! What the tool call that asks for a permission is going to do, from its own input. OpenCode's
 //! request names parts of it at most: of a command, only the programs that it finds in it.
 
-use crate::agents::claude::changed_lines;
 use crate::change::{self, Files, resolved};
 use serde_json::Value;
 
@@ -77,7 +76,7 @@ pub fn writes(name: &str, input: &Value, works: &str, files: &mut Files) -> Opti
         "write" => {
             files.paths = vec![path(input, works)?];
             files.whole = Some("file".to_owned());
-            changed_lines("", input["content"].as_str()?)
+            change::diff("", input["content"].as_str()?)
         }
         "edit" => {
             let path = path(input, works)?;
@@ -87,11 +86,11 @@ pub fn writes(name: &str, input: &Value, works: &str, files: &mut Files) -> Opti
             let lines = match change::whole_lines(&path, old, new, files.every_place) {
                 Some((old, new, same)) => {
                     files.unshown = !same;
-                    changed_lines(&old, &new)
+                    change::diff(&old, &new)
                 }
                 None => {
                     files.unshown = !old.is_empty();
-                    changed_lines(old, new)
+                    change::diff(old, new)
                 }
             };
             files.paths = vec![path];

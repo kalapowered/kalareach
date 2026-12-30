@@ -2,9 +2,9 @@
 
 //! What Claude Code waits for, and what its hook prints when a person has decided.
 
+use super::screen;
 use super::screen::Call;
 use super::text::short;
-use super::{screen, tools};
 use crate::change::{self, Files};
 use kr_wire::{Answer, AskWhat, Choice, Question};
 use serde_json::{Value, json};
@@ -47,18 +47,18 @@ pub fn what(tool: &str, input: &Value, suggestions: &Value) -> AskWhat {
             (title.to_owned(), field("command"))
         }
         "Edit" => {
-            diff = Some(tools::change(&field("old_string"), &field("new_string")));
+            diff = Some(change::diff(&field("old_string"), &field("new_string")));
             ("Change a file".to_owned(), field("file_path"))
         }
         "Write" => {
-            diff = Some(tools::change("", &field("content")));
+            diff = Some(change::diff("", &field("content")));
             ("Write a file".to_owned(), field("file_path"))
         }
         "NotebookEdit" => {
             diff = input["new_source"]
                 .as_str()
                 .filter(|_| input["edit_mode"] != "delete")
-                .map(|source| tools::change("", source));
+                .map(|source| change::diff("", source));
             ("Change a notebook".to_owned(), field("notebook_path"))
         }
         "Read" => ("Read a file".to_owned(), field("file_path")),

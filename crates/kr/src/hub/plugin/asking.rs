@@ -4,9 +4,10 @@
 //! phone shows of that, and whether all of it must have been seen first, is decided here.
 
 use super::{Follower, talk};
-use crate::change::Files;
+use crate::change::{self, Files};
 use crate::hub::{AskTicket, Reply};
 use data_encoding::HEXLOWER;
+use kr_plugin_api::talk as api;
 use kr_plugin_api::{Event, Over, Taken};
 use kr_wire::{Ask, AskWhat};
 use std::sync::Arc;
@@ -16,12 +17,15 @@ use tokio::time::{Instant, sleep};
 /// How long a new instance may take to ask again what the last one had asked.
 const AGAIN: Duration = Duration::from_secs(10);
 
+const CHANGED: &str = "The file changed. Look again.";
+
 /// An ask that is open.
 pub struct Asking {
+    /// In the plugin's words, as its files are looked at once more when a yes comes.
+    ask: api::Ask,
     /// What the phones call it, and what they are shown.
     phones: String,
     shown: Vec<u8>,
-    hook: Option<String>,
     ticket: AskTicket,
     /// A phone's answer, on its way to the program since then.
     reply: Option<(Reply, Instant)>,
@@ -36,7 +40,7 @@ impl Asking {
 
     /// Whether a person has answered what this hook asks.
     pub fn is_answer_to(&self, hook: &str) -> bool {
-        self.reply.is_some() && self.hook.as_deref() == Some(hook)
+        self.reply.is_some() && self.ask.hook.as_deref() == Some(hook)
     }
 }
 
@@ -49,6 +53,37 @@ fn name(parts: &[&[u8]]) -> String {
     }
     let digest = ring::digest::digest(&ring::digest::SHA256, &all);
     HEXLOWER.encode(&digest.as_ref()[..16])
+}
+
+/// The whole lines that these edits change, as they are and as they will be.
+fn edited(edits: &[api::Edit], folder: &str, files: &mut Files) -> String {
+    let mut all = String::new();
+    let several = edits.iter().any(|edit| edit.path != edits[0].path);
+    for edit in edits {
+        let path = change::resolved(&edit.path, folder);
+        let (old, new) = (&edit.old, &edit.new);
+        let diff = match change::whole_lines(&path, old, new, edit.every_place) {
+            Some((old, new, same)) => {
+                files.unshown |= !same;
+                change::diff(&old, &new)
+            }
+            // A new file has nothing around it.
+            None => {
+                files.unshown |= !old.is_empty();
+                change::diff(old, new)
+            }
+        };
+        if several {
+            let has = |other: char| diff.lines().filter(|line| !line.starts_with(other)).count();
+            let (before, after) = (has('+'), has('-'));
+            all += &format!("--- {path}\n+++ {path}\n@@ -1,{before} +1,{after} @@\n");
+        }
+        all += &diff;
+        if !files.paths.contains(&path) {
+            files.paths.push(path);
+        }
+    }
+    all
 }
 
 impl Follower {
@@ -67,21 +102,8 @@ impl Follower {
     }
 
     /// Puts it in front of the person, or changes the one that is there.
-    pub(super) fn ask(self: &Arc<Self>, ask: kr_plugin_api::talk::Ask) {
-        let (what, partly) = talk::asks(ask.what);
-        let files = ask.files.map(talk::changes).unwrap_or_default();
-        let mut card = self.card_of(ask.name.as_deref(), what, &files);
-        card.partly_shown |= partly;
-        if let Some(folder) = ask.folder {
-            card.folder = folder;
-        }
-        let refused = ask.hook.as_ref().and_then(|hook| self.state().refused.remove(hook));
-        if let Some(why) = refused {
-            // Where the size of the change stands, which every view shows.
-            card.changed = format!("{why} {}", card.changed).trim().to_owned();
-        }
-        let mut phones = self.phones_ask(&ask.id);
-        let shown = serde_json::to_vec(&(&card.what, &card.changed)).unwrap_or_default();
+    pub(super) fn ask(self: &Arc<Self>, ask: api::Ask) {
+        let (card, shown) = self.card_of(&ask);
         let answer = {
             let mut state = self.state();
             match state.asks.get_mut(&ask.id).filter(|open| open.shown == shown) {
@@ -89,18 +111,27 @@ impl Follower {
                 // The last instance asked the same, and perhaps somebody has answered since.
                 Some(open) => {
                     let left = std::mem::take(&mut open.left);
-                    open.hook = ask.hook.clone();
+                    open.ask.hook.clone_from(&ask.hook);
                     let reply = open.reply.as_ref().filter(|_| left);
                     Some(reply.and_then(|(reply, _)| talk::answer(&reply.answer)))
                 }
             }
         };
-        if let Some(answer) = answer {
-            if let Some(answer) = answer {
-                self.tell(Event::Answer { ask: ask.id, answer });
-            }
-            return;
+        match answer {
+            None => self.puts(ask, card, shown, None),
+            Some(None) => {}
+            Some(Some(answer)) => self.tell(Event::Answer { ask: ask.id, answer }),
         }
+    }
+
+    /// `say`: why the person is asked once more.
+    fn puts(self: &Arc<Self>, ask: api::Ask, mut card: Ask, shown: Vec<u8>, say: Option<&str>) {
+        let refused = ask.hook.as_ref().and_then(|hook| self.state().refused.remove(hook));
+        if let Some(why) = say.or(refused.as_deref()) {
+            // Where the size of the change stands, which every view shows.
+            card.changed = format!("{why} {}", card.changed).trim().to_owned();
+        }
+        let mut phones = self.phones_ask(&ask.id);
         let before = self.state().asks.remove(&ask.id);
         if let Some(before) = before {
             // Nobody allows what they haven't seen: a question that reads differently is another.
@@ -109,30 +140,85 @@ impl Follower {
         card.id.clone_from(&phones);
         let mut ticket = self.cx.put_ask(card);
         let answers = ticket.answers();
-        let open = Asking { phones, shown, hook: ask.hook, ticket, reply: None, left: false };
-        self.state().asks.insert(ask.id.clone(), open);
+        let id = ask.id.clone();
+        let open = Asking { ask, phones, shown, ticket, reply: None, left: false };
+        self.state().asks.insert(id.clone(), open);
         let follower = Arc::clone(self);
         self.runtime.spawn(async move {
-            let Some(reply) = (match answers {
-                Some(answers) => answers.await.ok(),
-                None => None,
-            }) else {
-                return;
-            };
-            // A key, which nobody offered. Dropping it tells the phone that it didn't work.
-            let Some(answer) = talk::answer(&reply.answer) else { return };
-            let left = match follower.state().asks.get_mut(&ask.id) {
-                Some(open) => {
-                    open.reply = Some((reply, Instant::now()));
-                    open.left
-                }
-                None => return,
-            };
-            // The next instance gets it once it has asked the same.
-            if !left {
-                follower.tell(Event::Answer { ask: ask.id, answer });
+            let Some(answers) = answers else { return };
+            if let Ok(reply) = answers.await {
+                follower.comes(id, reply).await;
             }
         });
+    }
+
+    /// A phone has answered.
+    async fn comes(self: Arc<Self>, id: String, reply: Reply) {
+        // A key, which nobody offered. Dropping it tells the phone that it didn't work.
+        let Some(answer) = talk::answer(&reply.answer) else { return };
+        // A yes is for what was on the screen: a file may have changed under it since.
+        if !matches!(answer, api::Answer::Deny { .. }) {
+            let Some((ask, shown)) =
+                self.state().asks.get(&id).map(|open| (open.ask.clone(), open.shown.clone()))
+            else {
+                return;
+            };
+            let follower = Arc::clone(&self);
+            let look = move || {
+                let (card, now) = follower.card_of(&ask);
+                (ask, card, now)
+            };
+            // Reading files takes a moment.
+            let Ok((ask, card, now)) = self.runtime.spawn_blocking(look).await else { return };
+            // The module may have changed or ended it meanwhile, and then this was for the last one.
+            let same = self.state().asks.get(&id).is_some_and(|open| open.shown == shown);
+            if !same {
+                return;
+            }
+            if now != shown {
+                reply.refused(CHANGED.to_owned());
+                return self.puts(ask, card, now, Some(CHANGED));
+            }
+        }
+        let left = match self.state().asks.get_mut(&id) {
+            Some(open) => {
+                open.reply = Some((reply, Instant::now()));
+                open.left
+            }
+            None => return,
+        };
+        // The next instance gets it once it has asked the same.
+        if !left {
+            self.tell(Event::Answer { ask: id, answer });
+        }
+    }
+
+    /// The ask as phones show it now, and all that a yes would be for.
+    fn card_of(&self, ask: &api::Ask) -> (Ask, Vec<u8>) {
+        let (mut what, partly) = talk::asks(ask.what.clone());
+        let given = ask.files.clone().unwrap_or_default();
+        let edits = given.edits.clone();
+        let folder = ask.folder.clone().or_else(|| self.cx.info().map(|info| info.folder));
+        let mut files = talk::changes(given);
+        if let (AskWhat::Permission { diff, .. }, false) = (&mut what, edits.is_empty()) {
+            *diff = Some(edited(&edits, folder.as_deref().unwrap_or_default(), &mut files));
+        }
+        let name = ask.name.as_deref().unwrap_or(self.module.name());
+        let mut card = self.cx.change_ask(name, what, &files);
+        self.module.id.clone_into(&mut card.app);
+        card.partly_shown |= partly;
+        if let Some(folder) = &ask.folder {
+            card.folder.clone_from(folder);
+        }
+        // A file that is written whole may be another one by now, or one that wasn't there when the
+        // card came. The card can't show it, so its number does.
+        let whole = files.whole.as_deref() == Some("file");
+        let stands: Vec<_> =
+            files.paths.iter().filter(|_| whole).map(|path| change::stands(path)).collect();
+        let all = (&card.what, card.partly_shown, card.see_first, &card.changed);
+        let mut shown = serde_json::to_vec(&all).unwrap_or_default();
+        shown.extend(format!("{stands:?}").as_bytes());
+        (card, shown)
     }
 
     /// The instance has ended. What it asked stays on the phones for the next one, which gets the
@@ -157,12 +243,6 @@ impl Follower {
         });
     }
 
-    fn card_of(&self, name: Option<&str>, what: AskWhat, files: &Files) -> Ask {
-        let mut card = self.cx.change_ask(name.unwrap_or(self.module.name()), what, files);
-        self.module.id.clone_into(&mut card.app);
-        card
-    }
-
     /// It is over without an answer of a phone.
     pub(super) fn unask(&self, ask: &str, how: Over) {
         let Some(open) = self.state().asks.remove(ask) else { return };
@@ -185,7 +265,7 @@ impl Follower {
             // Not in words for people, so the phone hears what it hears of any that is over.
             Taken::Refused { text, .. } if text.is_empty() => drop(reply),
             Taken::Refused { text, .. } => {
-                if let Some(hook) = open.hook {
+                if let Some(hook) = open.ask.hook {
                     self.state().refused.insert(hook, text.clone());
                 }
                 reply.refused(text);
@@ -198,7 +278,7 @@ impl Follower {
         let mut state = self.state();
         state.refused.remove(hook);
         let of = |(ask, open): (&String, &Asking)| {
-            (open.hook.as_deref() == Some(hook)).then(|| ask.clone())
+            (open.ask.hook.as_deref() == Some(hook)).then(|| ask.clone())
         };
         let left: Vec<String> = state.asks.iter().filter_map(of).collect();
         drop(state);

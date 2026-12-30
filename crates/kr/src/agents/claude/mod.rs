@@ -32,7 +32,6 @@ mod signin;
 mod text;
 mod tools;
 /// How a change that isn't made yet reads, for the other agents' cards too.
-pub(crate) use tools::change as changed_lines;
 mod transcript;
 mod watch;
 mod yes_no;
