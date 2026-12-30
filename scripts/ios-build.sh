@@ -1,12 +1,13 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 #
-# Builds the iPhone app for a simulator of this Mac's own kind, as the checks do.
+# Builds the iPhone app for a simulator of this Mac's own kind, as the checks do. With
+# `build-for-testing` also its UI tests, for apps/ios/scripts/ui-test.py.
 #
-#   scripts/ios-build.sh <folder for what Xcode makes>
+#   scripts/ios-build.sh <folder for what Xcode makes> [build-for-testing]
 set -euo pipefail
 
-derived=${1:?usage: scripts/ios-build.sh <folder for what Xcode makes>}
+derived=${1:?usage: scripts/ios-build.sh <folder for what Xcode makes> [build-for-testing]}
 cd "$(dirname "$0")/.."
 
 if ! command -v xcodegen >/dev/null; then
@@ -35,4 +36,4 @@ xcodegen generate
 # from nothing is quickest with whole modules and no index, which only an editor would use.
 xcodebuild -project KalaReach.xcodeproj -scheme KalaReach -destination 'generic/platform=iOS Simulator' \
     -derivedDataPath "$derived" -skipPackagePluginValidation -quiet ARCHS="$(uname -m)" \
-    COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule build
+    COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule "${2:-build}"

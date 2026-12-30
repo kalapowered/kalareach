@@ -2,3 +2,8 @@
 self-hosted-runner:
   # GitHub's own runner with the newest Xcode, which actionlint doesn't know yet.
   labels: [xcode-27]
+paths:
+  .github/workflows/iphone-tests.yml:
+    ignore:
+      # Runs that wait in line, which actionlint 1.7.12 doesn't know yet.
+      - 'unexpected key "queue" for "concurrency" section'

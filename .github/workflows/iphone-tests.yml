@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# UI tests of the iPhone app, started by hand and no part of `check`: the real app on a simulator with
+# iOS 26, the oldest that it runs on, and the real kr on the same Mac, both built from one commit of
+# main. They pair by the code, as a person does. Everybody can read the log and see the pictures, so
+# nobody is signed in here and there is no secret: what needs an account or an agent can't run here.
+#
+#   gh workflow run iphone-tests.yml -f tests="Real/testPairStartTypeAndClose Screens/testLargeText"
+#   gh run download <number of the run>
+name: iphone-tests
+run-name: ${{ inputs.tests }} on ${{ inputs.device }}, ${{ inputs.look }}, text ${{ inputs.text }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: Class/method, or Class for all that it has. Several with spaces between them.
+        default: Real/testPairStartTypeAndClose
+        required: true
+      commit:
+        description: A commit of main. Empty for the newest.
+      device:
+        description: The iPhone
+        type: choice
+        default: iPhone 17 Pro
+        options: [iPhone SE (3rd generation), iPhone 17 Pro, iPhone 17 Pro Max]
+      text:
+        description: The text size. A new iPhone has large.
+        type: choice
+        default: large
+        options:
+          - extra-small
+          - large
+          - extra-extra-extra-large
+          - accessibility-large
+          - accessibility-extra-extra-extra-large
+      look:
+        description: Light or dark
+        type: choice
+        options: [light, dark]
+      mac:
+        description: GitHub's Mac
+        type: choice
+        options: [macos-26-intel, macos-26]
+
+# One at a time, and the others wait in line: GitHub gives us five Macs at once, and `check` takes
+# four of them.
+concurrency:
+  group: iphone-tests-${{ inputs.mac }}
+  queue: max
+
+permissions:
+  contents: read
+
+# As in `check`, or its caches would not fit.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  test:
+    runs-on: ${{ inputs.mac }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Go to the commit
+        if: inputs.commit != ''
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          git checkout --detach "$COMMIT"
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::This commit is not on main."; exit 1; }
+      - run: for _ in 1 2 3 4 5; do rustup toolchain install && exit 0; sleep 30; done; rustup toolchain install
+        shell: bash
+      # What `check` built last, for the app and for kr. It is only read here.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { shared-key: iphone-build, save-if: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { shared-key: main-process-tests-rust, save-if: false }
+      - run: rustup target add x86_64-apple-ios aarch64-apple-ios-sim
+      - name: Build kr, the app and its tests
+        run: |
+          cargo build --locked -p kr &
+          scripts/ios-build.sh "$RUNNER_TEMP/derived" build-for-testing
+          wait $!
+      # The account's shell, as on a person's Mac.
+      - run: sudo chsh -s /bin/zsh "$USER"
+      - name: Run the tests
+        env:
+          TESTS: ${{ inputs.tests }}
+          KR_DEVICE: ${{ inputs.device }}
+          KR_TEXT: ${{ inputs.text }}
+          KR_LOOK: ${{ inputs.look }}
+        run: apps/ios/scripts/ui-test.py target/debug/kr "$RUNNER_TEMP/derived" "$RUNNER_TEMP/results" "$TESTS"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: results, path: "${{ runner.temp }}/results", retention-days: 3 }
