@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 kr_plugin::plugin!(manifest: "small.toml", start: start, call: call);
 
-/// Where the program writes what was said, in the home folder.
-const BOOK: &str = ".small/book.jsonl";
+/// Where the program writes what was said, in its folder.
+const BOOK: &str = "book.jsonl";
 
 async fn start(started: Started) {
     let Started { cx, mut events, start, .. } = started;
@@ -30,7 +30,8 @@ async fn start(started: Started) {
         return;
     }
     let (lines, mut heard) = mpsc::unbounded_channel();
-    let book = path::here().join(&start.host.home, BOOK);
+    let Some(folder) = start.host.config.get("SMALL_HOME") else { return };
+    let book = path::here().join(folder, BOOK);
     let reader = spawn(follow(book, lines));
     dialog(&cx);
     loop {

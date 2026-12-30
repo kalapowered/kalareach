@@ -11,8 +11,9 @@ use kr_engine::{Asked, Down, Instance, Level, Limits, May};
 use kr_plugin_api::manifest::StandInRules;
 use kr_plugin_api::stand_in::StandIn;
 use kr_plugin_api::{Error, Event, On, Reply, Role, Start, Want};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -56,13 +57,15 @@ async fn stand_in(
     let mut about = place.about(&args, &folder, &rules.env).ok_or("one of the words isn't text")?;
     about.proxy = proxy.as_ref().map(|(proxy, _)| proxy.url());
     let (asks, asked) = mpsc::unbounded_channel();
-    let host = Host { module: Arc::clone(module), about, asks };
+    let set = |variable: &str| std::env::var(variable).ok();
+    let config = module::configs(&module.manifest.allow, set);
+    let may = may(module, &place, &folder, &config);
+    let host = Host { module: Arc::clone(module), about, config, asks };
     // One that went wrong knows nothing any more of what it started, so it doesn't start again.
     let mut limits = Limits { again: &[], ..Limits::default() };
     if let Some(memory) = module.manifest.allow.memory {
         limits.memory = (memory.min(256) as usize) << 20;
     }
-    let may = may(module, &place, &folder);
     let runtime = Handle::current();
     let instance = Instance::new(&module.id, Arc::clone(&module.code), limits, may, runtime, host)
         .map_err(|why| why.to_string())?;
@@ -78,13 +81,14 @@ async fn stand_in(
 struct Host {
     module: Arc<Module>,
     about: StandIn,
+    config: BTreeMap<String, String>,
     asks: mpsc::UnboundedSender<Asks>,
 }
 
 impl kr_engine::Host for Host {
     fn start(&self, _fresh: bool) -> (Start, Vec<u8>) {
         let role = Role::StandIn(self.about.clone());
-        (Start { host: module::host(), role, can: Vec::new() }, Vec::new())
+        (Start { host: module::host(self.config.clone()), role, can: Vec::new() }, Vec::new())
     }
 
     fn want(&self, asked: Asked, want: Want, tail: Vec<u8>) {
@@ -139,24 +143,13 @@ impl kr_engine::Host for Host {
 }
 
 /// What the instance may reach, from its manifest and the person's folder.
-fn may(module: &Module, place: &Place, folder: &Path) -> May {
+fn may(module: &Module, place: &Place, folder: &Path, config: &BTreeMap<String, String>) -> May {
     let allow = &module.manifest.allow;
     let mut read = vec![folder.to_owned()];
     for above in folder.ancestors().take(ABOVE) {
         read.extend(allow.above.iter().map(|name| above.join(name)));
     }
-    for (variable, usual) in &allow.config {
-        let set = std::env::var_os(variable).filter(|set| !set.is_empty());
-        let config = match (set, usual.strip_prefix("~/")) {
-            (Some(set), _) => PathBuf::from(set),
-            (None, Some(below)) => paths::home().join(below),
-            (None, None) => PathBuf::from(usual),
-        };
-        match allow.read.as_slice() {
-            [] => read.push(config),
-            only => read.extend(only.iter().map(|name| config.join(name))),
-        }
-    }
+    read.extend(module::readable(allow, config));
     let own = paths::root().join("plugin-files").join(&module.id);
     let lines = allow.run.clone();
     let program = || kr_engine::Program { path: place.program.clone(), before: Vec::new(), lines };

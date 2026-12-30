@@ -82,7 +82,8 @@ async fn a_module_follows_its_program() {
     let (shell, _talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
     let kr = env!("CARGO_BIN_EXE_kr");
-    shell.start_program(&format!("KR={kr} ./small")).await;
+    // Its folder is where its variable says.
+    shell.start_program(&format!("KR={kr} SMALL_HOME=$HOME/moved ./small")).await;
     shell.kind(SessionKind::Agent).await;
 
     // Words, and what came back.

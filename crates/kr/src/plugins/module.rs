@@ -13,12 +13,12 @@ use crate::{paths, system};
 use flate2::read::ZlibDecoder;
 use kr_engine::{Code, Level, Local, Native};
 use kr_plugin_api::call::{Answer, Call};
-use kr_plugin_api::manifest::{Manifest, SECTION};
+use kr_plugin_api::manifest::{Allow, Manifest, SECTION};
 use kr_plugin_api::{self as api, INTERFACE};
 use kr_plugins::sdk;
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub struct Module {
@@ -92,6 +92,29 @@ pub fn with_id(id: &str) -> Option<Arc<Module>> {
 /// The same, if an instance of it follows its program. A shell's only answers questions.
 pub fn follows(id: &str) -> Option<Arc<Module>> {
     with_id(id).filter(|module| module.manifest.shell.is_none())
+}
+
+/// The folders that a manifest names in `allow.config`, by their variables. `set` says what one of
+/// these is in the process that it is about.
+pub fn configs(allow: &Allow, set: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
+    let folder = |(variable, usual): (&String, &String)| {
+        let folder = match (set(variable).filter(|set| !set.is_empty()), usual.strip_prefix("~/")) {
+            (Some(set), _) => set,
+            (None, Some(below)) => paths::home().join(below).to_string_lossy().into_owned(),
+            (None, None) => usual.clone(),
+        };
+        (variable.clone(), folder)
+    };
+    allow.config.iter().map(folder).collect()
+}
+
+/// What of them an instance may read.
+pub fn readable(allow: &Allow, configs: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    let folders = configs.values().map(PathBuf::from);
+    match allow.read.as_slice() {
+        [] => folders.collect(),
+        only => folders.flat_map(|folder| only.iter().map(move |name| folder.join(name))).collect(),
+    }
 }
 
 /// This one failed for good. One that the list brought gives way to the one in this `kr`, for
@@ -238,8 +261,8 @@ pub(super) fn all_own() -> Vec<Module> {
     modules.filter_map(|path| own(&super::name_of(&path))).collect()
 }
 
-/// What every instance hears of this computer and this `kr`.
-pub fn host() -> api::Host {
+/// What every instance hears of this computer and this `kr`. `config` is from [`configs`].
+pub fn host(config: BTreeMap<String, String>) -> api::Host {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     api::Host {
         os: super::here(),
@@ -248,6 +271,7 @@ pub fn host() -> api::Host {
         program: std::env::current_exe().map(|path| text(&path)).unwrap_or_default(),
         home: text(&paths::home()),
         uploads: text(&files_folder()),
+        config,
         off: false,
     }
 }

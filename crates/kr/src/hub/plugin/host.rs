@@ -9,6 +9,7 @@ use crate::plugins::module;
 use crate::{paths, stand_in, system};
 use kr_engine::{Asked, Down, Instance, Level, Limits, May};
 use kr_plugin_api::{Event, On, Program, Role, Start, Want};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -126,7 +127,14 @@ impl Follower {
             self.expects_asks();
         }
         self.shows_another_way();
-        (Start { host: module::host(), role: Role::Program(program), can: Vec::new() }, blob)
+        (
+            Start {
+                host: module::host(configs(self)),
+                role: Role::Program(program),
+                can: Vec::new(),
+            },
+            blob,
+        )
     }
 }
 
@@ -145,6 +153,13 @@ impl Follower {
     }
 }
 
+/// The folders of its program, as they are for this process.
+fn configs(follower: &Follower) -> BTreeMap<String, String> {
+    let set = |variable: &str| system::variable(follower.process.pid, variable);
+    let set = |variable: &str| set(variable).or_else(|| std::env::var(variable).ok());
+    module::configs(&follower.module.manifest.allow, set)
+}
+
 /// What the instance may reach, from its manifest, its process and its session.
 fn may(follower: &Arc<Follower>) -> May {
     let allow = &follower.module.manifest.allow;
@@ -157,19 +172,7 @@ fn may(follower: &Arc<Follower>) -> May {
         }
         read.push(folder);
     }
-    for (variable, usual) in &allow.config {
-        let set = system::variable(follower.process.pid, variable);
-        let set = set.or_else(|| std::env::var(variable).ok()).filter(|set| !set.is_empty());
-        let config = match (set, usual.strip_prefix("~/")) {
-            (Some(set), _) => PathBuf::from(set),
-            (None, Some(below)) => paths::home().join(below),
-            (None, None) => PathBuf::from(usual),
-        };
-        match allow.read.as_slice() {
-            [] => read.push(config),
-            only => read.extend(only.iter().map(|name| config.join(name))),
-        }
-    }
+    read.extend(module::readable(allow, &configs(follower)));
     let program = (!allow.run.is_empty()).then(|| own_program(follower)).flatten();
     May {
         read,

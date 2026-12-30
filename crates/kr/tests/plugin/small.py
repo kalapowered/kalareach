@@ -5,7 +5,7 @@ something, and shows what was typed behind ">" until an Enter."""
 
 import json, os, select, subprocess, sys, termios, time, tty
 
-home = os.path.expanduser("~/.small")
+home = os.environ.get("SMALL_HOME") or os.path.expanduser("~/.small")
 os.makedirs(home, exist_ok=True)
 said = 0
 servers = []
