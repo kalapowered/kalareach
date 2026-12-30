@@ -225,7 +225,9 @@ class Check:
         fetch = f"curl -fsSL -o /tmp/iterm.zip {ITERM} && ditto -xk /tmp/iterm.zip /Applications"
         self.must(fetch, timeout=300)
         for setting in ("SUEnableAutomaticChecks -bool false", "NoSyncTipsDisabled -bool true",
-                        "NSQuitAlwaysKeepsWindows -bool true", "PromptOnQuit -bool false"):
+                        "NSQuitAlwaysKeepsWindows -bool true", "PromptOnQuit -bool false",
+                        # It asks before it quits with more than one window, restart or not.
+                        "OnlyWhenMoreTabs -bool false"):
             self.must(f"defaults write com.googlecode.iterm2 {setting}")
 
     def opens_folders(self):

@@ -81,6 +81,7 @@ class Mac:
         """Presses Allow on the permission question on the screen. Keys alone can't, so VoiceOver
         goes to the last thing in the dialog, which is that button."""
         self.chord("cmd+f5")
+        self._voice_over(True)
         # The first start of VoiceOver on a Mac is the slow one.
         time.sleep(8)
         self.chord("ctrl+opt+end")
@@ -88,12 +89,23 @@ class Mac:
         self.chord("ctrl+opt+space")
         time.sleep(1.5)
         self.chord("cmd+f5")
+        self._voice_over(False)
         time.sleep(2)
+
+    def _voice_over(self, on):
+        """Waits until VoiceOver is on or off: on a busy computer it takes its time, and keys that
+        come before that go nowhere."""
+        until = time.time() + 60
+        while self.ssh and time.time() < until:
+            running = self.run("pgrep -x VoiceOver >/dev/null && echo on", check=False).strip()
+            if bool(running) == on:
+                return
+            time.sleep(1)
 
     def run(self, command, check=True, timeout=120, stdin=None):
         """A command over ssh. What it prints comes back."""
         done = subprocess.run(
-            ["ssh", "-o", "ConnectTimeout=5", self.ssh, command],
+            ["ssh", "-o", "ConnectTimeout=20", self.ssh, command],
             capture_output=True, timeout=timeout, input=stdin,
         )
         if check and done.returncode != 0:
