@@ -13,8 +13,10 @@ use kr_net::iroh::{Endpoint, SecretKey};
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard, watch};
+use tokio::time::sleep;
 
 pub(crate) struct Net {
     key: SecretKey,
@@ -164,10 +166,36 @@ impl Net {
 
     /// Lets go of the endpoint, if `still` says so once nothing holds it.
     pub(crate) async fn close_if(&self, still: impl FnOnce() -> bool) {
-        let _free = self.held.write().await;
+        // Not `write().await`: a writer that waits keeps new readers out, and an answer from a
+        // notification must not wait behind a pairing.
+        let _free = loop {
+            if let Ok(free) = self.held.try_write() {
+                break free;
+            }
+            sleep(Duration::from_millis(200)).await;
+        };
         let mut held = self.endpoint.lock().await;
         if still() {
             *held = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn closing_that_has_to_wait_keeps_nobody_out() {
+        let net = Net::new(SecretKey::generate());
+        let pairing = net.hold().await;
+        let closing = net.close_if(|| true);
+        tokio::pin!(closing);
+        let soon = Duration::from_millis(500);
+        assert!(timeout(soon, &mut closing).await.is_err(), "closed under a pairing");
+        assert!(timeout(soon, net.hold()).await.is_ok(), "an answer was kept out");
+        drop(pairing);
+        closing.await;
     }
 }
