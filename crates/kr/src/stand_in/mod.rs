@@ -71,6 +71,9 @@ impl Wraps {
     }
 }
 
+/// Which process group's stand-in started this process.
+const STANDS: &str = "KR_STANDS_IN";
+
 /// Commands of `kr` itself that run often: a hook does for each step of an agent.
 const OFTEN: [&str; 6] = ["aliases", "hold", "hook", "main", "new", "window"];
 
@@ -129,7 +132,10 @@ pub fn launch<P, S: Future<Output = Result<ExitCode, W>>, W: Display>(
         eprintln!("{name}: command not found");
         return ExitCode::from(127);
     };
-    if let Some(plan) = plan(args)
+    // One that the program's screen runs is in its group, and would take its place there.
+    let nested = std::env::var(STANDS).is_ok_and(|group| group == sys::group().to_string());
+    if !nested
+        && let Some(plan) = plan(args)
         && sys::on_a_terminal()
         && crate::window::inside()
         && !crate::system::switched_off()
@@ -227,7 +233,9 @@ impl Place {
 
     /// The program, to be given its words.
     pub fn command(&self) -> Command {
-        Command::from(sys::command(&self.program, &self.wraps.packages))
+        let mut command = Command::from(sys::command(&self.program, &self.wraps.packages));
+        command.env(STANDS, sys::group().to_string());
+        command
     }
 
     /// Listens on one of the two sockets. Only this person can reach it.
