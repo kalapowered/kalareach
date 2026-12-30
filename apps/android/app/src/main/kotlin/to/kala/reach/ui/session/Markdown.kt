@@ -58,6 +58,7 @@ import org.commonmark.node.HtmlBlock
 import org.commonmark.node.HtmlInline
 import org.commonmark.node.IndentedCodeBlock
 import org.commonmark.node.Link
+import org.commonmark.node.LinkReferenceDefinition
 import org.commonmark.node.ListItem
 import org.commonmark.node.Node
 import org.commonmark.node.OrderedList
@@ -66,6 +67,7 @@ import org.commonmark.node.SoftLineBreak
 import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.Text as TextNode
 import org.commonmark.node.ThematicBreak
+import org.commonmark.parser.IncludeSourceSpans
 import org.commonmark.parser.Parser
 import to.kala.reach.design.startBar
 import to.kala.reach.design.CodeBlock
@@ -78,17 +80,40 @@ import to.kala.reach.design.kala
 
 private val parser: Parser = Parser.builder()
     .extensions(listOf(TablesExtension.create(), StrikethroughExtension.create()))
+    .includeSourceSpans(IncludeSourceSpans.BLOCKS)
     .build()
 
 private fun Node.children(): Sequence<Node> = generateSequence(firstChild) { it.next }
 
+/** Where the links lead that are told apart from their words, also in a quote or a list. */
+private fun Node.leads(): Sequence<Pair<String, String>> = children().flatMap {
+    if (it is LinkReferenceDefinition) sequenceOf(it.label to it.destination) else it.leads()
+}
+
+/** What a block was written as. */
+private fun Node.source(text: String): String? {
+    val first = sourceSpans.firstOrNull() ?: return null
+    val last = sourceSpans.last()
+    return text.substring(first.inputIndex, last.inputIndex + last.length)
+}
+
 /** With [whole], code and tables wrap: what is there to be allowed must not run out of view at the side. */
 @Composable
 fun Markdown(text: String, modifier: Modifier = Modifier, whole: Boolean = false, onLink: (String) -> Unit) {
-    val document = remember(text) { parser.parse(text) }
+    val (blocks, leads) = remember(text) {
+        val document = parser.parse(text)
+        // Where a link leads can stand further down than the link.
+        val leads = document.leads().toList()
+        // Each on its own: one that is kept would keep the whole text that it was read with.
+        document.children().toList().onEach { it.unlink() } to leads
+    }
     SelectionContainer {
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-            for (node in document.children()) Block(node, whole, onLink)
+            for (node in blocks) {
+                // An answer grows at its end, many times a second: a block that reads as before stays
+                // the one that is drawn already.
+                Block(remember(node.source(text) ?: node, leads) { node }, whole, onLink)
+            }
         }
     }
 }
