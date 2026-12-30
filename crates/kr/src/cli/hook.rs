@@ -35,9 +35,14 @@ fn pass_on(args: &[String]) -> Option<()> {
     std::io::stdin().take(MOST).read_to_string(&mut event).ok()?;
     let event: Value = serde_json::from_str(&event).ok()?;
     let id: String = system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect();
-    let plugin = plugins::with_id(&agent)?;
-    let (step, about) = hook_rules::read(plugin.hooks.as_ref()?, &id, &event, now())?;
-    let about = Some(Box::new(about));
+    let plugin = plugins::with_id(&agent);
+    let (step, about) = match plugin.as_ref().and_then(|plugin| plugin.hooks.as_ref()) {
+        Some(rules) => {
+            let (step, about) = hook_rules::read(rules, &id, &event, now())?;
+            (step, Some(Box::new(about)))
+        }
+        None => (Step::Pass { wait: true, then: None }, None),
+    };
     // Without a main process, the agent goes on as if KalaReach weren't there.
     let mut main = Main::connect().ok()?;
     let panes_of = plugins::panes_of();
