@@ -192,7 +192,9 @@ fn lines_of(path: &Path, old: &str, new: &str, every: bool) -> Option<(String, S
         let start = text[..at].rfind('\n').map_or(0, |before| before + 1);
         let end = at + old.len();
         let rest = || text[end..].find('\n').map_or(text.len(), |after| end + after + 1);
-        (start, if old.ends_with('\n') { end } else { rest() })
+        // Without its line break, what is left of a line runs into the next one, and so changes it.
+        let whole = new.ends_with('\n') || new.is_empty() && at == start;
+        (start, if old.ends_with('\n') && whole { end } else { rest() })
     };
     let mut places = text.match_indices(old).map(|(at, _)| at);
     let first = places.next()?;
@@ -471,6 +473,10 @@ mod tests {
         assert_eq!(lines("x\nb", "y", false), None);
         assert_eq!(lines("b\n", "c\n", false), Some(("b\n".into(), "c\n".into(), true)));
         assert_eq!(lines("nothing", "", false), None);
+        // Without its line break it makes the next line a comment too, and that is shown.
+        let joined = ("b\n# run: ls\n".to_owned(), "c # run: ls\n".to_owned(), true);
+        assert_eq!(lines("b\n", "c ", false), Some(joined));
+        assert_eq!(lines("b\n", "", false), Some(("b\n".into(), String::new(), true)));
         let _ = std::fs::remove_file(&path);
     }
 
