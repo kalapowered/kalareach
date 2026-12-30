@@ -154,7 +154,7 @@ pub struct Plugin {
 pub fn limits() -> Limits {
     const AGAIN: [Duration; 3] =
         [Duration::from_millis(50), Duration::from_millis(100), Duration::from_millis(200)];
-    Limits { work: 300_000_000, again: &AGAIN, ..Limits::default() }
+    Limits { work: 300_000_000, open: 1024, again: &AGAIN, ..Limits::default() }
 }
 
 /// A new folder for one test.

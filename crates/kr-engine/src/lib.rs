@@ -87,7 +87,9 @@ impl Default for Limits {
             work_per_byte: 500,
             // About half of what one core does.
             steady: 300_000_000,
-            open: 1024,
+            // An agent's plugin shows a thousand items of an earlier conversation at once, and can
+            // ask for several things for each.
+            open: 8192,
             answer: Duration::from_secs(30),
             waiting: 64 << 20,
             streams: 32,

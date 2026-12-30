@@ -2591,6 +2591,23 @@ fn what_a_script_of_claudes_made_is_shown_and_nothing_of_others() {
     assert_eq!(files()[3], "report.pdf");
 }
 
+/// A conversation of weeks that is opened again has so many items that the plugin asks for more at
+/// once than for anything else.
+#[test]
+fn a_long_conversation_comes_in_one_go() {
+    let said = |number| {
+        [
+            asked(&format!("u{number}"), &format!("Question {number}")),
+            wrote(&format!("a{number}"), &format!("Answer {number}")),
+        ]
+    };
+    let records: Vec<Value> = (0..1500).flat_map(said).collect();
+    let (claude, _main) = StandIn::start("weeks", &records);
+    claude.until_shown("its end is shown", "Answer 1499");
+    let log = std::fs::read_to_string(claude.home.0.join("kr.log")).unwrap();
+    assert!(!log.contains("the plugin claude ended"), "{log}");
+}
+
 /// A reply with the same words as one that was shown while it was written is another reply.
 #[test]
 fn the_same_words_again_after_a_restart_are_another_reply() {
