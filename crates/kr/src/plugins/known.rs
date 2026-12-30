@@ -204,7 +204,12 @@ fn with_args(what: Does, name: &str, args: &[String]) -> bool {
 /// An agent, or a program that has the name of one in its own: `claude-wrapper`, `myclaude`. A short
 /// one counts only as a word of its own: `amp` is in `example`.
 pub fn named_after_agent(name: &str) -> bool {
-    let named = |command: &String| {
+    all().iter().any(|one| one.program.agent && named_after(name, one))
+}
+
+/// It has the name of this program, or has that name in its own.
+pub fn named_after(name: &str, program: &Plugin) -> bool {
+    program.program.commands.iter().any(|command| {
         name.match_indices(command.as_str()).any(|(at, command)| {
             if command.len() >= 5 {
                 return true;
@@ -213,8 +218,7 @@ pub fn named_after_agent(name: &str) -> bool {
             let after = name[at + command.len()..].chars().next();
             before.into_iter().chain(after).all(|c| !c.is_alphanumeric())
         })
-    };
-    all().iter().any(|one| one.program.agent && one.program.commands.iter().any(named))
+    })
 }
 
 /// Past `sudo`, `env -u NAME` and whatever else only starts another program: the words of the

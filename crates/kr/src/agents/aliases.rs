@@ -4,7 +4,7 @@
 //! they use each, and the buttons for them.
 
 use crate::agents::button;
-use crate::plugins::{self, module};
+use crate::plugins::{self, command_name, module};
 use crate::shells::Shell;
 use crate::{paths, system};
 use kr_wire::{InstalledApp, PaletteCommand};
@@ -74,20 +74,20 @@ impl Alias {
         if !split.sure || self.means.ends_with('…') || only.words.pop()? != BEHIND {
             return None;
         }
-        let name = |word: &str| word.rsplit('/').next().unwrap_or_default().to_owned();
+        let agent = plugins::with_id(app)?;
         let mut words = only.command().iter().map(String::as_str);
-        let agent = |word: &&str| !word.contains('=') && name(word).contains(app);
-        let program = words.find(agent)?;
-        let mut words: Vec<&str> = words.collect();
+        let is_it =
+            |word: &&str| !word.contains('=') && plugins::named_after(command_name(word), &agent);
+        let program = command_name(words.find(is_it)?);
+        let words: Vec<&str> = words.collect();
         // `claude review` says something to it, and `claude-wrapper run` doesn't.
-        let wrapped = name(program) != app;
-        if wrapped {
-            let own = words.iter().take_while(|word| !word.starts_with(['-', '/'])).count();
-            words.drain(..own);
-        }
-        let only_settings =
-            module::with_id(app).map_or(words.is_empty(), |app| app.only_sets(&words, wrapped));
-        Some(!only_settings)
+        let wrapped = plugins::for_command(program).is_none_or(|one| one.id != agent.id);
+        let Some(module) = module::with_id(app) else {
+            // The first words are the wrapper's.
+            let own = |word: &&&str| wrapped && !word.starts_with(['-', '/']);
+            return Some(words.iter().skip_while(own).count() > 0);
+        };
+        Some(!module.only_sets(&words, wrapped))
     }
 }
 
@@ -219,6 +219,9 @@ mod tests {
             ("codex", "codex -c model_reasoning_effort=high -m gpt --search"),
             ("codex", "codex-wrapper run --cd /w"),
             ("opencode", "opencode --model a/b --auto"),
+            // Their commands have another name than their plugins, or they have no module.
+            ("cursor", "cursor-agent"),
+            ("gemini", "gemini-wrapper run"),
         ] {
             assert!(only_starts(app, starts), "{starts}");
         }
@@ -255,6 +258,8 @@ mod tests {
             ("opencode", "opencode --auto mini"),
             ("opencode", "opencode mini"),
             ("opencode", "opencode sub"),
+            ("cursor", "cursor-agent \"fix the tests\""),
+            ("gemini", "gemini-wrapper run --yolo"),
         ] {
             assert!(!only_starts(app, more), "{more}");
         }
