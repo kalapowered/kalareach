@@ -1309,31 +1309,116 @@ fn the_same_words_again_after_a_restart_are_another_reply() {
     assert_eq!(texts, ["Say it twice", "Done.", "Once more", "Done.", "That was twice"]);
 }
 
+/// In a pane of tmux, Claude Code isn't what the session's terminal shows, and there may be two of
+/// them. What they ask reaches the phone all the same, and their hooks take its answers.
 #[test]
-fn a_hook_never_holds_up_its_agent() {
-    let home = Home::new("hook");
-    let hook = |session: &str| {
-        let start = Instant::now();
+fn what_claude_code_asks_from_a_pane_is_answered_on_a_phone() {
+    let home = Home::new("panes");
+    let _main = Main::start(&home);
+    let id = start(&home, "one");
+    let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let hook = |pid: u32, folder: &str, mut event: Value| {
+        event["cwd"] = folder.into();
         let mut hook = home
             .kr(&["hook", "claude"])
-            .env("KR_SESSION", session)
+            .env("KR_SESSION", &id)
+            .env("CLAUDE_PID", pid.to_string())
+            .env_remove("CLAUDE_CODE_ENTRYPOINT")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        hook.stdin.take().unwrap().write_all(br#"{"hook_event_name":"Stop"}"#).unwrap();
+        hook.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+        hook
+    };
+    let printed = |hook: std::process::Child| {
+        String::from_utf8(hook.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let asks = || {
+        let answer = Socket::open(&home).ask(json!({ "to": "status" }));
+        answer["status"]["asks"].as_array().unwrap().clone()
+    };
+    let answer = |name: &str, answer: Value| {
+        let asks = asks();
+        let ask = asks.iter().find(|ask| ask["app_name"] == name).unwrap();
+        call(&home, json!({ "do": "answer", "ask": ask["id"], "answer": answer }), None)
+    };
+    let run = |name: &str, command: &str| {
+        json!({ "hook_event_name": name, "tool_name": "Bash", "tool_use_id": command,
+                "tool_input": { "command": command }, "permission_suggestions": [{}] })
+    };
+    let me = std::process::id();
+
+    let start = json!({ "hook_event_name": "SessionStart", "source": "startup" });
+    assert!(printed(hook(me, "/w/shop", start)).contains("both places"));
+    let first = hook(me, "/w/shop", run("PermissionRequest", "make"));
+    let options = json!([{ "label": "Tea" }, { "label": "Coffee" }]);
+    let questions = json!([{ "question": "Tea or coffee?", "options": options }]);
+    let second = json!({ "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion",
+                         "tool_input": { "questions": questions } });
+    let second = hook(other.id(), "/w/blog", second);
+    until("both ask", || asks().len() == 2);
+
+    let replies = json!([{ "question": "0", "choices": ["Coffee"] }]);
+    let coffee = json!({ "is": "replies", "replies": replies });
+    assert_eq!(answer("Claude Code in blog", coffee)["got"], "done");
+    assert!(printed(second).contains(r#""Tea or coffee?":"Coffee""#));
+    assert_eq!(answer("Claude Code in shop", json!({ "is": "allow" }))["got"], "done");
+    assert!(printed(first).contains(r#""behavior":"allow""#));
+
+    // Somebody says yes at the computer, and the command runs.
+    let mut third = hook(me, "/w/shop", run("PermissionRequest", "make install"));
+    until("it asks", || asks().len() == 1);
+    printed(hook(me, "/w/shop", run("PostToolUse", "make install")));
+    until("nothing is asked any more", || asks().is_empty());
+    third.kill().unwrap();
+    third.wait().unwrap();
+
+    // It is killed while it waits.
+    let mut fourth = hook(other.id(), "/w/blog", run("PermissionRequest", "make clean"));
+    until("it asks", || asks().len() == 1);
+    other.kill().unwrap();
+    other.wait().unwrap();
+    until("its question is gone with it", || asks().is_empty());
+    fourth.kill().unwrap();
+    fourth.wait().unwrap();
+}
+
+#[test]
+fn a_hook_never_holds_up_its_agent() {
+    let home = Home::new("hook");
+    let hook = |session: &str, event: &str| {
+        let start = Instant::now();
+        let mut hook = home
+            .kr(&["hook", "claude"])
+            .env("KR_SESSION", session)
+            .env_remove("CLAUDE_CODE_ENTRYPOINT")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        hook.stdin.take().unwrap().write_all(event.as_bytes()).unwrap();
         let out = hook.wait_with_output().unwrap();
         assert!(out.status.success());
-        assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
         assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        String::from_utf8(out.stdout).unwrap()
     };
+    let (stop, begins) = (r#"{"hook_event_name":"Stop"}"#, r#"{"hook_event_name":"SessionStart"}"#);
+    let asks = r#"{"hook_event_name":"PreToolUse","tool_name":"mcp__pushary__ask_user"}"#;
     // With no main process, and it doesn't start one.
-    hook("nobody");
+    assert_eq!(hook("nobody", stop), "");
+    assert_eq!(hook("nobody", begins), "");
     assert!(!home.0.join("run/main").exists());
     let _main = Main::start(&home);
-    hook("nobody");
+    // In a session that is over, no question reaches a phone. So the agent isn't told that they
+    // do, and may ask in another way.
+    for event in [stop, begins, asks] {
+        assert_eq!(hook("nobody", event), "");
+    }
     let id = start(&home, "five");
-    hook(&id);
+    assert_eq!(hook(&id, stop), "");
+    assert!(hook(&id, begins).contains("AskUserQuestion"));
+    assert!(hook(&id, asks).contains("deny"));
 }
 
 /// What `kr` said, and whether it succeeded.

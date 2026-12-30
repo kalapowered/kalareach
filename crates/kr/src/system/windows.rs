@@ -78,15 +78,20 @@ pub fn program(front: u32) -> Option<Program> {
     members.sort_by_cached_key(|&pid| (pid != front, console::started(pid)));
     let mut first = None;
     for pid in members {
-        let Some(path) = exe(pid) else { continue };
-        let args = Memory::of(pid).and_then(|memory| memory.args()).unwrap_or_default();
-        let program = Program { pid, name: names::name(&path, &args), path, args };
+        let Some(program) = process(pid) else { continue };
         if apps::known(&program).is_some_and(|app| app.agent) {
             return Some(program);
         }
         first.get_or_insert(program);
     }
     first
+}
+
+/// This one process, whatever started it.
+pub fn process(pid: u32) -> Option<Program> {
+    let path = exe(pid)?;
+    let args = Memory::of(pid).and_then(|memory| memory.args()).unwrap_or_default();
+    Some(Program { pid, name: names::name(&path, &args), path, args })
 }
 
 fn exe(pid: u32) -> Option<PathBuf> {

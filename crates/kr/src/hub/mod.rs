@@ -693,6 +693,16 @@ impl Hub {
         Some(self.state().sessions.get(session)?.mail.clone())
     }
 
+    /// The session that shows this program, such as tmux. Of several, the one used last.
+    pub(super) fn that_shows(&self, program: &str) -> Option<String> {
+        let state = self.state();
+        let infos = state.sessions.values().map(|live| &live.info);
+        let shows = infos.filter(|info| {
+            info.app.as_deref() == Some(program) || info.app.is_none() && info.title == program
+        });
+        shows.max_by_key(|info| info.active).map(|info| info.id.clone())
+    }
+
     /// A window's session in this folder that doesn't stand for a restored one yet. Only one that
     /// a window shows or has shown: a shell that stopped waiting for us leaves a session that no
     /// window ever opens, and that one takes no place.

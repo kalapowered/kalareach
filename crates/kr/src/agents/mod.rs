@@ -195,9 +195,9 @@ impl Front {
 
     /// The agent's hook command passed this on and waits.
     pub async fn hook(&mut self, cx: &Cx, hook: Hook) {
-        // Any other module drops the hook, so the agent carries on as if we weren't here.
-        if let Front::Claude(claude) = self {
-            claude.hook(cx, hook).await;
+        match self {
+            Front::Claude(claude) => claude.hook(cx, hook).await,
+            _ => claude::hook_behind(cx, hook),
         }
     }
 

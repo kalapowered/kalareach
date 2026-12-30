@@ -141,7 +141,13 @@ async fn answer(
             say(write, &FromMain::Running { numbers: hub.running(&own) }).await
         }
         ToMain::Hook { session, id, event, .. } => {
-            attach::attach(hub, &session).await;
+            // tmux and its like may outlive the session that they were started in, and what runs in
+            // their panes goes on to name that one.
+            let there = match attach::attach(hub, &session).await {
+                true => Some(session),
+                false => event["kr_panes_of"].as_str().and_then(|name| hub.that_shows(name)),
+            };
+            let Some(session) = there else { return say(write, &FromMain::NotHere).await };
             let (reply, mut printing) = HookReply::new();
             let hook = Hook { id, event, reply };
             let delivered = match hub.mail_of(&session) {
@@ -149,7 +155,7 @@ async fn answer(
                 None => false,
             };
             if !delivered {
-                return say(write, &FromMain::Nothing).await;
+                return say(write, &FromMain::NotHere).await;
             }
             tokio::select! {
                 answer = &mut printing => match answer {

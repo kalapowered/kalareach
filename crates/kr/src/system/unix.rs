@@ -72,12 +72,16 @@ fn closed(members: &[u32]) -> Option<Program> {
 /// A picker that the shell's own line has opened, as fzf on Ctrl+R. It runs in the shell's group, so
 /// it never comes to the front by itself.
 pub fn picking(shell: u32) -> Option<Program> {
-    os::members(shell).into_iter().filter(|&pid| pid != shell).find_map(|pid| {
-        let path = os::exe(pid)?;
-        let args = os::args(pid);
-        let program = Program { pid, name: names::name(&path, &args), path, args };
-        names::picker(&program.name, &program.args).then_some(program)
-    })
+    os::members(shell)
+        .into_iter()
+        .filter(|&pid| pid != shell)
+        .find_map(|pid| process(pid).filter(|program| names::picker(&program.name, &program.args)))
+}
+
+/// This one process, whatever leads its group.
+pub fn process(pid: u32) -> Option<Program> {
+    let (path, args) = (os::exe(pid)?, os::args(pid));
+    Some(Program { pid, name: names::name(&path, &args), path, args })
 }
 
 /// True while the process runs or is suspended.

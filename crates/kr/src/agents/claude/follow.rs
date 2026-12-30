@@ -278,6 +278,8 @@ pub struct Follow {
     pub(super) links: Links,
     /// Held while something is typed, so that two things never mix.
     pub(super) keyboard: Arc<tokio::sync::Mutex<()>>,
+    /// The name of its folder, if it has a terminal of its own: see [`super::behind`].
+    pub(super) behind: Option<String>,
 }
 
 impl Follow {
@@ -334,6 +336,7 @@ impl Follow {
             past: Vec::new(),
             links: Links::default(),
             keyboard: Arc::default(),
+            behind: None,
         }
     }
 
@@ -398,7 +401,7 @@ impl Follow {
 
     /// The session's task waits while a message is handled, and it is what reads the screen. So
     /// nothing here waits: what takes time runs in a task of its own.
-    fn message(&mut self, message: Msg) {
+    pub(super) fn message(&mut self, message: Msg) {
         match message {
             Msg::Hook(hook) => self.hook(hook),
             Msg::Say { text, files, done, .. } if screen::asks_code(&self.screen.rows()) => {
@@ -546,16 +549,11 @@ impl Follow {
                 }
             }
             "PreToolUse" => {
-                let call = event["tool_use_id"].as_str().unwrap_or_default().to_owned();
-                let input = event["tool_input"].clone();
                 // A subagent may go on in the background after Claude Code has finished.
                 if agent.is_none() {
                     self.work();
                 }
-                self.calls.push((agent, tool.to_owned(), input, call));
-                if self.calls.len() > 64 {
-                    self.calls.remove(0);
-                }
+                self.called(agent, tool, &event);
                 if self.working.is_some() && !tools::hidden(tool) {
                     self.cx.line(tools::title(tool, &event["tool_input"]).0);
                 }
@@ -565,11 +563,7 @@ impl Follow {
             }
             "PostToolUse" | "PostToolUseFailure" => {
                 self.note_for_files(tool, &event, name == "PostToolUse");
-                let how = match tool {
-                    "AskUserQuestion" => tools::answers(&event["tool_response"]),
-                    "ExitPlanMode" => "Approved".to_owned(),
-                    _ => "Allowed".to_owned(),
-                };
+                let how = how_it_ended(tool, &event);
                 let call = event["tool_use_id"].as_str().unwrap_or_default();
                 self.settle_call(call, &agent, tool, &event["tool_input"], &how);
                 if matches!(tool, "Bash" | "PowerShell") {
@@ -598,8 +592,17 @@ impl Follow {
         self.keep();
     }
 
+    /// Notes a tool call, which a question may be about.
+    pub(super) fn called(&mut self, agent: Option<String>, tool: &str, event: &Value) {
+        let call = event["tool_use_id"].as_str().unwrap_or_default().to_owned();
+        self.calls.push((agent, tool.to_owned(), event["tool_input"].clone(), call));
+        if self.calls.len() > 64 {
+            self.calls.remove(0);
+        }
+    }
+
     /// The model, effort and permission mode, which hooks carry.
-    fn settings(&mut self, event: &Value) {
+    pub(super) fn settings(&mut self, event: &Value) {
         let mut changed = false;
         let news = [
             (event["model"].as_str(), &mut self.model),
@@ -1163,5 +1166,14 @@ fn files_of_turn(event: &Value, since: SystemTime) -> made::Turn {
         reply: String::new(),
         ran: Vec::new(),
         shown: Vec::new(),
+    }
+}
+
+/// What a call that has run says about the question before it.
+pub(super) fn how_it_ended(tool: &str, event: &Value) -> String {
+    match tool {
+        "AskUserQuestion" => tools::answers(&event["tool_response"]),
+        "ExitPlanMode" => "Approved".to_owned(),
+        _ => "Allowed".to_owned(),
     }
 }

@@ -47,7 +47,6 @@ fn pass_on(args: &[String]) -> Option<()> {
     let question = ToMain::Hook { agent, session, id, event };
     let (wait, then) = match step {
         Step::Ignore => return Some(()),
-        Step::Answer(value) => return print(&value),
         Step::Tell => return main.send(&question).ok(),
         Step::Pass { wait, then } => (wait, then),
     };
@@ -55,7 +54,10 @@ fn pass_on(args: &[String]) -> Option<()> {
         // It waits for the word back, so that what hooks tell arrives in their order.
         main.wait_for(Some(QUICK)).ok()?;
         main.send(&question).ok()?;
-        let _ = main.recv();
+        // Whoever looks for its questions on a phone won't find them, so it isn't told that.
+        if matches!(main.recv(), Ok(FromMain::NotHere)) {
+            return Some(());
+        }
         return then.map_or(Some(()), |value| print(&value));
     }
     let mut hung_up = 0;

@@ -6,6 +6,7 @@
 //! A person only ever allows what they saw. So the id that the phones know says what is shown as
 //! well as which hook asks: a question that reads differently is another question.
 
+use super::behind::PLACE;
 use super::follow::{Follow, Msg};
 use super::text::short;
 use super::{Screen, ask};
@@ -74,7 +75,8 @@ impl Follow {
             tokio::spawn(unless_at_desk(cx, desk.typed, me, from, event.clone(), hook));
             return;
         }
-        if !ask::has_reason(event) {
+        // The dialog of one with a terminal of its own isn't on this screen.
+        if self.behind.is_some() || !ask::has_reason(event) {
             self.ask_phones(from, event, hook);
             return;
         }
@@ -338,7 +340,13 @@ fn card(cx: &Cx, from: &str, event: &Value, back: &str) -> Ask {
     {
         *detail = format!("{detail}\n\n{}", short(&why, REASON)).trim_start().to_owned();
     }
-    let mut card = cx.change_ask("Claude Code", what, &files);
+    let name = match event[PLACE].as_str() {
+        Some(place) if !place.is_empty() => format!("Claude Code in {place}"),
+        _ => "Claude Code".to_owned(),
+    };
+    let mut card = cx.change_ask(&name, what, &files);
+    // Which isn't the program in front, if this one has a terminal of its own.
+    "claude".clone_into(&mut card.app);
     card.id = shown_id(from, &card);
     card
 }

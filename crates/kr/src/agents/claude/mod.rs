@@ -9,6 +9,7 @@
 
 mod ask;
 mod asking;
+mod behind;
 mod catalog;
 mod drive;
 mod first_start;
@@ -131,6 +132,7 @@ impl Claude {
         if let Some((.., follower)) = running.iter().find(same) {
             return Claude { follower: Arc::clone(follower) };
         }
+        behind::in_front(cx.session(), program.pid);
         let (mail, inbox) = mpsc::unbounded_channel();
         let kept = Arc::<Mutex<Kept>>::default();
         let screen = Screen { program: program.pid, ..Screen::default() };
@@ -206,6 +208,21 @@ impl Claude {
             return gone();
         }
         got.await.unwrap_or_else(|_| gone())
+    }
+}
+
+/// A hook of a Claude Code while something else is in front.
+pub fn hook_behind(cx: &Cx, hook: Hook) {
+    let pid = hook.event["kr_pid"].as_str().and_then(|pid| pid.parse().ok());
+    // An older one doesn't say who it is.
+    let Some(pid) = pid else { return };
+    let running = lock(&RUNNING);
+    // One that is suspended is followed all the time.
+    match running.iter().find(|(session, of, _)| session == cx.session() && *of == pid) {
+        Some((.., follower)) if !follower.mail.is_closed() => {
+            let _ = follower.mail.send(Msg::Hook(hook));
+        }
+        _ => behind::hook(cx, pid, hook),
     }
 }
 

@@ -26,13 +26,11 @@ fn elsewhere(tool: &str) -> bool {
 pub enum Step {
     /// Not a Claude Code that a person talks to, so nothing happens.
     Ignore,
-    /// Print this, if kr is there, and tell nobody.
-    Answer(Value),
     /// Tell the main process and don't wait for it, because Claude Code draws nothing until this
     /// hook has ended.
     Tell,
     /// Tell the main process. `wait`: a person decides, however long that takes. `then`: print
-    /// this afterwards.
+    /// this afterwards, if the session is there.
     Pass { wait: bool, then: Option<Value> },
 }
 
@@ -50,14 +48,24 @@ pub fn before(event: &mut Value) -> Step {
     if let Some(config) = config.or_else(|| Some(std::env::home_dir()?.join(".claude"))) {
         event["kr_config"] = config.to_string_lossy().into_owned().into();
     }
+    // Whether it runs in a pane, for a session that is over.
+    let panes = [("TMUX", "tmux"), ("STY", "screen"), ("ZELLIJ", "zellij")];
+    if let Some((_, name)) = panes.iter().find(|(var, _)| std::env::var_os(var).is_some()) {
+        event["kr_panes_of"] = (*name).into();
+    }
     let tool = event["tool_name"].as_str().unwrap_or_default();
     match event["hook_event_name"].as_str() {
-        Some("PreToolUse") if elsewhere(tool) => Step::Answer(json!({ "hookSpecificOutput": {
+        Some("PreToolUse") if elsewhere(tool) => {
+            let refuse = json!({ "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
                 "permissionDecisionReason":
                     "Ask with AskUserQuestion instead. It reaches the person on their phone too.",
-            } })),
+            } });
+            // A call that won't be made is nothing for Conversation.
+            event["hook_event_name"] = "Refused".into();
+            Step::Pass { wait: false, then: Some(refuse) }
+        }
         Some("SessionStart") => {
             let context = json!({ "hookSpecificOutput": {
                 "hookEventName": "SessionStart",

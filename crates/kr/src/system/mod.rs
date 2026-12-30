@@ -54,14 +54,14 @@ pub use terminal::{
 #[cfg(unix)]
 pub use unix::{
     Unshown, alive, append_private, folder_of, forget_typed, is_on_its_own, line_mode, login_shell,
-    make_private, member, modes, on_its_own, picking, private_folder, program, random, replace,
-    room_for_files, sudo_asks, unshown,
+    make_private, member, modes, on_its_own, picking, private_folder, process, program, random,
+    replace, room_for_files, sudo_asks, unshown,
 };
 #[cfg(windows)]
 pub use windows::{
     alive, append_private, ask, asked, end_with_us, environment, folder_of, forget_typed, kill,
-    let_go, listeners, login_shell, make_private, parent_shell, private_folder, program, random,
-    read_codes, replace, same_file,
+    let_go, listeners, login_shell, make_private, parent_shell, private_folder, process, program,
+    random, read_codes, replace, same_file,
 };
 #[cfg(target_os = "linux")]
 pub use wsl::{

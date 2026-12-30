@@ -118,6 +118,8 @@ pub enum FromMain {
     },
     /// Nothing to print, or nothing there.
     Nothing,
+    /// The session of this hook isn't there, so a phone sees nothing of its agent.
+    NotHere,
     Done,
     Pair {
         news: serde_json::Value,
