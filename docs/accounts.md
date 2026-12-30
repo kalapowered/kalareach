@@ -22,7 +22,7 @@ Once you sign in, keep the app running. Your other phones receive a notification
 
 If you did not just sign in on a new phone, tap Not me. You can remove that phone from your account on the next screen. Then change your email password.
 
-Your new phone will then display "You let this phone in on", together with the name of the phone on which you tapped the number. If that was indeed the case, press Done, and your computers will be listed on your new phone. Otherwise, press That wasn't me. All your computers and phones will be signed out of your account. Change your email password and sign in again.
+Your new phone will then display "You let this phone in on", together with the name of the phone on which you tapped the number. If that was indeed the case, press Done, and your computers will be listed on your new phone. Otherwise, press That wasn't me. All your computers and phones will be signed out of your account, or the phone tells you that they weren't. Change your email password and sign in again.
 
 Nothing from your existing phone is used on the new phone until you press Done, and if you quit the app before that it will prompt you again when you restart it. Tapping the wrong number cancels the prompt, and the phone you used will not allow any new phones to be added for ten minutes. If you don't have a second phone available, run `kr pair` on your computers and compare there, or use the code as described above.
 
@@ -34,7 +34,7 @@ If you remove a phone from another phone, it is removed from your account and yo
 
 For each phone, the app can show the computers that it can get into. Each signed-in computer tells your account which phones it lets in. Once you remove a phone, the app can show the computers that it can still get into, including those that are off or can't be reached. A computer that isn't signed in tells your account nothing. The phone that you remove with still tells it, if that phone can get into it. Otherwise, run `kr remove` there.
 
-Running `kr remove` on the computer is always possible, whether or not it is signed in to your account, and `kr sign-out` on a computer ends whatever your account can do there. If you sign out, the device is removed from your account, but is not removed from devices that it was given access to unless you remove it. A computer that is offline when it signs out may stay listed. Deleting your account erases it from our server. The time of each sign-in mail and a scrambled form of the network that asked for it are kept for a day, without your email address, to limit how many mails go out.
+Running `kr remove` on the computer is always possible, whether or not it is signed in to your account, and `kr sign-out` on a computer ends whatever your account can do there. `kr uninstall` signs the computer out first, if it can reach our server. If you sign out, the device is removed from your account, but is not removed from devices that it was given access to unless you remove it. A computer that is offline when it signs out may stay listed. Deleting your account erases it from our server. The time of each sign-in mail and a scrambled form of the network that asked for it are kept for a day, without your email address, to limit how many mails go out.
 
 ### If you lose a phone
 
@@ -182,4 +182,4 @@ We have the ability to restore our database to any point in the last 30 days, an
 
 Removals are stored if they apply to a device on the account or a phone listed by a computer on the account. The latest 20 removals of phones and all removals of computers are stored from each phone. They are not overwritten. Removing a device deletes its record, token and grants. Signing a device out does the same. Deleting the account deletes all records for it, and takes the email address off the day's count of sign-in mails.
 
-Pressing That wasn't me on a new phone deletes all devices, tokens, grants and unused sign-in codes for the account. If you have removed a phone or computer in the last month, the note of that stays on our server along with your email address and the keys of the computers that were signed out, so that it remains removed when you sign in again, also on a computer that was off. Otherwise the account is deleted within about an hour.
+Pressing That wasn't me on a new phone deletes all devices, tokens, grants and unused sign-in codes for the account. The same happens when somebody signs everything else out of a full account. If you have removed a phone or computer in the last month, the note of that stays on our server along with your email address and the keys of the computers that were signed out, so that it remains removed when you sign in again, also on a computer that was off. Otherwise the account is deleted within about an hour.
