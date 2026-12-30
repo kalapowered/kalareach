@@ -46,7 +46,8 @@ pub struct Left {
 pub async fn keep_sent(cx: &Cx) -> bool {
     // The last list that is written is the newest.
     let _turn = cx.keeps.lock().await;
-    let sent = cx.hub.live(&cx.session, |live| live.talk.sent()).unwrap_or_default();
+    // Nobody knows them while the session is looked for again, and what is kept still holds.
+    let Some(sent) = cx.hub.live(&cx.session, |live| live.talk.sent()) else { return false };
     let Ok(json) = serde_json::to_vec(&sent) else { return false };
     cx.hold.stash(SENT, json).await.is_ok_and(|kept| kept)
 }
@@ -61,11 +62,11 @@ pub async fn kept(hold: &Client) -> Result<Option<Unpacked>, Closed> {
     Ok(hold.stashed(NAME).await?.and_then(|blob| unpack(&blob)))
 }
 
-/// The messages that were on their way when the last main process ended. Nothing from a version that
-/// kept no such list. No answer is not the same: what was sent could be sent again.
-pub async fn sent(hold: &Client) -> Result<Option<Vec<String>>, Closed> {
+/// The messages that were on their way when the last main process that keeps such a list ended. No
+/// answer is not the same as none: what was sent could be sent again.
+pub async fn sent(hold: &Client) -> Result<Vec<String>, Closed> {
     let kept = hold.stashed(SENT).await?;
-    Ok(kept.and_then(|kept| serde_json::from_slice(&kept).ok()))
+    Ok(kept.and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_default())
 }
 
 /// What the session's task knows.

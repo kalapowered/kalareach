@@ -300,9 +300,17 @@ impl Talk {
         self.queued.get_mut(id).map(|message| message.sent = sent).is_some()
     }
 
+    /// After another main process, which left the list of those that were on their way. One from before
+    /// plugins leaves that list as it was, and marks none of its own as sent. So the list goes first:
+    /// it says nothing of those.
+    pub fn taken_over(&mut self, sent: &[String], front: &Owner) {
+        self.were_sending(sent);
+        self.all_owned(front);
+    }
+
     /// These were on their way when the last main process ended, and no others. What was saved with
     /// the session may be older: another one was held since then, or never went out.
-    pub fn were_sending(&mut self, sent: &[String]) {
+    fn were_sending(&mut self, sent: &[String]) {
         let others = self.queued.iter().filter(|(id, message)| message.sent && !sent.contains(id));
         for id in others.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
             self.hold("", &id);
@@ -344,7 +352,7 @@ impl Talk {
     /// that version didn't say so. One that is held may be of one that had ended. The shell's lines
     /// are its own.
     // Remove this once no version from before plugins is updated any more.
-    pub fn all_owned(&mut self, by: &Owner) {
+    fn all_owned(&mut self, by: &Owner) {
         let held: Vec<String> =
             self.items.iter().filter(|item| is_held(item)).map(|item| item.id.clone()).collect();
         for (id, one) in &mut self.queued {
@@ -1028,6 +1036,18 @@ mod tests {
         assert_eq!(talk.sent(), ["waits"]);
         let of = |id: &str| talk.queued[id].of.as_ref().map(|of| of.pid);
         assert_eq!((of("waits"), of("held"), of("line")), (Some(1), Some(1), None));
+    }
+
+    /// An update was taken back: the version from before plugins leaves the list as it was, and
+    /// queues another message with its agent.
+    #[test]
+    fn a_list_that_is_older_than_the_session_holds_nothing() {
+        let mut talk = Talk::new("e".into());
+        ["before", "later"].iter().for_each(|id| message(&mut talk, id));
+        talk.queued.values_mut().for_each(|one| (one.of, one.sent) = (None, false));
+        talk.taken_over(&["before".to_owned()], &owner(1));
+        assert_eq!(talk.sent(), ["before", "later"]);
+        assert!(!talk.is_held("before") && !talk.is_held("later"));
     }
 
     #[test]

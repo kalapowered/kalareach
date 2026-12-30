@@ -159,11 +159,9 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     let (view, mut conversation, kept, resumed, lost) = match left {
         Some(mut left) => {
             left.kept.talk.resume();
-            left.kept.talk.all_owned(&was_in_front(&left.resumed).unwrap_or_default());
+            let front = was_in_front(&left.resumed).unwrap_or_default();
+            left.kept.talk.taken_over(&sent, &front);
             hub.plugins.restore(id, &mut left.resumed);
-            if let Some(sent) = sent {
-                left.kept.talk.were_sending(&sent);
-            }
             let lost = info.first > left.offset;
             let mut view = View::restore(left.size, left.offset, &left.snapshot, id);
             view.prompt_end = left.prompt_end;
