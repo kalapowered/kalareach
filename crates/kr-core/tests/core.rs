@@ -548,11 +548,13 @@ async fn a_message_never_goes_to_a_program_the_person_did_not_see() {
     let sending = || phone.screen.sending.lock().unwrap().clone();
     let id = sending()[0].id.clone();
     talk.retry(id, 2);
-    wait("under way", || sending().first().is_none_or(|s| s.failed.is_none())).await;
-    wait("refused again", || sending().first().is_some_and(|s| s.failed.is_some())).await;
+    // It is under way for a moment that a busy computer doesn't see.
+    wait("sent again", || fake.done(|d| d.refused) == 2).await;
+    wait("refused again", || phone.core.machines()[0].unsent == [SESSION]).await;
     assert!(fake.done(|d| d.said.is_empty()));
     // What was written at the shell's prompt goes to its prompt, whatever ran since.
     talk.cancel(sending()[0].id.clone());
+    wait("taken back", || sending().is_empty()).await;
     fake.another_program_quietly();
     let (machine, text) = (fake.id.clone(), "make".to_owned());
     phone.core.say(machine, SESSION.into(), 2, text, Vec::new(), When::Queue);

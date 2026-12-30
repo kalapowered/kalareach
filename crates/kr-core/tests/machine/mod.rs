@@ -20,6 +20,8 @@ pub const SESSION: &str = "s1";
 #[derive(Default)]
 pub struct Done {
     pub said: Vec<String>,
+    /// How many messages came for a program that isn't in front any more.
+    pub refused: usize,
     pub answered: Vec<(String, Answer)>,
     pub typed: Vec<u8>,
     pub seen: u64,
@@ -392,12 +394,15 @@ impl Fake {
                 then = Some(Event::Items { session, epoch, fresh, older: false, items });
                 Got::Done
             }
-            Call::Say { front, .. } if *front != self.front.load(Ordering::SeqCst) => Got::No {
-                failure: Failure {
-                    why: Why::NotNow,
-                    text: "Another program is in front now.".into(),
-                },
-            },
+            Call::Say { front, .. } if *front != self.front.load(Ordering::SeqCst) => {
+                self.state.lock().unwrap().done.refused += 1;
+                Got::No {
+                    failure: Failure {
+                        why: Why::NotNow,
+                        text: "Another program is in front now.".into(),
+                    },
+                }
+            }
             Call::Say { text, .. } => {
                 self.state.lock().unwrap().done.said.push(text.clone());
                 self.put(What::Said {
