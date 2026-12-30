@@ -63,7 +63,11 @@ class LeaveTest {
         // One made-up computer serves every test of a run, whichever scenario the first one chose.
         ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java).putExtra("fake", "held")).use {
             lateinit var core: FakeCore
-            it.onActivity { core = (app.model(null).core as FakeCore).apply { outOfReach() } }
+            it.onActivity {
+                // An earlier test on a fresh phone may have left the offer up in the one model.
+                app.model(null).offerNotifications = false
+                core = (app.model(null).core as FakeCore).apply { outOfReach() }
+            }
             try {
                 block(it, core)
             } finally {
