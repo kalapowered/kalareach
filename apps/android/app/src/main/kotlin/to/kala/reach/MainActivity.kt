@@ -6,6 +6,9 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import to.kala.reach.brand.Brand
 import to.kala.reach.model.AppModel
@@ -19,35 +22,56 @@ import to.kala.reach.ui.terminal.KeysFirst
 import to.kala.reach.model.troubleWords
 
 class MainActivity : ComponentActivity() {
-    private var model: AppModel? = null
+    private var model by mutableStateOf<AppModel?>(null)
+    private var failed by mutableStateOf<Throwable?>(null)
+
+    private var fake: String? = null
+
+    /** What the app was opened with, until there is a model to do it. */
+    private var asked: Intent? = null
+
+    /** What the person hadn't sent when the system ended the app, until there is a model for it. */
+    private var unsent: Bundle? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // Nothing of another app's is drawn over Allow.
         window.setHideOverlayWindows(true)
-        val app = application as ReachApp
-        val made = runCatching { app.model(intent.getStringExtra("fake")) }
-        model = made.getOrNull()
-        // What the person hadn't sent when the system ended the app.
-        savedInstanceState?.getBundle(UNSENT)?.let { model?.restore(it) }
+        unsent = savedInstanceState?.getBundle(UNSENT)
         // The navigation library follows a link that comes with the intent by itself, to any screen
         // and with any argument, and any app on the phone can send one. Only handle() reads it.
-        val asked = intent
+        if (savedInstanceState == null) asked = intent
+        fake = intent.getStringExtra("fake")
         intent = Intent(this, MainActivity::class.java)
         val screens = ComposeView(this).apply {
             setContent {
                 val model = model
-                if (model != null) Root(model) else Failed(made.exceptionOrNull()?.let(::troubleWords))
+                if (model != null) Root(model) else Failed(failed?.let(::troubleWords), ::begin)
             }
         }
         setContentView(KeysFirst(this).apply { addView(screens) })
-        if (savedInstanceState == null) handle(asked)
+        begin()
+    }
+
+    private fun begin() {
+        if (model != null) return
+        runCatching { (application as ReachApp).model(fake) }.onSuccess { model = it }.onFailure { failed = it }
+        val model = model ?: return
+        unsent?.let { unsent = null; model.restore(it) }
+        asked?.let { asked = null; handle(it) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // What the keys are sealed with can be out of reach for a moment, right after the phone was
+        // switched on for one.
+        begin()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        model?.let { outState.putBundle(UNSENT, it.unsent()) }
+        outState.putBundle(UNSENT, model?.unsent() ?: unsent)
     }
 
     /** The activity has made way for what it asked. */
@@ -78,7 +102,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handle(intent)
+        if (model == null) asked = intent else handle(intent)
     }
 
     private fun handle(intent: Intent) {

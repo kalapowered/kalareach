@@ -49,6 +49,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import to.kala.reach.R
+import to.kala.reach.design.KalaButton
 import to.kala.reach.design.KalaTheme
 import to.kala.reach.design.LocalReducedMotion
 import to.kala.reach.design.Motion
@@ -218,7 +219,7 @@ private fun Nothing() {
 
 /** The core couldn't start: say so in one line. */
 @Composable
-fun Failed(why: String?) {
+fun Failed(why: String?, again: () -> Unit) {
     KalaTheme {
         Surface(Modifier.fillMaxSize(), color = kala.ground) {
             Column(
@@ -228,6 +229,7 @@ fun Failed(why: String?) {
             ) {
                 Wordmark()
                 Text(why ?: stringResource(R.string.didnt_start), style = Type.body, textAlign = TextAlign.Center)
+                KalaButton(stringResource(R.string.try_again), again)
             }
         }
     }
