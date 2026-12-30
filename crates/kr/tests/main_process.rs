@@ -1309,6 +1309,31 @@ fn the_same_words_again_after_a_restart_are_another_reply() {
     assert_eq!(texts, ["Say it twice", "Done.", "Once more", "Done.", "That was twice"]);
 }
 
+/// A hook of the person's own may rewrite a command before Claude Code asks about it. The question
+/// is about that call all the same, and leaves the phone once the call runs.
+#[test]
+fn a_question_about_a_rewritten_command_is_over_once_it_runs() {
+    let (claude, _main) = StandIn::start("rewritten", &[asked("u1", "Make a file")]);
+    let call = |name: &str, command: &str| {
+        json!({ "hook_event_name": name, "tool_name": "Bash", "tool_use_id": "t1",
+                "tool_input": { "command": command }, "session_id": "s",
+                "transcript_path": claude.transcript })
+    };
+    claude.hook(call("PreToolUse", "touch one"));
+    let mut hook = claude.home.kr(&["hook", "claude"]);
+    hook.env("KR_SESSION", &claude.id);
+    hook.env_remove("CLAUDE_PID").env_remove("CLAUDE_CODE_ENTRYPOINT");
+    let mut hook = hook.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    let request = call("PermissionRequest", "touch two").to_string();
+    hook.stdin.take().unwrap().write_all(request.as_bytes()).unwrap();
+    let waits = || status(&claude.home)[0]["session"]["state"]["is"] == "needs_you";
+    until("the phone is asked", waits);
+
+    claude.write(&[json!({ "type": "call-started", "toolUseId": "t1" })]);
+    until("the question is over", || !waits());
+    assert!(hook.wait().unwrap().success());
+}
+
 /// In a pane of tmux, Claude Code isn't what the session's terminal shows, and there may be two of
 /// them. What they ask reaches the phone all the same, and their hooks take its answers.
 #[test]

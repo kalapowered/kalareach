@@ -194,17 +194,26 @@ impl Follow {
 
     /// The tool call that a request for permission is about. Claude Code doesn't name it, so it is
     /// the oldest one with this name and input that still runs and that no ask has yet: two that are
-    /// the same are asked about in the order that they were made.
+    /// the same are asked about in the order that they were made. A hook of the person's own may
+    /// change the input after the call was made, so else it is the only one of this name.
     fn call_of(&self, agent: &Option<String>, tool: &str, input: &Value) -> Option<String> {
         let taken = |call: &str| self.asks.values().any(|open| open.call.as_deref() == Some(call));
-        let mut calls = self.calls.iter();
-        let found = calls.find(|(of, name, with, call)| {
-            of == agent && name == tool && with == input && !taken(call)
-        });
-        match found {
-            Some((.., call)) => Some(call.clone()),
-            None if agent.is_none() => self.reading.open_call(tool, input, taken),
-            None => None,
+        let named = || {
+            let calls = self.calls.iter();
+            calls.filter(|(of, name, _, call)| of == agent && name == tool && !taken(call))
+        };
+        if let Some((.., call)) = named().find(|(_, _, with, _)| with == input) {
+            return Some(call.clone());
+        }
+        if agent.is_none()
+            && let Some(call) = self.reading.open_call(tool, input, taken)
+        {
+            return Some(call);
+        }
+        let mut named = named();
+        match (named.next(), named.next()) {
+            (Some((.., call)), None) => Some(call.clone()),
+            _ => None,
         }
     }
 
