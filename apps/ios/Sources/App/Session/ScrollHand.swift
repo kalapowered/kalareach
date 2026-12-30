@@ -8,10 +8,67 @@ import SwiftUI
 @MainActor
 final class ScrollHand {
     fileprivate weak var scroll: UIScrollView?
+    fileprivate weak var probe: ScrollHandProbe.Probe?
     /// A finger is on the conversation.
     var down: Bool { scroll?.isTracking ?? false }
     /// A finger is on the conversation, or it still glides from one.
     var scrolling: Bool { scroll.map { $0.isTracking || $0.isDecelerating } ?? false }
+    /// How long the page is, as SwiftUI has it. UIKit still has the old length when a row has just opened.
+    var length: CGFloat = 0
+
+    /// A row is about to open. Said before it grows: what follows the end would take it from under the finger.
+    func opens() { probe?.up() }
+
+    /// To the end after the page became shorter: SwiftUI would go to where the end was, and show nothing there.
+    func toEnd() {
+        guard let scroll else { return }
+        let insets = scroll.adjustedContentInset
+        let end = max(length + insets.bottom - scroll.bounds.height, -insets.top)
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: end), animated: false)
+    }
+
+    /// The row is open and has this place in the conversation. It stays where it was tapped, and the page goes up
+    /// only as far as its end needs, or until its top is at the top. The last row takes along the little that
+    /// can stand under it, so that the page follows the end again.
+    fileprivate func opened(_ row: CGRect) {
+        // SwiftUI has told the new length when this update is over.
+        DispatchQueue.main.async { [self] in
+            guard let scroll, let probe, !scroll.isTracking else { return }
+            let seen = scroll.bounds.inset(by: scroll.adjustedContentInset)
+            let end = length - row.maxY < 80 ? length : row.maxY
+            let hidden = min(end - seen.maxY, row.minY - seen.minY)
+            if hidden > 0 {
+                scroll.setContentOffset(
+                    CGPoint(x: scroll.contentOffset.x, y: scroll.contentOffset.y + hidden),
+                    animated: !UIAccessibility.isReduceMotionEnabled)
+            } else {
+                probe.lifted(length - seen.maxY)
+            }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var scrollHand: ScrollHand?
+}
+
+extension CoordinateSpaceProtocol where Self == NamedCoordinateSpace {
+    /// All of the conversation, with what is off the screen.
+    static var conversation: Self { .named("conversation") }
+}
+
+/// A row of the conversation that opens under the finger. What follows the end would take it away from there.
+struct OpensInPlace: ViewModifier {
+    let open: Bool
+    @Environment(\.scrollHand) private var hand
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: CGRect?.self) { [open] in
+            open ? $0.frame(in: .conversation) : nil
+        } action: { old, new in
+            if old == nil, let new { hand?.opened(new) }
+        }
+    }
 }
 
 /// Stands in the content of a scroll view and listens to the pan that moves it.
@@ -60,6 +117,7 @@ struct ScrollHandProbe: UIViewRepresentable {
             }
             mine = scroll
             hand.scroll = scroll
+            hand.probe = self
             scroll.panGestureRecognizer.addTarget(self, action: #selector(panned))
         }
 

@@ -363,6 +363,8 @@ private struct ItemList: View {
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
             }
+            .coordinateSpace(.conversation)
+            .environment(\.scrollHand, hand)
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -375,6 +377,7 @@ private struct ItemList: View {
             if new == .idle { reached(context.geometry.below) }
         }
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, new in
+            hand.length = new.contentSize.height
             // The page went up, no finger or glide moves it and nothing else changed: VoiceOver, the status
             // bar or a key did. A bounce at the end is a glide, so it never counts.
             if !hand.scrolling, new.contentOffset.y < old.contentOffset.y, new.contentSize == old.contentSize,
@@ -385,7 +388,7 @@ private struct ItemList: View {
             // keyboard or the lock screen changed the room while the page stood still.
             let resized = new.contentInsets != old.contentInsets || new.containerSize != old.containerSize
             if !hand.scrolling, new.below < -1 && new.contentOffset.y > 1 || following && resized && new.below > 1 {
-                toEnd(animated: false)
+                if new.contentSize.height < old.contentSize.height { hand.toEnd() } else { toEnd(animated: false) }
             }
             // Within a screen of the first row that is drawn, what came before it comes in. This is
             // asked on every move: that the line about it came into view is only told once.

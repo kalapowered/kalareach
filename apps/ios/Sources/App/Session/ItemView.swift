@@ -293,11 +293,13 @@ private extension View {
 private struct ThoughtLine: View {
     let text: String
     @State private var open = false
+    @Environment(\.scrollHand) private var hand
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
             Button {
+                if !open { hand?.opens() }
                 withAnimation(Motion.either(Motion.quick, reduce: reduce)) { open.toggle() }
             } label: {
                 HStack(spacing: 10) {
@@ -321,6 +323,7 @@ private struct ThoughtLine: View {
                     .transition(.opacity)
             }
         }
+        .modifier(OpensInPlace(open: open))
         .accessibilityElement(children: .contain)
     }
 }
@@ -338,6 +341,7 @@ private struct ToolLine: View {
     let store: ConversationStore
 
     @State private var open = false
+    @Environment(\.scrollHand) private var hand
     @State private var full = false
     @Environment(\.accessibilityReduceMotion) private var reduce
 
@@ -347,6 +351,7 @@ private struct ToolLine: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 guard hasMore else { return }
+                if !open { hand?.opens() }
                 withAnimation(Motion.either(Motion.quick, reduce: reduce)) { open.toggle() }
             } label: {
                 HStack(spacing: 10) {
@@ -405,6 +410,7 @@ private struct ToolLine: View {
                 .transition(.opacity)
             }
         }
+        .modifier(OpensInPlace(open: open))
         .sheet(isPresented: $full) { OutputSheet(title: title, item: item, store: store) }
         .holdsBackSheet(full)
     }
@@ -717,11 +723,13 @@ private struct EditedLine: View {
     let diff: String
 
     @State private var open = false
+    @Environment(\.scrollHand) private var hand
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
+                if !open { hand?.opens() }
                 withAnimation(Motion.either(Motion.quick, reduce: reduce)) { open.toggle() }
             } label: {
                 HStack(spacing: 10) {
@@ -761,6 +769,7 @@ private struct EditedLine: View {
                 .transition(.opacity)
             }
         }
+        .modifier(OpensInPlace(open: open))
     }
 }
 
