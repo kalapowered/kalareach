@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        seeThrough = resources.getBoolean(R.bool.no_start_picture)
         // Nothing of another app's is drawn over Allow.
         window.setHideOverlayWindows(true)
         unsent = savedInstanceState?.getBundle(UNSENT)
@@ -51,13 +52,24 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContentView(KeysFirst(this).apply { addView(screens) })
-        // Its theme says see-through only so that the system shows no start picture; see no_start_picture.
-        // Solid before its first page is drawn, it would be black until then.
-        if (resources.getBoolean(R.bool.no_start_picture)) {
-            val page = window.decorView
-            page.viewTreeObserver.registerFrameCommitCallback { page.post { setTranslucent(false) } }
-        }
         begin()
+    }
+
+    /** Its theme says so, only that the system shows no start picture; see no_start_picture. */
+    private var seeThrough = false
+
+    /**
+     * Solid before its first page is drawn, it would be black until then. Asked for at each start, as
+     * the system may stop it again before anything is drawn, and then no word of that page comes.
+     */
+    private fun solidOnceDrawn() {
+        val page = window.decorView
+        page.viewTreeObserver.registerFrameCommitCallback {
+            page.post {
+                if (seeThrough) setTranslucent(false)
+                seeThrough = false
+            }
+        }
     }
 
     private fun begin() {
@@ -70,6 +82,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (seeThrough) solidOnceDrawn()
         // What the keys are sealed with can be out of reach for a moment, right after the phone was
         // switched on for one.
         begin()
