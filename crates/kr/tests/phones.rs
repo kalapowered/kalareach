@@ -43,7 +43,14 @@ impl Phone {
                 break;
             }
         }
-        Phone { endpoint, machine: paired.machine, pairing: paired.pairing }
+        let phone = Phone { endpoint, machine: paired.machine, pairing: paired.pairing };
+        // A Mac takes direct paths a few seconds after its first phone is paired, which cuts what is
+        // connected once. A test goes on after that. For a later phone nothing comes.
+        if cfg!(target_os = "macos") {
+            let control = phone.control().await;
+            let _ = timeout(std::time::Duration::from_secs(6), control.connection.closed()).await;
+        }
+        phone
     }
 
     async fn connect(&self) -> Connection {
@@ -420,6 +427,52 @@ async fn a_program_that_goes_on_printing_takes_no_more_than_a_call_would() {
         took += drawn(&mut to, &mut from).await.0.len();
     }
     assert!(took < 100 * 1024, "{took} bytes for a few dots");
+}
+
+/// A screen comes at once and its history a moment later. A phone whose connection breaks in between
+/// goes on from the screen it has, and is still brought the history.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_comes_back_before_the_history_still_gets_it() {
+    let mut machine = Machine::start();
+    let phone = Phone::pair(Phone::endpoint().await, &machine).await;
+    let mut control = phone.control().await;
+    let session = control.start_session(&mut machine).await;
+    let (mut to, mut from, _) = Phone::open(&control.connection, terminal(&session, None)).await;
+    let text = format!("echo first-$((1+1)); seq 60; echo last-$((1+1)){ENTER}");
+    send_term(&mut to, &Term::Input { number: 1, bytes: text.into_bytes() }).await.unwrap();
+    let mut all = Vec::new();
+    while !String::from_utf8_lossy(&all).contains("last-2") {
+        all.extend(drawn(&mut to, &mut from).await.0);
+    }
+
+    // A screen as at a new width, and the connection goes before its history comes. Asked for again
+    // while the computer, which is busy, has not read everything into its own view yet.
+    let (mut to, offset) = loop {
+        let (to, mut from, _) = Phone::open(&control.connection, terminal(&session, None)).await;
+        let (offset, screen) = loop {
+            let frame = timeout(SOON, from.term()).await.unwrap().unwrap().unwrap();
+            if let Term::Snapshot { offset, bytes } = frame {
+                break (offset, String::from_utf8_lossy(&bytes).into_owned());
+            }
+        };
+        if screen.contains("last-2") && !screen.contains("first-2") {
+            break (to, offset);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    send_term(&mut to, &Term::Seen { offset }).await.unwrap();
+    control.connection.close(0u32.into(), b"");
+
+    let control = phone.control().await;
+    let back = terminal(&session, Some(offset));
+    let (mut to, mut from, _) = Phone::open(&control.connection, back).await;
+    loop {
+        let (bytes, screen) = drawn(&mut to, &mut from).await;
+        if screen && String::from_utf8_lossy(&bytes).contains("first-2") {
+            break;
+        }
+    }
 }
 
 #[cfg(unix)]

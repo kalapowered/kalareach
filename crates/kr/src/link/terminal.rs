@@ -9,7 +9,8 @@
 //!
 //! A program that goes on printing doesn't take all the link gives either: after a burst, a phone
 //! gets screens, at no more than a video call would take. A screen comes without its history, to be
-//! there at once, and the history follows when nothing else is on the way.
+//! there at once, and the history follows when nothing else is on the way, also after the connection
+//! broke in between.
 
 use super::Link;
 use super::phones::Caller;
@@ -20,8 +21,8 @@ use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::{Frames, send, send_term};
 use kr_wire::term::{self, Term};
 use kr_wire::{Opened, TermSize, Why};
-use std::collections::VecDeque;
-use std::sync::Arc;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -62,6 +63,25 @@ pub async fn forget_removed(mut gone: broadcast::Receiver<String>, hub: Arc<Hub>
     }
 }
 
+/// The screens of phones that have no history yet. A phone that comes back goes on from where it
+/// was, so only this says that it still lacks it.
+#[derive(Default)]
+pub struct Unfilled(Mutex<HashSet<String>>);
+
+impl Unfilled {
+    fn screens(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn note(&self, screen: &str, lacks: bool) {
+        if lacks {
+            self.screens().insert(screen.to_owned());
+        } else {
+            self.screens().remove(screen);
+        }
+    }
+}
+
 pub struct Request {
     pub session: String,
     /// The next byte that the phone needs, if it has drawn this session before.
@@ -80,8 +100,8 @@ pub async fn run(
 ) {
     let hub = link.inner.hub.clone();
     let Request { session, at, size, screen } = request;
-    let attached = attach(&hub, &session, &caller, at, size, screen).await;
-    let Some((client, news, pump)) = attached else {
+    let attached = attach(&link, &session, &caller, at, size, screen).await;
+    let Some((client, news, pump, screen)) = attached else {
         let failure = failure(Why::Gone, "This session has ended.");
         let _ = send(&mut to, &Opened::No { failure }).await;
         let _ = to.finish();
@@ -102,8 +122,9 @@ pub async fn run(
     let (seen, drawn) = watch::channel(None);
     let typing = tokio::spawn(type_in(from, client, seen));
     // A phone that goes away is noticed even while its input waits for a program to read it.
+    let unfilled = (&link.inner.unfilled, screen.as_str());
     tokio::select! {
-        () = show(&hub, &session, pump, news, frames, drawn) => {}
+        () = show(&hub, &session, unfilled, pump, news, frames, drawn) => {}
         _ = connection.closed() => {}
     }
     typing.abort();
@@ -111,13 +132,14 @@ pub async fn run(
 
 /// Attaches to the holder from where the phone is, or from a fresh screen.
 async fn attach(
-    hub: &Arc<Hub>,
+    link: &Link,
     session: &str,
     caller: &Caller,
     at: Option<u64>,
     size: TermSize,
     screen: String,
-) -> Option<(Client, mpsc::Receiver<News>, Pump)> {
+) -> Option<(Client, mpsc::Receiver<News>, Pump, String)> {
+    let hub = &link.inner.hub;
     if screen.len() > MAX_SCREEN || hub.session(session).is_none() {
         return None;
     }
@@ -129,19 +151,20 @@ async fn attach(
         // Unless the holder doesn't have it any more, or so much came meanwhile that the screen
         // as it is now is what is wanted.
         if (info.first..=info.next).contains(&at) && info.next - at <= BEHIND as u64 {
-            let size = size_there(&mut news).await?;
-            return Some((client, news, Pump::new(at, size)));
+            let mut pump = Pump::new(at, size_there(&mut news).await?);
+            pump.history = link.inner.unfilled.screens().contains(&screen.id);
+            return Some((client, news, pump, screen.id));
         }
     }
     // The screen alone, to be there at once.
     let (offset, drawn_at, bytes) = hub.snapshot(session, 0).await?;
     let from = From::Offset(offset);
-    let (client, mut news) = Client::attach(session, screen, from).await.ok()?;
+    let (client, mut news) = Client::attach(session, screen.clone(), from).await.ok()?;
     let mut pump = Pump::new(offset, drawn_at);
     pump.draw(offset, drawn_at, bytes, false);
     // A change of size right at the offset, which the screen doesn't show yet.
     pump.resize(size_there(&mut news).await?);
-    Some((client, news, pump))
+    Some((client, news, pump, screen.id))
 }
 
 /// The size at the offset that was attached from. The holder says it before any output from there,
@@ -181,6 +204,7 @@ async fn write(mut to: SendStream, mut frames: mpsc::Receiver<Term>) {
 async fn show(
     hub: &Arc<Hub>,
     session: &str,
+    (unfilled, screen): (&Unfilled, &str),
     mut pump: Pump,
     mut news: mpsc::Receiver<News>,
     frames: mpsc::Sender<Term>,
@@ -194,7 +218,12 @@ async fn show(
     let mut next_history = Instant::now();
     // Where the last screen without history was taken.
     let mut shown = None;
+    let mut noted = None;
     loop {
+        let lacks = pump.history || pump.unseen;
+        if noted.replace(lacks) != Some(lacks) {
+            unfilled.note(screen, lacks);
+        }
         let open = drawn.borrow().is_none_or(|drawn| pump.sent.saturating_sub(drawn) < AHEAD);
         // A screen waits for its turn, and keeps nothing else waiting.
         let early = pump.wants_screen(open) && Instant::now() < next_screen;
@@ -215,7 +244,15 @@ async fn show(
                 Some(News::Ended) | None => break,
             },
             // The phone closed its side or the connection.
-            changed = drawn.changed() => if changed.is_err() { return },
+            changed = drawn.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                // What it says now, after the history went out, is about that or something later.
+                if pump.first.is_empty() {
+                    pump.unseen = false;
+                }
+            }
             () = sleep_until(next_screen), if early => {}
             permit = frames.reserve(), if work && !early => {
                 let Ok(permit) = permit else { return };
@@ -335,6 +372,8 @@ struct Pump {
     behind: bool,
     /// The phone's screen came without its history.
     history: bool,
+    /// The history went out and the phone hasn't said since how far it drew.
+    unseen: bool,
     typed: Option<u64>,
     size: TermSize,
 }
@@ -349,6 +388,7 @@ impl Pump {
             sent: from,
             behind: false,
             history: false,
+            unseen: false,
             typed: None,
             size,
         }
@@ -445,7 +485,7 @@ impl Pump {
     /// Takes a fresh screen that shows the output up to `offset`, and goes on from there.
     /// `whole`: with as much history as a phone gets.
     fn draw(&mut self, offset: u64, size: TermSize, mut bytes: Vec<u8>, whole: bool) {
-        self.history = !whole;
+        (self.history, self.unseen) = (!whole, whole);
         while let Some(piece) = self.pieces.front_mut() {
             match piece {
                 Piece::Bytes { offset: at, bytes } if *at + bytes.len() as u64 > offset => {
