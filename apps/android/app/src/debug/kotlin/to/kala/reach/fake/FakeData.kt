@@ -175,7 +175,7 @@ object FakeData {
             listOf(
                 session(
                     "claude", "Claude Code", "claude", "$HOME/work/shop", SessionState.NeedsYou(ago(75)),
-                    "Waiting to run a migration", SessionKind.AGENT,
+                    "Waiting to run a migration", SessionKind.AGENT, canQueue = true,
                 ),
                 session(
                     "codex", "Codex", "codex", "$HOME/work/api", SessionState.Working(ago(12 * 60)),

@@ -431,7 +431,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         val card = cards.first { it.machine.id == machine }
         val kind = if (app == null) SessionKind.SHELL else if (app == "nano") SessionKind.SCREEN else SessionKind.AGENT
         val new = FakeData.session(
-            id, name, app, folder ?: card.machine.home, SessionState.Idle, kind = kind, canQueue = app == "codex")
+            id, name, app, folder ?: card.machine.home, SessionState.Idle, kind = kind)
         change(machine) { it.copy(sessions = listOf(new) + it.sessions) }
         return id
     }

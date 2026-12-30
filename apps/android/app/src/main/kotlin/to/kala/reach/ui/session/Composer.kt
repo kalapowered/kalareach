@@ -153,6 +153,9 @@ fun Composer(
     problem: (String) -> Unit,
 ) {
     val open = ready && !waiting
+    val content = store.draft.isNotBlank() || store.files.any { it.state is PendingFile.State.Ready }
+    // Also while it asks something: then it doesn't work, and takes a message for afterwards.
+    val choice = canQueue && content && open
     val p = kala
     val context = LocalContext.current
     val field = rememberSaveable(store.ref, saver = cursor(store)) { TextFieldState(store.draft) }
@@ -213,10 +216,8 @@ fun Composer(
                     },
                 )
             }
-            val content = store.draft.isNotBlank() || store.files.any { it.state is PendingFile.State.Ready }
-            val two = working && canQueue && content && open
             val canSend = open && store.canSend
-            if (!two) {
+            if (!choice) {
                 Spacer(Modifier.width(6.dp))
                 IconAction(
                     Icons.Rounded.ArrowUpward, stringResource(if (working) R.string.interrupt_and_send else R.string.send),
@@ -227,7 +228,7 @@ fun Composer(
                 )
             }
         }
-        if (working && canQueue && open && (store.draft.isNotBlank() || store.files.any { it.state is PendingFile.State.Ready })) {
+        if (choice) {
             // One under the other where large text leaves no room beside.
             FlowRow(
                 Modifier.fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xxs),

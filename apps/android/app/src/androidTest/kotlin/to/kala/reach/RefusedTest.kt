@@ -79,7 +79,8 @@ class RefusedTest {
 
     private fun send(words: String) {
         screen.onNode(hasSetTextAction()).performTextInput(words)
-        screen.onNode(hasTestTag("send")).performClick()
+        // While Claude Code asks, "Add to queue" stands beside it, and that is not refused.
+        screen.onNode(hasTestTag("send-now")).performClick()
     }
 
     private fun refusalIsInView() {
