@@ -26,10 +26,10 @@ concurrency:
 
 jobs:
   # Lint and test are apart, so that neither waits for the other. On Linux and the Mac the tests are
-  # too much for one job. The main process's are the slowest and have a job of their own, with the
-  # account's, so that no half waits long for the other: the files in the crates' `tests` folders
-  # whose name starts with "a" or "m". On the Mac, the slowest here, the rest of those folders is
-  # another job, and all others go with the lint.
+  # too much for one job, and the files in the crates' `tests` folders are shared out by the first
+  # letter of their name. The main process's are the slowest and have a job of their own, with the
+  # account's. On the Mac, the slowest here, those of the phones run with the unit tests, and the
+  # rest is another job. With the iPhone app that makes five Macs, all that GitHub gives us at once.
   rust:
     name: ${{ matrix.do }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -45,8 +45,9 @@ jobs:
           - { os: windows-2025, do: test }
           # The Intel Mac: releases are built for both kinds, and jobs for the other kind waited
           # up to a quarter of an hour for a runner and were then dropped.
-          - { os: macos-26-intel, do: lint-and-unit-tests, tests: "--lib --bins" }
-          - { os: macos-26-intel, do: integration-tests, tests: "--test '[!am]*'" }
+          - { os: macos-26-intel, do: lint }
+          - { os: macos-26-intel, do: test, tests: "--lib --bins --test 'p*'" }
+          - { os: macos-26-intel, do: integration-tests, tests: "--test '[!amp]*'" }
           - { os: macos-26-intel, do: main-process-tests, tests: "--test '[am]*'" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,7 +61,7 @@ jobs:
         with: { key: "${{ matrix.do }}", cache-on-failure: true }
       - if: matrix.do == 'lint' && runner.os == 'Linux'
         run: cargo fmt --all --check
-      - if: startsWith(matrix.do, 'lint')
+      - if: matrix.do == 'lint'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # A test that hangs ends its step, not only the job's time, so that the log stays and names it.
       # A test follows the account's own shell, which on a person's Mac is zsh.
