@@ -2063,29 +2063,39 @@ async fn stop_overtakes_keys_that_nothing_reads() {
     let (shell, _talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
     std::fs::write(machine.home.join("work/ticks.py"), TICKS).unwrap();
-    shell.start_program("python3 ticks.py").await;
-    // Python can be slow to start, and a Stop before the script runs ends it without a word.
-    wait("the first tick", || {
-        shell.items().into_iter().find_map(|item| match item.what {
-            What::Ran { title, output, .. } if title == "python3 ticks.py" => {
-                output.contains("tick").then_some(())
-            }
-            _ => None,
+    // As the apps' Stop button does it, and as Ctrl+C in the row of keys.
+    for (line, button) in [("python3 ticks.py", true), ("python3 -u ticks.py", false)] {
+        shell.start_program(line).await;
+        // Python can be slow to start, and a Stop before the script runs ends it without a word.
+        wait("the first tick", || {
+            shell.items().into_iter().find_map(|item| match item.what {
+                What::Ran { title, output, .. } if title == line => {
+                    output.contains("tick").then_some(())
+                }
+                _ => None,
+            })
         })
-    })
-    .await;
-    for key in ["enter", "y", "enter"] {
-        shell.press(key);
+        .await;
+        for key in ["enter", "y", "enter"] {
+            shell.press(key);
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let asked = Instant::now();
+        match button {
+            true => {
+                let (machine, session) = (shell.machine.clone(), shell.session.clone());
+                let front = shell.now().front;
+                let stop = shell.core.run(machine, session, front, "shell/stop".into(), None);
+                stop.await.expect("stopped");
+            }
+            false => shell.press("ctrl+c"),
+        }
+        let done = shell.done(line).await;
+        assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+        assert!(done.output.contains("stopped"), "{}", done.output);
+        shell.back().await;
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    // As the apps' own Stop button does it.
-    let asked = Instant::now();
-    shell.press("ctrl+c");
-    let done = shell.done("python3 ticks.py").await;
-    assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
-    assert!(done.output.contains("stopped"), "{}", done.output);
     // None of the keys is left for the prompt.
-    shell.back().await;
     assert_eq!(shell.run("echo after").await.output.trim_end(), "after");
     shell.over("echo after").await;
 
@@ -2102,7 +2112,7 @@ async fn stop_overtakes_keys_that_nothing_reads() {
     shell.press("ctrl+c");
     let id = wait("held", || row(|held| held)).await;
     shell.over("python3 ./ticks.py").await;
-    shell.start_program("python3 -u ticks.py").await;
+    shell.start_program("python3 ticks.py x").await;
     shell.press("enter");
     let (machine_id, session) = (shell.machine.clone(), shell.session.clone());
     let front = shell.now().front;
@@ -2113,7 +2123,7 @@ async fn stop_overtakes_keys_that_nothing_reads() {
     };
     let (sent, ()) = tokio::join!(send, stop);
     assert!(sent.is_err(), "sent after the Stop");
-    shell.over("python3 -u ticks.py").await;
+    shell.over("python3 ticks.py x").await;
     assert!(row(|held| held).is_some());
     assert!(!machine.home.join("work/held").exists());
 }

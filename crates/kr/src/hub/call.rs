@@ -169,9 +169,13 @@ impl Hub {
     async fn stop(&self, session: &str, front: u64, times: Times, act: &Act) -> Option<Got> {
         let in_time = times.by.is_none_or(|by| by > Instant::now());
         let (hold, program) = self.live(session, |live| {
+            // The apps have a Stop of their own for these, which the list leaves out.
+            let works = live.info.kind == SessionKind::Shell && live.program.is_some();
             let offered = |id: &str| live.info.commands.iter().any(|command| command.id == id);
             let stops = match act {
-                Act::Run { command, .. } => act.stops() && offered(command),
+                Act::Run { command, .. } => {
+                    act.stops() && (offered(command) || works && command == "shell/stop")
+                }
                 _ => act.stops(),
             };
             // An agent reads, so nothing is held up there, and some quit at the second Ctrl-C.
