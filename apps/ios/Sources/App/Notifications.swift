@@ -35,22 +35,28 @@ enum Notifications {
     }
 
     /// The app is going away. Somebody who closes it right after pairing still gets notifications,
-    /// and an answer tapped just before the phone was locked still arrives: both are done before the
-    /// connections close.
+    /// and what was tapped or written just before the phone was locked still arrives: both are done
+    /// before the connections close. What doesn't arrive is said in a notification.
     static func leave(model: AppModel) {
         let core = model.core
+        let answers = model.deliveries.filter { $0.value.failed == nil }.map(\.key)
+        let said = core.unconfirmed().filter { $0.failed == nil && !model.told.contains($0.id) }.map(\.id)
         let busy = { @MainActor in
             Registration.shared.busy || core.pushBusy() || PushHooks.answering > 0
-                || model.answering.values.contains { $0.state == .sending }
+                || answers.contains { model.deliveries[$0].map { $0.failed == nil } ?? false }
+                || core.unconfirmed().contains { said.contains($0.id) && $0.failed == nil }
         }
         guard busy() else { return core.active(active: false) }
         // Unless the app is back in front meanwhile.
         let close = { @MainActor in
-            if UIApplication.shared.applicationState == .background { core.active(active: false) }
+            guard UIApplication.shared.applicationState == .background else { return }
+            tell(model, answers: answers, said: said)
+            core.active(active: false)
         }
-        let more = BackgroundTime("register", expired: close)
-        // The system gives about half a minute.
-        let until = ContinuousClock.now + .seconds(20)
+        let more = BackgroundTime("leave", expired: close)
+        // Longer than the twenty seconds after which the core gives up on an answer, so that this is
+        // seen, and within the half a minute that the system gives.
+        let until = ContinuousClock.now + .seconds(25)
         Task {
             while ContinuousClock.now < until, UIApplication.shared.applicationState == .background, busy() {
                 try? await Task.sleep(for: .milliseconds(200))
@@ -59,6 +65,35 @@ enum Notifications {
             // The machines are told goodbye first, which takes a moment.
             try? await Task.sleep(for: .milliseconds(600))
             more.end()
+        }
+    }
+
+    /// Says what of the things on their way when the app was left didn't get there, or isn't known to.
+    private static func tell(_ model: AppModel, answers: [String], said: [String]) {
+        let center = UNUserNotificationCenter.current()
+        for id in answers {
+            // What arrived is not in the list any more.
+            guard let delivery = model.deliveries.removeValue(forKey: id) else { continue }
+            let open = delivery.ask
+            center.add(PushHooks.outcome(
+                delivery.failed ?? "It may not have arrived. Open the app to check.",
+                id: open.id + "/outcome", title: "\(open.ask.appName) on \(open.machine.name)",
+                thread: open.ask.session,
+                about: ["machine": open.machine.id, "session": open.ask.session, "ask": open.ask.id],
+                failed: true))
+        }
+        for message in model.core.unconfirmed() where said.contains(message.id) && !model.told.contains(message.id) {
+            model.told.insert(message.id)
+            let card = model.card(message.machine)
+            let session = card?.sessions.first { $0.id == message.session }
+            let words = message.failed?.text ?? (message.sent
+                ? "Your message may not have arrived. Open the app to check."
+                : "Your message hasn't been sent yet. Open the app to send it.")
+            center.add(PushHooks.outcome(
+                words, id: message.id + "/outcome",
+                title: [session?.title, card?.machine.name].compactMap { $0 }.joined(separator: " on "),
+                thread: message.session, about: ["machine": message.machine, "session": message.session],
+                failed: true))
         }
     }
 }

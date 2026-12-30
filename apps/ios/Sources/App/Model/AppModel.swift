@@ -73,6 +73,10 @@ final class AppModel {
     var withdrawn: Set<String> = []
     /// Answers on their way, or confirmed a moment ago.
     var answering: [String: Answering] = [:]
+    /// Answers that haven't reached their computer, and messages that were reported as not sent:
+    /// for when the app is left.
+    @ObservationIgnored var deliveries: [String: Delivery] = [:]
+    @ObservationIgnored var told: Set<String> = []
     /// By the ask's `mark`.
     @ObservationIgnored var drafts: [String: AnswerDraft] = [:]
     /// The computers that keep a tap waiting, until they answer or it has failed.

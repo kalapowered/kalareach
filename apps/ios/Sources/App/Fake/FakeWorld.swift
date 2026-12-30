@@ -11,6 +11,8 @@ final class FakeWorld {
     var listener: (any MachinesListener)? {
         didSet { publish() }
     }
+    /// What the "slow" link still has to carry.
+    private(set) var unconfirmed: [Unconfirmed] = []
     private let scenario: String
     private var conversations: [String: any ConversationListener] = [:]
     private var items: [String: [Item]] = [:]
@@ -295,6 +297,9 @@ final class FakeWorld {
         conversations[key]?.sending(sending: [
             Sending(id: "sending", text: text, files: files, failed: failed, waiting: false, again: scenario != "left")
         ])
+        if scenario == "slow" {
+            return unconfirmed.append(Unconfirmed(id: "sending", machine: machine, session: session, sent: false, failed: nil))
+        }
         guard failed == nil else { return }
         after(600) { [self] in
             conversations[key]?.sending(sending: [])
@@ -421,6 +426,11 @@ final class FakeWorld {
     }
 
     func answer(_ machine: String, _ ask: String, _ answer: Answer) async throws {
+        // A link so slow that the core gives up.
+        if scenario == "slow" {
+            try await Task.sleep(for: .seconds(20))
+            throw Trouble.NoAnswer(text: "\(cards[card(machine) ?? 0].machine.name) didn't answer. Check before you try again.")
+        }
         try await Task.sleep(for: .milliseconds(500))
         guard let c = card(machine), let open = cards[c].asks.first(where: { $0.id == ask }) else {
             throw Trouble.Refused(why: .alreadyAnswered, text: "It was answered already.")

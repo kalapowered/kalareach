@@ -160,20 +160,32 @@ enum PushHooks {
     private static func outcome(
         _ words: String, on request: UNNotificationRequest, failed: Bool, inFront: Bool = false
     ) -> UNNotificationRequest {
+        // A name of its own, so that nothing that takes the question away takes this along.
+        outcome(
+            words, id: request.identifier + "/outcome", title: request.content.title,
+            thread: request.content.threadIdentifier, about: request.content.userInfo,
+            failed: failed, inFront: inFront)
+    }
+
+    /// What became of something the person did, as a notification. `about` says which computer,
+    /// session and question it was, for a tap on it.
+    static func outcome(
+        _ words: String, id: String, title: String, thread: String, about: [AnyHashable: Any],
+        failed: Bool, inFront: Bool = false
+    ) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        content.title = request.content.title
+        content.title = title
         content.body = words
-        content.threadIdentifier = request.content.threadIdentifier
+        content.threadIdentifier = thread
         var info: [AnyHashable: Any] = ["outcome": true]
-        info["machine"] = request.content.userInfo["machine"]
-        info["session"] = request.content.userInfo["session"]
+        info["machine"] = about["machine"]
+        info["session"] = about["session"]
         // A tap on a failed answer brings the question back.
-        if failed { info["ask"] = request.content.userInfo["ask"] }
+        if failed { info["ask"] = about["ask"] }
         content.userInfo = info
         content.interruptionLevel = failed ? .timeSensitive : inFront ? .active : .passive
         content.sound = failed ? .default : nil
-        // A name of its own, so that nothing that takes the question away takes this along.
-        return UNNotificationRequest(identifier: request.identifier + "/outcome", content: content, trigger: nil)
+        return UNNotificationRequest(identifier: id, content: content, trigger: nil)
     }
 
     /// A quiet push: the question was answered somewhere else, so its notification goes. What became of

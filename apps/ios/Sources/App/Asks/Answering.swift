@@ -20,6 +20,13 @@ struct Answering: Equatable {
     var allows: Bool
 }
 
+/// An answer that was tapped and hasn't reached its computer, or didn't.
+struct Delivery {
+    var ask: OpenAsk
+    /// Why it didn't get there, once that is known.
+    var failed: String?
+}
+
 /// What is half written on an ask's card. A card comes and goes with its screen, its sheet and its
 /// computer, and this stays until the app is closed. A secret is not kept here.
 struct AnswerDraft: Codable {
@@ -42,7 +49,7 @@ extension AppModel {
         answering[open.id] = Answering(ask: open, word: word, state: .sending, allows: allows)
         Task {
             do {
-                try await core.answer(machine: open.machine.id, ask: open.ask.id, answer: answer)
+                try await deliver(open, answer)
                 PushHooks.answered(machine: open.machine.id, ask: open.ask.id)
                 answering[open.id]?.state = .done
                 drafts[open.mark] = nil
@@ -52,6 +59,19 @@ extension AppModel {
             } catch {
                 answering[open.id]?.state = .failed(Trouble.words(error))
             }
+        }
+    }
+
+    /// Gives an answer to its computer and keeps track of it, so that an app that is left waits for
+    /// it and says if it doesn't get there.
+    func deliver(_ open: OpenAsk, _ answer: Answer) async throws {
+        deliveries[open.id] = Delivery(ask: open)
+        do {
+            try await core.answer(machine: open.machine.id, ask: open.ask.id, answer: answer)
+            deliveries[open.id] = nil
+        } catch {
+            deliveries[open.id]?.failed = Trouble.words(error)
+            throw error
         }
     }
 
