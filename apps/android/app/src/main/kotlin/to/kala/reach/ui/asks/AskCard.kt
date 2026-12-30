@@ -78,6 +78,7 @@ import to.kala.reach.model.Words
 import to.kala.reach.model.isOnScreen
 import to.kala.reach.ui.session.DiffView
 import to.kala.reach.ui.session.Markdown
+import to.kala.reach.ui.session.losesNothing
 import to.kala.reach.ui.session.openLink
 import to.kala.reach.ui.session.reachedEnd
 import uniffi.kr_wire.Answer
@@ -223,14 +224,16 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         }
     } else if (what.detailIs == DetailIs.TEXT && '\n' in what.detail.trim()) {
         // A plan, say, is prose to be read: it is set as prose, with the room to read it in. One line
-        // stays as it came: it may name a folder, and Markdown would take signs out of that.
+        // stays as it came, and so does what would lose a word or a sign of a path by that.
+        val set = remember(what.detail) { losesNothing(what.detail) }
         val room = (LocalConfiguration.current.screenHeightDp * 2 / 5).dp
         Box(
             Modifier.fillMaxWidth().padding(vertical = Space.xs).heightIn(max = room)
                 .clip(RoundedCornerShape(Radius.card)).background(p.surface)
                 .verticalScroll(detail).padding(Space.m),
         ) {
-            Markdown(what.detail, whole = true, onLink = { openLink(model, open.ref, it) })
+            if (set) Markdown(what.detail, whole = true, onLink = { openLink(model, open.ref, it) })
+            else Text(what.detail, style = Type.body, color = p.ink)
         }
     } else if (what.detail.isNotBlank()) {
         // In full; a long one scrolls inside its own place.

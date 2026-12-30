@@ -91,6 +91,31 @@ private val parser: Parser = Parser.builder()
     .includeSourceSpans(IncludeSourceSpans.BLOCKS)
     .build()
 
+/** The number of a list's line, and the line that opens or closes a block of code. Neither is a word of the text. */
+private val NO_WORDS = Regex("""^[ >]*(\d+[.)] |(`{3,}|~{3,}) *[\w+#.-]*\s*$)""", RegexOption.MULTILINE)
+
+/**
+ * Whether the text still says all it said once it is set. Where a link leads, a definition, a backslash
+ * or a cell too many would be gone, and what is allowed has to be there in full.
+ */
+internal fun losesNothing(text: String): Boolean {
+    fun signs(words: String) = words.filter { it.isLetterOrDigit() || it in "/\\_" }
+    val shown = StringBuilder()
+    fun read(node: Node) {
+        when (node) {
+            is TextNode -> shown.append(node.literal)
+            is Code -> shown.append(node.literal)
+            is FencedCodeBlock -> shown.append(node.literal)
+            is IndentedCodeBlock -> shown.append(node.literal)
+            is HtmlInline -> shown.append(node.literal)
+            is HtmlBlock -> shown.append(node.literal)
+            else -> node.children().forEach(::read)
+        }
+    }
+    read(parser.parse(text))
+    return signs(shown.toString()) == signs(text.replace(NO_WORDS, ""))
+}
+
 private fun Node.children(): Sequence<Node> = generateSequence(firstChild) { it.next }
 
 /** Where the links lead that are told apart from their words, also in a quote or a list. */
