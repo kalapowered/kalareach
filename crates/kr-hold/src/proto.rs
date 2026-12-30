@@ -71,8 +71,9 @@ pub struct Welcome {
 /// `op` is "attach", "info", "stash", "stashed", "close", "type", "type_unshown", "type_if", "stop"
 /// or "forget". Later versions add more.
 ///
-/// `stop` does what Ctrl-C does to a `type`, without a key: one that waits isn't typed any more, and
-/// what a program hasn't read is taken back. For a program that another key stops.
+/// `stop` does what Ctrl-C does to a `type` and a `type_if`, without a key: one that waits isn't
+/// typed any more, and what the program hasn't read of the one that is being typed is taken back.
+/// For a program that another key stops.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Request {
@@ -96,10 +97,10 @@ pub struct Request {
     /// operation of its own so that a holder from before it types nothing: it says "unsupported".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<u32>,
-    /// `type` and `type_if`: only for a program that reads now. The blob goes in line by line, and a line of which
-    /// it has read nothing for this many milliseconds is taken back. The reply says "gone" if it has
-    /// read nothing at all and "part" if it has read some. A holder from before this gives it as
-    /// long as any other.
+    /// `type` and `type_if`: only for a program that reads now. The blob goes in line by line, and a
+    /// line of which it has read nothing for this many milliseconds is taken back. The reply to a
+    /// `type` says "gone" if it has read nothing at all and "part" if it has read some. A holder
+    /// from before this gives it as long as any other.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub within: Option<u64>,
     /// `type`: only while the terminal keeps typing until a line ends, as it does for what a shell
@@ -112,7 +113,7 @@ pub struct Request {
     #[serde(rename = "if", skip_serializing_if = "Option::is_none")]
     pub only_if: Option<serde_json::Value>,
     /// `type_if`: how many milliseconds all of it may take from now on, 30,000 at most. Without it
-    /// 5,000, as with `type`.
+    /// 5,000.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<u64>,
 }
@@ -146,6 +147,7 @@ pub struct If {
 
 /// A process that can't be taken for a later one with its number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Program {
     pub pid: u32,
     /// As [`crate::started`] gives it: when it started, in a unit of the system's own. Linux: clock
@@ -180,8 +182,9 @@ pub struct Reply {
     /// took longer than it may.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
-    /// `type_if` with "part": how many bytes the program had read, which may be none. Windows can't
-    /// tell, and says nothing here.
+    /// `type_if` with "part": how many bytes the program had read, which may be none. What it read
+    /// while the rest was taken back is not counted. Nothing if nobody can tell: on Windows, and
+    /// where a key among them edits the line that the terminal keeps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

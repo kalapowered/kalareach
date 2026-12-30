@@ -223,9 +223,9 @@ impl Client {
         self.drops.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The same for a Stop that isn't Ctrl-C, at the holder too: nothing that was asked for before
-    /// this returns is typed after it, and what a program hasn't read of it is taken back. A holder
-    /// from before this still types what it has got.
+    /// The same for a Stop that isn't Ctrl-C, at the holder too, and what a program hasn't read of
+    /// what is being typed for it is taken back. A holder from before this still types what it has
+    /// got. What is on its way there at this moment may come behind this: `If::stops` says so.
     pub async fn stop(&self) -> Result<(), Closed> {
         self.drop_waiting();
         self.call(Request::op(0, "stop"), Vec::new()).await.map(drop)
@@ -374,12 +374,6 @@ async fn answer(
     let mut stream = None;
     let mut last = 0;
     while let Some(mut call) = calls.recv().await {
-        if call.drops.is_some_and(|then| then != drops.load(Ordering::Relaxed)) {
-            let (error, failed) = (Some("dropped".to_owned()), Some("stops".to_owned()));
-            let dropped = Reply { error, failed, ..Reply::default() };
-            let _ = call.answer.send((Box::new(dropped), Vec::new()));
-            continue;
-        }
         if stream.is_none() {
             stream = connect(&session, &screen).await.ok().map(|(stream, _)| stream);
         }

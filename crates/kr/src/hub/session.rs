@@ -1098,7 +1098,7 @@ impl Task {
         self.waits.printed();
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.
-        self.shell.under(self.is_agent(), self.over.is_some());
+        self.shell.under(self.is_agent());
         if let Some(over) = &mut self.over {
             over.output(&self.cx, &self.view, offset, bytes, &marks);
         }
@@ -1982,7 +1982,6 @@ impl Task {
                 self.cx.can_queue(false);
             }
         }
-        self.shell.under(self.is_agent(), self.over.is_some());
         if !as_before {
             self.settle();
         } else if self.shows_another() {
@@ -2464,10 +2463,10 @@ impl Task {
                 // Also for what was sent before it and is only looked at after it.
                 let read = Some(times.read);
                 self.cx.hub.live(&self.cx.session, |live| live.stopped = live.stopped.max(read));
-                // No Ctrl-C goes to the holder, so it is told.
-                let _ = self.cx.hold.stop().await;
             }
             if ctrl_c && waits {
+                // One of them may be on its way into the terminal, and no Ctrl-C goes there.
+                let _ = self.cx.hold.stop().await;
                 self.shell.hold_waiting(&self.cx);
                 why = "That command had already ended. The lines that still waited are not sent. \
                        Tap Send under one to run it.";

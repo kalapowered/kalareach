@@ -375,7 +375,9 @@ impl Holder {
             }
             "type_if" => {
                 let only_if = request.only_if.map(serde_json::from_value::<If>);
-                if let Some(Ok(only_if)) = only_if {
+                // A number that no program has would mean whatever reads.
+                let nobody = |only_if: &If| only_if.program.is_some_and(|it| it.pid == ANYBODY);
+                if let Some(Ok(only_if)) = only_if.filter(|it| !it.as_ref().is_ok_and(nobody)) {
                     let limit = request.limit.map_or(READS, Duration::from_millis).min(LIMIT);
                     let only = Only {
                         program: only_if.program.map_or(ANYBODY, |program| program.pid),
@@ -621,10 +623,14 @@ impl Holder {
         if only_if.reads.is_some_and(|how| !self.pty.reads(how)) {
             return Some("reads");
         }
-        // In this order: what isn't in the terminal any more is on its way or in the ring.
-        let more = only_if.printed.is_some()
-            && (self.pty.printing() || self.taking.load(Ordering::SeqCst));
+        // In this order: what was just typed is shown a moment later, and what isn't in the terminal
+        // any more is on its way or in the ring.
+        let printing = only_if.printed.is_some() && {
+            self.pty.unread();
+            self.pty.printing()
+        };
         let state = self.state();
+        let more = printing || self.taking.load(Ordering::SeqCst);
         if only.stops != state.stops || only_if.stops.is_some_and(|stops| stops != state.stops) {
             return Some("stops");
         }
@@ -693,6 +699,7 @@ impl Holder {
         let behind = self.pty.hold_back(only.program);
         // Somebody who presses Ctrl-C at the desk doesn't wait for a program to read.
         let stopped = || self.state().stops != only.stops;
+        let over = || stopped() || Instant::now() > until;
         // Whoever takes a paste reads all of it, and is left inside it without its end.
         let by_line = only.within.is_some() && !bytes.starts_with(PASTE);
         let late = |at: Instant| only.within.is_some_and(|within| at.elapsed() > within);
@@ -712,7 +719,7 @@ impl Holder {
                 let unread = self.pty.unread();
                 let all = cfg!(unix) && rest.is_empty() && unread == 0;
                 part = lines || cfg!(unix) && wrote.is_some_and(|(_, all)| unread < all);
-                read = self.was_read(&bytes[..bytes.len() - rest.len()], unread);
+                read = when.and_then(|_| self.was_read(&bytes[..bytes.len() - rest.len()], unread));
                 // Before the first write, what is there is the person's and stays.
                 if rest.len() < bytes.len() {
                     self.pty.drop_unread();
@@ -738,12 +745,13 @@ impl Holder {
             } else if let before = &bytes[..bytes.len() - rest.len()]
                 && let Some(why) = when
                     .filter(|_| before.is_empty())
-                    .and_then(|when| self.fails(only, when))
+                    // The program last: the terminal may be set for another one that has it by now.
+                    .and_then(|when| self.fails(only, when).or((!takes()).then_some("program")))
                     .or_else(|| self.refuses(only, before).then_some("reads"))
             {
                 // Nothing is unread, so what ends a line has been read.
                 part = lines || before.last() == Some(&b'\r');
-                read = self.was_read(before, 0);
+                read = when.and_then(|_| self.was_read(before, 0));
                 // The start of a long line would become the start of the secret.
                 if !before.is_empty() && !ends_line(before) {
                     self.pty.drop_unread();
@@ -800,11 +808,14 @@ impl Holder {
     /// How many of the bytes that went in were read, where the system can tell. Half a line that the
     /// terminal keeps was not, and doesn't count as unread either.
     fn was_read(&self, went: &[u8], unread: usize) -> Option<u64> {
+        let enter = |byte: &u8| matches!(byte, b'\r' | b'\n');
         let whole = match self.pty.line_mode() {
-            true => went.iter().rposition(|&byte| ends_line(&[byte])).map_or(0, |at| at + 1),
+            // A key that edits the line takes bytes away.
+            true if went.iter().any(|byte| key(*byte) && !enter(byte)) => return None,
+            true => went.iter().rposition(enter).map_or(0, |at| at + 1),
             false => went.len(),
         };
-        cfg!(unix).then_some(whole.saturating_sub(unread) as u64)
+        (cfg!(unix) && !went.is_empty()).then_some(whole.saturating_sub(unread) as u64)
     }
 
     fn next_input(&self) -> Option<Input> {
