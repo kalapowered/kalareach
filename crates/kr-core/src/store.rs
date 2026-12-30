@@ -9,24 +9,32 @@ use crate::trouble::Trouble;
 use kr_net::iroh::SecretKey;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The app's own folder.
 #[derive(Clone)]
-pub(crate) struct Folder(PathBuf);
+pub(crate) struct Folder {
+    at: PathBuf,
+    /// What each file holds as it was last written here, by a hash of it: the same isn't written
+    /// again, since each write is flushed to the disk, which costs battery.
+    written: Arc<Mutex<HashMap<String, u64>>>,
+    hashes: RandomState,
+}
 
 impl Folder {
     pub(crate) fn new(path: &str) -> Result<Folder, Trouble> {
         let folder = PathBuf::from(path);
         std::fs::create_dir_all(&folder)
             .map_err(|_| Trouble::here("KalaReach can't write to its folder."))?;
-        Ok(Folder(folder))
+        Ok(Folder { at: folder, written: Arc::default(), hashes: RandomState::new() })
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.at.join(name)
     }
 
     /// Nothing when there is no file or it can't be read.
@@ -52,15 +60,28 @@ impl Folder {
             let _ = std::fs::create_dir_all(parent);
         }
         let Ok(bytes) = serde_json::to_vec(value) else { return false };
+        let hash = self.hashes.hash_one(&bytes);
+        if self.hashes_written().get(name) == Some(&hash) && path.exists() {
+            return true;
+        }
         let written = std::fs::File::create(&new).and_then(|mut file| {
             file.write_all(&bytes)?;
             // On the disk before it takes the old file's place.
             file.sync_all()
         });
-        written.and_then(|()| std::fs::rename(&new, &path)).is_ok()
+        let done = written.and_then(|()| std::fs::rename(&new, &path)).is_ok();
+        if done {
+            self.hashes_written().insert(name.to_owned(), hash);
+        }
+        done
+    }
+
+    fn hashes_written(&self) -> MutexGuard<'_, HashMap<String, u64>> {
+        self.written.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn remove(&self, name: &str) {
+        self.hashes_written().remove(name);
         let _ = std::fs::remove_file(self.path(name));
     }
 
@@ -236,5 +257,30 @@ impl Secrets {
             return Ok(());
         }
         self.save(PHONE, serde_json::to_vec(phone).expect("plain data"))
+    }
+}
+
+// A file's number says whether it was written again, which Windows doesn't offer.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn a_file_is_written_only_when_it_changes() {
+        let at = std::env::temp_dir().join(format!("kr-core-store-{}", std::process::id()));
+        let folder = Folder::new(&at.to_string_lossy()).expect("a folder");
+        // Each write puts a new file in the old one's place.
+        let file = || std::fs::metadata(folder.path("a.json")).expect("there").ino();
+        assert!(folder.write("a.json", &1));
+        let first = file();
+        assert!(folder.write("a.json", &1));
+        assert_eq!(file(), first);
+        assert!(folder.clone().write("a.json", &2));
+        assert_eq!(folder.read::<u32>("a.json"), Some(2));
+        folder.remove("a.json");
+        assert!(folder.write("a.json", &2));
+        assert_eq!(folder.read::<u32>("a.json"), Some(2));
+        let _ = std::fs::remove_dir_all(at);
     }
 }

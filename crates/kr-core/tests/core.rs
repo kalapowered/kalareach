@@ -730,6 +730,32 @@ async fn a_phone_removed_at_the_computer_keeps_none_of_its_conversations() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_growing_conversation_is_written_now_and_then_and_when_the_app_goes_away() {
+    let fake = Fake::start().await;
+    let phone = paired("written", &fake).await;
+    let written = || {
+        let talks = std::fs::read_dir(format!("{}/talk", phone.folder)).into_iter().flatten();
+        let read = talks.filter_map(|file| std::fs::read_to_string(file.ok()?.path()).ok());
+        read.collect::<String>()
+    };
+    let _talk =
+        phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    phone.say(&fake, "first");
+    wait("the conversation to be written down", || written().contains("first")).await;
+
+    // What an agent writes, which comes in many pieces: the first is written, the rest wait.
+    let piece = |text: &str| fake.put(What::Wrote { text: text.into(), writing: true });
+    piece("second");
+    wait("the piece to be written down", || written().contains("second")).await;
+    piece("third");
+    wait("the piece", || phone.screen.items.lock().unwrap().len() == 3).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!written().contains("third"), "written again at once");
+    phone.core.active(false);
+    assert!(written().contains("third"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_removed_machine_hears_of_it_later_and_nothing_else() {
     let fake = Fake::start().await;
     let phone = paired("removal", &fake).await;

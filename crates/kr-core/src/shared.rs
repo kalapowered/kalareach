@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, oneshot, watch};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 /// How long something that the machine accepted waits for its item before it goes anyway.
 const ITEM: Duration = Duration::from_secs(5);
@@ -36,6 +36,7 @@ const MACHINES: &str = "machines.json";
 const PALETTE: &str = "palette.json";
 const OUTBOX: &str = "outbox.json";
 const TALKS: &str = "talk";
+const TALKS_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -186,8 +187,14 @@ impl Shared {
 
     /// False if the list of machines couldn't be written.
     pub(crate) fn save_now(&self) -> bool {
+        self.save(true)
+    }
+
+    /// `talks` also writes the conversations that changed.
+    fn save(&self, talks: bool) -> bool {
         let _one = lock(&self.saving);
-        let changed: Vec<(String, String)> = lock(&self.changed_talks).drain().collect();
+        let changed: Vec<(String, String)> =
+            if talks { lock(&self.changed_talks).drain().collect() } else { Vec::new() };
         let (saved, order, outbox, talks) = {
             let model = self.model();
             let talks: Vec<_> = changed
@@ -552,7 +559,13 @@ impl Shared {
                     || watched.contains(&out.session)
             });
         });
-        self.forget_files(machine, &live);
+        {
+            // Nor may a save that waits write back what goes now.
+            let _saving = lock(&self.saving);
+            lock(&self.changed_talks)
+                .retain(|(of, session)| of != machine || live.contains(session));
+            self.forget_files(machine, &live);
+        }
         self.name_machine(machine, &info.name);
         if let Some(dark) = *lock(&self.dark) {
             self.send_quietly(machine, Call::Appearance { dark });
@@ -646,6 +659,9 @@ impl Shared {
                         }
                     }
                 });
+                // Nor may a save that waits write it back.
+                let _saving = lock(&self.saving);
+                lock(&self.changed_talks).remove(&(machine.to_owned(), session.clone()));
                 self.folder.remove(&talk_file(machine, &session));
             }
             Event::Ask { ask } => self.update(|model| {
@@ -668,6 +684,7 @@ impl Shared {
             }),
             Event::Items { session, epoch, fresh, older, items } => {
                 let key = (machine.to_owned(), session);
+                let mut came = false;
                 let mut model = self.model();
                 if let Some(talk) = model.talks.get_mut(&key) {
                     let said = talk.take(epoch, fresh, older, items);
@@ -678,10 +695,17 @@ impl Shared {
                     if gave_way {
                         model.tell_sending(&key.0, &key.1);
                     }
+                    came = gave_way;
                     lock(&self.changed_talks).insert(key);
                 }
                 drop(model);
-                self.save_soon();
+                // What was sent is now in the conversation: both are written together, or an
+                // app that is ended now would show it in neither.
+                if came {
+                    self.save_now();
+                } else {
+                    self.save_soon();
+                }
             }
             Event::Screen { session, screen } => {
                 if let Some(talk) = self.model().talks.get_mut(&(machine.to_owned(), session)) {
@@ -905,9 +929,19 @@ fn once<T>(list: &mut Vec<T>, id: impl Fn(&T) -> &String) {
 
 /// Writes the model down a moment after it changed.
 async fn saver(shared: Arc<Shared>) {
+    // A conversation that is still growing is written only every few seconds. What is missing
+    // after a sudden end comes from the computer again.
+    let mut talks_due = Instant::now();
     loop {
-        shared.save.notified().await;
-        sleep(Duration::from_millis(300)).await;
-        shared.save_now();
+        let waiting = !lock(&shared.changed_talks).is_empty();
+        tokio::select! {
+            () = shared.save.notified() => sleep(Duration::from_millis(300)).await,
+            () = sleep_until(talks_due), if waiting => {}
+        }
+        let talks = Instant::now() >= talks_due;
+        if talks && !lock(&shared.changed_talks).is_empty() {
+            talks_due = Instant::now() + TALKS_EVERY;
+        }
+        shared.save(talks);
     }
 }

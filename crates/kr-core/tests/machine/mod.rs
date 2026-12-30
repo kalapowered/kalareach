@@ -194,7 +194,7 @@ impl Fake {
         let _ = self.output.send(());
     }
 
-    fn put(&self, what: What) {
+    pub fn put(&self, what: What) {
         let mut state = self.state.lock().unwrap();
         let place = state.items.len() as u64 + 1;
         let item = Item { id: format!("i{place}"), rev: place, place, at: place, what };
