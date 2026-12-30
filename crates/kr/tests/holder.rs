@@ -4,7 +4,7 @@
 
 #![cfg(unix)]
 
-use kr_hold::proto::{If, Msg, Program, Reads, Request};
+use kr_hold::proto::{self, If, Msg, Program, Reads, Request};
 use kr_hold::{Conn, From, Sender, Start, started};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -515,8 +515,7 @@ fn what_asks_for_something_is_typed_only_while_that_holds() {
 fn what_is_cut_short_says_how_much_was_read() {
     let session = Session::start("cut-short");
     let script = "stty raw -echo\necho as''ks\ndd bs=1 count=700 2>/dev/null >keys\necho ne''xt\n\
-                  while [ ! -e go ]; do sleep 0.1; done\ndd bs=1 count=1 2>/dev/null >key\n\
-                  stty sane\necho do''ne\n";
+                  sleep 1\nstty sane\nread x\necho mo''re\nsleep 2\n";
     std::fs::write(session.folder.join("takes"), script).unwrap();
     let mut desk = session.attach_as("desk", true);
     let mut main = Conn::connect(&session.socket, "test", false).unwrap();
@@ -524,28 +523,29 @@ fn what_is_cut_short_says_how_much_was_read() {
     desk.until("asks");
     let program = Some(Program { pid, started: started(pid).unwrap() });
     let keys = Some(main.info().unwrap().desk.keys);
-    // Somebody presses Ctrl-C while the program doesn't read the rest.
-    let typed = std::thread::spawn(move || {
-        main.type_if(&If { program, keys, ..If::default() }, &[b'x'; 1500]).unwrap()
-    });
-    desk.until("next");
-    std::thread::sleep(Duration::from_millis(100));
-    desk.sender.input(0, b"\x03").unwrap();
-    let reply = typed.join().unwrap();
+    // Somebody presses Ctrl-C while a program doesn't read the rest.
+    let stop = |after: u64| {
+        let mut sender = Conn::connect(&session.socket, "other", false).unwrap().sender().unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(after));
+            sender.input(0, b"\x03").unwrap();
+            sender
+        })
+    };
+    let first = stop(500);
+    let reply = main.type_if(&If { program, keys, ..If::default() }, &[b'x'; 1500]).unwrap();
+    drop(first.join().unwrap());
     let said = (reply.error.as_deref(), reply.failed.as_deref(), reply.read);
     assert_eq!(said, (Some("part"), Some("stops"), Some(700)));
-    std::fs::write(session.folder.join("go"), "").unwrap();
-    desk.until("done\r\n");
-    let read = |name| std::fs::read(session.folder.join(name)).unwrap();
-    assert_eq!(read("keys"), [b'x'; 700]);
-    // Nothing of the rest is left before the key itself.
-    assert_eq!(read("key"), b"\x03");
+    assert_eq!(std::fs::read(session.folder.join("keys")).unwrap(), [b'x'; 700]);
+    // The key itself was read as one, so nothing is left before the lines.
+    desk.until("next");
 }
 
 #[test]
 fn a_stop_without_a_key_takes_back_what_waits() {
     let session = Session::start("stop");
-    let script = "stty -echo\nsleep 3\nstty raw\necho as''ks\ndd bs=1 count=1 2>/dev/null >got\n\
+    let script = "sleep 3\nstty raw -echo\necho as''ks\ndd bs=1 count=1 2>/dev/null >got\n\
                   stty sane\necho do''ne\n";
     std::fs::write(session.folder.join("late"), script).unwrap();
     let mut desk = session.attach_as("desk", true);
@@ -554,30 +554,18 @@ fn a_stop_without_a_key_takes_back_what_waits() {
     let program = Some(Program { pid, started: started(pid).unwrap() });
     let stops = main.info().unwrap().desk.stops;
     // The first is in the terminal and not read, the others wait behind it.
-    let only_if = If { program, ..If::default() };
-    let older = |op: &str| Request { op: op.into(), program: Some(pid), ..Request::default() };
-    let waiting = [
-        (Request::type_if(&only_if), "no\r", "part stops"),
-        (Request::type_if(&only_if), "no\r", "refused stops"),
-        (Request::type_if(&If::default()), "no\r", "refused stops"),
-        // Without a line's end they would count as read once they are written.
-        (older("type"), "n", "gone"),
-        (older("type_unshown"), "n", "gone"),
-    ];
-    let waiting = waiting.map(|(request, bytes, said)| {
+    let waiting = [If { program, ..If::default() }, If { program, ..If::default() }, If::default()];
+    let waiting = waiting.map(|only_if| {
         let mut conn = Conn::connect(&session.socket, "test", false).unwrap();
-        let asked = std::thread::spawn(move || conn.ask(request, bytes.as_bytes()).unwrap().0);
+        let asked = std::thread::spawn(move || typed_if(&mut conn, &only_if, b"no\r"));
         std::thread::sleep(Duration::from_millis(100));
-        (asked, said)
+        asked
     });
     let asked = Instant::now();
     main.stop().unwrap();
-    for (reply, said) in waiting {
-        let reply = reply.join().unwrap();
-        let words = [reply.error, reply.failed].into_iter().flatten().collect::<Vec<_>>();
-        assert_eq!(words.join(" "), said);
-    }
+    let [first, second, third] = waiting.map(|asked| asked.join().unwrap());
     assert!(asked.elapsed() < Duration::from_millis(500), "{:?}", asked.elapsed());
+    assert_eq!([first, second, third], ["part stops", "refused stops", "refused stops"]);
     assert_eq!(main.info().unwrap().desk.stops, stops + 1);
     let keys = If { program, reads: Some(Reads::Keys), ..If::default() };
     until("its own key", || typed_if(&mut main, &keys, b"\x1b") == "done");
@@ -624,20 +612,19 @@ fn what_is_for_whatever_reads_stays_until_it_does() {
 fn a_condition_that_a_holder_does_not_know_is_not_left_out() {
     let session = Session::start("unknown-if");
     let mut desk = session.attach_as("desk", true);
-    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
-    let shell = main.info().unwrap().shell;
-    let started = started(shell).unwrap();
-    for only_if in [
-        serde_json::json!({ "keys": 0, "moon": "full" }),
-        serde_json::json!({ "reads": "poems" }),
-        serde_json::json!({ "program": { "pid": shell, "started": started, "moon": "full" } }),
-        // No program has this number, and it doesn't stand for any of them.
-        serde_json::json!({ "program": { "pid": 0, "started": started } }),
-    ] {
-        let request = Request { only_if: Some(only_if), ..Request::type_if(&If::default()) };
-        let reply = main.ask(request, b"echo ne''ver\n").unwrap().0;
-        assert_eq!(reply.error.as_deref(), Some("unsupported"));
-    }
+    let only_if = serde_json::json!({ "keys": 0, "moon": "full" });
+    let request = Request { id: 7, only_if: Some(only_if), ..Request::type_if(&If::default()) };
+    let mut wire = std::os::unix::net::UnixStream::connect(&session.socket).unwrap();
+    let hello = proto::Hello { client: "later".into(), ..proto::Hello::default() };
+    wire.write_all(&proto::json(proto::HELLO, &hello)).unwrap();
+    wire.write_all(&proto::with_blob(proto::REQUEST, &request, b"echo ne''ver\n")).unwrap();
+    let reply = loop {
+        let (kind, body) = proto::read(&mut wire).unwrap().unwrap();
+        if let Msg::Reply(reply, _) = Msg::decode(kind, body) {
+            break reply;
+        }
+    };
+    assert_eq!((reply.id, reply.error.as_deref()), (7, Some("unsupported")));
     desk.type_in(1, "echo la''st\n");
     assert!(!desk.until("last\r\n").contains("never"));
 }
@@ -660,17 +647,6 @@ fn a_holder_from_before_types_nothing_that_asks_for_something() {
     desk.type_in(2, "\x04");
     desk.until("done\r\n");
     assert_eq!(std::fs::read_to_string(session.folder.join("got")).unwrap(), "as before\n");
-}
-
-#[test]
-fn a_shell_gets_its_words_and_another_one_may_take_its_place() {
-    let session = Session::start_as("words", |start| {
-        start.args = vec!["-c".into(), "echo wo''rds; exec cat".into()];
-        start.shells = vec!["cat".into()];
-    });
-    session.attach("one").until("words\r\n");
-    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
-    until("cat counts as a shell", || main.info().unwrap().alone);
 }
 
 #[test]

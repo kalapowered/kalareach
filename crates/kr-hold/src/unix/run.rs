@@ -193,8 +193,9 @@ impl holder::Pty for System {
     fn printing(&self) -> bool {
         let mut ready =
             libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        // SAFETY: a pointer to one of them. A look that fails counts as yes.
-        unsafe { libc::poll(&mut ready, 1, 0) != 0 }
+        // SAFETY: a pointer to one of them.
+        unsafe { libc::poll(&mut ready, 1, 0) };
+        ready.revents & libc::POLLIN != 0
     }
 
     fn hold_back(&self, program: u32) -> Option<Box<dyn Any>> {

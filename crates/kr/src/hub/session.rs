@@ -2321,6 +2321,8 @@ impl Task {
                 // Also for what was sent before it and is only looked at after it.
                 let read = Some(times.read);
                 self.cx.hub.live(&self.cx.session, |live| live.stopped = live.stopped.max(read));
+                // No Ctrl-C goes to the holder, so it is told.
+                let _ = self.cx.hold.stop().await;
             }
             if ctrl_c && waits {
                 self.shell.hold_waiting(&self.cx);
