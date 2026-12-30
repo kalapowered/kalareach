@@ -257,7 +257,7 @@ async fn an_old_app(machine: &Machine, computer: &str, account: &str) -> (String
     let why = loop {
         let news = read(&mut pair).expect("news from kr pair")["news"].clone();
         assert_ne!(news["news"], "failed", "kr pair ended, and its code with it");
-        if news["news"] == "trouble" {
+        if news["news"] == "note" {
             break news["text"].as_str().expect("words").to_owned();
         }
     };
@@ -969,7 +969,7 @@ async fn kr_pair_keeps_its_code_for_an_app_that_is_too_old_to_be_added() {
     let said = loop {
         let news = read(&mut pair).expect("news from kr pair")["news"].clone();
         assert_ne!(news["news"], "failed", "kr pair was ended: {news}");
-        if news["news"] == "trouble" {
+        if news["news"] == "note" {
             break news["text"].as_str().expect("words").to_owned();
         }
     };

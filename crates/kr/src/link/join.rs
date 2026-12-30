@@ -139,7 +139,7 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
         // `kr pair` stays, with its code for that phone to scan. Two lines, to fit 80 columns.
         let text = "That phone's KalaReach is too old to be added this way. Update it,\n  \
                     or scan the code above.";
-        let _ = news.send(PairNews::Trouble { text: text.to_owned() }).await;
+        let _ = news.send(PairNews::Note { text: text.to_owned() }).await;
         return stream.refuse(JoinRefused::NotWaiting).await;
     }
     let machine = link.inner.hub.machine();
@@ -179,7 +179,7 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
         Err(_) if !shown => {
             let text = "A phone started to add this computer and stopped before any digits.\n  \
                         Scan the code above, or press Ctrl+C and type kr pair again.";
-            let _ = news.send(PairNews::Trouble { text: text.to_owned() }).await;
+            let _ = news.send(PairNews::Note { text: text.to_owned() }).await;
             return;
         }
         Err(error) => {

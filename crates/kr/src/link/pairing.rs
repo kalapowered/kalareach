@@ -76,6 +76,10 @@ pub enum PairNews {
     Trouble {
         text: String,
     },
+    /// A phone of the account tried and this `kr pair` can't take another: the code still works.
+    Note {
+        text: String,
+    },
 }
 
 #[derive(Clone)]

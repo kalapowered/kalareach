@@ -42,6 +42,8 @@ pub async fn show_pairing(
     let slow = sleep(SLOW);
     tokio::pin!(slow);
     let mut told = false;
+    // The one comparison with a phone of the account has been had.
+    let mut tried = false;
     // Wrong tries used the code up, so another one is due.
     let mut due = false;
     loop {
@@ -57,7 +59,8 @@ pub async fn show_pairing(
             item = news.recv() => match item {
                 Some(PairNews::Code { .. }) if compared => {}
                 Some(PairNews::Code { code, link, seconds, first, account }) => {
-                    let block = block(&code, &link, account.as_deref(), shown, first);
+                    let account = account.as_deref().filter(|_| !tried);
+                    let block = block(&code, &link, account, shown, first);
                     if shown {
                         // Over the old one: up to its first line, and clear from there.
                         print!("\r\x1b[{lines}A\x1b[J");
@@ -118,6 +121,12 @@ pub async fn show_pairing(
                         println!("  and your phone can connect straight to this Mac.");
                     }
                     return ExitCode::SUCCESS;
+                }
+                Some(PairNews::Note { text }) => {
+                    tried = true;
+                    println!("\r\x1b[2K  {text}");
+                    lines += text.lines().count();
+                    left(until);
                 }
                 Some(PairNews::Trouble { text }) => {
                     // No code works now, so there is nothing to count down.
