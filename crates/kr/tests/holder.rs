@@ -453,16 +453,20 @@ fn a_session_takes_the_size_of_who_types() {
         start.size = kr_wire::TermSize { cols: 90, rows: 30 };
     });
     let mut desk = session.attach_as("desk", true);
-    let mut phone = session.attach("phone");
     desk.sender.fits(kr_wire::TermSize { cols: 120, rows: 40 }, (0, 0)).unwrap();
-    phone.sender.fits(kr_wire::TermSize { cols: 40, rows: 20 }, (0, 0)).unwrap();
-    // Looking changes nothing.
+    // Number 0 is nobody's typing.
     desk.type_in(0, "stty size; echo o''ne\n");
-    assert!(desk.until("one\r\n").contains("30 90"));
-    phone.type_in(1, "stty size; echo t''wo\n");
-    assert!(phone.until("two\r\n").contains("20 40"));
-    desk.type_in(1, "stty size; echo thr''ee\n");
-    assert!(desk.until("three\r\n").contains("40 120"));
+    assert!(desk.until("one\r\n").contains("40 120"), "nobody else shows it");
+    let mut phone = session.attach("phone");
+    phone.sender.fits(kr_wire::TermSize { cols: 40, rows: 20 }, (0, 0)).unwrap();
+    phone.type_in(0, "stty size; echo t''wo\n");
+    let since = |seen: String, before: &str| seen.rsplit(before).next().unwrap().to_owned();
+    let seen = since(phone.until("two\r\n"), "one\r\n");
+    assert!(seen.contains("40 120"), "looking changes nothing: {seen:?}");
+    phone.type_in(1, "stty size; echo thr''ee\n");
+    assert!(phone.until("three\r\n").contains("20 40"));
+    desk.type_in(1, "stty size; echo fo''ur\n");
+    assert!(since(desk.until("four\r\n"), "three\r\n").contains("40 120"));
 }
 
 /// The size of the session. Asked on the screen's own connection, so the answer comes after what
@@ -479,7 +483,7 @@ fn fits(screen: &mut Screen, cols: u16, rows: u16) -> (u16, u16) {
 }
 
 #[test]
-fn a_session_that_only_one_phone_shows_takes_its_size_at_once() {
+fn a_session_that_only_one_screen_shows_takes_its_size_at_once() {
     let session = Session::start_as("lone", |start| {
         start.size = kr_wire::TermSize { cols: 90, rows: 30 };
     });
@@ -509,4 +513,22 @@ fn a_session_that_only_one_phone_shows_takes_its_size_at_once() {
     assert_eq!(size(&mut desk), (120, 40));
     drop(desk);
     until("the window is gone", || fits(&mut one, 63, 26) == (63, 26));
+
+    // A window that opens a session which nobody shows is the only one too. It says what fits
+    // before it asks for the output.
+    one.type_in(1, "\n");
+    assert_eq!(size(&mut one), (63, 26));
+    drop(one);
+    let mut desk = Conn::connect(&session.socket, "another desk", true).unwrap();
+    let mut sender = desk.sender().unwrap();
+    until("the phone is gone", || {
+        sender.fits(kr_wire::TermSize { cols: 70, rows: 24 }, (0, 0)).unwrap();
+        desk.info().unwrap().size.cols == 70
+    });
+    desk.attach(From::Start).unwrap();
+    // The phone that typed last comes back by itself, and another window opens.
+    let mut one = session.attach("one/screen");
+    assert_eq!(fits(&mut one, 63, 26), (70, 24));
+    let mut third = session.attach_as("third desk", true);
+    assert_eq!(fits(&mut third, 100, 40), (70, 24));
 }

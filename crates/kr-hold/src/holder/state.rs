@@ -23,7 +23,8 @@ const STALL: Duration = Duration::from_secs(2);
 pub struct State {
     pub ring: Ring,
     pub size: TermSize,
-    /// The screen whose size the terminal has: the one that typed last.
+    /// The screen whose size the terminal follows: the one that typed last. None once another has
+    /// taken the size while nobody else looked.
     owner: String,
     pub conns: BTreeMap<u64, Conn>,
     next_conn: u64,
@@ -176,8 +177,12 @@ impl State {
         let shown = self.conns.values().any(|conn| conn.window && conn.at.is_some());
         // While the window that starts the session is on its way, the main process mustn't answer
         // what the shell asks the terminal.
-        let due = !self.window_seen && self.window_due.is_some_and(|until| Instant::now() < until);
-        Desk { window: shown || due, typed: self.desk_typed, opened: Some(self.window_seen) }
+        let window = shown || self.window_is_due();
+        Desk { window, typed: self.desk_typed, opened: Some(self.window_seen) }
+    }
+
+    fn window_is_due(&self) -> bool {
+        !self.window_seen && self.window_due.is_some_and(|until| Instant::now() < until)
     }
 
     /// Takes input from a connection. A new size if the terminal has to change for it.
@@ -301,32 +306,35 @@ impl State {
             return None;
         }
         who.fits = Some((size, pixels));
+        let client = who.client.clone();
         // The window that starts a session is the first screen that the terminal follows.
-        let starts = who.window && self.window_due.is_some() && !self.window_seen;
+        let starts = who.window && self.window_is_due();
         if starts && self.owner.is_empty() {
-            self.owner.clone_from(&who.client);
+            self.owner.clone_from(&client);
         }
-        // Without typing only the screen that the terminal already follows changes it, or a phone
-        // that is the only one to look: nobody else would see the session change.
-        if who.client == self.owner || self.only_phone(conn) {
-            self.resize((size, pixels))
-        } else {
-            None
+        // Without typing only the screen that the terminal already follows changes it, or one that
+        // is the only one to look: nobody else would see the session change.
+        if client != self.owner {
+            if !self.only_screen(conn) {
+                return None;
+            }
+            // The one that typed last is gone. If it comes back, as a phone does by itself, it
+            // takes the size again when it types.
+            self.owner.clear();
         }
+        self.resize((size, pixels))
     }
 
-    /// Whether this is a phone, and neither a window at the desk nor another phone shows the
-    /// session.
-    fn only_phone(&self, conn: u64) -> bool {
+    /// Whether neither a window at the desk nor a phone shows the session, apart from this one.
+    fn only_screen(&self, conn: u64) -> bool {
         let Some(who) = self.conns.get(&conn) else { return false };
         // Somebody who says what fits and is no window is a phone, and attaches right after.
         let elsewhere = |other: &Conn| {
-            !other.window
-                && other.at.is_some()
-                && other.fits.is_some()
+            other.at.is_some()
+                && (other.window || other.fits.is_some())
                 && phone_of(&other.client) != phone_of(&who.client)
         };
-        !who.window && !self.desk().window && !self.conns.values().any(elsewhere)
+        !self.window_is_due() && !self.conns.values().any(elsewhere)
     }
 
     fn resize(&mut self, (size, pixels): (TermSize, (u16, u16))) -> Option<Resize> {
