@@ -1811,10 +1811,14 @@ input()
         .await;
         let known = ["Allowed", "Denied at the computer", "Answered at the computer"];
         assert!(known.contains(&reply.as_str()), "round {n}: {reply}");
-        // And every phone hears who it was, the one that was too late among them.
-        let over = wait("who it was", || shell.phone.over.lock().unwrap().take()).await;
-        let by = matches!(&over, AskOver::Answered { by: Some(_), .. });
-        assert_eq!(by, answered.is_ok(), "round {n}: {reply}, {over:?}, {answered:?}");
+        // And every phone hears who it was, the one that was too late among them. Where that one
+        // was told to look again, and the desk was faster than the new card, the old card is just
+        // gone.
+        if !(changes && reply == "Answered at the computer") {
+            let over = wait("who it was", || shell.phone.over.lock().unwrap().take()).await;
+            let by = matches!(&over, AskOver::Answered { by: Some(_), .. });
+            assert_eq!(by, answered.is_ok(), "round {n}: {reply}, {over:?}, {answered:?}");
+        }
         // It must not come back.
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(asks(), Some(Vec::new()), "round {n}");
