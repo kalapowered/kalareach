@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! Runs plugins. A plugin is a WebAssembly module (`plugins/api` says what it and KalaReach say to
+//! Runs plugins. A plugin is a WebAssembly module (`kr-plugin-api` has what it and KalaReach say to
 //! each other). It is code from somebody else, so it gets nothing but what is handed to it, and it
 //! can hold up nobody: each instance has a thread of its own, a limit for everything that it can
 //! take, and is started again when it has gone wrong.

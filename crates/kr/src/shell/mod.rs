@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! Our line in the shells' start files, which makes new terminals join, and the scripts that it
-//! loads. Which files and scripts a shell has stands in its plugin (`plugins/`). Some have a start
-//! file that is not safe to touch, or none: there a person types `kr`.
+//! loads. Which files and scripts a shell has stands in its plugin. Some have a start file that is
+//! not safe to touch, or none: there a person types `kr`.
 //!
 //! - `start.rs`: which start files get the line, at setup, after an update and at uninstall.
 //! - `block.rs`: puts lines into a file and takes them out again.
