@@ -80,15 +80,13 @@ pub fn healthy(answers: fn() -> bool) {
         }
         // Computers set up by an earlier version keep the task and the lines that it wrote.
         #[cfg(windows)]
-        {
-            crate::system::refresh_task();
-            if let Err(error) = crate::shell::refresh() {
-                tracing::warn!("PowerShell profile: {error}");
-            }
-        }
+        crate::system::refresh_task();
         let Ok(Some(lock)) = versions::wait_for_updates(Duration::from_secs(20 * 60)) else {
             return;
         };
+        if let Err(error) = crate::shell::refresh() {
+            tracing::warn!("start files: {error}");
+        }
         // With the lock nobody is switching, so a trial of another version is one that never took
         // over.
         if versions::installed().as_deref() == Some(VERSION) {

@@ -1,70 +1,67 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The files that the lines in the start files load, and the links that put `kr` in front of
-//! `claude` and `codex` inside a session. All of it lives in `kr`'s own folder.
+//! The scripts that the line in a start file loads. All of them live in `kr`'s own folder.
 
+use super::system;
 use crate::paths;
+use crate::shells::Shell;
 use std::fs;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-const SCRIPTS: [(&str, &str); 11] = [
-    ("alone.sh", include_str!("scripts/alone.sh")),
-    ("start.zsh", include_str!("scripts/start.zsh")),
-    ("join.zsh", include_str!("scripts/join.zsh")),
-    ("marks.zsh", include_str!("scripts/marks.zsh")),
-    ("start.bash", include_str!("scripts/start.bash")),
-    ("join.bash", include_str!("scripts/join.bash")),
-    ("marks.bash", include_str!("scripts/marks.bash")),
-    ("start.fish", include_str!("scripts/start.fish")),
-    ("join.fish", include_str!("scripts/join.fish")),
-    ("marks.fish", include_str!("scripts/marks.fish")),
-    ("start.sh", include_str!("scripts/start.sh")),
-];
+/// Every shell has sh or itself run it, to see whether a window is left alone.
+const ALONE: (&str, &str) = ("shell/alone.sh", include_str!("scripts/alone.sh"));
 
-/// Writes the files as this version of `kr` has them. A shell may be reading one right now, so
-/// each is replaced whole.
+/// Writes the files as this version of `kr` has them.
 pub fn write_files() -> io::Result<()> {
     let root = paths::root();
-    let folder = root.join("shell");
-    let shims = root.join("shims");
-    for folder in [&folder, &shims] {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
-    }
-    for (name, script) in SCRIPTS {
-        let quoted = quoted(&root, name.ends_with(".fish"));
-        let text: Vec<u8> =
-            script.split("@ROOT@").map(str::as_bytes).collect::<Vec<_>>().join(&*quoted);
-        let file = folder.join(name);
-        if fs::read(&file).is_ok_and(|old| old == text) {
-            continue;
-        }
-        let new = folder.join(format!(".{name}.{}", std::process::id()));
-        fs::write(&new, &text)?;
-        fs::rename(&new, &file)?;
-    }
-    for name in crate::plugins::stand_ins() {
-        match symlink("../bin/kr", shims.join(name)) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-            _ => {}
+    system::folder(&root.join("shell"))?;
+    system::folder(&root.join("shims"))?;
+    let mut set = vec![(root.join(ALONE.0), ALONE.1.to_owned())];
+    for shell in Shell::one_of_each() {
+        for (file, text) in shell.scripts() {
+            let text = filled(&shell, text)?;
+            let text = file.ends.as_ref().map_or(text.clone(), |end| text.replace('\n', end));
+            let mark = if file.bom { "\u{feff}" } else { "" };
+            set.push((root.join(&file.path), format!("{mark}{text}")));
         }
     }
-    Ok(())
+    #[cfg(windows)]
+    set.extend(system::scripts(&root));
+    put(&set)?;
+    system::shims(&root.join("shims"))
 }
 
-/// The path as one word of a shell script.
-pub fn quoted(path: &Path, fish: bool) -> Vec<u8> {
-    let mut word = vec![b'\''];
-    for &byte in path.as_os_str().as_bytes() {
-        match byte {
-            b'\'' if fish => word.extend(b"\\'"),
-            b'\\' if fish => word.extend(b"\\\\"),
-            b'\'' => word.extend(b"'\\''"),
-            byte => word.push(byte),
+/// Each placeholder is a whole word of the script, written as its shell reads it.
+fn filled(shell: &Shell, script: &str) -> io::Result<String> {
+    let kr = paths::bin();
+    let bin = kr.parent().unwrap_or(&kr);
+    let mut text = script.to_owned();
+    for (name, path) in [("{root}", &*paths::root()), ("{kr}", &kr), ("{bin}", bin)] {
+        if text.contains(name) {
+            text = text.replace(name, &system::word(shell, path)?);
         }
     }
-    word.push(b'\'');
-    word
+    Ok(text)
+}
+
+/// Writes what is new beside what is there, and then puts all of it in place at once, because
+/// shells start while an update does this. One may be reading a file right now, so each is replaced
+/// whole.
+fn put(set: &[(PathBuf, String)]) -> io::Result<()> {
+    let mut new = Vec::new();
+    for (file, text) in set {
+        if fs::read(file).is_ok_and(|old| old == text.as_bytes()) {
+            continue;
+        }
+        let beside = beside(file);
+        fs::write(&beside, text)?;
+        new.push((beside, file));
+    }
+    new.into_iter().try_for_each(|(beside, file)| fs::rename(beside, file))
+}
+
+pub fn beside(file: &Path) -> PathBuf {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    file.with_file_name(format!(".{name}.{}", std::process::id()))
 }

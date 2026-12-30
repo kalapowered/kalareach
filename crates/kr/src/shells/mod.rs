@@ -1,139 +1,45 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! What differs from shell to shell. Nothing else in `kr` knows a shell by its name: it asks a
-//! [`Shell`]. The answers are pure, words in and words out, and none is asked for between a check
-//! of the terminal and the keys that follow it.
-//!
-//! - `zsh.rs`, `bash.rs`, `fish.rs`, `sh.rs`, `powershell.rs`, `cmd.rs`: one shell each, its facts
-//!   and what it reads in its own way.
-//! - `other.rs`: those that we only know to be shells.
-//! - `posix.rs`: how sh, zsh, bash and fish quote.
-//! - `words.rs`: a line as its commands and their words.
-//! - `block.rs`: whether a line is whole.
-//! - `printed.rs`: the words of what a shell printed about its aliases.
+//! What differs from shell to shell. Nothing here or elsewhere in `kr` knows a shell by its name:
+//! the facts stand in the file of its plugin, and the plugin's code answers the rest. The answers
+//! are pure, words in and words out, and none is asked for between a check of the terminal and the
+//! keys that follow it. Where one fails, nothing is typed.
 
-mod bash;
-mod block;
-mod cmd;
-mod fish;
-mod other;
-mod posix;
-mod powershell;
-mod printed;
-#[cfg(test)]
-mod quoting;
-mod sh;
-mod words;
-mod zsh;
+pub use kr_plugin_api::call::Words;
+pub use kr_plugin_api::manifest::{Marks, Shell as Facts};
 
-pub use words::{Split, Words};
-
+use crate::hold::Start;
+use crate::plugins::{self, Plugin};
 use crate::system::{self, Program};
+use kr_plugin_api::Os;
+use kr_plugin_api::call::{Alias, Answer, Call, Launch, StartFile};
+use kr_plugin_api::manifest::OwnFile;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::sync::{Arc, LazyLock};
 
-/// What our lines in a shell mark for us.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Marks {
-    /// It has no lines of ours, on this system.
-    None,
-    /// Each prompt, and not when a command starts.
-    Prompts,
-    Commands,
+/// What a line would run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Split {
+    pub commands: Vec<Words>,
+    /// False where only the shell can tell what a word becomes, as with `$NAME`. What stands
+    /// before a program doesn't count.
+    pub sure: bool,
 }
 
-/// What the main process has to know without asking.
-pub struct Facts {
-    pub id: &'static str,
-    /// The programs that read the same words.
-    pub kinds: &'static [&'static str],
-    pub marks: Marks,
-    /// A new window with it becomes a session by itself.
-    pub joins: bool,
-    /// Its own prompt never reads whole lines: where one is read, something else asks.
-    pub edits: bool,
-    /// What it asks with "(y/n)" is answered with Enter.
-    pub answers_with_enter: bool,
-    /// What stands before a word so that it isn't taken for an alias.
-    pub past_alias: &'static str,
-    /// Typed at its prompt, this puts what is on the line aside until the next prompt. No keyboard
-    /// has the key. Empty: it has none.
-    pub aside_keys: &'static str,
-    /// It answers for a shell that has no answers of its own.
-    pub answers_for_others: bool,
-}
-
-impl Facts {
-    const NONE: Facts = Facts {
-        id: "",
-        kinds: &[],
-        marks: Marks::None,
-        joins: false,
-        edits: false,
-        answers_with_enter: false,
-        past_alias: "",
-        aside_keys: "",
-        answers_for_others: false,
-    };
-}
-
-/// An alias of the person's.
-pub struct Alias {
-    pub name: String,
-    pub means: String,
-    /// How often it begins a command in the history.
-    pub used: u32,
-    /// What it stands for, as commands.
-    pub starts: Split,
-}
-
-/// What a shell answers in its own way. `kind` is the program's name.
-trait Answers: Sync {
-    fn facts(&self) -> &Facts;
-
-    /// This word as the shell reads it back unchanged. A folder that somebody else named must not
-    /// be read as a command.
-    fn quote(&self, word: &str) -> String {
-        posix::quote(word)
-    }
-
-    /// The words that start a program by its path.
-    fn to_run(&self, program: &str) -> String {
-        self.quote(program)
-    }
-
-    /// The line that goes to a folder.
-    fn go_to(&self, _kind: &str, folder: &str) -> String {
-        format!("cd {}", self.quote(folder))
-    }
-
-    /// What it says of a line that it didn't run.
-    fn refused(&self, kind: &str, printed: &str) -> Option<String> {
-        const REFUSES: [&str; 5] =
-            ["syntax error", "parse error", "event not found", "unexpected", "unmatched"];
-        printed::said(kind, printed).filter(|why| REFUSES.iter().any(|words| why.contains(words)))
-    }
-
-    /// The text goes on by design, so what is typed next is the rest of it.
-    fn open(&self, text: &str) -> bool {
-        block::open(text)
-    }
-
-    fn split(&self, line: &str) -> Split {
-        words::split(line, &words::POSIX)
-    }
-
-    /// The person's aliases, from what the start script printed and the end of the history.
-    fn aliases(&self, _printed: &str, _history: &str) -> Vec<Alias> {
-        Vec::new()
+impl Split {
+    /// The names of its programs, with a space between them.
+    pub fn programs(&self) -> String {
+        self.commands.iter().filter_map(Words::name).collect::<Vec<_>>().join(" ")
     }
 }
-
-const ALL: [&dyn Answers; 6] =
-    [&zsh::Zsh, &bash::Bash, &fish::Fish, &sh::Sh, &powershell::PowerShell, &cmd::Cmd];
 
 #[derive(Clone)]
 pub struct Shell {
+    /// The name of its program.
     kind: String,
-    answers: &'static dyn Answers,
+    /// None: nobody knows this name.
+    plugin: Option<Arc<Plugin>>,
 }
 
 /// Two programs that read the same words are the same shell.
@@ -147,10 +53,8 @@ impl Shell {
     /// The shell that runs under this name, if it is one.
     pub fn called(name: &str) -> Option<Shell> {
         let kind = system::plain_name(name).to_ascii_lowercase();
-        let has = |answers: &&'static dyn Answers| answers.facts().kinds.contains(&kind.as_str());
-        let own = ALL.into_iter().find(has);
-        let answers = own.or_else(|| other::ALL.iter().map(|it| it as _).find(has))?;
-        Some(Shell { kind, answers })
+        let plugin = plugins::for_shell(&kind)?;
+        Some(Shell { kind, plugin: Some(plugin) })
     }
 
     /// The shell that this program is, if it is one.
@@ -160,7 +64,25 @@ impl Shell {
 
     /// The shell of this name, or whichever answers for one that we don't know.
     pub fn reading(name: &str) -> Shell {
-        Shell::called(name).unwrap_or_else(|| Shell { kind: name.to_owned(), answers: &other::ANY })
+        Shell::called(name).unwrap_or_else(|| Shell { kind: name.to_owned(), plugin: None })
+    }
+
+    /// Every one with code of its own, under each of its names.
+    pub fn all() -> Vec<Shell> {
+        let mut all = Vec::new();
+        for plugin in plugins::all().iter().filter(|plugin| plugin.interface.is_some()) {
+            for kind in plugin.shell.iter().flat_map(|shell| &shell.kinds) {
+                all.push(Shell { kind: kind.name.clone(), plugin: Some(plugin.clone()) });
+            }
+        }
+        all
+    }
+
+    /// Those, each under one name.
+    pub fn one_of_each() -> Vec<Shell> {
+        let mut all = Shell::all();
+        all.dedup();
+        all
     }
 
     /// The person's own.
@@ -169,13 +91,15 @@ impl Shell {
         Shell::reading(&shell.file_name().unwrap_or_default().to_string_lossy())
     }
 
-    pub fn facts(&self) -> &'static Facts {
-        self.answers.facts()
+    pub fn facts(&self) -> &Facts {
+        static NONE: LazyLock<Facts> = LazyLock::new(Facts::default);
+        self.plugin.as_ref().and_then(|plugin| plugin.shell.as_ref()).unwrap_or(&NONE)
     }
 
-    /// What says which start files it reads, and so which aliases it knows.
+    /// What says which start files it reads, and so which aliases it knows. One file names several
+    /// that we have no code for, and they have nothing else in common.
     pub fn id(&self) -> &str {
-        self.facts().id
+        self.with_code().map_or(&self.kind, |plugin| &plugin.id)
     }
 
     /// The name of its program.
@@ -183,18 +107,38 @@ impl Shell {
         &self.kind
     }
 
-    /// See [`Facts::aside_keys`].
-    pub fn aside_keys(&self) -> &'static [u8] {
-        match self.facts().aside_keys {
-            "" => usual().facts().aside_keys.as_bytes(),
-            keys => keys.as_bytes(),
-        }
+    /// What a person calls it.
+    pub fn name(&self) -> &str {
+        let kind = self.facts().kinds.iter().find(|kind| kind.name == self.kind);
+        kind.map(|kind| &*kind.title).filter(|title| !title.is_empty()).unwrap_or(&self.kind)
     }
 
-    // From here on it is None where the shell's part of `kr` fails. Then nothing is typed.
+    /// What our lines in it mark for us on this system.
+    pub fn marks(&self) -> Marks {
+        let facts = self.facts();
+        if facts.marks_not_on.contains(&plugins::here()) { Marks::None } else { facts.marks }
+    }
+
+    /// A new window with it becomes a session by itself.
+    pub fn joins(&self) -> bool {
+        self.facts().joins && self.marks() != Marks::None
+    }
+
+    /// Typed at its prompt, this puts what is on the line aside until the next prompt. No keyboard
+    /// has the key.
+    pub fn aside_keys(&self) -> Vec<u8> {
+        let system = match plugins::here() {
+            Os::Mac => "mac",
+            Os::Linux => "linux",
+            Os::Windows => "windows",
+        };
+        let keys = |facts: &Facts| facts.aside_keys.get(system).cloned();
+        let usual = || keys(usual()?.shell.as_ref()?);
+        keys(self.facts()).or_else(usual).unwrap_or_default().into_bytes()
+    }
 
     pub fn quote(&self, word: &str) -> Option<String> {
-        Some(self.answers.quote(word))
+        self.text(Call::Quote { shell: self.kind.clone(), word: word.to_owned() })
     }
 
     /// The words that start a program, which may be a path.
@@ -202,34 +146,129 @@ impl Shell {
         if plain(program) {
             return Some(program.to_owned());
         }
-        Some(self.answers.to_run(program))
+        self.text(Call::ToRun { shell: self.kind.clone(), program: program.to_owned() })
     }
 
     pub fn go_to(&self, folder: &str) -> Option<String> {
-        Some(self.answers.go_to(&self.kind, folder))
+        self.text(Call::GoTo { shell: self.kind.clone(), folder: folder.to_owned() })
     }
 
+    /// What it says of a line that it didn't run.
     pub fn refused(&self, printed: &str) -> Option<String> {
-        self.answers.refused(&self.kind, printed)
+        let call = Call::Refused { shell: self.kind.clone(), printed: printed.to_owned() };
+        match self.ask(call)? {
+            Answer::Maybe { text } => text,
+            _ => None,
+        }
     }
 
+    /// How a session starts it.
+    pub fn launch(&self, start: &Start) -> Option<Launch> {
+        let variable = |name: &String| {
+            let (_, value) = start.env.iter().find(|(had, _)| same_variable(had, name))?;
+            Some((name.clone(), value.to_str()?.to_owned()))
+        };
+        let call = Call::Launch {
+            os: plugins::here(),
+            session: start.session.clone(),
+            path: start.shell.to_str()?.to_owned(),
+            login: start.login,
+            env: self.facts().env.iter().filter_map(variable).collect(),
+        };
+        match self.ask(call)? {
+            Answer::Launch(launch) => Some(launch),
+            _ => None,
+        }
+    }
+
+    /// The text goes on by design, so what is typed next is the rest of it.
     pub fn open(&self, text: &str) -> bool {
-        self.answers.open(text)
+        let call = Call::Open { shell: self.kind.clone(), text: text.to_owned() };
+        matches!(self.ask(call), Some(Answer::Yes { yes: true }))
     }
 
     pub fn split(&self, line: &str) -> Split {
-        self.answers.split(line)
+        let call = Call::Split { shell: self.kind.clone(), line: line.to_owned() };
+        match self.ask(call) {
+            Some(Answer::Split { commands, sure }) => Split { commands, sure },
+            _ => Split::default(),
+        }
     }
 
-    /// What its start script printed, and the end of its history.
-    pub fn aliases(&self, printed: &str, history: &str) -> Vec<Alias> {
-        self.answers.aliases(printed, history)
+    /// The person's aliases, from what its start script printed and the end of its history.
+    pub fn aliases(&self, printed: String, history: String) -> Vec<Alias> {
+        if self.with_code().is_none() {
+            return Vec::new();
+        }
+        match self.ask(Call::Aliases { shell: self.kind.clone(), printed, history }) {
+            Some(Answer::Aliases { aliases }) => aliases,
+            _ => Vec::new(),
+        }
+    }
+
+    /// The start files that get our line, and what says that a person uses this shell.
+    pub fn start_files(
+        &self,
+        folders: BTreeMap<String, String>,
+        env: BTreeMap<String, String>,
+    ) -> Option<(Vec<StartFile>, Vec<String>)> {
+        let (shell, os) = (self.kind.clone(), plugins::here());
+        match self.ask(Call::StartFiles { shell, os, folders, env })? {
+            Answer::StartFiles { files, signs } => Some((files, signs)),
+            _ => None,
+        }
+    }
+
+    /// The line that reads a start file again. `file` is a word already.
+    pub fn read_again(&self, file: &str) -> Option<String> {
+        self.text(Call::ReadAgain { shell: self.kind.clone(), file: file.to_owned() })
+    }
+
+    /// The scripts that our line loads on this system, each with its text.
+    pub fn scripts(&self) -> Vec<(&OwnFile, &'static str)> {
+        let files = self.with_code().map_or(&[][..], |plugin| kr_plugins::files(&plugin.id));
+        let text = |from: &str| files.iter().find(|(name, _)| *name == from).map(|(_, text)| *text);
+        let here =
+            self.facts().scripts.iter().filter(|file| !file.not_on.contains(&plugins::here()));
+        here.filter_map(|file| Some((file, text(&file.from)?))).collect()
+    }
+
+    /// Words to be typed. A control character in them would be a key.
+    fn text(&self, call: Call) -> Option<String> {
+        match self.ask(call)? {
+            Answer::Text { text } if !text.contains(char::is_control) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Asks its own code, or that of the one that answers for those without.
+    fn ask(&self, call: Call) -> Option<Answer> {
+        let usual = || usual().map(|plugin| plugin.id.clone());
+        let id = self.with_code().map(|plugin| plugin.id.clone()).or_else(usual)?;
+        Some((kr_plugins::native(&id)?.call)(call))
+    }
+
+    fn with_code(&self) -> Option<&Arc<Plugin>> {
+        self.plugin.as_ref().filter(|plugin| plugin.interface.is_some())
     }
 }
 
-/// The one that answers for those without answers of their own.
-fn usual() -> &'static dyn Answers {
-    ALL.into_iter().find(|answers| answers.facts().answers_for_others).expect("one for each system")
+/// The one that answers for those without code of their own.
+fn usual() -> Option<Arc<Plugin>> {
+    let answers = |shell: &Facts| shell.answers_for_others.contains(&plugins::here());
+    plugins::all().iter().find(|one| one.shell.as_ref().is_some_and(answers)).cloned()
+}
+
+/// The programs that are shells.
+pub fn names() -> Vec<String> {
+    let all = plugins::all();
+    let shells = all.iter().filter_map(|plugin| plugin.shell.as_ref());
+    shells.flat_map(|shell| &shell.kinds).map(|kind| kind.name.clone()).collect()
+}
+
+/// Windows doesn't mind how a variable's name is written.
+pub fn same_variable(one: &OsStr, other: &str) -> bool {
+    one == other || cfg!(windows) && one.eq_ignore_ascii_case(other)
 }
 
 /// Whether every shell reads a path or a word as it stands.

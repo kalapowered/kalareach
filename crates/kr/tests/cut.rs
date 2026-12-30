@@ -236,8 +236,10 @@ fn lines(path: &std::path::Path) -> Vec<String> {
 /// The lines that `kr setup` puts into bash's start files. Without them a shell shows no commands.
 fn shell_marks(machine: &Machine) {
     let home = &machine.home;
-    let root = format!("'{}'", home.join(".kalareach").display());
-    let marks = include_str!("../src/shell/scripts/marks.bash").replace("@ROOT@", &root);
+    let root = home.join(".kalareach");
+    let marks = include_str!("../../../plugins/bash/scripts/marks.bash")
+        .replace("{root}", &format!("'{}'", root.display()))
+        .replace("{kr}", &format!("'{}/bin/kr'", root.display()));
     let write = |file: &str, text: String| std::fs::write(home.join(file), text).expect("written");
     write("marks.bash", marks);
     write(".bashrc", format!("PS1='$ '\nsource '{}/marks.bash'\n", home.display()));

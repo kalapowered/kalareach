@@ -5,7 +5,7 @@
 
 mod install;
 mod next;
-mod traces;
+pub mod traces;
 mod uninstall;
 #[cfg(windows)]
 mod windows;

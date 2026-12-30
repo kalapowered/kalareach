@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! What setup changes outside its own folder and the start files: folders that it had to make for
-//! the service and the shell lines, on Linux that services keep running after logout, and on
-//! Windows the entry in PATH and that PowerShell runs scripts. It is written down, so that uninstall
-//! can put it back.
+//! What setup changes outside its own folder: the start files that have our lines, folders that it
+//! had to make for them and for the service, on Linux that services keep running after logout, and
+//! on Windows the entry in PATH and that PowerShell runs scripts. It is written down, so that
+//! uninstall can put it back.
 
 use crate::paths;
 use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// In the line of a folder otherwise.
@@ -16,6 +16,8 @@ const LINGER: &str = "linger";
 const PATH: &str = "path";
 /// In front of the PowerShell whose execution policy it is.
 const POLICY: &str = "policy ";
+/// In front of a start file that has our lines.
+const LINES: &str = "lines ";
 
 /// Says that the folder is ours, which is what allows uninstall to delete it.
 pub fn mark() -> io::Result<()> {
@@ -23,7 +25,7 @@ pub fn mark() -> io::Result<()> {
     File::options().create(true).append(true).open(file()).map(drop)
 }
 
-/// The folders that setup may have to make, of which these aren't there yet.
+/// The folders that the service may need, of which these aren't there yet.
 pub fn missing() -> Vec<PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -34,12 +36,28 @@ pub fn missing() -> Vec<PathBuf> {
         config.join("systemd"),
         config.join("systemd/user"),
         config.join("systemd/user/default.target.wants"),
-        config.join("fish"),
-        config.join("fish/conf.d"),
         paths::home().join("Library/LaunchAgents"),
     ];
     folders.retain(|folder| !folder.exists());
     folders
+}
+
+/// The folders that this file is in and that aren't there yet.
+pub fn missing_above(file: &Path) -> Vec<PathBuf> {
+    let above = file.ancestors().skip(1).take_while(|folder| !folder.exists());
+    let mut folders: Vec<PathBuf> = above.map(Path::to_path_buf).collect();
+    folders.reverse();
+    folders
+}
+
+/// Call for a start file that has our lines.
+pub fn note_lines(file: &Path) {
+    note(&format!("{LINES}{}", file.display()));
+}
+
+/// The start files that got our lines.
+pub fn with_lines() -> Vec<PathBuf> {
+    read().lines().filter_map(|line| line.strip_prefix(LINES)).map(PathBuf::from).collect()
 }
 
 /// Writes down which of the missing ones are there now. Outer ones are listed before inner ones.
@@ -71,7 +89,7 @@ pub fn note_path() {
 
 /// Call if setup is what lets this PowerShell run scripts.
 #[cfg(windows)]
-pub fn note_policy(program: &std::path::Path) {
+pub fn note_policy(program: &Path) {
     note(&format!("{POLICY}{}", program.display()));
 }
 
@@ -107,7 +125,9 @@ pub fn undo(said: &str) {
         crate::shell::forget_policy(program.as_ref());
     }
     // The inner ones were listed last.
-    let other = |line: &&str| *line == LINGER || *line == PATH || line.starts_with(POLICY);
+    let other = |line: &&str| {
+        [LINGER, PATH].contains(line) || line.starts_with(POLICY) || line.starts_with(LINES)
+    };
     for folder in said.lines().rev().filter(|line| !other(line)) {
         let _ = std::fs::remove_dir(folder);
     }

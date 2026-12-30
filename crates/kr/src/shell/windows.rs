@@ -5,8 +5,11 @@
 //! start file that is safe to touch, so a cmd window becomes a session when somebody types `kr`
 //! in it.
 
-use super::{Shell, block};
+use super::Start;
+use super::files::beside;
 use crate::paths;
+use crate::shells::Shell;
+use kr_plugin_api::call::StartFile;
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
@@ -21,13 +24,6 @@ const SCRIPTS: [(&str, &str); 4] = [
     ("marks.ps1", include_str!("scripts/marks.ps1")),
     ("window.ps1", include_str!("scripts/window.ps1")),
     ("start.ps1", include_str!("scripts/start.ps1")),
-];
-/// Git Bash's are those of Linux and macOS, with the paths as it writes them.
-const BASH: [(&str, &str); 4] = [
-    ("alone.sh", include_str!("scripts/alone.sh")),
-    ("start.bash", include_str!("scripts/start.bash")),
-    ("join.bash", include_str!("scripts/join.bash")),
-    ("marks.bash", include_str!("scripts/marks.bash")),
 ];
 
 /// Lets scripts that are on this computer run, where nobody has decided about that. Windows comes
@@ -51,45 +47,50 @@ if ((Get-ExecutionPolicy -Scope CurrentUser) -eq 'RemoteSigned' -and -not (Test-
     Set-ExecutionPolicy Undefined -Scope CurrentUser -Force -ErrorAction SilentlyContinue
 }";
 
-/// Nothing tells a prompt here from a question before it, so this can't be relied on.
-pub fn has_lines(_name: &str) -> bool {
-    false
+/// Whether the person has this shell.
+pub fn uses(start: &Start) -> bool {
+    program(start.shell.kind()).is_some()
 }
 
-pub fn shells() -> Vec<Shell> {
-    Shell::ALL.into_iter().filter(|&shell| program(shell).is_some()).collect()
-}
-
-/// Adds the lines to the profile of this shell. Doing it twice changes nothing.
-pub fn add(shell: Shell) -> io::Result<()> {
-    write_files()?;
-    if shell == Shell::GitBash {
-        return add_to_bash(&bash_home());
+/// Lets a PowerShell run the scripts that the line in its profile loads.
+pub fn prepare(shell: &Shell) -> io::Result<()> {
+    if shell.kind() == "bash" {
+        return Ok(());
     }
-    let program = program(shell).ok_or(io::ErrorKind::NotFound)?;
+    let program = program(shell.kind()).ok_or(io::ErrorKind::NotFound)?;
     if allow_scripts(&program)? {
         crate::setup::note_policy(&program);
-        println!("So that new windows show up on your phone, {shell} may now run");
+        println!("So that new windows show up on your phone, {} may now run", name(shell));
         println!("scripts that are on this computer. kr uninstall sets that back.");
     }
-    block::add(&profile(shell)?, &lines())
+    Ok(())
 }
 
-/// Computers set up by an earlier version have its line in their profiles, which can be slower.
-pub fn refresh() -> io::Result<()> {
-    [Shell::WindowsPowerShell, Shell::PowerShell]
-        .into_iter()
-        .try_for_each(|shell| block::refresh(&profile(shell)?, &lines()))
-}
-
-/// Takes the lines out again and leaves the rest of the profile as it was.
-pub fn remove(shell: Shell) -> io::Result<()> {
-    if shell == Shell::GitBash {
-        let home = bash_home();
-        let files = [".bashrc", ".bash_profile", ".bash_login", ".profile"];
-        return files.iter().try_for_each(|name| block::remove(&home.join(name)));
+fn name(shell: &Shell) -> &str {
+    match shell.kind() {
+        "powershell" => "Windows PowerShell",
+        "pwsh" => "PowerShell",
+        _ => shell.name(),
     }
-    block::remove(&profile(shell)?)
+}
+
+/// None: its plugin says it.
+pub fn start_files(shell: &Shell) -> io::Result<Option<Vec<StartFile>>> {
+    let text = |path: PathBuf| super::start::text(&path);
+    let folder = match shell.kind() {
+        "powershell" => "WindowsPowerShell",
+        "pwsh" => "PowerShell",
+        "bash" => return bash_files(&bash_home()).map(Some),
+        _ => return Ok(None),
+    };
+    Ok(Some(vec![StartFile {
+        paths: vec![text(documents()?.join(folder).join("Microsoft.PowerShell_profile.ps1"))?],
+        line: line(),
+        made: None,
+        unless: Vec::new(),
+        after: ["\u{feff}", "#!", "using "].map(str::to_owned).to_vec(),
+        ends: Some("\r\n".to_owned()),
+    }]))
 }
 
 /// The `~` of Git Bash.
@@ -97,24 +98,38 @@ fn bash_home() -> PathBuf {
     std::env::var_os("HOME").map_or_else(paths::home, PathBuf::from)
 }
 
-fn add_to_bash(home: &Path) -> io::Result<()> {
+fn bash_files(home: &Path) -> io::Result<Vec<StartFile>> {
     let root = paths::root();
-    let file = if root == paths::home().join(".kalareach") {
+    let script = if root == paths::home().join(".kalareach") {
         // Written with `$HOME`, so that dotfiles that move between machines keep working.
         r#""$HOME/.kalareach/shell/start.bash""#.to_owned()
     } else {
         bash_word(&root.join(r"shell\start.bash"))
     };
-    let line = format!("[ -r {file} ] && . {file}").into_bytes();
-    block::add(&home.join(".bashrc"), &line)?;
+    let line = format!("[ -r {script} ] && . {script}");
+    let paths = |names: &[&str]| {
+        names.iter().map(|name| super::start::text(&home.join(name))).collect::<io::Result<_>>()
+    };
+    let file = |names: &[&str], made: Option<&str>, unless: &[&str]| {
+        Ok::<_, io::Error>(StartFile {
+            paths: paths(names)?,
+            line: line.clone(),
+            made: made.map(str::to_owned),
+            unless: unless.iter().map(|&says| says.to_owned()).collect(),
+            after: Vec::new(),
+            ends: None,
+        })
+    };
     // Git Bash opens login shells, which read the first of these that is there and not `.bashrc`.
     // Most load `.bashrc` from it, as the one that Git itself makes does.
-    let login = [".bash_profile", ".bash_login", ".profile"].map(|name| home.join(name));
-    match login.iter().find(|file| file.exists()) {
-        Some(file) if String::from_utf8_lossy(&std::fs::read(file)?).contains(".bashrc") => Ok(()),
-        Some(file) => block::add(file, &line),
-        None => block::add(&login[0], b"[ -f ~/.bashrc ] && . ~/.bashrc"),
-    }
+    Ok(vec![
+        file(&[".bashrc"], None, &[])?,
+        file(
+            &[".bash_profile", ".bash_login", ".profile"],
+            Some("[ -f ~/.bashrc ] && . ~/.bashrc"),
+            &[".bashrc"],
+        )?,
+    ])
 }
 
 /// The path as one word of a Git Bash script: `C:\Users\a` as `'/c/Users/a'`. A `PATH` there is
@@ -130,47 +145,41 @@ fn bash_word(path: &Path) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// Writes the files as this version of `kr` has them. A shell may be reading one right now, so
-/// each is replaced whole.
-pub fn write_files() -> io::Result<()> {
-    let root = paths::root();
-    let folder = root.join("shell");
-    std::fs::create_dir_all(&folder)?;
-    let word = escaped(&root);
+pub fn folder(path: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
+/// The path as one word of a script.
+pub fn word(shell: &Shell, path: &Path) -> io::Result<String> {
+    if shell.kind() == "bash" {
+        return Ok(bash_word(path));
+    }
+    let path = super::start::text(path)?;
+    shell.quote(&path).ok_or_else(|| super::start::no_answer(shell))
+}
+
+/// PowerShell's, which its plugin doesn't have yet.
+pub fn scripts(root: &Path) -> Vec<(PathBuf, String)> {
+    let word = escaped(root);
     let bin = escaped(&paths::program_root().join("bin"));
     // With a byte order mark, or PowerShell 5.1 takes the path for the local code page.
-    let powershell = SCRIPTS.map(|(name, script)| {
+    let filled = |script: &str| {
         let text = script.replace("@BIN@", &bin).replace("@ROOT@", &word);
-        (name, format!("\u{feff}{text}"))
-    });
-    let bin = bash_word(&paths::program_root().join("bin"));
-    let word = bash_word(&root);
-    let bash = BASH
-        .map(|(name, script)| (name, script.replace("@ROOT@/bin", &bin).replace("@ROOT@", &word)));
-    for (name, text) in powershell.into_iter().chain(bash) {
-        let file = folder.join(name);
-        if std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
-            continue;
-        }
-        let new = folder.join(format!(".{name}.{}", std::process::id()));
-        std::fs::write(&new, &text)?;
-        std::fs::rename(&new, &file)?;
-    }
-    shims(&root)
+        format!("\u{feff}{text}")
+    };
+    SCRIPTS.map(|(name, script)| (root.join("shell").join(name), filled(script))).to_vec()
 }
 
 /// `codex` in a session is `kr` under that name: a second name of the same file, which needs no
 /// rights and is made anew for each version.
-fn shims(root: &Path) -> io::Result<()> {
-    let folder = root.join("shims");
-    std::fs::create_dir_all(&folder)?;
+pub fn shims(folder: &Path) -> io::Result<()> {
     let kr = paths::this_kr();
     for name in crate::plugins::stand_ins() {
         let shim = folder.join(format!("{name}.exe"));
         if crate::system::same_file(&kr, &shim) {
             continue;
         }
-        let new = folder.join(format!(".{name}.{}", std::process::id()));
+        let new = beside(&shim);
         let _ = std::fs::remove_file(&new);
         // Another drive than this program's: a copy does it.
         std::fs::hard_link(&kr, &new).or_else(|_| std::fs::copy(&kr, &new).map(drop))?;
@@ -179,14 +188,14 @@ fn shims(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn program(shell: Shell) -> Option<PathBuf> {
+fn program(shell: &str) -> Option<PathBuf> {
     let found = match shell {
-        Shell::WindowsPowerShell => {
+        "powershell" => {
             let windows =
                 std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
             windows.join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
         }
-        Shell::PowerShell => {
+        "pwsh" => {
             let usual = std::env::var_os("ProgramFiles")
                 .map(|folder| PathBuf::from(folder).join(r"PowerShell\7"));
             let path = std::env::var_os("PATH").unwrap_or_default();
@@ -197,7 +206,7 @@ fn program(shell: Shell) -> Option<PathBuf> {
                 .find(|file| file.is_file())?
         }
         // Found through Git's own folder: the `bash.exe` in System32 starts Linux instead.
-        Shell::GitBash => {
+        "bash" => {
             let usual = [("ProgramFiles", "Git"), ("LOCALAPPDATA", r"Programs\Git")]
                 .into_iter()
                 .filter_map(|(folder, git)| {
@@ -209,6 +218,7 @@ fn program(shell: Shell) -> Option<PathBuf> {
                 .filter_map(|folder| folder.parent().map(Path::to_path_buf));
             usual.chain(on_path).map(|git| git.join(r"bin\bash.exe")).find(|file| file.is_file())?
         }
+        _ => return None,
     };
     found.is_file().then_some(found)
 }
@@ -245,17 +255,8 @@ fn allow_scripts(program: &Path) -> io::Result<bool> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
 }
 
-/// The profile that a PowerShell in a console loads. Editors' own PowerShells load another one.
-fn profile(shell: Shell) -> io::Result<PathBuf> {
-    let folder = match shell {
-        Shell::WindowsPowerShell => "WindowsPowerShell",
-        Shell::PowerShell => "PowerShell",
-        Shell::GitBash => return Err(io::ErrorKind::NotFound.into()),
-    };
-    Ok(documents()?.join(folder).join("Microsoft.PowerShell_profile.ps1"))
-}
-
 /// The Documents folder, which OneDrive and others move.
+/// The profile in it is the one that a PowerShell in a console loads. Editors' own load another.
 fn documents() -> io::Result<PathBuf> {
     let mut path = std::ptr::null_mut();
     // SAFETY: a pointer that the call fills in with a string that is freed below.
@@ -275,7 +276,7 @@ fn documents() -> io::Result<PathBuf> {
 
 /// The one line that loads the rest. It does nothing and says nothing when `kr` is gone. Every
 /// PowerShell that a script starts runs it too, so it uses no cmdlet: the first loads a module.
-fn lines() -> Vec<u8> {
+fn line() -> String {
     let root = paths::root();
     // Written with `$HOME`, so that a profile that follows somebody to another computer works.
     let file = if root == paths::home().join(".kalareach") {
@@ -283,7 +284,7 @@ fn lines() -> Vec<u8> {
     } else {
         format!(r"'{}\shell\start.ps1'", escaped(&root))
     };
-    format!("if ([IO.File]::Exists({file})) {{ . {file} }}").into_bytes()
+    format!("if ([IO.File]::Exists({file})) {{ . {file} }}")
 }
 
 /// A path for between single quotes. PowerShell takes the curly ones for quotes too.
@@ -306,8 +307,13 @@ mod tests {
     fn git_bash_lines_go_in_once_and_its_login_shell_still_loads_bashrc() {
         let home = std::env::temp_dir().join(format!("kr-bash-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
-        add_to_bash(&home).unwrap();
-        add_to_bash(&home).unwrap();
+        let add_to_bash = |home: &Path| {
+            for file in bash_files(home).unwrap() {
+                super::super::start::put(&file).unwrap();
+            }
+        };
+        add_to_bash(&home);
+        add_to_bash(&home);
         let read = |name: &str| std::fs::read_to_string(home.join(name)).unwrap();
         let (rc, profile) = (read(".bashrc"), read(".bash_profile"));
         assert_eq!(rc.matches("] && . ").count(), 1, "{rc}");
@@ -315,27 +321,9 @@ mod tests {
         assert!(profile.contains(". ~/.bashrc") && !profile.contains("start.bash"), "{profile}");
         // One that somebody wrote and that loads nothing else gets the line as well.
         std::fs::write(home.join(".bash_profile"), "alias a=b\n").unwrap();
-        add_to_bash(&home).unwrap();
+        add_to_bash(&home);
         assert!(read(".bash_profile").contains("start.bash"));
         std::fs::remove_dir_all(&home).unwrap();
-    }
-
-    #[test]
-    fn an_update_changes_only_a_profile_that_has_the_lines() {
-        let folder = std::env::temp_dir().join(format!("kr-refresh-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let file = folder.join("profile.ps1");
-        block::refresh(&file, b"new").unwrap();
-        assert!(!file.exists());
-        std::fs::write(&file, "$mine = 1\r\n").unwrap();
-        block::refresh(&file, b"new").unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "$mine = 1\r\n");
-        block::add(&file, b"old").unwrap();
-        let before = std::fs::read_to_string(&file).unwrap();
-        block::refresh(&file, b"new").unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), before.replace("\r\nold", "\r\nnew"));
-        assert!(before.contains("\r\nold\r\n") && before.ends_with("$mine = 1\r\n"), "{before}");
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

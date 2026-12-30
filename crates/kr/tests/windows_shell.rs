@@ -288,12 +288,15 @@ fn a_git_bash_window_is_at_rest_from_its_first_prompt_on() {
     let word = format!("/{}/{}", drive.to_lowercase(), path.replace('\\', "/"));
     let scripts = [
         ("alone.sh", include_str!("../src/shell/scripts/alone.sh")),
-        ("start.bash", include_str!("../src/shell/scripts/start.bash")),
-        ("join.bash", include_str!("../src/shell/scripts/join.bash")),
-        ("marks.bash", include_str!("../src/shell/scripts/marks.bash")),
+        ("start.bash", include_str!("../../../plugins/bash/scripts/start.bash")),
+        ("join.bash", include_str!("../../../plugins/bash/scripts/join.bash")),
+        ("marks.bash", include_str!("../../../plugins/bash/scripts/marks.bash")),
     ];
     for (name, script) in scripts {
-        let text = script.replace("@ROOT@", &format!("'{word}'"));
+        let text = script
+            .replace("{root}", &format!("'{word}'"))
+            .replace("{kr}", &format!("'{word}/bin/kr.exe'"))
+            .replace("{bin}", &format!("'{word}/bin'"));
         fs::write(root.join("shell").join(name), text).unwrap();
     }
     let profile = format!(". '{word}/shell/start.bash'\nPS1='$(sleep 1)in-$KR_SESSION\\$ '\n");

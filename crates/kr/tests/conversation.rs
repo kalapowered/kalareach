@@ -442,15 +442,16 @@ fn plain(styled: &str) -> String {
 fn start_files(home: &Path) {
     let root = home.join(".kalareach");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::create_dir_all(home.join(".config/fish/conf.d")).unwrap();
-    let quoted = format!("'{}'", root.display());
+    std::fs::create_dir_all(home.join(".config/fish")).unwrap();
+    let (quoted, kr) = (format!("'{}'", root.display()), format!("'{}/bin/kr'", root.display()));
     let marks = [
-        ("marks.zsh", include_str!("../src/shell/scripts/marks.zsh")),
-        ("marks.bash", include_str!("../src/shell/scripts/marks.bash")),
-        ("marks.fish", include_str!("../src/shell/scripts/marks.fish")),
+        ("marks.zsh", include_str!("../../../plugins/zsh/scripts/marks.zsh")),
+        ("marks.bash", include_str!("../../../plugins/bash/scripts/marks.bash")),
+        ("marks.fish", include_str!("../../../plugins/fish/scripts/marks.fish")),
     ];
     for (name, script) in marks {
-        std::fs::write(home.join(name), script.replace("@ROOT@", &quoted)).unwrap();
+        let script = script.replace("{root}", &quoted).replace("{kr}", &kr);
+        std::fs::write(home.join(name), script).unwrap();
     }
     let at = home.display();
     let write = |file: &str, lines: String| std::fs::write(home.join(file), lines).unwrap();

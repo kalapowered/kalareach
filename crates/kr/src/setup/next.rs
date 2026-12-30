@@ -4,29 +4,29 @@
 //! before the lines in its shell's start file were there, so it needs a line typed to join.
 
 use crate::paths;
-#[cfg(unix)]
-use crate::shell;
-use crate::shell::Shell;
+use crate::shell::{Start, typed};
+use crate::shells::Shell;
 
 /// The shell that the person is in.
 pub struct Current {
     /// Its program's name, such as `tcsh`.
-    pub name: String,
-    /// Which of the shells that have lines it is, if any.
-    pub kind: Option<Shell>,
+    name: String,
+    /// None: we don't know it.
+    pub shell: Option<Shell>,
 }
 
 /// The shell that started the install, or else the person's login shell.
 pub fn current() -> Current {
-    let name = parent().map(|name| clean(&name)).filter(|name| is_shell(name));
+    let name = parent().map(|name| clean(&name)).filter(|name| Shell::called(name).is_some());
     let name = name.or_else(login_shell).unwrap_or_default();
-    Current { kind: kind(&name), name }
+    Current { shell: Shell::called(&name), name }
 }
 
 /// `fresh` is a first install. One over another only says what this window needs.
-pub fn say(fresh: bool, added: &[Shell]) {
+pub fn say(fresh: bool, added: &[Start]) {
     let current = current();
-    let shell = current.kind.filter(|kind| added.contains(kind));
+    let start = current.shell.as_ref().and_then(|shell| added.iter().find(|one| one.is(shell)));
+    let again = start.and_then(Start::read_again);
     // A session, or a window whose start file has put `kr` on the PATH: it needs nothing.
     let ours = paths::bin().parent().map(ToOwned::to_owned);
     let has_it = std::env::var_os("KR_SESSION").is_some()
@@ -36,12 +36,12 @@ pub fn say(fresh: bool, added: &[Shell]) {
         return;
     }
     println!();
-    match shell {
-        Some(shell) if shell.joins() => {
+    match (start, again) {
+        (Some(start), Some(again)) if start.shell.joins() => {
             if fresh {
                 // Not cmd, on Windows: it has no start file that is safe to change.
                 #[cfg(windows)]
-                let windows = if added.contains(&Shell::GitBash) {
+                let windows = if added.iter().any(|start| start.shell.id() == "bash") {
                     "PowerShell and Git Bash"
                 } else {
                     "PowerShell"
@@ -63,29 +63,30 @@ pub fn say(fresh: bool, added: &[Shell]) {
                 println!();
             } else if left_alone() {
                 println!("KalaReach leaves windows like this one alone. To add it, type:");
-                type_this(&full_path());
+                type_this(&full_path(&current.name));
             } else if fresh {
                 println!("This one was open before. To add it, type:");
-                type_this(&reread(shell));
+                type_this(&again);
             } else {
                 println!("To add this window to your phone, type:");
-                type_this(&reread(shell));
+                type_this(&again);
             }
             if fresh {
                 commands("kr");
             }
         }
         // Plain sh gets the command, but no session by itself.
-        Some(shell) => {
+        (Some(start), Some(again)) => {
+            let shell = start.shell.name();
             println!("With {shell}, windows don't show up by themselves. To use kr here, type:");
-            type_this(&reread(shell));
+            type_this(&again);
             println!("kr           put this window on your phone");
             commands("kr");
         }
-        None => {
+        _ => {
             let name = if current.name.is_empty() { "this shell" } else { &current.name };
             println!("With {name}, windows don't show up by themselves. To add this one, type:");
-            type_this(&full_path());
+            type_this(&full_path(&current.name));
             println!("It takes status, pair, remove and help too.");
         }
     }
@@ -102,38 +103,14 @@ fn commands(kr: &str) {
     println!("{kr} help      all commands");
 }
 
-/// The line that gives a window that is open what a new one gets.
-fn reread(shell: Shell) -> String {
-    #[cfg(windows)]
-    {
-        if shell == Shell::GitBash { "source ~/.bashrc" } else { ". $PROFILE" }.to_owned()
+/// What starts `kr` by its path, in a shell of this name.
+fn full_path(shell: &str) -> String {
+    let shell = Shell::reading(shell);
+    if cfg!(windows) {
+        let path = paths::bin().display().to_string();
+        return shell.to_run(&path).unwrap_or(path);
     }
-    #[cfg(unix)]
-    {
-        let word = word(&shell::reread(shell), shell == Shell::Fish);
-        match shell {
-            Shell::Sh => format!(". {word}"),
-            _ => format!("source {word}"),
-        }
-    }
-}
-
-fn full_path() -> String {
-    #[cfg(windows)]
-    return format!("& '{}'", paths::bin().display().to_string().replace('\'', "''"));
-    #[cfg(unix)]
-    word(&paths::bin(), false)
-}
-
-/// A path as it can be typed: with `~` for the home folder, or else in quotes.
-#[cfg(unix)]
-fn word(path: &std::path::Path, fish: bool) -> String {
-    let plain = |text: &str| text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
-    let home = std::env::home_dir().unwrap_or_default();
-    match path.strip_prefix(&home).ok().and_then(|rest| rest.to_str()) {
-        Some(rest) if plain(rest) => format!("~/{rest}"),
-        _ => String::from_utf8_lossy(&shell::quoted(path, fish)).into_owned(),
-    }
+    typed(&paths::bin(), &shell)
 }
 
 /// Whether the shell lines leave this window alone.
@@ -187,32 +164,6 @@ fn clean(name: &str) -> String {
     let name = name.trim_start_matches('-').to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     name.split_once('-').map_or(name, |(first, _)| first).to_owned()
-}
-
-/// A parent that isn't a shell, such as `sudo` or a test, says nothing about the person.
-fn is_shell(name: &str) -> bool {
-    kind(name).is_some() || ["csh", "tcsh", "nu", "xonsh", "elvish", "ion", "cmd"].contains(&name)
-}
-
-#[cfg(unix)]
-fn kind(name: &str) -> Option<Shell> {
-    match name {
-        "zsh" => Some(Shell::Zsh),
-        "bash" => Some(Shell::Bash),
-        "fish" => Some(Shell::Fish),
-        "sh" | "dash" | "ash" | "busybox" | "ksh" | "mksh" => Some(Shell::Sh),
-        _ => None,
-    }
-}
-
-#[cfg(windows)]
-fn kind(name: &str) -> Option<Shell> {
-    match name {
-        "powershell" => Some(Shell::WindowsPowerShell),
-        "pwsh" => Some(Shell::PowerShell),
-        "bash" => Some(Shell::GitBash),
-        _ => None,
-    }
 }
 
 #[cfg(unix)]

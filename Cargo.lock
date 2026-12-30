@@ -1991,15 +1991,21 @@ dependencies = [
  "data-encoding",
  "flate2",
  "futures-util",
+ "kr-bash",
  "kr-brand",
+ "kr-cmd",
  "kr-core",
  "kr-engine",
+ "kr-fish",
  "kr-hold",
  "kr-net",
  "kr-plugin-api",
  "kr-plugins",
+ "kr-powershell",
+ "kr-sh",
  "kr-vt",
  "kr-wire",
+ "kr-zsh",
  "libc",
  "netdev",
  "qrcodegen",
@@ -2022,6 +2028,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kr-bash"
+version = "0.1.0"
+dependencies = [
+ "kr-plugin",
+ "kr-shell",
+]
+
+[[package]]
 name = "kr-bindgen"
 version = "0.1.0"
 dependencies = [
@@ -2031,6 +2045,14 @@ dependencies = [
 [[package]]
 name = "kr-brand"
 version = "0.1.0"
+
+[[package]]
+name = "kr-cmd"
+version = "0.1.0"
+dependencies = [
+ "kr-plugin",
+ "kr-shell",
+]
 
 [[package]]
 name = "kr-core"
@@ -2069,6 +2091,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kr-fish"
+version = "0.1.0"
+dependencies = [
+ "kr-plugin",
+ "kr-shell",
+]
+
+[[package]]
 name = "kr-hold"
 version = "0.1.0"
 dependencies = [
@@ -2101,6 +2131,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kr-plugin"
+version = "0.1.0"
+dependencies = [
+ "kr-plugin-api",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "unicode-width",
+]
+
+[[package]]
 name = "kr-plugin-api"
 version = "0.1.0"
 dependencies = [
@@ -2113,6 +2155,29 @@ name = "kr-plugins"
 version = "0.1.0"
 
 [[package]]
+name = "kr-powershell"
+version = "0.1.0"
+dependencies = [
+ "kr-plugin",
+ "kr-shell",
+]
+
+[[package]]
+name = "kr-sh"
+version = "0.1.0"
+dependencies = [
+ "kr-plugin",
+ "kr-shell",
+]
+
+[[package]]
+name = "kr-shell"
+version = "0.1.0"
+dependencies = [
+ "kr-plugin-api",
+]
+
+[[package]]
 name = "kr-vt"
 version = "0.1.0"
 
@@ -2123,6 +2188,14 @@ dependencies = [
  "serde",
  "serde_json",
  "uniffi",
+]
+
+[[package]]
+name = "kr-zsh"
+version = "0.1.0"
+dependencies = [
+ "kr-plugin",
+ "kr-shell",
 ]
 
 [[package]]

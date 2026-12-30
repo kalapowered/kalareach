@@ -6,7 +6,7 @@
 use super::traces;
 use crate::hub::client::Main;
 use crate::hub::{FromMain, ToMain};
-use crate::shell::{self, Shell};
+use crate::shell;
 use crate::update::{self, versions};
 use crate::{hub, link, paths, plugins};
 use kr_wire::Got;
@@ -162,12 +162,11 @@ fn remove_each() -> bool {
             clean = false;
         }
     }
-    // All of them, not only the ones that are there now.
-    for each in Shell::ALL {
-        if let Err(error) = shell::remove(each) {
-            println!("Couldn't take the lines out of the {each} start files: {error}");
-            clean = false;
+    if let Err(left) = shell::remove() {
+        for file in left {
+            println!("Couldn't take the lines out of {file}");
         }
+        clean = false;
     }
     let made = traces::read();
     let root = paths::root();

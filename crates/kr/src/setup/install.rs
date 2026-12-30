@@ -175,7 +175,7 @@ fn place(test: bool, chosen: bool) -> anyhow::Result<String> {
 
 /// Has every new terminal join, in each shell that the person has. Returns the shells that have
 /// the lines now.
-fn add_lines() -> Vec<shell::Shell> {
+fn add_lines() -> Vec<shell::Start> {
     #[cfg(windows)]
     match super::windows::add_to_path() {
         Ok(added) => {
@@ -185,19 +185,16 @@ fn add_lines() -> Vec<shell::Shell> {
         }
         Err(error) => println!("Couldn't add kr to your PATH: {error}"),
     }
-    let mut wanted = shell::shells();
     // Also the one that the person is in, however little they have set it up.
-    if let Some(current) = next::current().kind
-        && current.joins()
-        && !wanted.contains(&current)
-    {
-        wanted.push(current);
-    }
-    wanted.retain(|&shell| match shell::add(shell) {
+    let mut wanted = shell::wanted(next::current().shell.as_ref()).unwrap_or_else(|error| {
+        println!("Couldn't add kr to the start files of your shells: {error}");
+        Vec::new()
+    });
+    wanted.retain(|start| match start.add() {
         Ok(()) => true,
         // A start file that another tool keeps read-only is no reason to give up.
         Err(error) => {
-            println!("Couldn't add kr to the {shell} start files: {error}");
+            println!("Couldn't add kr to the {} start files: {error}", start.shell.name());
             false
         }
     });

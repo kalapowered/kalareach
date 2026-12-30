@@ -3,6 +3,7 @@
 //! A few marked lines at the top of a start file. The rest of the file stays as it was, byte for
 //! byte, a link stays a link, and the file keeps its mode and owner.
 
+use kr_plugin_api::call::StartFile;
 use std::borrow::Cow;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -27,16 +28,15 @@ struct Found {
     made: bool,
 }
 
-pub fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
+/// `like` says how the file's lines end, and what has to stay in front of ours.
+pub fn add(file: &Path, lines: &[u8], like: &StartFile) -> io::Result<()> {
     let old = match fs::read(file) {
         Ok(old) => Some(old),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
     let made = old.is_none();
-    let powershell = file.extension().is_some_and(|extension| extension == "ps1");
-    // PowerShell's own line ends. bash takes a carriage return for part of a word.
-    let end = if powershell && cfg!(windows) { "\r\n" } else { "\n" };
+    let end = like.ends.as_deref().unwrap_or("\n");
     let old = old.unwrap_or_default();
     let found = find(&old, file)?;
     let made = found.as_ref().map_or(made, |found| found.made);
@@ -53,7 +53,7 @@ pub fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
         let units = String::from_utf8_lossy(&block).encode_utf16().collect::<Vec<_>>();
         block = units.into_iter().flat_map(u16::to_le_bytes).collect();
     }
-    let top = top(&old, powershell);
+    let top = top(&old, &like.after);
     let (from, to) = found.map_or((top, top), |found| (found.from, found.to));
     let new = [&old[..from], &block, &old[to..]].concat();
     if new == old {
@@ -62,14 +62,12 @@ pub fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
     write(file, &new)
 }
 
-/// Brings the lines that an earlier version left in a file to what they are now. A file without
-/// them stays as it is.
-#[cfg(windows)]
-pub fn refresh(file: &Path, lines: &[u8]) -> io::Result<()> {
+/// Whether a file has our lines.
+pub fn is_in(file: &Path) -> io::Result<bool> {
     match fs::read(file) {
-        Ok(old) if find(&old, file)?.is_some() => add(file, lines),
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+        Ok(content) => Ok(find(&content, file)?.is_some()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -145,31 +143,31 @@ fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
 /// Where the lines go: after what has to stay first. PowerShell reads a byte order mark, and needs
 /// it to know the encoding. A Unix shell reads it as part of the first word, which would turn our
 /// comment into an error that stops the whole file, so there the lines go in front of it.
-fn top(content: &[u8], powershell: bool) -> usize {
+fn top(content: &[u8], after: &[String]) -> usize {
     let (seen, place) = narrow(content);
-    let marked = powershell && content.starts_with(BOM);
+    let marked = after.iter().any(|first| first.as_bytes() == BOM) && content.starts_with(BOM);
     let mut top = if marked { BOM.len() } else { 0 };
     if seen[top..].starts_with(b"#!")
         && let Some(end) = seen.iter().position(|&byte| byte == b'\n')
     {
         top = end + 1;
     }
-    if powershell {
-        top = after_using(&seen, top);
+    for word in after.iter().filter(|first| first.ends_with(' ')) {
+        top = after_statements(&seen, top, word.as_bytes());
     }
     place(top)
 }
 
 /// PowerShell takes `using` statements only before everything else, and refuses a whole profile in
-/// which one comes later. The end of the last of them, or else `from`.
-fn after_using(content: &[u8], from: usize) -> usize {
+/// which one comes later. The end of the last statement that begins with this word, or else `from`.
+fn after_statements(content: &[u8], from: usize, word: &[u8]) -> usize {
     let (mut at, mut after, mut comment) = (from, from, false);
     for line in content[from..].split_inclusive(|&byte| byte == b'\n') {
         at += line.len();
         let line = line.trim_ascii();
         if comment || line.starts_with(b"<#") {
             comment = !line.windows(2).any(|pair| pair == b"#>");
-        } else if line.get(..6).is_some_and(|word| word.eq_ignore_ascii_case(b"using ")) {
+        } else if line.get(..word.len()).is_some_and(|start| start.eq_ignore_ascii_case(word)) {
             after = at;
         } else if !line.is_empty() && !line.starts_with(b"#") {
             break;
@@ -298,6 +296,13 @@ fn follow(file: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
 
+    fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
+        let after = ["\u{feff}", "#!", "using "].map(str::to_owned).to_vec();
+        let (paths, line, ends) = (Vec::new(), String::new(), Some("\r\n".to_owned()));
+        let like = StartFile { paths, line, made: None, unless: Vec::new(), after, ends };
+        super::add(file, lines, &like)
+    }
+
     #[test]
     fn keeps_the_encoding_of_a_profile() {
         let folder = std::env::temp_dir().join(format!("kr-profile-{}", std::process::id()));
@@ -333,6 +338,13 @@ mod tests {
 mod unix_tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
+        let (paths, line, none) = (Vec::new(), String::new(), Vec::new());
+        let like =
+            StartFile { paths, line, made: None, unless: none.clone(), after: none, ends: None };
+        super::add(file, lines, &like)
+    }
 
     #[test]
     fn leaves_the_rest_of_a_start_file_exactly_as_it_was() {

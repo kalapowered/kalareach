@@ -1,91 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The lines in the shells' start files that make new terminals join, and the marks that shells
-//! print around commands (OSC 133 and OSC 7). zsh, bash and fish, and on Windows the two
-//! PowerShells and Git Bash. cmd has no start file: what holds its session gives it a `PROMPT` that
-//! marks where prompts are. Plain sh only finds the `kr` command.
+//! Our line in the shells' start files, which makes new terminals join, and the scripts that it
+//! loads. Which files and scripts a shell has stands in its plugin (`plugins/`). Some have a start
+//! file that is not safe to touch, or none: there a person types `kr`.
 //!
-//! - `scripts/`: what the shells run. `start.*` is what the few lines in a start file load.
-//! - `files.rs`: writes them, and the links that stand in for `claude` and `codex`.
-//! - `unix.rs`, `windows.rs`: which start files there are.
-//! - `block.rs`: puts the lines into a start file and takes them out again.
+//! - `start.rs`: which start files get the line, at setup, after an update and at uninstall.
+//! - `block.rs`: puts lines into a file and takes them out again.
+//! - `files.rs`: writes the scripts, and the names that `kr` stands in for programs under.
+//! - `scripts/alone.sh`: which windows are left alone.
+//! - `unix.rs`, `windows.rs`: which shells a person has, and what only that system needs.
 
 mod block;
-#[cfg(unix)]
 mod files;
+mod start;
 #[cfg(unix)]
 mod unix;
-#[cfg(unix)]
-pub use files::{quoted, write_files};
-#[cfg(unix)]
-pub use unix::{add, has_lines, remove, reread, shells};
-
 #[cfg(windows)]
 mod windows;
+
+pub use files::write_files;
+pub use start::{Start, refresh, remove, typed, wanted};
+#[cfg(unix)]
+use unix as system;
 #[cfg(windows)]
-pub use windows::{add, forget_policy, has_lines, refresh, remove, shells, write_files};
+use windows as system;
+#[cfg(windows)]
+pub use windows::forget_policy;
 
-/// A shell that `kr` has lines for.
-// The names are those of the programs.
-#[cfg_attr(windows, allow(clippy::enum_variant_names))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shell {
-    #[cfg(unix)]
-    Zsh,
-    #[cfg(unix)]
-    Bash,
-    #[cfg(unix)]
-    Fish,
-    /// sh, ash and dash.
-    #[cfg(unix)]
-    Sh,
-    /// The PowerShell that is part of Windows, 5.1.
-    #[cfg(windows)]
-    WindowsPowerShell,
-    /// PowerShell 7, which a person installs.
-    #[cfg(windows)]
-    PowerShell,
-    /// The bash that comes with Git for Windows.
-    #[cfg(windows)]
-    GitBash,
-}
-
-impl Shell {
-    #[cfg(unix)]
-    pub const ALL: [Shell; 4] = [Shell::Zsh, Shell::Bash, Shell::Fish, Shell::Sh];
-    #[cfg(windows)]
-    pub const ALL: [Shell; 3] = [Shell::WindowsPowerShell, Shell::PowerShell, Shell::GitBash];
-
-    /// Whether a new terminal with this shell becomes a session.
-    pub fn joins(self) -> bool {
-        #[cfg(unix)]
-        return self != Shell::Sh;
-        #[cfg(windows)]
-        true
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            #[cfg(unix)]
-            Shell::Zsh => "zsh",
-            #[cfg(unix)]
-            Shell::Bash => "bash",
-            #[cfg(unix)]
-            Shell::Fish => "fish",
-            #[cfg(unix)]
-            Shell::Sh => "sh",
-            #[cfg(windows)]
-            Shell::WindowsPowerShell => "Windows PowerShell",
-            #[cfg(windows)]
-            Shell::PowerShell => "PowerShell",
-            #[cfg(windows)]
-            Shell::GitBash => "Git Bash",
-        }
-    }
-}
-
-impl std::fmt::Display for Shell {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.write_str(self.name())
-    }
-}
+/// The programs that `kr` stands in front of, to connect them. A name goes in here only together
+/// with `kr` acting as that program when it is run by it, or the program stops working. On Windows
+/// Claude Code is connected by its environment, which reaches it however it is started.
+pub const SHIMS: &[&str] =
+    if cfg!(windows) { &["codex", "opencode"] } else { &["claude", "codex", "opencode"] };
