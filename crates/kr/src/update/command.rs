@@ -34,6 +34,11 @@ pub fn command(args: &[String]) -> ExitCode {
             println!("{line}");
         }
     };
+    // As root in a person's folder it would leave files and a main process that aren't theirs.
+    if crate::setup::under_sudo() {
+        say("Run this again without sudo, so that KalaReach belongs to you.");
+        return ExitCode::FAILURE;
+    }
     if !super::RELEASED {
         say("This copy of KalaReach was built from source, so updates are off.");
         return ExitCode::FAILURE;

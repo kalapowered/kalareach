@@ -70,6 +70,10 @@ pub fn switch(on: bool) -> anyhow::Result<()> {
 /// Starts the main process if it isn't running, and waits until it answers. While KalaReach is
 /// off it starts nothing.
 pub fn ensure_main() -> anyhow::Result<()> {
+    // First, because one that runs answers nobody but its own person.
+    if crate::setup::under_sudo() {
+        bail!("Run this again without sudo, so that KalaReach belongs to you.");
+    }
     if answers() || switched_off() {
         return Ok(());
     }
