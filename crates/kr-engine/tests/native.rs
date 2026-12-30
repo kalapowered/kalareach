@@ -7,10 +7,10 @@ mod support;
 
 use kr_engine::api::call::{Answer, Call};
 use kr_engine::api::{Event, Request, Start, Want, pack, unpack};
-use kr_engine::{Code, Native, Wrong};
+use kr_engine::{Code, Level, Native, Wrong};
 use std::cell::Cell;
 use std::sync::Arc;
-use support::{Plugin, folder, limits, may};
+use support::{Heard, Plugin, folder, limits, may};
 
 thread_local! {
     /// As a real one has its state: there is one instance on a thread.
@@ -45,6 +45,10 @@ impl Native for Small {
             _ => Vec::new(),
         }
     }
+
+    fn logged(&mut self) -> Vec<(Level, String)> {
+        vec![(Level::Info, "a line".to_owned())]
+    }
 }
 
 #[test]
@@ -66,6 +70,10 @@ fn one_that_is_linked_in_runs_like_a_module() {
     let mut plugin = Plugin::of("native", code, limits(), may, Arc::default(), folder);
     plugin.fault("saved", b"x");
     assert_eq!(plugin.told("saved"), b"x");
+    plugin.hear("a line of its log", |heard| match heard {
+        Heard::Log(Level::Info, line) => (line == "a line").then_some(()),
+        _ => None,
+    });
     plugin.fault("panic", &[]);
     assert_eq!(plugin.down().why, Some(Wrong::Broke("on purpose".into())));
     plugin.told("start 2");

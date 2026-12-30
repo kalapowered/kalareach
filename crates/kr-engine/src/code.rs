@@ -18,6 +18,8 @@ pub trait Native {
     fn start(&mut self, message: &[u8]) -> Vec<Vec<u8>>;
     /// Every later one.
     fn handle(&mut self, message: &[u8]) -> Vec<Vec<u8>>;
+    /// What it wrote for the log since the last time.
+    fn logged(&mut self) -> Vec<(Level, String)>;
 }
 
 type Make = Box<dyn Fn() -> Box<dyn Native> + Send + Sync>;
@@ -158,7 +160,13 @@ impl Machine {
     pub fn lines(&mut self) -> Vec<(Level, String)> {
         match self {
             Machine::Module(module) => module.lines(),
-            Machine::Native(_) => Vec::new(),
+            Machine::Native(native) => {
+                let native = native.0.as_mut();
+                contained(|| native.map(|native| native.logged()))
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            }
         }
     }
 }
