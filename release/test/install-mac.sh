@@ -56,19 +56,17 @@ version=$(curl -fsSL "$downloads/stable.txt" 2>/dev/null | head -n 1) || :
 [ -n "$version" ] || version=$(curl -fsSL "$downloads/test.txt" | head -n 1)
 echo "$(sw_vers -productVersion) on $(uname -m), and the published version is $version"
 
-# The line as a person types it, in a terminal.
-mkfifo "$work/typed"
+# What the person types there: Enter, when setup asks for an email address.
+keyboard() {
+    until grep -q 'Enter to skip' "$work/install.log" 2>/dev/null || [ -e "$work/closed" ]; do sleep 0.2; done
+    printf '\r'
+    until [ -e "$work/closed" ]; do sleep 0.2; done
+}
+# The line as a person types it, in a terminal. -t 0 writes at once what is on its screen.
 started=$SECONDS
-script -q "$work/install.log" sh -c "curl -fsSL $install | sh" <"$work/typed" >/dev/null 2>&1 &
+keyboard | script -q -t 0 "$work/install.log" sh -c "curl -fsSL $install | sh" >/dev/null 2>&1 &
 terminal=$!
-exec 3>"$work/typed"
-skipped=
 until grep -q 'Code: ' "$work/install.log" 2>/dev/null; do
-    # Setup asks for an email address first, and Enter skips that.
-    if [ -z "$skipped" ] && grep -q 'Enter to skip' "$work/install.log" 2>/dev/null; then
-        printf '\r' >&3
-        skipped=1
-    fi
     if [ $((SECONDS - started)) -gt 90 ] || ! kill -0 $terminal 2>/dev/null; then
         cat "$work/install.log"
         fail "no code on the screen after $((SECONDS - started)) s"
@@ -78,7 +76,7 @@ done
 echo "the code shows after $((SECONDS - started)) s"
 # The person closes the window.
 kill $terminal
-exec 3>&-
+touch "$work/closed"
 
 [ "$("$kr" --version)" = "kr $version" ] || fail "it installed $("$kr" --version)"
 program=$(readlink -f "$kr")
