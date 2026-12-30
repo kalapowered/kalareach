@@ -27,7 +27,13 @@ impl Follower {
             {
                 return asked.stream(Stream::new(Box::new(reads), Some(Box::new(writes))));
             }
+            let there = |group| command.is_some_and(|name| stand_in::socket(name, group).exists());
             match whose() {
+                // Windows can't put the plain program in the place of its stand-in, which waits for it
+                // then and has no line any more.
+                Some(group) if !there(group) => {
+                    asked.failed(Error::Gone, "nothing stands in for this program any more");
+                }
                 Some(_) => asked.failed(Error::Failed, "the one in the terminal doesn't answer"),
                 None => asked.failed(Error::Gone, "nothing stands in for this program"),
             }
