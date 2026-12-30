@@ -52,6 +52,8 @@ pub struct Reader {
     pub program: u32,
     /// Its number, which changes with the program in front.
     pub front: u64,
+    /// It is the session's own shell.
+    pub shell: bool,
     /// It has a question up, which the line answers.
     pub asks: bool,
     /// Its last row reads like a question, though no card is up.
@@ -180,7 +182,7 @@ impl Shell {
             let tried = |told| Mail::Tried { id: id.clone(), told };
             let since = Instant::now();
             // Nothing is left of it for what comes after a program that doesn't read it.
-            let mut typing = pin!(cx.offer(reader.program, &bytes, READS_AT_ONCE));
+            let mut typing = pin!(cx.offer(reader, &bytes, READS_AT_ONCE));
             let read = match timeout(SHOWS, &mut typing).await {
                 Ok(read) => read,
                 Err(_) => {
@@ -203,17 +205,9 @@ impl Shell {
     }
 
     /// The program in front has read the line that was offered to it, or has not, or not yet.
-    /// `now`: the program that is in front now, where a command still runs. `shell`: the session's
-    /// own. `secret`: a password is asked for by now.
-    pub fn tried(
-        &mut self,
-        cx: &Cx,
-        id: &str,
-        told: Told,
-        now: Option<Reader>,
-        shell: u32,
-        secret: bool,
-    ) {
+    /// `now`: the program that is in front now, where a command still runs. `secret`: a password is
+    /// asked for by now.
+    pub fn tried(&mut self, cx: &Cx, id: &str, told: Told, now: Option<Reader>, secret: bool) {
         if self.waiting.offered.as_ref().is_none_or(|offered| offered.line.id != id) {
             return;
         }
@@ -227,10 +221,10 @@ impl Shell {
         // It was offered to the shell itself as the command began, and a program has taken the
         // shell's place since: that one may read it.
         if matches!(told, Told::Left)
-            && offered.reader.program == shell
+            && offered.reader.shell
             && !taken_back
             && !secret
-            && let Some(now) = now.filter(|now| now.program != shell && !now.blind)
+            && let Some(now) = now.filter(|now| !now.shell && !now.blind)
         {
             let Reader { asks, may_ask, .. } = offered.reader;
             let reader = Reader { asks, may_ask, ..now };
@@ -253,7 +247,7 @@ impl Shell {
                     cx.put(id.to_owned(), message.row(false, false));
                 }
                 // The shell's line editor may have taken it: its command takes the row.
-                if offered.reader.program == shell {
+                if offered.reader.shell {
                     self.waiting.typed = Some((id.to_owned(), offered.typed.clone()));
                 }
             }

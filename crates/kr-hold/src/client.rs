@@ -138,9 +138,16 @@ impl Conn {
     }
 
     /// The same for a program that reads now: what it leaves alone for this long is taken back.
-    pub fn type_within(&mut self, program: u32, bytes: &[u8], within: Duration) -> io::Result<()> {
+    /// `lines`: only while the terminal keeps typing until a line ends.
+    pub fn type_within(
+        &mut self,
+        program: u32,
+        bytes: &[u8],
+        within: Duration,
+        lines: bool,
+    ) -> io::Result<()> {
         let within = Some(within.as_millis() as u64);
-        let request = Request { program: Some(program), within, ..Request::op(0, "type") };
+        let request = Request { program: Some(program), within, lines, ..Request::op(0, "type") };
         self.request(request, bytes).map(drop)
     }
 

@@ -145,14 +145,16 @@ impl Client {
     }
 
     /// The same for a program that reads now: what it leaves alone for this long is taken back.
+    /// `lines`: only while the terminal keeps typing until a line ends.
     pub async fn type_within(
         &self,
         program: u32,
         bytes: &[u8],
         within: Duration,
+        lines: bool,
     ) -> Result<Typed, Closed> {
         let within = Some(within.as_millis() as u64);
-        self.typed_for(Request { within, ..Request::op(0, "type") }, program, bytes).await
+        self.typed_for(Request { within, lines, ..Request::op(0, "type") }, program, bytes).await
     }
 
     /// The same, and only while the terminal doesn't show what is typed.

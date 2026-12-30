@@ -318,13 +318,13 @@ fn a_program_that_reads_one_line_is_not_left_with_two() {
     std::fs::write(session.folder.join("reads"), script).unwrap();
     let program = in_front(&mut desk, &mut main, "sh ./reads\n");
     let asked = Instant::now();
-    let why = main.type_within(program, b"one\rtwo\r", within).unwrap_err();
+    let why = main.type_within(program, b"one\rtwo\r", within, false).unwrap_err();
     assert_eq!(why.to_string(), "part");
     assert!(asked.elapsed() < Duration::from_millis(1500), "{:?}", asked.elapsed());
     desk.until("got-one.");
     // This waits behind what was typed at the desk, and by then a secret is asked for.
     desk.type_in(2, "old\n");
-    main.type_within(program, b"three\r", within).unwrap_err();
+    main.type_within(program, b"three\r", within, false).unwrap_err();
     desk.until("asks");
     desk.type_in(3, "pw\n");
     desk.until("got-old-pw.");
@@ -341,7 +341,10 @@ fn a_paste_is_not_cut_where_its_reader_pauses() {
     let program = in_front(&mut desk, &mut main, "sh ./pastes\n");
     desk.until("asks");
     let paste = b"\x1b[200~one\rtwo\r\x1b[201~\r";
-    main.type_within(program, paste, Duration::from_millis(300)).unwrap();
+    // Not for a line that waits for whole lines to be read, as it isn't at a shell's prompt.
+    let within = Duration::from_millis(300);
+    main.type_within(program, b"no\r", within, true).unwrap_err();
+    main.type_within(program, paste, Duration::from_millis(300), false).unwrap();
     desk.until("done");
     assert_eq!(std::fs::read(session.folder.join("rest")).unwrap(), &paste[10..]);
 }
@@ -358,15 +361,15 @@ fn what_no_program_reads_now_is_taken_back() {
     std::fs::write(session.folder.join("reads"), script).unwrap();
     let program = in_front(&mut desk, &mut main, "sh ./reads\n");
     let asked = Instant::now();
-    main.type_within(program, b"echo early\r", within).unwrap_err();
+    main.type_within(program, b"echo early\r", within, false).unwrap_err();
     assert!(asked.elapsed() < Duration::from_millis(1500), "{:?}", asked.elapsed());
     desk.until("ready");
-    main.type_within(program, b"now\r", within).unwrap();
+    main.type_within(program, b"now\r", within, false).unwrap();
     desk.type_in(2, "\x04");
     desk.until("next");
     // It reads the first byte at once and the others later, which is no reason to take them back.
     std::thread::sleep(Duration::from_millis(300));
-    main.type_within(program, b"12345678", within).unwrap();
+    main.type_within(program, b"12345678", within, false).unwrap();
     desk.until("done");
     let read = |file: &str| std::fs::read_to_string(session.folder.join(file)).unwrap();
     assert_eq!(

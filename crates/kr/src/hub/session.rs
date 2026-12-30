@@ -560,14 +560,16 @@ impl Cx {
     }
 
     /// Types a line for a program that reads now, and says what came of it. What it leaves alone for
-    /// this long is taken back.
+    /// this long is taken back. The shell may be at its prompt by now, where a line needs its word
+    /// that nothing else stands there, so without a question it gets one only as what it runs would.
     pub async fn offer(
         &self,
-        program: u32,
+        reader: agents::Reader,
         bytes: &[u8],
         within: Duration,
     ) -> Result<hold::Typed, hold::Closed> {
-        self.hold.type_within(program, bytes, within).await
+        let lines = reader.shell && !reader.may_ask;
+        self.hold.type_within(reader.program, bytes, within, lines).await
     }
 
     /// Types the answer to what a program asked, if the terminal takes it now.
@@ -1843,7 +1845,7 @@ impl Task {
                 let secret = self.question.open().is_some()
                     || self.asker().await.is_some_and(|asker| asker.prompt.is_some());
                 if let Front::Shell(shell) = &mut self.shell {
-                    shell.tried(&cx, &id, told, now, self.shell_pid, secret);
+                    shell.tried(&cx, &id, told, now, secret);
                 }
             }
             Mail::ToFront { front, times, act, done } => self.act(front, times, act, done).await,
@@ -2175,8 +2177,8 @@ impl Task {
         let may_ask = asks || question.is_some();
         let sure = asks || question.is_some_and(|asked| !asked.unsure);
         let blind = LOCAL_RELAYS.contains(&name) && !sure;
-        let front = self.number;
-        (program != 0).then_some(agents::Reader { program, front, asks, may_ask, blind })
+        let (front, shell) = (self.number, program == self.shell_pid);
+        (program != 0).then_some(agents::Reader { program, front, shell, asks, may_ask, blind })
     }
 
     /// Types a line that waits, once the shell is at its prompt with nothing in front of it, and

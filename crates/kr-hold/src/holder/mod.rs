@@ -335,7 +335,8 @@ impl Holder {
                 if let Some(program) = request.program {
                     let unshown = request.op == "type_unshown";
                     let within = request.within.map(Duration::from_millis);
-                    let only = Only { program, unshown, within, conn, id: request.id };
+                    let lines = request.lines;
+                    let only = Only { program, unshown, within, lines, conn, id: request.id };
                     state.input_for(only, blob);
                     self.typing.notify_all();
                     // Whoever writes into the terminal answers.
@@ -535,6 +536,20 @@ impl Holder {
         words && self.state().half && self.pty.line_mode()
     }
 
+    /// What the terminal is set to says that these words aren't for what reads there now. `before`:
+    /// what of them is written already.
+    fn refuses(&self, only: &Only, before: &[u8]) -> bool {
+        if only.unshown {
+            return self.pty.shows();
+        }
+        let lines = self.pty.line_mode();
+        // Whoever has the start of a line gets the rest of it.
+        let starts = before.last().is_none_or(|&byte| byte == b'\r');
+        // A line for whatever reads is no answer to a question for a secret.
+        let secret = only.within.is_some() && lines && !self.pty.shows();
+        secret || only.lines && starts && !lines
+    }
+
     /// Types for one program and nobody else: what it leaves unread, a shell behind it would run.
     fn hand(&self, terminal: &mut impl Write, only: &Only, bytes: &[u8]) {
         let since = Instant::now();
@@ -581,10 +596,7 @@ impl Holder {
                 thread::sleep(Duration::from_millis(1));
             } else if rest.is_empty() {
                 break true;
-            } else if only.unshown && self.pty.shows()
-                // A line for whatever reads is no answer to a question for a secret.
-                || only.within.is_some() && self.pty.line_mode() && !self.pty.shows()
-            {
+            } else if self.refuses(only, &bytes[..bytes.len() - rest.len()]) {
                 part = lines;
                 // The start of a long line would become the start of the secret.
                 if rest.len() < bytes.len() && !ends_line(&bytes[..bytes.len() - rest.len()]) {

@@ -99,6 +99,10 @@ pub struct Request {
     /// long as any other.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub within: Option<u64>,
+    /// `type`: only while the terminal keeps typing until a line ends, as it does for what a shell
+    /// runs by itself, but not at its prompt. The reply says "gone" there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lines: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

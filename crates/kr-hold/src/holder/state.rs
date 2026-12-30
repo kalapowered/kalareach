@@ -117,6 +117,8 @@ pub struct Only {
     pub unshown: bool,
     /// How long all of it may lie there unread.
     pub within: Option<Duration>,
+    /// Only while the terminal keeps typing until a line ends.
+    pub lines: bool,
     pub conn: u64,
     pub id: u64,
 }
