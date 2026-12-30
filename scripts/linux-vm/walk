@@ -357,7 +357,8 @@ class Walk:
             took = time.time() - terminal.started
             terminal.close()
             self.said(f"a prompt with kr {name}", took)
-            if took >= 3:
+            # The shell gives up after two seconds, and the way in takes its time as well.
+            if took >= 4:
                 slow.append(f"{took:.1f} s with kr {name}")
         # Before anything fails: the later steps need the real one back.
         self.guest(f"rm -f {kr}; mv ~/kr.kept {kr}")
@@ -730,6 +731,7 @@ class Walk:
                 except (Failed, subprocess.TimeoutExpired) as failure:
                     print(f"FAILED: {failure}", flush=True)
                     failed.append(step.__name__)
+                    self.shot(f"failed-{step.__name__}")
         finally:
             if hasattr(self, "server"):
                 self.server.kill()
