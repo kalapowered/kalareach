@@ -57,11 +57,6 @@ enum News {
         missing: Option<Missing>,
     },
     Catalog(Catalog),
-    Link {
-        port: u16,
-        url: String,
-        up: bool,
-    },
     /// What listened before a command, and what listens now.
     PortsBefore(BTreeSet<u16>),
     Ports(BTreeSet<u16>),
@@ -522,24 +517,15 @@ impl Follow {
                 self.catalog = catalog;
                 self.publish();
             }
-            News::Link { port, url, up } => {
-                let what = What::Link { url, port, title: String::new(), up };
-                self.cx.put(format!("link:{port}"), what);
-            }
             News::PortsBefore(ports) => {
                 self.ports.before(ports);
                 // The command may stay running for as long as what it started.
                 self.ports.command_ran();
             }
             News::Ports(ports) => {
-                for (id, mut what) in self.ports.found(&ports) {
+                for port in self.ports.found(&ports) {
                     // What a command printed may say more than the port.
-                    if let What::Link { url, port, .. } = &mut what
-                        && let Some(known) = self.links.get(port)
-                    {
-                        url.clone_from(known);
-                    }
-                    self.cx.put(id, what);
+                    self.cx.web_app(port, self.links.get(&port).cloned());
                 }
             }
         }
@@ -824,16 +810,11 @@ impl Follow {
 
     fn links(&mut self, text: &str) {
         for (port, url) in items::links(text) {
-            if self.links.len() >= LINKS || self.links.contains_key(&port) {
-                continue;
+            if self.links.len() < LINKS || self.links.contains_key(&port) {
+                // The first address of a port is the one that it says for the person.
+                let first = self.links.entry(port).or_insert(url).clone();
+                self.cx.web_app(port, Some(first));
             }
-            self.links.insert(port, url.clone());
-            let news = self.news.clone();
-            self.tasks.spawn(async move {
-                let listens = tokio::net::TcpStream::connect(("127.0.0.1", port));
-                let up = matches!(timeout(Duration::from_millis(500), listens).await, Ok(Ok(_)));
-                let _ = news.send(News::Link { port, url, up });
-            });
         }
     }
 

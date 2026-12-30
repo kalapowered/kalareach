@@ -2,7 +2,7 @@
 
 //! One command and its output, as the item in the conversation that it becomes.
 
-use super::links::Links;
+use super::links;
 use crate::hub::{Cx, now};
 use crate::term::{Place, Settler};
 use kr_wire::{RunState, What};
@@ -216,22 +216,22 @@ impl Command {
     /// Looks for addresses in what was printed since the last time, shown or not: a server says
     /// where it is once and then goes on. It also reads again about as far back as the preview,
     /// as a server may listen only a while after it has said where.
-    fn search(&mut self, cx: &Cx, links: &Links) {
+    fn search(&mut self, cx: &Cx) {
         if self.fresh == 0 || self.hidden() {
             return;
         }
         let most = std::mem::take(&mut self.fresh) + PREVIEW;
         let from = self.output.raw.len().saturating_sub(most);
-        links.look(cx, &String::from_utf8_lossy(&self.output.raw[from..]));
+        links::look(cx, &String::from_utf8_lossy(&self.output.raw[from..]));
     }
 
-    fn put(&mut self, cx: &Cx, links: &Links) {
-        self.put_at(cx, links, now());
+    fn put(&mut self, cx: &Cx) {
+        self.put_at(cx, now());
     }
 
     /// `at` is when it came to be as it is now said.
-    fn put_at(&mut self, cx: &Cx, links: &Links, at: u64) {
-        self.search(cx, links);
+    fn put_at(&mut self, cx: &Cx, at: u64) {
+        self.search(cx);
         self.unshown = None;
         let (output, more) = match self.hidden() {
             true => (String::new(), false),
@@ -294,12 +294,12 @@ fn lock(command: &Mutex<Command>) -> MutexGuard<'_, Command> {
 }
 
 impl Run {
-    pub fn start(cx: &Cx, links: &Links, mut command: Command) -> Run {
-        command.put(cx, links);
+    pub fn start(cx: &Cx, mut command: Command) -> Run {
+        command.put(cx);
         let shared = Arc::new(Mutex::new(command));
         let changed = Arc::new(Notify::new());
         let (weak, woken) = (Arc::downgrade(&shared), changed.clone());
-        let (cx, links) = (cx.clone(), links.clone());
+        let cx = cx.clone();
         tokio::spawn(async move {
             let arrived = cx.arrived();
             let mut comes = pin!(arrived.notified());
@@ -344,9 +344,9 @@ impl Run {
                 }
                 match command.unshown {
                     Some(at) if looked_at && !command.hidden() => {
-                        command.put_at(&cx, &links, at);
+                        command.put_at(&cx, at);
                     }
-                    _ => command.search(&cx, &links),
+                    _ => command.search(&cx),
                 }
             }
         });
@@ -357,19 +357,19 @@ impl Run {
         lock(&self.shared)
     }
 
-    pub fn asks(&self, cx: &Cx, links: &Links, asks: bool) {
+    pub fn asks(&self, cx: &Cx, asks: bool) {
         let mut command = self.command();
         if std::mem::replace(&mut command.asks, asks) != asks {
-            command.put(cx, links);
+            command.put(cx);
         }
     }
 
     /// True if this is news.
-    pub fn waits(&self, cx: &Cx, links: &Links, waits: bool) -> bool {
+    pub fn waits(&self, cx: &Cx, waits: bool) -> bool {
         let mut command = self.command();
         let news = std::mem::replace(&mut command.waits, waits) != waits;
         if news {
-            command.put(cx, links);
+            command.put(cx);
         }
         news
     }
@@ -382,7 +382,7 @@ impl Run {
         self.command().asks
     }
 
-    pub fn add(&self, cx: &Cx, links: &Links, bytes: &[u8], cols: u16) {
+    pub fn add(&self, cx: &Cx, bytes: &[u8], cols: u16) {
         let mut command = self.command();
         if command.over {
             return;
@@ -390,7 +390,7 @@ impl Run {
         // What a full-screen program draws isn't kept, but an address that it shows still counts.
         if command.output.drawing {
             if !command.hidden() {
-                links.look(cx, &String::from_utf8_lossy(bytes));
+                links::look(cx, &String::from_utf8_lossy(bytes));
             }
             return;
         }
@@ -443,17 +443,17 @@ impl Run {
     }
 
     /// The program in it took the keyboard.
-    pub fn open(&self, cx: &Cx, links: &Links) {
+    pub fn open(&self, cx: &Cx) {
         let mut command = self.command();
         if !std::mem::replace(&mut command.interactive, true) {
-            command.put(cx, links);
+            command.put(cx);
             // So that the preview that this made goes again if nothing more is printed.
             self.changed.notify_one();
         }
     }
 
     /// Ends it and gives back what is kept of it.
-    pub fn end(self, cx: &Cx, links: &Links, exit: Option<i32>) -> (String, Output) {
+    pub fn end(self, cx: &Cx, exit: Option<i32>) -> (String, Output) {
         let mut command = self.command();
         command.state = match exit {
             None | Some(0) => RunState::Good,
@@ -466,7 +466,7 @@ impl Run {
         // Searched once more, also when nothing is new: a server that it left behind may listen
         // by now.
         command.fresh = command.fresh.max(1);
-        command.put(cx, links);
+        command.put(cx);
         self.changed.notify_one();
         (command.id.clone(), command.output.clone())
     }

@@ -81,7 +81,6 @@ pub struct Shell {
     seen: u64,
     /// One of the agents is in front.
     agent: bool,
-    links: links::Links,
     files: files::Files,
     /// By the kind of shell that knows them: the session's own, and others started inside it.
     /// What was saved before the last start of the main process is under the empty name, until a
@@ -103,7 +102,6 @@ struct Stash {
     seen: u64,
     history: VecDeque<String>,
     folders: VecDeque<String>,
-    links: Vec<String>,
     #[serde(default)]
     aliases: Vec<Alias>,
     run: Option<Saved>,
@@ -365,7 +363,7 @@ impl Shell {
     /// The program that runs took the keyboard, so its command waits for the person.
     pub fn open(&mut self, cx: &Cx) {
         if let Some(run) = &self.run {
-            run.open(cx, &self.links);
+            run.open(cx);
         }
     }
 
@@ -384,7 +382,7 @@ impl Shell {
     /// button, as apps show their own only while one works.
     pub fn waits(&mut self, cx: &Cx, waits: bool, alone: bool) {
         if let Some(run) = &self.run
-            && run.waits(cx, &self.links, waits)
+            && run.waits(cx, waits)
             // A program in front that has buttons of its own keeps them.
             && alone
         {
@@ -395,7 +393,7 @@ impl Shell {
     /// A password is asked for, so the running command waits.
     pub fn asks(&mut self, cx: &Cx, asks: bool, alone: bool) {
         if let Some(run) = &self.run {
-            run.asks(cx, &self.links, asks);
+            run.asks(cx, asks);
             // A program in front, such as ssh, keeps its own buttons.
             if alone {
                 cx.commands(self.palette(cx));
@@ -473,7 +471,7 @@ impl Shell {
         if let Some(run) = &self.run
             && !bytes.is_empty()
         {
-            run.add(cx, &self.links, bytes, cols);
+            run.add(cx, bytes, cols);
         }
     }
 
@@ -500,7 +498,7 @@ impl Shell {
             self.told.clone_from(&self.folder);
             command.folder = Some(self.folder.clone());
         }
-        self.run = Some(run::Run::start(cx, &self.links, command));
+        self.run = Some(run::Run::start(cx, command));
         // An agent that is in front before this was read has its own buttons.
         if !self.agent {
             cx.commands(palette::running(false));
@@ -509,7 +507,7 @@ impl Shell {
 
     fn end(&mut self, cx: &Cx, exit: Option<i32>) {
         let Some(run) = self.run.take() else { return };
-        let ended = run.end(cx, &self.links, exit);
+        let ended = run.end(cx, exit);
         if !ended.1.raw.is_empty() {
             self.kept.push_back(ended);
         }
@@ -531,7 +529,7 @@ impl Shell {
         let reads = view.reads_lines() || view.full_screen();
         if let Some(run) = &self.run {
             if reads {
-                run.open(cx, &self.links);
+                run.open(cx);
             }
             if run.command().agent {
                 return;
@@ -760,7 +758,6 @@ impl Shell {
             folder: self.folder.clone(),
             told: self.told.clone(),
             seen: self.seen,
-            links: self.links.addresses(),
             history: self.history.clone(),
             folders: self.folders.clone(),
             aliases: self.own_aliases().cloned().unwrap_or_default(),
@@ -781,7 +778,6 @@ impl Shell {
         self.folder = stash.folder;
         self.told = stash.told;
         self.seen = stash.seen;
-        self.links.restore(cx, &stash.links);
         self.history = stash.history;
         self.folders = stash.folders;
         // Not offered for new sessions: another session may have handed over newer ones since.
@@ -799,7 +795,7 @@ impl Shell {
         command.folder = saved.folder;
         let now = Instant::now();
         command.since = now.checked_sub(Duration::from_millis(saved.ran)).unwrap_or(now);
-        self.run = Some(run::Run::start(cx, &self.links, command));
+        self.run = Some(run::Run::start(cx, command));
     }
 }
 

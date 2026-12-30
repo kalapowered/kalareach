@@ -47,12 +47,33 @@ pub fn parents() -> Vec<(u32, u32)> {
     processes().filter_map(|pid| Some((pid, kr_hold::parent(pid)?))).collect()
 }
 
+/// The TCP ports where somebody listens for this computer's own programs.
+pub fn local_ports() -> BTreeSet<u16> {
+    let tables = tcp_tables();
+    let lines = tables.iter().flat_map(|table| table.lines());
+    lines.filter(|line| is_local(line)).filter_map(listens).map(|(_, port)| port).collect()
+}
+
+fn tcp_tables() -> [String; 2] {
+    // Without IPv6 the second one doesn't exist.
+    ["/proc/net/tcp", "/proc/net/tcp6"].map(|table| fs::read_to_string(table).unwrap_or_default())
+}
+
+/// The address in a line of the kernel's table is the computer's own or stands for all. Its words
+/// are in the order of the processor.
+fn is_local(line: &str) -> bool {
+    let address = line.split_ascii_whitespace().nth(1).and_then(|field| field.split_once(':'));
+    let Some((address, _)) = address else { return false };
+    let mapped = "0000000000000000FFFF0000";
+    let address = address.strip_prefix(mapped).unwrap_or(address);
+    matches!(address, "0100007F" | "00000000000000000000000001000000")
+        || address.bytes().all(|digit| digit == b'0')
+}
+
 /// The TCP ports that the processes of `ours` listen on. Many containers have no `ss` to ask. What
 /// another person's process has open can't be read, so that has none.
 pub fn listening(ours: impl Fn(u32) -> bool) -> BTreeSet<u16> {
-    let read = |table| fs::read_to_string(table).unwrap_or_default();
-    // Without IPv6 the second one doesn't exist.
-    let tables = ["/proc/net/tcp", "/proc/net/tcp6"].map(read);
+    let tables = tcp_tables();
     let ports: HashMap<&str, u16> =
         tables.iter().flat_map(|table| table.lines()).filter_map(listens).collect();
     if ports.is_empty() {
@@ -223,7 +244,7 @@ fn host_name() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{listening, listens, missing, parents};
+    use super::{is_local, listening, listens, missing, parents};
     use std::net::{TcpListener, TcpStream};
 
     #[test]
@@ -261,7 +282,9 @@ mod tests {
             let line = |state: &str| format!("   0: {addresses} {state} {rest}");
             assert_eq!(listens(&line("0A")), Some(("48213", 8080)));
             assert_eq!(listens(&line("01")), None);
+            assert!(is_local(&line("0A")));
         }
+        assert!(!is_local(&format!("   0: 0501A8C0:1F90 00000000:0000 0A {rest}")), "192.168.1.5");
     }
 
     #[test]

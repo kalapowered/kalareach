@@ -340,6 +340,11 @@ impl Talk {
         })
     }
 
+    /// The cards of web apps, the newest first.
+    pub fn web_apps(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().rev().filter(|item| matches!(item.what, What::Link { .. }))
+    }
+
     /// The first words of the last message that was sent.
     pub fn last_said(&self) -> Option<&str> {
         self.items.iter().rev().find_map(|item| match &item.what {

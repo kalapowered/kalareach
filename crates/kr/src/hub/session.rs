@@ -15,7 +15,6 @@ use crate::hold::{self, Client, Desk, News};
 use crate::paths;
 use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
-use crate::web;
 use kr_hold::holder::{WINDOW_DUE, stops};
 use kr_vt::names_secret;
 use kr_wire::{
@@ -187,8 +186,8 @@ impl HookReply {
 /// What the module for the program in front can do to its session.
 #[derive(Clone)]
 pub struct Cx {
-    hub: Arc<Hub>,
-    session: String,
+    pub(super) hub: Arc<Hub>,
+    pub(super) session: String,
     hold: Client,
     /// The program in front that what is typed now is meant for. None for the shell.
     to: Option<u32>,
@@ -322,24 +321,9 @@ impl Cx {
     }
 
     /// The same for something that happened at another time than now.
-    pub fn put_at(&self, id: impl Into<String>, mut what: What, at: u64) {
-        let id = id.into();
-        // The card of a web app is named after its page, whoever found it.
-        let mut listens = None;
-        if let What::Link { port, title, up, .. } = &mut what {
-            *title = self.hub.link_title(&self.session, &id).unwrap_or_else(|| "Web app".into());
-            listens = up.then_some(*port);
-        }
-        self.hub
-            .put(&self.session, Item { id: id.clone(), rev: 0, place: 0, at, what, from: None });
-        if let Some(port) = listens {
-            let (hub, session) = (self.hub.clone(), self.session.clone());
-            tokio::spawn(async move {
-                if let Some(title) = web::page_title(port).await {
-                    hub.name_link(&session, &id, title);
-                }
-            });
-        }
+    pub fn put_at(&self, id: impl Into<String>, what: What, at: u64) {
+        let item = Item { id: id.into(), rev: 0, place: 0, at, what, from: None };
+        self.hub.put(&self.session, item);
     }
 
     /// The text and id of each message of the conversation whose id starts so.

@@ -13,7 +13,7 @@ use super::turns::Turns;
 use crate::agents::codex::sock::{self, Stream};
 use crate::agents::looks::Looks;
 use crate::agents::made;
-use crate::agents::shell::links::Links;
+use crate::agents::shell::links;
 use crate::agents::terminal_card::TerminalCard;
 use crate::hub::{Cx, now, older_elsewhere};
 use kr_wire::What;
@@ -119,7 +119,6 @@ struct Follow {
     catalog: Catalog,
     /// When to read the catalog again.
     stale: Option<Instant>,
-    links: Links,
     /// The task that reads the event stream.
     listening: Option<AbortHandle>,
     tasks: JoinSet<()>,
@@ -159,7 +158,6 @@ pub async fn follow(
         loads: 0,
         catalog: Catalog::default(),
         stale: None,
-        links: Links::default(),
         listening: None,
         tasks: JoinSet::new(),
         news,
@@ -781,7 +779,7 @@ impl Follow {
                         turn.reply.push_str(text);
                         turn.reply.push('\n');
                     }
-                    self.links.look(&self.cx, text);
+                    links::look(&self.cx, text);
                     self.cx.put(id, What::Wrote { text: text.to_owned(), writing: false });
                 }
             }
@@ -961,7 +959,7 @@ impl Follow {
 
     /// More output from a command that runs.
     fn output(&mut self, id: &str, output: &str) {
-        self.links.look(&self.cx, output);
+        links::look(&self.cx, output);
         let content = json!([{ "type": "text", "text": output }]);
         self.show(id, "running", &content, &Value::Null);
     }
@@ -978,7 +976,7 @@ impl Follow {
         {
             name_files(turn, &call.name, &call.input, &call.metadata, call.began);
         }
-        self.links.look(&self.cx, &items::words(&data["content"]));
+        links::look(&self.cx, &items::words(&data["content"]));
         self.show(id, status, &data["content"], &data["error"]);
         self.calls.remove(id);
     }

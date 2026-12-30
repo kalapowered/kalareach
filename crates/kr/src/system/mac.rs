@@ -24,6 +24,30 @@ pub fn members(group: u32) -> Vec<u32> {
     pids[..count].iter().filter(|pid| **pid > 0).map(|pid| *pid as u32).collect()
 }
 
+/// Every TCP port that is listened on: the process that does it, and whether it does for this
+/// computer's own programs.
+pub fn listeners() -> Vec<(u32, bool, u16)> {
+    let mut lsof = Command::new("/usr/sbin/lsof");
+    // It gives up a file system that doesn't answer after two seconds.
+    lsof.args(["-nP", "-S", "2", "-a", "-iTCP", "-sTCP:LISTEN", "-Fn"]);
+    let list = lsof.stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let list = list.map(|list| list.stdout).unwrap_or_default();
+    // One field a line: "p123" for a process, "n127.0.0.1:8765" for what it listens on.
+    let mut all = Vec::new();
+    let mut of = None;
+    for line in String::from_utf8_lossy(&list).lines() {
+        if let Some(number) = line.strip_prefix('p') {
+            of = number.parse().ok();
+        } else if let Some((address, port)) =
+            line.strip_prefix('n').and_then(|n| n.rsplit_once(':'))
+            && let (Some(of), Ok(port)) = (of, port.parse())
+        {
+            all.push((of, matches!(address, "*" | "127.0.0.1" | "[::1]"), port));
+        }
+    }
+    all
+}
+
 /// Every process of a group.
 pub fn all(group: u32) -> Vec<u32> {
     members(group)

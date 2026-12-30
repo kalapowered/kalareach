@@ -240,8 +240,10 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         unused,
         taken_over: !newcomer,
         agent: pending.agent.or_else(|| entry.and_then(|entry| entry.agent)),
+        web_apps: Default::default(),
     });
     let cx = Cx::new(hub.clone(), id.to_owned(), client);
+    cx.take_over_web_apps();
     if let Some(note) = pending.note {
         cx.put("restarted", What::Note { text: note, bad: false });
     }

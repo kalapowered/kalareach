@@ -34,9 +34,9 @@ pub use awake::{Awake, keep_awake, on_battery_now};
 pub use env::environment;
 pub use folders::{aside, ask_for_folders, why_no_folder};
 #[cfg(target_os = "linux")]
-pub use linux::{listening, name_process, new_groups, parents};
+pub use linux::{listening, local_ports, name_process, new_groups, parents};
 #[cfg(target_os = "macos")]
-pub use mac::{in_front, name_window, rename, window_name};
+pub use mac::{in_front, listeners, name_window, rename, window_name};
 pub use names::{
     pager as is_pager, picker as is_picker, plain as plain_name, shell as is_shell, shows_another,
 };
@@ -199,6 +199,12 @@ pub fn lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::options().create(true).truncate(false).read(true).write(true).open(path)
 }
 
+/// The TCP ports where somebody listens for this computer's own programs.
+#[cfg(not(target_os = "linux"))]
+pub fn local_ports() -> std::collections::BTreeSet<u16> {
+    listeners().into_iter().filter(|&(_, local, _)| local).map(|(.., port)| port).collect()
+}
+
 /// Changes with every start of the computer.
 pub fn boot_id() -> String {
     #[cfg(target_os = "macos")]
@@ -207,4 +213,24 @@ pub fn boot_id() -> String {
     return linux::boot_id();
     #[cfg(windows)]
     return windows::boot_id();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    #[test]
+    fn sees_who_listens_without_a_connection() {
+        for address in ["127.0.0.1", "0.0.0.0", "::1", "::"] {
+            // A machine may have no IPv6.
+            let socket = match TcpListener::bind((address, 0)) {
+                Err(_) if address.contains(':') => continue,
+                socket => socket.expect("a port"),
+            };
+            let port = socket.local_addr().expect("an address").port();
+            assert!(super::local_ports().contains(&port), "{address}");
+            drop(socket);
+            assert!(!super::local_ports().contains(&port), "{address} is closed");
+        }
+    }
 }

@@ -35,10 +35,6 @@ impl Follow {
                     self.cx.put(entry.id, entry.what);
                 }
             }
-            // What it started goes with it.
-            for (id, what) in self.links.found(&Default::default()) {
-                self.cx.put(id, what);
-            }
             self.card.withdraw();
             self.yes_no = None;
             self.watch_sign_in(&[]);

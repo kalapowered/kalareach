@@ -1,146 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! Web apps on this machine: an address with a port in the output, while something listens there.
+//! Web apps on this machine: an address with a port in the output.
 
 use crate::hub::Cx;
-use kr_wire::What;
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
-use tokio::net::TcpStream;
-use tokio::time::{sleep, timeout};
 
-/// The ports that one session watches at most.
-const MOST: usize = 8;
 /// A longer address isn't one that a person opens.
 const LONGEST: usize = 2048;
-/// How often a port is looked at while a phone looks at the session, and otherwise.
-const SEEN: Duration = Duration::from_secs(2);
-const UNSEEN: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Default)]
-pub struct Links {
-    watched: Arc<Mutex<Watched>>,
-}
-
-#[derive(Default)]
-struct Watched {
-    ports: BTreeMap<u16, Site>,
-    /// Numbers the watchers, so that one whose port was given up knows.
-    started: u64,
-}
-
-struct Site {
-    url: String,
-    up: bool,
-    watcher: u64,
-}
-
-fn lock(watched: &Mutex<Watched>) -> MutexGuard<'_, Watched> {
-    watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-impl Links {
-    /// Adds the addresses in the text, styled or not.
-    pub fn look(&self, cx: &Cx, text: &str) {
-        for (url, port) in find(text) {
-            self.add(cx, url, port, false);
-        }
+/// Tells of the addresses in the text, styled or not: the last one of each port.
+pub fn look(cx: &Cx, text: &str) {
+    let last: BTreeMap<_, _> = find(text).into_iter().map(|(url, port)| (port, url)).collect();
+    for (port, url) in last {
+        cx.web_app(port, Some(url));
     }
-
-    /// Watches again what an earlier main process watched and has put in the conversation.
-    pub fn restore(&self, cx: &Cx, addresses: &[String]) {
-        for (url, port) in addresses.iter().flat_map(|address| find(address)) {
-            self.add(cx, url, port, true);
-        }
-    }
-
-    pub fn addresses(&self) -> Vec<String> {
-        lock(&self.watched).ports.values().map(|site| site.url.clone()).collect()
-    }
-
-    fn add(&self, cx: &Cx, url: String, port: u16, known: bool) {
-        let mut watched = lock(&self.watched);
-        if let Some(site) = watched.ports.get_mut(&port) {
-            // The watcher says the new address.
-            site.url = url;
-            return;
-        }
-        if watched.ports.len() >= MOST {
-            // The place of one that is down is free for a new one.
-            let down = watched.ports.iter().find(|(_, site)| !site.up).map(|(port, _)| *port);
-            let Some(down) = down else { return };
-            watched.ports.remove(&down);
-        }
-        watched.started += 1;
-        let watcher = watched.started;
-        watched.ports.insert(port, Site { url, up: false, watcher });
-        tokio::spawn(watch(cx.clone(), self.watched.clone(), port, watcher, known));
-    }
-}
-
-async fn watch(cx: Cx, watched: Arc<Mutex<Watched>>, port: u16, watcher: u64, known: bool) {
-    // A server may print its address a moment before it listens.
-    let mut up = listens(port).await;
-    for _ in 0..10 {
-        if up || known {
-            break;
-        }
-        sleep(Duration::from_millis(500)).await;
-        up = listens(port).await;
-    }
-    let mut said = None;
-    let arrived = cx.arrived();
-    loop {
-        let url = {
-            let mut watched = lock(&watched);
-            let Some(site) = watched.ports.get_mut(&port).filter(|site| site.watcher == watcher)
-            else {
-                return;
-            };
-            site.up = up;
-            let url = site.url.clone();
-            // Nothing ever listened here.
-            if !up && !known && said.is_none() {
-                watched.ports.remove(&port);
-                return;
-            }
-            url
-        };
-        if said.as_ref() != Some(&(url.clone(), up)) {
-            said = Some((url.clone(), up));
-            let link = What::Link { url, port, title: String::new(), up };
-            cx.put(format!("link-{port}"), link);
-        }
-        // Made before the look, so that a phone that comes in between is not missed.
-        let comes = arrived.notified();
-        if cx.looked_at() {
-            sleep(SEEN).await;
-        } else {
-            // A phone that comes is told what is so now, not what was so a minute ago.
-            tokio::select! {
-                () = sleep(UNSEEN) => {}
-                () = comes => {}
-            }
-        }
-        if cx.info().is_none() {
-            return;
-        }
-        up = listens(port).await;
-    }
-}
-
-async fn listens(port: u16) -> bool {
-    for address in
-        [SocketAddr::from((Ipv4Addr::LOCALHOST, port)), (Ipv6Addr::LOCALHOST, port).into()]
-    {
-        let connect = timeout(Duration::from_millis(300), TcpStream::connect(address));
-        if matches!(connect.await, Ok(Ok(_))) {
-            return true;
-        }
-    }
-    false
 }
 
 /// The addresses of this machine with a port: what to open, and the port.

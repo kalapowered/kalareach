@@ -1719,6 +1719,58 @@ fn an_answer_stands_below_its_message_however_quick_it_is() {
     assert_eq!(texts(), all);
 }
 
+/// A server that Claude Code started can go on without it. Its card says what is so on the port.
+#[test]
+fn the_card_of_a_web_app_stays_open_for_as_long_as_something_listens() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let server = "import os, signal, socket, sys\nsignal.alarm(90)\n\
+        listener = socket.create_server(('127.0.0.1', int(sys.argv[1])))\n\
+        open('server', 'w').write(str(os.getpid()))\n\
+        while True:\n    \
+            listener.accept()[0].close()\n    \
+            open('connections', 'a').write('.')\n";
+    let script = format!("read -r line\npython3 web.py {port} &\nread -r line\n:");
+    let (claude, main) = StandIn::run("web-app", &script, &[]);
+    let (home, work) = (&claude.home, PathBuf::from(claude.home.work()));
+    std::fs::write(work.join("web.py"), server).unwrap();
+    let says = |up: bool| {
+        let ours = |item: &Value| item["what"]["port"] == port && item["what"]["up"] == up;
+        claude.shown().iter().filter(|item| item["what"]["port"] == port).count() == 1
+            && claude.shown().iter().any(ours)
+    };
+    let command = |name: &str| {
+        claude.hook(json!({ "hook_event_name": name, "tool_name": "Bash", "tool_use_id": "t1",
+                            "tool_input": { "command": "python3 web.py &" } }));
+    };
+    command("PreToolUse");
+    // The ports before the command are looked up.
+    std::thread::sleep(Duration::from_secs(3));
+    home.type_into(&claude.id, "start\r");
+    until("it listens", || work.join("server").exists());
+    command("PostToolUse");
+    until("its card is open", || says(true));
+
+    home.type_into(&claude.id, "leave\r");
+    until("Claude Code is gone", || status(home)[0]["session"]["app"] == "shell");
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(says(true), "{:?}", claude.shown());
+    // From here on it is looked at without a connection, which a server may write down.
+    let connections = || std::fs::read_to_string(work.join("connections")).unwrap();
+    let before = connections();
+    main.stop();
+    let main = Main::start(home);
+    until("the session is back", || !status(home).is_empty());
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(says(true), "{:?}", claude.shown());
+    assert_eq!(connections(), before);
+
+    main.stop();
+    let pid = std::fs::read_to_string(work.join("server")).unwrap();
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    let _main = Main::start(home);
+    until("its card says that it stopped", || says(false));
+}
+
 /// The transcript can have a short reply before its hook has told of it. The next one with the same
 /// words is another.
 #[test]

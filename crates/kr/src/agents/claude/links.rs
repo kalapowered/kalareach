@@ -4,16 +4,14 @@
 //! its shell, and didn't before.
 
 use crate::system;
-use kr_wire::What;
 use std::collections::BTreeSet;
 #[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// How long after a command it looks for a new port, and how often it looks at the ones it has.
+/// How long after a command it looks for a new port, and how often.
 const AFTER_COMMAND: Duration = Duration::from_secs(20);
-const SOON: Duration = Duration::from_secs(2);
-const LATER: Duration = Duration::from_secs(5);
+const EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct Links {
@@ -21,7 +19,6 @@ pub struct Links {
     before: BTreeSet<u16>,
     /// Until when the ports of a command are wanted, and whether that command has run.
     watch: Option<(Instant, bool)>,
-    up: BTreeSet<u16>,
     looked: Option<Instant>,
     looking: bool,
 }
@@ -51,12 +48,9 @@ impl Links {
         if self.watch.is_some_and(|(until, _)| Instant::now() > until) {
             self.watch = None;
         }
-        let every = match (&self.watch, self.up.is_empty()) {
-            (Some(_), _) => SOON,
-            (None, false) => LATER,
-            (None, true) => return false,
-        };
-        let due = !self.looking && self.looked.is_none_or(|at| at.elapsed() >= every);
+        let due = self.watch.is_some()
+            && !self.looking
+            && self.looked.is_none_or(|at| at.elapsed() >= EVERY);
         self.looking |= due;
         due
     }
@@ -67,31 +61,13 @@ impl Links {
         self.looking = false;
     }
 
-    /// The items that change with the ports of this moment.
-    pub fn found(&mut self, ports: &BTreeSet<u16>) -> Vec<(String, What)> {
+    /// Which of the ports of this moment are the command's doing.
+    pub fn found(&mut self, ports: &BTreeSet<u16>) -> Vec<u16> {
         self.looking = false;
         self.looked = Some(Instant::now());
-        let item = |port: u16, up: bool| {
-            let url = format!("http://localhost:{port}");
-            (format!("link:{port}"), What::Link { url, port, title: String::new(), up })
-        };
-        let mut out = Vec::new();
-        self.up.retain(|&port| {
-            let still = ports.contains(&port);
-            if !still {
-                out.push(item(port, false));
-            }
-            still
-        });
         // Before the command has run, what is new isn't its doing.
-        if self.watch.is_some_and(|(_, ran)| ran) {
-            for &port in ports.difference(&self.before) {
-                if self.up.insert(port) {
-                    out.push(item(port, true));
-                }
-            }
-        }
-        out
+        let ran = self.watch.is_some_and(|(_, ran)| ran);
+        ports.difference(&self.before).copied().filter(|_| ran).collect()
     }
 }
 
@@ -120,34 +96,7 @@ fn ports(ours: impl Fn(u32) -> bool) -> BTreeSet<u16> {
 
 #[cfg(not(target_os = "linux"))]
 fn ports(ours: impl Fn(u32) -> bool) -> BTreeSet<u16> {
-    listeners().into_iter().filter(|&(of, _)| ours(of)).map(|(_, port)| port).collect()
-}
-
-/// Every TCP port that is listened on, with the process that does it.
-#[cfg(target_os = "macos")]
-fn listeners() -> Vec<(u32, u16)> {
-    // One field a line: "p123" for a process, "n127.0.0.1:8765" for what it listens on.
-    let list = output("/usr/sbin/lsof", &["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fn"]);
-    let mut all = Vec::new();
-    let mut of = None;
-    for line in list.lines() {
-        if let Some(number) = line.strip_prefix('p') {
-            of = number.parse().ok();
-        } else if let Some(address) = line.strip_prefix('n') {
-            all.extend(of.zip(port_of(address)));
-        }
-    }
-    all
-}
-
-#[cfg(windows)]
-fn listeners() -> Vec<(u32, u16)> {
-    system::listeners()
-}
-
-#[cfg(target_os = "macos")]
-fn port_of(address: &str) -> Option<u16> {
-    address.rsplit_once(':')?.1.parse().ok()
+    system::listeners().into_iter().filter(|&(of, ..)| ours(of)).map(|(.., port)| port).collect()
 }
 
 fn below(pid: u32) -> BTreeSet<u32> {

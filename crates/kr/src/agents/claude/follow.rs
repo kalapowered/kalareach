@@ -50,8 +50,7 @@ const WRITES: u64 = 600_000;
 /// It looks that often for this long after anything came: output, a hook or a phone. Then it rests,
 /// so that a laptop on battery doesn't notice a Claude Code that waits.
 const BUSY: Duration = Duration::from_secs(3);
-// A little over `links::LATER`, so that each look at rest finds the ports due.
-const REST: Duration = Duration::from_millis(5100);
+const REST: Duration = Duration::from_secs(5);
 /// A Claude Code that has just started is timed: it may wait for a key, or never say anything.
 const SETTLING: Duration = Duration::from_secs(20);
 /// A mode that stayed this long was chosen. Shift+Tab goes through others on its way round.
@@ -623,8 +622,8 @@ impl Follow {
             }
             Msg::PortsBefore(ports) => self.links.before(ports),
             Msg::Ports(ports) => {
-                for (id, what) in self.links.found(&ports) {
-                    self.cx.put(id, what);
+                for port in self.links.found(&ports) {
+                    self.cx.web_app(port, None);
                 }
             }
         }

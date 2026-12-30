@@ -30,6 +30,7 @@ mod stash;
 mod talk;
 mod waits;
 mod watch;
+mod web_apps;
 
 pub use asks::{AskTicket, Reply, Tap};
 pub use lock::{elsewhere, folders, runs};
@@ -222,6 +223,7 @@ struct Live {
     taken_over: bool,
     /// What opens its agent's conversation again after a reboot.
     agent: Option<list::Agent>,
+    web_apps: web_apps::WebApps,
 }
 
 impl Live {
@@ -1087,28 +1089,6 @@ impl Hub {
         self.send(event);
     }
 
-    /// What the card of a web app is called now.
-    fn link_title(&self, session: &str, id: &str) -> Option<String> {
-        let state = self.state();
-        match &state.sessions.get(session)?.talk.item(id)?.what {
-            What::Link { title, .. } => Some(title.clone()),
-            _ => None,
-        }
-    }
-
-    fn name_link(&self, session: &str, id: &str, name: String) {
-        let Some(mut item) = self.live(session, |live| live.talk.item(id).cloned()).flatten()
-        else {
-            return;
-        };
-        if let What::Link { title, .. } = &mut item.what
-            && *title != name
-        {
-            *title = name;
-            self.put(session, item);
-        }
-    }
-
     /// Reads or changes a conversation, and tells the phones what became of it.
     fn talk<T>(
         &self,
@@ -1218,6 +1198,7 @@ impl Hub {
             restored: false,
             taken_over: false,
             agent: None,
+            web_apps: Default::default(),
             info,
         });
     }
@@ -1325,9 +1306,8 @@ mod tests {
         shown
     }
 
-    #[test]
-    fn a_screen_that_the_phones_dropped_is_sent_again() {
-        let hub = Hub::new(Machine {
+    pub(super) fn machine() -> Machine {
+        Machine {
             id: "m".into(),
             name: "Studio Mac".into(),
             os: Os::Mac,
@@ -1337,8 +1317,11 @@ mod tests {
             can_show_windows: true,
             updating: false,
             settings: Default::default(),
-        });
-        let info = Session {
+        }
+    }
+
+    pub(super) fn nano() -> Session {
+        Session {
             id: "s".into(),
             title: "nano".into(),
             app: Some("nano".into()),
@@ -1356,9 +1339,14 @@ mod tests {
             detail: String::new(),
             password: None,
             takes_files: false,
-        };
+        }
+    }
+
+    #[test]
+    fn a_screen_that_the_phones_dropped_is_sent_again() {
+        let hub = Hub::new(machine());
         let (_, mut events) = hub.watch();
-        hub.typed_at_desk(info, 0);
+        hub.typed_at_desk(nano(), 0);
         let screen = ScreenText { rows: vec!["third".into()], ..ScreenText::default() };
         // nano draws just as its command starts, before the session counts as its screen again.
         hub.kind("s", SessionKind::Shell);
