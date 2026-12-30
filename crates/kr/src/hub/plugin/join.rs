@@ -46,6 +46,8 @@ impl Follower {
                     asked.failed(Error::Gone, "nothing stands in for this program any more");
                 }
                 Some(_) => asked.failed(Error::Failed, "the one in the terminal doesn't answer"),
+                // Its follower hears of the end by itself, and no plain program runs.
+                None if !system::alive(pid) => asked.failed(Error::Failed, "it has ended"),
                 None => asked.failed(Error::Gone, "nothing stands in for this program"),
             }
         });
