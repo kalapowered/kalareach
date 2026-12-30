@@ -181,26 +181,10 @@ fn short(means: &str, most: usize) -> String {
 /// Whether this line starts an agent: the agent itself, a program named after it that runs it,
 /// like `claude-wrapper`, or another alias that does.
 fn starts_agent(line: &[String], all: &HashMap<&str, &[String]>, depth: u32) -> bool {
-    let mut skip = false;
-    let program = line.iter().find(|word| {
-        // `env -u NAME` and the like, and settings in front of the command.
-        if std::mem::take(&mut skip) {
-            return false;
-        }
-        skip = *word == "-u" || *word == "--unset";
-        !(matches!(word.as_str(), "env" | "npx" | "bunx" | "nice" | "nohup")
-            || word.starts_with('-')
-            || word.contains('='))
-    });
-    let Some(program) = program else { return false };
+    let Some(program) = plugins::led(line).first() else { return false };
     let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
-    let name = name.trim_end_matches(".exe").trim_end_matches(".cmd");
-    if plugins::for_command(name).is_some_and(|app| app.program.agent)
-        || ["claude", "codex", "opencode", "gemini", "aider"].iter().any(|at| name.contains(at))
-    {
-        return true;
-    }
-    depth < 3 && all.get(name).is_some_and(|line| starts_agent(line, all, depth + 1))
+    plugins::named_after_agent(name)
+        || depth < 3 && all.get(name).is_some_and(|line| starts_agent(line, all, depth + 1))
 }
 
 #[cfg(test)]

@@ -106,6 +106,18 @@ fn with_args(what: Does, name: &str, args: &[String]) -> bool {
     }
 }
 
+/// An agent, or a program that has the name of one in its own: `claude-wrapper`, `codex.cmd`.
+pub fn named_after_agent(name: &str) -> bool {
+    let named = |command: &String| {
+        name.match_indices(command.as_str()).any(|(at, command)| {
+            let before = name[..at].chars().next_back();
+            let after = name[at + command.len()..].chars().next();
+            before.into_iter().chain(after).all(|c| !c.is_alphanumeric())
+        })
+    };
+    all().iter().any(|one| one.program.agent && one.program.commands.iter().any(named))
+}
+
 /// Past `sudo`, `env -u NAME` and whatever else only starts another program: the words of the
 /// command that runs in the end, with its program first.
 pub fn led(words: &[String]) -> &[String] {
