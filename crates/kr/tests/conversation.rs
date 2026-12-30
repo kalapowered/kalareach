@@ -11,13 +11,15 @@
 mod machine;
 mod plugin;
 mod port;
+mod scripts;
 
 use kr_core::*;
 use kr_wire::{
     Answer, AskOver, AskWhat, Item, RunState, ScreenText, Session, SessionKind, SessionState,
     TermSize, What, When,
 };
-use machine::{Machine, SOON, script};
+use machine::{Machine, SOON};
+use scripts::script;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

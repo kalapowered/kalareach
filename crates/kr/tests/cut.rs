@@ -16,10 +16,12 @@
 #![cfg(target_os = "linux")]
 
 mod machine;
+mod scripts;
 
 use kr_core::*;
 use kr_wire::{Answer, Item, TermSize, What, When};
-use machine::{Machine, read, script, write};
+use machine::{Machine, read, write};
+use scripts::script;
 use serde_json::json;
 use std::collections::HashMap;
 use std::process::Command;
