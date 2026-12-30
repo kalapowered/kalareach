@@ -2318,11 +2318,11 @@ fn what_waited_for_a_claude_code_that_has_ended_is_held() {
     claude.home.type_into(&claude.id, "./claude script\r");
     std::thread::sleep(Duration::from_secs(1));
     let _main = Main::start(&claude.home);
-    until("it is held", || {
-        let shown = claude.shown();
-        let row = shown.iter().find(|item| item["what"]["text"] == "and the docs");
-        row.is_some_and(|row| row["what"]["held"] == true)
-    });
+    let note = "This message may not have arrived. Look before you send it again.";
+    claude.until_shown("a note", note);
+    let shown = claude.shown();
+    let row = shown.iter().find(|item| item["what"]["text"] == "and the docs").unwrap();
+    assert_eq!((&row["what"]["queued"], &row["what"]["held"]), (&json!(false), &json!(false)));
 }
 
 /// It is only suspended meanwhile. What it took is still in it, so nobody is asked to send that
