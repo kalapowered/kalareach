@@ -72,7 +72,11 @@ pub struct Fake {
 impl Fake {
     pub async fn start() -> Arc<Fake> {
         kr_net::testing::local();
-        let key = SecretKey::generate();
+        Fake::start_as(SecretKey::generate()).await
+    }
+
+    /// The machine with this key, as when its main process starts again.
+    pub async fn start_as(key: SecretKey) -> Arc<Fake> {
         let endpoint =
             kr_net::endpoint(key.clone(), &[ALPN, PAIR_ALPN]).await.expect("an endpoint");
         endpoint.online().await;
@@ -107,6 +111,12 @@ impl Fake {
         let code = offer.code().link();
         *self.offer.lock().unwrap() = Some(offer);
         code
+    }
+
+    /// What a machine still knows after it started again: its phones.
+    pub fn remembers(&self, before: &Fake) {
+        let phones = before.state.lock().unwrap().phones.clone();
+        self.state.lock().unwrap().phones = phones;
     }
 
     pub fn done<R>(&self, look: impl FnOnce(&Done) -> R) -> R {

@@ -6,6 +6,7 @@
 mod machine;
 
 use kr_core::*;
+use kr_net::iroh::SecretKey;
 use kr_wire::push::{Note, NoteWhat, SEAL_AAD, SEAL_VERSION};
 use kr_wire::{Answer, Item, ScreenText, Session, TermSize, What, When};
 use machine::{Fake, SESSION, page};
@@ -805,6 +806,28 @@ async fn a_phone_that_wakes_up_is_back_within_two_seconds() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_computer_whose_main_process_was_killed_is_back_within_ten_seconds() {
+    kr_net::testing::local();
+    let key = SecretKey::generate();
+    // All that it runs on goes at once, and nobody hears a goodbye.
+    let life = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
+    let fake = life.spawn(Fake::start_as(key.clone())).await.expect("started");
+    let phone = paired("killed", &fake).await;
+    phone.say(&fake, "before");
+    wait("delivered", || fake.done(|d| d.said == ["before"])).await;
+    life.shutdown_background();
+    let killed = Instant::now();
+    let again = Fake::start_as(key).await;
+    again.remembers(&fake);
+    let fake = again;
+    // Nobody types anything: the phone finds out by itself.
+    wait("the phone", || fake.connections() == 1).await;
+    assert!(killed.elapsed() < Duration::from_secs(10), "took {:?}", killed.elapsed());
+    phone.say(&fake, "after");
+    wait("delivered", || fake.done(|d| d.said == ["after"])).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_computer_that_is_off_does_not_move_the_connection_to_the_other() {
     let (one, other) = (Fake::start().await, Fake::start().await);
     let phone = paired("two", &one).await;
@@ -980,7 +1003,7 @@ async fn an_answer_does_not_wait_for_another_that_cannot_get_through() {
         cut_ok: false,
     };
     // A button for a computer that is off, and then one for this computer.
-    let off = kr_net::iroh::SecretKey::generate().public().to_string();
+    let off = SecretKey::generate().public().to_string();
     let (keys, other) = (phone.keep.clone(), note(&off));
     let waiting = tokio::spawn(answer_from_push(other, Answer::Deny { say: None }, 8, keys));
     tokio::time::sleep(Duration::from_millis(200)).await;

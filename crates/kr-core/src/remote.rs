@@ -122,6 +122,14 @@ enum Told {
     Kept,
 }
 
+/// A ping that has to be answered by then, or another connection is dialled beside this one.
+struct Doubt {
+    ping: u64,
+    by: Instant,
+    /// The network changed, so the endpoint may be no good any more either.
+    moved: bool,
+}
+
 struct Line {
     /// The one that the connection is on, kept open while the connection is used.
     endpoint: Arc<Bound>,
@@ -313,9 +321,8 @@ impl Actor {
         let (carrier, relay) = (endpoint.clone(), connection.clone());
         let gone = kr_net::lost_relay(&carrier, &relay);
         tokio::pin!(gone);
-        // Set from a change of the network until this connection replies: the ping that asked for
-        // a reply, and when to dial another beside it.
-        let mut moving: Option<(u64, Instant)> = None;
+        // Set from a change of the network, or a silence, until this connection replies.
+        let mut doubt: Option<Doubt> = None;
         let mut beside: Option<Pin<Box<_>>> = None;
         // What this one says of the machine while another is dialled. The new welcome has it all,
         // and would undo what is newer than it, so this is only taken up if the dial fails.
@@ -325,9 +332,9 @@ impl Actor {
         renewals.mark_changed();
         // And the network may have changed.
         if dialled < self.changed {
-            let id = self.calls.add(Waiting::new(Call::Ping, None, Done::Nothing));
-            moving = Some((id, Instant::now() + grace(&connection)));
-            if !self.write(&mut to, id).await {
+            let (ping, sent) = self.ping(&mut to).await;
+            doubt = Some(Doubt { ping, by: Instant::now() + grace(&connection), moved: true });
+            if !sent {
                 end = Some(End::Lost);
             }
         }
@@ -364,10 +371,10 @@ impl Actor {
                         (heard, arrived) = (Instant::now(), 0);
                         asked = None;
                         // A reply to something sent since the change: it goes both ways.
-                        if let (Some((ping, _)), Event::Reply { id, .. }) = (moving, &event)
-                            && *id >= ping
+                        if let (Some(doubted), Event::Reply { id, .. }) = (&doubt, &event)
+                            && *id >= doubted.ping
                         {
-                            moving = None;
+                            doubt = None;
                             // It stays, unless its endpoint has given way to another.
                             if endpoint.number() == *renewals.borrow() {
                                 beside = None;
@@ -401,12 +408,12 @@ impl Actor {
                         Some(Tell::Hurry) => None,
                         Some(Tell::Moved) => {
                             self.changed = Instant::now();
-                            let id = self.calls.add(Waiting::new(Call::Ping, None, Done::Nothing));
                             // A late reply to an earlier ping says nothing of this change.
+                            let (ping, sent) = self.ping(&mut to).await;
                             let by = self.changed + grace(&connection);
-                            let by = moving.map_or(by, |(_, first)| first);
-                            moving = Some((id, by));
-                            if !self.write(&mut to, id).await {
+                            let by = doubt.filter(|first| first.moved).map_or(by, |first| first.by);
+                            doubt = Some(Doubt { ping, by, moved: true });
+                            if !sent {
                                 end = Some(End::Lost);
                             }
                             None
@@ -421,9 +428,12 @@ impl Actor {
                 }
                 _ = self.active.changed() => if !*self.active.borrow() { end = Some(End::Back) },
                 // No reply yet. This one stays in use, as what the machine sends may still arrive.
-                () = until(moving.map(|(_, at)| at)),
+                () = until(doubt.as_ref().map(|doubt| doubt.by)),
                     if beside.is_none() && *self.active.borrow() =>
                 {
+                    if doubt.as_ref().is_some_and(|doubt| !doubt.moved) {
+                        self.shared.net.silent();
+                    }
                     self.shared.net.renew().await;
                     beside = Some(Box::pin(connect(self.shared.clone(), self.machine)));
                 }
@@ -448,9 +458,11 @@ impl Actor {
                         // Neither gets through yet.
                         Err(_) => {
                             meanwhile.drain(..).for_each(|event| self.hear(event));
-                            if moving.is_some() || endpoint.number() != *renewals.borrow() {
-                                let ping = moving.map_or(u64::MAX, |m| m.0);
-                                moving = Some((ping, Instant::now() + PAUSE));
+                            let again = Instant::now() + PAUSE;
+                            if let Some(doubt) = &mut doubt {
+                                doubt.by = again;
+                            } else if endpoint.number() != *renewals.borrow() {
+                                doubt = Some(Doubt { ping: u64::MAX, by: again, moved: true });
                             }
                         }
                     }
@@ -464,15 +476,23 @@ impl Actor {
                         received = (datagrams, Instant::now());
                     } else if self.calls.waiting_since().is_none()
                         && received.1.elapsed() >= SILENT
+                    {
                         // From here the rule for a late reply takes over, which asks once more
                         // before it gives up: a network that is gone for ten seconds drops nothing.
-                        && !self.ping(&mut to).await
-                    {
-                        end = Some(End::Lost);
+                        // A computer that started again answers a new connection at once.
+                        let (ping, sent) = self.ping(&mut to).await;
+                        let by = Instant::now() + grace(&connection);
+                        doubt.get_or_insert(Doubt { ping, by, moved: false });
+                        if !sent {
+                            end = Some(End::Lost);
+                        }
                     }
                 }
-                // A dial beside this one gets the time it needs before this one is given up.
-                () = until(quiet), if beside.is_none() => {
+                // After a change of the network, a dial beside this one gets the time it needs
+                // before this one is given up.
+                () = until(quiet),
+                    if beside.is_none() || doubt.as_ref().is_some_and(|doubt| !doubt.moved) =>
+                {
                     // A long reply that is still on its way is a sign of life too.
                     if events.arrived() != arrived {
                         arrived = events.arrived();
@@ -482,7 +502,13 @@ impl Actor {
                         end = Some(End::Lost);
                     } else {
                         asked = Some(Instant::now());
-                        if !self.ping(&mut to).await {
+                        let (ping, sent) = self.ping(&mut to).await;
+                        // While anything arrives, the computer is there and only slow.
+                        if received.1.elapsed() + PAUSE >= QUIET {
+                            let by = Instant::now() + grace(&connection);
+                            doubt.get_or_insert(Doubt { ping, by, moved: false });
+                        }
+                        if !sent {
                             end = Some(End::Lost);
                         }
                     }
@@ -521,10 +547,11 @@ impl Actor {
         true
     }
 
-    /// Asks the machine whether the connection still works. False if it can't even be asked.
-    async fn ping(&mut self, to: &mut SendStream) -> bool {
+    /// Asks the machine whether the connection still works: the number of the question, and whether
+    /// it could be asked at all.
+    async fn ping(&mut self, to: &mut SendStream) -> (u64, bool) {
         let id = self.calls.add(Waiting::new(Call::Ping, None, Done::Nothing));
-        self.write(to, id).await
+        (id, self.write(to, id).await)
     }
 
     async fn write(&mut self, to: &mut SendStream, id: u64) -> bool {

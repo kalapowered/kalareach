@@ -175,6 +175,16 @@ impl Net {
         }
     }
 
+    /// The only connection has fallen silent. As long as it stands, the endpoint sends a new one's
+    /// first packets where the old one's went, so only a new endpoint finds a computer that is
+    /// somewhere else by now, or whose main process started again. Another connection that works
+    /// says that the endpoint is fine.
+    pub(crate) fn silent(&self) {
+        if self.lines.load(Ordering::SeqCst) <= 1 {
+            self.moved();
+        }
+    }
+
     /// Has the next use make a new endpoint, if the network changed since this one was made and
     /// nothing holds it. For a connection that doesn't reply after a change, so its age is no matter.
     pub(crate) async fn renew(&self) {
