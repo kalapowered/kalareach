@@ -94,11 +94,16 @@ jobs:
         shell: bash
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { cache-on-failure: true }
-      # Xcode takes half a minute to fetch the app's packages, and now and then can't.
+      # Xcode takes half a minute to fetch the app's packages, and now and then can't. And what never
+      # changes, the terminal library and Apple's modules, takes it two minutes to compile.
+      - id: xcode
+        run: echo "path=$(xcode-select -p)" >>"$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/derived/SourcePackages
-          key: swift-packages-${{ hashFiles('apps/ios/project.yml') }}
+          path: |
+            ${{ runner.temp }}/derived/SourcePackages
+            ${{ runner.temp }}/derived/CompilationCache.noindex
+          key: iphone-${{ steps.xcode.outputs.path }}-${{ hashFiles('apps/ios/project.yml', 'scripts/ios-build.sh') }}
       - run: rustup target add x86_64-apple-ios
       - run: scripts/ios-build.sh "$RUNNER_TEMP/derived"
 
