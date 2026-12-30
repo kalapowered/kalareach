@@ -123,6 +123,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     let shown = left.as_ref().map(|left| left.kept.folder.clone());
     // The list may be a moment older than this, when the person logged out right after a use.
     let used = left.as_ref().is_some_and(|left| left.kept.restored == Some(false));
+    let phone_typed = left.as_ref().map_or(0, |left| left.kept.phone_typed);
     let folder = shown
         .filter(|folder| !folder.is_empty())
         .or_else(|| entry.as_ref().map(|entry| entry.folder.clone()))
@@ -205,6 +206,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         arrived: Arc::default(),
         dirty: false,
         lookers: Vec::new(),
+        phone_typed,
         desk: info.desk,
         number,
         from_window: info.from_window,

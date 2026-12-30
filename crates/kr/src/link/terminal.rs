@@ -120,7 +120,11 @@ pub async fn run(
     let (frames, writing) = mpsc::channel(1);
     tokio::spawn(write(to, writing));
     let (seen, drawn) = watch::channel(None);
-    let typing = tokio::spawn(type_in(from, client, seen));
+    let typed = {
+        let (hub, session) = (hub.clone(), session.clone());
+        move || hub.typed_on_a_phone(&session)
+    };
+    let typing = tokio::spawn(type_in(from, client, seen, typed));
     // A phone that goes away is noticed even while its input waits for a program to read it.
     let unfilled = (&link.inner.unfilled, screen.as_str());
     tokio::select! {
@@ -177,11 +181,19 @@ async fn size_there(news: &mut mpsc::Receiver<News>) -> Option<TermSize> {
     }
 }
 
-async fn type_in(mut from: Frames, client: Client, seen: watch::Sender<Option<u64>>) {
+async fn type_in(
+    mut from: Frames,
+    client: Client,
+    seen: watch::Sender<Option<u64>>,
+    typed: impl Fn(),
+) {
     while let Ok(Some(frame)) = from.term().await {
         // A session that has ended takes no more input. Its end comes with the output.
         let _ = match frame {
-            Term::Input { number, bytes } => client.input(number, &bytes).await,
+            Term::Input { number, bytes } => {
+                typed();
+                client.input(number, &bytes).await
+            }
             Term::Fits(size) => client.fits(size).await,
             Term::Seen { offset } => {
                 seen.send_modify(|seen| *seen = (*seen).max(Some(offset)));

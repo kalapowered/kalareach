@@ -541,8 +541,10 @@ pub(super) struct Task {
     command: Option<Running>,
     /// The line that starts a new pico for a file, and what that pico is to get.
     arriving: Option<(String, Arrival)>,
-    /// The shell prints our marks.
+    /// The shell prints our marks. One that only says where its prompt is doesn't count.
     marked: bool,
+    /// When its prompt was last there, in milliseconds since 1970.
+    prompted_at: u64,
     old: u64,
     by_kr: bool,
     ends_when_left: bool,
@@ -601,6 +603,7 @@ impl Task {
         let mut task_number = 1;
         let mut command = None;
         let mut marked = false;
+        let mut prompted_at = 0;
         let mut resume = None;
         let mut kept = None;
         let mut left_over = None;
@@ -613,6 +616,7 @@ impl Task {
             }
             task_number = resumed.front;
             marked = resumed.marked;
+            prompted_at = resumed.prompted_at;
             command = resumed.command.map(|(line, since)| Running {
                 line,
                 since: now
@@ -645,6 +649,7 @@ impl Task {
             full_screen: false,
             command,
             marked,
+            prompted_at,
             old: start.old,
             by_kr: start.by_kr,
             ends_when_left: start.ends_when_left,
@@ -820,7 +825,7 @@ impl Task {
         if after_pause || !marks.is_empty() || self.view.full_screen() != self.full_screen {
             self.look.get_or_insert(now + LOOK);
         }
-        if self.startup.is_some() && !self.marked {
+        if self.startup.is_some() && !self.marked && self.prompted_at == 0 {
             self.startup_at = Some(now + PROMPT);
         }
         self.changed();
@@ -908,7 +913,11 @@ impl Task {
                     self.look = Some(Instant::now());
                 }
                 Mark::Prompt => {
-                    self.marked = true;
+                    // One that is only read again, after a restart of the main process, was
+                    // printed before what has been typed since.
+                    if marked.at > self.old {
+                        self.prompted_at = now();
+                    }
                     self.command = None;
                     if self.shell_pid != 0 {
                         self.prompt_in = system::folder_of(self.shell_pid);
@@ -1239,11 +1248,13 @@ impl Task {
             matches!(info.state, SessionState::Finished { .. } | SessionState::NeedsYou { .. })
         });
         let info = self.cx.hold.info().await;
+        let shell = info.as_ref().ok().and_then(|info| system::program(info.shell));
         let alone = info.as_ref().is_ok_and(|info| {
             // With anything else in it, or a program that took the shell's place, it stays.
-            info.alone
-                && system::program(info.shell).is_some_and(|shell| system::is_shell(&shell.name))
+            info.alone && shell.as_ref().is_some_and(|shell| system::is_shell(&shell.name))
         });
+        // As the holder has it now: a window may have come, typed and gone since the task heard.
+        let desk_typed = info.as_ref().map_or(self.desk.typed, |info| info.desk.typed);
         let watched = info.is_ok_and(|info| info.desk.window)
             || !self.cx.hub.lookers(&self.cx.session).is_empty();
         if watched {
@@ -1251,8 +1262,16 @@ impl Task {
         }
         // In doubt it stays, and it is looked at again: what runs in it may end, and what is unseen
         // may be seen, without a word to us. A command need not have a program of its own, as
-        // `read` and a loop of the shell's haven't: its marks say that it runs.
-        if !alone || unseen || self.command.is_some() || self.cx.hold.close().await.is_err() {
+        // `read` and a loop of the shell's haven't: its marks say that it runs. A shell whose
+        // marks don't say that is in doubt once somebody has typed since its last prompt, in a
+        // window or on a phone. The marks of a shell that ran inside another are not its own.
+        let says = self.marked
+            && shell.is_some_and(|shell| {
+                matches!(shell.name.as_str(), "bash" | "zsh" | "fish" | "pwsh" | "powershell")
+            });
+        let typed = desk_typed.max(self.cx.hub.phone_typed(&self.cx.session));
+        let busy = self.command.is_some() || (!says && typed > self.prompted_at);
+        if !alone || unseen || busy || self.cx.hold.close().await.is_err() {
             self.leave = Some(Instant::now() + LEAVE_AGAIN);
         }
     }
@@ -1518,6 +1537,7 @@ impl Task {
             front: self.number,
             program: self.program.as_ref().map_or(0, |program| program.pid),
             marked: self.marked,
+            prompted_at: self.prompted_at,
             command,
             snapshot: self.view.snapshot(),
             shell: self.shell.stash(),
@@ -1691,6 +1711,7 @@ impl Task {
         }
         if matches!(act, Act::Say { .. } | Act::Run { .. } | Act::Press { .. }) {
             self.waits.overtaken();
+            self.cx.hub.typed_on_a_phone(&self.cx.session);
         }
         // Words for the conversation are kept there, and these might be the password: an app from
         // before the password line sends it this way, and so does one that hasn't heard of the

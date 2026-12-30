@@ -21,6 +21,7 @@ pub struct Parts {
     /// The process id of the program in front, or zero when it is the shell.
     pub program: u32,
     pub marked: bool,
+    pub prompted_at: u64,
     /// The command that runs, and since when.
     pub command: Option<(String, u64)>,
     pub snapshot: Vec<u8>,
@@ -46,6 +47,8 @@ pub struct Kept {
     pub number: u32,
     /// Started again after a reboot and not used since. Nothing from an earlier version.
     pub restored: Option<bool>,
+    /// When a phone last typed into it, in milliseconds since 1970.
+    pub phone_typed: u64,
 }
 
 /// What the next task goes on with.
@@ -53,6 +56,7 @@ pub struct Resumed {
     pub front: u64,
     pub program: u32,
     pub marked: bool,
+    pub prompted_at: u64,
     pub command: Option<(String, u64)>,
     pub shell: Option<Vec<u8>>,
     pub over: Option<(String, Vec<u8>)>,
@@ -68,6 +72,8 @@ struct Head {
     front: u64,
     program: u32,
     marked: bool,
+    #[serde(default)]
+    prompted_at: u64,
     command: Option<(String, u64)>,
     state: SessionState,
     line: String,
@@ -82,6 +88,8 @@ struct Head {
     startup: Option<String>,
     #[serde(default)]
     restored: Option<bool>,
+    #[serde(default)]
+    phone_typed: u64,
     #[serde(default)]
     prompt_in: Option<String>,
     talk: Talk,
@@ -99,6 +107,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         front: parts.front,
         program: parts.program,
         marked: parts.marked,
+        prompted_at: parts.prompted_at,
         command: parts.command.clone(),
         state: kept.state,
         line: kept.line,
@@ -109,6 +118,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         number: kept.number,
         startup: parts.startup.clone(),
         restored: kept.restored,
+        phone_typed: kept.phone_typed,
         prompt_in: parts.prompt_in.clone(),
         talk: kept.talk,
         snapshot: parts.snapshot.len(),
@@ -178,11 +188,13 @@ pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
             active: head.active,
             number: head.number,
             restored: head.restored,
+            phone_typed: head.phone_typed,
         },
         resumed: Resumed {
             front: head.front,
             program: head.program,
             marked: head.marked,
+            prompted_at: head.prompted_at,
             command: head.command,
             shell,
             over,

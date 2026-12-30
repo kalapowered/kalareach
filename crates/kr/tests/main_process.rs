@@ -318,8 +318,10 @@ fn the_main_process_starts_the_session_of_a_window_that_it_opens() {
     // Typed in the window: what the shell has, and what its holder got from whoever started it.
     let report = home.0.join("report");
     let typed = window.stdin.as_mut().unwrap();
+    // Plain sh that was typed into stays unless it says where its prompt is, which this one does.
     let line = format!(
-        "{{ echo \"$OF_WINDOW,$OF_MAIN\"; tr '\\0' '\\n' </proc/$PPID/environ | grep ^OF_; \
+        "PS1=\"$(printf '\\033]133;A;aid={id}\\007')$ \"; \
+         {{ echo \"$OF_WINDOW,$OF_MAIN\"; tr '\\0' '\\n' </proc/$PPID/environ | grep ^OF_; \
          echo end; }} > '{}'\r",
         report.display()
     );
@@ -959,6 +961,51 @@ fn closing_a_window_ends_its_session_after_a_long_command_too() {
         std::thread::sleep(Duration::from_millis(500));
     }
     assert!(closed.elapsed() > Duration::from_secs(25), "it left too soon");
+}
+
+/// Plain sh can't say that a command runs, so one that somebody typed into since its last prompt
+/// stays when its window goes: here in a loop of its own, with a mark at its prompt, and after a
+/// shell with all marks has run inside it. One that rests at a prompt with the mark goes as any
+/// shell does.
+#[test]
+fn a_shell_that_marks_no_commands_stays_only_while_it_may_run_one() {
+    let home = Home::new("plain");
+    let _main = Main::start(&home);
+    let ids = ["inner1", "loop01", "rest01"];
+    for id in ids {
+        home.window_session(id);
+    }
+    let windows = ids.map(|id| home.holder_as_window(id));
+    for id in ids {
+        Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
+    }
+    let shown = || {
+        let all = status(&home);
+        all.len() == 3 && all.iter().all(|one| one["session"]["window"] == true)
+    };
+    until("the windows are seen", shown);
+    // Numbered, as a window numbers what a person types.
+    let typed = |window: usize, number: u64, line: &str| {
+        windows[window].sender().unwrap().input(number, line.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    for (window, id) in [(1, "loop01"), (2, "rest01")] {
+        let mark = format!("PS1=\"$(printf '\\033]133;A;aid={id}\\007')$ \"\r");
+        typed(window, 1, &mark);
+    }
+    // What a shell inside it prints when its line editor reads.
+    typed(0, 1, "printf '\\033]133;B;aid=inner1\\007'\r");
+    typed(0, 2, "while :; do :; done\r");
+    typed(1, 2, "while :; do :; done\r");
+    typed(2, 2, "true\r");
+    drop(windows);
+    std::thread::sleep(Duration::from_secs(45));
+    let left: Vec<_> = status(&home).iter().map(|one| one["session"]["id"].clone()).collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(
+        left.iter().any(|id| id == "inner1") && left.iter().any(|id| id == "loop01"),
+        "{left:?}"
+    );
 }
 
 /// The main process takes a lock and never gives it back. It notices, writes down what hangs,

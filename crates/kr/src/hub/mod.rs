@@ -166,6 +166,8 @@ struct Live {
     dirty: bool,
     /// The phones that look at it now.
     lookers: Vec<String>,
+    /// When a phone last typed into it, in milliseconds since 1970.
+    phone_typed: u64,
     desk: Desk,
     /// Its short number in `kr status`.
     number: u32,
@@ -859,6 +861,7 @@ impl Hub {
                 active: live.info.active,
                 number: live.number,
                 restored: Some(live.restored),
+                phone_typed: live.phone_typed,
             }
         };
         stash::pack(&parts, kept)
@@ -872,6 +875,19 @@ impl Hub {
     #[track_caller]
     fn live<T>(&self, session: &str, look: impl FnOnce(&mut Live) -> T) -> Option<T> {
         self.state().sessions.get_mut(session).map(look)
+    }
+
+    /// A phone typed into this session.
+    pub fn typed_on_a_phone(&self, session: &str) {
+        self.live(session, |live| {
+            live.phone_typed = now();
+            live.dirty = true;
+            live.wake.notify_one();
+        });
+    }
+
+    fn phone_typed(&self, session: &str) -> u64 {
+        self.live(session, |live| live.phone_typed).unwrap_or_default()
     }
 
     /// Changes a session, and tells the phones if something that they see really changed.
@@ -1023,6 +1039,7 @@ impl Hub {
             arrived: Arc::default(),
             dirty: false,
             lookers: Vec::new(),
+            phone_typed: 0,
             desk: Desk { window: true, typed, opened: Some(true) },
             number: 0,
             from_window: true,

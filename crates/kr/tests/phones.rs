@@ -365,6 +365,77 @@ async fn a_terminal_types_once_and_comes_back_where_it_was() {
     }
 }
 
+/// What a phone types counts like what a window types, also for the next main process: plain sh
+/// may go on running it unseen. The one nobody typed into goes with its window.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_without_marks_that_a_phone_typed_into_outlives_its_window() {
+    let mut machine = Machine::start();
+    // Windows at the desk with plain sh in them, in which nobody types.
+    let windows = ["desk01", "rest01"].map(|id| window_at_the_desk(&mut machine, id));
+    let shown = |machine: &Machine| {
+        let sessions = machine.status()["sessions"].as_array().unwrap().clone();
+        sessions.iter().filter(|one| one["session"]["window"] == true).count()
+    };
+    let began = std::time::Instant::now();
+    while shown(&machine) != 2 {
+        assert!(began.elapsed() < SOON, "the windows aren't seen");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let phone = Phone::pair(Phone::endpoint().await, &machine).await;
+    let control = phone.control().await;
+    let (mut to, mut from, opened) =
+        Phone::open(&control.connection, terminal("desk01", None)).await;
+    assert!(matches!(opened, Opened::Terminal { .. }), "{opened:?}");
+    let typed = Term::Input { number: 1, bytes: "while :; do :; done\r".into() };
+    send_term(&mut to, &typed).await.unwrap();
+    // Not before the machine says that it is typed, and then the shell takes it up.
+    let said =
+        async { while !matches!(from.term().await.unwrap(), Some(Term::Typed { number: 1 })) {} };
+    timeout(SOON, said).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    control.connection.close(0u32.into(), b"");
+    drop((to, from));
+    machine.restart();
+    drop(windows);
+    tokio::time::sleep(Duration::from_secs(45)).await;
+
+    let sessions = machine.status()["sessions"].clone();
+    let left = sessions.as_array().unwrap().iter().map(|one| &one["session"]["id"]);
+    assert_eq!(left.collect::<Vec<_>>(), ["desk01"], "{sessions}");
+}
+
+/// A holder such as a window at the desk starts, and that window on it.
+#[cfg(unix)]
+fn window_at_the_desk(machine: &mut Machine, id: &str) -> kr_hold::Conn {
+    let socket = machine.home.join(".kalareach/run/s").join(id);
+    let env = vec![("PATH".into(), "/usr/bin:/bin".into())];
+    let folder = machine.home.clone();
+    let mut start = kr_hold::Start::new(id, socket.clone(), "/bin/sh".into(), folder, env);
+    start.from_window = true;
+    start.size = TermSize { cols: 80, rows: 24 };
+    let mut holder = machine::kr(&machine.home)
+        .arg("hold")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let said = serde_json::to_vec(&start).unwrap();
+    std::io::Write::write_all(&mut holder.stdin.take().unwrap(), &said).unwrap();
+    // Its socket is there once it says so, not once the process that was started has ended.
+    let mut ready = String::new();
+    std::io::Read::read_to_string(&mut holder.stdout.take().unwrap(), &mut ready).unwrap();
+    holder.wait().unwrap();
+    assert_eq!(ready.trim(), "ok");
+    machine.sessions.push(id.into());
+    let mut window = kr_hold::Conn::connect(&socket, "test", true).unwrap();
+    window.attach(kr_hold::From::Now).unwrap();
+    let announce = serde_json::json!({"to": "announce", "session": id});
+    machine::write(&mut machine.socket(), &announce);
+    window
+}
+
 /// Reads a frame of a terminal, says that it is drawn as a phone does, and returns its bytes and
 /// whether they are a whole screen.
 #[cfg(unix)]
