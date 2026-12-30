@@ -9,10 +9,9 @@
 //! - `args.rs`: what the arguments of a program mean.
 //! - `keys.rs`: how it writes keys.
 //! - `list.rs`: the signed list.
-//! - `module.rs`: the plugins that are code. `embedded.rs`: those that `kr` was built with.
+//! - `module.rs`: the code of those that have some.
 
 mod args;
-mod embedded;
 mod file;
 mod keys;
 mod known;
@@ -30,10 +29,11 @@ pub use known::{
 };
 pub use module::Module;
 
-use crate::{paths, update};
+use crate::paths;
 use kr_plugin_api::Os;
 use kr_plugin_api::manifest::{StandInRules, Where};
-use kr_plugins::{MANIFESTS, SERIAL};
+use kr_plugins::MANIFESTS;
+use list::List;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -45,19 +45,40 @@ const LARGEST_FILE: u64 = 64 * 1024;
 /// In the order of the buttons.
 pub type All = Arc<Vec<Arc<Plugin>>>;
 
-static LOADED: RwLock<Option<All>> = RwLock::new(None);
+#[derive(Clone)]
+struct Loaded {
+    all: All,
+    /// The signed list that counts besides what is in this `kr`.
+    list: Option<Arc<List>>,
+}
+
+static LOADED: RwLock<Option<Loaded>> = RwLock::new(None);
+
+fn loaded() -> Loaded {
+    let read = LOADED.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    read.unwrap_or_else(read_again)
+}
+
+fn read_again() -> Loaded {
+    let list = list::in_use().map(Arc::new);
+    let new = Loaded { all: Arc::new(load(list.as_deref())), list };
+    *LOADED.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(new.clone());
+    module::forget(new.list.as_deref());
+    new
+}
 
 /// The plugins in use. They are read the first time and again by [`reload`].
 pub fn all() -> All {
-    let read = LOADED.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-    read.unwrap_or_else(reload)
+    loaded().all
 }
 
 /// Reads them again.
 pub fn reload() -> All {
-    let all = Arc::new(load());
-    *LOADED.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(all.clone());
-    all
+    read_again().all
+}
+
+fn list() -> Option<Arc<List>> {
+    loaded().list
 }
 
 /// The plugin with this id.
@@ -208,22 +229,20 @@ fn text_of(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(couldnt)
 }
 
-fn load() -> Vec<Arc<Plugin>> {
+fn load(list: Option<&List>) -> Vec<Arc<Plugin>> {
     let mut all = read(MANIFESTS.iter().copied());
-    // A newer list changes and adds. What it leaves out, or writes in a way that this `kr` can't
-    // read, stays as it came with `kr`. A list of the other channel no longer counts.
-    let channel = update::state::load().channel();
-    let newer = |list: &list::List| {
-        SERIAL.is_some_and(|here| list.serial > here) && list.channel == channel
-    };
-    if let Some(list) = list::stored().filter(newer) {
+    // The newer list changes and adds. What it leaves out, or writes in a way that this `kr` can't
+    // read, stays as it came with `kr`. So does a plugin with code whose module this `kr` can't take.
+    if let Some(list) = list {
         let files = list.plugins.iter();
-        let list =
+        let read =
             read(files.filter_map(|(name, text)| Some((name.strip_suffix(".toml")?, &**text))));
-        let list: Vec<_> = list.into_iter().map(|(id, one)| (id, over(&all, one))).collect();
-        all.extend(list);
+        let fits = |(id, one): &(String, Plugin)| one.interface.is_none() || list.module(id).is_some();
+        let newer = read.into_iter().filter(fits).map(|(id, one)| (id, over(&all, one)));
+        let newer: Vec<_> = newer.collect();
+        all.extend(newer);
     }
-    for module in module::all() {
+    for module in module::all_own() {
         all.insert(module.id.clone(), module.plugin());
     }
     let own = own().into_iter().filter_map(|(id, read)| Some((id, over(&all, read.ok()?))));
@@ -324,7 +343,7 @@ mod tests {
     // Every file that comes with kr, checked strictly: a slip in one must not reach a machine.
     #[test]
     fn every_file_that_comes_with_kr_reads() {
-        assert!(!MANIFESTS.is_empty());
+        assert!(kr_plugins::SERIAL > 0 && !MANIFESTS.is_empty());
         let texts = MANIFESTS.iter().map(|(id, text)| ((*id).to_owned(), Ok((*text).to_owned())));
         assert_eq!(slips(texts, file::read), Vec::new());
     }

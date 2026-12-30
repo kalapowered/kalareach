@@ -6,8 +6,8 @@
 use super::drive::{Answer, Asks, Module as Driven, drive};
 use super::{Place, Proxy, Wraps};
 use crate::link::files;
-use crate::plugins::{Module, module};
-use crate::{paths, system};
+use crate::plugins::{Module, Plugin};
+use crate::{paths, plugins, system};
 use kr_engine::{Asked, Down, Instance, Level, Limits, May};
 use kr_plugin_api::manifest::StandInRules;
 use kr_plugin_api::stand_in::StandIn;
@@ -24,13 +24,14 @@ use tokio::sync::mpsc;
 const ABOVE: usize = 32;
 
 /// The plugin that stands in for this command.
-pub fn of(command: &str) -> Option<&'static Arc<Module>> {
+pub fn of(command: &str) -> Option<Arc<Module>> {
     let is = |rules: &StandInRules| rules.command == command && !rules.only_env;
     let here = |rules: &StandInRules| !rules.not_on.contains(&os());
-    let mut all = module::all().iter();
-    all.find(|module| {
-        module.manifest.stand_in.as_ref().is_some_and(|rules| is(rules) && here(rules))
-    })
+    let all = plugins::all();
+    let stands = |one: &&Arc<Plugin>| {
+        one.stand_in.as_ref().is_some_and(|rules| is(rules) && here(rules))
+    };
+    plugins::module::with_id(&all.iter().find(stands)?.id)
 }
 
 pub fn launch(module: &Arc<Module>, args: Vec<OsString>) -> ExitCode {

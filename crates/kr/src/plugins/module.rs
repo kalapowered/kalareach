@@ -1,23 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! Plugins that are code: one WebAssembly module each, with its manifest inside.
+//! The code of the plugins that have some: a WebAssembly module each, with its manifest inside. This
+//! `kr` has those that it was built with, and the signed list brings newer ones. A `kr` that was built
+//! without modules has the same plugins linked in.
+//!
+//! A module is looked at when its plugin is needed, so whoever needs none of them loses no time.
 
-use super::{Plugin, embedded, own_folder};
-use crate::system;
-use kr_engine::{Code, Local};
+use super::list::{self, List};
+use super::{Plugin, own_folder};
+use flate2::read::ZlibDecoder;
+use kr_engine::{Code, Level, Native};
+use kr_plugin_api::INTERFACE;
 use kr_plugin_api::manifest::{Manifest, SECTION};
-use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use kr_plugins::sdk;
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub struct Module {
     /// The name of its file: "claude".
     pub id: String,
     pub manifest: Manifest,
     pub code: Arc<Code>,
+    /// The hash of one that the signed list brought.
+    listed: Option<String>,
 }
 
-/// Those that this `kr` runs. An instance keeps the one that it began with.
-static LOADED: OnceLock<Vec<Arc<Module>>> = OnceLock::new();
+/// Those that were asked for. An instance keeps the one that it began with.
+static LOADED: Mutex<BTreeMap<String, Option<Arc<Module>>>> = Mutex::new(BTreeMap::new());
+
+fn loaded() -> MutexGuard<'static, BTreeMap<String, Option<Arc<Module>>>> {
+    LOADED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 impl Module {
     /// Reads what its code brings with it. What is wrong is in the words for its author.
@@ -29,10 +43,10 @@ impl Module {
 
     fn with(id: &str, manifest: &str, code: Code) -> Result<Module, String> {
         let manifest: Manifest = toml::from_str(manifest).map_err(|error| error.to_string())?;
-        if manifest.interface.is_none_or(|interface| interface > kr_plugin_api::INTERFACE) {
+        if manifest.interface.is_none_or(|interface| interface > INTERFACE) {
             return Err("it is for a newer KalaReach".to_owned());
         }
-        Ok(Module { id: id.to_owned(), manifest, code: Arc::new(code) })
+        Ok(Module { id: id.to_owned(), manifest, code: Arc::new(code), listed: None })
     }
 
     /// "Claude Code"
@@ -52,36 +66,130 @@ impl Module {
     }
 }
 
-pub fn all() -> &'static [Arc<Module>] {
-    LOADED.get_or_init(|| {
-        // A person's own code runs only after they have allowed it, which nothing asks yet.
-        let own = if cfg!(debug_assertions) { in_folder(&own_folder()) } else { Vec::new() };
-        let own = own.into_iter().map(|(id, bytes)| {
-            let module = Code::new(&bytes).and_then(|code| Module::new(&id, code));
-            (id, module)
-        });
-        let ours = embedded::all().map(|one| {
-            let module = one.code.and_then(|code| Module::with(one.id, one.manifest, code));
-            (one.id.to_owned(), module)
-        });
-        let loaded = |(id, module): (String, Result<Module, String>)| {
-            module.inspect_err(|error| tracing::warn!("{id}.wasm isn't loaded: {error}")).ok()
-        };
-        own.chain(ours).filter_map(loaded).map(Arc::new).collect()
+/// The module of the plugin with this id, if it has one.
+pub fn with_id(id: &str) -> Option<Arc<Module>> {
+    if let Some(known) = loaded().get(id) {
+        return known.clone();
+    }
+    // The list first, which stands there also where nothing asked for the plugins yet.
+    let list = super::list();
+    let listed = list.as_ref().and_then(|list| list.module(id));
+    let module = match (own(id), listed) {
+        (Some(own), _) => Some(own),
+        (None, Some(listed)) => match from_list(id, &listed.sha256) {
+            Ok(module) => Some(module),
+            // Its manifest came from the list too, so all of it goes back to the one in this `kr`.
+            Err(error) => {
+                leave_out(id, &listed.sha256, &error);
+                return with_id(id);
+            }
+        },
+        (None, None) => inside(id),
+    };
+    loaded().entry(id.to_owned()).or_insert(module.map(Arc::new)).clone()
+}
+
+/// This one failed again and again. The next instance gets the one in this `kr`, if it isn't that.
+pub fn went_wrong(module: &Module) {
+    if let Some(hash) = &module.listed {
+        leave_out(&module.id, hash, "it failed too often");
+    }
+}
+
+fn leave_out(id: &str, hash: &str, why: &str) {
+    tracing::warn!("the newer plugin {id} is left out: {why}");
+    list::leave_out(hash);
+    super::reload();
+}
+
+/// Forgets those that this list doesn't have, or has in another form.
+pub(super) fn forget(list: Option<&List>) {
+    let of_list = |id: &str| list.and_then(|list| Some(list.module(id)?.sha256.as_str()));
+    loaded().retain(|id, module| match module {
+        Some(module) => module.listed.as_deref() == of_list(id) && !cfg!(debug_assertions),
+        None => false,
+    });
+}
+
+/// All that this `kr` was built with, each with its id.
+pub fn ids_inside() -> impl Iterator<Item = &'static str> {
+    kr_plugins::CODED.iter().copied()
+}
+
+/// The module that this `kr` was built with, as `plugins/build.sh` made it. None in a build that has
+/// them linked in.
+pub fn bytes_inside(id: &str) -> Option<Vec<u8>> {
+    let (_, packed) = kr_plugins::modules().iter().find(|(own, _)| *own == id)?;
+    let mut module = Vec::new();
+    ZlibDecoder::new(*packed).read_to_end(&mut module).ok()?;
+    Some(module)
+}
+
+fn inside(id: &str) -> Option<Module> {
+    let Some(bytes) = bytes_inside(id) else { return linked(id) };
+    // It was looked at when this version was made, and a start has no time for more.
+    let module = Code::quick(&bytes).and_then(|code| Module::new(id, code));
+    module.inspect_err(|error| tracing::error!("the plugin {id} isn't loaded: {error}")).ok()
+}
+
+fn from_list(id: &str, hash: &str) -> Result<Module, String> {
+    let bytes = list::bytes(hash).map_err(|error| error.to_string())?;
+    let module = Module::new(id, Code::quick(&bytes)?)?;
+    Ok(Module { listed: Some(hash.to_owned()), ..module })
+}
+
+/// One that is linked in, in a build without modules. It speaks the same messages.
+fn linked(id: &str) -> Option<Module> {
+    let plugin = kr_plugins::native(id)?;
+    let (_, manifest) = kr_plugins::MANIFESTS.iter().find(|(own, _)| *own == id)?;
+    let make = move || -> Box<dyn Native> { Box::new(Linked(sdk::native::Native::new(plugin))) };
+    let call = move |message: &[u8]| sdk::native::call(&plugin, message);
+    Some(Module {
+        id: id.to_owned(),
+        manifest: toml::from_str(manifest).ok()?,
+        code: Arc::new(Code::native(make, call)),
+        listed: None,
     })
 }
 
-/// The ids and the bytes of the modules there.
-fn in_folder(folder: &Path) -> Vec<(String, Vec<u8>)> {
-    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    let files = files.map(|entry| entry.path());
-    let modules = files.filter(|path| path.extension().is_some_and(|end| end == "wasm"));
-    modules.filter_map(|path| Some((super::name_of(&path), std::fs::read(&path).ok()?))).collect()
+struct Linked(sdk::native::Native);
+
+impl Native for Linked {
+    fn start(&mut self, message: &[u8]) -> Vec<Vec<u8>> {
+        self.0.start(message)
+    }
+
+    fn handle(&mut self, message: &[u8]) -> Vec<Vec<u8>> {
+        self.0.handle(message)
+    }
+
+    fn logged(&mut self) -> Vec<(Level, String)> {
+        let level = |level| match level {
+            sdk::log::Level::Error => Level::Error,
+            sdk::log::Level::Warn => Level::Warn,
+            sdk::log::Level::Info => Level::Info,
+        };
+        self.0.logged().into_iter().map(|(of, line)| (level(of), line)).collect()
+    }
 }
 
-/// The module of the plugin with this id, if it has one.
-pub fn with_id(id: &str) -> Option<Arc<Module>> {
-    all().iter().find(|module| module.id == id).cloned()
+/// A module in the person's own folder. It runs only after they have allowed it, which nothing asks
+/// yet, so a build that people have doesn't look for one.
+fn own(id: &str) -> Option<Module> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let bytes = std::fs::read(own_folder().join(format!("{id}.wasm"))).ok()?;
+    let module = Code::new(&bytes).and_then(|code| Module::new(id, code));
+    module.inspect_err(|error| tracing::warn!("{id}.wasm isn't loaded: {error}")).ok()
+}
+
+/// Those in the person's own folder, for their manifests.
+pub(super) fn all_own() -> Vec<Module> {
+    let files = std::fs::read_dir(own_folder()).into_iter().flatten().flatten();
+    let files = files.map(|entry| entry.path());
+    let modules = files.filter(|path| path.extension().is_some_and(|end| end == "wasm"));
+    modules.filter_map(|path| own(&super::name_of(&path))).collect()
 }
 
 /// The same, if an instance of it follows its program. A shell's only answers questions.
