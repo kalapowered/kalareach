@@ -27,6 +27,9 @@ pub struct YesNo {
 /// Whether to trust the folder, which comes before Claude Code starts.
 pub const TRUST: YesNo =
     YesNo { yes: "Yes, I trust this folder", no: "No, exit", yes_first: false };
+/// The same in a folder further down in a repository, about all of it.
+pub const TRUST_ALL: YesNo =
+    YesNo { yes: "Yes, I trust this repository", no: "No, exit", yes_first: false };
 /// Whether nobody is to be asked any more, with the cursor on yes.
 pub const AUTO: YesNo = YesNo {
     yes: "Yes, set auto mode as my default permission mode",
@@ -36,7 +39,7 @@ pub const AUTO: YesNo = YesNo {
 
 const SIGN_IN_CODE: &str = "Claude Code waits for the sign-in code.";
 
-const DIALOGS: [Dialog; 19] = [
+const DIALOGS: [Dialog; 20] = [
     Dialog {
         words: &["makeautomodeyourdefaultpermissionmode?", "no,keepmanualmode"],
         end: "esctodecline",
@@ -48,6 +51,12 @@ const DIALOGS: [Dialog; 19] = [
         end: "entertoconfirm",
         asks: Some(&TRUST),
         text: "Claude Code asks whether you trust this folder.",
+    },
+    Dialog {
+        words: &["trustthisrepository"],
+        end: "esctocancel",
+        asks: Some(&TRUST_ALL),
+        text: "Claude Code asks whether you trust this repository.",
     },
     Dialog {
         words: &["selectloginmethod", "claudeaccountwithsubscription"],
@@ -183,7 +192,9 @@ fn packed_each(rows: &[&String]) -> String {
 /// What the question about a folder says beside itself, in short words: only what it really shows.
 pub fn trust_facts(rows: &[String]) -> String {
     let shown = packed(rows);
-    let shown = shown.rsplit_once("trustthisfolder?").map_or(shown.as_str(), |(_, below)| below);
+    let asks = ["trustthisfolder?", "trustthisrepository?"];
+    let below = asks.iter().find_map(|asks| Some(shown.rsplit_once(asks)?.1));
+    let shown = below.unwrap_or(&shown);
     let mut facts = String::new();
     if shown.contains("runcodewithoutasking") {
         facts.push_str(" Files there can run code without asking.");
@@ -192,6 +203,15 @@ pub fn trust_facts(rows: &[String]) -> String {
         facts.push_str(" A yes lasts for this session only.");
     }
     facts
+}
+
+/// The repository that the question is about, which stands below it.
+pub fn repository(rows: &[String]) -> Option<String> {
+    let asks = rows.iter().rposition(|row| packed_each(&[row]) == "trustthisrepository?")?;
+    let below = rows[asks + 1..].iter().map(|row| row.trim()).skip_while(|row| row.is_empty());
+    // A long one goes on in the next row.
+    let path: String = below.take_while(|row| !row.is_empty()).collect();
+    Some(path).filter(|path| !path.is_empty())
 }
 
 /// What stands between the question about auto mode and its answers.
@@ -735,6 +755,14 @@ mod tests {
             " Files there can run code without asking. A yes lasts for this session only."
         );
         assert_eq!(trust_facts(&rows("Trust this folder?\n/tmp/x\n\u{276f} No, exit")), "");
+        let all = rows(
+            " Trust this repository?\n\n /home/sam/projects/sh\n op\n\n Files here can run code without \
+             asking. Learn more\n\n \u{276f} No, exit\n   Yes, I trust this repository\n\n \
+             enter to confirm \u{00b7} esc to cancel",
+        );
+        assert_eq!(dialog(&all).and_then(|dialog| dialog.asks), Some(&TRUST_ALL));
+        assert_eq!(repository(&all).as_deref(), Some("/home/sam/projects/shop"));
+        assert_eq!(trust_facts(&all), " Files there can run code without asking.");
         assert!(dialog(&rows("❯ a prompt")).is_none());
         // As 2.1.358 draws them while a turn runs.
         let rule = "─".repeat(100);

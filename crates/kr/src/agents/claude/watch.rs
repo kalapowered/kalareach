@@ -75,7 +75,7 @@ impl Follow {
             self.quiet_since = Instant::now();
         }
         let asks = known.and_then(|dialog| dialog.asks);
-        let asks = asks.filter(|asks| **asks != screen::TRUST || self.connected.is_none());
+        let asks = asks.filter(|asks| **asks == screen::AUTO || self.connected.is_none());
         // Where another one follows at once, the first is over, and the next look finds the other.
         let asks = asks.filter(|asks| self.yes_no.as_ref().is_none_or(|(open, _)| open == asks));
         match (asks, self.yes_no.take()) {
