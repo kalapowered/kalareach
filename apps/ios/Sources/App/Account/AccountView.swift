@@ -53,13 +53,6 @@ struct AccountView: View {
         .onChange(of: model.account.letIn, initial: true) { _, letIn in
             if letIn != nil, join == nil { join = JoinRequest(kind: .letIn) }
         }
-        .confirmationDialog(
-            removing.map(removal) ?? "",
-            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-            titleVisibility: .visible, presenting: removing
-        ) { device in
-            Button("Remove", role: .destructive) { run { try await model.core.removeDevice(device: device.id) } }
-        }
         .alert(
             "This account is full",
             isPresented: Binding(get: { full != nil }, set: { if !$0 { full = nil } }),
@@ -207,11 +200,8 @@ struct AccountView: View {
                             "To remove \(left.phone) from \(left.computer), type kr remove there.",
                             systemImage: "exclamationmark.triangle")
                     case .again:
-                        VStack(alignment: .leading, spacing: Space.xs) {
-                            Text("\(left.computer) still lets \(left.phone) in. Type kr remove there if it should go.")
-                            Button("Hide this") { model.core.hideWaiting(line: left) }
-                                .buttonStyle(.plainLink)
-                        }
+                        Text("\(left.computer) still lets \(left.phone) in. Type kr remove there if it should go.")
+                        Button("Hide this") { model.core.hideWaiting(line: left) }
                     }
                 }
             }
@@ -245,6 +235,14 @@ struct AccountView: View {
         }
         .contextMenu {
             Button("Remove", systemImage: "trash", role: .destructive) { removing = device }
+        }
+        // On the row itself, because the question points at what it hangs on.
+        .confirmationDialog(
+            removal(device),
+            isPresented: Binding(get: { removing?.id == device.id }, set: { if !$0 { removing = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remove", role: .destructive) { run { try await model.core.removeDevice(device: device.id) } }
         }
     }
 
