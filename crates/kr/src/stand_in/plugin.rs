@@ -51,7 +51,7 @@ pub fn launch(module: &Arc<Module>, args: Vec<OsString>) -> ExitCode {
     super::launch(
         wraps,
         &args,
-        |_| Some(()),
+        |args| (!plugins::leaves(&module.manifest.program, args)).then_some(()),
         |place, ()| {
             if blind {
                 tracing::warn!(

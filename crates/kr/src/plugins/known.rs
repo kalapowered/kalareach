@@ -7,6 +7,7 @@ use super::args::{Args, hold, holds};
 use super::{Plugin, all, for_command, same};
 use crate::system::{Program, own_args, plain_name, program, program_meant, program_name};
 use kr_plugin_api::manifest::{Manifest, Role, When};
+use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -153,6 +154,13 @@ pub fn slow(command: &[String]) -> Option<Arc<Plugin>> {
     let (first, rest) = command.split_first()?;
     let name = program_meant(first);
     for_command(name).filter(|one| one.program.slow && with_args(Does::Stay, name, rest))
+}
+
+/// With these words the program only prints something and leaves.
+pub fn leaves(program: &kr_plugin_api::manifest::Program, args: &[OsString]) -> bool {
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let args = Args::read(&args, program);
+    program.leaves.iter().any(|rule| holds(rule, &args))
 }
 
 /// It reads by itself what a person types, so its screen shows.
