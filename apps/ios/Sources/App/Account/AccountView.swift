@@ -95,6 +95,7 @@ struct AccountView: View {
                     .font(Type.mono)
                     .focused($typing)
                     .accessibilityIdentifier("account-code")
+                wrong
                 Button("Sign in") { signIn(mailed) }
                     .disabled(busy || code.filter(\.isNumber).count < 6)
                     .accessibilityIdentifier("sign-in")
@@ -113,6 +114,7 @@ struct AccountView: View {
                     .submitLabel(.send)
                     .onSubmit(send)
                     .accessibilityIdentifier("account-email")
+                wrong
                 Button("Send me a code", action: send)
                     .disabled(busy || !email.contains("@"))
                     .accessibilityIdentifier("send-code")
@@ -120,13 +122,16 @@ struct AccountView: View {
         } header: {
             SectionTitle(mailed.map { "We sent a code to \($0)" } ?? "Sign in")
         } footer: {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                if let problem { Text(problem).foregroundStyle(.danger) }
-                Text("On your computer, type kr sign-in and use the same address. The computer then shows up here.")
-                    .foregroundStyle(.inkSecond)
-            }
-            .font(Type.note)
+            Text("On your computer, type kr sign-in and use the same address. The computer then shows up here.")
+                .font(Type.note)
+                .foregroundStyle(.inkSecond)
         }
+    }
+
+    /// Under the field: further down the keyboard would cover it.
+    @ViewBuilder
+    private var wrong: some View {
+        if let problem { Text(problem).font(Type.second).foregroundStyle(.danger) }
     }
 
     @ViewBuilder

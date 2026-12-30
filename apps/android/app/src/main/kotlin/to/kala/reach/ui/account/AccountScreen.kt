@@ -176,6 +176,8 @@ fun AccountScreen(model: AppModel) {
                 item {
                     Column(Modifier.padding(horizontal = Space.page, vertical = Space.m)) {
                         Text(stringResource(R.string.account_why), style = Type.body, color = p.inkSecond)
+                        // Under the field: further down the keyboard would cover it.
+                        val said: (@Composable () -> Unit)? = problem?.let { { Text(it, style = Type.secondary) } }
                         val to = mailed
                         if (to == null) {
                             OutlinedTextField(
@@ -183,6 +185,7 @@ fun AccountScreen(model: AppModel) {
                                 Modifier.fillMaxWidth().padding(top = Space.m)
                                     .semantics { contentType = ContentType.EmailAddress }.testTag("account-email"),
                                 label = { Text(stringResource(R.string.email_address)) },
+                                isError = problem != null, supportingText = said,
                                 singleLine = true,
                                 // Some keyboards "correct" a name in an address too.
                                 keyboardOptions = KeyboardOptions(
@@ -202,6 +205,7 @@ fun AccountScreen(model: AppModel) {
                                 Modifier.fillMaxWidth().padding(top = Space.s)
                                     .semantics { contentType = ContentType.SmsOtpCode }.testTag("account-code"),
                                 label = { Text(stringResource(R.string.six_digit_code)) },
+                                isError = problem != null, supportingText = said,
                                 textStyle = Type.mono, singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
                                 keyboardActions = KeyboardActions(onDone = { signIn(to) }),
@@ -217,7 +221,6 @@ fun AccountScreen(model: AppModel) {
                                 problem = null
                             }, underText)
                         }
-                        problem?.let { Text(it, Modifier.padding(top = Space.s), style = Type.secondary, color = p.danger) }
                     }
                 }
                 stillToHear()
