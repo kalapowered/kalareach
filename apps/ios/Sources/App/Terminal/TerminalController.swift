@@ -73,7 +73,6 @@ final class TerminalController {
         view.pasting = { [weak self] in self?.paste() }
         view.tapped = { [weak self] url in if url.opensOutside { self?.open(url) } }
         view.inputAccessoryView = nil
-        view.keyboardAppearance = .default
         view.allowMouseReporting = true
         // PhoneTerminalView says what a hardware keyboard's Option sends.
         view.optionAsMetaKey = false

@@ -10,14 +10,19 @@ struct TerminalPane: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var phone
     @AppStorage(TerminalText.key) private var textSize = TerminalText.usual
     @State private var terminal: TerminalController?
 
     var body: some View {
         VStack(spacing: 0) {
             if let terminal {
-                TerminalSurface(controller: terminal, size: terminal.size ?? session?.size, textSize: textSize)
+                TerminalSurface(
+                    controller: terminal, size: terminal.size ?? session?.size, textSize: textSize, keyboard: phone)
                     .padding(.top, 4)
+                    .background(Color.tty)
+                    // As light or dark as the program was told, which chose its colours for that.
+                    .environment(\.colorScheme, session?.dark.map { $0 ? .dark : .light } ?? phone)
                 ProblemLine()
                 KeyRow(terminal: terminal)
             } else {

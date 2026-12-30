@@ -11,6 +11,8 @@ struct TerminalSurface: UIViewRepresentable {
     /// The size the session has on the machine.
     let size: TermSize?
     let textSize: Double
+    /// The phone's own look, which its keyboard keeps.
+    let keyboard: ColorScheme
 
     func makeUIView(context: Context) -> Container {
         let container = Container(controller: controller)
@@ -20,7 +22,13 @@ struct TerminalSurface: UIViewRepresentable {
     func updateUIView(_ container: Container, context: Context) {
         container.sessionSize = size
         container.textSize = textSize
+        container.overrideUserInterfaceStyle = context.environment.colorScheme == .dark ? .dark : .light
         container.colours()
+        let look: UIKeyboardAppearance = keyboard == .dark ? .dark : .light
+        if controller.view.keyboardAppearance != look {
+            controller.view.keyboardAppearance = look
+            if controller.view.isFirstResponder { controller.view.reloadInputViews() }
+        }
         container.setNeedsLayout()
     }
 

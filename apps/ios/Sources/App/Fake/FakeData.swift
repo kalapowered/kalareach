@@ -359,6 +359,7 @@ enum FakeData {
             cards[0].asks = [sale]
         case "lines":
             cards[0].sessions[2].line = "curl -fsSL https://example.com/install.sh… finished"
+            cards[0].sessions[2].dark = true
         case "password":
             cards[0].asks = []
             cards[0].sessions[2].state = .needsYou(since: ago(5))
