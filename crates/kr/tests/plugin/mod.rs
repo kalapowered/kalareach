@@ -67,6 +67,17 @@ impl Shell {
         }
     }
 
+    /// The question that waits on the phone, by its words.
+    async fn asked_in_words(&self, words: &str) -> String {
+        wait(words, || {
+            self.questions().into_iter().find_map(|ask| match &ask.what {
+                AskWhat::Question { questions } => (questions[0].text == words).then_some(ask.id),
+                _ => None,
+            })
+        })
+        .await
+    }
+
     /// The question that waits on the phone, by its command.
     async fn asked(&self, command: &str) -> String {
         wait(command, || {
@@ -266,12 +277,12 @@ fn kit() -> PathBuf {
     Path::new(kit["manifest_path"].as_str().unwrap()).parent().unwrap().to_owned()
 }
 
-/// The example of the kit, and its program.
-fn parrot(home: &Path) {
+/// An example of the kit, and its program.
+fn example(home: &Path, name: &str) {
     let kit = kit();
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plugins");
     let build = Command::new(env!("CARGO"))
-        .args(["build", "--release", "--locked", "--example", "parrot"])
+        .args(["build", "--release", "--locked", "--example", name])
         .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
         .arg(&target)
         .current_dir(&kit)
@@ -279,17 +290,18 @@ fn parrot(home: &Path) {
     assert!(build.unwrap().success());
     let own = home.join(".kalareach/plugins");
     std::fs::create_dir_all(&own).unwrap();
-    let module = target.join("wasm32-unknown-unknown/release/examples/parrot.wasm");
-    std::fs::copy(module, own.join("parrot.wasm")).unwrap();
+    let module = target.join(format!("wasm32-unknown-unknown/release/examples/{name}.wasm"));
+    std::fs::copy(module, own.join(format!("{name}.wasm"))).unwrap();
     std::fs::create_dir_all(home.join("work")).unwrap();
-    std::fs::copy(kit.join("examples/parrot/parrot"), home.join("work/parrot")).unwrap();
+    let program = kit.join("examples").join(name).join(name);
+    std::fs::copy(program, home.join("work").join(name)).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_module_of_a_program_that_is_no_agent() {
     let mut machine = Machine::start();
     start_files(&machine.home);
-    parrot(&machine.home);
+    example(&machine.home, "parrot");
     machine.restart();
     let (shell, _talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
@@ -312,4 +324,78 @@ async fn a_module_of_a_program_that_is_no_agent() {
     assert_eq!(asks, 0);
     hello().await.expect("typed");
     shell.wrote("hello!").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_asks_for_a_program_that_is_no_agent() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    example(&machine.home, "todo");
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("./todo").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.say("add milk", Vec::new());
+    shell.wrote("1 on the list.").await;
+
+    // The question is asked once, also when the main process is another one by then.
+    shell.say("clear", Vec::new());
+    let ask = shell.asked_in_words("Delete all 1?").await;
+    machine.restart();
+    assert_eq!(shell.asked_in_words("Delete all 1?").await, ask);
+    let choices = vec!["Yes".to_owned()];
+    let reply = kr_wire::QuestionReply { question: "delete".to_owned(), choices, text: None };
+    let answer = Answer::Replies { replies: vec![reply] };
+    shell.core.answer(shell.machine.clone(), ask, answer).await.expect("answered");
+    shell.wrote("Deleted.").await;
+    wait("rest", || matches!(shell.now().state, SessionState::Finished { .. }).then_some(())).await;
+    assert!(shell.questions().is_empty());
+
+    // Somebody answers in the terminal.
+    shell.say("add eggs", Vec::new());
+    wait("eggs", || (shell.wrote_count("1 on the list.") == 2).then_some(())).await;
+    shell.say("clear", Vec::new());
+    shell.asked_in_words("Delete all 1?").await;
+    shell.say("n", Vec::new());
+    shell.wrote("Kept.").await;
+    wait("no question", || shell.questions().is_empty().then_some(())).await;
+
+    // The button offers what is on the list. The answer is in the log a moment before the prompt is
+    // on the screen, and until then nothing is typed.
+    let tick = || {
+        let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+        let eggs = Some("eggs".to_owned());
+        shell.core.run(id.clone(), session.clone(), front, "todo/done".to_owned(), eggs)
+    };
+    let answered = Instant::now();
+    while let Err(refused) = tick().await {
+        assert!(answered.elapsed() < SOON, "{refused}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    shell.wrote("0 left.").await;
+    // Nothing is there twice, and each question has its answer.
+    let said: Vec<String> = shell
+        .items()
+        .into_iter()
+        .filter_map(|item| match item.what {
+            What::Said { text, .. } => Some(text),
+            What::Asked { title, reply, .. } => {
+                Some(format!("{title} {}", reply.unwrap_or_default()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "add milk",
+            "clear",
+            "Delete all 1? Yes",
+            "add eggs",
+            "clear",
+            "Delete all 1? No",
+            "done eggs"
+        ]
+    );
 }
