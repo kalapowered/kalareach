@@ -83,7 +83,11 @@ object Words {
     /** What a session is called in a list: the program's name, or "Terminal". */
     fun name(res: Resources, session: Session): String {
         val title = session.title.trim()
+        // A shell that runs nothing. A `kr` from before the plugins still calls it by its program, "zsh":
+        // once none is left, the title alone says it.
+        val idle = session.app == "shell" && !session.working && session.state !is SessionState.NeedsYou
         return when {
+            idle -> res.getString(R.string.terminal)
             title.isNotEmpty() -> title
             session.kind == SessionKind.SHELL -> res.getString(R.string.terminal)
             else -> session.app ?: res.getString(R.string.terminal)
