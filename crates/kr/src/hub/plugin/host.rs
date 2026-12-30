@@ -65,6 +65,10 @@ impl kr_engine::Host for Host {
 
     fn down(&self, down: Down) {
         let _runtime = self.0.runtime.enter();
+        // We wanted a new one, which goes on where this one was. Nobody waited for it.
+        if down.why.is_none() && down.again {
+            return;
+        }
         if let Some(why) = &down.why {
             tracing::warn!("the plugin {} ended: {why}", self.0.module.id);
         }
@@ -72,18 +76,22 @@ impl kr_engine::Host for Host {
             let mut state = self.0.state();
             (state.runs, state.down) = (false, true);
         }
-        self.0.closes(false);
+        match down.again {
+            true => self.0.pauses(),
+            false => self.0.closes(false),
+        }
         self.0.shows_another_way();
     }
 }
 
 impl Follower {
     /// The first message of an instance, and what the last one saved.
-    fn starts(&self, fresh: bool) -> (Start, Vec<u8>) {
+    fn starts(self: &Arc<Self>, fresh: bool) -> (Start, Vec<u8>) {
         let info = self.cx.info();
         // From here on whoever wants something from it tells it, and this message has all from before.
         let mut state = self.state();
-        (state.runs, state.down) = (true, false);
+        let anew = !std::mem::replace(&mut state.runs, true);
+        state.down = false;
         let saved = state.saved.clone().filter(|_| !fresh);
         let front = state.front;
         drop(state);
@@ -116,6 +124,10 @@ impl Follower {
             off: false,
         };
         self.tells_all();
+        if anew {
+            self.tells_hooks();
+            self.expects_asks();
+        }
         self.shows_another_way();
         (Start { host, role: Role::Program(program), can: Vec::new() }, blob)
     }

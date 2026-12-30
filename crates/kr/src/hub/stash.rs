@@ -4,11 +4,15 @@
 //! was. It is one blob, so that its parts always fit each other.
 
 use super::talk::Talk;
-use crate::hold::Client;
+use super::Cx;
+use crate::hold::{Client, Closed};
 use kr_wire::{SessionState, TermSize};
 use serde::{Deserialize, Serialize};
 
-pub const NAME: &str = "kr";
+const NAME: &str = "session";
+/// Where a version before plugins keeps the same. It stays as it is, for the way back to that one.
+// Remove this once no such version is updated any more.
+const BEFORE: &str = "kr";
 /// The messages that were on their way to an agent. By itself, because it is kept before each one
 /// is sent, and because it is never left out for want of room.
 const SENT: &str = "sent";
@@ -32,9 +36,37 @@ pub struct Left {
 }
 
 /// Has the holder keep which messages are on their way. True once it does.
-pub async fn keep_sent(hold: &Client, sent: &[String]) -> bool {
-    let Ok(json) = serde_json::to_vec(sent) else { return false };
-    hold.stash(SENT, json).await.is_ok_and(|kept| kept)
+pub async fn keep_sent(cx: &Cx) -> bool {
+    // The last list that is written is the newest.
+    let _turn = cx.keeps.lock().await;
+    let sent = cx.hub.live(&cx.session, |live| live.talk.sent()).unwrap_or_default();
+    let Ok(json) = serde_json::to_vec(&sent) else { return false };
+    cx.hold.stash(SENT, json).await.is_ok_and(|kept| kept)
+}
+
+/// Keeps the state of the session. False if the holder has no room for it.
+pub async fn keep(hold: &Client, blob: Vec<u8>) -> bool {
+    let kept = hold.stash(NAME, blob.clone()).await;
+    if !matches!(kept, Ok(false)) {
+        return kept.is_ok();
+    }
+    // What an earlier version left there is worth less than this.
+    let _ = hold.stash(BEFORE, Vec::new()).await;
+    hold.stash(NAME, blob).await.is_ok_and(|kept| kept)
+}
+
+/// The newest state of the session that a main process left.
+pub async fn kept(hold: &Client) -> Result<Option<Unpacked>, Closed> {
+    let mut newest: Option<Unpacked> = None;
+    for name in [NAME, BEFORE] {
+        let blob = hold.stashed(name).await?;
+        if let Some(found) = blob.and_then(|blob| unpack(&blob))
+            && newest.as_ref().is_none_or(|newest| newest.offset < found.offset)
+        {
+            newest = Some(found);
+        }
+    }
+    Ok(newest)
 }
 
 pub async fn sent(hold: &Client) -> Vec<String> {
@@ -220,7 +252,7 @@ pub struct Unpacked {
 }
 
 /// Nothing for a blob that this version can't read. The session then starts afresh.
-pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
+fn unpack(blob: &[u8]) -> Option<Unpacked> {
     let rest = blob.strip_prefix(MAGIC)?;
     let len = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
     let head: Head = serde_json::from_slice(rest.get(4..4 + len)?).ok()?;

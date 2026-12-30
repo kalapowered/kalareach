@@ -42,6 +42,8 @@ const PAUSE: Duration = Duration::from_millis(400);
 const QUIET: Duration = Duration::from_secs(1);
 const UNSAVED: Duration = Duration::from_secs(20);
 const GAP: Duration = Duration::from_secs(3);
+/// And this, when a plugin asks for it.
+const ASKED: Duration = Duration::from_millis(250);
 /// Phones hear that something happened in a session at most this often.
 const ACTIVE: u64 = 5000;
 /// A window's session goes this long after the window, if nothing runs in it.
@@ -106,6 +108,8 @@ pub enum Mail {
         read: Instant,
         done: Done,
     },
+    /// A plugin has something new to keep, and waits to hear that it is kept.
+    Saves(oneshot::Sender<bool>),
     /// The plugin for this process wants it to be shown in another way.
     Shows {
         program: u32,
@@ -179,6 +183,8 @@ pub struct Hook {
     pub id: String,
     /// The JSON that the agent gave the hook.
     pub event: serde_json::Value,
+    /// What the hook says of itself, if its plugin has rules for that.
+    pub about: Option<kr_plugin_api::Hook>,
     /// What the hook prints for the agent. Drop it to print nothing, which means "carry on as if I
     /// weren't here".
     pub reply: HookReply,
@@ -229,14 +235,16 @@ pub struct Cx {
     /// The one way for what is on the screen: what one program still had to send mustn't come after
     /// the next one's.
     screens: Arc<text::Sender>,
+    /// Held while the holder is told which messages are on their way.
+    pub(super) keeps: Arc<tokio::sync::Mutex<()>>,
     /// pico was left to be started again with a file, once the shell is back.
     reopen: Arc<Mutex<Option<Reopen>>>,
 }
 
 impl Cx {
     pub(super) fn new(hub: Arc<Hub>, session: String, hold: Client) -> Cx {
-        let (screens, reopen) = (Arc::default(), Arc::default());
-        Cx { hub, session, hold, to: None, read: None, screens, reopen }
+        let (screens, keeps, reopen) = (Arc::default(), Arc::default(), Arc::default());
+        Cx { hub, session, hold, to: None, read: None, screens, keeps, reopen }
     }
 
     /// The same for something that nobody has asked for just now.
@@ -804,6 +812,8 @@ pub(super) struct Task {
     tries: u8,
     save: Option<Instant>,
     unsaved: Option<Instant>,
+    /// Instances that wait to hear that what they saved is kept.
+    asked_to_save: Vec<oneshot::Sender<bool>>,
     saved: Option<Instant>,
     leave: Option<Instant>,
     /// Its `kr open` was ended because nobody saw it, and the session is to follow.
@@ -920,6 +930,7 @@ impl Task {
             arriving: None,
             save: None,
             unsaved: None,
+            asked_to_save: Vec::new(),
             saved: None,
             leave: None,
             goes: hidden && kept == Some(0),
@@ -1608,8 +1619,12 @@ impl Task {
     fn changed(&mut self) {
         let now = Instant::now();
         let latest = *self.unsaved.get_or_insert(now) + UNSAVED;
-        let earliest = self.saved.map_or(now, |saved| saved + GAP);
-        self.save = Some((now + QUIET).min(latest).max(earliest));
+        let after = |gap| self.saved.map_or(now, |saved| (saved + gap).max(now));
+        self.save = Some(match self.asked_to_save.is_empty() {
+            true => (now + QUIET).min(latest).max(after(GAP)),
+            // A plugin waits for this one.
+            false => after(ASKED),
+        });
     }
 
     fn consider_leaving(&mut self) {
@@ -2146,8 +2161,12 @@ impl Task {
             left_full: self.left_full,
             plugins: self.cx.hub.plugins.stash(&self.cx.session),
         };
-        if let Some(blob) = self.cx.hub.pack(&self.cx.session, parts) {
-            let _ = self.cx.hold.stash(stash::NAME, blob).await;
+        let kept = match self.cx.hub.pack(&self.cx.session, parts) {
+            Some(blob) => stash::keep(&self.cx.hold, blob).await,
+            None => false,
+        };
+        for asked in std::mem::take(&mut self.asked_to_save) {
+            let _ = asked.send(kept);
         }
     }
 
@@ -2217,6 +2236,10 @@ impl Task {
                         let _ = done.send(agents::no(Why::NotNow, text));
                     }
                 }
+            }
+            Mail::Saves(kept) => {
+                self.asked_to_save.push(kept);
+                self.changed();
             }
             Mail::Shows { program } => {
                 if let Some(Front::Plugin(plugin)) = &mut self.over

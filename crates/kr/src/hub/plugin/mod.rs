@@ -83,6 +83,8 @@ struct State {
     /// The whole screen as phones see it, with the number of the picture that it is.
     drawn: Option<(u64, kr_wire::ScreenText)>,
     hooks: HashMap<String, hooks::Waiting>,
+    /// How many hooks have come.
+    hooked: u64,
     /// Other processes whose hooks this instance takes.
     also: HashSet<u32>,
     /// By the hook: why a phone's answer to its question didn't count. The question that takes its
@@ -194,6 +196,16 @@ impl Plugins {
     pub fn waits(&self, session: &str) {
         for follower in self.of(session) {
             follower.tell_waits();
+        }
+    }
+
+    /// This one took up a message that the others could have had.
+    fn waits_but(&self, session: &str, but: &Follower) {
+        let others = self.of(session).into_iter().filter(|one| !std::ptr::eq(&**one, but));
+        for other in others.filter(|other| other.module.id == but.module.id) {
+            // Not from here, where the one that took it has its own messages locked.
+            let runtime = other.runtime.clone();
+            runtime.spawn(async move { other.tell_waits() });
         }
     }
 }
@@ -339,6 +351,17 @@ impl Follower {
             sleep(LEFT).await;
         }
         self.closes(true);
+    }
+
+    /// The instance has ended, and the next one is on its way. What a program waits for stays open.
+    fn pauses(&self) {
+        let mut state = self.state();
+        state.typing = None;
+        state.wanted.clear();
+        drop(state);
+        self.leaves_asks();
+        self.cards.send_modify(|wanted| wanted.card = None);
+        self.nobody_answers(false);
     }
 
     /// Nobody answers any more what is open, so it is answered here. `over`: its process is gone.

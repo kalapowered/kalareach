@@ -19,25 +19,43 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::sleep;
 
-/// How long the instance has to say how an ask ended whose hook is gone.
+/// How long the instance has to say how an ask ended whose hook is gone, and that a hook wasn't for
+/// it.
 const LAST_WORD: Duration = Duration::from_secs(1);
 
-/// The way to a hook that waits.
+/// A hook that the instance has.
 pub struct Waiting {
-    pid: u32,
-    order: oneshot::Sender<Order>,
+    /// Later ones have higher numbers.
+    number: u64,
+    told: api::Hook,
+    event: Value,
+    /// The way to its process, if that waits for an answer.
+    order: Option<oneshot::Sender<Order>>,
 }
 
 enum Order {
     Print(Value, Asked),
     /// It prints nothing and ends.
     Let(Asked),
-    PassOn,
+    /// Another instance answers it.
+    Give(oneshot::Sender<HookReply>),
 }
 
-/// Which process this hook is of. An older `kr hook` doesn't say.
-fn of(hook: &Hook) -> Option<u32> {
-    hook.event["kr_pid"].as_str()?.parse().ok()
+/// What a `kr hook` from before plugins says of itself, which it put into the event.
+// Remove this once none of those waits any more: they do for a day at most.
+fn before(module: &Module, id: &str, event: &Value) -> api::Hook {
+    let text = |name: &str| event[name].as_str().map(str::to_owned);
+    let name = text("hook_event_name").unwrap_or_default();
+    let rules = module.manifest.hooks.as_ref();
+    let config = rules.and_then(|rules| rules.env.first()).cloned().zip(text("kr_config"));
+    api::Hook {
+        id: id.to_owned(),
+        waits: rules.is_none_or(|rules| rules.wait.contains(&name)),
+        name,
+        pid: text("kr_pid").and_then(|pid| pid.parse().ok()).unwrap_or_default(),
+        env: config.into_iter().collect(),
+        since: event["kr_asked"].as_u64().unwrap_or_else(now),
+    }
 }
 
 /// Gives a hook of this plugin's to the instance that it is for. `shell` is the session's own, by
@@ -50,14 +68,20 @@ pub fn arrives(
     hook: Hook,
 ) {
     let front = front.filter(|front| front.module.id == module.id);
-    let Some(pid) = of(&hook) else {
-        // Dropping it lets the program go on without us.
+    let Hook { id, event, about, reply, .. } = hook;
+    let mut told = about.unwrap_or_else(|| before(module, &id, &event));
+    // One that waits: dropping this lets the program go on without us. The others have their word
+    // back by it.
+    let reply = Some(reply).filter(|_| told.waits);
+    if told.pid == 0 {
         if let Some(front) = front {
-            front.hook(front.process.pid, shell, hook);
+            told.pid = front.process.pid;
+            front.hook(told, event, reply);
         }
         return;
-    };
+    }
     let all = cx.hub.plugins.of(&cx.session);
+    let pid = told.pid;
     let whose = all.iter().find(|one| {
         one.module.id == module.id && (one.process.pid == pid || one.state().also.contains(&pid))
     });
@@ -66,45 +90,75 @@ pub fn arrives(
             if one.process.pid != pid {
                 one.state().also.insert(pid);
             }
-            one.hook(pid, shell, hook);
+            one.hook(told, event, reply);
         }
-        None => to_its_own(cx, module, pid, shell, hook),
+        None => to_its_own(cx, module, shell, vec![(told, event, reply)]),
     }
 }
 
-/// Starts an instance for the process that this hook is of.
-fn to_its_own(cx: &Cx, module: &Arc<Module>, pid: u32, shell: u32, hook: Hook) {
+/// Starts an instance for the process that these hooks are of.
+fn to_its_own(
+    cx: &Cx,
+    module: &Arc<Module>,
+    shell: u32,
+    hooks: Vec<(api::Hook, Value, Option<HookReply>)>,
+) {
+    let Some(pid) = hooks.first().map(|(told, ..)| told.pid) else { return };
     let Some(program) = system::process(pid) else { return };
     let mut process = process(&program);
     process.elsewhere = in_another_terminal(pid, shell);
-    cx.follower(module, process, None, shell).hook(pid, shell, hook);
+    let follower = cx.follower(module, process, None, shell);
+    for (told, event, reply) in hooks {
+        follower.hook(told, event, reply);
+    }
 }
 
 impl Follower {
-    fn hook(self: &Arc<Self>, pid: u32, shell: u32, hook: Hook) {
-        let Hook { id, event, reply, .. } = hook;
+    fn hook(self: &Arc<Self>, told: api::Hook, event: Value, reply: Option<HookReply>) {
+        let id = told.id.clone();
         let (order, orders) = oneshot::channel();
-        self.state().hooks.insert(id.clone(), Waiting { pid, order });
-        let told = api::Hook {
-            id: id.clone(),
-            name: event["hook_event_name"].as_str().unwrap_or_default().to_owned(),
-            pid,
-            env: Default::default(),
-            since: event["kr_asked"].as_u64().unwrap_or_else(now),
-            waits: true,
+        let order = reply.is_some().then_some(order);
+        let runs = {
+            let mut state = self.state();
+            state.hooked += 1;
+            let waiting =
+                Waiting { number: state.hooked, told: told.clone(), event: event.clone(), order };
+            state.hooks.insert(id.clone(), waiting);
+            state.runs
         };
-        self.tell_with(Event::Hook(told), event.to_string().as_bytes());
+        // An instance that is about to start is told of all that wait by then.
+        if runs || reply.is_none() {
+            self.tell_with(Event::Hook(told), event.to_string().as_bytes());
+        }
         let follower = Arc::clone(self);
-        self.runtime.spawn(follower.waits_for(id, event, reply, orders, (pid, shell)));
+        self.runtime.spawn(async move {
+            match reply {
+                Some(reply) => follower.waits_for(id, reply, orders).await,
+                // Only for as long as it can still be passed on.
+                None => {
+                    sleep(LAST_WORD).await;
+                    follower.state().hooks.remove(&id);
+                }
+            }
+        });
+    }
+
+    /// Tells a new instance of the hooks that still wait.
+    pub(super) fn tells_hooks(&self) {
+        let state = self.state();
+        let mut hooks: Vec<&Waiting> = state.hooks.values().collect();
+        hooks.retain(|hook| hook.order.is_some());
+        hooks.sort_by_key(|hook| hook.number);
+        for hook in hooks {
+            self.tell_with(Event::Hook(hook.told.clone()), hook.event.to_string().as_bytes());
+        }
     }
 
     async fn waits_for(
         self: Arc<Self>,
         id: String,
-        event: Value,
         mut reply: HookReply,
         orders: oneshot::Receiver<Order>,
-        (pid, shell): (u32, u32),
     ) {
         let order = tokio::select! {
             biased;
@@ -125,9 +179,10 @@ impl Follower {
                 yes(asked, true);
                 Some(true)
             }
-            Some(Order::PassOn) => {
-                let hook = Hook { of: self.module.id.clone(), id, event, reply };
-                return to_its_own(&self.cx, &self.module, pid, shell, hook);
+            Some(Order::Give(to)) => {
+                // If nobody is there to take it, the program goes on without us.
+                let _ = to.send(reply);
+                return;
             }
             None => Some(false),
         };
@@ -152,28 +207,47 @@ impl Follower {
             drop(state);
             return asked.failed(Error::NotAllowed, "nobody has answered this hook's question");
         }
-        let Some(waiting) = state.hooks.remove(hook) else {
-            drop(state);
-            return yes(asked, false);
-        };
+        let waiting = state.hooks.get_mut(hook).and_then(|waiting| waiting.order.take());
         drop(state);
+        let Some(waiting) = waiting else { return yes(asked, false) };
         let order = match value {
             Some(value) => Order::Print(value, asked),
             None => Order::Let(asked),
         };
         // It is gone by now, and dropping the order says so.
-        let _ = waiting.order.send(order);
+        let _ = waiting.send(order);
     }
 
-    pub(super) fn pass_on(&self, hook: &str, asked: Asked) {
-        let mut state = self.state();
-        let Some(waiting) = state.hooks.remove(hook) else {
-            drop(state);
-            return asked.failed(Error::Gone, "the hook is gone");
+    /// This hook is another process's, and so are all others that came from there.
+    pub(super) fn pass_on(self: &Arc<Self>, hook: &str, asked: Asked) {
+        let mut hooks: Vec<Waiting> = {
+            let mut state = self.state();
+            let Some(pid) = state.hooks.get(hook).map(|hook| hook.told.pid) else {
+                drop(state);
+                return asked.failed(Error::Gone, "the hook is gone");
+            };
+            state.also.remove(&pid);
+            let same = |_: &String, hook: &mut Waiting| hook.told.pid == pid;
+            state.hooks.extract_if(same).map(|(_, hook)| hook).collect()
         };
-        state.also.remove(&waiting.pid);
-        drop(state);
-        let _ = waiting.order.send(Order::PassOn);
         asked.done();
+        hooks.sort_by_key(|hook| hook.number);
+        let follower = Arc::clone(self);
+        self.runtime.spawn(async move {
+            let mut all = Vec::new();
+            for Waiting { told, event, order, .. } in hooks {
+                let reply = match order {
+                    None => None,
+                    Some(order) => {
+                        let (give, given) = oneshot::channel();
+                        let _ = order.send(Order::Give(give));
+                        let Ok(reply) = given.await else { continue };
+                        Some(reply)
+                    }
+                };
+                all.push((told, event, reply));
+            }
+            to_its_own(&follower.cx, &follower.module, follower.shell, all);
+        });
     }
 }

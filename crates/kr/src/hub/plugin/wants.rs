@@ -7,6 +7,7 @@
 use super::typing::Job;
 use super::{Follower, process, talk};
 use crate::agents::{self, made};
+use crate::hub::Mail;
 use crate::hub::session::now;
 use crate::shells::{self, Shell};
 use crate::system;
@@ -16,6 +17,7 @@ use kr_wire::What;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 /// The most that a plugin may save.
@@ -108,8 +110,15 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
             asked.failed(Error::TooLarge, "at most 1 MiB is kept");
         }
         Want::Save { format } => {
-            follower.saves(format, tail);
-            asked.done();
+            follower.state().saved = Some((format, tail));
+            let (kept, is_kept) = oneshot::channel();
+            cx.mail_later(&follower.runtime, Mail::Saves(kept));
+            follower.runtime.spawn(async move {
+                match is_kept.await {
+                    Ok(true) => asked.done(),
+                    _ => asked.failed(Error::Failed, "the session couldn't keep that"),
+                }
+            });
         }
 
         Want::Made(made) => {
@@ -151,14 +160,6 @@ impl Follower {
         let Some(words) = words else { return self.cx.nothing_to_open() };
         let folder = Some(with.folder.as_str()).filter(|folder| !folder.is_empty());
         self.cx.goes_on_in(folder, &self.module.id, &with.name, &words.join(" "));
-    }
-
-    fn saves(&self, format: u32, blob: Vec<u8>) {
-        self.state().saved = Some((format, blob));
-        self.cx.hub.live(&self.cx.session, |live| {
-            live.dirty = true;
-            live.wake.notify_one();
-        });
     }
 
     fn keyboard(self: &Arc<Self>, wait: u32, asked: Asked) {

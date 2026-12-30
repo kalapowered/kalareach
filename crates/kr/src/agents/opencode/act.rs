@@ -231,7 +231,7 @@ async fn send(cx: &Cx, shared: &Shared, mut body: Value, when: When) -> Got {
     body["id"] = id.clone().into();
     let text = body["text"].as_str().unwrap_or_default().to_owned();
     let files = items::files(&body);
-    cx.queue(&id, Queued { conversation: session, text, files, send: body.clone(), sent: false });
+    cx.queue(&id, Queued { conversation: session, text, files, send: body.clone(), ..Queued::default() });
     let made = api.post(&path, &body).await;
     if made.as_ref().is_err_and(|refused| !refused.unsure) {
         cx.forget(&id);

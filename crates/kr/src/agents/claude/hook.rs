@@ -49,11 +49,6 @@ pub fn before(event: &mut Value) -> Step {
     if let Some(config) = config.or_else(|| Some(std::env::home_dir()?.join(".claude"))) {
         event["kr_config"] = config.to_string_lossy().into_owned().into();
     }
-    // Whether it runs in a pane, for a session that is over.
-    let panes = [("TMUX", "tmux"), ("STY", "screen"), ("ZELLIJ", "zellij")];
-    if let Some((_, name)) = panes.iter().find(|(var, _)| std::env::var_os(var).is_some()) {
-        event["kr_panes_of"] = (*name).into();
-    }
     let tool = event["tool_name"].as_str().unwrap_or_default();
     match event["hook_event_name"].as_str() {
         Some("PreToolUse") if elsewhere(tool) => {

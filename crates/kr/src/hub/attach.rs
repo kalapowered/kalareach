@@ -116,8 +116,8 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         };
         let Ok(info) = client.info().await else { return false };
         // No answer is not the same as nothing kept: what is kept is not to be written over.
-        let Ok(left) = client.stashed(stash::NAME).await else { return false };
-        (info, left.and_then(|blob| stash::unpack(&blob)))
+        let Ok(left) = stash::kept(&client).await else { return false };
+        (info, left)
     };
     let from = left.as_ref().map_or(From::Start, |left| From::Offset(left.offset));
     let Ok((client, news)) = Client::attach(id, screen(), from).await else { return false };

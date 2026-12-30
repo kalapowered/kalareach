@@ -6,6 +6,7 @@
 mod account;
 mod aliases;
 mod hook;
+mod hook_rules;
 mod out;
 mod phones;
 mod programs;

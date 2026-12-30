@@ -50,6 +50,12 @@ pub enum ToMain {
         session: String,
         id: String,
         event: serde_json::Value,
+        /// Where a plugin says how its hooks are read: what this one says of itself.
+        #[serde(default)]
+        about: Option<Box<kr_plugin_api::Hook>>,
+        /// It runs in a pane of this: tmux and its like.
+        #[serde(default)]
+        panes_of: Option<String>,
     },
     /// The hook has printed the answer.
     Printed,

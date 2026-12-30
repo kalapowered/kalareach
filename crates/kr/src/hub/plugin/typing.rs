@@ -99,7 +99,6 @@ impl Follower {
     async fn types(&self, what: &Type, bytes: &[u8], wanted: &(dyn Fn() -> bool + Sync)) -> Typed {
         let within = what.within.map_or(WITHIN, |ms| Duration::from_millis(ms.into()));
         let until = Instant::now() + within;
-        let over = || !wanted() || !self.lasts(&what.on);
         if what.on == On::Stop && !self.is_stop_key(bytes) {
             return Typed::No { why: Not::Stopped };
         }
@@ -112,6 +111,31 @@ impl Follower {
                 Err(_) => return Typed::No { why: Not::Late },
             },
         };
+        // From the first letter on its words are where only the program knows what becomes of them.
+        let message = match &what.on {
+            On::Message { item } if what.words => Some(item),
+            _ => None,
+        };
+        if let Some(item) = message
+            && !self.sends(item).await
+        {
+            return Typed::No { why: Not::Stopped };
+        }
+        let typed = self.types_pieces(what, bytes, until, wanted).await;
+        if let (Some(item), Typed::No { .. }) = (message, &typed) {
+            self.waits_again(item).await;
+        }
+        typed
+    }
+
+    async fn types_pieces(
+        &self,
+        what: &Type,
+        bytes: &[u8],
+        until: Instant,
+        wanted: &(dyn Fn() -> bool + Sync),
+    ) -> Typed {
+        let over = || !wanted() || !self.lasts(&what.on);
         let paste = self.state().picture.now().paste;
         let pieces = pieces(what, bytes, paste);
         let mut opens = Vec::new();

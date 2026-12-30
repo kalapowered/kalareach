@@ -39,7 +39,7 @@ pub use plugin::InFront;
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
 pub use run::main;
 pub use session::{Cx, Done, Hook, HookReply, Mail, now};
-pub use talk::{Queued, older_elsewhere};
+pub use talk::{Owner, Queued, older_elsewhere};
 
 use crate::agents::aliases::{self, Alias};
 use crate::hold::{Client, Desk};

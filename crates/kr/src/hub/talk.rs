@@ -39,7 +39,7 @@ pub struct Talk {
 
 /// A message from a phone that waits its turn, or that a stop held back. It is kept with the
 /// conversation, so that it lasts as long as its row, over restarts of the main process too.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Queued {
     /// The conversation that it was written for, in the agent's own terms. It goes to no other.
     pub conversation: String,
@@ -52,6 +52,18 @@ pub struct Queued {
     /// The agent may have it already: a stop doesn't hold it by itself, and nobody sends it again.
     #[serde(default)]
     pub sent: bool,
+    /// Whose instance put it there. None: a line for the shell, or from before plugins.
+    #[serde(default)]
+    pub of: Option<Owner>,
+}
+
+/// The process that a waiting message is for, as two of the same program can have the same
+/// conversation: one that is suspended and one that went on with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    pub plugin: String,
+    pub pid: u32,
+    pub started: u64,
 }
 
 impl Queued {
@@ -230,6 +242,12 @@ impl Talk {
     /// It is on its way to the agent, or isn't after all.
     pub fn sending(&mut self, id: &str, sent: bool) -> bool {
         self.queued.get_mut(id).map(|message| message.sent = sent).is_some()
+    }
+
+    /// This message is this process's from now on. False if it was already.
+    pub fn owned(&mut self, id: &str, by: &Owner) -> bool {
+        let message = self.queued.get_mut(id).filter(|message| message.of.as_ref() != Some(by));
+        message.map(|message| message.of = Some(by.clone())).is_some()
     }
 
     /// The messages that are on their way.
@@ -529,11 +547,10 @@ mod tests {
         let file: FileRef =
             serde_json::from_str(r#"{"path": "/tmp/red.png", "name": "red.png"}"#).expect("a file");
         let message = |files| Queued {
-            sent: false,
             conversation: "one".into(),
             text: "look".into(),
             files,
-            send: Value::Null,
+            ..Queued::default()
         };
         for id in ["words", "picture", "desk"] {
             let what = message(Vec::new()).row(true, false);
@@ -575,7 +592,7 @@ mod tests {
         let conversation = "a".to_owned();
         let send = Value::String(id.to_owned());
         let message =
-            Queued { conversation, text: id.to_owned(), files: Vec::new(), send, sent: false };
+            Queued { conversation, text: id.to_owned(), files: Vec::new(), send, ..Queued::default() };
         let what = message.row(true, false);
         talk.queue(id, message);
         talk.put("s", Item { id: id.to_owned(), rev: 0, place: 0, at: 0, what, from: None });
@@ -630,7 +647,7 @@ mod tests {
             let conversation = "a".to_owned();
             let send = Value::String("x".repeat(size));
             let large =
-                Queued { conversation, text: id.into(), files: Vec::new(), send, sent: false };
+                Queued { conversation, text: id.into(), files: Vec::new(), send, ..Queued::default() };
             talk.queue(id, large.clone());
             let what = large.row(true, false);
             talk.put("s", Item { id: id.into(), rev: 0, place: 0, at: 0, what, from: None });

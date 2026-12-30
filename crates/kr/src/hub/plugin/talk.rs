@@ -198,7 +198,7 @@ pub fn queued(Message { conversation, said, send }: Message) -> Queued {
         Ok(json @ (Value::Object(_) | Value::Array(_))) => json,
         _ => Value::String(send),
     };
-    Queued { conversation, text: said.text, files, send, sent: false }
+    Queued { conversation, text: said.text, files, send, ..Queued::default() }
 }
 
 pub fn message(Queued { conversation, text, files, send, .. }: Queued) -> Message {

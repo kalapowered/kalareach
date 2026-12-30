@@ -10,7 +10,11 @@ use data_encoding::HEXLOWER;
 use kr_plugin_api::{Event, Over, Taken};
 use kr_wire::{Ask, AskWhat};
 use std::sync::Arc;
-use tokio::time::Instant;
+use std::time::Duration;
+use tokio::time::{Instant, sleep};
+
+/// How long a new instance may take to ask again what the last one had asked.
+const AGAIN: Duration = Duration::from_secs(10);
 
 /// An ask that is open.
 pub struct Asking {
@@ -21,6 +25,8 @@ pub struct Asking {
     ticket: AskTicket,
     /// A phone's answer, on its way to the program since then.
     reply: Option<(Reply, Instant)>,
+    /// The instance that asked it has ended, and the next one hasn't asked it again.
+    left: bool,
 }
 
 impl Asking {
@@ -76,7 +82,23 @@ impl Follower {
         }
         let mut phones = self.phones_ask(&ask.id);
         let shown = serde_json::to_vec(&(&card.what, &card.changed)).unwrap_or_default();
-        if self.state().asks.get(&ask.id).is_some_and(|open| open.shown == shown) {
+        let answer = {
+            let mut state = self.state();
+            match state.asks.get_mut(&ask.id).filter(|open| open.shown == shown) {
+                None => None,
+                // The last instance asked the same, and perhaps somebody has answered since.
+                Some(open) => {
+                    let left = std::mem::take(&mut open.left);
+                    open.hook = ask.hook.clone();
+                    let reply = open.reply.as_ref().filter(|_| left);
+                    Some(reply.and_then(|(reply, _)| talk::answer(&reply.answer)))
+                }
+            }
+        };
+        if let Some(answer) = answer {
+            if let Some(answer) = answer {
+                self.tell(Event::Answer { ask: ask.id, answer });
+            }
             return;
         }
         let before = self.state().asks.remove(&ask.id);
@@ -87,7 +109,7 @@ impl Follower {
         card.id.clone_from(&phones);
         let mut ticket = self.cx.put_ask(card);
         let answers = ticket.answers();
-        let open = Asking { phones, shown, hook: ask.hook, ticket, reply: None };
+        let open = Asking { phones, shown, hook: ask.hook, ticket, reply: None, left: false };
         self.state().asks.insert(ask.id.clone(), open);
         let follower = Arc::clone(self);
         self.runtime.spawn(async move {
@@ -99,11 +121,39 @@ impl Follower {
             };
             // A key, which nobody offered. Dropping it tells the phone that it didn't work.
             let Some(answer) = talk::answer(&reply.answer) else { return };
-            match follower.state().asks.get_mut(&ask.id) {
-                Some(open) => open.reply = Some((reply, Instant::now())),
+            let left = match follower.state().asks.get_mut(&ask.id) {
+                Some(open) => {
+                    open.reply = Some((reply, Instant::now()));
+                    open.left
+                }
                 None => return,
+            };
+            // The next instance gets it once it has asked the same.
+            if !left {
+                follower.tell(Event::Answer { ask: ask.id, answer });
             }
-            follower.tell(Event::Answer { ask: ask.id, answer });
+        });
+    }
+
+    /// The instance has ended. What it asked stays on the phones for the next one, which gets the
+    /// same hooks again.
+    pub(super) fn leaves_asks(&self) {
+        self.state().asks.values_mut().for_each(|ask| ask.left = true);
+    }
+
+    /// A new instance is there. What it hasn't asked again after a while is over.
+    pub(super) fn expects_asks(self: &Arc<Self>) {
+        if !self.state().asks.values().any(|ask| ask.left) {
+            return;
+        }
+        let follower = Arc::clone(self);
+        self.runtime.spawn(async move {
+            sleep(AGAIN).await;
+            let mut state = follower.state();
+            let left: Vec<Asking> =
+                state.asks.extract_if(|_, ask| ask.left).map(|(_, ask)| ask).collect();
+            drop(state);
+            drop(left);
         });
     }
 

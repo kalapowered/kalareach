@@ -6,7 +6,8 @@
 use super::wants::yes;
 use super::{Follower, lock, talk};
 use crate::hub::session::now;
-use crate::hub::{Queued, stash};
+use crate::agents::SHELL_LINES;
+use crate::hub::{Owner, Queued, stash};
 use kr_engine::Asked;
 use kr_plugin_api::{Error, Event, Message, Stands, Waits, Want};
 use kr_wire::Item;
@@ -19,6 +20,7 @@ impl Follower {
         self.tell(Event::Waits { waits: self.waits() });
     }
 
+    /// Those of this process, and those of processes that have ended.
     pub(super) fn waits(&self) -> Vec<Waits> {
         let waits = self.cx.hub.live(&self.cx.session, |live| live.talk.waiting());
         let one = |(item, held, queued): (String, bool, Queued)| {
@@ -29,18 +31,63 @@ impl Follower {
             };
             Waits { item, stands, message: talk::message(queued) }
         };
-        waits.unwrap_or_default().into_iter().map(one).collect()
+        let ours = waits.unwrap_or_default().into_iter().filter(|(.., one)| self.may_have(one));
+        ours.map(one).collect()
+    }
+
+    fn me(&self) -> Owner {
+        let (pid, started) = (self.process.pid, self.process.started);
+        Owner { plugin: self.module.id.clone(), pid, started }
+    }
+
+    /// Whether this message is this process's, or nobody's any more.
+    fn may_have(&self, message: &Queued) -> bool {
+        match &message.of {
+            // The shell's lines are its own.
+            None => message.conversation != SHELL_LINES,
+            Some(of) if *of == self.me() => true,
+            Some(of) => {
+                let there = kr_hold::started(of.pid).is_some_and(|started| started == of.started);
+                of.plugin == self.module.id && !there
+            }
+        }
+    }
+
+    /// Takes this message up, so that no other instance does. False if it is another's.
+    pub(super) fn takes_up(&self, item: &str) -> bool {
+        if self.cx.waiting(item).is_some_and(|message| !self.may_have(&message)) {
+            return false;
+        }
+        let (cx, me) = (&self.cx, self.me());
+        if cx.hub.live(&cx.session, |live| live.talk.owned(item, &me)) == Some(true) {
+            cx.hub.plugins.waits_but(&cx.session, self);
+        }
+        true
     }
 
     pub(super) fn message(self: &Arc<Self>, asked: Asked, want: Want) {
         // Told of nothing in between, so that the instance knows what of it is from before this.
         let _order = lock(&self.messages);
+        let (Want::Wait { item, .. }
+        | Want::Sending { item }
+        | Want::Took { item }
+        | Want::Hold { item }
+        | Want::Forget { item }) = &want
+        else {
+            return asked.failed(Error::NotAllowed, "not about a message");
+        };
+        if !self.takes_up(item) {
+            return asked.failed(Error::NotAllowed, "that message is another process's");
+        }
         match want {
             Want::Wait { item, message, at } => {
                 self.wait(&item, message, at);
                 asked.done();
             }
-            Want::Sending { item } => self.sending(item, asked),
+            Want::Sending { item } => {
+                let follower = Arc::clone(self);
+                self.runtime.spawn(async move { yes(asked, follower.sends(&item).await) });
+            }
             Want::Took { item } => {
                 let took = self.cx.took(&item);
                 self.state().sending.remove(&item);
@@ -59,13 +106,13 @@ impl Follower {
                 self.state().sending.remove(&item);
                 asked.done();
             }
-            _ => asked.failed(Error::NotAllowed, "not about a message"),
+            _ => {}
         }
     }
 
     fn wait(&self, item: &str, message: Message, at: Option<u64>) {
         let (hub, session) = (&self.cx.hub, &self.cx.session);
-        let message = talk::queued(message);
+        let message = Queued { of: Some(self.me()), ..talk::queued(message) };
         let row = message.row(true, false);
         let known = hub.live(session, |live| live.talk.item(item).map(|item| item.at));
         let at = at.or(known.flatten()).unwrap_or_else(now);
@@ -74,25 +121,31 @@ impl Follower {
         hub.put(session, item);
     }
 
-    /// The program may have it from now on, so this is kept where it outlives the main process, and
-    /// only then the instance hears that it may send it.
-    fn sending(self: &Arc<Self>, item: String, asked: Asked) {
-        let (hub, session) = (&self.cx.hub, &self.cx.session);
-        let sent =
-            hub.live(session, |live| live.talk.sending(&item, true).then(|| live.talk.sent()));
-        let Some(sent) = sent.flatten() else {
-            return asked.failed(Error::NotFound, "no such message waits");
-        };
-        self.state().sending.insert(item.clone(), Instant::now());
-        let follower = Arc::clone(self);
-        self.runtime.spawn(async move {
-            if stash::keep_sent(&follower.cx.hold, &sent).await {
-                return asked.done();
-            }
-            follower.state().sending.remove(&item);
-            follower.cx.hub.live(&follower.cx.session, |live| live.talk.sending(&item, false));
-            asked.failed(Error::Failed, "the session couldn't keep that");
-        });
+    /// The program may have it from now on. True once that is kept where it outlives the main
+    /// process, which is before anything of it goes out.
+    pub(super) async fn sends(&self, item: &str) -> bool {
+        let waits = self.cx.waiting(item).is_some_and(|message| !message.sent);
+        if !waits || self.cx.is_held(item) || !self.takes_up(item) {
+            return false;
+        }
+        self.state().sending.insert(item.to_owned(), Instant::now());
+        self.cx.hub.live(&self.cx.session, |live| live.talk.sending(item, true));
+        let kept = stash::keep_sent(&self.cx).await;
+        if !kept {
+            self.waits_again(item).await;
+        }
+        kept
+    }
+
+    /// It surely didn't go out.
+    pub(super) async fn waits_again(&self, item: &str) {
+        let since = self.state().sending.remove(item);
+        self.cx.hub.live(&self.cx.session, |live| live.talk.sending(item, false));
+        stash::keep_sent(&self.cx).await;
+        // A Stop in the meantime would have held it.
+        if since.is_some_and(|since| self.cx.stopped_since(since)) {
+            self.holds_waiting();
+        }
     }
 
     /// Whether this message still may go to the program: nobody has held or deleted it, and no Stop

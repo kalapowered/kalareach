@@ -156,6 +156,12 @@ impl Follower {
             return;
         }
         let order = lock(&self.messages);
+        if self.cx.waiting(item).is_some() && !self.takes_up(item) {
+            let name = self.module.name();
+            let text = format!("That was for another {name} in this session, which still runs.");
+            let _ = done.send(no(Why::NotNow, &text));
+            return;
+        }
         let claimed = self.cx.hub.talk(session, |talk| match talk.claim_any(session, item) {
             Ok((message, event)) => (Ok(message), Some(event)),
             Err(why) => (Err(why), None),
