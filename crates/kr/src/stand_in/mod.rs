@@ -36,7 +36,7 @@ pub use proxy::{Head, Proxy, Target};
 pub use screen::{Ended, Screen};
 pub use sock::{Listener, Stream};
 pub use sys::Stops;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use sys::group_runs;
 pub use which::real_program;
 
