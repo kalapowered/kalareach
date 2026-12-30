@@ -637,12 +637,12 @@ def dialog(r):
     assert r.session()["state"]["is"] == "needs_you"
 
     def dismissed():
-        """No key goes in for two seconds after one at the desk. The phone says to look again."""
+        """No key goes in for two seconds after one at the desk, and the phone says so."""
         seen = r.asked("in_terminal", 10)["what"]["seen"]
         key = {"is": "key", "key": "esc", "seen": seen}
         got = r.main.call(do="answer", ask=ask["id"], answer=key)
-        typing = "Somebody is typing" in got.get("failure", {}).get("text", "")
-        assert got["got"] == "done" or typing, got
+        typed = "Something was typed already" in got.get("failure", {}).get("text", "")
+        assert got["got"] == "done" or typed, got
         return got["got"] == "done"
 
     wait("the key to go in", dismissed, 5)
