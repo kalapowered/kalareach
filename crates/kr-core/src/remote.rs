@@ -43,6 +43,8 @@ const SILENT: Duration = kr_net::KEEP_ALIVE.saturating_add(Duration::from_secs(2
 /// but no less and no more than this, before a new one is dialled beside it.
 const GRACE: Duration = Duration::from_millis(300);
 const GRACE_LONGEST: Duration = Duration::from_secs(1);
+/// How often it is looked whether another computer has answered.
+const LOOK: Duration = Duration::from_millis(100);
 
 pub(crate) enum Tell {
     Call(Waiting),
@@ -128,12 +130,57 @@ enum Told {
     Kept,
 }
 
+/// Asked of the other computers that are connected when a connection falls silent: one that
+/// answers shows that the line works.
+struct Elsewhere {
+    /// How much had arrived from the silent one.
+    had: u64,
+    /// The others, and how much had arrived from each.
+    others: Vec<(Connection, u64)>,
+    /// By when they have had time to answer.
+    by: Instant,
+}
+
+impl Elsewhere {
+    /// Nothing when no other computer is connected, or when the silent one is so far away that in
+    /// the time there is a slow answer can't be told from none.
+    fn ask(silent: &Connection, had: u64, shared: &Shared) -> Option<Elsewhere> {
+        if grace(silent) == GRACE_LONGEST {
+            return None;
+        }
+        let others: Vec<(Connection, u64)> = shared
+            .remotes()
+            .into_iter()
+            .filter_map(|remote| remote.connection.borrow().clone())
+            .filter(|other| other.stable_id() != silent.stable_id())
+            .filter_map(|other| {
+                let had = other.stats().udp_rx.datagrams;
+                // Its acknowledgement is the answer: nobody has to read what is sent.
+                other.send_datagram(vec![0].into()).ok()?;
+                Some((other, had))
+            })
+            .collect();
+        let by = Instant::now() + GRACE_LONGEST;
+        (!others.is_empty()).then_some(Elsewhere { had, others, by })
+    }
+
+    fn still_silent(&self, silent: &Connection) -> bool {
+        silent.stats().udp_rx.datagrams == self.had
+    }
+
+    fn answered(&self) -> bool {
+        self.others.iter().any(|(other, had)| other.stats().udp_rx.datagrams > *had)
+    }
+}
+
 /// A ping that has to be answered by then, or another connection is dialled beside this one.
 struct Doubt {
     ping: u64,
     by: Instant,
     /// The network changed, so the endpoint may be no good any more either.
     moved: bool,
+    /// What the other computers were asked when this one fell silent.
+    elsewhere: Option<Elsewhere>,
 }
 
 struct Line {
@@ -360,7 +407,8 @@ impl Actor {
         // And the network may have changed.
         if dialled < self.changed {
             let (ping, sent) = self.ping(&mut to).await;
-            doubt = Some(Doubt { ping, by: Instant::now() + grace(&connection), moved: true });
+            let by = Instant::now() + grace(&connection);
+            doubt = Some(Doubt { ping, by, moved: true, elsewhere: None });
             if !sent {
                 end = Some(End::Lost);
             }
@@ -439,7 +487,7 @@ impl Actor {
                             let (ping, sent) = self.ping(&mut to).await;
                             let by = self.changed + grace(&connection);
                             let by = doubt.filter(|first| first.moved).map_or(by, |first| first.by);
-                            doubt = Some(Doubt { ping, by, moved: true });
+                            doubt = Some(Doubt { ping, by, moved: true, elsewhere: None });
                             if !sent {
                                 end = Some(End::Lost);
                             }
@@ -458,15 +506,35 @@ impl Actor {
                 () = until(doubt.as_ref().map(|doubt| doubt.by)),
                     if beside.is_none() && *self.active.borrow() =>
                 {
-                    if doubt.as_ref().is_some_and(|doubt| !doubt.moved) {
-                        self.shared.net.silent();
+                    let silence = doubt.as_ref().is_some_and(|doubt| !doubt.moved);
+                    let asked = doubt.as_ref().and_then(|doubt| doubt.elsewhere.as_ref());
+                    match asked.filter(|asked| asked.still_silent(&connection)) {
+                        // The line works, and this computer has started again or is gone. A new
+                        // connection's first packets go where this one's went for as long as this
+                        // one stands, so it goes, and the next one looks for the computer anew.
+                        Some(asked) if asked.answered() => end = Some(End::Lost),
+                        // Another's answer may take longer than this one's would have.
+                        Some(asked) if Instant::now() < asked.by => {
+                            let by = asked.by.min(Instant::now() + LOOK);
+                            if let Some(doubt) = &mut doubt {
+                                doubt.by = by;
+                            }
+                        }
+                        _ => {
+                            if let Some(doubt) = &mut doubt {
+                                doubt.elsewhere = None;
+                            }
+                            if silence {
+                                self.shared.net.silent();
+                            }
+                            self.shared.net.renew().await;
+                            beside = Some(Box::pin(connect(
+                                self.shared.clone(),
+                                self.machine,
+                                self.answering.clone(),
+                            )));
+                        }
                     }
-                    self.shared.net.renew().await;
-                    beside = Some(Box::pin(connect(
-                            self.shared.clone(),
-                            self.machine,
-                            self.answering.clone(),
-                        )));
                 }
                 // The endpoint was replaced, here or for another machine. The relay knows only the
                 // newest one, so this connection goes over to it too.
@@ -497,7 +565,8 @@ impl Actor {
                             if let Some(doubt) = &mut doubt {
                                 doubt.by = again;
                             } else if endpoint.number() != *renewals.borrow() {
-                                doubt = Some(Doubt { ping: u64::MAX, by: again, moved: true });
+                                let (ping, moved) = (u64::MAX, true);
+                                doubt = Some(Doubt { ping, by: again, moved, elsewhere: None });
                             }
                         }
                     }
@@ -516,8 +585,11 @@ impl Actor {
                         // before it gives up: a network that is gone for ten seconds drops nothing.
                         // A computer that started again answers a new connection at once.
                         let (ping, sent) = self.ping(&mut to).await;
-                        let by = Instant::now() + grace(&connection);
-                        doubt.get_or_insert(Doubt { ping, by, moved: false });
+                        if doubt.is_none() {
+                            let by = Instant::now() + grace(&connection);
+                            let elsewhere = Elsewhere::ask(&connection, received.0, &self.shared);
+                            doubt = Some(Doubt { ping, by, moved: false, elsewhere });
+                        }
                         if !sent {
                             end = Some(End::Lost);
                         }
@@ -541,7 +613,9 @@ impl Actor {
                         // While anything arrives, the computer is there and only slow.
                         if received.1.elapsed() + PAUSE >= QUIET {
                             let by = Instant::now() + grace(&connection);
-                            doubt.get_or_insert(Doubt { ping, by, moved: false });
+                            // Only the longer silence asks the others: a call is under way here,
+                            // and a transfer starts again from nothing on a new connection.
+                            doubt.get_or_insert(Doubt { ping, by, moved: false, elsewhere: None });
                         }
                         if !sent {
                             end = Some(End::Lost);

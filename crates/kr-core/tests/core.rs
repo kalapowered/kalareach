@@ -921,6 +921,43 @@ async fn a_computer_whose_main_process_was_killed_is_back_within_ten_seconds() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_killed_computer_is_back_as_soon_while_others_are_connected() {
+    kr_net::testing::local();
+    let key = SecretKey::generate();
+    let life = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
+    let fake = life.spawn(Fake::start_as(key.clone())).await.expect("started");
+    let (second, third) = (Fake::start().await, Fake::start().await);
+    let phone = paired("killed-among", &fake).await;
+    for other in [&second, &third] {
+        let id = phone.core.pair(other.code().await, phone.screen.clone()).await.expect("paired");
+        wait("the other", || {
+            let cards = phone.screen.cards.lock().unwrap();
+            cards.iter().any(|card| card.machine.id == id && card.link == MachineLink::Connected)
+        })
+        .await;
+    }
+    phone.say(&fake, "before");
+    wait("delivered", || fake.done(|d| d.said == ["before"])).await;
+    // What is sent over a direct path to a process that is gone is lost, so this waits until the
+    // phone has taken one. On a test machine with no network of its own there is none to take.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let others = (second.connections(), third.connections());
+    life.shutdown_background();
+    let killed = Instant::now();
+    let again = Fake::start_as(key).await;
+    again.remembers(&fake);
+    let fake = again;
+    // Nothing is sent meanwhile: a message on its way brings its own, later rule into it.
+    wait("the phone", || fake.connections() == 1).await;
+    assert!(killed.elapsed() < Duration::from_secs(10), "took {:?}", killed.elapsed());
+    assert_eq!((second.connections(), third.connections()), others, "the others were disturbed");
+    phone.say(&fake, "after");
+    wait("delivered", || fake.done(|d| d.said == ["after"])).await;
+    phone.say(&second, "still");
+    wait("the other", || second.done(|d| d.said == ["still"])).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_computer_that_is_off_does_not_move_the_connection_to_the_other() {
     let (one, other) = (Fake::start().await, Fake::start().await);
     let phone = paired("two", &one).await;
