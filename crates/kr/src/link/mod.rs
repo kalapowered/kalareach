@@ -5,7 +5,7 @@
 
 mod account;
 mod control;
-mod files;
+pub mod files;
 mod forward;
 mod join;
 mod key;

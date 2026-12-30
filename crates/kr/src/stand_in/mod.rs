@@ -41,6 +41,7 @@ pub use which::real_program;
 use crate::system::Program;
 use crate::term::SCREEN_UNDO;
 use std::ffi::{OsStr, OsString};
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -81,7 +82,7 @@ fn asked_as<'a>(
 ) -> Option<(&'a str, Vec<OsString>)> {
     // Windows and macOS find the shim however the word is capitalised.
     let stem = Path::new(first).file_stem().unwrap_or_default();
-    let shim = crate::shell::SHIMS.iter().any(|shim| stem.eq_ignore_ascii_case(shim));
+    let shim = crate::plugins::stand_ins().iter().any(|shim| stem.eq_ignore_ascii_case(shim));
     // `kr codex`, but not `opencode codex`, where it is a folder.
     let word = if shim { stem.to_owned() } else { args.next()? };
     let name = names.find(|name| match shim {

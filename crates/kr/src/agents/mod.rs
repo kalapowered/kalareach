@@ -36,9 +36,10 @@ pub use typing::{
     with_files,
 };
 
-use crate::hub::{Cx, Done, Hook};
+use crate::hub::{Cx, Done, Hook, InFront};
+use crate::plugins::{self, module};
 use crate::stand_in;
-use crate::system::{self, Program};
+use crate::system::Program;
 use crate::term::{Marked, View};
 use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
 use std::ffi::OsString;
@@ -46,9 +47,10 @@ use std::process::ExitCode;
 use tokio::time::Instant;
 
 type Launch = Box<dyn Fn(Vec<OsString>) -> ExitCode>;
+type OwnLaunch = fn(Vec<OsString>) -> ExitCode;
 
 /// The programs that `kr` stands in front of.
-const STAND_INS: [(&str, fn(Vec<OsString>) -> ExitCode); 2] =
+const STAND_INS: [(&str, OwnLaunch); 2] =
     [(codex::NAME, codex::launch), (opencode::NAME, opencode::launch)];
 
 /// What runs the program that this process was started as, and the words for it.

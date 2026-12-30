@@ -26,6 +26,7 @@ struct Test {
     told: mpsc::UnboundedReceiver<(H, Vec<u8>)>,
     asks: mpsc::UnboundedSender<Asks>,
     ran: Option<tokio::task::JoinHandle<Result<u8, String>>>,
+    count: std::cell::Cell<u64>,
 }
 
 type Line = (Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf);
@@ -55,13 +56,14 @@ impl Test {
             };
             drive(&place, &at, None, Module { tell: Box::new(tell), asks: asked }).await
         });
-        Test { folder, told, asks, ran: Some(ran) }
+        Test { folder, told, asks, ran: Some(ran), count: Default::default() }
     }
 
     async fn act_with(&self, act: Act, tail: &str) -> Result<(), Error> {
         let (answer, answered) = tokio::sync::oneshot::channel();
         let answer: Answer = Box::new(move |done| drop(answer.send(done)));
-        assert!(self.asks.send(Asks::Act(act, tail.into(), answer)).is_ok());
+        self.count.set(self.count.get() + 1);
+        assert!(self.asks.send(Asks::Act(self.count.get(), act, tail.into(), answer)).is_ok());
         answered.await.expect("each act has its answer").map_err(|(error, _)| error)
     }
 
@@ -263,11 +265,16 @@ fn tells_only_of_what_ended_by_itself() {
         let args = vec!["fails".to_owned()];
         let (set, unset) = Default::default();
         test.act(Act::Serve { args, set, unset, frames: Frames::Text }).await.unwrap();
+        let broke = test.count.get();
         let (from, _, _, text) = test.message().await;
         assert_eq!((from, text.as_str()), (Side::Server, "last"));
-        assert!(matches!(test.next().await.0, H::Ended { side: Side::Server, code: 3 }));
+        assert!(
+            matches!(test.next().await.0, H::Ended { side: Side::Server, code: 3, of } if of == broke)
+        );
         test.draw("fails").await;
-        assert!(matches!(test.next().await.0, H::Ended { side: Side::Screen, code: 3 }));
+        assert!(
+            matches!(test.next().await.0, H::Ended { side: Side::Screen, code: 3, of } if of == test.count.get())
+        );
         // The person has said nothing yet, so the program can still run plainly.
         test.serve("serve").await;
         test.act(Act::Plain).await.unwrap();

@@ -11,7 +11,7 @@ use crate::{paths, system};
 use kr_engine::{Asked, Down, Instance, Level, Limits, May};
 use kr_plugin_api::manifest::StandInRules;
 use kr_plugin_api::stand_in::StandIn;
-use kr_plugin_api::{self as api, Error, Event, Role, Start, Want};
+use kr_plugin_api::{self as api, Error, Event, On, Role, Start, Want};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -99,7 +99,7 @@ impl kr_engine::Host for Host {
         let Want::StandIn(act) = want else {
             return asked.failed(Error::NotAllowed, "there is no session to a stand-in");
         };
-        let id = self.id.clone();
+        let (id, number) = (self.id.clone(), asked.id());
         let answer: Answer = Box::new(move |done| match done {
             Ok(()) => asked.done(),
             Err((error, words)) => {
@@ -111,10 +111,14 @@ impl kr_engine::Host for Host {
             }
         });
         // Once the terminal is over, nobody is there, and the answer is that it failed.
-        let _ = self.asks.send(Asks::Act(act, tail, answer));
+        let _ = self.asks.send(Asks::Act(number, act, tail, answer));
     }
 
     fn cancelled(&self, _id: u64) {}
+
+    fn lasts(&self, on: &On) -> bool {
+        matches!(on, On::Nobody) // the main process has the people
+    }
 
     fn log(&self, level: Level, line: String) {
         let id = &self.id;

@@ -17,9 +17,13 @@ mod keys;
 mod known;
 pub mod list;
 pub mod module;
+mod old;
 
 pub use file::Plugin;
 pub use keys::bytes as key_bytes;
+pub use known::{
+    called, for_shell, in_package, is_pager, is_picker, is_shell, led, shows, stays, waits,
+};
 pub use module::Module;
 
 use crate::{paths, update};
@@ -82,7 +86,7 @@ pub fn terminal_of(name: &str) -> Option<Where> {
 }
 
 /// This system, as the files name it.
-fn here() -> Os {
+pub fn here() -> Os {
     if cfg!(windows) {
         Os::Windows
     } else if cfg!(target_os = "macos") {
