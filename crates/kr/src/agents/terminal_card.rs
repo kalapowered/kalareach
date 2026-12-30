@@ -11,7 +11,6 @@ use crate::term::key_bytes;
 use kr_wire::{AskWhat, Got, Why};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
 
 /// How long something has to wait before a phone hears of it: a program draws a screen in pieces.
 const WAITS: Duration = Duration::from_millis(1200);
@@ -103,7 +102,6 @@ pub struct Offer {
 struct Up {
     id: String,
     ticket: AskTicket,
-    taps: mpsc::UnboundedReceiver<Tap>,
     headline: String,
     /// Which picture of the screen the phone has.
     seen: u64,
@@ -169,7 +167,7 @@ impl TerminalCard {
     /// Refuses what a phone pressed before it could have seen what was printed last.
     pub fn turn_away(&mut self) {
         let Some(up) = &mut self.up else { return };
-        while let Some(tap) = up.next.take().or_else(|| up.taps.try_recv().ok()) {
+        while let Some(tap) = up.next.take().or_else(|| up.ticket.taps().try_recv().ok()) {
             let _ = tap.done.send(no(Why::NotNow, "The screen changed. Look again."));
         }
     }
@@ -185,7 +183,7 @@ impl TerminalCard {
         if let Some(up) = &mut self.up
             && up.next.is_none()
         {
-            up.next = up.taps.recv().await;
+            up.next = up.ticket.taps().recv().await;
             if up.next.is_some() {
                 return;
             }
@@ -251,11 +249,10 @@ impl TerminalCard {
                 let id = known.map(|(_, id)| id).unwrap_or_else(|| {
                     system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect()
                 });
-                let mut ticket = cx.ask(id.clone(), app_name, shown(rows));
-                let taps = ticket.taps();
+                let ticket = cx.ask(id.clone(), app_name, shown(rows));
                 let headline = headline.to_owned();
                 let (pressed, next) = (None, None);
-                self.up = Some(Up { id, ticket, taps, headline, seen, back_only, pressed, next });
+                self.up = Some(Up { id, ticket, headline, seen, back_only, pressed, next });
             }
             None => {}
             Some(up) => {
@@ -266,7 +263,7 @@ impl TerminalCard {
                     up.ticket.show(shown(rows));
                 }
                 while offer.is_none_or(|offer| offer.answer)
-                    && let Some(tap) = up.next.take().or_else(|| up.taps.try_recv().ok())
+                    && let Some(tap) = up.next.take().or_else(|| up.ticket.taps().try_recv().ok())
                 {
                     let typed = offer.filter(|offer| offer.typed.contains(&tap.key));
                     let bytes = match typed {

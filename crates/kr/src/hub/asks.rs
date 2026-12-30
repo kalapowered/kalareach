@@ -88,8 +88,8 @@ struct Open {
     to: Option<oneshot::Sender<Reply>>,
     /// Whose answer is on its way.
     from: From,
-    /// Where the keys go, if the ask takes any.
-    taps: Option<mpsc::UnboundedSender<Tap>>,
+    /// Where the keys go, for what is asked in the terminal.
+    taps: mpsc::UnboundedSender<Tap>,
 }
 
 /// How an ask ended, for an answer that comes too late.
@@ -130,6 +130,7 @@ pub struct AskTicket {
     hub: Arc<Hub>,
     id: String,
     reply: Option<oneshot::Receiver<Reply>>,
+    taps: mpsc::UnboundedReceiver<Tap>,
 }
 
 impl AskTicket {
@@ -141,12 +142,8 @@ impl AskTicket {
     }
 
     /// The keys that phones press on this ask. It stays open through them.
-    pub fn taps(&mut self) -> mpsc::UnboundedReceiver<Tap> {
-        let (send, receive) = mpsc::unbounded_channel();
-        if let Some(open) = self.hub.state().asks.open.get_mut(&self.id) {
-            open.taps = Some(send);
-        }
-        receive
+    pub fn taps(&mut self) -> &mut mpsc::UnboundedReceiver<Tap> {
+        &mut self.taps
     }
 
     /// Shows something else under the same number.
@@ -231,6 +228,8 @@ impl Hub {
     pub fn ask(self: &Arc<Self>, mut ask: Ask) -> AskTicket {
         ask.partly_shown |= bound(&mut ask.what);
         let (send, receive) = oneshot::channel();
+        // There before the ask goes out: a phone may press a key on it at once.
+        let (tap, taps) = mpsc::unbounded_channel();
         let id = ask.id.clone();
         let session = ask.session.clone();
         {
@@ -238,12 +237,12 @@ impl Hub {
             // Stamped under the lock that `open_asks` reads under: what a list leaves out is never
             // older than the list.
             ask.since = now();
-            let open = Open { ask: ask.clone(), to: Some(send), from: None, taps: None };
+            let open = Open { ask: ask.clone(), to: Some(send), from: None, taps: tap };
             state.asks.open.insert(id.clone(), open);
         }
         self.send(Event::Ask { ask });
         self.update(&session, |_| {});
-        AskTicket { hub: self.clone(), id, reply: Some(receive) }
+        AskTicket { hub: self.clone(), id, reply: Some(receive), taps }
     }
 
     fn ask_shows(&self, id: &str, mut what: AskWhat) {
@@ -262,7 +261,10 @@ impl Hub {
     /// Passes a key on to whoever shows the screen, and says what they did with it.
     async fn tap(&self, id: &str, key: String, seen: u64) -> Got {
         // The lock is given up here: `too_late` takes it again.
-        let open = self.state().asks.open.get(id).map(|open| open.taps.clone());
+        let open = self.state().asks.open.get(id).map(|open| {
+            let keys = matches!(open.ask.what, AskWhat::InTerminal { .. });
+            keys.then(|| open.taps.clone())
+        });
         let Some(taps) = open else { return self.too_late(id, &None) };
         let Some(taps) = taps else {
             return no(Why::Unsupported, "This can't be answered with a key.");
