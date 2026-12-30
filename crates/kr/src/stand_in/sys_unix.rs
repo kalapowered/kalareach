@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! What `kr codex` asks of Unix: signals, process groups and the terminal's settings.
+//! What a stand-in asks of Unix: signals, process groups and the terminal's settings.
 
 pub use super::watch::Watch;
 use std::ffi::{CString, OsString};
@@ -27,20 +27,32 @@ pub fn group() -> u32 {
     unsafe { libc::getpgrp() as u32 }
 }
 
+/// The process group of another process, if there is such a process.
+pub fn group_of(process: u32) -> Option<u32> {
+    // SAFETY: takes no pointer.
+    u32::try_from(unsafe { libc::getpgid(process as libc::pid_t) }).ok()
+}
+
+/// Whether anything of this process group still runs. It may outlive the process that led it.
+pub fn group_runs(group: u32) -> bool {
+    // SAFETY: takes no pointer.
+    unsafe { libc::killpg(group as libc::pid_t, 0) == 0 }
+}
+
 /// A copy of us that removes `names` and puts the terminal back if we are killed.
 pub fn watch(undo: &'static [u8], names: &[&Path]) -> Option<Watch> {
     let names = names.iter().filter_map(|name| CString::new(name.as_os_str().as_bytes()).ok());
     Watch::start(undo, names.collect())
 }
 
-/// Plain Codex, in our place.
-pub fn command(codex: &Path) -> std::process::Command {
-    std::process::Command::new(codex)
+pub fn command(program: &Path, _npm: &str) -> std::process::Command {
+    std::process::Command::new(program)
 }
 
-pub fn plain(codex: &Path, args: &[OsString]) -> ExitCode {
-    let why = std::process::Command::new(codex).args(args).exec();
-    eprintln!("{}: {why}", codex.file_stem().unwrap_or_default().to_string_lossy());
+/// The program as it is, in our place.
+pub fn plain(name: &str, mut program: std::process::Command, args: &[OsString]) -> ExitCode {
+    let why = program.args(args).exec();
+    eprintln!("{name}: {why}");
     ExitCode::from(126)
 }
 
@@ -49,9 +61,18 @@ pub fn private_folder(folder: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)
 }
 
-/// Keys at the desk are for the screen only.
-pub fn apart(command: &mut Command) {
+pub fn own_group(command: &mut Command) {
     command.process_group(0);
+}
+
+pub fn own_session(command: &mut Command) {
+    // SAFETY: setsid is safe to call between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
 }
 
 /// What a process of ours started, to end all of it.
@@ -62,10 +83,10 @@ impl Tree {
         Tree(child.id())
     }
 
-    /// Ends the group that the app server leads.
+    /// Ends the group that the process leads.
     pub fn end(&mut self) {
         if let Some(group) = self.0.take() {
-            // SAFETY: the server leads a process group of its own.
+            // SAFETY: takes no pointer. The server leads a process group of its own.
             unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
         }
     }
@@ -86,7 +107,8 @@ fn end(process: u32, with: libc::c_int) -> bool {
     process > 0 && unsafe { libc::kill(process as libc::pid_t, with) } == 0
 }
 
-/// Ends the screen. `codex` may be a script, so both it and the process that draws are asked.
+/// Ends the screen. What we started may be a script, so both it and the process that draws are
+/// asked.
 pub async fn stop(screen: &mut Child, drawing: u32, _tree: &mut Tree, leave: Duration) {
     let started = screen.id().unwrap_or_default();
     end(started, libc::SIGTERM);
@@ -116,7 +138,7 @@ pub fn end_on_panic(screen: &'static AtomicU32) {
     }));
 }
 
-/// What tells `kr codex` to end.
+/// What tells us to end.
 pub struct Stops {
     hangup: Signal,
     terminate: Signal,

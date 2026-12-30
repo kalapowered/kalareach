@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The sockets between the Codex screen, `kr codex` and the main process. The screen speaks Unix
-//! sockets on Windows too, so these are those, and they are handled like TCP streams, which work
+//! The sockets between a program's screen, its stand-in and the main process. A screen can speak
+//! Unix sockets on Windows too, so these are those, and they are handled like TCP streams, which work
 //! the same way underneath. Only this person reaches one: the folder that it is in is theirs.
 
 use std::io;

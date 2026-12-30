@@ -24,7 +24,6 @@ pub mod screen;
 mod shell;
 pub(crate) mod terminal_card;
 mod typing;
-pub mod which;
 
 pub use claude::Claude;
 pub use codex::Codex;
@@ -37,12 +36,27 @@ pub use typing::{
     with_files,
 };
 
-use crate::hub::{Cx, Done, Hook, InFront};
-use crate::plugins::{self, module};
-use crate::system::Program;
+use crate::hub::{Cx, Done, Hook};
+use crate::stand_in;
+use crate::system::{self, Program};
 use crate::term::{Marked, View};
 use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
+use std::ffi::OsString;
+use std::process::ExitCode;
 use tokio::time::Instant;
+
+type Launch = fn(Vec<OsString>) -> ExitCode;
+
+/// The programs that `kr` stands in front of.
+const STAND_INS: [(&str, Launch); 2] =
+    [(codex::NAME, codex::launch), (opencode::NAME, opencode::launch)];
+
+/// What runs the program that this process was started as, and the words for it.
+pub fn asked() -> Option<(Launch, Vec<OsString>)> {
+    let (name, args) = stand_in::asked(STAND_INS.iter().map(|(name, _)| *name))?;
+    let (_, launch) = STAND_INS.iter().find(|(one, _)| *one == name)?;
+    Some((*launch, args))
+}
 
 /// The module for the program in front of one session.
 ///
@@ -302,7 +316,7 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool, shell: u32) ->
     if app.as_ref().is_some_and(|app| app.id == "claude") {
         return Some(Front::Claude(Claude::new(cx, program)));
     }
-    if let Some(group) = codex::ours(program) {
+    if let Some(group) = stand_in::of(codex::NAME, program) {
         return Some(Front::Codex(Codex::new(cx, group)));
     }
     if let Some(group) = opencode::ours(program) {

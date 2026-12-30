@@ -8,11 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Where the main process finds the `kr opencode` that runs in front of a terminal, by its
-/// process group. The OpenCode screen is in the same group, so either process leads here.
-pub fn socket(group: u32) -> std::path::PathBuf {
-    crate::paths::run().join("opencode").join(group.to_string())
-}
+/// The program that `kr opencode` stands in front of, which its socket is found by.
+pub const NAME: &str = "opencode";
 
 /// From `kr opencode`.
 #[derive(Debug, Serialize, Deserialize)]

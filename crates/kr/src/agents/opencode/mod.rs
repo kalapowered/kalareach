@@ -2,7 +2,7 @@
 
 //! OpenCode, through a private server of its own.
 //!
-//! `opencode` in a session runs `kr opencode` (`run`), the process that the terminal runs. It
+//! `opencode` in a session runs `kr opencode` (`run`), which stands in ([`crate::stand_in`]). It
 //! starts `opencode serve` (`server`) and the OpenCode screen, and stands between them (`proxy`).
 //! The main process joins it over a local socket (`link`), may come and go, talks to the same
 //! server and turns what it says into the session's conversation (`follow`). What a person does on
@@ -29,57 +29,32 @@ mod turns;
 mod version;
 mod waiting;
 
+pub use link::NAME;
+
 /// The card of a permission, for a test of what reaches a phone.
 #[cfg(all(test, unix))]
 pub(crate) use asks::{Wanted, permission};
 
 use crate::hub::Cx;
+use crate::stand_in;
 use crate::system::Program;
 use crate::term::{Marked, View};
 use kr_wire::{Got, When, Why};
 use shared::Shared;
 use std::ffi::OsString;
-use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-
-/// The words after `opencode`, if that is what this process was started as: through our shim, or
-/// as `kr opencode`.
-pub fn asked() -> Option<Vec<OsString>> {
-    let mut args = std::env::args_os();
-    let first = args.next()?;
-    // Windows and macOS find the shim however the word is capitalised.
-    if Path::new(&first).file_stem().is_some_and(|name| name.eq_ignore_ascii_case("opencode")) {
-        return Some(args.collect());
-    }
-    (args.next()? == "opencode").then(|| args.collect())
-}
 
 /// Runs OpenCode in this terminal, with us in between where that works.
 pub fn launch(args: Vec<OsString>) -> ExitCode {
     run::launch(args)
 }
 
-/// What the main process finds the `kr opencode` of the program in front by, if it is one: its
-/// process group, or on Windows the number of `kr opencode` itself.
+/// What the main process finds the `kr opencode` of the program in front by, if it is one.
 pub fn ours(program: &Program) -> Option<u32> {
-    if !program.name.eq_ignore_ascii_case("opencode") || args::is_command(&program.args) {
-        return None;
-    }
-    #[cfg(unix)]
-    let group = {
-        // SAFETY: takes no pointer.
-        let group = unsafe { libc::getpgid(program.pid as libc::pid_t) };
-        u32::try_from(group).ok()?
-    };
-    #[cfg(windows)]
-    let group = program.pid;
-    // `kr opencode` may not have made its socket yet when it is seen first.
-    let is_kr = program.path.file_stem().is_some_and(|name| name == "kr")
-        || cfg!(windows) && program.path.parent() == Some(&crate::paths::root().join("shims"));
-    (is_kr || link::socket(group).exists()).then_some(group)
+    (!args::is_command(&program.args)).then(|| stand_in::of(link::NAME, program)).flatten()
 }
 
 /// The module while OpenCode is in front.

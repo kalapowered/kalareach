@@ -8,13 +8,13 @@
 //! and never waits for anybody.
 
 use super::link::{Down, Thread, Up};
-use super::sock::{Listener, Stream};
+use crate::stand_in::{Listener, Said, Stream};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{ChildStdin, ChildStdout};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
 use tokio_websockets::{Limits, Message, ServerBuilder};
 
@@ -39,7 +39,7 @@ const BEHIND: usize = 8192;
 
 pub struct Setup {
     pub server_in: ChildStdin,
-    pub server_out: Lines<BufReader<ChildStdout>>,
+    pub server_out: Said,
     pub screen: Listener,
     pub main: Listener,
     /// The server's own folder.

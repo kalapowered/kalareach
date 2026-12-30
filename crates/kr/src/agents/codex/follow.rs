@@ -4,7 +4,7 @@
 //! the palette of the session.
 
 use super::held;
-use super::link::{Down, Thread, Up};
+use super::link::{Down, NAME, Thread, Up};
 use super::palette::{self, Catalog};
 use super::sandbox::{self, Missing};
 use super::shared::{Seen, Shared};
@@ -15,6 +15,7 @@ use crate::agents::looks::Looks;
 use crate::agents::made;
 use crate::agents::terminal_card::TerminalCard;
 use crate::hub::{Cx, now, older_elsewhere};
+use crate::stand_in;
 use crate::system;
 use crate::term::key_bytes;
 use kr_wire::{AskWhat, SessionState, TodoEntry, TodoState, What};
@@ -27,7 +28,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
+use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 /// How often text that is being written reaches the phones.
 const FLUSH: Duration = Duration::from_millis(150);
@@ -167,7 +168,7 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         news,
     };
     // `kr codex` makes its socket before it starts anything, so this is short unless it is gone.
-    while let Some((read, mut write)) = connect(group).await {
+    while let Some((read, mut write)) = stand_in::join(NAME, group).await {
         let (out, mut outbox) = mpsc::channel::<Down>(64);
         follow.shared.state().out = Some(out);
         let writer = async move {
@@ -224,22 +225,6 @@ async fn at(when: Option<Instant>) {
         Some(when) => sleep_until(when).await,
         None => std::future::pending().await,
     }
-}
-
-async fn connect(
-    group: u32,
-) -> Option<(impl tokio::io::AsyncRead + Unpin, impl tokio::io::AsyncWrite + Unpin + Send + 'static)>
-{
-    let socket = super::link::socket(group);
-    let trying = async {
-        loop {
-            if let Some(stream) = super::open(&socket).await {
-                return stream;
-            }
-            sleep(Duration::from_millis(100)).await;
-        }
-    };
-    timeout(Duration::from_secs(10), trying).await.ok()
 }
 
 impl Follow {

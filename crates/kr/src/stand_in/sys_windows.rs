@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! What `kr codex` asks of Windows: the console, its events, and jobs that end what we started.
+//! What a stand-in asks of Windows: the console, its events, and jobs that end what we started.
 
-use crate::agents::which::real_program;
+use super::real_program;
 use crate::system;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -48,20 +48,21 @@ pub fn group() -> u32 {
     std::process::id()
 }
 
-/// What npm's `.cmd` script for a program runs, from the folder that the script is in.
-const NPM: &[(&str, &str)] = &[
-    ("codex", r"node_modules\@openai\codex\bin\codex.js"),
-    ("opencode", r"node_modules\@opencode\cli\bin\opencode.exe"),
-];
+/// The number is that of the stand-in itself.
+pub fn group_of(process: u32) -> Option<u32> {
+    Some(process)
+}
+
+pub fn group_runs(process: u32) -> bool {
+    system::alive(process)
+}
 
 /// npm puts a program in place as a `.cmd` script. `cmd` takes no argument with a line break in
-/// it, and asks "Terminate batch job (Y/N)?" after Ctrl+C, so we run what the script would.
-pub fn command(program: &Path) -> std::process::Command {
-    let ran = NPM.iter().find_map(|(name, ran)| {
-        let ours = program.extension().is_some_and(|end| end.eq_ignore_ascii_case("cmd"))
-            && program.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(name));
-        ours.then(|| program.with_file_name(ran)).filter(|ran| ran.is_file())
-    });
+/// it, and asks "Terminate batch job (Y/N)?" after Ctrl+C, so we run what the script would: `npm`,
+/// from the folder that the script is in.
+pub fn command(program: &Path, npm: &str) -> std::process::Command {
+    let script = program.extension().is_some_and(|end| end.eq_ignore_ascii_case("cmd"));
+    let ran = script.then(|| program.with_file_name(npm)).filter(|ran| ran.is_file());
     match ran {
         Some(script) if script.extension().is_some_and(|end| end == "js") => {
             let beside = program.with_file_name("node.exe");
@@ -79,16 +80,16 @@ pub fn command(program: &Path) -> std::process::Command {
     }
 }
 
-/// Plain Codex. We wait for it, because Windows can't put it in our place.
-pub fn plain(codex: &Path, args: &[OsString]) -> ExitCode {
+/// The program as it is. We wait for it, because Windows can't put it in our place.
+pub fn plain(name: &str, mut program: std::process::Command, args: &[OsString]) -> ExitCode {
     // Its keys are its own: Ctrl+C must not end us and leave it behind. A handler of ours stays
-    // here, where the setting that ignores Ctrl+C would be handed down to Codex too.
+    // here, where the setting that ignores Ctrl+C would be handed down to the program too.
     unsafe extern "system" fn stay(event: u32) -> BOOL {
         BOOL::from(matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT))
     }
     // SAFETY: a handler that only answers.
     unsafe { SetConsoleCtrlHandler(Some(stay), 1) };
-    let ran = command(codex).args(args).spawn().and_then(|mut child| {
+    let ran = program.args(args).spawn().and_then(|mut child| {
         // Without a job it runs all the same, and is waited for.
         let job = system::end_with_us(child.as_raw_handle()).ok();
         let status = child.wait();
@@ -103,7 +104,7 @@ pub fn plain(codex: &Path, args: &[OsString]) -> ExitCode {
             ExitCode::from(status.code().and_then(|code| code.try_into().ok()).unwrap_or(1))
         }
         Err(why) => {
-            eprintln!("{}: {why}", codex.file_stem().unwrap_or_default().to_string_lossy());
+            eprintln!("{name}: {why}");
             ExitCode::from(126)
         }
     }
@@ -115,9 +116,13 @@ pub fn private_folder(folder: &Path) -> io::Result<()> {
     system::make_private(folder)
 }
 
-/// Ctrl+C at the desk is for the screen only.
-pub fn apart(command: &mut Command) {
+pub fn own_group(command: &mut Command) {
     command.as_std_mut().creation_flags(CREATE_NEW_PROCESS_GROUP);
+}
+
+/// Windows has no sessions of a terminal.
+pub fn own_session(command: &mut Command) {
+    own_group(command);
 }
 
 /// What a process of ours started, in a job that ends with us.
@@ -147,7 +152,7 @@ pub fn killed_by(status: &ExitStatus) -> Option<u8> {
     (status.code() == Some(STATUS_CONTROL_C_EXIT)).then_some(130)
 }
 
-/// Ends the screen. `codex` may be a script, and the job takes what it started too.
+/// Ends the screen. What we started may be a script, and the job takes what it started too.
 pub async fn stop(screen: &mut Child, _drawing: u32, tree: &mut Tree, leave: Duration) {
     tree.end();
     if timeout(leave, screen.wait()).await.is_err() {
@@ -158,7 +163,7 @@ pub async fn stop(screen: &mut Child, _drawing: u32, tree: &mut Tree, leave: Dur
 /// The job does it.
 pub fn end_on_panic(_screen: &'static AtomicU32) {}
 
-/// What tells `kr codex` to end.
+/// What tells us to end.
 pub struct Stops {
     /// Ctrl+C and Ctrl+Break are the screen's business while it runs.
     interrupt: CtrlC,

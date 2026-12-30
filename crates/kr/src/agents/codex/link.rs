@@ -7,13 +7,9 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
 
-/// Where the main process finds the `kr codex` that runs in front of a terminal, by its process
-/// group. The Codex screen is in the same group, so either process leads here.
-pub fn socket(group: u32) -> PathBuf {
-    crate::paths::run().join("codex").join(group.to_string())
-}
+/// The program that `kr codex` stands in front of, which its socket is found by.
+pub const NAME: &str = "codex";
 
 /// From `kr codex`.
 #[derive(Debug, Serialize, Deserialize)]

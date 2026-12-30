@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! A small copy of `kr codex` or `kr opencode` that ends the screen if that process is killed.
-//! Without its server the screen would go on trying to reach it, in a terminal that the shell has
-//! taken back.
+//! A small copy of a stand-in that ends the screen if the stand-in is killed. Without its server
+//! the screen would go on trying to reach it, in a terminal that the shell has taken back.
 
 use std::ffi::CString;
 use std::fs::File;

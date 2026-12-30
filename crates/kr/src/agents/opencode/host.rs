@@ -3,7 +3,7 @@
 //! `kr opencode`'s side of the socket that the main process joins.
 
 use super::link::{Down, Up};
-use crate::agents::codex::sock::{Listener, Stream};
+use crate::stand_in::{Listener, Stream};
 use std::sync::{Arc, OnceLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};

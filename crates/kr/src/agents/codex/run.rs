@@ -9,21 +9,18 @@
 use super::args::{self, Plan};
 use super::link;
 use super::relay::{self, Setup, Told};
-use super::sock::Listener;
-use super::sys::{self, Stops, Terminal, Tree, Watch};
-use crate::agents::which::real_program;
-use crate::system;
-use crate::term::SCREEN_UNDO;
+use crate::stand_in::{self, Apart, Ended, Piped, Place, Said, Screen, Stops, Wraps};
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{ExitCode, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::process::ExitCode;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::io::AsyncWriteExt;
+use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
+
+const CODEX: Wraps = Wraps { name: link::NAME, npm: r"node_modules\@openai\codex\bin\codex.js" };
 
 /// How long our part may take to start before plain Codex runs instead. An old computer just after
 /// a restart is slow, and so is a first start that a virus scanner looks at. A Codex that runs
@@ -31,81 +28,22 @@ use tokio::time::timeout;
 const READY: Duration = Duration::from_secs(10);
 /// After this long, the terminal says that something is going on.
 const QUIET: Duration = Duration::from_secs(2);
-/// How long the screen or the server may take to end when asked.
-const LEAVE: Duration = Duration::from_secs(2);
-
-/// The screen's process, so that it doesn't stay behind if this one breaks.
-static SCREEN: AtomicU32 = AtomicU32::new(0);
 
 pub fn launch(args: Vec<OsString>) -> ExitCode {
-    let Some(codex) = real_program("codex") else {
-        eprintln!("codex: command not found");
-        return ExitCode::from(127);
-    };
-    if let Some(plan) = args::plan(&args)
-        && sys::on_a_terminal()
-        && crate::window::inside()
-        && !crate::system::switched_off()
-    {
-        let sockets = Sockets::ours();
-        // Before the runtime, which may start threads.
-        let watch = sys::watch(SCREEN_UNDO.as_bytes(), &[&sockets.screen, &sockets.main]);
-        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            let ran = runtime.block_on(stand_in(&codex, plan, sockets, watch.as_ref()));
-            // On Windows a read of a pipe that a slow server still holds would be waited for, and
-            // with it the way out or plain Codex.
-            runtime.shutdown_background();
-            match ran {
-                Ok(code) => return code,
-                Err(why) => {
-                    crate::hub::log::start();
-                    tracing::warn!("codex runs without KalaReach: {why}");
-                }
-            }
-        }
-    }
-    sys::plain(&codex, &args)
-}
-
-/// Where the screen and the main process reach us. Removed however we leave.
-struct Sockets {
-    screen: PathBuf,
-    main: PathBuf,
-}
-
-impl Sockets {
-    fn ours() -> Self {
-        let main = link::socket(sys::group());
-        let screen = main.with_file_name(format!("{}.screen", std::process::id()));
-        Self { screen, main }
-    }
-}
-
-impl Drop for Sockets {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.screen);
-        let _ = std::fs::remove_file(&self.main);
-    }
+    stand_in::launch(&CODEX, &args, args::plan, stand_in)
 }
 
 /// The reason, when plain Codex has to run after all.
-async fn stand_in(
-    codex: &Path,
-    plan: Plan,
-    sockets: Sockets,
-    watch: Option<&Watch>,
-) -> Result<ExitCode, &'static str> {
+async fn stand_in(place: Place, plan: Plan) -> Result<ExitCode, &'static str> {
     let folder = std::env::current_dir().map_err(|_| "its folder is gone")?;
     // With this setting Codex takes the folder that it is started in, and on a server that is
     // given to it, it wants to be told which.
     let current =
         plan.resume_cwd.clone().or_else(configured_resume_cwd).as_deref() == Some("current");
     let no_socket = "a socket can't be made";
-    let run = sockets.main.parent().ok_or(no_socket)?;
-    sys::private_folder(run).map_err(|_| no_socket)?;
-    let screen = Listener::bind(&sockets.screen).map_err(|_| no_socket)?;
-    let main = Listener::bind(&sockets.main).map_err(|_| no_socket)?;
-    let (mut server, mut tree, server_in, server_out) = start_server(codex, &plan.server, &folder)
+    let screen = place.listen(&place.beside).ok_or(no_socket)?;
+    let main = place.listen(&place.main).ok_or(no_socket)?;
+    let (mut server, server_in, server_out) = start_server(&place, &plan.server, &folder)
         .await
         .ok_or("its app server didn't answer in time")?;
 
@@ -120,44 +58,35 @@ async fn stand_in(
         tell,
     }));
 
-    sys::end_on_panic(&SCREEN);
-    let ours = Ours { server: &mut server, socket: &sockets.screen, told, watch };
-    let ended = show(codex, &plan, &folder, current, ours).await;
+    let shown = show(&place, &plan, &folder, current, &mut server, told).await;
 
     // One that ended before we asked it to has broken. On Windows its job still has what it ran.
-    let broke = cfg!(windows) && server.try_wait().is_ok_and(|status| status.is_some());
+    let broke = server.has_ended();
     // Its input closes with the relay, and the server ends what it runs and then itself.
     relay.abort();
     let _ = relay.await;
-    match timeout(LEAVE, server.wait()).await {
-        Ok(_) if !broke => tree.leave(),
-        _ => tree.end(),
+    match broke {
+        true => drop(server),
+        false => server.stop().await,
     }
-    match ended.ok_or("its screen didn't start")? {
+    match shown.ok_or("its screen didn't start")? {
         // An older Codex, or words or settings that only the plain one takes. Nothing was said.
-        Ended::Failed => Err("its screen stopped before it opened a conversation"),
-        Ended::Left(code) => Ok(ExitCode::from(code)),
+        Shown::Failed => Err("its screen stopped before it opened a conversation"),
+        Shown::Left(code) => Ok(ExitCode::from(code)),
     }
 }
 
-type Server = (Child, Tree, ChildStdin, Lines<BufReader<ChildStdout>>);
-
 /// A server that is too slow is not killed: in the middle of its first start it may hold a lock
 /// that the plain Codex after it would wait for. Its input closes, and it ends by itself.
-async fn start_server(codex: &Path, settings: &[OsString], folder: &Path) -> Option<Server> {
-    let mut command = Command::from(sys::command(codex));
-    command
-        .arg("app-server")
-        .args(settings)
-        .current_dir(folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    sys::apart(&mut command);
-    let mut server = command.spawn().ok()?;
-    let mut tree = Tree::of(&server);
-    let mut input = server.stdin.take()?;
-    let mut output = BufReader::new(server.stdout.take()?).lines();
+async fn start_server(
+    place: &Place,
+    settings: &[OsString],
+    folder: &Path,
+) -> Option<(Piped, ChildStdin, Said)> {
+    let mut command = place.command();
+    command.arg("app-server").args(settings).current_dir(folder);
+    let (mut server, mut output) = Piped::start(command, Apart::Group)?;
+    let mut input = server.input()?;
     // A request before `initialize` is refused, and that is enough to know that it is there.
     let ping = br#"{"id":"kr-ready","method":"thread/loaded/list","params":{}}"#;
     let answered = async {
@@ -170,14 +99,14 @@ async fn start_server(codex: &Path, settings: &[OsString], folder: &Path) -> Opt
         tokio::select! {
             ready = answered => ready,
             // A wrapper that has ended may have left its pipes to another process.
-            _ = server.wait() => None,
+            () = server.ended() => None,
         }
     };
     if saying("Starting Codex ...", timeout(READY, ready)).await.ok().flatten().is_none() {
-        tree.leave();
+        server.let_go();
         return None;
     }
-    Some((server, tree, input, output))
+    Some((server, input, output))
 }
 
 /// Shows `words` in the terminal if `work` takes a while, and takes them away again.
@@ -207,16 +136,8 @@ fn configured_resume_cwd() -> Option<String> {
     config.get("tui")?.get("resume_cwd")?.as_str().map(str::to_owned)
 }
 
-/// What the screen runs against.
-struct Ours<'a> {
-    server: &'a mut Child,
-    socket: &'a Path,
-    told: mpsc::UnboundedReceiver<Told>,
-    watch: Option<&'a Watch>,
-}
-
 /// How the screen ended.
-enum Ended {
+enum Shown {
     /// The person left it, their terminal or system ended it, or it broke in the middle.
     Left(u8),
     /// It stopped with an error before it had opened a conversation.
@@ -233,16 +154,16 @@ fn go_on_later(conversation: Option<&str>) {
 /// Runs the Codex screen until the person leaves it. Gives nothing if it couldn't be started at
 /// all.
 async fn show(
-    codex: &Path,
+    place: &Place,
     plan: &Plan,
     folder: &Path,
     current: bool,
-    ours: Ours<'_>,
-) -> Option<Ended> {
-    let Ours { server, socket, mut told, watch } = ours;
+    server: &mut Piped,
+    mut told: mpsc::UnboundedReceiver<Told>,
+) -> Option<Shown> {
     let mut remote = OsString::from("unix://");
-    remote.push(socket);
-    let saved = Terminal::save();
+    remote.push(&place.beside);
+    let mut screen = Screen::new(place);
     let mut stops = Stops::new()?;
     let resume = |thread: &str| {
         let mut words = plan.kept.clone();
@@ -260,103 +181,71 @@ async fn show(
     // Where to go back to if a screen that we started again doesn't get anywhere.
     let mut back: Option<String> = None;
     loop {
-        let mut command = Command::from(sys::command(codex));
+        let mut command = place.command();
         command.arg("--remote").arg(&remote);
         if here {
             command.arg("-C").arg(folder);
         }
-        let mut screen = match command.args(&words).spawn() {
-            Ok(screen) => screen,
+        command.args(&words);
+        match screen.start(command) {
+            Ok(()) => {}
             Err(why) if begun => {
                 eprintln!("codex: it couldn't be started again ({why})");
-                return Some(Ended::Left(1));
+                return Some(Shown::Left(1));
             }
             Err(_) => return None,
-        };
-        let mut tree = Tree::of(&screen);
-        let running = |process| {
-            SCREEN.store(process, Ordering::Relaxed);
-            if let Some(watch) = watch {
-                watch.screen(process);
-            }
-        };
-        // The process that draws. `codex` may be a script that runs it as a child.
-        let started = screen.id().unwrap_or_default();
-        let mut drawing = started;
-        running(drawing);
+        }
         let mut opened = false;
         let again = loop {
             tokio::select! {
-                status = screen.wait() => {
-                    running(0);
-                    // On Windows a screen whose script was ended alone would stay on the console,
-                    // beside the shell.
-                    if cfg!(windows) && drawing != started && system::alive(drawing) {
-                        tree.end();
-                    } else {
-                        tree.leave();
+                ended = screen.ended() => match ended? {
+                    Ended::Left(0) => {
+                        go_on_later(conversation.as_deref());
+                        return Some(Shown::Left(0));
                     }
-                    let status = status.ok()?;
-                    if let Some(code) = sys::killed_by(&status) {
-                        // So it didn't put the terminal back itself.
-                        saved.undo(SCREEN_UNDO);
-                        return Some(Ended::Left(code));
+                    Ended::Killed(code) => {
+                        screen.undo();
+                        return Some(Shown::Left(code));
                     }
-                    let code = status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1);
-                    if code != 0 {
-                        saved.undo(SCREEN_UNDO);
+                    Ended::Left(code) => {
+                        screen.undo();
                         if !opened && let Some(thread) = back.take() {
                             words = resume(&thread);
                             here = !plan.folder && current;
                             break None;
                         }
-                        return Some(if begun { Ended::Left(code) } else { Ended::Failed });
+                        return Some(if begun { Shown::Left(code) } else { Shown::Failed });
                     }
-                    go_on_later(conversation.as_deref());
-                    return Some(Ended::Left(0));
-                }
+                },
                 Some(said) = told.recv() => match said {
                     Told::Restart(other) => break Some(other),
                     Told::Quit => {
-                        sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
-                        running(0);
-                        saved.undo(SCREEN_UNDO);
+                        screen.stop().await;
                         go_on_later(conversation.as_deref());
-                        return Some(Ended::Left(0));
+                        return Some(Shown::Left(0));
                     }
-                    Told::Screen(process) => {
-                        drawing = process;
-                        running(process);
-                    }
+                    Told::Screen(process) => screen.drawn_by(process),
                     Told::Conversation(id) => {
                         (opened, begun) = (true, true);
                         conversation = id;
                     }
                 },
-                _ = server.wait() => {
+                () = server.ended() => {
                     // A screen without its server only tries to reach it again and again.
-                    sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
-                    running(0);
-                    saved.undo(SCREEN_UNDO);
+                    screen.stop().await;
                     let id = conversation.unwrap_or_default();
                     eprintln!("codex: stopped unexpectedly. Go on with: codex resume {id}");
-                    return Some(Ended::Left(1));
+                    return Some(Shown::Left(1));
                 }
                 how = stops.next() => {
-                    sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
-                    running(0);
-                    if how.restore {
-                        saved.undo(SCREEN_UNDO);
-                    }
-                    return Some(Ended::Left(how.code));
+                    screen.leave(&how).await;
+                    return Some(Shown::Left(how.code));
                 }
             }
         };
         // Nothing when the screen has already gone and the words for the next one are set.
         let Some(other) = again else { continue };
-        sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
-        running(0);
-        saved.undo(SCREEN_UNDO);
+        screen.stop().await;
         back = conversation.clone();
         here = !plan.folder && (current || other.is_none());
         words = match other {

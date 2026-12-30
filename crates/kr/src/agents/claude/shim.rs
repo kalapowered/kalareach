@@ -17,7 +17,7 @@ pub fn asked() -> Option<Vec<OsString>> {
 #[cfg(unix)]
 pub fn launch(args: Vec<OsString>) -> ExitCode {
     use std::os::unix::process::CommandExt;
-    let Some(claude) = crate::agents::which::real_program("claude") else {
+    let Some(claude) = crate::stand_in::real_program("claude") else {
         eprintln!("claude: command not found");
         return ExitCode::from(127);
     };

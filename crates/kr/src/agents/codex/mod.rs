@@ -2,7 +2,7 @@
 
 //! Codex, through a private app server.
 //!
-//! `codex` in a session runs `kr codex` (`run`), the process that the terminal runs. It starts an
+//! `codex` in a session runs `kr codex` (`run`), which stands in ([`crate::stand_in`]). It starts an
 //! app server of its own and the Codex screen, and stands between them (`relay`). The main process
 //! joins it over a local socket (`link`), may come and go, and turns what the server says into the
 //! session's conversation (`follow`). What a person does on a phone goes the same way back (`act`).
@@ -20,20 +20,12 @@ mod relay;
 mod run;
 mod sandbox;
 mod shared;
-#[cfg_attr(windows, path = "sock_windows.rs")]
-#[cfg_attr(unix, path = "sock_unix.rs")]
-pub(super) mod sock;
-#[cfg_attr(windows, path = "run_windows.rs")]
-#[cfg_attr(unix, path = "run_unix.rs")]
-pub(super) mod sys;
 mod waiting;
-#[cfg(unix)]
-pub(super) mod watch;
 
 pub use args::alone_for;
+pub use link::NAME;
 
 use crate::hub::{Cx, Done};
-use crate::system::Program;
 use crate::term::{Marked, View};
 use kr_wire::{Got, When, Why};
 use shared::{Seen, Shared};
@@ -49,53 +41,9 @@ use tokio::time::timeout;
 /// How long a button may keep the session waiting.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// The words after `codex`, if that is what this process was started as: through our shim, or as
-/// `kr codex`.
-pub fn asked() -> Option<Vec<OsString>> {
-    let mut args = std::env::args_os();
-    let first = args.next()?;
-    // Windows and macOS find the shim however the word is capitalised.
-    let named = |name: &str| {
-        Path::new(&first).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(name))
-    };
-    if named("codex") {
-        return Some(args.collect());
-    }
-    // `kr codex`, but not `opencode codex`, where it is a folder.
-    let shim = crate::plugins::stand_ins().iter().any(|shim| named(shim));
-    (!shim && args.next()? == "codex").then(|| args.collect())
-}
-
 /// Runs Codex in this terminal, with us in between where that works.
 pub fn launch(args: Vec<OsString>) -> ExitCode {
     run::launch(args)
-}
-
-/// What the main process finds the `kr codex` of the program in front by, if it is one: its process
-/// group, or on Windows the number of `kr codex` itself.
-pub fn ours(program: &Program) -> Option<u32> {
-    // Windows and macOS find the shim however the word is capitalised.
-    if !program.name.eq_ignore_ascii_case("codex") {
-        return None;
-    }
-    #[cfg(unix)]
-    let group = {
-        // SAFETY: takes no pointer.
-        let group = unsafe { libc::getpgid(program.pid as libc::pid_t) };
-        u32::try_from(group).ok()?
-    };
-    #[cfg(windows)]
-    let group = program.pid;
-    // `kr codex` may not have made its socket yet when it is seen first.
-    let is_kr = program.path.file_stem().is_some_and(|name| name == "kr")
-        || cfg!(windows) && program.path.parent() == Some(&crate::paths::root().join("shims"));
-    (is_kr || link::socket(group).exists()).then_some(group)
-}
-
-async fn open(
-    socket: &Path,
-) -> Option<(tokio::io::ReadHalf<sock::Stream>, tokio::io::WriteHalf<sock::Stream>)> {
-    sock::connect(socket).await.ok().map(tokio::io::split)
 }
 
 /// What a person sends, on its way to Codex.

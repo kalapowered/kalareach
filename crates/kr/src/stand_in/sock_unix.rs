@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The sockets between the Codex screen, `kr codex` and the main process.
+//! The sockets between a program's screen, its stand-in and the main process.
 
 use std::io;
 use std::os::unix::fs::PermissionsExt;

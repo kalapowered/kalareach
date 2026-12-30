@@ -6,23 +6,23 @@
 use super::api::Api;
 use super::held;
 use super::items::{self, Shown, Tool};
-use super::link::{Down, Up};
+use super::link::{Down, NAME, Up};
 use super::palette::{self, Catalog, Now};
 use super::shared::Shared;
 use super::turns::Turns;
-use crate::agents::codex::sock::{self, Stream};
 use crate::agents::looks::Looks;
 use crate::agents::made;
 use crate::agents::shell::links;
 use crate::agents::terminal_card::TerminalCard;
 use crate::hub::{Cx, now, older_elsewhere};
+use crate::stand_in;
 use kr_wire::What;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, sleep_until};
@@ -162,8 +162,7 @@ pub async fn follow(
         tasks: JoinSet::new(),
         news,
     };
-    // `kr opencode` makes its socket before it starts anything, so this is short unless it is gone.
-    while let Some((read, mut write)) = connect(group).await {
+    while let Some((read, mut write)) = stand_in::join(NAME, group).await {
         let (out, mut outbox) = mpsc::channel::<Down>(16);
         follow.shared.state().out = Some(out);
         let mut writing = JoinSet::new();
@@ -220,19 +219,6 @@ async fn at(when: Option<Instant>) {
         Some(when) => sleep_until(when).await,
         None => std::future::pending().await,
     }
-}
-
-async fn connect(group: u32) -> Option<(ReadHalf<Stream>, WriteHalf<Stream>)> {
-    let socket = super::link::socket(group);
-    let trying = async {
-        loop {
-            if let Ok(stream) = sock::connect(&socket).await {
-                return tokio::io::split(stream);
-            }
-            sleep(Duration::from_millis(100)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(10), trying).await.ok()
 }
 
 /// Reads the server's events for as long as anybody wants them.

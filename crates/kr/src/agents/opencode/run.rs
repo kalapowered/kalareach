@@ -11,24 +11,22 @@ use super::prepare::{self, Prepare};
 use super::proxy::{self, Proxy};
 use super::server::Server;
 use super::version;
-use crate::agents::codex::sock::Listener;
-use crate::agents::codex::sys::{self, Stops, Terminal, Tree, Watch};
-use crate::agents::which::real_program;
-use crate::term::SCREEN_UNDO;
+use crate::stand_in::{self, Ended, Place, Screen, Stops, Wraps};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::io::Write as _;
+use std::path::Path;
 use std::pin::Pin;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
 
-/// How long the screen may take to end when asked.
-const LEAVE: Duration = Duration::from_secs(2);
+const OPENCODE: Wraps =
+    Wraps { name: link::NAME, npm: r"node_modules\@opencode\cli\bin\opencode.exe" };
+
 /// A start that takes longer than this is said to take its time.
 const SLOW: Duration = Duration::from_secs(2);
 /// A server that answers nothing at all for this long has stopped for good. A busy one still
@@ -37,39 +35,10 @@ const SILENT: Duration = Duration::from_secs(10);
 /// However it answers, its first work doesn't take longer than this.
 const LONGEST: Duration = Duration::from_secs(90);
 
-/// The screen's process, so that it doesn't stay behind if this one breaks.
-static SCREEN: AtomicU32 = AtomicU32::new(0);
-
 pub fn launch(args: Vec<OsString>) -> ExitCode {
-    let Some(opencode) = real_program("opencode") else {
-        eprintln!("opencode: command not found");
-        return ExitCode::from(127);
-    };
     // First, while nothing else runs in this process.
     let blind = spare_the_watcher();
-    if let Some(plan) = args::plan(&args)
-        && sys::on_a_terminal()
-        && crate::window::inside()
-        && !crate::system::switched_off()
-    {
-        let socket = link::socket(sys::group());
-        // Before the runtime, which may start threads.
-        let watch = sys::watch(SCREEN_UNDO.as_bytes(), &[&socket]);
-        crate::hub::log::start();
-        if blind {
-            tracing::warn!("no inotify instance is left, so OpenCode watches no files");
-        }
-        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            let ran = runtime.block_on(stand_in(&opencode, &plan, socket, watch.as_ref()));
-            // On Windows a read of a pipe that a slow server still holds would be waited for.
-            runtime.shutdown_background();
-            match ran {
-                Ok(code) => return code,
-                Err(why) => tracing::warn!("opencode runs without KalaReach: {why}"),
-            }
-        }
-    }
-    sys::plain(&opencode, &args)
+    stand_in::launch(&OPENCODE, &args, args::plan, |place, plan| stand_in(place, plan, blind))
 }
 
 /// On Linux, OpenCode's file watcher waits for ever, and its server with it, when the person has
@@ -98,21 +67,6 @@ fn spare_the_watcher() -> bool {
     false
 }
 
-/// Removes our socket however we leave.
-struct Socket(PathBuf);
-
-impl Drop for Socket {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-/// What the main process may join. Only this person can open it.
-fn bind(socket: &Path) -> Option<Listener> {
-    sys::private_folder(socket.parent()?).ok()?;
-    Listener::bind(socket).ok()
-}
-
 /// Two words that nobody can guess: a password, and a name for this run.
 fn secret() -> Option<String> {
     let mut bytes = [0; 24];
@@ -121,12 +75,10 @@ fn secret() -> Option<String> {
 }
 
 /// The reason, when plain OpenCode has to run after all.
-async fn stand_in(
-    opencode: &Path,
-    plan: &Plan,
-    socket: PathBuf,
-    watch: Option<&Watch>,
-) -> Result<ExitCode, &'static str> {
+async fn stand_in(place: Place, plan: Plan, blind: bool) -> Result<ExitCode, &'static str> {
+    if blind {
+        tracing::warn!("no inotify instance is left, so OpenCode watches no files");
+    }
     let here = std::env::current_dir().map_err(|_| "its folder is gone")?;
     let given = plan.folder.as_deref().unwrap_or(&here);
     // On Windows the real path starts with "\\?\", which OpenCode would keep and show.
@@ -134,12 +86,11 @@ async fn stand_in(
     let folder = folder.map_err(|_| "its folder is gone")?.to_string_lossy().into_owned();
     let password = secret().ok_or("there is no randomness")?;
     let instance = secret().ok_or("there is no randomness")?.chars().take(8).collect();
-    let main = bind(&socket).ok_or("a socket can't be made")?;
+    let main = place.listen(&place.main).ok_or("a socket can't be made")?;
     // Beside the socket, and named after the same process group.
-    let mut record = socket.clone().into_os_string();
+    let mut record = place.main.clone().into_os_string();
     record.push(format!("-{instance}.told"));
-    let run = socket.parent().map(Path::to_path_buf).unwrap_or_default();
-    let _socket = Socket(socket);
+    let run = place.main.parent().map(Path::to_path_buf).unwrap_or_default();
 
     let front = TcpListener::bind("127.0.0.1:0").await.map_err(|_| "it can't listen")?;
     let address = front.local_addr().map_err(|_| "it can't listen")?;
@@ -184,7 +135,7 @@ async fn stand_in(
     // The person can leave while it starts, at the desk or from a phone.
     let mut stops = Stops::new().ok_or("it can't hear signals")?;
     let interrupted = tokio::signal::ctrl_c();
-    let server = awake(opencode, &here, &folder);
+    let server = awake(&place, &here, &folder);
     tokio::pin!(interrupted, server);
     let server = loop {
         tokio::select! {
@@ -207,7 +158,7 @@ async fn stand_in(
     let server = match server {
         Ok(server) => server,
         Err(why) => {
-            if let Some(words) = version::other(opencode).await {
+            if let Some(words) = version::other(&place.program).await {
                 let _ = other.set(words);
             }
             // The phone hears what runs here instead before our end of the link is gone.
@@ -226,10 +177,9 @@ async fn stand_in(
     at.send_replace(Some((server.address, proxy::keys(&server.password))));
     tokio::spawn(async move { prepare::clean_up(through, &run).await });
 
-    sys::end_on_panic(&SCREEN);
     let mut run = Run {
-        opencode,
-        plan,
+        place: &place,
+        plan: &plan,
         password: &password,
         here: &here,
         folder: &folder,
@@ -239,7 +189,6 @@ async fn stand_in(
         at,
         prepare: prepare.clone(),
         restarted: Vec::new(),
-        watch,
         signalled: false,
     };
     let code = run.screen(asked, stops).await;
@@ -270,7 +219,7 @@ async fn stand_in(
 }
 
 struct Run<'a> {
-    opencode: &'a Path,
+    place: &'a Place,
     plan: &'a Plan,
     password: &'a str,
     /// Where this was started from.
@@ -287,18 +236,16 @@ struct Run<'a> {
     prepare: Arc<Prepare>,
     /// When the server was started again.
     restarted: Vec<Instant>,
-    /// Ends the screen if we are killed.
-    watch: Option<&'a Watch>,
     /// We were told to end, which is no reason to start plain OpenCode.
     signalled: bool,
 }
 
 /// A server of ours that has done its first work. OpenCode's may stop for good while it does it
 /// and answer nothing from then on: such a one is ended and another started, twice at most.
-async fn awake(opencode: &Path, here: &Path, folder: &str) -> Result<Server, &'static str> {
+async fn awake(place: &Place, here: &Path, folder: &str) -> Result<Server, &'static str> {
     for _ in 0..3 {
         let password = secret().ok_or("there is no randomness")?;
-        let server = Server::start(opencode, &password, here).await;
+        let server = Server::start(place, &password, here).await;
         // Every return from here on drops it, which ends all of it.
         let mut server = server.ok_or("its server didn't start")?;
         let api = Api::new(&server.url, password, folder.to_owned());
@@ -380,54 +327,38 @@ impl<'a> Run<'a> {
         mut asked: mpsc::UnboundedReceiver<Down>,
         mut stops: Stops,
     ) -> Option<u8> {
-        let saved = Terminal::save();
+        let mut screen = Screen::new(self.place);
         let mut coming: Coming<'a> = None;
         let mut words = self.plan.first.clone();
-        let watch = self.watch;
-        let running = |process| {
-            SCREEN.store(process, Ordering::Relaxed);
-            if let Some(watch) = watch {
-                watch.screen(process);
-            }
-        };
         loop {
-            let mut screen = Command::from(sys::command(self.opencode))
+            let mut command = self.place.command();
+            command
                 .args(&words)
                 .arg("--server")
                 .arg(format!("http://{}", self.address))
                 .env("OPENCODE_PASSWORD", self.password)
-                .env_remove("OPENCODE_SERVER_PASSWORD")
-                .spawn()
-                .ok()?;
-            let mut tree = Tree::of(&screen);
-            let process = screen.id().unwrap_or_default();
-            running(process);
+                .env_remove("OPENCODE_SERVER_PASSWORD");
+            screen.start(command).ok()?;
             let session = loop {
                 tokio::select! {
-                    status = screen.wait() => {
-                        running(0);
-                        tree.leave();
-                        let status = status.ok()?;
+                    ended = screen.ended() => return Some(match ended? {
                         // On Windows the person who pressed Ctrl+C before the screen took the keys
                         // left, which is no reason to start plain OpenCode.
-                        if cfg!(windows) && let Some(code) = sys::killed_by(&status) {
+                        Ended::Killed(code) if cfg!(windows) => {
                             self.signalled = true;
-                            saved.undo(SCREEN_UNDO);
-                            return Some(code);
+                            screen.undo();
+                            code
                         }
-                        let code = status.code().and_then(|code| u8::try_from(code).ok());
-                        return code.or_else(|| sys::killed_by(&status)).or(Some(1));
-                    }
+                        Ended::Killed(code) | Ended::Left(code) => code,
+                    }),
                     // The screen waits for a server at the same place and goes on.
                     () = ended(&mut self.server) => coming = self.again(),
                     server = arrived(&mut coming) => {
                         coming = None;
                         let Ok(server) = server else {
-                            sys::stop(&mut screen, process, &mut tree, LEAVE).await;
-                            running(0);
-                            saved.undo(SCREEN_UNDO);
-                            eprintln!("OpenCode's server stopped and didn't start again. \
-                                Type opencode to go on.");
+                            screen.stop().await;
+                            let _ = writeln!(std::io::stderr(), "OpenCode's server stopped and \
+                                didn't start again. Type opencode to go on.");
                             return Some(1);
                         };
                         let keys = proxy::keys(&server.password);
@@ -438,27 +369,19 @@ impl<'a> Run<'a> {
                     Some(down) = asked.recv() => match down {
                         Down::Show { session } => break session,
                         Down::Quit => {
-                            sys::stop(&mut screen, process, &mut tree, LEAVE).await;
-                            running(0);
-                            saved.undo(SCREEN_UNDO);
+                            screen.stop().await;
                             return Some(0);
                         }
                         Down::Unknown => {}
                     },
                     how = stops.next() => {
                         self.signalled = true;
-                        sys::stop(&mut screen, process, &mut tree, LEAVE).await;
-                        running(0);
-                        if how.restore {
-                            saved.undo(SCREEN_UNDO);
-                        }
+                        screen.leave(&how).await;
                         return Some(how.code);
                     }
                 }
             };
-            sys::stop(&mut screen, process, &mut tree, LEAVE).await;
-            running(0);
-            saved.undo(SCREEN_UNDO);
+            screen.stop().await;
             // So that going back from it to the one before counts as a change.
             self.shows.send_replace(Some(session.clone()));
             words = self.plan.again.clone();
@@ -476,12 +399,12 @@ impl<'a> Run<'a> {
         self.restarted.retain(|at| at.elapsed() < Duration::from_secs(60));
         let often = self.restarted.len() >= 3;
         self.restarted.push(Instant::now());
-        let (opencode, here, folder) = (self.opencode, self.here, self.folder);
+        let (place, here, folder) = (self.place, self.here, self.folder);
         Some(Box::pin(async move {
             if often {
                 return Err("its server keeps stopping");
             }
-            awake(opencode, here, folder).await
+            awake(place, here, folder).await
         }))
     }
 }

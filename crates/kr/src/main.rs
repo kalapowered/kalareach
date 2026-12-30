@@ -18,6 +18,7 @@ mod push;
 mod really;
 mod setup;
 mod shell;
+mod stand_in;
 mod system;
 mod term;
 mod update;
@@ -34,13 +35,9 @@ fn main() -> std::process::ExitCode {
         without_pushary();
         return agents::claude::launch(args);
     }
-    if let Some(args) = agents::codex::asked() {
+    if let Some((launch, args)) = agents::asked() {
         without_pushary();
-        return agents::codex::launch(args);
-    }
-    if let Some(args) = agents::opencode::asked() {
-        without_pushary();
-        return agents::opencode::launch(args);
+        return launch(args);
     }
     #[cfg(windows)]
     system::read_codes();
