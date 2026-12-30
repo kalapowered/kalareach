@@ -51,6 +51,7 @@ pub fn is_pager(name: &str) -> bool {
 }
 
 /// Has the person pick a line from a list, and doesn't filter one by itself.
+#[cfg(unix)]
 pub fn is_picker(program: &Program) -> bool {
     for_command(&program.name).is_some_and(|one| one.program.role == Some(Role::Picker))
         && shows(program)

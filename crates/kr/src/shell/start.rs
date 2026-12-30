@@ -22,6 +22,7 @@ pub struct Start {
     kinds: Vec<String>,
     files: Vec<StartFile>,
     /// One of them there says that the person uses this shell.
+    #[cfg_attr(windows, allow(dead_code))]
     signs: Vec<PathBuf>,
 }
 
@@ -57,10 +58,12 @@ impl Start {
         self.shell == *shell && self.kinds.iter().any(|kind| kind == shell.kind())
     }
 
+    #[cfg(unix)]
     pub fn kinds(&self) -> &[String] {
         &self.kinds
     }
 
+    #[cfg(unix)]
     pub fn signs(&self) -> &[PathBuf] {
         &self.signs
     }

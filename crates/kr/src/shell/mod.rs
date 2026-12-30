@@ -26,9 +26,3 @@ use unix as system;
 use windows as system;
 #[cfg(windows)]
 pub use windows::undo_check;
-
-/// The programs that `kr` stands in front of, to connect them. A name goes in here only together
-/// with `kr` acting as that program when it is run by it, or the program stops working. On Windows
-/// Claude Code is connected by its environment, which reaches it however it is started.
-pub const SHIMS: &[&str] =
-    if cfg!(windows) { &["codex", "opencode"] } else { &["claude", "codex", "opencode"] };

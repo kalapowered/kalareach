@@ -22,9 +22,11 @@ mod old;
 
 pub use file::Plugin;
 pub use keys::bytes as key_bytes;
+#[cfg(unix)]
+pub use known::is_picker;
 pub use known::{
-    called, command_name, for_shell, in_package, is_pager, is_picker, is_shell, led,
-    named_after_agent, script_of, shows, stays, waits,
+    called, command_name, for_shell, in_package, is_pager, is_shell, led, named_after_agent,
+    script_of, shows, stays, waits,
 };
 pub use module::Module;
 

@@ -36,7 +36,7 @@ pub fn folder(path: &Path) -> io::Result<()> {
 
 /// Links that put `kr` in front of a program inside a session.
 pub fn shims(folder: &Path) -> io::Result<()> {
-    for name in super::SHIMS {
+    for name in crate::plugins::stand_ins() {
         match symlink("../bin/kr", folder.join(name)) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}
