@@ -48,10 +48,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
             follower.did(person, how);
             asked.done();
         }
-        Want::Has { person } => {
-            let known = follower.state().people.get_mut(&person).map(|person| person.has = true);
-            yes(asked, known.is_some());
-        }
+        Want::Has { person } => yes(asked, follower.has(person)),
 
         Want::Wait { .. }
         | Want::Sending { .. }

@@ -194,7 +194,11 @@ impl Follower {
                 let now = (state.wished, state.desk.keys);
                 return state.stopped.is_some_and(|then| then == now);
             }
-            On::Person { person } => self.state().people.get(person).map(|person| person.read),
+            On::Person { person } => {
+                let person = self.state().people.get(person).map(|one| (one.read, one.by));
+                return person
+                    .is_some_and(|(read, by)| Instant::now() < by && !self.cx.stopped_since(read));
+            }
             On::Answer { ask } => self.state().asks.get(ask).and_then(|ask| ask.answered_at()),
         };
         let lasts = |since: Instant| since.elapsed() < people::ANSWER;
@@ -242,7 +246,7 @@ fn reads(how: Reads) -> hold::Reads {
     match how {
         Reads::Lines => hold::Reads::Lines,
         Reads::Keys => hold::Reads::Keys,
-        Reads::Unshown => hold::Reads::Unshown,
+        Reads::Unshown | Reads::Unknown => hold::Reads::Unshown,
     }
 }
 

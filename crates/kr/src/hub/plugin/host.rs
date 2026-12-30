@@ -7,7 +7,7 @@ use super::{Follower, wants};
 use crate::link::files_folder;
 use crate::{paths, system};
 use kr_engine::{Asked, Down, Instance, Level, Limits, Local, May};
-use kr_plugin_api::{self as api, On, Program, Role, Start, Want};
+use kr_plugin_api::{self as api, Event, On, Program, Role, Start, Want};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -84,7 +84,6 @@ impl Follower {
         // From here on whoever wants something from it tells it, and this message has all from before.
         let mut state = self.state();
         (state.runs, state.down) = (true, false);
-        state.picture.anew();
         let saved = state.saved.clone().filter(|_| !fresh);
         let front = state.front;
         drop(state);
@@ -116,8 +115,24 @@ impl Follower {
             uploads: text(&files_folder()),
             off: false,
         };
+        self.tells_all();
         self.shows_another_way();
         (Start { host, role: Role::Program(program), can: Vec::new() }, blob)
+    }
+}
+
+impl Follower {
+    /// All that a new instance sees and nothing else brings: the program may print nothing for hours.
+    fn tells_all(&self) {
+        let state = self.state();
+        if let Some(number) = state.front {
+            self.tell(Event::Front { number });
+            if self.module.manifest.screen.events && state.picture.now().picture > 0 {
+                self.tell(Event::Screen(state.picture.now().clone()));
+            }
+        }
+        self.tell(Event::Desk(state.desk));
+        self.tell(Event::Phones(state.phones));
     }
 }
 
@@ -164,13 +179,13 @@ fn may(follower: &Arc<Follower>) -> May {
 fn own_program(follower: &Follower) -> Option<kr_engine::Program> {
     let process = &follower.process;
     let path = PathBuf::from(&process.path);
-    let words = follower.module.manifest.allow.run.clone();
+    let lines = follower.module.manifest.allow.run.clone();
     let name = path.file_stem()?.to_string_lossy().into_owned();
     let commands = &follower.module.manifest.program.commands;
     // Something else runs it, which is told the script first: `node codex.js`.
     let script = process.args.get(1).filter(|_| !commands.contains(&name) && name == "node");
     let before = script.map(OsString::from).into_iter().collect();
-    Some(kr_engine::Program { path, before, words })
+    Some(kr_engine::Program { path, before, lines })
 }
 
 /// What its process and all below it listen on.
