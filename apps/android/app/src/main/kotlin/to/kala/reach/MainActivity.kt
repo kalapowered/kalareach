@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
         }
         page = KeysFirst(this)
         setContentView(page)
-        if (resources.getBoolean(R.bool.no_start_picture)) window.setBackgroundDrawableResource(R.drawable.start) else fill()
+        window.setBackgroundDrawableResource(R.drawable.start)
         begin()
     }
 
@@ -82,11 +82,9 @@ class MainActivity : ComponentActivity() {
     private fun fill() {
         if (screens.parent != null) return
         page.addView(screens)
-        if (resources.getBoolean(R.bool.no_start_picture)) {
-            window.setBackgroundDrawableResource(R.color.ground)
-            // Its theme says see-through only so that the system shows no picture of its own.
-            setTranslucent(false)
-        }
+        window.setBackgroundDrawableResource(R.color.ground)
+        // Its theme says see-through only so that the system shows no picture of its own.
+        if (resources.getBoolean(R.bool.no_start_picture)) setTranslucent(false)
     }
 
     private fun begin() {

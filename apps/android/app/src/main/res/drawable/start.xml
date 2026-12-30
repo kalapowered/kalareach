@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception -->
-<!-- What the system's own start picture looks like; see no_start_picture. -->
+<!-- What the system's own start picture looks like: ours follows it, or stands in for it; see no_start_picture. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/ground" />
     <item android:width="160dp" android:height="160dp" android:gravity="center" android:drawable="@mipmap/ic_launcher" />
