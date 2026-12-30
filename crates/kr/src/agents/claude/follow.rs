@@ -56,6 +56,8 @@ const REST: Duration = Duration::from_millis(5100);
 const SETTLING: Duration = Duration::from_secs(20);
 /// A mode that stayed this long was chosen. Shift+Tab goes through others on its way round.
 const CHOSEN: Duration = Duration::from_secs(2);
+/// How long the transcript may take to have a message that Claude Code has.
+const SAID: Duration = Duration::from_secs(1);
 /// Two Esc within this time at rest open a list or empty the prompt.
 const AGAIN: Duration = Duration::from_secs(2);
 /// How much of the end of a long transcript is read when it is opened.
@@ -284,6 +286,14 @@ pub struct Kept {
     stopping: bool,
 }
 
+/// The reply to a message that the transcript doesn't have yet: it waits, so that it stands below.
+struct Early {
+    since: Instant,
+    /// How many the transcript had.
+    said: usize,
+    pieces: Vec<(String, What)>,
+}
+
 /// A message that waits until Claude Code can take it.
 struct Pending {
     text: String,
@@ -319,6 +329,7 @@ pub struct Follow {
     /// The calls that were allowed or are over, the newest last. No question about them is open.
     pub(super) decided: VecDeque<String>,
     live: Live,
+    early: Option<Early>,
     pub(super) asks: BTreeMap<String, Open>,
     /// The calls of hooks whose question isn't on the phones yet: a new one, or one that the main
     /// process before this one had asked and that asks again.
@@ -422,6 +433,7 @@ impl Follow {
             calls: Vec::new(),
             decided: VecDeque::new(),
             live: Live::default(),
+            early: None,
             asks: BTreeMap::new(),
             asking: BTreeMap::new(),
             yes_no: None,
@@ -508,6 +520,7 @@ impl Follow {
                 () = sleep_until(next.into()) => {
                     let asked = (self.yes_no_id.clone(), self.card.kept());
                     self.follow();
+                    self.look_for_said();
                     self.look_for_dialog();
                     self.deliver();
                     looks = looks.wrapping_add(1);
@@ -703,11 +716,13 @@ impl Follow {
                 self.submitted = now();
                 self.said.clear();
                 self.live.new_turn();
+                let (since, said) = (Instant::now(), self.reading.said);
+                self.early = Some(Early { since, said, pieces: Vec::new() });
                 self.work();
             }
             "MessageDisplay" if agent.is_none() => {
-                if let Some((id, what)) = self.live.piece(&event) {
-                    self.cx.put(id, what);
+                if let Some(piece) = self.live.piece(&event) {
+                    self.writes(piece);
                 }
             }
             "PreToolUse" => {
@@ -745,8 +760,8 @@ impl Follow {
                 // if that line stayed away.
                 // What this round asked about and what it was writing is over either way.
                 self.settle_of(&None);
-                for (id, what) in self.live.stop() {
-                    self.cx.put(id, what);
+                for piece in self.live.stop() {
+                    self.writes(piece);
                 }
                 self.stopping = self.reading.turn && (self.status().is_some() || self.runs());
                 if !self.stopping {
@@ -868,8 +883,8 @@ impl Follow {
 
     pub(super) fn turn_over(&mut self, state: SessionState) {
         self.settle_of(&None);
-        for (id, what) in self.live.stop() {
-            self.cx.put(id, what);
+        for piece in self.live.stop() {
+            self.writes(piece);
         }
         self.began.clear();
         if let Some(made) = self.made.take() {
@@ -881,6 +896,24 @@ impl Follow {
         self.rest(state);
         if finished {
             self.cx.line(first_words(&self.said));
+        }
+    }
+
+    /// Shows a reply as far as it has come, once the message before it is there.
+    fn writes(&mut self, piece: (String, What)) {
+        self.look_for_said();
+        match &mut self.early {
+            Some(early) => early.pieces.push(piece),
+            None => self.cx.put(piece.0, piece.1),
+        }
+    }
+
+    /// The transcript has the message now, or it takes too long.
+    fn look_for_said(&mut self) {
+        let there = |early: &Early| self.reading.said > early.said;
+        let over = |early: &mut Early| there(early) || early.since.elapsed() > SAID;
+        for (id, what) in self.early.take_if(over).into_iter().flat_map(|early| early.pieces) {
+            self.cx.put(id, what);
         }
     }
 
@@ -1345,6 +1378,7 @@ impl Follow {
                 self.stopped |= matches!(&entry.what, What::Note { text, .. } if text == STOPPED);
                 self.put(entry);
             }
+            self.look_for_said();
             // At once: what the next line begins is another turn. An error of the service ends
             // one too, and `StopFailure` says that.
             match self.reading.round {

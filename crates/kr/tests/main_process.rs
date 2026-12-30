@@ -1530,6 +1530,34 @@ fn a_conversation_goes_on_after_a_restart_of_the_computer() {
     }
 }
 
+/// Claude Code writes a message down a moment after it has taken it, and a short answer of a fast
+/// model can be there sooner.
+#[test]
+fn an_answer_stands_below_its_message_however_quick_it_is() {
+    let (claude, _main) = StandIn::start("quick-answer", &[]);
+    let texts = || {
+        let texts = claude.shown().into_iter().filter_map(|item| {
+            Some(item["what"]["text"].as_str().filter(|text| text.len() < 3)?.to_owned())
+        });
+        texts.collect::<Vec<_>>()
+    };
+    let answers = |id: &str, text: &str| {
+        claude.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Hi" }));
+        claude.hook(json!({ "hook_event_name": "MessageDisplay", "message_id": id, "index": 0,
+                            "delta": text, "final": true }));
+        claude.hook(json!({ "hook_event_name": "Stop", "last_assistant_message": text }));
+    };
+    answers("m1", "A1");
+    claude.write(&[asked("u1", "Q1"), wrote("a1", "A1")]);
+    until("the first is there", || texts() == ["Q1", "A1"]);
+    // One that is never written down doesn't keep the answer back.
+    answers("m2", "A2");
+    until("the second is there", || texts() == ["Q1", "A1", "A2"]);
+    answers("m3", "A3");
+    claude.write(&[asked("u3", "Q3")]);
+    until("the third is there", || texts() == ["Q1", "A1", "A2", "Q3", "A3"]);
+}
+
 /// Where Claude Code was started and by which words can both differ from what the shell says.
 #[test]
 fn what_opens_a_conversation_again_is_noted_as_it_was_started() {

@@ -150,6 +150,8 @@ pub struct Reading {
     last: Option<(String, String, Vec<FileRef>)>,
     /// Tool calls that have begun to run, because somebody or a rule said yes.
     pub started: Vec<String>,
+    /// How many messages and commands of the person's, and news for Claude, it has.
+    pub said: usize,
     /// Those that have a result, the newest first, and of the last ones also what they were.
     ended: VecDeque<(String, Option<(String, Value)>)>,
     /// The command of Claude Code's own that was typed last.
@@ -294,6 +296,7 @@ impl Reading {
     }
 
     fn said(&mut self, text: &str, id: &str, at: u64, out: &mut Vec<Entry>) {
+        self.said += 1;
         let text = text.trim();
         if text.starts_with("<task-notification>") {
             self.begins_unasked();
