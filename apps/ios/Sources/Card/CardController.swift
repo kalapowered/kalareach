@@ -33,22 +33,26 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
 
     private func show(_ notification: UNNotification) {
         let content = notification.request.content
-        var title = content.title
-        shown = notification.request.identifier
+        let id = notification.request.identifier
+        shown = id
         whole = nil
         offered = false
         extensionContext?.notificationActions = PushCategories.start(content.categoryIdentifier)
         fromTheStart = content.categoryIdentifier == PushCategories.cardChange
-        if let sealed = content.userInfo["kr"] as? String,
-           let opened = try? openNote(sealed: sealed, keep: KeychainStore()),
-           let packed = opened.note.whole {
-            whole = readWhole(packed: packed)
-            title = opened.note.title
+        // The words that the system has are there at once. All of them come when the note is open.
+        draw(title: content.title, cut: content.body)
+        guard let sealed = content.userInfo["kr"] as? String else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let opened = try? openNote(sealed: sealed, keep: KeychainStore()),
+                  let packed = opened.note.whole, let whole = readWhole(packed: packed) else { return }
+            await self?.opened(id, title: opened.note.title, cut: content.body, whole: whole)
         }
-        draw(Shown(id: UUID(), card: CardView(
-            title: title, whole: whole, waits: !fromTheStart,
-            seen: { [weak self] in self?.offer() },
-            tall: { [weak self] height in self?.fit(height) })))
+    }
+
+    private func opened(_ id: String, title: String, cut: String, whole: Whole) {
+        guard shown == id else { return }
+        self.whole = whole
+        draw(title: title, cut: cut)
     }
 
     /// Every button comes here before the app gets it. One that answers goes on only for the
@@ -67,7 +71,11 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
         completion(.dismissAndForwardAction)
     }
 
-    private func draw(_ card: Shown) {
+    private func draw(title: String, cut: String) {
+        let card = Shown(id: UUID(), card: CardView(
+            title: title, cut: cut, whole: whole, waits: !fromTheStart,
+            seen: { [weak self] in self?.offer() },
+            tall: { [weak self] height in self?.fit(height) }))
         if let host {
             host.rootView = card
             return

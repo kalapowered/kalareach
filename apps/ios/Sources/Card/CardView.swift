@@ -7,7 +7,9 @@ import SwiftUI
 struct CardView: View {
     /// "Claude Code on Studio Mac".
     let title: String
-    /// Nothing where it couldn't be read.
+    /// The words of the notification itself, which the system cuts.
+    let cut: String
+    /// Nothing until it is read, and where it can't be.
     let whole: Whole?
     /// The buttons that answer come once the end has been on the screen.
     let waits: Bool
@@ -30,9 +32,10 @@ struct CardView: View {
                 if let whole {
                     words(whole)
                 } else {
-                    Text("Open KalaReach to see all of it.")
-                        .font(Type.second)
-                        .foregroundStyle(.inkSecond)
+                    Text(cut)
+                        .font(Type.body)
+                        .foregroundStyle(.ink)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 // Once this is on the screen, so has everything above it been.
                 Color.clear
