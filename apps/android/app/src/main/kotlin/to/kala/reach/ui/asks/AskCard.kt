@@ -435,7 +435,7 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
     val bare = questions.size == 1 && !(compact && !headline(questions.single().text))
     val down = rememberScrollState()
     // Where each question begins.
-    val starts = remember { HashMap<String, Int>() }
+    val starts = remember { mutableStateMapOf<String, Int>() }
     val scope = rememberCoroutineScope()
     Column(
         Modifier.padding(top = if (bare) Space.s else 0.dp)
@@ -493,8 +493,14 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
     Failure(answering)
     val unanswered = questions.firstOrNull { picked[it.id].isNullOrEmpty() && typed[it.id].isNullOrBlank() }
     val complete = unanswered == null
-    // One is answered and another isn't: that one may stand out of sight.
-    val next = unanswered?.takeIf { questions.any { q -> !picked[q.id].isNullOrEmpty() || !typed[q.id].isNullOrBlank() } }
+    // One is answered and another, out of sight, isn't.
+    val next = unanswered?.takeIf {
+        val answered = questions.any { q -> !picked[q.id].isNullOrEmpty() || !typed[q.id].isNullOrBlank() }
+        val inSight by remember(it.id) {
+            derivedStateOf { starts[it.id]?.let { at -> at in down.value..<down.value + down.viewportSize * 3 / 4 } == true }
+        }
+        answered && !inSight
+    }
     val done = answering?.state == Answering.State.Done
     KalaButton(
         stringResource(
