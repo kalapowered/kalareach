@@ -191,7 +191,6 @@ class ConversationStore(
                 merge(event.items, event.fresh)
                 older = event.older
                 loaded = true
-                loadingOlder = false
                 if (new) changes++
             }
             is ConversationEvent.Outbox -> {
