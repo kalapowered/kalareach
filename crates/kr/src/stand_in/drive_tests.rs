@@ -19,6 +19,7 @@ serve) exec cat ;;
 draw) exec sleep 60 ;;
 fails) echo last; exit 3 ;;
 floods) seq 100000 ;;
+endless) head -c 1000001 /dev/zero | tr '\0' x | sed 's/x/é/g'; echo; cat ;;
 chatty) cat >/dev/null; seq 100000; echo >"$0.saved" ;;
 esac
 "#;
@@ -226,6 +227,21 @@ fn a_long_message_comes_short_and_is_passed_on_whole() {
             .await
             .unwrap();
         assert_eq!(main.next_line().await.unwrap().unwrap(), long);
+        test.act(Act::Leave { code: 0, text: None }).await.unwrap();
+        assert_eq!(test.over().await, Ok(0));
+    });
+}
+
+#[test]
+fn a_long_line_that_is_no_message_is_cut() {
+    local(async {
+        let mut test = Test::new("text");
+        let args = vec!["endless".to_owned()];
+        let (set, unset) = Default::default();
+        test.act(Act::Serve { args, set, unset, frames: Frames::Text }).await.unwrap();
+        let (told, text) = test.next().await;
+        assert!(matches!(told, H::Message { size: 2_000_002, short: true, .. }), "{told:?}");
+        assert_eq!(text, "é".repeat(WHOLE / 2));
         test.act(Act::Leave { code: 0, text: None }).await.unwrap();
         assert_eq!(test.over().await, Ok(0));
     });

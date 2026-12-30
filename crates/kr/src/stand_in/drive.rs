@@ -341,9 +341,14 @@ impl Drive<'_> {
     fn message(&mut self, from: Side, of: u64, frames: Frames, bytes: Vec<u8>) {
         let size = bytes.len() as u64;
         if frames == Frames::Text {
-            let (message, id, method, short) = (self.kept.number(), None, None, false);
+            let (message, id, method) = (self.kept.number(), None, None);
+            let short = bytes.len() > WHOLE;
+            let mut end = bytes.len().min(WHOLE);
+            while short && bytes[end] & 0xc0 == 0x80 {
+                end -= 1; // not in the middle of a character
+            }
             let message = Happened::Message { from, of, message, id, method, size, short };
-            return (self.module.tell)(message, &bytes);
+            return (self.module.tell)(message, &bytes[..end]);
         }
         // What isn't a message is nobody's.
         let Some(head) = json::Head::of(&bytes) else { return };
