@@ -6,9 +6,10 @@
 use super::{Listener, Said, Stream};
 use futures_util::{SinkExt, StreamExt};
 use kr_plugin_api::stand_in::Frames;
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::ChildStdin;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -23,9 +24,11 @@ const WAITS: usize = 256 << 20;
 
 pub type Out = mpsc::UnboundedSender<Vec<u8>>;
 
-/// The numbers say which connection, or which server. None is used twice.
+/// The numbers say which connection, or which server. None is used twice. Whoever has gone says nothing
+/// after that.
 pub enum Came {
     FromServer(u64, Vec<u8>),
+    ServerGone(u64),
     Screen(Shown),
     FromScreen(u64, Vec<u8>),
     ScreenGone(u64),
@@ -45,7 +48,7 @@ pub struct Shown {
     pub process: Option<u32>,
     out: Out,
     waits: Arc<AtomicUsize>,
-    _open: oneshot::Sender<()>,
+    open: Option<oneshot::Sender<()>>,
 }
 
 /// The other end of it.
@@ -58,16 +61,19 @@ struct Outbox {
 impl Shown {
     fn new(conn: u64, process: Option<u32>) -> (Shown, Outbox) {
         let (out, lines) = mpsc::unbounded_channel();
-        let (_open, open) = oneshot::channel();
+        let (still, open) = oneshot::channel();
         let waits = Arc::new(AtomicUsize::new(0));
         let outbox = Outbox { lines, waits: waits.clone(), open };
-        (Shown { conn, process, out, waits, _open }, outbox)
+        (Shown { conn, process, out, waits, open: Some(still) }, outbox)
     }
 
-    /// False if it is gone or doesn't read.
-    pub fn send(&self, bytes: Vec<u8>) -> bool {
-        let waits = self.waits.fetch_add(bytes.len(), Ordering::Relaxed);
-        waits <= WAITS && self.out.send(bytes).is_ok()
+    /// False if it is gone, or doesn't read and is let go. What it said before that is still on its
+    /// way, and [`Came::ScreenGone`] comes behind it.
+    pub fn send(&mut self, bytes: Vec<u8>) -> bool {
+        if self.waits.fetch_add(bytes.len(), Ordering::Relaxed) > WAITS {
+            self.open = None;
+        }
+        self.open.is_some() && self.out.send(bytes).is_ok()
     }
 }
 
@@ -75,18 +81,26 @@ impl Shown {
 pub struct Main {
     out: mpsc::Sender<Vec<u8>>,
     task: JoinHandle<()>,
+    open: Option<oneshot::Sender<()>>,
 }
 
 impl Main {
-    /// False if it doesn't keep up.
-    pub fn tell(&self, line: Vec<u8>) -> bool {
-        self.out.try_send(line).is_ok()
+    /// False if it is gone, or doesn't keep up and is let go. [`Came::MainGone`] says so too, behind
+    /// all that it said before.
+    pub fn tell(&mut self, line: Vec<u8>) -> bool {
+        let told = self.open.is_some() && self.out.try_send(line).is_ok();
+        if !told {
+            self.open = None;
+        }
+        told
     }
 
     /// Closes it once it has all that it was told.
     pub async fn close(self) {
-        drop(self.out);
-        let _ = self.task.await;
+        let Main { out, task, open } = self;
+        drop(out);
+        let _ = task.await;
+        drop(open);
     }
 }
 
@@ -118,17 +132,54 @@ pub fn to_server(mut input: ChildStdin) -> Out {
     out
 }
 
-/// Reads all that the server prints, also what nobody wants, or it would wait for a reader.
-pub async fn from_server(number: u64, mut said: Said, came: mpsc::Sender<Came>) {
-    while let Ok(Some(line)) = said.next_line().await {
-        if came.send(Came::FromServer(number, line.into_bytes())).await.is_err() {
-            break;
+/// Reads all that the server prints. Once nobody wants it any more, because the other end of `wanted`
+/// is dropped, it still reads, or a server that ends would wait for a reader.
+pub async fn from_server(
+    number: u64,
+    mut said: Said,
+    wanted: oneshot::Receiver<()>,
+    came: mpsc::Sender<Came>,
+) {
+    let telling = async {
+        while let Some(line) = line(&mut said).await {
+            if came.send(Came::FromServer(number, line.into_bytes())).await.is_err() {
+                return;
+            }
+        }
+        let _ = came.send(Came::ServerGone(number)).await;
+    };
+    tokio::select! {
+        () = telling => {}
+        _ = wanted => {}
+    }
+    while line(&mut said).await.is_some() {}
+}
+
+/// The next line. One that isn't text is nobody's, and the others behind it still are.
+async fn line(lines: &mut Lines<impl AsyncBufRead + Unpin>) -> Option<String> {
+    loop {
+        match lines.next_line().await {
+            Ok(line) => return line,
+            Err(why) if why.kind() == ErrorKind::InvalidData => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// The next connection. One that breaks as it is made is none, and too many open files are fewer
+/// soon: who comes later still has to be heard.
+async fn next(listener: &mut Listener) -> (Stream, Option<u32>) {
+    loop {
+        match listener.accept().await {
+            Ok(next) => return next,
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
         }
     }
 }
 
 pub async fn screens(mut listener: Listener, frames: Frames, came: mpsc::Sender<Came>) {
-    while let Ok((stream, process)) = listener.accept().await {
+    loop {
+        let (stream, process) = next(&mut listener).await;
         let (conn, came) = (number(), came.clone());
         tokio::spawn(async move {
             match frames {
@@ -186,7 +237,7 @@ async fn lines(conn: u64, stream: Stream, process: Option<u32>, came: &mpsc::Sen
     };
     let mut lines = BufReader::new(read).lines();
     let reading = async {
-        while let Ok(Some(line)) = lines.next_line().await {
+        while let Some(line) = line(&mut lines).await {
             if came.send(Came::FromScreen(conn, line.into_bytes())).await.is_err() {
                 break;
             }
@@ -216,19 +267,13 @@ async fn either(
 /// Takes the main process, which may come and go.
 pub async fn mains(mut listener: Listener, came: mpsc::Sender<Came>) {
     loop {
-        let (stream, _) = match listener.accept().await {
-            Ok(next) => next,
-            // Nobody else would listen again, and the main process comes back after updates.
-            Err(_) => {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                continue;
-            }
-        };
+        let (stream, _) = next(&mut listener).await;
         let (conn, (out, outbox)) = (number(), mpsc::channel(BEHIND));
+        let (still, open) = oneshot::channel();
         // With a place for it first, or a line of it could come before it.
         let Ok(place) = came.reserve().await else { break };
-        let task = tokio::spawn(main(conn, stream, outbox, came.clone()));
-        place.send(Came::Main(conn, Main { out, task }));
+        let task = tokio::spawn(main(conn, stream, outbox, open, came.clone()));
+        place.send(Came::Main(conn, Main { out, task, open: Some(still) }));
     }
 }
 
@@ -236,6 +281,7 @@ async fn main(
     conn: u64,
     stream: Stream,
     mut outbox: mpsc::Receiver<Vec<u8>>,
+    open: oneshot::Receiver<()>,
     came: mpsc::Sender<Came>,
 ) {
     let (read, mut write) = stream.into_split();
@@ -249,9 +295,10 @@ async fn main(
     };
     let mut lines = BufReader::new(read).lines();
     let reading = async {
-        while let Ok(Some(line)) = lines.next_line().await {
+        while let Some(line) = line(&mut lines).await {
             if came.send(Came::FromMain(conn, line.into_bytes())).await.is_err() {
-                break;
+                // Nobody listens to it any more, but what it is told last still has to arrive.
+                std::future::pending::<()>().await;
             }
         }
     };
@@ -259,6 +306,7 @@ async fn main(
     tokio::select! {
         () = writing => {}
         () = reading => {}
+        _ = open => {}
     }
     let _ = came.send(Came::MainGone(conn)).await;
 }

@@ -85,8 +85,9 @@ impl<'a> Screen<'a> {
 
     /// Ends it because we were told to end, by what may have taken the terminal away.
     pub async fn leave(&mut self, how: &Stop) {
+        let ran = self.runs();
         self.end().await;
-        if how.restore {
+        if how.restore && ran {
             self.undo();
         }
     }

@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 /// How long the plugin may take to say that it works on it. The person waits for their program.
@@ -71,8 +71,22 @@ struct Server {
     process: Piped,
     frames: Frames,
     input: Option<Out>,
-    /// Reads what it prints.
-    reads: Option<Task>,
+    /// Reads what it prints, and passes it on for as long as `_wanted` is there.
+    _reads: Task,
+    _wanted: oneshot::Sender<()>,
+    /// All that it said is here.
+    silent: bool,
+    /// The process is no more.
+    over: bool,
+}
+
+/// A side that has ended by itself. The plugin hears of it behind all that this side said before.
+struct Rest {
+    side: Side,
+    /// The request that started it.
+    of: u64,
+    code: u8,
+    until: Instant,
 }
 
 struct Drive<'a> {
@@ -86,6 +100,11 @@ struct Drive<'a> {
     listens: Option<(Task, Frames)>,
     server: Option<Server>,
     main: Option<(u64, Main)>,
+    /// Those that have ended, and may have said something that isn't here yet.
+    rests: Vec<Rest>,
+    /// Once we were asked to go: with which code, and how long the plugin has for it. From then on
+    /// nothing is started any more.
+    going: Option<(u8, Instant)>,
     kept: Kept,
     came: mpsc::Sender<Came>,
     /// "I am working on it."
@@ -96,6 +115,8 @@ struct Drive<'a> {
     proxy: Option<Proxy>,
     /// The request that started the last one.
     drawn: Option<u64>,
+    /// Connections with a lower number were made to an earlier screen.
+    since: u64,
     /// What stands in the terminal only until the screen comes: this many characters.
     waits: usize,
 }
@@ -122,28 +143,52 @@ pub async fn drive(
         listens: None,
         server: None,
         main: None,
+        rests: Vec::new(),
+        going: None,
         kept: Kept::default(),
         came,
         goes: false,
         later: None,
         proxy,
         drawn: None,
+        since: 0,
         waits: 0,
     };
     let until = Instant::now() + GO;
-    // Once we were asked to go: with which code, and how long the plugin has for it.
-    let mut going: Option<(u8, Instant)> = None;
     let over = loop {
         let keeps_up = (drive.module.keeps_up)();
+        let (looked, rest) = (Instant::now(), drive.rests.iter().map(|rest| rest.until).min());
         tokio::select! {
-            // What the plugin wants comes first, or a server that says much would hold it up. Then
-            // what was said, because that comes before an end.
+            // First what comes seldom and must not wait behind what always comes. Then what the
+            // plugin wants, or a server that says much would hold it up.
             biased;
-            how = stops.next(drive.screen.runs()), if going.is_none() => {
+            how = stops.next(drive.screen.runs()), if drive.going.is_none() => {
+                drive.going = Some((how.code, Instant::now() + LAST));
                 drive.screen.leave(&how).await;
-                drive.shown = None;
-                going = Some((how.code, Instant::now() + LAST));
+                drive.no_screen();
                 drive.tell(Happened::Signal { code: how.code.into(), gone: !how.restore });
+            }
+            () = at(drive.going.map(|(_, until)| until)) => {
+                break Over::Left(drive.going.map_or(1, |(code, _)| code));
+            }
+            () = sleep_until(until), if !drive.goes && drive.going.is_none() => {
+                break drive.failed(format!("its plugin said nothing in {GO:.0?}")).await;
+            }
+            ended = drive.screen.ended() => {
+                let code = match ended {
+                    Some(Ended::Left(code) | Ended::Killed(code)) => code,
+                    None => 1,
+                };
+                // It may not have put the terminal back.
+                if code != 0 {
+                    drive.screen.undo();
+                }
+                let of = drive.drawn.unwrap_or_default();
+                drive.ended(Side::Screen, of, code, drive.shown.is_none());
+            }
+            (of, code, silent) = ended(&mut drive.server) => {
+                drive.let_go();
+                drive.ended(Side::Server, of, code, silent);
             }
             Some(head) = head(&mut heads) => {
                 let Head { number: head, method, path, headers } = head;
@@ -158,59 +203,20 @@ pub async fn drive(
                 Asks::Failed(why) => break drive.failed(why).await,
             },
             Some(came) = inbox.recv(), if keeps_up => drive.came(came),
-            () = sleep(AGAIN), if !keeps_up => {}
-            ended = drive.screen.ended() => {
-                let code = match ended {
-                    Some(Ended::Left(code) | Ended::Killed(code)) => code,
-                    None => 1,
-                };
-                // It may not have put the terminal back.
-                if code != 0 {
-                    drive.screen.undo();
-                }
-                if let Some(conn) = drive.shown.as_ref().map(|shown| shown.conn) {
-                    let rest = async {
-                        while let Some(came) = inbox.recv().await {
-                            let last = matches!(came, Came::ScreenGone(gone) if gone == conn);
-                            drive.came(came);
-                            if last {
-                                break;
-                            }
-                        }
-                    };
-                    let _ = timeout(REST, rest).await;
-                }
-                drive.shown = None;
-                let of = drive.drawn.unwrap_or_default();
-                drive.tell(Happened::Ended { side: Side::Screen, of, code: code.into() });
+            // Only the plugin holds up what they said, so this time isn't theirs.
+            () = sleep(AGAIN), if !keeps_up => {
+                drive.rests.iter_mut().for_each(|rest| rest.until += looked.elapsed());
             }
-            code = ended(&mut drive.server) => {
-                drive.let_go();
-                let mut reads = drive.server.as_mut().and_then(|server| server.reads.take());
-                let rest = async {
-                    while let Some(reads) = &mut reads {
-                        tokio::select! {
-                            Some(came) = inbox.recv() => drive.came(came),
-                            _ = &mut reads.0 => break,
-                        }
-                    }
-                };
-                let _ = timeout(REST, rest).await;
-                while let Ok(came) = inbox.try_recv() {
-                    drive.came(came);
+            () = at(rest), if keeps_up => {
+                let late = drive.rests.iter().find(|one| Some(one.until) == rest);
+                if let Some(side) = late.map(|rest| rest.side) {
+                    drive.said_all(side);
                 }
-                // It broke, or we would have taken it away.
-                let of = drive.server.take().map_or(0, |server| server.number);
-                drive.tell(Happened::Ended { side: Side::Server, of, code: code.into() });
-            }
-            () = sleep_until(until), if !drive.goes && going.is_none() => {
-                break drive.failed(format!("its plugin said nothing in {GO:.0?}")).await;
-            }
-            () = at(going.map(|(_, until)| until)) => {
-                break Over::Left(going.map_or(1, |(code, _)| code));
             }
         }
     };
+    // Nobody reads it any more, and who writes to it must not wait for that.
+    drop(inbox);
     drive.end().await;
     match over {
         Over::Left(code) => Ok(code),
@@ -218,10 +224,16 @@ pub async fn drive(
     }
 }
 
-async fn ended(server: &mut Option<Server>) -> u8 {
+/// The server's number and exit code, once it has broken, and whether all that it said is here.
+async fn ended(server: &mut Option<Server>) -> (u64, u8, bool) {
     match server {
-        Some(server) => server.process.ended().await,
-        None => std::future::pending().await,
+        Some(server) if !server.over => {
+            let code = server.process.ended().await;
+            server.over = true;
+            server.input = None;
+            (server.number, code, server.silent)
+        }
+        _ => std::future::pending().await,
     }
 }
 
@@ -244,6 +256,31 @@ impl Drive<'_> {
         (self.module.tell)(happened, &[]);
     }
 
+    /// Notes that a side has ended, and says so once all that it said before has been told.
+    fn ended(&mut self, side: Side, of: u64, code: u8, silent: bool) {
+        self.rests.push(Rest { side, of, code, until: Instant::now() + REST });
+        if silent {
+            self.said_all(side);
+        }
+    }
+
+    /// Nothing more comes from this side. If it has ended, the plugin hears that now.
+    fn said_all(&mut self, side: Side) {
+        let Some(at) = self.rests.iter().position(|rest| rest.side == side) else { return };
+        let Rest { of, code, .. } = self.rests.remove(at);
+        match side {
+            Side::Server => self.server = None,
+            _ => self.shown = None,
+        }
+        self.tell(Happened::Ended { side, of, code: code.into() });
+    }
+
+    /// What the last screen still says is nobody's any more.
+    fn no_screen(&mut self) {
+        self.shown = None;
+        self.rests.retain(|rest| rest.side != Side::Screen);
+    }
+
     fn came(&mut self, came: Came) {
         match came {
             Came::FromServer(number, line) => {
@@ -251,9 +288,15 @@ impl Drive<'_> {
                     self.message(Side::Server, number, server.frames, line);
                 }
             }
+            Came::ServerGone(number) => {
+                if let Some(server) = self.server.as_mut().filter(|now| now.number == number) {
+                    server.silent = true;
+                    self.said_all(Side::Server);
+                }
+            }
             Came::Screen(shown) => {
-                // One that connected as it was ended.
-                if !self.screen.runs() {
+                // One that connected as it was ended, and another may run by now.
+                if !self.screen.runs() || shown.conn < self.since {
                     return;
                 }
                 let (conn, process) = (shown.conn, shown.process);
@@ -274,6 +317,7 @@ impl Drive<'_> {
             Came::ScreenGone(conn) => {
                 if self.shown.take_if(|now| now.conn == conn).is_some() {
                     self.tell(Happened::Disconnected);
+                    self.said_all(Side::Screen);
                 }
             }
             Came::Main(conn, main) => {
@@ -314,6 +358,12 @@ impl Drive<'_> {
     async fn act(&mut self, id: u64, act: Act, tail: Vec<u8>, answer: Answer) -> Option<Over> {
         let refused = |error: Error, words: &str| Err((error, words.to_owned()));
         let done = match act {
+            Act::Plain | Act::Serve { .. } | Act::Draw { .. } if self.going.is_some() => {
+                answer(refused(Error::NotAllowed, "we were asked to go"));
+                // It has nothing else in mind.
+                let plain = matches!(act, Act::Plain);
+                return self.going.filter(|_| plain).map(|(code, _)| Over::Left(code));
+            }
             Act::Plain if self.later.is_some() => {
                 refused(Error::NotAllowed, "the person's words may have been said")
             }
@@ -362,7 +412,7 @@ impl Drive<'_> {
             Act::Draw { args, set, unset } => {
                 self.end_screen().await;
                 self.wait_with("");
-                self.drawn = Some(id);
+                (self.drawn, self.since) = (Some(id), links::number());
                 let command = self.command(&args, &set, &unset);
                 match self.screen.start(command) {
                     Ok(()) => Ok(()),
@@ -427,12 +477,16 @@ impl Drive<'_> {
     ) -> bool {
         let command = self.command(args, set, unset);
         let Some((mut process, said)) = Piped::start(command, Apart::Session) else { return false };
+        let (wanted, still) = oneshot::channel();
         self.server = Some(Server {
             number,
             input: process.input().map(links::to_server),
             process,
             frames,
-            reads: Some(Task::run(links::from_server(number, said, self.came.clone()))),
+            _reads: Task::run(links::from_server(number, said, still, self.came.clone())),
+            _wanted: wanted,
+            silent: false,
+            over: false,
         });
         true
     }
@@ -447,7 +501,7 @@ impl Drive<'_> {
         let refused = |words: &str| Err((Error::NotAllowed, words.to_owned()));
         let Some(proxy) = &self.proxy else { return refused("its manifest asks for no proxy") };
         // The address is good for as long as the process that has it.
-        if self.server.is_none() {
+        if self.server.as_ref().is_none_or(|server| server.over) {
             return refused("no server runs");
         }
         let address = target.strip_prefix("http://").unwrap_or(target).trim_end_matches('/');
@@ -470,13 +524,16 @@ impl Drive<'_> {
     /// Ends the server, and says nothing about it. `leave`: only asks it to.
     async fn end_server(&mut self, leave: bool) {
         self.let_go();
-        let Some(server) = self.server.take() else { return };
-        // Closes its input once it has had all that was sent.
-        drop(server.input);
+        self.rests.retain(|rest| rest.side != Side::Server);
+        let Some(server) = self.server.take().filter(|server| !server.over) else { return };
+        let Server { process, input, _reads, _wanted, .. } = server;
+        // Closes its input once it has had all that was sent. What it still says is only read.
+        drop((input, _wanted));
         match leave {
-            true => server.process.let_go(),
-            false => server.process.stop().await,
+            true => process.let_go(),
+            false => process.stop().await,
         }
+        drop(_reads);
     }
 
     /// Ends the screen, and says nothing about it.
@@ -484,8 +541,7 @@ impl Drive<'_> {
         if self.screen.runs() {
             self.screen.stop().await;
         }
-        // What it still says is nobody's any more.
-        self.shown = None;
+        self.no_screen();
     }
 
     /// `conn`: only to that connection.
@@ -497,22 +553,10 @@ impl Drive<'_> {
                 input.is_some_and(|input| input.send(bytes).is_ok())
             }
             Side::Screen => {
-                let shown = self.shown.as_ref().filter(|shown| meant(shown.conn));
-                let sent = shown.map(|shown| shown.send(bytes));
-                if sent == Some(false) {
-                    self.shown = None;
-                    self.tell(Happened::Disconnected);
-                }
-                sent == Some(true)
+                self.shown.as_mut().is_some_and(|shown| meant(shown.conn) && shown.send(bytes))
             }
             Side::Main => {
-                let main = self.main.as_ref().filter(|(now, _)| meant(*now));
-                let told = main.map(|(_, main)| main.tell(bytes));
-                if told == Some(false) {
-                    self.main = None;
-                    self.tell(Happened::Left);
-                }
-                told == Some(true)
+                self.main.as_mut().is_some_and(|(now, main)| meant(*now) && main.tell(bytes))
             }
         };
         sent.then_some(()).ok_or_else(|| (Error::Gone, "nobody is there".to_owned()))
@@ -521,8 +565,12 @@ impl Drive<'_> {
     /// The plugin failed. The person gets their program all the same, or later the words with which
     /// they can go on.
     async fn failed(&mut self, why: String) -> Over {
-        let Some(later) = self.later.take() else { return Over::Plain(why) };
         let name = self.place.name();
+        if let Some((code, _)) = self.going {
+            tracing::error!("{name}: {why}");
+            return Over::Left(code);
+        }
+        let Some(later) = self.later.take() else { return Over::Plain(why) };
         tracing::error!("{name} ended: {why}");
         self.end_screen().await;
         self.line(&format!("{name}: stopped unexpectedly."));

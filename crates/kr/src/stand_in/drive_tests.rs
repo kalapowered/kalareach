@@ -19,6 +19,7 @@ serve) exec cat ;;
 draw) exec sleep 60 ;;
 fails) echo last; exit 3 ;;
 floods) seq 100000 ;;
+chatty) cat >/dev/null; seq 100000; echo >"$0.saved" ;;
 esac
 "#;
 
@@ -74,6 +75,12 @@ impl Test {
 
     async fn act(&self, act: Act) -> Result<(), Error> {
         self.act_with(act, "").await
+    }
+
+    /// Whether it can be told more. The driver looks before it waits, so it has something to do then.
+    async fn keeps_up(&self, does: bool) {
+        self.keeps_up.set(does);
+        self.act(Act::Go).await.unwrap();
     }
 
     async fn serve(&self, word: &str) {
@@ -292,20 +299,96 @@ fn a_server_that_says_too_much_waits_for_the_plugin() {
     local(async {
         let mut test = Test::new("floods");
         test.act(Act::Go).await.unwrap();
-        test.keeps_up.set(false);
+        test.keeps_up(false).await;
         let args = vec!["floods".to_owned()];
         let (set, unset) = Default::default();
         test.act(Act::Serve { args, set, unset, frames: Frames::Text }).await.unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(test.told.try_recv().is_err());
         assert!(test.pids().iter().all(|pid| group_runs(*pid)), "it should wait");
-        test.keeps_up.set(true);
+        test.keeps_up(true).await;
         for line in 1..=100_000 {
             assert_eq!(test.message().await.3, line.to_string());
+            // Near its end, so that it has gone and the pipe still has its last words.
+            if line == 95_000 {
+                test.keeps_up(false).await;
+                tokio::time::sleep(2 * REST).await;
+                test.keeps_up(true).await;
+            }
         }
         assert!(matches!(test.next().await.0, H::Ended { side: Side::Server, code: 0, .. }));
         test.act(Act::Plain).await.unwrap();
         assert!(test.over().await.is_err());
+    });
+}
+
+#[test]
+fn a_server_that_says_much_as_it_ends_has_the_time_to_save() {
+    local(async {
+        for leave in [false, true] {
+            let test = Test::new("chatty");
+            test.act(Act::Go).await.unwrap();
+            test.serve("chatty").await;
+            test.keeps_up(false).await;
+            let asked = Instant::now();
+            let end =
+                if leave { Act::Leave { code: 0, text: None } } else { Act::EndServer { leave } };
+            test.act(end).await.unwrap();
+            if !leave {
+                test.act(Act::Leave { code: 0, text: None }).await.unwrap();
+            }
+            let saved = test.folder.join("p.saved");
+            while !saved.exists() {
+                assert!(asked.elapsed() < LEAVE, "it waited for a reader");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(test.over().await, Ok(0));
+        }
+    });
+}
+
+#[test]
+fn what_a_screen_said_before_it_went_is_told_also_when_it_can_not_be_written_to() {
+    local(async {
+        let mut test = Test::new("last-words");
+        test.act(Act::Listen { frames: Frames::Lines }).await.unwrap();
+        test.draw("draw").await;
+        let (screen, mut to) = test.join("screen").await;
+        let H::Connected { conn, .. } = test.next().await.0 else { panic!() };
+        test.keeps_up(false).await;
+        to.write_all(b"{\"id\":1}\n").await.unwrap();
+        drop((screen, to));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let send = Act::Send { to: Side::Screen, conn: Some(conn) };
+        assert_eq!(test.act_with(send, "{}").await, Err(Error::Gone));
+        test.keeps_up(true).await;
+        assert_eq!(test.message().await.2.as_deref(), Some("1"));
+        assert!(matches!(test.next().await.0, H::Disconnected));
+        test.act(Act::Leave { code: 0, text: None }).await.unwrap();
+        assert_eq!(test.over().await, Ok(0));
+    });
+}
+
+#[test]
+fn a_connection_of_an_earlier_screen_is_not_the_new_ones() {
+    local(async {
+        let mut test = Test::new("earlier");
+        test.act(Act::Listen { frames: Frames::Lines }).await.unwrap();
+        test.draw("draw").await;
+        // It waits unseen until another screen runs.
+        test.keeps_up(false).await;
+        let (mut old, mut to_old) = test.join("screen").await;
+        to_old.write_all(b"{\"id\":1}\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        test.draw("draw").await;
+        test.keeps_up(true).await;
+        assert_eq!(old.next_line().await.unwrap(), None);
+        let (_new, mut to_new) = test.join("screen").await;
+        assert!(matches!(test.next().await.0, H::Connected { .. }));
+        to_new.write_all(b"{\"id\":2}\n").await.unwrap();
+        assert_eq!(test.message().await.2.as_deref(), Some("2"));
+        test.act(Act::Leave { code: 0, text: None }).await.unwrap();
+        assert_eq!(test.over().await, Ok(0));
     });
 }
 
@@ -365,7 +448,23 @@ fn a_kill_signal_goes_to_the_plugin_which_then_leaves() {
         assert!(matches!(test.next().await.0, H::Signal { code: 143, gone: false }));
         // It has time to take back what it told others, and the screen has gone already.
         assert_eq!(test.act_with(Act::Tell, "x").await, Err(Error::Gone));
+        // Nothing starts any more, whatever the plugin had in mind.
+        let (args, set, unset) = Default::default();
+        assert_eq!(test.act(Act::Draw { args, set, unset }).await, Err(Error::NotAllowed));
         test.act(Act::Leave { code: 143, text: None }).await.unwrap();
         assert_eq!(test.over().await, Ok(143));
+        for fails in [false, true] {
+            let mut test = Test::new("signal-early");
+            test.act(Act::Go).await.unwrap();
+            // SAFETY: takes no pointer.
+            unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+            assert!(matches!(test.next().await.0, H::Signal { .. }));
+            if fails {
+                assert!(test.asks.send(Asks::Failed("it broke".to_owned())).is_ok());
+            } else {
+                assert_eq!(test.act(Act::Plain).await, Err(Error::NotAllowed));
+            }
+            assert_eq!(test.over().await, Ok(143), "the person has left");
+        }
     });
 }
