@@ -1512,6 +1512,8 @@ impl Task {
             && self.startup.is_none()
             && self.command.is_none()
             && self.over.is_none()
+            // What is in front may be what the desk has started since the holder's last news.
+            && self.cx.hold.info().await.is_ok_and(|info| info.desk.typed == 0)
             && (self.start_file_asks().await || self.start_file_runs())
     }
 
