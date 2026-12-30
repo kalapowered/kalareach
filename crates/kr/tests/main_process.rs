@@ -37,8 +37,10 @@ impl Home {
     fn kr(&self, args: &[&str]) -> Command {
         let mut command = Command::new(KR);
         command.args(args).env("KR_HOME", &self.0).env("SHELL", "/bin/sh").env("ENV", "/dev/null");
-        // `kr new` leaves a terminal alone that can't draw, as the one of a check that runs over ssh.
-        command.env("TERM", "xterm").env_remove("KR_SESSION").env_remove("KR_TTY");
+        // `kr new` leaves a terminal alone that can't draw, as the one of a check that runs over ssh,
+        // and one in tmux or an editor.
+        command.env("TERM", "xterm").env_remove("TMUX").env_remove("TERM_PROGRAM");
+        command.env_remove("KR_SESSION").env_remove("KR_TTY");
         command
     }
 
@@ -2745,12 +2747,9 @@ fn a_hook_never_holds_up_its_agent() {
     assert!(hook(&id, asks).contains("deny"));
 }
 
-/// What `kr` said in a terminal of its own, and whether it succeeded.
+/// What `kr` said, and whether it succeeded.
 fn said(home: &Home, args: &[&str]) -> (bool, String) {
-    let mut kr = home.kr(args);
-    // Where these tests run may be a window that `kr new` leaves alone.
-    kr.env("TERM", "xterm-256color").env_remove("TERM_PROGRAM").env_remove("TMUX");
-    let run = kr.stdin(Stdio::null()).output().unwrap();
+    let run = home.kr(args).stdin(Stdio::null()).output().unwrap();
     let words = String::from_utf8_lossy(&run.stdout) + String::from_utf8_lossy(&run.stderr);
     (run.status.success(), words.into_owned())
 }
