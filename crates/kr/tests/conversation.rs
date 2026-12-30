@@ -3767,8 +3767,9 @@ async fn lines_wait_for_a_shell_without_marks_too() {
     // Until the phones have it in front.
     tokio::time::sleep(Duration::from_millis(500)).await;
     shell.say("yes", Vec::new());
-    there("said").await;
-    assert_eq!(std::fs::read_to_string(work.join("said")).unwrap(), "yes\n");
+    // The shell makes the file before `echo` writes into it.
+    let said = || std::fs::read_to_string(work.join("said")).ok().filter(|said| !said.is_empty());
+    assert_eq!(wait("what it was told", said).await, "yes\n");
     tokio::time::sleep(Duration::from_millis(500)).await;
     shell.say("touch two", Vec::new());
     there("two").await;
