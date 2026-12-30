@@ -269,6 +269,7 @@ impl Command {
                 exit: self.exit,
                 took: self.took,
                 folder: self.folder.clone(),
+                icon: String::new(),
             },
             at,
         );

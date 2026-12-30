@@ -7,7 +7,7 @@ use data_encoding::BASE64;
 use flate2::{Compression, write::DeflateEncoder};
 use kr_net::{hidden, hides};
 use kr_wire::push::{MAX_NOTE, Note, NoteChoice, NoteWhat, Whole};
-use kr_wire::{Ask, AskWhat, Machine, Question, Session};
+use kr_wire::{Ask, AskWhat, DetailIs, Machine, Question, Session};
 use std::io::Write as _;
 
 /// How many buttons a question gets, the one for typing included: an agent's four choices and
@@ -32,8 +32,6 @@ const MOST_TITLE: usize = 110;
 /// The least of the words that the notification keeps when the card has all of them: with room for the
 /// longest title above.
 const LEAST: usize = KEPT / 2;
-/// How Codex words a yes to writing under a folder, in place of the files.
-const ANYWHERE: &str = "Write anywhere in ";
 
 /// The words of a screen that waits for a key, where no card around them says that it does.
 pub fn in_words(text: &str) -> &str {
@@ -63,7 +61,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     // only its start shows.
     let mut cut_ok = false;
     let (body, mut what) = match &ask.what {
-        AskWhat::Permission { title, detail, diff, .. } => {
+        AskWhat::Permission { title, detail, detail_is, diff, .. } => {
             // Empty lines and characters that don't show are left out of the words below.
             let unread = ask.partly_shown || hidden(title) || hidden(detail);
             partly = unread || detail.chars().count() > BODY;
@@ -74,7 +72,8 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
             let body = match diff.as_deref().filter(|_| !ask.changed.is_empty()) {
                 Some(diff) => {
                     let room = |body: &str| fits(&note(body.to_owned(), allow.clone(), true));
-                    let (body, shows) = changes(machine, ask, title, detail, diff, room);
+                    let (body, shows) =
+                        changes(machine, ask, title, detail, *detail_is, diff, room);
                     // Whichever folder it is in, a change is allowed only where the files and
                     // how much changes are on the screen. One that has to be seen needs all of it.
                     let unseen = ask.changed.ends_with(change::UNSHOWN) || loses(diff);
@@ -85,7 +84,9 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
                     cut_ok = !ask.see_first && !partly && shows == Shows::Start;
                     if shows != Shows::All {
                         let held = held || ask.see_first && unseen;
-                        long = Some(whole_change(machine, ask, title, detail, diff, !held));
+                        long = Some(whole_change(
+                            machine, ask, title, detail, *detail_is, diff, !held,
+                        ));
                     }
                     body
                 }
@@ -157,11 +158,13 @@ fn whole_change(
     ask: &Ask,
     title: &str,
     detail: &str,
+    is: DetailIs,
     diff: &str,
     allow: bool,
 ) -> Whole {
     let named = |path: &str| change::named(path, &ask.folder, &machine.home);
-    let anywhere = detail.starts_with(ANYWHERE);
+    // "Write anywhere in /srv/www", in place of the files.
+    let anywhere = is == DetailIs::Text;
     let moved = |line: &str| line.split(" -> ").map(named).collect::<Vec<_>>().join(" → ");
     let lines = change::lines(diff);
     let several = lines.iter().filter(|line| matches!(line, Line::File(_))).count() > 1;
@@ -304,11 +307,13 @@ fn changes(
     ask: &Ask,
     title: &str,
     detail: &str,
+    is: DetailIs,
     diff: &str,
     fits: impl Fn(&str) -> bool,
 ) -> (String, Shows) {
     let named = |path: &str| change::named(path, &ask.folder, &machine.home);
-    let anywhere = detail.starts_with(ANYWHERE);
+    // "Write anywhere in /srv/www", in place of the files.
+    let anywhere = is == DetailIs::Text;
     let head = if anywhere {
         wants(&one_line(detail))
     } else {
@@ -615,6 +620,7 @@ mod tests {
         AskWhat::Permission {
             title: "Run a command".into(),
             detail: detail.into(),
+            detail_is: DetailIs::Command,
             why: None,
             diff: None,
             always: Vec::new(),
@@ -650,6 +656,7 @@ mod tests {
         let what = AskWhat::Permission {
             title: "Use production".into(),
             detail: "deploy {}".into(),
+            detail_is: DetailIs::Other,
             why: None,
             diff: None,
             always: Vec::new(),
@@ -743,6 +750,7 @@ mod tests {
         let what = AskWhat::Permission {
             title: "Change a file".into(),
             detail: detail.into(),
+            detail_is: DetailIs::Paths,
             why: None,
             diff: Some(diff.into()),
             always: Vec::new(),
@@ -900,7 +908,10 @@ mod tests {
     fn a_yes_to_a_whole_folder_names_it_in_full_on_the_card() {
         let folder = format!("/srv/{}", "a-long-name/".repeat(24));
         let diff = (0..40).map(|n| format!("+line {n}\n")).collect::<String>();
-        let note = ask(&machine(), &edit(&format!("{ANYWHERE}{folder}"), &diff, false));
+        let mut change = edit(&format!("Write anywhere in {folder}"), &diff, false);
+        let AskWhat::Permission { detail_is, .. } = &mut change.what else { unreachable!() };
+        *detail_is = DetailIs::Text;
+        let note = ask(&machine(), &change);
         let whole = whole_of(&note);
         assert!(whole.text.contains(&folder), "{}", whole.text);
         assert!(whole.allow);

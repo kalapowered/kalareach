@@ -9,7 +9,7 @@ use crate::change::Files;
 use crate::link::Pushable;
 use data_encoding::BASE64;
 use kr_wire::push::{NoteWhat, PushPass};
-use kr_wire::{AskWhat, Machine, Os, TermSize};
+use kr_wire::{AskWhat, DetailIs, Machine, Os, TermSize};
 #[cfg(unix)]
 use serde_json::json;
 use std::sync::Mutex;
@@ -139,6 +139,7 @@ fn ask(id: &str) -> Ask {
         what: AskWhat::Permission {
             title: "Run a command".into(),
             detail: "npm install".into(),
+            detail_is: DetailIs::Command,
             why: None,
             diff: None,
             always: Vec::new(),
@@ -465,6 +466,7 @@ async fn a_locked_phone_reads_what_allow_would_run() {
         let what = AskWhat::Permission {
             title: title.into(),
             detail: detail.into(),
+            detail_is: DetailIs::Other,
             why: None,
             diff: diff.map(str::to_owned),
             always: Vec::new(),

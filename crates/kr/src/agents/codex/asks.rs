@@ -4,7 +4,7 @@
 //! replies.
 
 use crate::change::Files;
-use kr_wire::{Answer, AskWhat, Choice, Question, QuestionReply};
+use kr_wire::{Answer, AskWhat, Choice, DetailIs, Question, QuestionReply};
 use serde_json::{Map, Value, json};
 
 /// How to write the answer to a request.
@@ -42,6 +42,7 @@ pub fn ask(
             let what = AskWhat::Permission {
                 title: "Give Codex more access".into(),
                 detail: access(&permissions, &mut files.names),
+                detail_is: DetailIs::Other,
                 why,
                 diff: None,
                 always: vec![choice("session", "Yes, for the rest of this conversation", "")],
@@ -115,6 +116,10 @@ fn files(params: &Value, why: Option<String>, item: Option<&Value>) -> (AskWhat,
     let what = AskWhat::Permission {
         title: "Edit files".into(),
         detail,
+        detail_is: match params["grantRoot"].is_string() {
+            true => DetailIs::Text,
+            false => DetailIs::Paths,
+        },
         why,
         diff: (!diffs.is_empty()).then(|| diffs.join("\n")),
         always: vec![choice(
@@ -201,7 +206,12 @@ fn command(params: &Value, why: Option<String>, folder: &str) -> (AskWhat, Kind)
         let access = access(extra, &mut files.names);
         detail.push_str(&format!("\nwith more access:\n{access}"));
     }
-    let what = AskWhat::Permission { title: title.into(), detail, why, diff: None, always };
+    let detail_is = match title {
+        "Run a command" => DetailIs::Command,
+        _ => DetailIs::Other,
+    };
+    let what =
+        AskWhat::Permission { title: title.into(), detail, detail_is, why, diff: None, always };
     (what, Kind::Command { always: sends, files })
 }
 
@@ -309,6 +319,7 @@ fn elicitation(params: &Value) -> (AskWhat, Kind) {
     let what = AskWhat::Permission {
         title: format!("Use a tool of {server}"),
         detail,
+        detail_is: DetailIs::Other,
         why: None,
         diff: None,
         always,

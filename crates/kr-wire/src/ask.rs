@@ -41,6 +41,8 @@ pub enum AskWhat {
         title: String,
         /// Exactly what it wants to do: the command, the path, the address.
         detail: String,
+        #[serde(default)]
+        detail_is: DetailIs,
         /// The agent's own words about it, if it gave any.
         #[serde(default)]
         why: Option<String>,
@@ -75,6 +77,22 @@ pub enum AskWhat {
     },
     #[serde(other)]
     Unknown,
+}
+
+/// How `detail` reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum DetailIs {
+    /// A command line.
+    Command,
+    /// Files or folders, one on each line. Words may follow after an empty line.
+    Paths,
+    /// Sentences, such as a plan.
+    Text,
+    #[default]
+    #[serde(other)]
+    Other,
 }
 
 impl AskWhat {

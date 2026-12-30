@@ -27,9 +27,6 @@ extension Date {
 }
 
 enum Words {
-    /// What the computer calls a request to start on a plan.
-    static let plan = "Start on this plan"
-
     /// "Wants to run a command": what an agent asks to do, said as its asking and not as an order.
     /// One that is a question already stays as it is.
     static func wants(_ title: String, _ lead: String) -> String {

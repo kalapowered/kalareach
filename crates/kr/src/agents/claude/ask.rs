@@ -6,7 +6,7 @@ use super::screen;
 use super::screen::Call;
 use super::text::short;
 use crate::change::{self, Files};
-use kr_wire::{Answer, AskWhat, Choice, Question};
+use kr_wire::{Answer, AskWhat, Choice, DetailIs, Question};
 use serde_json::{Value, json};
 use std::borrow::Borrow;
 
@@ -82,7 +82,13 @@ pub fn what(tool: &str, input: &Value, suggestions: &Value) -> AskWhat {
         }],
         _ => always(suggestions),
     };
-    AskWhat::Permission { title, detail, why, diff, always }
+    let detail_is = match tool {
+        "Bash" | "PowerShell" => DetailIs::Command,
+        "Edit" | "Write" | "NotebookEdit" | "Read" => DetailIs::Paths,
+        "ExitPlanMode" => DetailIs::Text,
+        _ => DetailIs::Other,
+    };
+    AskWhat::Permission { title, detail, detail_is, why, diff, always }
 }
 
 /// Whether the desk may show a reason beside this request that only its screen tells.

@@ -48,10 +48,11 @@ use crate::plugins;
 use crate::system;
 use kr_hold::holder::stops;
 use kr_wire::{
-    Ask, AskWhat, Call, Event, Got, InstalledApp, Item, Machine, ScreenText, Session, SessionKind,
-    SessionState, TermSize, What,
+    Ask, AskWhat, Call, DetailIs, Event, Got, InstalledApp, Item, Machine, ScreenText, Session,
+    SessionKind, SessionState, TermSize, What,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::panic::Location;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -282,8 +283,8 @@ impl Live {
 
 fn waits_for(ask: &Ask) -> String {
     match &ask.what {
-        AskWhat::Permission { title, detail, .. } => {
-            format!("Waits for you: {}", wanted(title, detail))
+        AskWhat::Permission { title, detail, detail_is, .. } => {
+            format!("Waits for you: {}", wanted(title, detail, *detail_is))
         }
         AskWhat::Question { questions } => {
             let first = questions.first().map(|question| question.text.as_str());
@@ -296,31 +297,35 @@ fn waits_for(ask: &Ask) -> String {
 
 /// What it wants to do, in few words and those of the card on the phone: a command says it itself,
 /// a file is named with what happens to it.
-fn wanted(title: &str, detail: &str) -> String {
+fn wanted(title: &str, detail: &str, is: DetailIs) -> String {
     let mut lines = detail.lines();
     let first = lines.next().unwrap_or_default();
     // An ask carries all of a command, which a list of sessions has no room for.
     let first = &first[..first.floor_char_boundary(200)];
-    if title == "Run a command" && !first.is_empty() {
-        return first.to_owned();
+    if first.is_empty() {
+        return title.to_owned();
     }
-    let file = Path::new(first);
-    if let Some((verb, "a file" | "files" | "a notebook")) = title.split_once(' ')
-        && file.is_absolute()
-        && let Some(name) = file.file_name()
-    {
-        // Why it is asked comes after an empty line.
-        let more = match lines.take_while(|line| !line.is_empty()).count() {
-            0 => String::new(),
-            more => format!(" and {more} more"),
-        };
-        return format!("{verb} {}{more}", name.to_string_lossy());
-    }
-    // A plan's first line is a heading, which says less than the title does.
-    if first.is_empty() || title.ends_with("this plan") {
-        title.to_owned()
-    } else {
-        format!("{title}: {first}")
+    match is {
+        // Any other title says what the command doesn't: "Run a command outside the sandbox".
+        DetailIs::Command if title == "Run a command" => first.to_owned(),
+        // A text's first line is a heading, which says less than the title does.
+        DetailIs::Text => title.to_owned(),
+        DetailIs::Paths => {
+            let name = Path::new(first).file_name().unwrap_or(OsStr::new(first)).to_string_lossy();
+            // Words may come after an empty line.
+            let more = match lines.take_while(|line| !line.is_empty()).count() {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            // "Write a file" and "Edit files" say no more than their verb does with the name.
+            match title.split(' ').collect::<Vec<_>>()[..] {
+                [verb, "a" | "an", _] | [verb, "files" | "folders"] => {
+                    format!("{verb} {name}{more}")
+                }
+                _ => format!("{title}: {name}{more}"),
+            }
+        }
+        DetailIs::Command | DetailIs::Other => format!("{title}: {first}"),
     }
 }
 
@@ -1383,12 +1388,20 @@ mod tests {
 
     #[test]
     fn what_it_wants_in_few_words() {
-        assert_eq!(wanted("Run a command", "npm install\nnpm test"), "npm install");
-        assert_eq!(wanted("Write a file", "/home/riley/notes.txt"), "Write notes.txt");
-        assert_eq!(wanted("Edit files", "/w/a.rs\n/w/b.rs"), "Edit a.rs and 1 more");
+        let command = |title| wanted(title, "npm install\nnpm test", DetailIs::Command);
+        assert_eq!(command("Run a command"), "npm install");
+        let outside = "Run a command outside the sandbox";
+        assert_eq!(command(outside), format!("{outside}: npm install"));
+        let paths = |title, detail| wanted(title, detail, DetailIs::Paths);
+        assert_eq!(paths("Write a file", "/home/riley/notes.txt"), "Write notes.txt");
+        assert_eq!(paths("Edit files", "/w/a.rs\n/w/b.rs"), "Edit a.rs and 1 more");
+        assert_eq!(paths("Move files", "/w/a.rs -> /w/src/a.rs"), "Move a.rs");
+        assert_eq!(paths("Look outside the folder", "/w/b"), "Look outside the folder: b");
         // The reason isn't another file.
-        assert_eq!(wanted("Change a file", "/w/a.rs\n\nA hook says: No."), "Change a.rs");
-        assert_eq!(wanted("Start on this plan", "1. Look\n2. Do"), "Start on this plan");
-        assert_eq!(wanted("Search the web", "rust"), "Search the web: rust");
+        assert_eq!(paths("Change a file", "/w/a.rs\n\nA hook says: No."), "Change a.rs");
+        let plan = wanted("Start on this plan", "1. Look\n2. Do", DetailIs::Text);
+        assert_eq!(plan, "Start on this plan");
+        assert_eq!(wanted("Search the web", "rust", DetailIs::Other), "Search the web: rust");
+        assert_eq!(wanted("Use the skill", "", DetailIs::Command), "Use the skill");
     }
 }

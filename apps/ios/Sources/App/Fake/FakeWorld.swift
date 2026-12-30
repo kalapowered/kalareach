@@ -503,7 +503,7 @@ final class FakeWorld {
         let machine = cards[c].machine.id
         cards[c].asks.removeAll { $0.id == ask.id }
         listener?.askOver(machine: machine, ask: ask.id, over: .answered(by: by, reply: reply))
-        if case .permission(let title, let detail, _, _, _) = ask.what {
+        if case .permission(let title, let detail, _, _, _, _) = ask.what {
             add(machine, ask.session, .asked(ask: ask.id, title: title, detail: detail, reply: reply))
         }
         change(machine, ask.session) {

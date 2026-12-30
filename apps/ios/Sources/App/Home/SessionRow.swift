@@ -92,9 +92,9 @@ struct SessionRow: View {
         if let ask {
             let waited = Words.span(now.timeIntervalSince(ask.since.date))
             switch ask.what {
-            case .permission(let title, let detail, _, _, _):
+            case .permission(let title, let detail, let detailIs, _, _, _):
                 second("\(Words.wants(title, "Wants to")), waiting \(waited)")
-                if title == Words.plan {
+                if detailIs == .text {
                     // A plan is Markdown: the row has its first line, without the marks.
                     let line = detail.split(whereSeparator: \.isNewline).first.map { String($0.drop { "# ".contains($0) }) } ?? ""
                     Text((try? AttributedString(markdown: line)) ?? AttributedString(line))

@@ -4,7 +4,9 @@
 //! the program writes, types where that takes words, and puts its questions on the phone.
 
 use kr_plugin::api::stand_in::Act;
-use kr_plugin::api::talk::{Answer, Ask, AskWhat, Edit, Files, Said, SessionState, What, Why};
+use kr_plugin::api::talk::{
+    Answer, Ask, AskWhat, DetailIs, Edit, Files, Said, SessionState, What, Why,
+};
 use kr_plugin::api::{AtPrompt, Card, Did, Message, On, Only, Role, Type, Typed, Want, Wish, call};
 use kr_plugin::fs::{Batch, Follow};
 use kr_plugin::sync::mpsc;
@@ -230,6 +232,7 @@ async fn ask(cx: Cx, hook: Hook) {
     let what = AskWhat::Permission {
         title: title.to_owned(),
         detail,
+        detail_is: if files.is_some() { DetailIs::Paths } else { DetailIs::Command },
         why: None,
         diff: None,
         always: Vec::new(),

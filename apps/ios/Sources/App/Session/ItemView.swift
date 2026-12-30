@@ -32,7 +32,7 @@ struct ItemView: View {
             MarkdownView(text: text, writing: writing).linksStart(in: item.from)
         case .thought(let text):
             ThoughtLine(text: text)
-        case .ran(let title, let detail, let state, let output, let more, let exit, let took, let folder):
+        case .ran(let title, let detail, let state, let output, let more, let exit, let took, let folder, _):
             if session?.kind == .shell {
                 if title.hasPrefix("cd "), output.isEmpty, state == .good {
                     FolderDivider(folder: String(title.dropFirst(3)))
@@ -82,7 +82,7 @@ extension Item {
     }
 
     var isOpenRun: Bool {
-        if case .ran(_, _, .open, _, _, _, _, _) = what { true } else { false }
+        if case .ran(_, _, .open, _, _, _, _, _, _) = what { true } else { false }
     }
 
     var isRun: Bool {

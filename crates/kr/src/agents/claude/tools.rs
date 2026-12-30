@@ -63,6 +63,7 @@ pub fn ran(title: String, detail: String, state: RunState) -> What {
         exit: None,
         took: None,
         folder: None,
+        icon: String::new(),
     }
 }
 

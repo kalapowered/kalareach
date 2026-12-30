@@ -147,6 +147,7 @@ fn tool(title: String, detail: String, state: RunState, output: &str, item: &Val
         exit: None,
         took: item["durationMs"].as_u64(),
         folder: None,
+        icon: String::new(),
     }
 }
 
@@ -186,6 +187,7 @@ fn command(item: &Value, folder: &str) -> What {
         exit,
         took: item["durationMs"].as_u64(),
         folder: cwd.map(str::to_owned),
+        icon: String::new(),
     }
 }
 

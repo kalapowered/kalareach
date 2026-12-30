@@ -13,6 +13,7 @@ import uniffi.kr_core.Waiting
 import uniffi.kr_wire.Ask
 import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Choice
+import uniffi.kr_wire.DetailIs
 import uniffi.kr_wire.Does
 import uniffi.kr_wire.FileRef
 import uniffi.kr_wire.InstalledApp
@@ -103,7 +104,7 @@ object FakeData {
     fun migration() = Ask(
         "ask-migrate", "claude", "claude", "Claude Code", "$HOME/work/shop", ago(75),
         AskWhat.Permission(
-            "Run a command", "npm run migrate -- --env staging",
+            "Run a command", "npm run migrate -- --env staging", DetailIs.COMMAND,
             "The new discount codes table has to exist before the tests can run.", null,
             listOf(Choice("npm", "Don't ask again for npm run", "")),
         ),
@@ -125,7 +126,7 @@ object FakeData {
             |---|---|---|---|
             | prices | price in cents | price and currency | 41,208 |
             """.trimIndent(),
-            null, null, emptyList(),
+            DetailIs.TEXT, null, null, emptyList(),
         ),
     )
 
@@ -133,7 +134,8 @@ object FakeData {
     fun change(seeFirst: Boolean) = Ask(
         "ask-change", "claude", "claude", "Claude Code", "$HOME/work/shop", ago(75),
         AskWhat.Permission(
-            "Edit a file", if (seeFirst) "$HOME/.zshrc" else "$HOME/work/shop/src/basket.ts", null,
+            "Edit a file", if (seeFirst) "$HOME/.zshrc" else "$HOME/work/shop/src/basket.ts",
+            DetailIs.PATHS, null,
             "@@ -1,2 +1,32 @@\n export function total(basket: Basket): number {\n-  return basket.lines.reduce((sum, line) => sum + line.price, 0)\n" +
                 (1..30).joinToString("") { "+  // step $it: add the price of every line, taking the discount code that applies to it into account\n" } +
                 "+  return rounded(sum)\n }\n",

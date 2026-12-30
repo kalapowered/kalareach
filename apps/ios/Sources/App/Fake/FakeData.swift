@@ -119,7 +119,7 @@ enum FakeData {
             id: "ask-migrate", session: "claude", app: "claude", appName: "Claude Code",
             folder: home + "/work/shop", since: ago(40),
             what: .permission(
-                title: "Run a command", detail: "npm run migrate -- --env staging",
+                title: "Run a command", detail: "npm run migrate -- --env staging", detailIs: .command,
                 why: "The new discount codes table has to exist before the tests can run.", diff: nil,
                 always: [Choice(id: "npm", name: "Don't ask again for npm run", detail: "")]))
     }
@@ -128,7 +128,7 @@ enum FakeData {
         var ask = migration
         ask.id = "ask-plan"
         ask.what = .permission(
-            title: Words.plan,
+            title: "Start on this plan",
             detail: """
                 ## Retry with backoff
 
@@ -142,7 +142,7 @@ enum FakeData {
 
                 Nothing else changes.
                 """,
-            why: nil, diff: nil, always: [])
+            detailIs: .text, why: nil, diff: nil, always: [])
         return ask
     }
 
@@ -211,7 +211,8 @@ enum FakeData {
         var ask = Ask(
             id: "ask-edit", session: "claude", app: "claude", appName: "Claude Code",
             folder: home + "/work/shop", since: ago(30),
-            what: .permission(title: "Edit a file", detail: path, why: nil, diff: diff, always: []))
+            what: .permission(
+                title: "Edit a file", detail: path, detailIs: .paths, why: nil, diff: diff, always: []))
         ask.seeFirst = seeFirst
         ask.changed = "48 lines added, 6 removed"
         return ask
@@ -336,8 +337,9 @@ enum FakeData {
             cards[0].asks = [ask]
         case "edit-none":
             var ask = edit(seeFirst: true)
-            if case .permission(let title, let detail, let why, _, let always) = ask.what {
-                ask.what = .permission(title: title, detail: detail, why: why, diff: nil, always: always)
+            if case .permission(let title, let detail, let detailIs, let why, _, let always) = ask.what {
+                ask.what = .permission(
+                    title: title, detail: detail, detailIs: detailIs, why: why, diff: nil, always: always)
             }
             ask.changed = ""
             cards[0].asks = [ask]
@@ -432,6 +434,7 @@ enum FakeData {
                     + "node:24-bookworm sh -c 'npm ci && npm run migrate -- --env staging --only discount-codes && "
                     + "npm test -- --reporter=dot checkout discounts gift-cards && rm -rf coverage/tmp && "
                     + "git add -A && git commit -m \"Add discount codes\" && git push origin discount-codes'",
+                detailIs: .command,
                 why: "The new discount codes table has to exist before the tests can run, and the branch has to be pushed for the review.",
                 diff: nil, always: [Choice(id: "docker", name: "Don't ask again for docker run", detail: "")])
         default:

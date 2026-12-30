@@ -9,8 +9,8 @@ use crate::link;
 use kr_plugin_api::talk as api;
 use kr_plugin_api::{Did, Message};
 use kr_wire::{
-    Answer, AskWhat, Choice, Does, Failure, FileRef, Got, PaletteCommand, PickChoice, Question,
-    QuestionReply, RunState, SessionState, TodoEntry, TodoState, What, Why,
+    Answer, AskWhat, Choice, DetailIs, Does, Failure, FileRef, Got, PaletteCommand, PickChoice,
+    Question, QuestionReply, RunState, SessionState, TodoEntry, TodoState, What, Why,
 };
 use serde_json::Value;
 
@@ -35,6 +35,7 @@ pub fn what(what: api::What) -> What {
             exit: ran.exit,
             took: ran.took,
             folder: ran.folder,
+            icon: ran.icon,
         },
         api::What::Edited { file: of, created, added, removed, diff } => {
             What::Edited { file: file(of), created, added, removed, diff }
@@ -118,9 +119,15 @@ fn pick(choice: &api::Choice) -> PickChoice {
 pub fn asks(what: api::AskWhat) -> (AskWhat, bool) {
     let choice = |api::Choice { id, name, detail }| Choice { id, name, detail };
     match what {
-        api::AskWhat::Permission { title, detail, why, diff, always, partly } => {
+        api::AskWhat::Permission { title, detail, detail_is, why, diff, always, partly } => {
+            let detail_is = match detail_is {
+                api::DetailIs::Command => DetailIs::Command,
+                api::DetailIs::Paths => DetailIs::Paths,
+                api::DetailIs::Text => DetailIs::Text,
+                api::DetailIs::Other => DetailIs::Other,
+            };
             let always = always.into_iter().map(choice).collect();
-            (AskWhat::Permission { title, detail, why, diff, always }, partly)
+            (AskWhat::Permission { title, detail, detail_is, why, diff, always }, partly)
         }
         api::AskWhat::Question { questions } => {
             let question = |question: api::Question| Question {

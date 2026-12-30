@@ -435,7 +435,7 @@ fn in_words(answer: &Answer, secret: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kr_wire::{AskWhat, Machine, MachineSettings, Os, QuestionReply};
+    use kr_wire::{AskWhat, DetailIs, Machine, MachineSettings, Os, QuestionReply};
 
     fn hub() -> Arc<Hub> {
         Hub::new(Machine {
@@ -483,6 +483,7 @@ mod tests {
         let permission = |detail: &str, diff: Option<&str>| AskWhat::Permission {
             title: "Run a command".into(),
             detail: detail.into(),
+            detail_is: DetailIs::Command,
             why: None,
             diff: diff.map(str::to_owned),
             always: Vec::new(),

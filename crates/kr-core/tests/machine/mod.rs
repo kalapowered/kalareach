@@ -197,6 +197,7 @@ impl Fake {
             what: AskWhat::Permission {
                 title: "Run a command".into(),
                 detail: "npm install".into(),
+                detail_is: DetailIs::Command,
                 why: None,
                 diff: None,
                 always: Vec::new(),

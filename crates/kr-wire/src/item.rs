@@ -71,6 +71,10 @@ pub enum What {
         /// The folder, when it isn't the one of the item before.
         #[serde(default)]
         folder: Option<String>,
+        /// The picture of the row, by the names that buttons have. Empty for the plain one.
+        #[serde(default)]
+        #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
+        icon: String,
     },
     Edited {
         file: FileRef,

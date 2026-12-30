@@ -18,7 +18,7 @@ use crate::hub::{Cx, now, older_elsewhere};
 use crate::stand_in;
 use crate::system;
 use crate::term::key_bytes;
-use kr_wire::{AskWhat, SessionState, TodoEntry, TodoState, What};
+use kr_wire::{AskWhat, DetailIs, SessionState, TodoEntry, TodoState, What};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -922,6 +922,7 @@ impl Follow {
             title: "Implement this plan".into(),
             // Whole: the hub cuts what is too long to show, and then takes "Allow" away.
             detail: plan,
+            detail_is: DetailIs::Text,
             why: None,
             diff: None,
             always: Vec::new(),

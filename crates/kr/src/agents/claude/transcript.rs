@@ -632,6 +632,7 @@ impl Reading {
                     exit,
                     took: Some(at.saturating_sub(call.at)),
                     folder: None,
+                    icon: String::new(),
                 };
                 out.push(Entry { output_at: more.then_some(place), ..entry(id, at, what) });
             }

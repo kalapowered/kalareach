@@ -29,9 +29,9 @@ struct AskCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             switch open.ask.what {
-            case .permission(let title, let detail, let why, let diff, let always):
+            case .permission(let title, let detail, let detailIs, let why, let diff, let always):
                 headline(wants(title))
-                let plan = title == Words.plan && !detail.isEmpty
+                let plan = detailIs == .text && !detail.isEmpty
                 if plan {
                     prose(detail)
                 } else {
@@ -307,7 +307,7 @@ private struct PermissionAnswer: View {
 
     /// What is asked for, as the card's title has it.
     private var about: String? {
-        if case .permission(let title, _, _, _, _) = open.ask.what { title } else { nil }
+        if case .permission(let title, _, _, _, _, _) = open.ask.what { title } else { nil }
     }
 
     var body: some View {
