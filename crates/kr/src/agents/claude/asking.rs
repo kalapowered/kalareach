@@ -16,6 +16,7 @@ use crate::hub::{AskTicket, Cx, HookReply, Reply, now};
 use data_encoding::HEXLOWER;
 use kr_wire::{Answer, Ask, AskWhat, What};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep};
@@ -37,6 +38,8 @@ const REASON: usize = 2000;
 
 /// An ask that waits.
 pub struct Open {
+    /// The hook that asks.
+    from: String,
     /// The tool call that it is about, if it is known.
     call: Option<String>,
     tool: String,
@@ -73,7 +76,8 @@ impl Follow {
         let mut event = event.clone();
         let agent = event["agent_id"].as_str().map(str::to_owned);
         let tool = event["tool_name"].as_str().unwrap_or_default();
-        if let Some(call) = self.call_of(&agent, tool, &event["tool_input"]) {
+        let known = self.asked_before.remove(&from);
+        if let Some(call) = known.or_else(|| self.call_of(&agent, tool, &event["tool_input"])) {
             event[CALL] = call.into();
         }
         let event = &event;
@@ -122,10 +126,18 @@ impl Follow {
         let call = event[CALL].as_str().map(str::to_owned);
         // A hook of the person's own allowed it, or somebody at the desk was quick. Dropping the
         // hook leaves it at that.
-        if call.as_ref().is_some_and(|call| self.decided.contains(call)) {
+        let over = call.as_ref().filter(|call| self.decided.contains(call));
+        let card = card(&self.cx, &from, event, &self.before_plan);
+        if let Some(call) = over {
+            // It was asked before a restart of the main process, and its row still waits.
+            let item = format!("{call}/ask");
+            if self.cx.has(&item) {
+                let (title, detail) = ask::headline(&card.what);
+                let reply = Some("Answered at the computer".to_owned());
+                self.cx.put(item, What::Asked { ask: card.id, title, detail, reply });
+            }
             return;
         }
-        let card = card(&self.cx, &from, event, &self.before_plan);
         self.put_card(call, card, from, event, hook);
     }
 
@@ -195,12 +207,22 @@ impl Follow {
         let (news, heard) = mpsc::unbounded_channel();
         let read = !ask::has_reason(event) || event[WHY].is_string();
         let news = Some(news);
-        let open = Open { call, tool, input, agent, item, title, detail, read, news };
+        let hook_id = from.clone();
+        let open =
+            Open { from: hook_id, call, tool, input, agent, item, title, detail, read, news };
         self.asks.insert(id.clone(), open);
         let (cx, back) = (self.cx.clone(), self.before_plan.clone());
         let asking = Asking { cx, from, event: event.clone(), back };
         tokio::spawn(wait(ticket, hook, heard, asking, id, self.me.clone()));
         self.palette();
+        self.keep();
+    }
+
+    /// The calls that are asked about, by hook, for the next main process.
+    pub(super) fn asked_calls(&self) -> BTreeMap<String, String> {
+        let open = self.asks.values();
+        let open = open.filter_map(|open| Some((open.from.clone(), open.call.clone()?)));
+        self.asked_before.clone().into_iter().chain(open).collect()
     }
 
     pub(super) fn ask_over(&mut self, ask: String, reply: Option<String>) {
@@ -211,6 +233,7 @@ impl Follow {
         let reply = Some(reply.unwrap_or_else(|| "Not answered".to_owned()));
         self.cx.put(item, What::Asked { ask, title, detail, reply });
         self.palette();
+        self.keep();
     }
 
     /// The tool call that a request for permission is about. Claude Code doesn't name it, so it is
@@ -219,7 +242,10 @@ impl Follow {
     /// change the input after the call was made, so else it is the only one of this name. One that
     /// was decided before its question came here is found last.
     fn call_of(&self, agent: &Option<String>, tool: &str, input: &Value) -> Option<String> {
-        let asked = |call: &str| self.asks.values().any(|open| open.call.as_deref() == Some(call));
+        let asked = |call: &str| {
+            self.asks.values().any(|open| open.call.as_deref() == Some(call))
+                || self.asked_before.values().any(|before| before == call)
+        };
         let taken = |call: &str| asked(call) || self.decided.iter().any(|over| over == call);
         let named = || {
             let calls = self.calls.iter();
@@ -255,7 +281,7 @@ impl Follow {
     }
 
     /// What is asked about this call from now on comes too late.
-    fn decided(&mut self, call: &str) {
+    pub(super) fn decided(&mut self, call: &str) {
         if self.decided.iter().any(|over| over == call) {
             return;
         }

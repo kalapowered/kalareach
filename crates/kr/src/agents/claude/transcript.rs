@@ -147,6 +147,8 @@ pub struct Reading {
     last: Option<(String, String, Vec<FileRef>)>,
     /// Tool calls that have begun to run, because somebody or a rule said yes.
     pub started: Vec<String>,
+    /// Those that have a result.
+    pub ended: Vec<String>,
     /// The command of Claude Code's own that was typed last.
     command: String,
     /// The shell line of the person's whose output hasn't come: its item, time and words.
@@ -531,6 +533,7 @@ impl Reading {
     fn result(&mut self, record: &Value, block: &Value, place: u64, at: u64, out: &mut Vec<Entry>) {
         let id = block["tool_use_id"].as_str().unwrap_or_default();
         let Some(call) = self.open.remove(id) else { return };
+        self.ended.push(id.to_owned());
         let tool = &record["toolUseResult"];
         let failed = block["is_error"] == true;
         let text = tools::result_text(&block["content"]);

@@ -275,6 +275,8 @@ pub struct Kept {
     yes_no: Option<(String, String)>,
     #[serde(default)]
     card: Option<(u64, String)>,
+    /// The calls of the questions that are open, by the hooks that ask them.
+    asked: BTreeMap<String, String>,
     /// Its Stop hooks were running.
     stopping: bool,
 }
@@ -313,6 +315,8 @@ pub struct Follow {
     pub(super) decided: VecDeque<String>,
     live: Live,
     pub(super) asks: BTreeMap<String, Open>,
+    /// What the main process before this one had asked, by hook: the call. Those hooks ask again.
+    pub(super) asked_before: BTreeMap<String, String>,
     /// Says to an open question with a yes and a no that it was answered at the terminal.
     pub(super) yes_no: Option<(&'static screen::YesNo, oneshot::Sender<()>)>,
     /// Its yes and its id, also after a restart, until it is answered.
@@ -412,6 +416,7 @@ impl Follow {
             decided: VecDeque::new(),
             live: Live::default(),
             asks: BTreeMap::new(),
+            asked_before: BTreeMap::new(),
             yes_no: None,
             yes_no_id: None,
             card: TerminalCard::default(),
@@ -1211,7 +1216,10 @@ impl Follow {
             self.put(entry);
         }
         self.left_the_queue();
-        // The desk may have said yes while the main process was away, and then the hook asks again.
+        // The desk may have answered while the main process was away, and then the hook asks again.
+        for call in std::mem::take(&mut self.reading.ended) {
+            self.decided(&call);
+        }
         self.look_for_started();
         self.read = end;
         self.keep();
@@ -1331,6 +1339,8 @@ impl Follow {
 
     /// The transcript says at once that a tool runs, and no hook does.
     fn look_for_started(&mut self) {
+        // Hooks tell of those that end.
+        self.reading.ended.clear();
         let started = std::mem::take(&mut self.reading.started);
         self.settle_started(&started);
     }
@@ -1475,6 +1485,7 @@ impl Follow {
             before_plan: self.before_plan.clone(),
             yes_no: self.yes_no_id.clone(),
             card: self.card.kept(),
+            asked: self.asked_calls(),
             stopping: self.stopping,
         };
         *self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = kept;
@@ -1506,6 +1517,7 @@ impl Follow {
         self.before_plan = kept.before_plan;
         self.yes_no_id = kept.yes_no;
         self.card.restore(kept.card);
+        self.asked_before = kept.asked;
         if let Some(path) = kept.transcript {
             self.load(path, kept.read, knows);
             // Its hooks may have run out while no kr was there to see it.
