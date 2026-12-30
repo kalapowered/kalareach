@@ -2616,6 +2616,41 @@ async fn what_waits_behind_an_unfinished_line_is_sent_after_its_stop() {
     assert_eq!(shell.run("echo fresh").await.output.trim(), "fresh");
 }
 
+/// A loop and a heredoc, each line a message, with time to write it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loop_can_be_sent_line_by_line() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    // Before its first prompt, no shell can tell.
+    shell.run("echo zero").await;
+    let fish = shell.name == "fish";
+    let (first, last) = if fish { ("for i in 1 2", "end") } else { ("for i in 1 2; do", "done") };
+    let mut blocks = vec![(vec![first, "echo n-$i", "echo m-$i", last], "n-2")];
+    if !fish {
+        blocks.push((vec!["cat <<EOF", "one", "two", "EOF"], "two"));
+        blocks.push((vec!["if true", "then echo yes-$((1+1))", "fi"], "yes-2"));
+    }
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    for (lines, shows) in blocks {
+        for line in lines {
+            shell.say(line, Vec::new());
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+        let refused = shell.phone.refused.lock().unwrap().clone();
+        assert_eq!(refused, Some(Vec::new()));
+        wait(shows, || {
+            shell.items().into_iter().find(|item| {
+                matches!(&item.what, What::Ran { output, state, .. }
+                    if *state != RunState::Running && plain(output).lines().any(|l| l == shows))
+            })
+        })
+        .await;
+        shell.back().await;
+    }
+}
+
 /// Stop is tapped as a command ends by itself and the first line that waited begins. It is too late
 /// for the one and not meant for the other, but nothing more starts by itself.
 #[tokio::test(flavor = "multi_thread")]

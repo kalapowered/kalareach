@@ -4,6 +4,7 @@
 //!
 //! A command starts only at the mark for it, so a prompt that redraws adds nothing.
 
+mod block;
 mod files;
 pub(super) mod links;
 mod palette;
@@ -20,6 +21,7 @@ use crate::paths;
 use crate::plugins;
 use crate::system;
 use crate::term::{Mark, Marked, Place, View, key_bytes};
+use block::Block;
 use data_encoding::BASE64;
 use kr_wire::{Got, PaletteCommand, SessionKind, What, Why};
 use serde::{Deserialize, Serialize};
@@ -143,11 +145,7 @@ fn refusal(said: &str, shell: &str) -> Option<String> {
 
 /// A line that goes on by design: what is sent after it is the rest of it.
 fn asks_for_more(line: &str) -> bool {
-    let line = line.trim_end();
-    let last = line.split_whitespace().next_back().unwrap_or_default();
-    line.contains("<<")
-        || ["&&", "||", "|", "\\", "{", "("].iter().any(|end| line.ends_with(end))
-        || ["do", "then", "else"].contains(&last)
+    ["&&", "||", "|", "\\"].iter().any(|end| line.trim_end().ends_with(end))
 }
 
 /// A line that a phone typed at the prompt and that hasn't run.
@@ -155,6 +153,8 @@ struct Unrun {
     since: Instant,
     /// It goes on by design, so what is sent next belongs to it.
     more: bool,
+    /// So does everything after that, until this is closed.
+    block: Block,
     /// What the shell has printed since.
     said: run::Output,
 }

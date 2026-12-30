@@ -4,6 +4,7 @@
 //! shell put that aside, and only once the shell says that it has, the line follows. Otherwise the
 //! two could run as one.
 
+use super::block::Block;
 use super::waiting::{SHELL_LINES, keep};
 use super::{Shell, Unrun, asks_for_more, run};
 use crate::agents::{self, quoter};
@@ -159,9 +160,11 @@ impl Shell {
             // Wide enough that nothing the shell says about a line is broken in two.
             let said = || run::Output::new(200);
             let since = Instant::now();
-            let unrun =
-                self.unrun.get_or_insert_with(|| Unrun { since, more: false, said: said() });
-            (unrun.since, unrun.more) = (since, asks_for_more(&line.text));
+            let new = || Unrun { since, more: false, block: Block::default(), said: said() };
+            let unrun = self.unrun.get_or_insert_with(new);
+            unrun.since = since;
+            unrun.block.read(&line.text);
+            unrun.more = unrun.block.open() || !unrun.block.quoted() && asks_for_more(&line.text);
             (self.ready, self.waiting.prompted) = (false, None);
         }
         let text = agents::with_files(&line.text, &line.files, quoter(&self.reads()));
