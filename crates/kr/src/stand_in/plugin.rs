@@ -4,7 +4,7 @@
 //! plugin, and beyond files it can only ask for what [`drive`] does.
 
 use super::drive::{Answer, Asks, Module as Driven, drive};
-use super::{Place, Proxy, Wraps};
+use super::{Place, Plainly, Proxy, Wraps};
 use crate::plugins::{Module, Plugin, module};
 use crate::{plugins, really, system};
 use kr_engine::{Asked, Down, Instance, Level, Limits, May};
@@ -67,13 +67,12 @@ pub fn launch(module: &Arc<Module>, args: Vec<OsString>) -> ExitCode {
 /// So many seconds a request waits for its plugin's yes if the manifest doesn't say.
 const PROXY_WAITS: u32 = 10;
 
-/// The reason, when the program has to run plainly.
 async fn stand_in(
     place: Place,
     module: &Arc<Module>,
     rules: StandInRules,
     args: Vec<OsString>,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, Plainly> {
     let folder = std::env::current_dir().map_err(|_| "its folder is gone")?;
     let waits = Duration::from_secs(rules.proxy_waits.unwrap_or(PROXY_WAITS).into());
     let proxy = match rules.proxy {

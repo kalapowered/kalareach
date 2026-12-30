@@ -45,7 +45,6 @@ pub use which::real_program;
 use crate::system::Program;
 use crate::term::SCREEN_UNDO;
 use std::ffi::{OsStr, OsString};
-use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -62,6 +61,20 @@ pub struct Wraps {
     pub name: String,
     /// The packages of npm that it comes in.
     pub packages: Vec<String>,
+}
+
+/// Why the program has to run plainly after all.
+#[derive(Debug, PartialEq)]
+pub struct Plainly {
+    pub why: String,
+    /// The words for it, where the person's own may have been said already.
+    pub args: Option<Vec<String>>,
+}
+
+impl<W: Into<String>> From<W> for Plainly {
+    fn from(why: W) -> Plainly {
+        Plainly { why: why.into(), args: None }
+    }
 }
 
 /// Which process group's stand-in started this process.
@@ -128,9 +141,8 @@ pub fn plainly(name: &str, packages: &[String], args: &[OsString]) -> ExitCode {
 }
 
 /// Runs the program in this terminal, with `stand` in between where that works. `plan` reads the
-/// words, and gives nothing for those that the program is to have to itself. `stand` gives the
-/// reason when the program has to run plainly after all.
-pub fn launch<P, S: Future<Output = Result<ExitCode, W>>, W: Display>(
+/// words, and gives nothing for those that the program is to have to itself.
+pub fn launch<P, S: Future<Output = Result<ExitCode, Plainly>>>(
     wraps: Wraps,
     args: &[OsString],
     plan: impl FnOnce(&[OsString]) -> Option<P>,
@@ -156,7 +168,13 @@ pub fn launch<P, S: Future<Output = Result<ExitCode, W>>, W: Display>(
             runtime.shutdown_background();
             match ran {
                 Ok(code) => return code,
-                Err(why) => tracing::warn!("{name} runs without KalaReach: {why}"),
+                Err(Plainly { why, args: other }) => {
+                    tracing::warn!("{name} runs without KalaReach: {why}");
+                    if let Some(other) = other {
+                        let other: Vec<_> = other.into_iter().map(OsString::from).collect();
+                        return plainly(name, packages, &other);
+                    }
+                }
             }
         }
     }

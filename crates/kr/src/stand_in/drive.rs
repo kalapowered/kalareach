@@ -7,7 +7,7 @@
 use super::json::{self, shortened};
 use super::kept::Kept;
 use super::links::{self, Came, Main, Out, Shown, Task};
-use super::{Ended, Head, LEAVE, Piped, Place, Proxy, Screen, Stop, Stops, Target};
+use super::{Ended, Head, LEAVE, Piped, Place, Plainly, Proxy, Screen, Stops, Target};
 use futures_util::FutureExt;
 use kr_plugin_api::Error;
 use kr_plugin_api::stand_in::{Act, Frames, Happened, Side};
@@ -68,8 +68,8 @@ pub struct Module {
 enum Over {
     /// With this exit code.
     Left(u8),
-    /// The program runs plainly instead, for this reason.
-    Plain(String),
+    /// The program runs plainly instead.
+    Plain(Plainly),
 }
 
 /// The server that runs now.
@@ -121,9 +121,9 @@ struct Drive<'a> {
     works: bool,
     /// How many seconds it has been silent for since the start, or since it said that it goes.
     quiet: u32,
-    /// How to go on by hand. Something here says that the person's words may have been said, so the
-    /// plain program can't have them any more.
-    later: Option<Option<String>>,
+    /// How to go on by hand, and the words with which the program does by itself. Something here says
+    /// that the person's own may have been said, so the plain program can't have them any more.
+    later: Option<(Option<String>, Option<Vec<String>>)>,
     proxy: Option<Proxy>,
     /// The request that started the last one.
     drawn: Option<u64>,
@@ -140,7 +140,7 @@ pub async fn drive(
     folder: &Path,
     proxy: Option<(Proxy, mpsc::UnboundedReceiver<Head>)>,
     module: Module,
-) -> Result<u8, String> {
+) -> Result<u8, Plainly> {
     let (came, mut inbox) = mpsc::channel(WAIT);
     let main = place.listen(&place.main).ok_or("a socket can't be made")?;
     let mut stops = Stops::new().ok_or("it can't hear signals")?;
@@ -471,7 +471,7 @@ impl Drive<'_> {
             }
             Act::Plain => {
                 answer(Ok(()));
-                return Some(Over::Plain("its plugin leaves it alone".to_owned()));
+                return Some(Over::Plain("its plugin leaves it alone".into()));
             }
             Act::Leave { code, text } => {
                 answer(Ok(()));
@@ -498,8 +498,8 @@ impl Drive<'_> {
                 self.wait_with(&text);
                 Ok(())
             }
-            Act::Later { text } => {
-                self.later = Some(text);
+            Act::Later { text, args } => {
+                self.later = Some((text, args));
                 Ok(())
             }
             Act::Serve { args, set, unset, frames } => {
@@ -691,17 +691,21 @@ impl Drive<'_> {
         sent.then_some(()).ok_or_else(|| (Error::Gone, "nobody is there".to_owned()))
     }
 
-    /// The plugin failed. The person gets their program all the same, or later the words with which
-    /// they can go on.
+    /// The plugin failed. The person gets their program all the same, on the same conversation if
+    /// there is one. Its turn is over, but nothing else of their work.
     async fn failed(&mut self, why: String) -> Over {
         let name = self.place.name();
         if let Some((code, _)) = self.going {
             tracing::error!("{name}: {why}");
             return Over::Left(code);
         }
-        let Some(later) = self.later.take() else { return Over::Plain(why) };
-        tracing::error!("{name} ended: {why}");
+        let Some((later, args)) = self.later.take() else { return Over::Plain(why.into()) };
         self.end_screen().await;
+        if args.is_some() {
+            self.line(&format!("KalaReach failed here. {name} goes on without it."));
+            return Over::Plain(Plainly { why, args });
+        }
+        tracing::error!("{name} ended: {why}");
         self.line(&format!("{name}: stopped unexpectedly."));
         if let Some(later) = later {
             self.line(&later);

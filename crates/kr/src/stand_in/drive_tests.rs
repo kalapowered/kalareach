@@ -30,7 +30,7 @@ struct Test {
     folder: PathBuf,
     told: mpsc::UnboundedReceiver<(H, Vec<u8>)>,
     asks: mpsc::UnboundedSender<Asks>,
-    ran: Option<tokio::task::JoinHandle<Result<u8, String>>>,
+    ran: Option<tokio::task::JoinHandle<Result<u8, Plainly>>>,
     count: std::cell::Cell<u64>,
     keeps_up: std::rc::Rc<std::cell::Cell<bool>>,
     stalled: std::rc::Rc<std::cell::Cell<bool>>,
@@ -161,7 +161,7 @@ impl Test {
     }
 
     /// How it ended, with nothing left of it.
-    async fn over(mut self) -> Result<u8, String> {
+    async fn over(mut self) -> Result<u8, Plainly> {
         let ran = self.ran.take().unwrap();
         let over = timeout(Duration::from_secs(60), ran).await.expect("it goes on").unwrap();
         // SAFETY: takes no pointer, and signal 0 only asks.
@@ -232,7 +232,7 @@ fn passes_messages_between_all_three() {
         let (told, text) = test.next().await;
         assert!(matches!(told, H::Told) && text == "stop");
         // The person's words may have been said, so the plain program can't have them any more.
-        test.act(Act::Later { text: None }).await.unwrap();
+        test.act(Act::Later { text: None, args: None }).await.unwrap();
         assert_eq!(test.act(Act::Plain).await, Err(Error::NotAllowed));
 
         // What the main process is told last still arrives.
@@ -550,7 +550,7 @@ fn a_plugin_that_fails_leaves_the_person_with_a_terminal() {
         test.serve("serve").await;
         test.draw("draw").await;
         assert!(test.asks.send(Asks::Failed("it broke".to_owned())).is_ok());
-        assert_eq!(test.over().await, Err("it broke".to_owned()));
+        assert_eq!(test.over().await, Err("it broke".into()));
 
         // After that it is the shell, and how to go on.
         let mut test = Test::new("fails-late");
@@ -558,9 +558,20 @@ fn a_plugin_that_fails_leaves_the_person_with_a_terminal() {
         test.draw("draw").await;
         let _screen = test.join("screen").await;
         assert!(matches!(test.next().await.0, H::Connected { .. }));
-        test.act(Act::Later { text: Some("Go on with: p go".to_owned()) }).await.unwrap();
+        let by_hand = |args| Act::Later { text: Some("Go on with: p go".to_owned()), args };
+        test.act(by_hand(None)).await.unwrap();
         assert!(test.asks.send(Asks::Failed("it broke".to_owned())).is_ok());
         assert_eq!(test.over().await, Ok(1));
+
+        // Or the plain program itself goes on, once nothing of ours runs any more.
+        let test = Test::new("fails-and-goes-on");
+        test.serve("serve").await;
+        test.draw("draw").await;
+        let args = Some(vec!["go".to_owned(), "1".to_owned()]);
+        test.act(by_hand(args.clone())).await.unwrap();
+        assert!(test.asks.send(Asks::Failed("it broke".to_owned())).is_ok());
+        let over = test.over().await;
+        assert_eq!(over, Err(Plainly { why: "it broke".to_owned(), args }));
     });
 }
 
@@ -575,7 +586,7 @@ fn a_plugin_that_says_nothing_gives_way_to_the_plain_program() {
             let stalled = test.stalled.clone();
             tokio::time::pause();
             let over = test.over().await;
-            assert!(over.is_err_and(|why| why.contains(limit)));
+            assert!(over.is_err_and(|plain| plain.why.contains(limit)));
             assert!(stalled.get());
             tokio::time::resume();
         }
