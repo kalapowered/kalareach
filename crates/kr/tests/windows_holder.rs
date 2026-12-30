@@ -238,6 +238,27 @@ fn closing_ends_what_runs_in_it() {
     }
 }
 
+/// After `kr uninstall` nobody finds a session any more. What runs there would go on unseen.
+#[test]
+fn a_session_that_nobody_can_reach_ends_with_its_last_window() {
+    let session = Session::new();
+    assert_eq!(session.start(), "ok");
+    let mut window = Conn::connect(&session.socket, "one", true).unwrap();
+    window.attach(From::Start).unwrap();
+    Screen::attach(&session, "two").type_in("ping -n 100 127.0.0.1\r");
+    let info = session.wait_for("ping running", |info| info.front != info.shell);
+    std::fs::remove_file(&session.socket).unwrap();
+    thread::sleep(Duration::from_secs(1));
+    let runs = || [info.shell, info.front].iter().any(|id| console::processes().contains_key(id));
+    assert!(runs(), "ended while its window was open");
+    drop(window);
+    let start = Instant::now();
+    while runs() {
+        assert!(start.elapsed() < SOON, "still running without a window");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// What is typed for one program is read by that program or by nobody.
 #[test]
 fn what_a_program_leaves_unread_never_reaches_the_shell() {

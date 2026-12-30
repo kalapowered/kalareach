@@ -158,7 +158,8 @@ pub struct Facts {
     pub started: u64,
     pub from_window: bool,
     pub own_window: bool,
-    /// The socket that leads here, where it is a file that somebody can remove.
+    /// The file that leads here, which `kr uninstall` removes: the socket, or on Windows what stands
+    /// for it.
     pub socket: Option<PathBuf>,
 }
 
