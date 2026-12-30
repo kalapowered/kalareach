@@ -20,6 +20,31 @@ final class PhoneTerminalView: TerminalView, UIGestureRecognizerDelegate {
 
     required init?(coder: NSCoder) { nil }
 
+    // While text is selected, a tap and a drag are for the selection, also where the program takes
+    // the mouse: SwiftTerm would send it the tap, and its pan for the mouse, which was there first,
+    // would take the drag from its pan for the selection.
+    override func selectionChanged(source: Terminal) {
+        super.selectionChanged(source: source)
+        allowMouseReporting = !hasActiveSelection
+    }
+
+    private weak var selectionPan: UIGestureRecognizer?
+
+    override func addGestureRecognizer(_ gesture: UIGestureRecognizer) {
+        super.addGestureRecognizer(gesture)
+        // A pan that comes while text is selected is the selection's.
+        guard gesture is UIPanGestureRecognizer, hasActiveSelection else { return }
+        selectionPan = gesture
+        for other in gestureRecognizers ?? [] where other !== gesture && other !== panGestureRecognizer {
+            (other as? UIPanGestureRecognizer)?.require(toFail: gesture)
+        }
+    }
+
+    // Output can take the selection away and leave its pan, which must not hold the mouse's then.
+    override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        gesture === selectionPan ? hasActiveSelection : super.gestureRecognizerShouldBegin(gesture)
+    }
+
     // With a hardware keyboard Option is Meta, as in a Mac terminal that is set so. SwiftTerm, told
     // to leave Option alone, sends the word keys for Option with an arrow and types the keyboard
     // layout's character for Option with any other key. What that leaves out is here. A program that

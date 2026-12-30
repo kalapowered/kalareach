@@ -87,14 +87,17 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
         let terminal = FakeTerminal(noHandle: .init())
         terminal.screen = screen
         shown = terminal
-        terminal.typed = { [weak self] in MainActor.assumeIsolated { self?.world.typedIntoTerminal() } }
+        terminal.typed = { [weak self] bytes in MainActor.assumeIsolated { self?.world.typedIntoTerminal(bytes) } }
         if scenario == "link-drops" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [world] in
                 MainActor.assumeIsolated { world.dropLink() }
             }
         }
-        // In "full-screen" the program draws the whole screen, where nothing scrolls off.
-        let drawn = scenario == "full-screen" ? "\u{1B}[?1049h\u{1B}[HDraws the whole screen\r\n" : FakeData.terminal
+        // In "full-screen" the program draws the whole screen, where nothing scrolls off, and takes
+        // the mouse, as the agents do.
+        let drawn = scenario == "full-screen"
+            ? "\u{1B}[?1049h\u{1B}[?1000h\u{1B}[?1002h\u{1B}[?1006h\u{1B}[HDraws the whole screen\r\n"
+            : FakeData.terminal
         DispatchQueue.main.async { screen.draw(bytes: Data(drawn.utf8)) }
         return terminal
     }
@@ -253,11 +256,11 @@ private final class FakeConversation: Conversation, @unchecked Sendable {
 
 private final class FakeTerminal: RemoteTerminal, @unchecked Sendable {
     var screen: (any TerminalScreen)?
-    var typed: () -> Void = {}
+    var typed: (Data) -> Void = { _ in }
 
     /// Echoes what is typed, so that typing can be seen.
     override func typeIn(bytes: Data) {
-        typed()
+        typed(bytes)
         var echo = bytes == Data([13]) ? Data("\r\n% ".utf8) : bytes
         // Keys that move the cursor are written out, so that a picture shows what was sent.
         if bytes.first == 27 { echo = Data("^[".utf8) + bytes.dropFirst() }

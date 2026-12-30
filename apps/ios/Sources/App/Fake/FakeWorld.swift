@@ -129,7 +129,12 @@ final class FakeWorld {
         publish()
     }
 
-    func typedIntoTerminal() {
+    /// In "full-screen" everything that reaches the program shows there.
+    func typedIntoTerminal(_ bytes: Data) {
+        if scenario == "full-screen" {
+            cards[0].machine.name = "got " + String(decoding: bytes, as: UTF8.self).filter { $0 != "\u{1B}" }
+            return publish()
+        }
         // The app hears of the drop a moment later, so a key right after it is not counted.
         guard scenario == "link-drops", let dropped, Date.now.timeIntervalSince(dropped) > 0.5 else { return }
         cards[0].machine.name = "typed while away"
@@ -316,6 +321,15 @@ final class FakeWorld {
         after(600) { [self] in
             conversations[key]?.sending(sending: [refused[key]].compactMap(\.self))
             let shell = self.session(machine, session)?.kind == .shell
+            // The question of another session comes while the person does something else here.
+            if scenario == "asks-later" {
+                after(6_000) {
+                    var ask = FakeData.migration
+                    ask.id = "later \(text) \(Date.now.millis)"
+                    self.cards[0].asks = [ask]
+                    self.publish()
+                }
+            }
             if shell {
                 add(machine, session, .ran(
                     title: text, detail: "", state: .good, output: "\(text): done\n", more: false, exit: 0,

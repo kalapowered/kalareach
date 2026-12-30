@@ -45,6 +45,48 @@ extension Screens {
         shot("k6-wheel")
     }
 
+    /// With text selected in a program that takes the mouse, a drag moves the end of the selection and
+    /// a tap lets go of it, and the program gets neither. After that the mouse is its own again.
+    func testSelectionWhereTheProgramTakesTheMouse() {
+        open("full-screen")
+        notNow()
+        tap("session-claude")
+        tap("pane-terminal")
+        XCTAssertTrue(exists("terminal"))
+        let terminal = app.descendants(matching: .any).matching(identifier: "terminal").firstMatch
+        let title = app.descendants(matching: .any).matching(identifier: "session-title").firstMatch
+        func at(_ x: Double, _ y: Double) -> XCUICoordinate {
+            terminal.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        func menu(_ item: String) {
+            let item = app.menuItems[item].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 4), "no \(item) in the menu")
+            item.tap()
+        }
+
+        // The first word, and from its end over the rest of the line.
+        at(16, 8).press(forDuration: 1)
+        menu("Select")
+        shot("k7-word")
+        at(37, 9).press(forDuration: 0.1, thenDragTo: at(150, 9), withVelocity: .slow, thenHoldForDuration: 0.3)
+        shot("k7-dragged")
+        XCTAssertFalse(title.label.contains("got"), "the program got the drag: \(title.label)")
+        menu("Copy")
+        app.buttons["Paste"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(title.label.contains("Draws the whole"), "the drag didn't move the selection: \(title.label)")
+
+        at(16, 8).press(forDuration: 1)
+        menu("Select")
+        let before = title.label
+        at(200, 120).tap()
+        shot("k7-let-go")
+        XCTAssertEqual(title.label, before, "the program got the tap")
+        at(60, 100).press(forDuration: 0.05, thenDragTo: at(240, 100))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(title.label.contains("got [<0;"), "the program no longer gets the mouse: \(title.label)")
+    }
+
     /// A finger still on an arrow when the computer goes sends nothing more.
     func testHeldArrowStopsWhenTheComputerGoes() {
         open("link-drops")
