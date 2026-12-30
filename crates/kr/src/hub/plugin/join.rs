@@ -22,9 +22,13 @@ pub fn stand_in(module: &Module, program: &system::Program) -> Option<u32> {
 impl Follower {
     pub fn joins(&self, asked: Asked) {
         let (module, pid) = (self.module.clone(), self.process.pid);
+        let started = self.process.started;
         self.runtime.spawn(async move {
             // The program itself may have come in the place of the stand-in, as the same process.
-            let whose = || stand_in(&module, &system::process(pid)?);
+            let whose = || {
+                let same = kr_hold::started(pid).is_none_or(|now| now == started);
+                stand_in(&module, &system::process(pid).filter(|_| same)?)
+            };
             let command = module.manifest.stand_in.as_ref().map(|rules| rules.command.as_str());
             for _ in 0..TRIES {
                 if let (Some(command), Some(group)) = (command, whose())
