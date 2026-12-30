@@ -5,7 +5,7 @@
 
 use kr_plugin::api::stand_in::Act;
 use kr_plugin::api::talk::{
-    Answer, Ask, AskWhat, DetailIs, Edit, Files, Said, SessionState, What, Why,
+    Answer, Ask, AskWhat, Choice, DetailIs, Edit, Files, Question, Said, SessionState, What, Why,
 };
 use kr_plugin::api::{AtPrompt, Card, Did, Message, On, Only, Role, Type, Typed, Want, Wish, call};
 use kr_plugin::fs::{Batch, Follow};
@@ -34,7 +34,11 @@ async fn start(started: Started) {
     let before = saved.first().copied().unwrap_or_default();
     let text = format!("Small's plugin has started {before} times before.");
     cx.put(format!("start-{}-{before}", cx.process().pid), What::Note { text, bad: false });
-    cx.save(1, &[before + 1]);
+    let asks = saved.get(1) == Some(&1);
+    cx.save(1, &[before + 1, asks.into()]);
+    if asks {
+        spawn(milk(cx.clone(), before));
+    }
     let (lines, mut heard) = mpsc::unbounded_channel();
     let Some(folder) = start.host.config.get("SMALL_HOME") else { return };
     let book = path::here().join(folder, BOOK);
@@ -47,8 +51,15 @@ async fn start(started: Started) {
                 None => return,
             },
             event = events.next() => match event {
+                Some(Event::Person { wish: Wish::Say { text, .. }, done, .. })
+                    if text == "milk" =>
+                {
+                    cx.save(1, &[before + 1, 1]);
+                    spawn(milk(cx.clone(), before));
+                    done.send(Did::Done);
+                }
                 Some(Event::Person { id, wish, done, .. }) => person(&cx, id, wish, done),
-                Some(Event::Hook(hook)) => drop(spawn(ask(cx.clone(), hook))),
+                Some(Event::Hook(hook)) => drop(spawn(ask(cx.clone(), hook, before))),
                 Some(Event::Ended) | None => break,
                 Some(_) => {}
             },
@@ -216,8 +227,38 @@ fn row(first: String) -> Only {
     Only { rows: [(0, first)].into(), ..Only::default() }
 }
 
+/// A question of the plugin's own, which no hook waits for. The first instance fails when it has the
+/// answer, and nobody knows what it did with it.
+async fn milk(cx: Cx, before: u8) {
+    let choice = |id: &str| Choice { id: id.into(), name: id.into(), detail: String::new() };
+    let question = Question {
+        id: "milk".into(),
+        text: "Which milk?".into(),
+        choices: vec![choice("oat"), choice("cow")],
+        many: false,
+        free: false,
+        secret: false,
+    };
+    let what = AskWhat::Question { questions: vec![question] };
+    let (id, name, folder) = ("milk".into(), None, None);
+    let mut ticket = cx.ask(Ask { id, name, folder, what, files: None, hook: None });
+    let Some(answer) = ticket.reply().await else { return };
+    assert!(before > 0, "as the test wants it");
+    cx.save(1, &[before + 1, 0]);
+    let Answer::Replies { replies } = &answer.answer else { return };
+    let text = format!("The milk is {}.", replies[0].choices[0]);
+    cx.put("milk", What::Note { text, bad: false });
+    answer.taken();
+}
+
+/// The command `fail 1` ends the second instance once it has the answer.
+fn fails(event: &Value, before: u8) {
+    let life = event["command"].as_str().and_then(|command| command.strip_prefix("fail "));
+    assert!(life != Some(&before.to_string()), "as the test wants it");
+}
+
 /// "May I?"
-async fn ask(cx: Cx, hook: Hook) {
+async fn ask(cx: Cx, hook: Hook, before: u8) {
     let event = hook.json();
     let field = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
     let (title, detail, files) = match event["path"].as_str() {
@@ -245,6 +286,7 @@ async fn ask(cx: Cx, hook: Hook) {
     select! {
         answer = ticket.reply() => {
             let Some(answer) = answer else { return };
+            fails(&event, before);
             let yes = matches!(answer.answer, Answer::Allow { .. });
             let printed = reply.send(serde_json::json!({ "allow": yes })).await;
             answer.printed(printed, "Small has gone on without an answer.");

@@ -234,6 +234,23 @@ async fn a_module_asks_about_files_and_starts_its_program_again() {
     shell.core.answer(shell.machine.clone(), second.id, yes()).await.unwrap();
     shell.wrote("edited").await;
 
+    // It changes while no `kr` is there to see it, and the yes comes from a notification of before.
+    shell.say("edit", Vec::new());
+    let third = shell.asked(&path).await;
+    machine.restart_after(|_| std::fs::write(&tea, "a pot of black tea\n").unwrap());
+    let fourth = wait("the file as it is by then", || {
+        let asks = shell.questions();
+        let diff = "-a pot of black tea\n+a pot of green tea\n";
+        asks.into_iter().find(|ask| shell.diff(&ask.id) == diff)
+    })
+    .await;
+    assert_ne!(fourth.id, third);
+    let late = shell.core.answer(shell.machine.clone(), third, yes()).await;
+    assert!(late.is_err(), "{late:?}");
+    assert_eq!(shell.wrote_count("edited"), 1);
+    shell.core.answer(shell.machine.clone(), fourth.id, yes()).await.unwrap();
+    wait("the other edit", || (shell.wrote_count("edited") == 2).then_some(())).await;
+
     // Its dialog wants arrow keys, and the phone says what they lead to.
     shell.say("choose", Vec::new());
     let (id, rows, seen) = wait("the dialog", || {
@@ -263,6 +280,47 @@ async fn a_module_asks_about_files_and_starts_its_program_again() {
     shell.wrote("opened tea.txt").await;
     shell.wrote("you said good morning").await;
     assert_ne!(shell.now().front, before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_fails_with_an_answer_in_its_hands() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+
+    // Nobody knows what it did with that, so the next one doesn't do it again: it asks.
+    shell.say("milk", Vec::new());
+    let oat = || {
+        let choices = vec!["oat".to_owned()];
+        let reply = kr_wire::QuestionReply { question: "milk".to_owned(), choices, text: None };
+        Answer::Replies { replies: vec![reply] }
+    };
+    let first = shell.asked_in_words("Which milk?").await;
+    let lost = shell.core.answer(shell.machine.clone(), first.clone(), oat()).await;
+    assert!(lost.is_err(), "{lost:?}");
+    let second = wait("the question again", || {
+        shell.questions().into_iter().find(|ask| {
+            ask.id != first && ask.changed.starts_with("Nobody knows whether your answer arrived.")
+        })
+    })
+    .await;
+    shell.core.answer(shell.machine.clone(), second.id, oat()).await.expect("answered");
+    shell.notes("The milk is oat.").await;
+
+    // A hook that still waits has printed nothing, so the next instance goes on with that answer.
+    shell.say("run fail 1", Vec::new());
+    let ask = shell.asked("fail 1").await;
+    let yes = Answer::Allow { always: None };
+    shell.core.answer(shell.machine.clone(), ask, yes).await.expect("answered");
+    shell.wrote("ran it").await;
+    shell.notes("2 times").await;
+    assert_eq!(shell.wrote_count("ran it"), 1);
 }
 
 /// The folder of the kit that plugins are written with, as cargo has it for this `kr`.
