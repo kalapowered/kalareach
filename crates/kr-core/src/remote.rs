@@ -806,17 +806,18 @@ pub(crate) async fn arriving(events: &mut Frames) -> Option<Event> {
 
 /// What a piece of work on this connection comes to, waited for as long as the connection is busy: on
 /// a slow line an answer stands behind all that was sent before it, and to ask again would only have
-/// that sent twice. Nothing once a step has passed without it.
+/// that sent twice. Nothing once a step has passed without it, or a minute of what others get.
 pub(crate) async fn unless_idle<T>(
     connection: &Connection,
     work: impl Future<Output = Option<T>>,
 ) -> Option<T> {
     tokio::pin!(work);
+    let by = Instant::now() + Duration::from_secs(60);
     loop {
         let before = bytes_in(connection);
         match timeout(STEP, &mut work).await {
             Ok(done) => return done,
-            Err(_) if bytes_in(connection) > before + BUSY => {}
+            Err(_) if bytes_in(connection) > before + BUSY && Instant::now() < by => {}
             Err(_) => return None,
         }
     }
