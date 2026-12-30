@@ -635,7 +635,17 @@ def dialog(r):
     assert ask["what"]["text"] == "", ask
     assert any("Search themes" in row for row in ask["what"]["rows"]), ask
     assert r.session()["state"]["is"] == "needs_you"
-    r.answer(ask, {"is": "key", "key": "esc", "seen": ask["what"]["seen"]})
+
+    def dismissed():
+        """No key goes in for two seconds after one at the desk. The phone says to look again."""
+        seen = r.asked("in_terminal", 10)["what"]["seen"]
+        key = {"is": "key", "key": "esc", "seen": seen}
+        got = r.main.call(do="answer", ask=ask["id"], answer=key)
+        typing = "Somebody is typing" in got.get("failure", {}).get("text", "")
+        assert got["got"] == "done" or typing, got
+        return got["got"] == "done"
+
+    wait("the key to go in", dismissed, 5)
     r.no_asks(10)
     wait("the list to close", lambda: "Search themes" not in screen(), 10)
 
