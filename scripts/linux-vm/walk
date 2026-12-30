@@ -586,20 +586,32 @@ class Walk:
     def updates(self):
         print("Updates")
         job = "for i in $(seq 900); do echo line-$i | tee ~/job-at; sleep 0.2; done"
+        # A loop of the shell's own has no program of its own to be seen by, as the job has.
+        own = ("[ -p ~/never ] || mkfifo ~/never; exec 9<>~/never; "
+               "while :; do echo $SECONDS >~/own-at; read -t 1 -u 9; done")
         if self.desktop:
             busy, _ = self.new_window()
             self.type_line(job)
             time.sleep(2)
             self.shot("update-job")
             self.keys("alt-f4")
+            alone, _ = self.new_window()
+            self.type_line(own)
+            time.sleep(2)
+            self.keys("alt-f4")
         else:
             login, busy = self.ssh_login()
             login.send(job)
             time.sleep(2)
             login.close()
+            login, alone = self.ssh_login()
+            login.send(own)
+            time.sleep(2)
+            login.close()
         started = time.time()
         self.guest("kill -9 $(cat ~/.kalareach/run/update.pid)")
-        self.said("the job runs, its window is closed, the main process is killed")
+        self.said("the job and the shell's own loop run, their windows are closed, "
+                  "the main process is killed")
         for version in self.versions[1:3]:
             self.offer(version)
             start = time.time()
@@ -609,12 +621,16 @@ class Walk:
             took = time.time() - start
             self.said(f"updated to {version}: {out.splitlines()[-1]}", took)
             self.check(took < 30, "the update took 30 s or more")
+        # A window that is gone takes a session in which nothing runs along after half a minute,
+        # which the main process that came last counts from when it started.
+        time.sleep(40)
         now = self.sessions()
-        self.check(busy in now, f"the phone lost the session: {now}")
-        at = self.guest("cat ~/job-at")
-        time.sleep(3)
-        self.check(self.guest("cat ~/job-at") != at, f"the job stopped at {at}")
-        self.said(f"the job still runs and the phone has it, {time.time() - started:.0f} s on")
+        self.check(busy in now and alone in now, f"the phone lost a session: {now}")
+        for name in ("job-at", "own-at"):
+            at = self.guest(f"cat ~/{name}")
+            time.sleep(3)
+            self.check(self.guest(f"cat ~/{name}") != at, f"{name} stopped at {at}")
+        self.said(f"both still run and the phone has them, {time.time() - started:.0f} s on")
         screen = "".join(line.get("terminal", "") for line in self.phone("type", busy, "", "3"))
         self.check("line-" in screen, f"the phone sees no output: {screen[-300:]!r}")
 
