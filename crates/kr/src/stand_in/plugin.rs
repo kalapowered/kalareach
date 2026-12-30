@@ -97,11 +97,9 @@ async fn stand_in(
         }
     };
     let keeps_up = Box::new(move || instance.keeps_up());
-    // The one in this `kr` may do better next time.
+    // A busy computer can hold it up too, so the one in this `kr` takes over the second time.
     let of = Arc::clone(module);
-    let stalled = Box::new(move |why: &str| {
-        module::went_wrong(&of, why);
-    });
+    let stalled = Box::new(move |why: &str| module::stumbled(&of, why));
     let driven = Driven { tell: Box::new(tell), keeps_up, stalled, asks: asked };
     drive(&place, &folder, proxy, driven).await.map(ExitCode::from)
 }
