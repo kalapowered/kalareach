@@ -153,6 +153,7 @@ class Check:
     # The Mac.
 
     def open_terminal(self):
+        running = f"{self.terminal}.app" in self.processes()
         self.mac.chord("cmd+space")
         time.sleep(2)
         self.mac.type(self.terminal.lower())
@@ -160,6 +161,13 @@ class Check:
         self.mac.key("return")
         self.until(lambda: f"{self.terminal}.app" in self.processes(), 30)
         time.sleep(3)
+        if self.terminal == "iTerm" and not running:
+            # A new iTerm2 can ask about the local network by itself as it starts, before anything
+            # of ours has run, and its question takes the keys.
+            asked, _ = self.until(lambda: self.over_ssh("pgrep -x UserNotificationCenter").strip(), 10)
+            if asked:
+                self.say("     iTerm2 asks a question of its own as it starts")
+                self.allow("iterm-start")
 
     def new_window(self, wait=3):
         before = set(self.sessions())
@@ -196,9 +204,17 @@ class Check:
         self.shot(f"question-{name}")
         self.mac.allow()
 
+    def reset(self):
+        """The clean Mac, with Dictation's shortcut off: a missed key chord on a busy computer
+        would put its question in front of the permission question that is to be answered."""
+        self.mac.reset(self.args.snapshot)
+        self.must("defaults write com.apple.symbolichotkeys AppleSymbolicHotKeys -dict-add 164"
+                  " '{enabled = 0; value = { parameters = (262144, 4294705151); type = modifier; }; }'"
+                  " && /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u")
+
     def install(self):
         """The install line on a clean Mac, to a paired phone with every question allowed."""
-        self.mac.reset(self.args.snapshot)
+        self.reset()
         if self.terminal == "iTerm":
             self.add_iterm()
         self.phones += 1
@@ -252,6 +268,12 @@ class Check:
             self.allow(question)
         time.sleep(2)
         self.shot("answered")
+        # A press that a busy computer lost leaves a question up, and folders closed.
+        for again in range(3):
+            if self.opens_folders():
+                break
+            self.say("     a question was still up and is answered again")
+            self.allow(f"again-{again}")
 
     # 1. The install line, and a window when kr is gone, broken or stuck.
 
@@ -465,7 +487,7 @@ class Check:
         port = int(server.stdout.readline())
         tunnel = None
         try:
-            self.mac.reset(self.args.snapshot)
+            self.reset()
             self.phones += 1
             tunnel = subprocess.Popen(
                 ["ssh", "-N", "-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes",
