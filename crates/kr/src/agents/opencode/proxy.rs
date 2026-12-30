@@ -4,8 +4,9 @@
 //! reads the request lines, which say which conversation is on the screen, and it readies a
 //! conversation before the first thing that the person says in it.
 //!
-//! The server asks for its password itself, so this adds nothing that anybody could use. Only what
-//! carries the password is read: anybody on this computer can find the port.
+//! The screen and the main process have a password of their own, in whose place this puts the
+//! server's: each server has another. A request without it passes as it is, and the server turns
+//! it away: anybody on this computer can find the port.
 
 use super::api::OURS;
 use super::prepare::Prepare;
@@ -27,11 +28,23 @@ const READING_BACK: Duration = Duration::from_secs(3);
 /// The screen's event stream: when it was last opened, and whether that was the first time.
 pub type Stream = Arc<Mutex<Option<(Instant, bool)>>>;
 
+/// A password, and the way it goes in a request: `opencode:password` in base64.
+pub type Keys = [String; 2];
+
+pub fn keys(password: &str) -> Keys {
+    let basic = data_encoding::BASE64_NOPAD.encode(format!("opencode:{password}").as_bytes());
+    [password.to_owned(), basic]
+}
+
+/// Where a server listens, and its password.
+pub type At = (SocketAddr, Keys);
+
 #[derive(Clone)]
 pub struct Proxy {
-    /// Where the server is: nowhere while another is being started, so that the password isn't
-    /// sent to whoever takes its old port.
-    pub server: watch::Receiver<Option<SocketAddr>>,
+    /// Where the server is, and its password: nowhere while another is being started.
+    pub server: watch::Receiver<Option<At>>,
+    /// The password of the screen and the main process.
+    pub ours: Keys,
     pub prepare: Arc<Prepare>,
     /// The conversation on the screen.
     pub screen: Arc<watch::Sender<Option<String>>>,
@@ -56,14 +69,14 @@ impl Proxy {
     }
 
     async fn serve(self, screen: TcpStream) {
-        let Some(address) = *self.server.borrow() else { return };
+        let Some((address, theirs)) = self.server.borrow().clone() else { return };
         let Ok(server) = TcpStream::connect(address).await else { return };
         let (from_screen, mut to_screen) = screen.into_split();
         let (mut from_server, mut to_server) = server.into_split();
         let back = tokio::spawn(async move {
             let _ = tokio::io::copy(&mut from_server, &mut to_screen).await;
         });
-        self.requests(BufReader::new(from_screen), &mut to_server).await;
+        self.requests(BufReader::new(from_screen), &mut to_server, &theirs).await;
         // The screen has no more to ask. What the server still says reaches it.
         let _ = to_server.shutdown().await;
         let _ = back.await;
@@ -74,6 +87,7 @@ impl Proxy {
         &self,
         mut screen: BufReader<impl AsyncRead + Unpin>,
         server: &mut (impl AsyncWrite + Unpin),
+        theirs: &Keys,
     ) -> Option<()> {
         loop {
             let head = head(&mut screen).await?;
@@ -81,7 +95,7 @@ impl Proxy {
             if request.authorization == *self.authorization {
                 self.note(&request).await;
             }
-            server.write_all(&head).await.ok()?;
+            server.write_all(&keyed(head, &self.ours, theirs)).await.ok()?;
             if request.upgrade {
                 // What follows is no longer HTTP.
                 tokio::io::copy(&mut screen, server).await.ok()?;
@@ -149,6 +163,18 @@ async fn head(screen: &mut (impl AsyncBufReadExt + Unpin)) -> Option<Vec<u8>> {
         if head.ends_with(b"\r\n\r\n") {
             return Some(head);
         }
+    }
+}
+
+/// The head with the server's password in the place of ours, wherever it carries that: in its
+/// `Authorization` header, or in its address.
+fn keyed(head: Vec<u8>, ours: &Keys, theirs: &Keys) -> Vec<u8> {
+    match String::from_utf8(head) {
+        Ok(head) => {
+            let each = ours.iter().zip(theirs);
+            each.fold(head, |head, (ours, theirs)| head.replace(ours, theirs)).into_bytes()
+        }
+        Err(not_text) => not_text.into_bytes(),
     }
 }
 
@@ -248,6 +274,19 @@ async fn chunks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_gets_its_own_password_in_the_place_of_ours() {
+        let (ours, theirs) = (keys("front-password"), keys("other-password"));
+        let head = |key: &Keys| {
+            let basic = &key[1];
+            format!("GET /pty?auth_token={basic} HTTP/1.1\r\nAuthorization: Basic {basic}=\r\n\r\n")
+        };
+        assert_eq!(keyed(head(&ours).into_bytes(), &ours, &theirs), head(&theirs).into_bytes());
+        // What doesn't carry ours is not given theirs.
+        let bare = b"GET / HTTP/1.1\r\n\r\n".to_vec();
+        assert_eq!(keyed(bare.clone(), &ours, &theirs), bare);
+    }
 
     #[test]
     fn knows_the_conversation_that_a_request_is_about() {

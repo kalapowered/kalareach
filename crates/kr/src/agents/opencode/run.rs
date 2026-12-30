@@ -8,7 +8,7 @@ use super::args::{self, Plan};
 use super::host::{Host, Stage};
 use super::link::{self, Down};
 use super::prepare::{self, Prepare};
-use super::proxy::Proxy;
+use super::proxy::{self, Proxy};
 use super::server::Server;
 use crate::agents::codex::sock::Listener;
 use crate::agents::codex::sys::{self, Stops, Terminal, Tree, Watch};
@@ -168,9 +168,11 @@ async fn stand_in(
     let through = Api::new(&url, password.clone(), folder.clone()).ok_or("it can't listen")?;
     let prepare = Arc::new(Prepare::new(through.clone(), record.into()));
     let seen = Arc::new(AtomicBool::new(false));
+    let ours = proxy::keys(&password);
     let basic = data_encoding::BASE64.encode(format!("opencode:{password}").as_bytes());
     let proxy = Proxy {
         server: server_at,
+        ours,
         prepare: prepare.clone(),
         screen: screen.clone(),
         seen: seen.clone(),
@@ -182,7 +184,7 @@ async fn stand_in(
     // The person can leave while it starts, at the desk or from a phone.
     let mut stops = Stops::new().ok_or("it can't hear signals")?;
     let interrupted = tokio::signal::ctrl_c();
-    let server = awake(opencode, &password, &here, &folder);
+    let server = awake(opencode, &here, &folder);
     tokio::pin!(interrupted, server);
     let server = loop {
         tokio::select! {
@@ -214,7 +216,7 @@ async fn stand_in(
         }
     };
     stage.send_replace(Stage::Up);
-    at.send_replace(Some(server.address));
+    at.send_replace(Some((server.address, proxy::keys(&server.password))));
     tokio::spawn(async move { prepare::clean_up(through, &run).await });
 
     sys::end_on_panic(&SCREEN);
@@ -260,7 +262,7 @@ struct Run<'a> {
     shows: Arc<watch::Sender<Option<String>>>,
     server: Option<Server>,
     /// Tells the proxy where the server is.
-    at: watch::Sender<Option<std::net::SocketAddr>>,
+    at: watch::Sender<Option<proxy::At>>,
     prepare: Arc<Prepare>,
     /// When the server was started again.
     restarted: Vec<Instant>,
@@ -272,17 +274,13 @@ struct Run<'a> {
 
 /// A server of ours that has done its first work. OpenCode's may stop for good while it does it
 /// and answer nothing from then on: such a one is ended and another started, twice at most.
-async fn awake(
-    opencode: &Path,
-    password: &str,
-    here: &Path,
-    folder: &str,
-) -> Result<Server, &'static str> {
+async fn awake(opencode: &Path, here: &Path, folder: &str) -> Result<Server, &'static str> {
     for _ in 0..3 {
-        let server = Server::start(opencode, password, here).await;
+        let password = secret().ok_or("there is no randomness")?;
+        let server = Server::start(opencode, &password, here).await;
         // Every return from here on drops it, which ends all of it.
         let mut server = server.ok_or("its server didn't start")?;
-        let api = Api::new(&server.url, password.to_owned(), folder.to_owned());
+        let api = Api::new(&server.url, password, folder.to_owned());
         let api = api.ok_or("its server can't be reached")?;
         if !api.guarded().await {
             return Err("its server doesn't turn away a request without the password");
@@ -411,7 +409,8 @@ impl<'a> Run<'a> {
                                 didn't start again. Type opencode to go on.");
                             return Some(1);
                         };
-                        let _ = self.at.send(Some(server.address));
+                        let keys = proxy::keys(&server.password);
+                        let _ = self.at.send(Some((server.address, keys)));
                         self.prepare.restarted().await;
                         self.server = Some(server);
                     }
@@ -456,13 +455,12 @@ impl<'a> Run<'a> {
         self.restarted.retain(|at| at.elapsed() < Duration::from_secs(60));
         let often = self.restarted.len() >= 3;
         self.restarted.push(Instant::now());
-        let (opencode, password, here, folder) =
-            (self.opencode, self.password, self.here, self.folder);
+        let (opencode, here, folder) = (self.opencode, self.here, self.folder);
         Some(Box::pin(async move {
             if often {
                 return Err("its server keeps stopping");
             }
-            awake(opencode, password, here, folder).await
+            awake(opencode, here, folder).await
         }))
     }
 }
