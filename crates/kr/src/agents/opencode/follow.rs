@@ -419,6 +419,7 @@ impl Follow {
         self.texts.clear();
         self.dirty.clear();
         let mut running_calls = HashSet::new();
+        let mut listed = Vec::new();
         // The server gives the newest first.
         for message in messages.iter().rev() {
             let at = message["time"]["created"].as_u64().unwrap_or_else(now);
@@ -426,10 +427,18 @@ impl Follow {
             if running {
                 self.going_on(message, &mut running_calls);
             }
-            for shown in items::message(message, &folder) {
-                if let What::Wrote { text, .. } = &shown.what {
-                    self.words = items::line(text, 120);
-                }
+            listed.extend(items::message(message, &folder).into_iter().map(|shown| (shown, at)));
+        }
+        // The conversation may be there already, or its newest part: from before a restart or an
+        // update. What is older than that and isn't there would be added after the newest, so it
+        // stays out.
+        let held: Vec<bool> = listed.iter().map(|(shown, _)| self.cx.has(&shown.id)).collect();
+        let newest = held.iter().rposition(|held| *held);
+        for (number, (shown, at)) in listed.into_iter().enumerate() {
+            if let What::Wrote { text, .. } = &shown.what {
+                self.words = items::line(text, 120);
+            }
+            if held[number] || newest.is_none_or(|newest| number > newest) {
                 self.put_at(shown, at);
             }
         }
