@@ -86,6 +86,7 @@ fn files(params: &Value, why: Option<String>, item: Option<&Value>) -> (AskWhat,
         let new = change["kind"]["move_path"].as_str();
         // What is in a file goes where the file goes, changed or not.
         files.unshown |= new.is_some();
+        files.deleted += usize::from(kind == "delete");
         let mut diff = super::items::diff(kind, change["diff"].as_str().unwrap_or_default());
         // A file that only moves still needs a hunk, so that its names aren't read as lines.
         if !diff.starts_with("@@") && !diff.contains("\n@@") {
@@ -488,6 +489,15 @@ mod tests {
         assert_eq!(crate::change::size(&diff, &files), "1 line added, and more not shown here");
         let (_, kind) = ask(method, &json!({ "grantRoot": "/w" }), Some(&item), "/w").unwrap();
         assert!(matches!(kind, Kind::Files(files) if files.more));
+        // No line could tell that an empty file goes.
+        let kind = json!({ "type": "delete" });
+        let item = json!({ "changes": [{ "path": "/w/empty", "kind": kind, "diff": "" }] });
+        let (what, kind) = ask(method, &json!({}), Some(&item), "/w").unwrap();
+        let (Kind::Files(files), AskWhat::Permission { diff: Some(diff), .. }) = (kind, what)
+        else {
+            panic!()
+        };
+        assert_eq!(crate::change::size(&diff, &files), "No lines change, 1 file deleted");
     }
 
     #[test]

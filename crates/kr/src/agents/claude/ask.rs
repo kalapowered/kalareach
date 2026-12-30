@@ -158,7 +158,7 @@ pub fn files(tool: &str, input: &Value, from: &str) -> Files {
             _ => None,
         },
         unshown: cell,
-        names: Vec::new(),
+        ..Files::default()
     }
 }
 

@@ -31,6 +31,8 @@ pub struct Files {
     pub more: bool,
     /// What goes as a whole, for the lines to take its place: "file" or "cell".
     pub whole: Option<&'static str>,
+    /// How many files are deleted. An empty one has no lines that could tell.
+    pub deleted: usize,
     /// Part of what changes is not in the diff: what is in a file that moves, say.
     pub unshown: bool,
     /// Files that the card names besides these, such as one that is read: each as the card has it,
@@ -111,6 +113,11 @@ pub fn size(diff: &str, files: &Files) -> String {
         (None, 0, removed) => format!("{} removed", some(removed)),
         (None, added, removed) => format!("{} added, {removed} removed", some(added)),
     };
+    match files.deleted {
+        0 => {}
+        1 => size.push_str(", 1 file deleted"),
+        many => size.push_str(&format!(", {many} files deleted")),
+    }
     if files.every_place {
         size.push_str(", in every place");
     }
