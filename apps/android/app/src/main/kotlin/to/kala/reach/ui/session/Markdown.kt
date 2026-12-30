@@ -332,7 +332,8 @@ private fun AnnotatedString.Builder.inline(
     for (child in node.children()) {
         when (child) {
             is TextNode -> if (inLink) append(child.literal) else prose(child.literal, link, onLink)
-            is SoftLineBreak -> append(' ')
+            // A new line in the agents' own terminals, too.
+            is SoftLineBreak -> append('\n')
             is HardLineBreak -> append('\n')
             // Agents often put an address in code: that one is tappable too.
             is Code -> withStyle(code) {
