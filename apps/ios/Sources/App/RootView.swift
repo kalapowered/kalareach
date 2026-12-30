@@ -66,7 +66,9 @@ struct RootView: View {
     }
 
     private func standing(_ id: UUID, _ sheet: some View) -> some View {
-        sheet
+        // One place for all its pages: the first page of a sheet that turns into another one goes, and
+        // the sheet stands.
+        ZStack { sheet }
             .environment(model)
             .tint(Color.sageText)
             .onAppear { model.sheetsUp.insert(id) }
