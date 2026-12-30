@@ -6,7 +6,7 @@
 use super::args::{Args, hold, holds};
 use super::{Plugin, all, for_command, same};
 use crate::system::{Program, own_args, plain_name, program, program_meant, program_name};
-use kr_plugin_api::manifest::{Role, When};
+use kr_plugin_api::manifest::{Manifest, Role, When};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -134,6 +134,13 @@ pub fn is_picker(program: &Program) -> bool {
 /// While it runs, the session is this program.
 pub fn stays(program: &Program) -> bool {
     does(Does::Stay, program)
+}
+
+/// The key that stops this program and doesn't close it: Ctrl+C, unless its plugin names another.
+/// None where the plugin says that no key does.
+pub fn stop_key(plugin: Option<&Manifest>) -> Option<&str> {
+    let key = plugin.and_then(|plugin| plugin.screen.stop.as_deref()).unwrap_or("ctrl+c");
+    (!key.is_empty()).then_some(key)
 }
 
 /// The program that these words start, if it takes seconds until it takes any.

@@ -2,11 +2,12 @@
 
 //! What a phone or `kr` can ask for. Each call ends here in one match.
 
-use super::session::{Act, Done, Mail, is_ctrl_c};
+use super::session::{Act, Done, Mail, is_stop};
 use super::{Hub, Times, Who, settings, start};
 use crate::agents::{self, no};
 use crate::really::away;
-use crate::{paths, system};
+use crate::term::key_bytes;
+use crate::{paths, plugins, system};
 use kr_wire::{Call, Got, MachineSettings, SessionKind, SessionState, Why};
 use std::collections::HashSet;
 use std::io::ErrorKind;
@@ -208,7 +209,7 @@ impl Hub {
         match call {
             Call::Press { keys, .. } => keys == &["ctrl+c"],
             Call::Run { session, front, command, .. } => {
-                is_ctrl_c(command) || self.plugins.stopped_by(session, *front, command).is_some()
+                is_stop(command) || self.plugins.stopped_by(session, *front, command).is_some()
             }
             _ => false,
         }
@@ -231,7 +232,7 @@ impl Hub {
             Act::Run { command, .. } => self.plugins.stopped_by(session, front, command),
             _ => None,
         };
-        let (hold, program) = self.live(session, |live| {
+        let (hold, program, app) = self.live(session, |live| {
             // The apps have a Stop of their own for these, which the list leaves out.
             let works = live.info.kind == SessionKind::Shell && live.program.is_some();
             let offered = |id: &str| live.info.commands.iter().any(|command| command.id == id);
@@ -241,11 +242,11 @@ impl Hub {
                 }
                 _ => act.stops(),
             };
-            // An agent reads, so nothing is held up there, and some quit at the second Ctrl-C.
+            // An agent reads, so nothing is held up there.
             let agent = live.info.kind == SessionKind::Agent;
             let stops = plugin.is_some() || stops && !agent;
             let there = stops && in_time && live.info.front == front;
-            Some((live.hold.clone().filter(|_| there)?, live.program))
+            Some((live.hold.clone().filter(|_| there)?, live.program, live.info.app.clone()))
         })??;
         // Another program may have come to the front since the task looked.
         let info = hold.info().await.ok()?;
@@ -265,9 +266,22 @@ impl Hub {
             plugin.stops(times.read, done).await;
             return Some(got.await.unwrap_or_else(|_| gone()));
         }
+        // A person who presses Ctrl-C means that key. The button means whatever stops the program.
+        let key = match act {
+            Act::Run { command, .. } if command == "screen/stop" => {
+                let plugin = app.and_then(|app| plugins::with_id(&app));
+                plugins::stop_key(plugin.as_ref().map(|plugin| &plugin.manifest))?.to_owned()
+            }
+            _ => "ctrl+c".to_owned(),
+        };
+        let bytes = key_bytes(&key, false)?;
         // Said first, so that nothing that was asked before is typed behind it.
         self.typed_on_a_phone(session, Some(times.read));
-        Some(hold.type_in(&[0x03]).await.map_or_else(|_| gone(), |()| Got::Done))
+        if bytes != [0x03] {
+            // The holder gives up what it types for Ctrl-C by itself.
+            hold.stop().await.ok()?;
+        }
+        Some(hold.type_in(&bytes).await.map_or_else(|_| gone(), |()| Got::Done))
     }
 
     async fn mail(&self, session: &str, letter: impl FnOnce(Done) -> Mail) -> Got {

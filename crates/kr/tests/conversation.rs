@@ -204,6 +204,8 @@ for line in sys.stdin:
     if line.strip() == "bye":
         break
     print("noted", flush=True)
+with open("got.txt", "a") as got:
+    got.write("left by itself\n")
 "#;
 
 struct Shell {
@@ -1344,7 +1346,8 @@ async fn a_phone_follows_a_real_shell() {
     // doesn't name, and takes it as it is shown as its screen.
     let plugins = machine.home.join(".kalareach/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
-    let plugin = "version = 1\nname = 'Echo'\ncommands = ['echoagent']\nagent = true\n";
+    let plugin = "version = 2\nname = 'Echo'\n[program]\ncommands = ['echoagent']\nagent = true\n\
+                  [screen]\nstop = 'ctrl+d'\n";
     std::fs::write(plugins.join("echoagent.toml"), plugin).unwrap();
     let echo = work.join("echoagent");
     std::fs::write(&echo, ECHO).unwrap();
@@ -1372,8 +1375,17 @@ async fn a_phone_follows_a_real_shell() {
     shell.shows("noted").await;
     let got = std::fs::read_to_string(work.join("got.txt")).unwrap();
     assert_eq!(got, format!("what is in this? {uploaded}\n"));
-    shell.say("bye", Vec::new());
+    // Nothing but its screen says that it asks, so that is looked at.
+    shell.say("tidy up", Vec::new());
+    let card = shell.carded("Delete the drafts? [y/N]").await;
+    shell.tap(&card, "y").await;
+    shell.shows("answered y").await;
+    wait("no card", || shell.card().is_none().then_some(())).await;
+    // Its plugin says how it is stopped. Ctrl+C would break it off.
+    shell.button("screen/stop", None).await;
     shell.done("./echoagent").await;
+    let got = std::fs::read_to_string(work.join("got.txt")).unwrap();
+    assert!(got.ends_with("left by itself\n"), "{got}");
     shell.prompt().await;
     assert!(!shell.now().takes_files, "a shell would lose it");
     let _ = std::fs::remove_file(&uploaded);

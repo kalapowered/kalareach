@@ -569,7 +569,7 @@ impl Shell {
 
     fn palette(&self, cx: &Cx) -> Vec<PaletteCommand> {
         if self.live {
-            agents::numbered(screen::keys_palette())
+            agents::numbered(screen::keys_palette(None))
         } else if let Some(run) = &self.run {
             match (run.asking(), run.waiting()) {
                 (true, _) => palette::asking(),
@@ -742,7 +742,7 @@ impl Shell {
     /// The keys of a button of the shell's plugin, or of one that any screen has.
     fn own_keys(&self, command: &str) -> Option<Vec<Vec<u8>>> {
         if self.live {
-            return screen::screen_keys(command, "", self.app_cursor);
+            return screen::screen_keys(command, None, self.app_cursor);
         }
         let (reads, id) = (self.reads(), command.strip_prefix("shell/")?);
         let button = reads.buttons().iter().find(|own| self.run.is_none() && own.id == id)?;

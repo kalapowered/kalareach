@@ -8,7 +8,7 @@ use super::{Follower, people};
 use crate::hold::{self, TypedIf};
 use crate::hub::now;
 use crate::term::key_bytes;
-use crate::{agents, system};
+use crate::{agents, plugins, system};
 use kr_engine::Asked;
 use kr_plugin_api::{Not, On, Only, Process, Reads, Reply, Type, Typed};
 use kr_wire::{Got, Why};
@@ -68,9 +68,9 @@ pub async fn press(follower: &Follower, key: &str) -> Got {
 
 /// Presses the program's own Stop, if it has one. It waits for no other typing.
 pub async fn stop(follower: &Follower) -> Got {
-    match follower.module.manifest.screen.stop.as_deref() {
-        Some("") => agents::no(Why::NotNow, "It couldn't be stopped. Look at the terminal."),
-        key => press(follower, key.unwrap_or("ctrl+c")).await,
+    match plugins::stop_key(Some(&follower.module.manifest)) {
+        None => agents::no(Why::NotNow, "It couldn't be stopped. Look at the terminal."),
+        Some(key) => press(follower, key).await,
     }
 }
 
@@ -272,8 +272,8 @@ impl Follower {
     /// The key that stops its program, which is all that may be typed for a Stop of before.
     fn is_stop_key(&self, bytes: &[u8]) -> bool {
         let app_cursor = self.state().picture.now().app_cursor;
-        let key = self.module.manifest.screen.stop.as_deref().unwrap_or("ctrl+c");
-        key_bytes(key, app_cursor).is_some_and(|key| key == bytes)
+        let key = plugins::stop_key(Some(&self.module.manifest));
+        key.and_then(|key| key_bytes(key, app_cursor)).is_some_and(|key| key == bytes)
     }
 
     /// Whether what this is for is still wanted: nobody pressed Stop since, and it isn't over.

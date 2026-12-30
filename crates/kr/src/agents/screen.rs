@@ -12,6 +12,7 @@ use crate::plugins::{self, Module, Plugin, module};
 use crate::shells::{Button, Shell, plain};
 use crate::system;
 use crate::term::{Mark, Marked, View, key_bytes};
+use kr_plugin_api::manifest::Manifest;
 use kr_wire::{Got, PaletteCommand, PickChoice, SessionKind, Spot, When, Why};
 use std::sync::Arc;
 use std::time::Duration;
@@ -120,7 +121,8 @@ impl Screen {
         let plugin = self.plugin();
         let mut all: Vec<PaletteCommand> =
             plugin.iter().flat_map(|plugin| own(&plugin.id, &plugin.buttons)).collect();
-        all.extend(keys_palette());
+        let manifest = plugin.as_ref().map(|plugin| &plugin.manifest);
+        all.extend(keys_palette(manifest));
         if let Some(plugin) = &plugin {
             match plugin.screen.stop.as_deref() {
                 Some("") => all.retain(|one| one.id != "screen/stop"),
@@ -190,9 +192,11 @@ impl Screen {
 
     async fn press(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
         let value = value.unwrap_or_default();
+        let plugin = self.plugin();
+        let manifest = plugin.as_ref().map(|plugin| &plugin.manifest);
         let parts = match self.own_keys(command) {
             Some(keys) => plugins::key_bytes(&keys, value, self.app_cursor),
-            None => screen_keys(command, &self.program, self.app_cursor),
+            None => screen_keys(command, manifest, self.app_cursor),
         };
         match parts {
             Some(parts) => type_parts(cx, &parts).await,
@@ -380,9 +384,24 @@ fn leave_first(plugin: &Plugin, all: &mut [PaletteCommand]) {
     }
 }
 
-/// The buttons for any program that is shown as its screen.
-pub fn keys_palette() -> Vec<PaletteCommand> {
-    vec![
+/// An agent that draws the whole screen scrolls its own text by the wheel, and only where the text
+/// is: its first and last rows stand still. One without the mouse gets nothing, as an arrow key would
+/// bring an old message back into its box.
+async fn wheel(cx: &Cx, view: &View, rows: i32) -> Got {
+    if !view.full_screen() || !view.mouse() {
+        return agents::not_now();
+    }
+    let size = view.dimensions();
+    let button = if rows < 0 { 64 } else { 65 };
+    let step = format!("\x1b[<{button};{};{}M", size.cols / 2 + 1, size.rows / 2 + 1);
+    // One is about three rows.
+    let count = rows.unsigned_abs().min(200).div_ceil(3) as usize;
+    agents::type_in(cx, step.repeat(count).as_bytes()).await
+}
+
+/// The buttons for any program that is shown as its screen. One that no key stops has no Stop.
+pub fn keys_palette(plugin: Option<&Manifest>) -> Vec<PaletteCommand> {
+    let mut all = vec![
         button("screen/enter", "Enter", "⏎", ""),
         button("screen/escape", "Escape", "Esc", ""),
         button("screen/tab", "Tab", "⇥", ""),
@@ -390,9 +409,16 @@ pub fn keys_palette() -> Vec<PaletteCommand> {
         button("screen/down", "Down", "↓", ""),
         button("screen/left", "Left", "←", ""),
         button("screen/right", "Right", "→", ""),
-        button("screen/stop", "Stop", "^C", ""),
-        button("screen/quit", "Quit", "", "exit"),
-    ]
+    ];
+    if let Some(key) = plugins::stop_key(plugin) {
+        let hint = match key.strip_prefix("ctrl+") {
+            Some(letter) => format!("^{}", letter.to_uppercase()),
+            None => key[..1].to_uppercase() + &key[1..],
+        };
+        all.push(button("screen/stop", "Stop", &hint, ""));
+    }
+    all.push(button("screen/quit", "Quit", "", "exit"));
+    all
 }
 
 /// Types what a button stands for, with the pauses that it asks for.
@@ -410,7 +436,11 @@ pub async fn type_parts(cx: &Cx, parts: &[Vec<u8>]) -> Got {
 }
 
 /// What to type for one of those buttons, in the parts that a pause divides.
-pub fn screen_keys(command: &str, program: &str, app_cursor: bool) -> Option<Vec<Vec<u8>>> {
+pub fn screen_keys(
+    command: &str,
+    plugin: Option<&Manifest>,
+    app_cursor: bool,
+) -> Option<Vec<Vec<u8>>> {
     let key = match command.strip_prefix("screen/")? {
         "enter" => "enter",
         "escape" => "escape",
@@ -419,8 +449,8 @@ pub fn screen_keys(command: &str, program: &str, app_cursor: bool) -> Option<Vec
         "down" => "down",
         "left" => "left",
         "right" => "right",
-        "stop" => return stop(program, app_cursor),
-        "quit" => return quit(program, app_cursor),
+        "stop" => plugins::stop_key(plugin)?,
+        "quit" => return quit(plugin, app_cursor),
         _ => return None,
     };
     key_bytes(key, app_cursor).map(|all| vec![all])
@@ -436,9 +466,9 @@ fn stop(program: &str, app_cursor: bool) -> Option<Vec<Vec<u8>>> {
 
 /// How a program is left. Where no plugin says it, by the end of input, which shells and REPLs take
 /// as leaving.
-fn quit(program: &str, app_cursor: bool) -> Option<Vec<Vec<u8>>> {
-    match plugins::for_command(program).and_then(|plugin| plugin.screen.quit.clone()) {
-        Some(keys) => plugins::key_bytes(&keys, "", app_cursor),
+fn quit(plugin: Option<&Manifest>, app_cursor: bool) -> Option<Vec<Vec<u8>>> {
+    match plugin.and_then(|plugin| plugin.screen.quit.as_ref()) {
+        Some(keys) => plugins::key_bytes(keys, "", app_cursor),
         None => Some(vec![b"\x04".to_vec()]),
     }
 }

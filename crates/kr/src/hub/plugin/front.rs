@@ -7,7 +7,7 @@
 use super::{Follower, process, talk, typing};
 use crate::agents::{self, Screen, screen::text};
 use crate::hub::{Cx, Done, Mail};
-use crate::plugins::Module;
+use crate::plugins::{self, Module};
 use crate::system::{self, Program};
 use crate::term::{Marked, View};
 use kr_plugin_api::{Event, Reads, Show, Shown, Wish, talk as api};
@@ -163,7 +163,8 @@ impl InFront {
 
     /// The keys that dismiss something or leave, for an agent that no module follows.
     fn ways_out(&self) -> Vec<PaletteCommand> {
-        let ways = agents::screen::keys_palette().into_iter();
+        let plugin = &self.follower.module.manifest;
+        let ways = agents::screen::keys_palette(Some(plugin)).into_iter();
         ways.filter(|key| ["screen/escape", "screen/stop"].contains(&key.id.as_str())).collect()
     }
 
@@ -229,7 +230,8 @@ impl InFront {
 
     /// Whether these keys only dismiss something or stop it.
     pub fn leaves(&self, keys: &[String]) -> bool {
-        matches!(keys, [key] if key == "esc" || key == "ctrl+c")
+        let stop = plugins::stop_key(Some(&self.follower.module.manifest));
+        matches!(keys, [key] if key == "esc" || Some(key.as_str()) == stop)
     }
 
     pub fn not_followed(&self) -> Got {

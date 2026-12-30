@@ -154,18 +154,18 @@ pub enum Act {
 }
 
 impl Act {
-    /// Whether this is Ctrl-C.
+    /// Whether this stops what is in front, by a key.
     pub fn stops(&self) -> bool {
         match self {
             Act::Press { keys } => keys == &["ctrl+c"],
-            Act::Run { command, .. } => is_ctrl_c(command),
+            Act::Run { command, .. } => is_stop(command),
             _ => false,
         }
     }
 }
 
-/// Whether this button is Ctrl-C.
-pub(super) fn is_ctrl_c(command: &str) -> bool {
+/// Whether this button presses the key that stops what is in front.
+pub(super) fn is_stop(command: &str) -> bool {
     command == "shell/stop" || command == "screen/stop"
 }
 

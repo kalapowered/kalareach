@@ -631,6 +631,15 @@ async fn a_module_that_fails_too_often_is_left_alone() {
     // Its hook finds nobody, and it goes on by itself at once.
     terminal.type_in(b"\r".to_vec());
     wait("the hook without an answer", || written().contains("nobody said").then_some(())).await;
+
+    // Its own Stop is there, and Ctrl+C isn't, which may close such a program.
+    terminal.type_in(b"wait\r".to_vec());
+    shell.shows("* working").await;
+    shell.press("ctrl+c");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!written().contains("stopped by"), "Ctrl+C went in");
+    shell.button("screen/stop", None).await;
+    wait("its Stop", || written().contains(r"stopped by b'\\x1b'").then_some(())).await;
 }
 
 /// The folder of the kit that plugins are written with, as cargo has it for this `kr`.
