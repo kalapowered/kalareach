@@ -133,10 +133,14 @@ pub fn can_watch_files() -> bool {
     true
 }
 
-/// A folder that only this person can read.
+/// A folder that only this person can read. What it is in must be there: `kr uninstall` may just have
+/// taken all of it away.
 pub fn private_folder(folder: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(folder)?;
-    system::make_private(folder)
+    match std::fs::create_dir(folder) {
+        Err(why) if why.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(why) => Err(why),
+        Ok(()) => system::make_private(folder),
+    }
 }
 
 /// It has a console of its own that nobody sees, and so has what it runs. Ctrl+Break and the end of
