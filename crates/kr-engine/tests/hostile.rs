@@ -205,6 +205,50 @@ fn one_that_is_down_when_its_program_ends_comes_back_for_that_at_once() {
 }
 
 #[test]
+fn one_that_goes_wrong_while_its_program_ends_comes_back_for_that() {
+    let mut plugin = Plugin::start("wrong-end", limits());
+    plugin.fault("work", &200_000_000_u64.to_le_bytes());
+    plugin.fault("panic", &[]);
+    plugin.instance.take().unwrap().end();
+    assert!(plugin.down().again);
+    plugin.told("start 2");
+    plugin.told("ended");
+    assert_eq!(plugin.down(), Down { why: None, again: false });
+}
+
+#[test]
+fn what_goes_wrong_after_the_end_of_its_program_is_noted_and_no_more() {
+    let mut plugin = Plugin::start("wrong-after", limits());
+    plugin.fault("hold", &[]);
+    plugin.ask(forget("a"), &[]);
+    plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
+    plugin.instance.take().unwrap().end();
+    plugin.told("ended");
+    // More than it has room for beside what it holds.
+    let asked = plugin.kept.asked.lock().unwrap().pop().unwrap();
+    asked.reply(Reply::Yes, vec![0; limits().memory / 4]);
+    let line = plugin.hear("a line in the log", |heard| match heard {
+        Heard::Log(Level::Error, line) => Some(line.clone()),
+        _ => None,
+    });
+    assert!(line.contains("after the end of its process"), "{line}");
+    // Nothing is held against it: it went wrong once.
+    assert_eq!(plugin.down(), Down { why: None, again: false });
+}
+
+#[test]
+fn one_that_waits_for_much_still_hears_of_the_end_of_its_program() {
+    let limits = Limits { open: 40, answer: Duration::from_secs(60), ..limits() };
+    let mut plugin = Plugin::start("busy-end", limits);
+    (0..25).for_each(|_| plugin.ask(Want::Sleep { ms: 600_000 }, &[]));
+    plugin.fault("saved", b"before");
+    plugin.instance.take().unwrap().end();
+    plugin.told("saved");
+    plugin.told("ended");
+    assert_eq!(plugin.down(), Down { why: None, again: false });
+}
+
+#[test]
 fn one_that_never_rests_ends_soon_after_its_program() {
     let mut plugin = Plugin::start("spin-end", limits());
     plugin.fault("spin", &[]);
@@ -424,8 +468,8 @@ fn a_wish_that_is_over_doesnt_hold_up_a_new_start() {
     plugin.instance.as_ref().unwrap().renew();
     plugin.fault("saved", b"it waits");
     plugin.told("saved");
+    // Nobody says so to it.
     plugin.kept.over.store(true, Relaxed);
-    plugin.fault("saved", b"");
     plugin.told("start 2");
 }
 
@@ -455,6 +499,23 @@ fn of_many_screens_it_gets_the_last_with_all_rows_that_changed() {
             assert_ne!(told, "screen", "one more than there is");
             (told == "saved").then_some(())
         }
+        _ => None,
+    });
+}
+
+#[test]
+fn a_screen_that_would_fill_its_memory_is_left_out() {
+    let plugin = Plugin::start("long-screen", limits());
+    let row = Row { text: "x".repeat(limits().memory / 3), ..Row::default() };
+    let rows = [(0, row)].into_iter().collect();
+    plugin.tell(&Event::Screen(Screen { cols: 80, lines: 24, rows, ..Screen::default() }));
+    plugin.fault("saved", &[]);
+    plugin.hear("what comes behind", |heard| match heard {
+        Heard::Told(told, _) => {
+            assert_ne!(told, "screen");
+            (told == "saved").then_some(())
+        }
+        Heard::Down(down) => panic!("{down:?}"),
         _ => None,
     });
 }

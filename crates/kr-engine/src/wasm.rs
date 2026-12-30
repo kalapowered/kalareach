@@ -3,10 +3,9 @@
 //! The WebAssembly engine, wasmi: an interpreter, so a plugin runs the same on every system, and
 //! none of them has to let us write machine code at run time. No other file knows which it is.
 
-use crate::code::Left;
+use crate::code::{Left, Stops};
 use crate::contained::contained;
 use crate::{Level, Limits, Wrong, pack};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use wasmi::errors::LimiterError;
 use wasmi::{
@@ -221,21 +220,21 @@ impl Machine {
     }
 
     /// Its first message.
-    pub fn start(&mut self, message: &[u8], stop: &AtomicBool) -> Result<Left, Wrong> {
+    pub fn start(&mut self, message: &[u8], stops: Stops) -> Result<Left, Wrong> {
         let start = self.start.ok_or(Wrong::NotAllowed)?;
-        contained(|| self.run(start, message, stop))?.map(|((), left)| left)
+        contained(|| self.run(start, message, stops))?.map(|((), left)| left)
     }
 
-    pub fn handle(&mut self, message: &[u8], stop: &AtomicBool) -> Result<Left, Wrong> {
+    pub fn handle(&mut self, message: &[u8], stops: Stops) -> Result<Left, Wrong> {
         let handle = self.handle.ok_or(Wrong::NotAllowed)?;
-        contained(|| self.run(handle, message, stop))?.map(|((), left)| left)
+        contained(|| self.run(handle, message, stops))?.map(|((), left)| left)
     }
 
     /// A question that changes nothing and is answered at once.
     pub fn ask(&mut self, message: &[u8]) -> Result<Vec<u8>, Wrong> {
         let call = self.call;
         self.store.data_mut().pure = true;
-        let (answer, _) = self.run(call, message, &AtomicBool::new(false))?;
+        let (answer, _) = self.run(call, message, &|| false)?;
         let (at, length) = ((answer >> 32) as usize, answer as u32 as usize);
         let bytes = self.memory.data(&self.store).get(at..).and_then(|rest| rest.get(..length));
         let bytes = bytes.ok_or_else(|| Wrong::Broke("its answer is outside its memory".into()))?;
@@ -256,13 +255,13 @@ impl Machine {
         &mut self,
         function: TypedFunc<(u32, u32), Gives>,
         message: &[u8],
-        stop: &AtomicBool,
+        stops: Stops,
     ) -> Result<(Gives, Left), Wrong> {
         let length = u32::try_from(message.len()).map_err(|_| Wrong::Memory)?;
         // A long message is more work.
         let limits = &self.store.data().limits;
         let mut work =
-            Work { left: limits.work + limits.work_per_byte * message.len() as u64, stop };
+            Work { left: limits.work + limits.work_per_byte * message.len() as u64, stops };
         let all = work.left;
         let at = work.call(&mut self.store, self.alloc, length)?;
         let place = self.memory.data_mut(&mut self.store).get_mut(at as usize..);
@@ -280,7 +279,7 @@ impl Machine {
 /// How much a call may still do.
 struct Work<'a> {
     left: u64,
-    stop: &'a AtomicBool,
+    stops: Stops<'a>,
 }
 
 impl Work<'_> {
@@ -304,7 +303,7 @@ impl Work<'_> {
                 }
                 TypedResumableCall::OutOfFuel(paused) => paused,
             };
-            if self.stop.load(Ordering::Relaxed) {
+            if (self.stops)() {
                 return Err(Wrong::Stopped);
             }
             let needs = paused.required_fuel();

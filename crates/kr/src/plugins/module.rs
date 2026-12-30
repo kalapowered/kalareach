@@ -6,7 +6,7 @@
 //!
 //! A module is looked at when its plugin is needed, so whoever needs none of them loses no time.
 
-use super::list;
+use super::list::{self, List};
 use super::{Plugin, own_folder};
 use crate::link::files_folder;
 use crate::{paths, system};
@@ -31,11 +31,14 @@ pub struct Module {
     listed: Option<String>,
 }
 
-/// Those that were asked for, by the plugin's id and the hash that the signed list has for it: who
-/// read a module while a newer list came doesn't leave it for those who go by that list. An
-/// instance keeps the one that it began with.
-type Loaded = BTreeMap<(String, Option<String>), Option<Arc<Module>>>;
-static LOADED: Mutex<Loaded> = Mutex::new(BTreeMap::new());
+/// Those that were asked for. An instance keeps the one that it began with.
+struct Loaded {
+    modules: BTreeMap<String, Option<Arc<Module>>>,
+    /// How often the list was read, so that nobody puts one of an older list here.
+    lists: u64,
+}
+
+static LOADED: Mutex<Loaded> = Mutex::new(Loaded { modules: BTreeMap::new(), lists: 0 });
 
 fn loaded() -> MutexGuard<'static, Loaded> {
     LOADED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -180,33 +183,37 @@ impl Module {
 
 /// The module of the plugin with this id, if it has one.
 pub fn with_id(id: &str) -> Option<Arc<Module>> {
-    loop {
-        let listed = super::listed(id);
-        match read(id, listed.as_deref()) {
-            Ok(module) => return module,
+    let lists = {
+        let loaded = loaded();
+        if let Some(known) = loaded.modules.get(id) {
+            return known.clone();
+        }
+        loaded.lists
+    };
+    // The list first, which stands there also where nothing asked for the plugins yet.
+    let list = super::list();
+    let listed = list.as_ref().and_then(|list| list.module(id));
+    let module = match (own(id), listed) {
+        (Some(own), _) => Some(own),
+        (None, Some(listed)) => match from_list(id, &listed.sha256) {
+            Ok(module) => Some(module),
             // Its manifest came from the list too, so all of it goes back to the one in this `kr`. Its
             // file may only have been damaged since, and then it comes again.
             Err(error) => {
                 tracing::warn!("the newer plugin {id} can't be read: {error}");
-                listed.iter().for_each(|hash| list::pass_over(hash));
-                super::reload();
+                list::pass_over(&listed.sha256);
+                super::read_again();
+                return with_id(id);
             }
-        }
-    }
-}
-
-/// The same. `listed`: what the list has for it.
-pub(super) fn read(id: &str, listed: Option<&str>) -> Result<Option<Arc<Module>>, String> {
-    let key = (id.to_owned(), listed.map(str::to_owned));
-    if let Some(known) = loaded().get(&key) {
-        return Ok(known.clone());
-    }
-    let module = match (own(id), listed) {
-        (Some(own), _) => Some(own),
-        (None, Some(hash)) => Some(from_list(id, hash)?),
+        },
         (None, None) => inside(id),
     };
-    Ok(loaded().entry(key).or_insert(module.map(Arc::new)).clone())
+    let mut loaded = loaded();
+    if loaded.lists != lists {
+        drop(loaded);
+        return with_id(id);
+    }
+    loaded.modules.entry(id.to_owned()).or_insert(module.map(Arc::new)).clone()
 }
 
 /// The same, if an instance of it follows its program. A shell's only answers questions.
@@ -289,16 +296,27 @@ fn answer(module: &Module, call: &Call) -> Result<Answer, String> {
 /// The hash of the module of each plugin that has one, by its id. None in a build that has them
 /// linked in.
 pub fn hashes() -> BTreeMap<String, String> {
-    let inside = |id: &&str| Some(((*id).to_owned(), list::hash_of(&bytes_inside(id)?)));
-    let mut hashes: BTreeMap<_, _> = kr_plugins::CODED.iter().filter_map(inside).collect();
-    hashes.extend(super::loaded().modules.iter().map(|(id, hash)| (id.clone(), hash.clone())));
-    hashes
+    let list = super::list();
+    let listed = list.iter().flat_map(|list| list.modules.keys().map(String::as_str));
+    let ids = kr_plugins::CODED.iter().copied().chain(listed);
+    let hash = |id: &str| {
+        // As it is on the disk now.
+        let listed = list.as_ref().and_then(|list| list::bytes(&list.module(id)?.sha256).ok());
+        Some(list::hash_of(&listed.or_else(|| bytes_inside(id))?))
+    };
+    ids.filter_map(|id| Some((id.to_owned(), hash(id)?))).collect()
 }
 
-/// Forgets those that aren't the ones of this list.
-pub(super) fn forget(of_list: &BTreeMap<String, String>) {
-    loaded().retain(|(id, listed), module| {
-        module.is_some() && listed.as_ref() == of_list.get(id) && !cfg!(debug_assertions)
+/// Forgets those that this list doesn't have, or has in another form. `counts` makes it the one that
+/// counts: nobody who sees it still gets a module of the one before.
+pub(super) fn forget(list: Option<&List>, counts: impl FnOnce()) {
+    let of_list = |id: &str| list.and_then(|list| Some(list.module(id)?.sha256.as_str()));
+    let mut loaded = loaded();
+    counts();
+    loaded.lists += 1;
+    loaded.modules.retain(|id, module| match module {
+        Some(module) => module.listed.as_deref() == of_list(id) && !cfg!(debug_assertions),
+        None => false,
     });
 }
 
@@ -428,9 +446,8 @@ pub fn host(id: &str, config: BTreeMap<String, String>) -> api::Host {
     }
 }
 
-/// What a plugin's program serves on this computer: whatever this process and all below it listen
-/// on.
+/// What a plugin's program serves on this computer: wherever this process or one below it answers.
 pub fn serves(pid: u32) -> Option<Local> {
     let client = crate::web::to_program().ok()?;
-    Some(Local::new(client, move |port| system::ports_of(pid).contains(&port)))
+    Some(Local::new(client, move |at| system::answers_at(pid, at)))
 }

@@ -6,10 +6,14 @@ mod support;
 
 use kr_engine::api::{Error, Http, OWN_FILES, On, Reply, Want};
 use kr_engine::{Limits, Stream, Wrong};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::TcpListener;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
-use support::{Heard, Plugin, failed, limits, local, next, runtime, stream};
+use support::{Heard, Plugin, failed, limits, local, local_at, next, runtime, stream};
 
 #[test]
 fn it_reads_its_files_and_no_others() {
@@ -38,6 +42,27 @@ fn it_reads_its_files_and_no_others() {
     assert_eq!(files.len(), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_list_asks_no_other_computer_about_a_link() {
+    let away = |may: &mut kr_engine::May| {
+        may.elsewhere = |path| {
+            path.ends_with("away") || std::fs::read_link(path).is_ok_and(|to| to.ends_with("away"))
+        };
+    };
+    let plugin = Plugin::with("links", limits(), away, Default::default());
+    std::fs::create_dir(plugin.folder.join("away")).unwrap();
+    std::fs::write(plugin.theirs("a"), "").unwrap();
+    for (to, name) in [(plugin.folder.join("away"), "b"), (plugin.theirs("a").into(), "c")] {
+        std::os::unix::fs::symlink(to, plugin.theirs(name)).unwrap();
+    }
+    let (reply, _) = plugin.get(Want::List { path: plugin.theirs("") }, &[]);
+    let Reply::Files { files } = reply else { panic!("{reply:?}") };
+    let mut names: Vec<_> = files.into_iter().map(|file| file.name).collect();
+    names.sort();
+    assert_eq!(names, ["a", "c"]);
+}
+
 #[test]
 fn it_writes_only_into_its_own_folder() {
     let plugin = Plugin::start("writes", limits());
@@ -45,8 +70,13 @@ fn it_writes_only_into_its_own_folder() {
     assert!(matches!(write("hooks.json", b"one"), Reply::Done));
     assert!(matches!(write("hooks.json", b"two"), Reply::Done));
     assert_eq!(std::fs::read(plugin.folder.join("own/hooks.json")).unwrap(), b"two");
-    for name in ["../out", "a/b", "", ".new", "C:x", "a\\b", "nul\0"] {
+    for name in ["../out", "a/b", "", ".new", "C:x", "a\\b", "nul\0", "NUL", "com1.json", "con.txt"]
+    {
         assert_eq!(failed(&write(name, b"x")), Error::NotAllowed, "{name}");
+    }
+    for name in ["null", "com", "com10", "control.txt"] {
+        assert!(matches!(write(name, b""), Reply::Done), "{name}");
+        assert!(matches!(plugin.get(Want::Remove { name: name.into() }, &[]).0, Reply::Done));
     }
     let large = vec![0; 10 << 20];
     for name in ["1", "2", "3", "4", "5", "6", "1", "2"] {
@@ -193,22 +223,172 @@ fn what_a_given_up_request_would_have_taken_comes_with_the_next() {
     assert!(came.chunks(100).enumerate().all(|(n, part)| part == [n as u8; 100]));
 }
 
+/// The other side of a stream. It takes only as many bytes as a test lets it.
+#[derive(Clone, Default)]
+struct Door(Arc<Mutex<Inside>>);
+
+#[derive(Default)]
+struct Inside {
+    opens: usize,
+    came: Vec<u8>,
+    waits: Option<Waker>,
+}
+
+impl Door {
+    fn opens(&self, bytes: usize) {
+        let mut door = self.0.lock().unwrap();
+        door.opens += bytes;
+        door.waits.take().into_iter().for_each(Waker::wake);
+    }
+
+    fn came(&self) -> Vec<u8> {
+        self.0.lock().unwrap().came.clone()
+    }
+
+    /// The number of the stream that leads to it.
+    fn stream(&self, plugin: &Plugin) -> u64 {
+        plugin.ask(forget("a stream"), &[]);
+        plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
+        let asked = plugin.kept.asked.lock().unwrap().pop().unwrap();
+        let _runs = runtime().enter();
+        let nothing = tokio::io::duplex(1).0;
+        asked.stream(Stream::new(Box::new(nothing), Some(Box::new(self.clone()))));
+        stream(&plugin.reply().0)
+    }
+}
+
+impl tokio::io::AsyncWrite for Door {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let mut door = self.0.lock().unwrap();
+        let some = bytes.len().min(door.opens);
+        if some == 0 {
+            door.waits = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
+        door.opens -= some;
+        door.came.extend_from_slice(&bytes[..some]);
+        Poll::Ready(Ok(some))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[test]
+fn one_that_never_ends_a_line_holds_up_nobody_who_asks_for_what_is_there() {
+    let plugin = Plugin::start("endless", limits());
+    plugin.ask(forget("a stream"), &[]);
+    plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
+    let asked = plugin.kept.asked.lock().unwrap().pop().unwrap();
+    let _runs = runtime().enter();
+    asked.stream(Stream::new(Box::new(tokio::io::repeat(b'x')), None));
+    let of = stream(&plugin.reply().0);
+    let (reply, lines) = plugin.get(Want::Next { of, most: 100, lines: true, now: true }, &[]);
+    assert!(matches!(reply, Reply::Piece(piece) if !piece.over) && lines.is_empty());
+}
+
+#[test]
+fn a_wish_that_ends_just_before_the_other_side_takes_anything_isnt_sent() {
+    let (plugin, door) = (Plugin::start("wish-ends", limits()), Door::default());
+    let to = door.stream(&plugin);
+    plugin.ask(Want::Tell { to, on: On::Person { person: 1 } }, b"twice");
+    std::thread::sleep(Duration::from_millis(30));
+    plugin.kept.over.store(true, Relaxed);
+    door.opens(100);
+    assert_eq!(failed(&plugin.reply().0), Error::NotSent);
+    assert_eq!(door.came(), b"");
+}
+
+#[test]
+fn nobody_knows_what_came_of_half_a_message() {
+    let (plugin, door) = (Plugin::start("half", limits()), Door::default());
+    let to = door.stream(&plugin);
+    door.opens(3);
+    plugin.ask(Want::Tell { to, on: On::Nobody }, b"abcdef");
+    while door.came().len() < 3 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(plugin.get(Want::Close { of: to }, &[]).0, Reply::Done));
+    assert_eq!(failed(&plugin.reply().0), Error::Unsure);
+}
+
+#[test]
+fn what_an_earlier_life_didnt_send_isnt_sent_later() {
+    let (plugin, door) = (Plugin::start("old-life", limits()), Door::default());
+    let to = door.stream(&plugin);
+    plugin.ask(Want::Tell { to, on: On::Nobody }, b"old");
+    plugin.fault("panic", &[]);
+    plugin.told("start 2");
+    door.opens(100);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(door.came(), b"");
+}
+
+#[test]
+fn an_answer_that_would_fill_its_memory_doesnt_come() {
+    let plugin = Plugin::start("long-answer", limits());
+    plugin.ask(forget("a"), &[]);
+    plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
+    let asked = plugin.kept.asked.lock().unwrap().pop().unwrap();
+    let items = vec![("x".repeat(limits().memory / 3), String::new())];
+    asked.reply(Reply::Written { items }, Vec::new());
+    assert_eq!(failed(&plugin.reply().0), Error::TooLarge);
+}
+
 /// Serves one answer after the other, each in a connection of its own.
 fn serve(answers: Vec<&'static str>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    serve_at(listener, answers);
+    port
+}
+
+fn serve_at(listener: TcpListener, answers: Vec<&'static str>) {
     std::thread::spawn(move || {
         for answer in answers {
             let (mut to, _) = listener.accept().unwrap();
             let mut asked = [0; 4096];
-            let _ = to.read(&mut asked);
+            let some = to.read(&mut asked).unwrap_or_default();
+            if answer == "echo" {
+                let _ = to.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                let _ = to.write_all(&asked[..some]);
+                continue;
+            }
             for part in answer.split('|') {
                 let _ = to.write_all(part.as_bytes());
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
     });
-    port
+}
+
+#[test]
+fn the_same_port_at_another_address_can_be_somebody_elses() {
+    // A machine may have no IPv6.
+    let Ok(its) = TcpListener::bind("[::1]:0") else { return };
+    let port = its.local_addr().unwrap().port();
+    let _other = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    serve_at(its, vec!["echo", "echo"]);
+    let may = |may: &mut kr_engine::May| may.http = Some(local_at(|at| at.is_ipv6()));
+    let plugin = Plugin::with("two-ports", limits(), may, Default::default());
+    let get = |host: &str| {
+        let url = format!("http://{host}:{port}/a");
+        plugin.get(Want::Http(Http { method: "GET".into(), url, ..Http::default() }), &[])
+    };
+    assert_eq!(failed(&get("127.0.0.1").0), Error::NotAllowed);
+    for host in ["[::1]", "localhost"] {
+        let asked = String::from_utf8(get(host).1).unwrap().to_ascii_lowercase();
+        assert!(asked.contains(&format!("host: {host}:{port}\r\n")), "{asked}");
+    }
 }
 
 #[test]
@@ -220,6 +400,8 @@ fn it_talks_http_to_its_own_program_and_to_nobody_else() {
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n[\"0123456789\",|\"a\"]",
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ndone",
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ndata: 1\n|data: |2\n",
+        // One that breaks off.
+        "HTTP/1.1 200 OK\r\nContent-Length: 500\r\nConnection: close\r\n\r\ndata: 1\nda",
     ]);
     let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let may = move |may: &mut kr_engine::May| {
@@ -256,6 +438,12 @@ fn it_talks_http_to_its_own_program_and_to_nobody_else() {
     assert_eq!(next(&plugin, of, 8, true).1, "data: 1\n");
     assert_eq!(next(&plugin, of, 8, true).1, "data: 2\n");
     assert!(next(&plugin, of, 100, true).0.over);
+
+    let events = Want::HttpStream(http(format!("http://127.0.0.1:{port}/broken")));
+    let of = stream(&plugin.get(events, &[]).0);
+    assert_eq!(next(&plugin, of, 100, true).1, "data: 1\n");
+    let more = Want::Next { of, most: 100, lines: true, now: false };
+    assert_eq!(failed(&plugin.get(more, &[]).0), Error::Gone);
 }
 
 #[test]
@@ -284,6 +472,28 @@ fn a_slow_look_for_a_port_has_an_end_and_holds_up_only_its_own() {
     assert_eq!(plugin.get(http(port, 0), &[]).1, b"two");
     assert_eq!(failed(&plugin.reply().0), Error::NotSent);
     assert!(since.elapsed() < Duration::from_millis(2900), "{:?}", since.elapsed());
+}
+
+#[test]
+fn a_look_for_a_port_that_took_too_long_is_of_use_for_the_next() {
+    let port = serve(vec!["HTTP/1.1 200 OK\r\nConnection: close\r\n\r\none"]);
+    let looks = Arc::new(AtomicU32::new(0));
+    let looked = looks.clone();
+    let may = move |may: &mut kr_engine::May| {
+        may.http = Some(local(move |_| {
+            looked.fetch_add(1, Relaxed);
+            std::thread::sleep(Duration::from_millis(500));
+            true
+        }));
+    };
+    let plugin = Plugin::with("late-port", limits(), may, Default::default());
+    let http = |within| {
+        let url = format!("http://127.0.0.1:{port}/");
+        Want::Http(Http { method: "GET".into(), url, within, ..Http::default() })
+    };
+    assert_eq!(failed(&plugin.get(http(100), &[]).0), Error::NotSent);
+    assert_eq!(plugin.get(http(0), &[]).1, b"one");
+    assert_eq!(looks.load(Relaxed), 1);
 }
 
 #[test]
@@ -342,6 +552,10 @@ fn a_file_that_takes_the_place_of_one_begins_at_its_start() {
     std::fs::write(plugin.theirs("new"), "abcdefghijkl").unwrap();
     std::fs::rename(plugin.theirs("new"), &path).unwrap();
     assert_eq!(look(), (true, b"abcdefghijkl".to_vec()));
+    // One that is made in the moment in which the other goes has the time of that one on Windows.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, "0123456789abcdef").unwrap();
+    assert_eq!(look(), (true, b"0123456789abcdef".to_vec()));
 }
 
 #[test]

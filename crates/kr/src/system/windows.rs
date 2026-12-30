@@ -9,7 +9,7 @@ use crate::shells::Shell;
 use kr_hold::windows::{console, pipe, sys};
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -132,9 +132,8 @@ pub fn alive(pid: u32) -> bool {
     unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_TIMEOUT }
 }
 
-/// Every TCP port that is listened on: the process that does it, and whether it does for this
-/// computer's own programs.
-pub fn listeners() -> Vec<(u32, bool, u16)> {
+/// Every TCP port that is listened on, with its address, and whether one of these processes does it.
+pub fn listeners(ours: impl Fn(u32) -> bool) -> Vec<(bool, IpAddr, u16)> {
     // The port stands in the low half, in the order of the network.
     let port = |word: u32| u16::from_be(word as u16);
     let mut all = Vec::new();
@@ -147,8 +146,7 @@ pub fn listeners() -> Vec<(u32, bool, u16)> {
         };
         all.extend(rows.iter().map(|row| {
             let address = Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes());
-            let local = [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED].contains(&address);
-            (row.dwOwningPid, local, port(row.dwLocalPort))
+            (ours(row.dwOwningPid), address.into(), port(row.dwLocalPort))
         }));
     }
     if let Some(table) = listen_table(AF_INET6) {
@@ -160,8 +158,7 @@ pub fn listeners() -> Vec<(u32, bool, u16)> {
         };
         all.extend(rows.iter().map(|row| {
             let address = Ipv6Addr::from(row.ucLocalAddr);
-            let local = [Ipv6Addr::LOCALHOST, Ipv6Addr::UNSPECIFIED].contains(&address);
-            (row.dwOwningPid, local, port(row.dwLocalPort))
+            (ours(row.dwOwningPid), address.into(), port(row.dwLocalPort))
         }));
     }
     all

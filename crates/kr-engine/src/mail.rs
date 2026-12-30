@@ -5,13 +5,16 @@
 
 use crate::api::{self, Error, Event, On, Reply, Screen};
 use crate::streams::Stream;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
 use tokio::sync::OwnedSemaphorePermit;
 
 /// So many messages that wait mean that it doesn't keep up.
 const MESSAGES: usize = 10_000;
+/// Something that is done for it counts as this much work at most.
+const COUNTS: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
 pub struct Post {
@@ -22,15 +25,15 @@ pub struct Post {
 /// What both sides of the box look at.
 #[derive(Default)]
 pub struct Shared {
-    /// Looked at while the plugin works.
-    pub stop: AtomicBool,
-    /// It is stopped because it doesn't keep up.
+    /// Nobody wants it any more. That stays so.
+    pub gone: AtomicBool,
+    /// It doesn't keep up, so this life of it ends.
     pub behind: AtomicBool,
     /// Its process has ended.
     pub ends: AtomicBool,
-    /// The number of the life that runs. Nobody hears an answer for another one, and what comes with
-    /// it, such as a program, ends at once.
-    pub life: AtomicU32,
+    /// The number of the life that runs, or 0. Nobody hears an answer for another one, and what
+    /// comes with it, such as a program, ends at once.
+    life: Mutex<u32>,
     /// Events that wait for it, their bytes, and how many it may have.
     messages: AtomicUsize,
     bytes: AtomicUsize,
@@ -91,7 +94,9 @@ pub enum Given {
 
 impl Post {
     pub fn answer(&self, life: u32, id: u64, given: Given) {
-        if self.shared.life.load(Relaxed) == life {
+        // Held until it is in the box: whoever ends that life then finds it there.
+        let runs = self.shared.life();
+        if *runs == life {
             let _ = self.mail.send(Mail::Answer { life, id, given });
         }
     }
@@ -105,13 +110,13 @@ impl Post {
         if tail.len() > self.shared.longest {
             return false;
         }
-        // It is about to end, and forgets all that it was told before that.
-        if self.shared.behind.load(Relaxed) {
-            return true;
-        }
         let Ok(message) = api::pack(event, tail) else { return false };
         if message.len() > self.shared.longest {
             return false;
+        }
+        // It is about to end, and forgets all that it was told before that.
+        if self.shared.behind.load(Relaxed) {
+            return true;
         }
         let wish = match event {
             Event::Person { id, .. } => Some(Wish::Person(*id)),
@@ -123,7 +128,6 @@ impl Post {
         let bytes = shared.bytes.fetch_add(message.len(), Relaxed) + message.len();
         if messages > MESSAGES || bytes > shared.most {
             shared.behind.store(true, Relaxed);
-            shared.stop.store(true, Relaxed);
         }
         let _ = self.mail.send(Mail::Event { message, wish });
         true
@@ -134,6 +138,29 @@ impl Shared {
     /// For so many bytes of events that wait, and in one of them.
     pub fn new(most: usize, longest: usize) -> Shared {
         Shared { most: most.max(longest), longest, ..Shared::default() }
+    }
+
+    /// Whether it is to stop in the middle of its work.
+    pub fn stops(&self) -> bool {
+        self.gone.load(Relaxed) || self.behind.load(Relaxed)
+    }
+
+    fn life(&self) -> MutexGuard<'_, u32> {
+        self.life.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// From here on only what is for this life counts.
+    pub fn lives(&self, number: u32) {
+        *self.life() = number;
+    }
+
+    pub fn is_life(&self, number: u32) -> bool {
+        *self.life() == number
+    }
+
+    /// What somebody did for it since then counts as its work.
+    pub fn counts(&self, began: Instant) {
+        self.cost.fetch_add(began.elapsed().min(COUNTS).as_nanos() as u64, Relaxed);
     }
 
     /// Whether far less waits than would end it.

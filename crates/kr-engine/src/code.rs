@@ -9,7 +9,6 @@ use crate::api::{
 use crate::contained::contained;
 use crate::life::asked;
 use crate::{Level, Limits, Wrong, wasm};
-use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 /// A plugin that is linked into `kr`, for a build that has no modules. Nothing limits its work or
@@ -73,7 +72,7 @@ impl Code {
     /// plugin runs on this computer, and gives what it wants first.
     pub fn starts(&self, start: &Start, limits: &Limits) -> Result<Vec<Want>, Wrong> {
         let message = api::pack(start, &[]).map_err(|why| Wrong::Broke(why.to_string()))?;
-        let left = Machine::new(self, limits)?.start(&message, &AtomicBool::new(false))?;
+        let left = Machine::new(self, limits)?.start(&message, &|| false)?;
         left.sent.iter().map(|sent| Ok(asked(sent)?.1)).collect()
     }
 
@@ -98,6 +97,9 @@ impl Code {
         }
     }
 }
+
+/// Asked while it works: whether it is to stop.
+pub type Stops<'a> = &'a dyn Fn() -> bool;
 
 /// What a call left behind.
 pub struct Left {
@@ -143,16 +145,16 @@ impl Machine {
     }
 
     /// Its first message.
-    pub fn start(&mut self, message: &[u8], stop: &AtomicBool) -> Result<Left, Wrong> {
+    pub fn start(&mut self, message: &[u8], stops: Stops) -> Result<Left, Wrong> {
         match self {
-            Machine::Module(module) => module.start(message, stop),
+            Machine::Module(module) => module.start(message, stops),
             Machine::Native(native) => native.timed(|native| native.start(message)),
         }
     }
 
-    pub fn handle(&mut self, message: &[u8], stop: &AtomicBool) -> Result<Left, Wrong> {
+    pub fn handle(&mut self, message: &[u8], stops: Stops) -> Result<Left, Wrong> {
         match self {
-            Machine::Module(module) => module.handle(message, stop),
+            Machine::Module(module) => module.handle(message, stops),
             Machine::Native(native) => native.timed(|native| native.handle(message)),
         }
     }

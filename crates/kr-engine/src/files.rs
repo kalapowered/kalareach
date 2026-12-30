@@ -10,7 +10,7 @@ use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The most that one request reads. A line of a transcript can have a picture in it.
 const MOST: u64 = 64 << 20;
@@ -98,14 +98,41 @@ impl May {
     }
 }
 
+/// Whether a folder is this one or in it, whatever name it goes by.
+pub fn is_in(folder: &Path, top: &Path) -> io::Result<bool> {
+    let folder = folder.canonicalize()?;
+    let Ok(top) = top.canonicalize() else { return Ok(false) };
+    Ok(folder.ancestors().any(|above| same(above, &top)))
+}
+
+/// Capitals can differ in the name of the same folder.
+#[cfg(unix)]
+fn same(one: &Path, other: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let which = |path: &Path| std::fs::metadata(path).map(|about| (about.dev(), about.ino())).ok();
+    one == other || which(one).is_some_and(|one| Some(one) == which(other))
+}
+
+/// The system gave both of them their real name.
+#[cfg(windows)]
+fn same(one: &Path, other: &Path) -> bool {
+    one == other
+}
+
 /// Opens an ordinary file. Anything else could block or never end.
-fn open(path: &Path) -> io::Result<(File, Metadata)> {
+pub fn open(path: &Path) -> io::Result<(File, Metadata)> {
+    let isnt = || io::Error::other("it isn't a file");
     if !std::fs::metadata(path)?.is_file() {
-        return Err(io::Error::other("it isn't a file"));
+        return Err(isnt());
     }
-    let file = File::open(path)?;
+    let mut how = File::options();
+    how.read(true);
+    // Something else can have its name by now, and a pipe would wait for somebody who writes.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut how, libc::O_NONBLOCK);
+    let file = how.open(path)?;
     let about = file.metadata()?;
-    Ok((file, about))
+    if about.is_file() { Ok((file, about)) } else { Err(isnt()) }
 }
 
 /// A part of a file, and how long the whole is.
@@ -128,11 +155,14 @@ pub fn length(path: &Path, from: u64, most: u64) -> u64 {
 }
 
 /// Where the line begins that is so many before the one that holds the byte at `at`.
-pub fn line_before(path: &Path, at: u64, lines: u32) -> io::Result<u64> {
+pub fn line_before(path: &Path, at: u64, lines: u32, until: Instant) -> io::Result<u64> {
     let (mut file, about) = open(path)?;
     let mut chunk = vec![0; 64 * 1024];
     let (mut end, mut left) = (at.min(about.len()), u64::from(lines) + 1);
     while end > 0 {
+        if Instant::now() > until {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let start = end.saturating_sub(chunk.len() as u64);
         let part = &mut chunk[..(end - start) as usize];
         file.seek(SeekFrom::Start(start))?;
@@ -177,13 +207,16 @@ pub fn look(path: &Path) -> io::Result<Reply> {
     }
 }
 
-pub fn list(path: &Path) -> io::Result<Reply> {
+pub fn list(path: &Path, elsewhere: fn(&Path) -> bool) -> io::Result<Reply> {
     let mut files = Vec::new();
     let folder = simple(&path.canonicalize()?);
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
         let mut path = folder.join(entry.file_name());
         if entry.file_type()?.is_symlink() {
+            if elsewhere(&path) {
+                continue;
+            }
             path = path.canonicalize().map_or(path, |real| simple(&real));
         }
         // One that has gone meanwhile, or a link to nothing.

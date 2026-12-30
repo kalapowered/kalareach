@@ -22,6 +22,10 @@ const LONG: &str = "sleep 300 & echo $!; wait";
 const LONG: &str = "$p = Start-Process ping -ArgumentList '-n 300 127.0.0.1' -WindowStyle Hidden \
                     -PassThru; $p.Id; Wait-Process $p.Id";
 
+/// Leaves something behind that nobody can end with it, and that prints on for 20 seconds.
+const LEAVES: &str = "perl -MPOSIX -e 'POSIX::setsid(); $| = 1; for (1 .. 400) { print \"x\"; \
+                      select(undef, undef, undef, 0.05) }' & sleep 1; echo done";
+
 /// Leaves a file behind in its folder.
 #[cfg(unix)]
 const MARKS: &str = "touch started";
@@ -38,7 +42,7 @@ fn shell(plugin: &str) -> Plugin {
         may.run = Some(Program {
             path: path.into(),
             before: before.iter().map(Into::into).collect(),
-            lines: vec![vec![SHORT.into()], vec![LONG.into()], vec![MARKS.into()]],
+            lines: [SHORT, LONG, LEAVES, MARKS].map(|line| vec![line.into()]).to_vec(),
         });
         may.elsewhere = |path| {
             // A disk that hardly answers any more.
@@ -86,6 +90,52 @@ fn a_program_ends_with_its_plugin() {
     assert!(runs(pid.trim().parse().unwrap()));
     plugin.fault("panic", &[]);
     gone(&pid);
+}
+
+/// What it writes there could be settings of its program, which then does more for it than the lines
+/// that it may start.
+#[test]
+fn a_program_isnt_started_where_its_plugin_can_write() {
+    let plugin = shell("own-folder");
+    assert!(matches!(plugin.get(Want::Write { name: "a".into() }, b"").0, Reply::Done));
+    let own = plugin.folder.join("own");
+    let mut folders = vec![own.clone()];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&own, plugin.theirs("link")).unwrap();
+        folders.push(plugin.theirs("link").into());
+    }
+    if cfg!(any(windows, target_os = "macos")) {
+        folders.push(own.with_file_name("OWN"));
+    }
+    for folder in folders {
+        let folder = folder.to_str().unwrap().to_owned();
+        let run = Run { args: vec![MARKS.into()], folder: folder.clone(), ..Run::default() };
+        assert_eq!(failed(&plugin.get(Want::Run(run), &[]).0), Error::NotAllowed, "{folder}");
+    }
+    assert!(!own.join("started").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_is_over_also_if_it_leaves_something_behind_that_goes_on() {
+    let plugin = shell("leaves");
+    let run = || {
+        let run = Run { args: vec![LEAVES.into()], folder: plugin.theirs(""), ..Run::default() };
+        stream(&plugin.get(Want::Run(run), &[]).0)
+    };
+    let since = Instant::now();
+    let (text, exit) = all(&plugin, run());
+    assert!(text.contains("done") && exit == Some(0), "{text:?} {exit:?}");
+    // And if it is only asked what is there now.
+    let of = run();
+    while let (Reply::Piece(piece), _) =
+        plugin.get(Want::Next { of, most: 100, lines: false, now: true }, &[])
+        && !piece.over
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(since.elapsed() < Duration::from_secs(18), "{:?}", since.elapsed());
 }
 
 #[test]

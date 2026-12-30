@@ -11,7 +11,8 @@
 //! - `life.rs`: what it has open from one start to the next.
 //! - `mail.rs`: what it is told, and answers.
 //! - `files.rs`, `processes.rs`, `http.rs`: what it can ask for that needs nothing of a session.
-//! - `streams.rs`: what goes on, from all of these, and `waiting.rs`: what of it wasn't taken yet.
+//! - `streams.rs`: what goes on, from all of these, `grows.rs`: a file that grows, and `waiting.rs`:
+//!   what of it wasn't taken yet.
 //!
 //! What needs the screen, the keyboard, a phone or the terminal goes to the [`Host`].
 
@@ -19,6 +20,7 @@ mod code;
 mod contained;
 mod cut;
 mod files;
+mod grows;
 mod http;
 mod instance;
 mod life;

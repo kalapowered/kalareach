@@ -36,15 +36,13 @@ pub use awake::{Awake, keep_awake, on_battery_now};
 pub use env::environment;
 pub use folders::{aside, ask_for_folders, why_no_folder};
 #[cfg(target_os = "linux")]
-pub use linux::{
-    exe, front_rests, listening, local_ports, name_process, new_groups, parents, variable,
-};
+pub use linux::{exe, front_rests, listeners, name_process, new_groups, parents, variable};
 #[cfg(target_os = "macos")]
 pub use mac::{exe, in_front, listeners, name_window, rename, variable, window_name};
 pub use names::{
     meant as program_meant, name as program_name, own_args, plain as plain_name, shows_another,
 };
-pub use ports::{below, of as ports_of, of_all as ports_of_all};
+pub use ports::{answers_at, below, local as local_ports, of_all as ports_of_all};
 #[cfg(windows)]
 pub use service::replace_main;
 #[cfg(target_os = "linux")]
@@ -246,12 +244,6 @@ pub fn windows_coming_back() -> bool {
 /// opened for writing, and a shared one only on what was opened for reading.
 pub fn lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::options().create(true).truncate(false).read(true).write(true).open(path)
-}
-
-/// The TCP ports where somebody listens for this computer's own programs.
-#[cfg(not(target_os = "linux"))]
-pub fn local_ports() -> std::collections::BTreeSet<u16> {
-    listeners().into_iter().filter(|&(_, local, _)| local).map(|(.., port)| port).collect()
 }
 
 /// Changes with every start of the computer.

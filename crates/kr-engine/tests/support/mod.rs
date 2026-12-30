@@ -9,6 +9,7 @@ use kr_engine::api::{
     self, Error, Event, Hook, Host as HostInfo, On, Os, Piece, Reply, Role, Start, Want,
 };
 use kr_engine::{Asked, Code, Down, Host, Instance, Level, Limits, Local, May};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -344,8 +345,12 @@ pub fn runtime() -> tokio::runtime::Handle {
     RUNS.get_or_init(|| tokio::runtime::Runtime::new().unwrap()).handle().clone()
 }
 
-/// A client for this computer.
+/// A client for this computer, for a program that serves these ports.
 pub fn local(serves: impl Fn(u16) -> bool + Send + Sync + 'static) -> Local {
+    local_at(move |at| serves(at.port()))
+}
+
+pub fn local_at(serves: impl Fn(SocketAddr) -> bool + Send + Sync + 'static) -> Local {
     // It is never used, but no client can be made without one.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();

@@ -8,16 +8,16 @@
 
 use crate::api::{Error, Piece};
 use crate::files::{Failed, failed};
+use crate::grows::Grows;
 use crate::life::Lasts;
 use crate::mail::Asked;
 use crate::processes::Running;
 use crate::waiting::Waiting;
-use std::fs::{File, Metadata};
-use std::future::pending;
-use std::io::{self, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::future::{pending, poll_fn};
+use std::pin::{Pin, pin};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime};
+use std::task::Poll;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, timeout};
@@ -26,10 +26,10 @@ use tokio::time::{sleep, timeout};
 const MOST: usize = 16 << 20;
 /// What is read from a program or a connection in one go.
 const CHUNK: usize = 64 * 1024;
-/// Nothing is looked at more often.
-const OFTEN: Duration = Duration::from_millis(20);
 /// What has come already is there in this time.
 const NOW: Duration = Duration::from_millis(10);
+/// All of it that is taken together: a program that never ends a line could go on for ever.
+const ALL: Duration = Duration::from_millis(250);
 /// While nothing can be sent, it looks so often whether it is still wanted.
 const LOOKS: Duration = Duration::from_millis(100);
 /// What was sent before a stream was closed is given this long to arrive.
@@ -97,17 +97,18 @@ impl Stream {
     /// when this is dropped.
     pub(crate) async fn ready(&self, most: usize, lines: bool, now: bool) {
         let mut source = self.source.lock().await;
+        let began = Instant::now();
         while !lock(&self.waiting).enough(lines) {
             let came = source.more(&self.waiting, most.clamp(CHUNK, MOST), now).await;
-            if now && !came {
+            if now && (!came || began.elapsed() > ALL) {
                 return;
             }
         }
     }
 
     /// What has come, at most so many bytes, or whole lines: then a line that is longer than that
-    /// comes alone.
-    pub(crate) fn take(&self, most: usize, lines: bool) -> (Piece, Vec<u8>) {
+    /// comes alone. Fails if the stream broke and all that came before is taken.
+    pub(crate) fn take(&self, most: usize, lines: bool) -> Result<(Piece, Vec<u8>), Failed> {
         lock(&self.waiting).take(most, lines)
     }
 
@@ -127,54 +128,69 @@ async fn write(
     mut queue: mpsc::UnboundedReceiver<Told>,
     closed: oneshot::Receiver<()>,
 ) {
-    let all = async {
-        while let Some((bytes, asked, lasts)) = queue.recv().await {
-            match send(&mut to, &bytes, &lasts).await {
-                Ok(()) => asked.done(),
-                Err((error, words)) => {
-                    let broken = error != Error::NotSent;
-                    asked.failed(error, words);
-                    if broken {
-                        return;
-                    }
-                }
-            }
-        }
-    };
-    let late = async {
+    let mut late = pin!(async {
         let _ = closed.await;
         sleep(LAST).await;
-    };
-    tokio::select! {
-        () = all => {}
-        () = late => {}
+    });
+    while let Some((bytes, asked, lasts)) = queue.recv().await {
+        let mut sent = 0;
+        let done = tokio::select! {
+            biased;
+            done = send(&mut to, &bytes, &lasts, &mut sent) => done,
+            () = &mut late => Err((Error::Gone, "the stream is closed".into())),
+        };
+        match done {
+            Ok(()) => asked.done(),
+            Err((error, words)) if sent == 0 => {
+                let over = error == Error::NotSent;
+                asked.failed(error, words);
+                if !over {
+                    return;
+                }
+            }
+            // The other side may have done something with what it has.
+            Err((_, words)) => {
+                return asked
+                    .failed(Error::Unsure, format!("perhaps only a part of it arrived: {words}"));
+            }
+        }
     }
 }
 
-/// Sends all of it. While the other side takes nothing, it looks whether what this is for still
-/// lasts. Once a byte has gone, the rest has to follow.
-async fn send(to: &mut Writes, bytes: &[u8], lasts: &Lasts) -> Result<(), Failed> {
-    let mut sent = 0;
-    while sent < bytes.len() {
-        let some = if sent > 0 {
-            to.write(&bytes[sent..]).await
-        } else if lasts() {
-            match timeout(LOOKS, to.write(bytes)).await {
-                Ok(some) => some,
+/// Sends all of it, and counts what has gone. Until the first byte has gone it asks whether what
+/// this is for still lasts, before each time that it tries and also while the other side takes
+/// nothing. After that the rest has to follow.
+async fn send(
+    to: &mut Writes,
+    bytes: &[u8],
+    lasts: &Lasts,
+    sent: &mut usize,
+) -> Result<(), Failed> {
+    while *sent < bytes.len() {
+        let some = if *sent > 0 {
+            to.write(&bytes[*sent..]).await
+        } else {
+            let first = poll_fn(|cx| match lasts() {
+                true => Pin::new(&mut *to).poll_write(cx, bytes).map(Some),
+                false => Poll::Ready(None),
+            });
+            match timeout(LOOKS, first).await {
+                Ok(Some(some)) => some,
+                Ok(None) => return Err((Error::NotSent, OVER.into())),
                 Err(_) => continue,
             }
-        } else {
-            return Err((Error::NotSent, OVER.into()));
         };
         match some {
-            Ok(some @ 1..) => sent += some,
-            Ok(_) if sent == 0 => return Err((Error::Gone, "the other side is closed".into())),
-            Err(why) if sent == 0 => return Err(failed(&why)),
-            Ok(_) | Err(_) => return Err((Error::Unsure, "only a part of it was sent".into())),
+            Ok(some @ 1..) => *sent += some,
+            Ok(_) => return Err((Error::Gone, "the other side is closed".into())),
+            Err(why) => return Err(failed(&why)),
         }
     }
-    to.flush().await.map_err(|why| (Error::Unsure, why.to_string()))
+    to.flush().await.map_err(|why| failed(&why))
 }
+
+/// How a stream ended: the exit code, if anybody knows one, or what broke it.
+type End = Result<Option<i32>, Failed>;
 
 impl Source {
     /// Waits for something and adds it to what waits. False: nothing had come yet, and it wanted
@@ -195,27 +211,30 @@ impl Source {
         };
         let mut waiting = lock(to);
         waiting.add(&chunk);
-        if let Some(exit) = ended {
-            waiting.end(exit);
+        match ended {
+            Some(Ok(exit)) => waiting.end(exit),
+            Some(Err(why)) => waiting.breaks(why),
+            None => {}
         }
         true
     }
 
-    /// The next bytes, or the end and perhaps an exit code.
-    async fn read(&mut self, chunk: &mut Vec<u8>) -> Option<Option<i32>> {
+    /// The next bytes, or the end.
+    async fn read(&mut self, chunk: &mut Vec<u8>) -> Option<End> {
         match self {
             Source::Reads(reads) => {
                 chunk.reserve(CHUNK);
                 let some = matches!(reads.read_buf(chunk).await, Ok(1..));
-                (!some).then_some(None)
+                (!some).then_some(Ok(None))
             }
-            Source::Running(running) => running.more(chunk).await,
+            Source::Running(running) => running.more(chunk).await.map(Ok),
             Source::Http(answer, _) => match answer.chunk().await {
                 Ok(Some(bytes)) => {
                     *chunk = bytes.into();
                     None
                 }
-                Ok(None) | Err(_) => Some(None),
+                Ok(None) => Some(Ok(None)),
+                Err(why) => Some(Err((Error::Gone, why.to_string()))),
             },
             Source::Grows(_) => pending().await,
         }
@@ -224,79 +243,4 @@ impl Source {
 
 fn lock(waiting: &Mutex<Waiting>) -> MutexGuard<'_, Waiting> {
     waiting.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// A file that something else adds to.
-pub(crate) struct Grows {
-    path: PathBuf,
-    from: u64,
-    every: Duration,
-    cut: Option<u32>,
-    /// When it was made. Another time means another file under this name.
-    made: Option<SystemTime>,
-}
-
-impl Grows {
-    pub fn new(path: PathBuf, from: u64, every: u32, cut: Option<u32>) -> Grows {
-        let every = Duration::from_millis(u64::from(every)).max(OFTEN);
-        Grows { path, from, every, cut, made: None }
-    }
-
-    async fn more(&mut self, to: &Mutex<Waiting>, most: usize, now: bool) -> bool {
-        loop {
-            let place = lock(to).end_place();
-            let (path, made) = (self.path.clone(), self.made);
-            let looked = tokio::task::spawn_blocking(move || grown(&path, made, place, most));
-            let grown = match looked.await {
-                Ok(grown) => grown.unwrap_or_default(), // it isn't there yet
-                // The runtime ends.
-                Err(_) => return pending().await,
-            };
-            self.made = grown.made.or(self.made);
-            match grown {
-                Grown { anew: false, bytes, .. } if bytes.is_empty() => {
-                    if now {
-                        return false;
-                    }
-                    sleep(self.every).await;
-                }
-                grown => {
-                    let mut waiting = lock(to);
-                    if grown.anew {
-                        waiting.anew();
-                    }
-                    waiting.add(&grown.bytes);
-                    return true;
-                }
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-struct Grown {
-    /// None: there is nothing new.
-    bytes: Vec<u8>,
-    made: Option<SystemTime>,
-    anew: bool,
-}
-
-fn grown(path: &Path, made: Option<SystemTime>, place: u64, most: usize) -> io::Result<Grown> {
-    let anew = |about: &Metadata| {
-        let now = about.created().ok();
-        about.len() < place || made.is_some() && now.is_some() && made != now
-    };
-    let about = std::fs::metadata(path)?;
-    if !about.is_file() || about.len() == place && !anew(&about) {
-        return Ok(Grown { made: about.created().ok(), ..Grown::default() });
-    }
-    let mut file = File::open(path)?;
-    // Another one can have taken its name just now.
-    let about = file.metadata()?;
-    let anew = anew(&about);
-    let from = if anew { 0 } else { place };
-    file.seek(SeekFrom::Start(from))?;
-    let mut bytes = Vec::with_capacity(about.len().saturating_sub(from).min(most as u64) as usize);
-    file.take(most as u64).read_to_end(&mut bytes)?;
-    Ok(Grown { bytes, made: about.created().ok(), anew })
 }

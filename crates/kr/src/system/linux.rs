@@ -2,9 +2,10 @@
 
 //! What only Linux does.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -57,54 +58,54 @@ pub fn parents() -> Vec<(u32, u32)> {
     processes().filter_map(|pid| Some((pid, kr_hold::parent(pid)?))).collect()
 }
 
-/// The TCP ports where somebody listens for this computer's own programs.
-pub fn local_ports() -> BTreeSet<u16> {
-    let tables = tcp_tables();
-    let lines = tables.iter().flat_map(|table| table.lines());
-    lines.filter(|line| is_local(line)).filter_map(listens).map(|(_, port)| port).collect()
-}
-
 fn tcp_tables() -> [String; 2] {
     // Without IPv6 the second one doesn't exist.
     ["/proc/net/tcp", "/proc/net/tcp6"].map(|table| fs::read_to_string(table).unwrap_or_default())
 }
 
-/// The address in a line of the kernel's table is the computer's own or stands for all. Its words
-/// are in the order of the processor.
-fn is_local(line: &str) -> bool {
-    let address = line.split_ascii_whitespace().nth(1).and_then(|field| field.split_once(':'));
-    let Some((address, _)) = address else { return false };
-    let mapped = "0000000000000000FFFF0000";
-    let address = address.strip_prefix(mapped).unwrap_or(address);
-    matches!(address, "0100007F" | "00000000000000000000000001000000")
-        || address.bytes().all(|digit| digit == b'0')
-}
-
-/// The TCP ports that the processes of `ours` listen on. Many containers have no `ss` to ask. What
-/// another person's process has open can't be read, so that has none.
-pub fn listening(ours: impl Fn(u32) -> bool) -> BTreeSet<u16> {
+/// Every TCP port that is listened on, with its address, and whether one of these processes does it.
+/// Many containers have no `ss` to ask. What another person's process has open can't be read, so that
+/// is never one of these.
+pub fn listeners(ours: impl Fn(u32) -> bool) -> Vec<(bool, IpAddr, u16)> {
     let tables = tcp_tables();
-    let ports: HashMap<&str, u16> =
-        tables.iter().flat_map(|table| table.lines()).filter_map(listens).collect();
-    if ports.is_empty() {
-        return BTreeSet::new();
+    let all: Vec<_> = tables.iter().flat_map(|table| table.lines()).filter_map(listens).collect();
+    if all.is_empty() {
+        return Vec::new();
     }
     let files = |pid| fs::read_dir(format!("/proc/{pid}/fd")).into_iter().flatten().flatten();
-    let port = |file: fs::DirEntry| {
+    let socket = |file: fs::DirEntry| {
         let file = fs::read_link(file.path()).ok()?;
-        let socket = file.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
-        ports.get(socket).copied()
+        Some(file.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?.to_owned())
     };
-    processes().filter(|pid| ours(*pid)).flat_map(files).filter_map(port).collect()
+    let theirs: HashSet<String> =
+        processes().filter(|pid| ours(*pid)).flat_map(files).filter_map(socket).collect();
+    all.into_iter().map(|(socket, at, port)| (theirs.contains(socket), at, port)).collect()
 }
 
-/// The socket and the port in a line of the kernel's table, if something listens there:
+/// The socket, the address and the port in a line of the kernel's table, if something listens there:
 /// "0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 48213 1 …"
-fn listens(line: &str) -> Option<(&str, u16)> {
+fn listens(line: &str) -> Option<(&str, IpAddr, u16)> {
     let fields: Vec<&str> = line.split_ascii_whitespace().collect();
-    let (_, port) = fields.get(1)?.split_once(':')?;
+    let (address, port) = fields.get(1)?.split_once(':')?;
     let listens = *fields.get(3)? == "0A";
-    listens.then_some((*fields.get(9)?, u16::from_str_radix(port, 16).ok()?))
+    let port = u16::from_str_radix(port, 16).ok()?;
+    listens.then_some((*fields.get(9)?, address_of(address)?, port))
+}
+
+/// The table has an address as words of 32 bits, each in the order of the processor.
+fn address_of(words: &str) -> Option<IpAddr> {
+    let word = |at: usize| {
+        u32::from_str_radix(words.get(at * 8..at * 8 + 8)?, 16).ok().map(u32::to_ne_bytes)
+    };
+    if words.len() == 8 {
+        return Some(Ipv4Addr::from(word(0)?).into());
+    }
+    let mut all = [0; 16];
+    for (at, part) in all.chunks_mut(4).enumerate() {
+        part.copy_from_slice(&word(at)?);
+    }
+    // One over IPv4 can stand there as "::ffff:127.0.0.1".
+    Some(IpAddr::from(all).to_canonical())
 }
 
 /// It has started no process that still runs. Anybody may look, also at another person's.
@@ -276,14 +277,18 @@ fn host_name() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_local, listening, listens, missing, parents};
-    use std::net::{TcpListener, TcpStream};
+    use super::{listeners, listens, missing, parents};
+    use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
 
     #[test]
     fn finds_what_listens_and_who_started_it() {
         let us = std::process::id();
         assert!(parents().contains(&(us, std::os::unix::process::parent_id())));
-        let ours = || listening(|pid| pid == us);
+        let of = |ours: &dyn Fn(u32) -> bool| -> Vec<u16> {
+            let all = listeners(ours).into_iter();
+            all.filter(|(theirs, ..)| *theirs).map(|(.., port)| port).collect()
+        };
+        let ours = || of(&|pid| pid == us);
         // A program that another test starts has a copy of the socket until it runs.
         let soon = |so: &dyn Fn() -> bool| {
             (0..100).any(|_| {
@@ -301,7 +306,7 @@ mod tests {
             };
             let port = socket.local_addr().expect("an address").port();
             assert!(ours().contains(&port), "{address}");
-            let theirs = || listening(|pid| pid != us);
+            let theirs = || of(&|pid| pid != us);
             assert!(soon(&|| !theirs().contains(&port)), "{address} is not theirs");
             drop(socket);
             assert!(!ours().contains(&port), "{address} is closed");
@@ -320,13 +325,18 @@ mod tests {
         let rest =
             "00000000:00000000 00:00000000 00000000  1000        0 48213 1 0000 100 0 0 10 0";
         let mapped = "0000000000000000FFFF00000100007F:1F90 00000000000000000000000000000000:0000";
-        for addresses in ["0100007F:1F90 00000000:0000", "00000000:1F90 00000000:0000", mapped] {
+        let own = "00000000000000000000000001000000:1F90 00000000000000000000000000000000:0000";
+        for (addresses, address) in [
+            ("0100007F:1F90 00000000:0000", IpAddr::from(Ipv4Addr::LOCALHOST)),
+            ("00000000:1F90 00000000:0000", Ipv4Addr::UNSPECIFIED.into()),
+            ("0501A8C0:1F90 00000000:0000", Ipv4Addr::new(192, 168, 1, 5).into()),
+            (mapped, Ipv4Addr::LOCALHOST.into()),
+            (own, std::net::Ipv6Addr::LOCALHOST.into()),
+        ] {
             let line = |state: &str| format!("   0: {addresses} {state} {rest}");
-            assert_eq!(listens(&line("0A")), Some(("48213", 8080)));
+            assert_eq!(listens(&line("0A")), Some(("48213", address, 8080)));
             assert_eq!(listens(&line("01")), None);
-            assert!(is_local(&line("0A")));
         }
-        assert!(!is_local(&format!("   0: 0501A8C0:1F90 00000000:0000 0A {rest}")), "192.168.1.5");
     }
 
     #[test]

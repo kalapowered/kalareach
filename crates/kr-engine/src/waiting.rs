@@ -4,6 +4,7 @@
 
 use crate::api::Piece;
 use crate::cut;
+use crate::files::Failed;
 
 /// A line whose strings are cut can be this long before that. A longer one is passed over, so that
 /// one line can't fill the memory.
@@ -24,6 +25,8 @@ pub struct Waiting {
     again: bool,
     over: bool,
     exit: Option<i32>,
+    /// Why nothing more comes, where that isn't its end.
+    broken: Option<Failed>,
     /// Strings in a line of JSON are cut here.
     cut: Option<usize>,
     /// The longest line that a plugin gets.
@@ -40,6 +43,7 @@ impl Waiting {
             again: false,
             over: false,
             exit: None,
+            broken: None,
             cut: cut.map(|cut| cut as usize),
             longest: LONGEST,
         }
@@ -47,8 +51,11 @@ impl Waiting {
 
     /// Whether there is something to take.
     pub fn enough(&self, lines: bool) -> bool {
-        let needs = if lines { self.without } else { 0 };
-        self.over || self.again || self.bytes.len() > needs
+        self.over || self.broken.is_some() || self.has(lines)
+    }
+
+    fn has(&self, lines: bool) -> bool {
+        self.again || self.bytes.len() > if lines { self.without } else { 0 }
     }
 
     /// The place behind the last byte.
@@ -65,6 +72,11 @@ impl Waiting {
     /// Nothing more comes.
     pub fn end(&mut self, exit: Option<i32>) {
         (self.over, self.exit) = (true, exit);
+    }
+
+    /// Nothing more comes, and nobody knows what is missing.
+    pub fn breaks(&mut self, why: Failed) {
+        self.broken = Some(why);
     }
 
     pub fn add(&mut self, mut bytes: &[u8]) {
@@ -100,8 +112,12 @@ impl Waiting {
         self.without = line.unwrap_or(self.bytes.len());
     }
 
-    /// At most so many bytes, or whole lines, of which the first may be longer than that.
-    pub fn take(&mut self, most: usize, lines: bool) -> (Piece, Vec<u8>) {
+    /// At most so many bytes, or whole lines, of which the first may be longer than that. Once all
+    /// that was whole is taken, a stream that broke fails.
+    pub fn take(&mut self, most: usize, lines: bool) -> Result<(Piece, Vec<u8>), Failed> {
+        if let Some(why) = self.broken.as_ref().filter(|_| !self.has(lines)) {
+            return Err(why.clone());
+        }
         let mut piece = Piece { again: self.again, ..Piece::default() };
         self.again = false;
         let mut bytes = Vec::new();
@@ -116,7 +132,7 @@ impl Waiting {
         self.drop_first(taken);
         piece.over = self.over && self.bytes.is_empty();
         piece.exit = self.exit.filter(|_| piece.over);
-        (piece, bytes)
+        Ok((piece, bytes))
     }
 
     /// Puts whole lines into `to`, and says how many bytes of what waits they were. They stand
@@ -163,9 +179,9 @@ mod tests {
         for part in ["ab\n0123456", "78901234567890\ncd", "ef\n"] {
             waiting.add(part.as_bytes());
         }
-        let (piece, lines) = waiting.take(100, true);
+        let (piece, lines) = waiting.take(100, true).unwrap();
         assert_eq!((piece.at, lines), (0, b"ab\n".to_vec()));
-        let (piece, lines) = waiting.take(100, true);
+        let (piece, lines) = waiting.take(100, true).unwrap();
         assert_eq!((piece.at, lines), (3 + 22, b"cdef\n".to_vec()));
         assert!(!waiting.enough(true));
     }
@@ -174,9 +190,9 @@ mod tests {
     fn many_short_lines_come_in_parts() {
         let mut waiting = Waiting::new(0, Some(100));
         waiting.add(&b"0\n".repeat(LINES + 5));
-        let (piece, lines) = waiting.take(1 << 20, true);
+        let (piece, lines) = waiting.take(1 << 20, true).unwrap();
         assert_eq!((piece.starts.len(), lines.len()), (LINES, LINES * 2));
-        let (piece, _) = waiting.take(1 << 20, true);
+        let (piece, _) = waiting.take(1 << 20, true).unwrap();
         assert_eq!((piece.at, piece.starts.len()), (LINES as u64 * 2, 5));
     }
 }

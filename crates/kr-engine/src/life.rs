@@ -6,11 +6,12 @@
 use crate::api::{self, Error, Event, Http, On, Reply, Request, Want};
 use crate::code::{Code, Left, Machine};
 use crate::files::{self, Failed, May, failed};
+use crate::grows::Grows;
 use crate::http;
 use crate::instance::{Host, Keeper};
 use crate::mail::{Asked, Given, Shared, Wish};
 use crate::processes;
-use crate::streams::{Grows, Source, Stream};
+use crate::streams::{Source, Stream};
 use crate::{Limits, Wrong};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -19,15 +20,15 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{AbortHandle, spawn_blocking};
-use tokio::time::{sleep, timeout};
+use tokio::time::{sleep, timeout, timeout_at};
 
 /// A disk that doesn't answer in this time is one that went away.
 const DISK: Duration = Duration::from_secs(10);
 /// Looks at the disk, and requests over HTTP, that a plugin has at the same time.
 const AT_ONCE: usize = 16;
 const MANY: &str = "too many streams are open";
-/// A look at the disk that takes longer counts as this much work.
-const COUNTS: Duration = Duration::from_millis(200);
+/// An answer can have this much on top of its bytes: a list, headers, the places of lines.
+const BESIDE: usize = 256 * 1024;
 
 pub struct Life {
     pub machine: Machine,
@@ -72,6 +73,11 @@ enum What {
     Task(AbortHandle),
     /// The same, and it opens a stream.
     Opens(AbortHandle),
+    /// The same, and it starts a program, as long as this is here.
+    Runs {
+        task: AbortHandle,
+        _waits: Arc<()>,
+    },
     /// The same, and nobody else waits for it.
     Sleep(AbortHandle),
     Next(Takes, AbortHandle),
@@ -106,16 +112,18 @@ impl Next {
 
 impl Drop for Life {
     fn drop(&mut self) {
-        self.open.values().for_each(|open| open.what.give_up());
+        self.open.drain().for_each(|(_, open)| open.what.give_up());
     }
 }
 
 impl What {
     fn give_up(&self) {
         match self {
-            What::Task(task) | What::Opens(task) | What::Sleep(task) | What::Next(_, task) => {
-                task.abort();
-            }
+            What::Task(task)
+            | What::Opens(task)
+            | What::Runs { task, .. }
+            | What::Sleep(task)
+            | What::Next(_, task) => task.abort(),
             What::Sent | What::Host => {}
         }
     }
@@ -146,7 +154,7 @@ impl Life {
 
     /// It has asked for so much that few more events would end it.
     pub fn is_busy(&self, limits: &Limits) -> bool {
-        self.open.len() >= limits.open / 2 || self.bytes() >= limits.waiting / 2
+        self.open.len() >= limits.open.div_ceil(2) || self.bytes() >= limits.waiting.div_ceil(2)
     }
 
     /// The bytes that came with what is open.
@@ -183,10 +191,6 @@ impl Life {
             return Ok(None);
         }
         let (reply, tail, room) = match given {
-            Given::Reply(_, tail, _) if tail.len() > keeper.limits.message() => {
-                let words = "the answer is too long".to_owned();
-                (Reply::Failed { error: Error::TooLarge, words }, Vec::new(), None)
-            }
             Given::Reply(reply, tail, room) => (reply, tail, room),
             // One of the host's: ours were counted before they were opened.
             Given::Stream(..)
@@ -204,12 +208,20 @@ impl Life {
             Given::Ready(stream) => {
                 let What::Next(takes, _) = open.what else { return Ok(None) };
                 let Some(stream) = stream.upgrade() else { return Ok(None) };
-                let (piece, bytes) = stream.take(takes.most, takes.lines);
-                (Reply::Piece(piece), bytes, None)
+                match stream.take(takes.most, takes.lines) {
+                    Ok((piece, bytes)) => (Reply::Piece(piece), bytes, None),
+                    Err((error, words)) => (Reply::Failed { error, words }, Vec::new(), None),
+                }
             }
         };
         self.open.remove(&id);
+        let long = tail.len() > keeper.limits.message();
         let next = Next::pack(&Event::Reply { to: id, reply }, &tail)?;
+        if long || next.message.len() > keeper.limits.message() + BESIDE {
+            let words = "the answer is too long".to_owned();
+            let reply = Reply::Failed { error: Error::TooLarge, words };
+            return Next::pack(&Event::Reply { to: id, reply }, &[]).map(Some);
+        }
         Ok(Some(Next { room, ..next }))
     }
 
@@ -275,7 +287,7 @@ impl Life {
             },
             Want::Tell { to, on } => {
                 match self.streams.get(&to) {
-                    Some(stream) => stream.tell(tail, asked, lasts(keeper, on)),
+                    Some(stream) => stream.tell(tail, asked, self.lasts(keeper, on)),
                     None => asked.failed(Error::Gone, "the stream is closed"),
                 }
                 What::Sent
@@ -304,22 +316,23 @@ impl Life {
                         Ok((path, length))
                     };
                     let (path, length) = disk(&shared, turn.clone(), length).await?;
-                    let room = all.take(length).await;
+                    let room = all.take(length).await?;
                     // What it has grown by since comes the next time.
                     let read = move || files::read(&path, from, length).map_err(|why| failed(&why));
                     let (bytes, reply) = disk(&shared, turn, read).await?;
-                    Ok(Given::Reply(reply, bytes, room))
+                    Ok(Given::Reply(reply, bytes, Some(room)))
                 }))
             }
             Want::LineBefore { path, at, lines } => self.quick_look(keeper, asked, move || {
-                let at = files::line_before(&may.read(&path)?, at, lines);
+                let until = Instant::now() + DISK;
+                let at = files::line_before(&may.read(&path)?, at, lines, until);
                 Ok(Reply::Place { at: at.map_err(|why| failed(&why))? })
             }),
             Want::Look { path } => self.quick_look(keeper, asked, move || {
                 files::look(&may.read(&path)?).map_err(|why| failed(&why))
             }),
             Want::List { path } => self.quick_look(keeper, asked, move || {
-                files::list(&may.read(&path)?).map_err(|why| failed(&why))
+                files::list(&may.read(&path)?, may.elsewhere).map_err(|why| failed(&why))
             }),
             Want::Follow { .. } | Want::Run(_) | Want::HttpStream(_)
                 if self.streams() >= keeper.limits.streams =>
@@ -351,34 +364,41 @@ impl Life {
                 What::Sent
             }
             Want::Run(run) => {
-                let shared = keeper.post.shared.clone();
-                What::Opens(self.look(keeper, asked, async move |turn| {
-                    // A look at the disk can end long after nobody waits for it any more.
-                    let waits = Arc::new(());
-                    let still = Arc::downgrade(&waits);
-                    let still = move || still.strong_count() > 0;
-                    let start = move || processes::start(&may, &run, tail, still);
+                let (shared, all) = (keeper.post.shared.clone(), self.room.clone());
+                // A look at the disk can end long after nobody waits for it any more. One of these
+                // goes when the plugin gives it up, and the other when its time is over.
+                let waits = Arc::new(());
+                let ours = waits.clone();
+                let task = self.look(keeper, asked, async move |turn| {
+                    let still = Arc::downgrade(&ours);
+                    let still = move || still.strong_count() == 2;
+                    // The program can take its time to read it.
+                    let room = all.take(tail.len() as u64).await?;
+                    let start = move || processes::start(&may, &run, (tail, room), still);
                     let stream = disk(&shared, turn, start).await?;
-                    drop(waits);
+                    drop(ours);
                     Ok(Given::Stream(Arc::new(stream), 0))
-                }))
+                });
+                What::Runs { task, _waits: waits }
             }
             Want::Http(http) => {
                 let (all, most) = (self.room.clone(), keeper.limits.message());
-                let lasts = lasts(keeper, http.on.clone());
+                let shared = keeper.post.shared.clone();
+                let lasts = self.lasts(keeper, http.on.clone());
                 What::Task(self.http(keeper, asked, http::within(&http), async move |until| {
                     let cut = http.cut;
-                    let answer = local(&may, http, tail, lasts, until).await?;
+                    let answer = local(&may, &shared, (http, tail), lasts, until).await?;
                     let (status, headers) = (answer.status().as_u16(), http::headers(&answer));
                     let (body, room) = http::body(answer, until, cut, most, &all).await?;
-                    Ok(Given::Reply(Reply::Http { status, headers }, body, room))
+                    Ok(Given::Reply(Reply::Http { status, headers }, body, Some(room)))
                 }))
             }
             Want::HttpStream(http) => {
-                let lasts = lasts(keeper, http.on.clone());
+                let shared = keeper.post.shared.clone();
+                let lasts = self.lasts(keeper, http.on.clone());
                 What::Opens(self.http(keeper, asked, http::within(&http), async move |until| {
                     let cut = http.cut;
-                    let answer = local(&may, http, tail, lasts, until).await?;
+                    let answer = local(&may, &shared, (http, tail), lasts, until).await?;
                     let status = answer.status().as_u16();
                     let stream = Stream::of(Source::Http(answer, cut), None);
                     Ok(Given::Stream(Arc::new(stream), status))
@@ -410,8 +430,15 @@ impl Life {
 
     /// Streams that are open or about to be.
     fn streams(&self) -> usize {
-        let opens = self.open.values().filter(|open| matches!(open.what, What::Opens(_)));
-        self.streams.len() + opens.count()
+        let opens = |open: &&Open| matches!(open.what, What::Opens(_) | What::Runs { .. });
+        self.streams.len() + self.open.values().filter(opens).count()
+    }
+
+    /// Whether what something is for still goes on. What an earlier life left behind doesn't: the
+    /// next one may send the same again.
+    fn lasts(&self, keeper: &Keeper, on: On) -> Lasts {
+        let (host, shared, life) = (keeper.host.clone(), keeper.post.shared.clone(), self.number);
+        Box::new(move || shared.is_life(life) && (on == On::Nobody || host.lasts(&on)))
     }
 
     fn next(&self, keeper: &Keeper, id: u64, stream: &Arc<Stream>, takes: Takes) -> What {
@@ -474,13 +501,14 @@ fn limited<Works: Future<Output = Result<Given, Failed>> + Send + 'static>(
     (most, error): (Duration, Error),
     work: impl FnOnce(Turn) -> Works + Send + 'static,
 ) -> AbortHandle {
+    let until = tokio::time::Instant::now() + most;
     let mut turn = Box::pin(turns.clone().acquire_owned());
     // It stands in line from here on, whenever its task begins.
     let first = turn.as_mut().poll(&mut Context::from_waker(Waker::noop()));
     let task = async move {
         let turn = match first {
             Poll::Ready(turn) => Ok(turn),
-            Poll::Pending => timeout(most, turn).await,
+            Poll::Pending => timeout_at(until, turn).await,
         };
         let Ok(Ok(turn)) = turn else {
             return asked.failed(error, "those before it take too long");
@@ -513,28 +541,27 @@ impl Room {
     }
 
     /// Waits until there is room for so many bytes. It is free again when this is dropped.
-    pub async fn take(&self, bytes: u64) -> Option<OwnedSemaphorePermit> {
-        self.all.clone().acquire_many_owned(Room::kib(bytes)).await.ok()
+    pub async fn take(&self, bytes: u64) -> Result<OwnedSemaphorePermit, Failed> {
+        let room = self.all.clone().acquire_many_owned(Room::kib(bytes));
+        match timeout(DISK, room).await {
+            Ok(Ok(room)) => Ok(room),
+            _ => Err((Error::TimedOut, "too much waits to be taken".into())),
+        }
     }
 }
 
 /// Says whether what this is for still goes on.
 pub type Lasts = Box<dyn Fn() -> bool + Send + Sync>;
 
-fn lasts(keeper: &Keeper, on: On) -> Lasts {
-    let host = keeper.host.clone();
-    Box::new(move || on == On::Nobody || host.lasts(&on))
-}
-
 async fn local(
     may: &May,
-    http: Http,
-    tail: Vec<u8>,
+    shared: &Arc<Shared>,
+    http: (Http, Vec<u8>),
     lasts: Lasts,
     until: tokio::time::Instant,
 ) -> Result<reqwest::Response, Failed> {
     match &may.http {
-        Some(local) => local.send(http, tail, lasts, until).await,
+        Some(local) => local.send(shared, http, lasts, until).await,
         None => Err((Error::NotAllowed, "it may use no HTTP".into())),
     }
 }
@@ -551,8 +578,7 @@ async fn disk<T: Send + 'static>(
         let _turn = turn;
         let began = Instant::now();
         let done = look();
-        let took = began.elapsed().min(COUNTS).as_nanos() as u64;
-        shared.cost.fetch_add(took, Relaxed);
+        shared.counts(began);
         done
     };
     match timeout(DISK, spawn_blocking(look)).await {

@@ -3,7 +3,7 @@
 //! A plugin's own program, started once more: the only one that it can start.
 
 use crate::api::{Error, Run};
-use crate::files::{Failed, May, failed};
+use crate::files::{Failed, May, failed, is_in};
 use crate::streams::{Source, Stream};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -12,11 +12,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdout, Command};
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::task::AbortHandle;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout_at};
 
-/// Output that is still in the pipe when the program has ended is there at once.
+/// Output that is still in the pipe when the program has ended is there at once, and no pipe holds
+/// more than this.
 const REST: Duration = Duration::from_millis(250);
+const HOLDS: usize = 1 << 20;
 
 /// The program that a plugin is for.
 #[derive(Clone, Debug)]
@@ -33,17 +36,24 @@ pub(crate) struct Running {
     child: Child,
     output: Option<ChildStdout>,
     tree: Arc<Tree>,
-    /// Its exit code, if anybody knows it.
-    ended: Option<Option<i32>>,
+    ended: Option<Ended>,
     limit: Option<AbortHandle>,
 }
 
+struct Ended {
+    /// If anybody knows it.
+    code: Option<i32>,
+    /// How long to wait for the rest of its output, and how much of that there can be.
+    until: Instant,
+    rest: usize,
+}
+
 /// Starts it with these bytes as its input, if somebody still waits for it then. The stream has what
-/// it prints.
+/// it prints. The room for the input is free again once it has read that.
 pub fn start(
     may: &May,
     run: &Run,
-    input: Vec<u8>,
+    (input, room): (Vec<u8>, OwnedSemaphorePermit),
     still: impl Fn() -> bool,
 ) -> Result<Stream, Failed> {
     let program = may.run.as_ref().filter(|program| program.lines.contains(&run.args));
@@ -52,6 +62,11 @@ pub fn start(
         (Error::NotAllowed, format!("its program can't be started with \"{line}\""))
     })?;
     let folder = may.read(&run.folder)?;
+    // Programs take settings from the folder that they start in, and some name what to run: with its
+    // own files there, a plugin could have more done than the lines here say.
+    if is_in(&folder, &may.own).map_err(|why| failed(&why))? {
+        return Err((Error::NotAllowed, "its program can't be started in its own folder".into()));
+    }
     let mut command = Command::new(&program.path);
     command.args(&program.before).args(&run.args).current_dir(folder);
     for name in &run.unset {
@@ -75,13 +90,17 @@ pub fn start(
     }
     let mut child = command.spawn().map_err(|why| failed(&why))?;
     let tree = Arc::new(Tree::of(&child));
-    if !tree.holds() && matches!(child.try_wait(), Ok(None)) {
+    // One that has ended already needs nobody to end it.
+    if !tree.holds() && !matches!(child.try_wait(), Ok(Some(_))) {
         let _ = child.start_kill();
         return Err((Error::Failed, "nothing would end what it starts".into()));
     }
     if let Some(mut stdin) = child.stdin.take() {
         // It ends when the program does, or has read all of it.
-        tokio::spawn(async move { stdin.write_all(&input).await });
+        tokio::spawn(async move {
+            let _ = stdin.write_all(&input).await;
+            drop((input, room));
+        });
     }
     let limit = (run.within > 0).then(|| {
         let tree = tree.clone();
@@ -103,9 +122,12 @@ impl Running {
     pub async fn more(&mut self, to: &mut Vec<u8>) -> Option<Option<i32>> {
         to.reserve(64 * 1024);
         while let Some(output) = &mut self.output {
-            if self.ended.is_some() {
-                // Something that it left behind may still hold the pipe.
-                if let Ok(Ok(1..)) = timeout(REST, output.read_buf(to)).await {
+            if let Some(ended) = &mut self.ended {
+                // Something that it left behind may still hold the pipe, or write to it for ever.
+                if ended.rest > 0
+                    && let Ok(Ok(some @ 1..)) = timeout_at(ended.until, output.read_buf(to)).await
+                {
+                    ended.rest = ended.rest.saturating_sub(some);
                     return None;
                 }
                 self.output = None;
@@ -123,13 +145,14 @@ impl Running {
             let ended = self.child.wait().await.ok();
             self.end(ended);
         }
-        Some(self.ended.flatten())
+        Some(self.ended.as_ref().and_then(|ended| ended.code))
     }
 
     /// What it started ends with it.
     fn end(&mut self, ended: Option<ExitStatus>) {
         self.tree.end();
-        self.ended = Some(ended.and_then(code));
+        let (code, until) = (ended.and_then(code), Instant::now() + REST);
+        self.ended = Some(Ended { code, until, rest: HOLDS });
     }
 }
 

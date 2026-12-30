@@ -3,6 +3,7 @@
 //! What only macOS does.
 
 use std::ffi::{CStr, CString, c_void};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -24,25 +25,34 @@ pub fn members(group: u32) -> Vec<u32> {
     pids[..count].iter().filter(|pid| **pid > 0).map(|pid| *pid as u32).collect()
 }
 
-/// Every TCP port that is listened on: the process that does it, and whether it does for this
-/// computer's own programs.
-pub fn listeners() -> Vec<(u32, bool, u16)> {
+/// Every TCP port that is listened on, with its address, and whether one of these processes does it.
+pub fn listeners(ours: impl Fn(u32) -> bool) -> Vec<(bool, IpAddr, u16)> {
     let mut lsof = Command::new("/usr/sbin/lsof");
     // It gives up a file system that doesn't answer after two seconds.
-    lsof.args(["-nP", "-S", "2", "-a", "-iTCP", "-sTCP:LISTEN", "-Fn"]);
+    lsof.args(["-nP", "-S", "2", "-a", "-iTCP", "-sTCP:LISTEN", "-Ftn"]);
     let list = lsof.stdin(Stdio::null()).stderr(Stdio::null()).output();
     let list = list.map(|list| list.stdout).unwrap_or_default();
-    // One field a line: "p123" for a process, "n127.0.0.1:8765" for what it listens on.
+    // One field a line: "p123" for a process, and "tIPv4" and "n127.0.0.1:8765" for what it listens
+    // on. "*" stands for every address of that kind.
     let mut all = Vec::new();
-    let mut of = None;
+    let (mut theirs, mut over_v6) = (false, false);
     for line in String::from_utf8_lossy(&list).lines() {
-        if let Some(number) = line.strip_prefix('p') {
-            of = number.parse().ok();
-        } else if let Some((address, port)) =
-            line.strip_prefix('n').and_then(|n| n.rsplit_once(':'))
-            && let (Some(of), Ok(port)) = (of, port.parse())
-        {
-            all.push((of, matches!(address, "*" | "127.0.0.1" | "[::1]"), port));
+        let Some((field, value)) = line.split_at_checked(1) else { continue };
+        match field {
+            "p" => theirs = value.parse().is_ok_and(&ours),
+            "t" => over_v6 = value == "IPv6",
+            "n" => {
+                let Some((address, port)) = value.rsplit_once(':') else { continue };
+                let address = match address {
+                    "*" if over_v6 => Ok(Ipv6Addr::UNSPECIFIED.into()),
+                    "*" => Ok(Ipv4Addr::UNSPECIFIED.into()),
+                    address => address.trim_matches(['[', ']']).parse::<IpAddr>(),
+                };
+                if let (Ok(address), Ok(port)) = (address, port.parse()) {
+                    all.push((theirs, address.to_canonical(), port));
+                }
+            }
+            _ => {}
         }
     }
     all
