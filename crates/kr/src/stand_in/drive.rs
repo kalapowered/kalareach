@@ -8,6 +8,7 @@ use super::json::{self, shortened};
 use super::kept::Kept;
 use super::links::{self, Came, Main, Out, Shown, Task};
 use super::{Apart, Ended, Head, LEAVE, Piped, Place, Proxy, Screen, Stops, Target};
+use futures_util::FutureExt;
 use kr_plugin_api::Error;
 use kr_plugin_api::stand_in::{Act, Frames, Happened, Side};
 use std::collections::BTreeMap;
@@ -207,7 +208,9 @@ pub async fn drive(
                     drive.screen.undo();
                 }
                 let of = drive.drawn.unwrap_or_default();
-                drive.ended(Side::Screen, of, code, drive.shown.is_none());
+                // What it said may still wait behind its connection.
+                let silent = drive.shown.is_none() && drive.listens.is_none();
+                drive.ended(Side::Screen, of, code, silent);
             }
             broke = ended(&mut drive.server, drive.proxy.as_ref()) => drive.broke(Some(broke)),
             Some(head) = head(&mut heads) => {
@@ -223,10 +226,7 @@ pub async fn drive(
                 Asks::Failed(why) => break drive.failed(why).await,
             },
             Some(came) = inbox.recv(), if keeps_up => drive.came(came),
-            // Only the plugin holds up what they said, so this time isn't theirs.
-            () = sleep(AGAIN), if !keeps_up => {
-                drive.rests.iter_mut().for_each(|rest| rest.until += looked.elapsed());
-            }
+            () = sleep(AGAIN), if !keeps_up => {}
             () = at(rest), if keeps_up => {
                 let late = drive.rests.iter().find(|one| Some(one.until) == rest);
                 if let Some(side) = late.map(|rest| rest.side) {
@@ -234,13 +234,18 @@ pub async fn drive(
                 }
             }
         }
+        // Only the plugin holds up what they said, so this time isn't theirs.
+        if !keeps_up {
+            drive.rests.iter_mut().for_each(|rest| rest.until += looked.elapsed());
+        }
     };
     // Nobody reads it any more, and who writes to it must not wait for that.
     drop(inbox);
     drive.end().await;
+    // Asked to go meanwhile, so the plain program isn't wanted either.
     match over {
         Over::Left(code) => Ok(code),
-        Over::Plain(why) => Err(why),
+        Over::Plain(why) => stops.next(false).now_or_never().map_or(Err(why), |how| Ok(how.code)),
     }
 }
 
@@ -352,15 +357,20 @@ impl Drive<'_> {
                 }
             }
             Came::Screen(shown) => {
-                // One that connected as it was ended, and another may run by now.
-                if !self.screen.runs() || shown.conn < self.since {
+                // One that connected as it was ended, and another may run by now. Or a slow one of
+                // before, behind the one that is there.
+                let ended = self.rests.iter().any(|rest| rest.side == Side::Screen);
+                let newest = self.shown.as_ref().map_or(self.since, |now| now.conn);
+                if !(self.screen.runs() || ended) || shown.conn < newest {
                     return;
                 }
                 let (conn, process) = (shown.conn, shown.process);
                 // A screen has one at a time, so the last one ends here.
                 self.shown = Some(shown);
                 // Never ourselves: this is what is ended with the screen.
-                if let Some(process) = process.filter(|process| *process != std::process::id()) {
+                if let Some(process) = process.filter(|process| *process != std::process::id())
+                    && self.screen.runs()
+                {
                     self.screen.drawn_by(process);
                 }
                 self.tell(Happened::Connected { conn, pid: process.unwrap_or_default() });
@@ -446,7 +456,9 @@ impl Drive<'_> {
                 return Some(Over::Left(u8::try_from(code).unwrap_or(1)));
             }
             Act::Go => {
-                (self.goes, self.quiet) = (true, 0);
+                if !std::mem::replace(&mut self.goes, true) {
+                    self.quiet = 0;
+                }
                 Ok(())
             }
             Act::Say { .. } if self.screen.runs() => {
@@ -615,12 +627,13 @@ impl Drive<'_> {
         self.broke(broke);
     }
 
-    /// `conn`: only to that connection.
+    /// `conn`: only to that connection, or to the server that this request started.
     fn send(&mut self, to: Side, conn: Option<u64>, bytes: Vec<u8>) -> Result<(), (Error, String)> {
         let meant = |now: u64| conn.is_none_or(|conn| conn == now);
         let sent = match to {
             Side::Server => {
-                let input = self.server.as_ref().and_then(|server| server.input.as_ref());
+                let server = self.server.as_ref().filter(|server| meant(server.number));
+                let input = server.and_then(|server| server.input.as_ref());
                 input.is_some_and(|input| input.send(bytes).is_ok())
             }
             Side::Screen => {

@@ -86,7 +86,8 @@ impl Test {
         let answer: Answer = Box::new(move |done| drop(answer.send(done)));
         self.count.set(self.count.get() + 1);
         assert!(self.asks.send(Asks::Act(self.count.get(), act, tail.into(), answer)).is_ok());
-        answered.await.expect("each act has its answer").map_err(|(error, _)| error)
+        let answered = timeout(Duration::from_secs(60), answered).await.expect("no answer came");
+        answered.expect("each act has its answer").map_err(|(error, _)| error)
     }
 
     async fn act(&self, act: Act) -> Result<(), Error> {
@@ -143,11 +144,17 @@ impl Test {
         pids.lines().map(|line| line.parse().unwrap()).collect()
     }
 
-    /// Waits until so many have said who they are.
-    async fn started(&self, count: usize) {
-        while self.pids().len() < count {
+    async fn until(&self, not: &str, is: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !is() {
+            assert!(Instant::now() < end, "{not}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// Waits until so many have said who they are.
+    async fn started(&self, count: usize) {
+        self.until("too few started", || self.pids().len() >= count).await;
     }
 
     /// How it ended, with nothing left of it.
@@ -321,9 +328,7 @@ fn nothing_goes_to_a_server_that_broke_while_the_screen_ends() {
         aim(&["the-long-word-of-ours"]).await.unwrap();
         test.started(1).await;
         test.draw("stays").await;
-        while !test.folder.join("p.stays").exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        test.until("it isn't there", || test.folder.join("p.stays").exists()).await;
         let mut screen = tokio::net::TcpStream::connect(&front).await.unwrap();
         let ours = b"GET / HTTP/1.1\r\nhost: x\r\nword: the-long-word-of-ours\r\n\r\n";
         screen.write_all(ours).await.unwrap();
@@ -333,7 +338,8 @@ fn nothing_goes_to_a_server_that_broke_while_the_screen_ends() {
             }
         };
         test.act(Act::Let { head, pass: true }).await.unwrap();
-        let (_server, _) = port.accept().await.unwrap();
+        let came = timeout(Duration::from_secs(10), port.accept()).await;
+        let (_server, _) = came.expect("nothing came to the server").unwrap();
         let closed = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
             // SAFETY: takes no pointer. The process is this test's own.
@@ -368,6 +374,13 @@ fn tells_only_of_what_ended_by_itself() {
         test.act(Act::EndServer { leave: false }).await.unwrap();
         test.serve("serve").await;
         test.act(Act::EndServer { leave: true }).await.unwrap();
+        // A late reply for one before it isn't for this one.
+        test.serve("serve").await;
+        let now = test.count.get();
+        let to = |conn| Act::Send { to: Side::Server, conn: Some(conn) };
+        assert_eq!(test.act_with(to(now - 2), "{\"id\":1}").await, Err(Error::Gone));
+        test.act_with(to(now), "{\"id\":2}").await.unwrap();
+        assert_eq!(test.message().await.2.as_deref(), Some("2"));
         // This one says something and breaks, and both come, in this order.
         let args = vec!["fails".to_owned()];
         let (set, unset) = Default::default();
@@ -488,6 +501,31 @@ fn a_connection_of_an_earlier_screen_is_not_the_new_ones() {
     });
 }
 
+/// It came and went while the plugin was busy.
+#[test]
+fn what_a_short_screen_said_comes_before_its_end() {
+    local(async {
+        let mut test = Test::new("short");
+        test.act(Act::Listen { frames: Frames::Lines }).await.unwrap();
+        test.draw("draw").await;
+        test.started(1).await;
+        test.keeps_up(false).await;
+        let (screen, mut to_us) = test.join("screen").await;
+        to_us.write_all(b"{\"id\":1}\n").await.unwrap();
+        drop((screen, to_us));
+        // SAFETY: takes no pointer. The process is this test's own.
+        unsafe { libc::kill(test.pids()[0] as libc::pid_t, libc::SIGKILL) };
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        test.keeps_up(true).await;
+        assert!(matches!(test.next().await.0, H::Connected { .. }));
+        assert_eq!(test.message().await.2.as_deref(), Some("1"));
+        assert!(matches!(test.next().await.0, H::Disconnected));
+        assert!(matches!(test.next().await.0, H::Ended { side: Side::Screen, code: 137, .. }));
+        test.act(Act::Leave { code: 0, text: None }).await.unwrap();
+        assert_eq!(test.over().await, Ok(0));
+    });
+}
+
 #[test]
 fn a_plugin_that_fails_leaves_the_person_with_a_terminal() {
     local(async {
@@ -581,5 +619,14 @@ fn a_kill_signal_goes_to_the_plugin_which_then_leaves() {
             }
             assert_eq!(test.over().await, Ok(143), "the person has left");
         }
+        // The plain program doesn't start either, if they leave while the server takes its time.
+        let test = Test::new("leaves");
+        test.serve("stays").await;
+        test.until("it isn't there", || test.folder.join("p.stays").exists()).await;
+        test.act(Act::Plain).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // SAFETY: takes no pointer.
+        unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+        assert_eq!(test.over().await, Ok(143), "the plain program started");
     });
 }

@@ -289,7 +289,8 @@ async fn main(
         while let Some(mut line) = outbox.recv().await {
             line.push(b'\n');
             if write.write_all(&line).await.is_err() {
-                break;
+                // It may have said something before it went, so reading decides.
+                std::future::pending::<()>().await;
             }
         }
     };
