@@ -71,9 +71,11 @@ impl Waits {
         self.card.take_stopped()
     }
 
-    /// Something was printed, or there is another reason to look again.
-    pub fn printed(&mut self) {
+    /// Something was printed, or there is another reason to look again. `typed`: how often somebody
+    /// has typed by now.
+    pub fn printed(&mut self, typed: u64) {
         self.printed = Instant::now();
+        self.card.typed = typed;
         if self.card.up() || self.restless {
             // More output doesn't put it off, so that a card goes also under a spinner.
             self.look.get_or_insert(self.printed + AGAIN);

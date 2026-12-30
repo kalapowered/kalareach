@@ -680,12 +680,14 @@ impl Cx {
         self.hold.type_in(bytes).await.map(|()| true)
     }
 
-    /// The same for the answer to a question, but only if nothing has been printed since this offset:
-    /// that may be another question.
+    /// The same for the answer to a question, but only if nothing has been printed since this offset,
+    /// which may be another question, and nobody has typed since they had typed so often, which may
+    /// be its answer.
     pub async fn type_answer(
         &self,
         program: u32,
         printed: u64,
+        typed: u64,
         bytes: &[u8],
     ) -> Result<hold::TypedIf, hold::Closed> {
         if !stops(bytes)
@@ -693,8 +695,8 @@ impl Cx {
             && let Some(stops) = self.stops_so_far().await?
         {
             let program = Some(hold::Program { pid: program, started });
-            let (printed, stops) = (Some(printed), Some(stops));
-            let only_if = hold::If { program, printed, stops, ..hold::If::default() };
+            let (printed, keys, stops) = (Some(printed), Some(typed), Some(stops));
+            let only_if = hold::If { program, printed, keys, stops, reads: None };
             let typed = self.hold.type_if(&only_if, bytes, Instant::now() + TAKES).await?;
             // Unsupported: a session that an earlier version holds.
             if typed != hold::TypedIf::Unsupported {
@@ -1063,7 +1065,7 @@ impl Task {
             self.question.over();
             self.question.soon();
             // As may another question, with nothing new printed.
-            self.waits.printed();
+            self.waits.printed(self.desk.keys);
         }
         self.describe();
         loop {
@@ -1227,7 +1229,7 @@ impl Task {
         let marks = self.view.output(bytes);
         self.left_full &= self.view.full_screen();
         self.question.printed(bytes);
-        self.waits.printed();
+        self.waits.printed(self.desk.keys);
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.
         let followed = self.over.is_some().then(|| self.is_followed());
@@ -2195,7 +2197,7 @@ impl Task {
         self.full_screen = full_screen;
         let drew = self.another_draws();
         self.question.soon();
-        self.waits.printed();
+        self.waits.printed(self.desk.keys);
         let had = self.over.is_some();
         // What the last one left for the program that was started again. On a busy computer that is
         // seen in front before the shell's word that its line has started is read.

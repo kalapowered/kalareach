@@ -81,7 +81,8 @@ impl Follower {
         let only_back = asks.only_back || terminal_card::buys(&rows, Some(&self.module().manifest));
         (card.given, card.says, card.types) = (asks.keys, asks.says, asks.types);
         card.typed = typed;
-        let name = self.module.name();
+        let module = self.module();
+        let name = module.name();
         let key = card.look(&self.cx, &rows, app_cursor, name, Some(&asks.text), only_back);
         self.state().card = card.kept();
         key.map(|key| (key, asks.rows.into_iter().zip(rows).collect()))
@@ -96,10 +97,7 @@ impl Follower {
             Typed::No { why: Not::Screen } => {
                 (Why::NotNow, "The screen changed. Look again.".to_owned())
             }
-            Typed::No { why: Not::Desk } => {
-                let text = "Somebody typed at the computer. If it still asks, use the terminal.";
-                (Why::NotNow, text.to_owned())
-            }
+            Typed::No { why: Not::Desk } => return terminal_card::typed_there(),
             Typed::No { why: Not::Gone } => (Why::Gone, "It isn't waiting any more.".to_owned()),
             Typed::No { why: Not::Stopped } => (Why::NotNow, format!("{name} was stopped.")),
             Typed::No { .. } => {

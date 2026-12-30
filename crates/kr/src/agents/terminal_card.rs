@@ -156,9 +156,27 @@ impl Key {
     pub fn types(self, cx: &Cx, program: u32, printed: u64) {
         let cx = cx.clone();
         tokio::spawn(async move {
-            let got = press(&cx, program, printed, &self.bytes, &self.refused).await;
+            let got = self.press(&cx, program, printed).await;
             self.done(got);
         });
+    }
+}
+
+impl Key {
+    async fn press(&self, cx: &Cx, program: u32, printed: u64) -> Got {
+        let typed = cx.type_answer(program, printed, self.typed, &self.bytes).await;
+        // Then another key may go in.
+        self.refused.store(matches!(typed, Ok(TypedIf::Refused { .. })), Ordering::Relaxed);
+        match typed {
+            Ok(TypedIf::Done) => Got::Done,
+            Ok(TypedIf::Refused { failed }) => match failed.as_str() {
+                "printed" => no(Why::NotNow, "The screen changed. Look again."),
+                "keys" => typed_there(),
+                _ => no(Why::Gone, "It isn't waiting any more."),
+            },
+            Ok(_) => no(Why::Gone, "It isn't waiting any more."),
+            Err(_) => no(Why::Gone, "This session has ended."),
+        }
     }
 }
 
@@ -415,19 +433,9 @@ impl TerminalCard {
     }
 }
 
-/// Types what a phone pressed, for this program only.
-async fn press(cx: &Cx, program: u32, printed: u64, bytes: &[u8], refused: &AtomicBool) -> Got {
-    let typed = cx.type_answer(program, printed, bytes).await;
-    // Then another key may go in.
-    refused.store(matches!(typed, Ok(TypedIf::Refused { .. })), Ordering::Relaxed);
-    match typed {
-        Ok(TypedIf::Done) => Got::Done,
-        Ok(TypedIf::Refused { failed }) if failed == "printed" => {
-            no(Why::NotNow, "The screen changed. Look again.")
-        }
-        Ok(_) => no(Why::Gone, "It isn't waiting any more."),
-        Err(_) => no(Why::Gone, "This session has ended."),
-    }
+/// What a phone hears where a key at the computer may have answered it.
+pub fn typed_there() -> Got {
+    no(Why::NotNow, "Somebody typed at the computer. If it still asks, use the terminal.")
 }
 
 /// Every drawn row. A key is pressed on what a person has read, so nothing is left out.

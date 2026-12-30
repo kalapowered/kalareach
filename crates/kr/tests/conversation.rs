@@ -1891,6 +1891,25 @@ async fn a_question_in_the_line_is_put_in_front_of_the_person() {
     assert!(done.output.contains("got 79."), "{}", done.output);
     shell.over("python3 quiet.py").await;
 
+    // The same where the answer was given at the computer.
+    shell.say("python3 quiet.py", Vec::new());
+    shell.carded("Go on? [y/N]").await;
+    let holder = machine.home.join(".kalareach/run/s").join(&shell.session);
+    let mut desk = kr_hold::Conn::connect(&holder, "desk", true).unwrap();
+    desk.attach(kr_hold::From::Now).unwrap();
+    desk.sender().unwrap().input(1, b"y").unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    if let Some(card) = shell.card() {
+        let again = Answer::Key { key: "y".to_owned(), seen: card.seen };
+        let again = shell.core.answer(shell.machine.clone(), card.ask, again).await;
+        assert!(again.is_err(), "a second key went in");
+    }
+    drop(desk);
+    shell.button("shell/stop", None).await;
+    let done = shell.done("python3 quiet.py").await;
+    assert!(done.output.contains("got 79."), "{}", done.output);
+    shell.over("python3 quiet.py").await;
+
     // A line that the shell doesn't run, as with a quote left open: the card says so, and nothing
     // said next is added to it unseen.
     shell.say("echo 'half", Vec::new());
