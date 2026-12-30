@@ -78,9 +78,9 @@ impl List {
         self.modules.get(id).filter(|listed| suits(id, listed) && counts(&listed.sha256))
     }
 
-    /// The code for this one is in `kr` itself, so its file says something also without a module.
+    /// Its file says something also without a module.
     pub fn has_no_code_for(&self, id: &str) -> bool {
-        !self.modules.contains_key(id) || kr_plugins::WAITING.contains(&id)
+        !self.modules.contains_key(id)
     }
 
     /// Those of its modules that gave way, and why.
@@ -92,9 +92,7 @@ impl List {
 
 /// Whether it fits this `kr`, by what the list says of it.
 fn suits(id: &str, listed: &Listed) -> bool {
-    listed.interface <= INTERFACE
-        && has_our_files(id, listed.files.as_ref())
-        && !kr_plugins::WAITING.contains(&id)
+    listed.interface <= INTERFACE && has_our_files(id, listed.files.as_ref())
 }
 
 /// Whether this is the hash of what this `kr` has of a plugin outside of the engine.

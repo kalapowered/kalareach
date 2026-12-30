@@ -116,19 +116,8 @@ pub enum Mail {
     },
     /// The list of installed programs changed.
     Apps,
-    /// The Enter of words that were typed into a program, once its screen has been looked at.
-    Enter {
-        program: u32,
-        words: String,
-        done: Done,
-    },
     /// The next step of a cursor on its way in the program with this number.
     Step {
-        program: u32,
-    },
-    /// The module of the program with this number can't reach it: a `kr codex` that runs plain
-    /// Codex, which Windows can't put in its place.
-    Unconnected {
         program: u32,
     },
     /// What the session's shell calls its aliases, when it has just started.
@@ -305,17 +294,6 @@ impl Cx {
         &self.session
     }
 
-    /// Comes back to the words that were typed into `program` after `after`, when what it has
-    /// drawn since has been seen.
-    pub fn enter_later(&self, after: Duration, program: u32, words: String, done: Done) {
-        if let Some(mail) = self.hub.mail_of(&self.session) {
-            tokio::spawn(async move {
-                tokio::time::sleep(after).await;
-                let _ = mail.send(Mail::Enter { program, words, done }).await;
-            });
-        }
-    }
-
     /// Comes back to the cursor that is on its way in `program`, once more has been drawn.
     pub fn step_later(&self, after: Duration, program: u32) {
         if let Some(mail) = self.hub.mail_of(&self.session) {
@@ -323,13 +301,6 @@ impl Cx {
                 tokio::time::sleep(after).await;
                 let _ = mail.send(Mail::Step { program }).await;
             });
-        }
-    }
-
-    /// The module of the program with this number can't reach it, though it runs.
-    pub async fn unconnected(&self, program: u32) {
-        if let Some(mail) = self.hub.mail_of(&self.session) {
-            let _ = mail.send(Mail::Unconnected { program }).await;
         }
     }
 
@@ -814,8 +785,6 @@ pub(super) struct Task {
     program: Option<Program>,
     /// Which program was in front before the main process restarted, until it has looked.
     kept: Option<u32>,
-    /// The program that is read from its screen, because its own module couldn't reach it.
-    unconnected: u32,
     /// Goes up with every change of the program in front.
     number: u64,
     full_screen: bool,
@@ -961,7 +930,6 @@ impl Task {
             over: None,
             program: None,
             kept,
-            unconnected: 0,
             number: task_number,
             full_screen: false,
             command,
@@ -1562,7 +1530,6 @@ impl Task {
             false => self.program.is_some() || self.asks_first.is_some(),
         };
         let unfollowed = self.over.as_ref().is_some_and(Front::unfollowed);
-        let codex = matches!(&self.over, Some(Front::Screen(screen)) if screen.is_codex());
         let may = runs
             && (unfollowed || !self.is_agent() && !self.view.full_screen())
             // What is asked there has its card from the session that asks it.
@@ -1573,7 +1540,7 @@ impl Task {
             Some(program) => (program.pid, program.name.as_str()),
             None => (self.shell_pid, shell.kind()),
         };
-        let front = may.then(|| waits::Front { pid, name, tty: &self.tty, codex, unrun });
+        let front = may.then(|| waits::Front { pid, name, tty: &self.tty, unrun });
         self.waits.look(&self.cx, &self.view, front, answer);
         // Stop on the card means Stop: what waits for the command's end doesn't run by itself.
         if self.waits.take_stopped() {
@@ -1973,13 +1940,7 @@ impl Task {
         let pid = program.as_ref().map_or(0, |program| program.pid);
         let kept = self.kept.take();
         let as_before = kept == Some(pid);
-        // The mark is that program's alone: its number may be another's later.
-        if pid != self.unconnected {
-            self.unconnected = 0;
-        }
-        // A Codex that turns out not to answer gives its place to its screen.
-        let unreached = self.unconnected != 0 && matches!(self.over, Some(Front::Codex(_)));
-        let same = !unreached && program == self.program && kept.is_none_or(|kept| kept == pid);
+        let same = program == self.program && kept.is_none_or(|kept| kept == pid);
         // This main process may have seen no program yet, so only what the last one saw can tell.
         let moved = match kept {
             Some(kept) => kept != pid,
@@ -2013,17 +1974,14 @@ impl Task {
         let mut arrival = ours.map(|(_, arrival)| arrival);
         let plugins = &self.cx.hub.plugins;
         plugins.brings(&self.cx.session, arrival.as_mut().and_then(|one| one.parcel.take()));
-        self.over = program.as_ref().and_then(|program| match program.pid == self.unconnected {
-            true => agents::from_screen(program, full_screen),
-            false => agents::for_program(&self.cx, program, full_screen, info.shell),
-        });
+        self.over = program
+            .as_ref()
+            .and_then(|program| agents::for_program(&self.cx, program, full_screen, info.shell));
         plugins.brings(&self.cx.session, None);
         let shown = self.over.as_ref().and(program.as_ref()).map_or(0, |program| program.pid);
         self.cx.screen_is_of(shown);
         let known = program.as_ref().and_then(agents::apps::known);
         let came = match (&self.over, &self.due) {
-            (Some(Front::Codex(_)), _) => true,
-            (Some(Front::Screen(screen)), _) if screen.is_codex() => true,
             (Some(_), Some((due, _))) => known.is_some_and(|known| known.id == due.id),
             _ => false,
         };
@@ -2031,19 +1989,6 @@ impl Task {
             self.due = None;
         }
         self.waits.restless = self.over.as_ref().is_some_and(Front::unfollowed);
-        // It says nothing of this itself, and a phone would take its silence for idleness.
-        if !same
-            && let Some(Front::Screen(screen)) = &self.over
-            && screen.is_codex()
-            && let Some(program) = &program
-            && let Some(option) = agents::codex::alone_for(&program.args)
-        {
-            let text = format!(
-                "With {option}, Codex runs without KalaReach's view. When it asks something, its \
-                 screen comes up here."
-            );
-            self.cx.put(format!("codex-alone-{}", program.pid), What::Note { text, bad: false });
-        }
         if let Some(Front::Screen(screen)) = &mut self.over {
             screen.started_by(line.as_deref());
             if let Some(arrival) = untyped.or(arrival) {
@@ -2289,25 +2234,6 @@ impl Task {
                 }
             }
             Mail::ToFront { front, times, act, done } => self.act(front, times, act, done).await,
-            Mail::Enter { program, words, done } => {
-                let in_front = self.program.as_ref().is_some_and(|front| front.pid == program);
-                let got = match &mut self.over {
-                    Some(Front::Screen(screen)) if in_front => {
-                        let mut cx = cx.clone();
-                        cx.to = Some(program);
-                        screen.enter(&cx, &self.view, &words).await
-                    }
-                    _ => Some(agents::no(Why::NotNow, "Not sent: Codex isn't in front any more.")),
-                };
-                let Some(got) = got else {
-                    cx.enter_later(agents::screen::BEFORE_ENTER, program, words, done);
-                    return;
-                };
-                if let Got::No { failure } = &got {
-                    cx.say_on_screen(&failure.text);
-                }
-                let _ = done.send(got);
-            }
             Mail::Step { program } => {
                 self.stopped();
                 let in_front = self.program.as_ref().is_some_and(|front| front.pid == program);
@@ -2317,12 +2243,6 @@ impl Task {
                     let mut cx = cx.clone();
                     cx.to = Some(program);
                     screen.look_at_cursor(&cx, &self.view).await;
-                }
-            }
-            Mail::Unconnected { program } => {
-                if self.program.as_ref().is_some_and(|front| front.pid == program) {
-                    self.unconnected = program;
-                    self.look_in_front().await;
                 }
             }
             Mail::Plainly { program, wish, read, done } => {
@@ -2573,7 +2493,7 @@ impl Task {
             let _ = done.send(agents::no(Why::NotNow, why));
             return;
         }
-        // Words for a Codex that this session is starting and that nothing reads yet: typed now
+        // Words for an agent that this session is starting and that nothing reads yet: typed now
         // they are lost in its start, or press Enter on one of its first screens.
         if matches!(act, Act::Say { .. })
             && let Some(slow) = self.coming()
@@ -2636,7 +2556,7 @@ impl Task {
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);
         // Only an agent takes a held message, and it may have quit since.
         if matches!(&act, Act::Run { command, .. } if command == "held/send")
-            && !matches!(self.over, Some(Front::Claude(_) | Front::Codex(_) | Front::Plugin(_)))
+            && !matches!(self.over, Some(Front::Claude(_) | Front::Plugin(_)))
         {
             let text = "The agent has quit. Start it again to send this.";
             let _ = done.send(agents::no(Why::NothingThere, text));

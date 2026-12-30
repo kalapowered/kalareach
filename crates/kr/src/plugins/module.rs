@@ -336,10 +336,6 @@ pub fn inside_in_full(id: &str) -> Result<Module, String> {
 }
 
 fn inside(id: &str) -> Option<Module> {
-    // `kr` does its work itself until that has moved.
-    if kr_plugins::WAITING.contains(&id) {
-        return None;
-    }
     let Some(bytes) = bytes_inside(id) else { return linked(id) };
     // It was looked at when this version was made, and a start has no time for more.
     let module = Code::quick(&bytes).and_then(|code| Module::new(id, code));

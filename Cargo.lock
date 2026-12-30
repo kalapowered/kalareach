@@ -2055,6 +2055,7 @@ dependencies = [
  "kr-plugin",
  "serde",
  "serde_json",
+ "shlex",
  "toml",
 ]
 

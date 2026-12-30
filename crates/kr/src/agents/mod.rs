@@ -5,7 +5,7 @@
 //!
 //! - `shell`: commands and output, from the marks that our shell lines print.
 //! - `screen`: any full-screen program, and nano with its own palette.
-//! - `claude`, `codex`: agents, through their own hooks or API.
+//! - `claude`: an agent, through its own hooks.
 //! - `apps`: the programs that can be started, and which of them are installed.
 //! - `aliases`: the shortcuts that the person's own shell knows.
 //!
@@ -15,7 +15,6 @@
 pub mod aliases;
 pub mod apps;
 pub mod claude;
-pub mod codex;
 mod looks;
 pub mod made;
 mod runs;
@@ -25,7 +24,6 @@ pub(crate) mod terminal_card;
 mod typing;
 
 pub use claude::Claude;
-pub use codex::Codex;
 pub use screen::Screen;
 use shell::Shell;
 pub use shell::links::look as look_for_web_apps;
@@ -49,15 +47,10 @@ type Launch = Box<dyn Fn(Vec<OsString>) -> ExitCode>;
 
 /// What runs the program that this process was started as, and the words for it.
 pub fn asked() -> Option<(Launch, Vec<OsString>)> {
-    let (name, args) = stand_in::asked()?;
-    // Codex has its own until its code here has moved into its plugin.
-    if let Some(module) = stand_in::plugin::of(&name) {
-        return Some((Box::new(move |args| stand_in::plugin::launch(&module, args)), args));
-    }
-    if name == codex::NAME {
-        return Some((Box::new(codex::launch), args));
-    }
-    Some((Box::new(move |args| stand_in::alone(&name, &args)), args))
+    let names = plugins::stand_ins();
+    let (name, args) = stand_in::asked(names.iter().map(String::as_str))?;
+    let module = stand_in::plugin::of(name)?;
+    Some((Box::new(move |args| stand_in::plugin::launch(&module, args)), args))
 }
 
 /// The module for the program in front of one session.
@@ -69,7 +62,6 @@ pub enum Front {
     Shell(Box<Shell>),
     Screen(Box<Screen>),
     Claude(Claude),
-    Codex(Codex),
     /// A program that a plugin's module follows. The others above are to become such ones too.
     Plugin(InFront),
 }
@@ -95,7 +87,6 @@ macro_rules! each {
             Front::Shell($module) => $do,
             Front::Screen($module) => $do,
             Front::Claude($module) => $do,
-            Front::Codex($module) => $do,
             Front::Plugin(_) => $other,
         }
     };
@@ -106,7 +97,6 @@ impl Front {
     /// says when it waits for the person.
     pub fn unfollowed(&self) -> bool {
         match self {
-            Front::Screen(screen) => screen.is_codex(),
             Front::Plugin(plugin) => plugin.unfollowed(),
             _ => false,
         }
@@ -207,12 +197,7 @@ impl Front {
         let got = match self {
             Front::Plugin(plugin) => return plugin.say(cx, text, files, when, done),
             Front::Claude(claude) => return claude.say(text, files, when, done),
-            Front::Codex(codex) => return codex.say(text, files, when, done),
             Front::Shell(shell) => return shell.say(cx, text, files, done).await,
-            // A Codex that runs without us: its Enter waits for another look at its screen.
-            Front::Screen(screen) if screen.is_codex() => {
-                return screen.say_to_codex(cx, text, files, done).await;
-            }
             Front::Screen(screen) => screen.say(cx, text, files, when).await,
         };
         // An app that says nothing about a refused message still shows the screen.
@@ -230,7 +215,6 @@ impl Front {
             Front::Claude(claude) => claude.run(command, value, done),
             Front::Shell(shell) => shell.run(cx, command, value, done).await,
             Front::Screen(screen) => screen.run(cx, command, value, done).await,
-            Front::Codex(codex) => codex.run(cx, command, value, done).await,
         }
     }
 
@@ -276,7 +260,6 @@ impl Front {
             Front::Shell(shell) => shell.restore(cx, blob),
             Front::Screen(screen) => screen.restore(cx, blob),
             Front::Claude(claude) => claude.restore(blob),
-            Front::Codex(_) => {}
             Front::Plugin(_) => {}
         }
     }
@@ -287,7 +270,6 @@ impl Front {
             Front::Shell(shell) => shell.shown(cx, view),
             Front::Screen(screen) => screen.shown(cx, view),
             Front::Claude(claude) => claude.shown(view),
-            Front::Codex(codex) => codex.shown(view),
             Front::Plugin(plugin) => plugin.shown(cx, view),
         }
     }
@@ -298,7 +280,7 @@ impl Front {
             Front::Shell(shell) => shell.shown(cx, view),
             Front::Screen(screen) => screen.new_buttons(cx),
             Front::Plugin(plugin) => plugin.new_buttons(cx),
-            Front::Claude(_) | Front::Codex(_) => {}
+            Front::Claude(_) => {}
         }
     }
 }
@@ -312,9 +294,6 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool, shell: u32) ->
     }
     if app.as_ref().is_some_and(|app| app.id == "claude") {
         return Some(Front::Claude(Claude::new(cx, program)));
-    }
-    if let Some(group) = stand_in::of(codex::NAME, program) {
-        return Some(Front::Codex(Codex::new(cx, group)));
     }
     from_screen(program, full_screen)
 }
