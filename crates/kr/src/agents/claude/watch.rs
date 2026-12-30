@@ -115,7 +115,8 @@ impl Follow {
             self.resting_since = None;
         } else if self.resting_since.get_or_insert_with(Instant::now).elapsed() > AT_REST {
             self.resting_since = None;
-            self.turn_over(SessionState::Finished { at: now(), failed: false });
+            let done = SessionState::Finished { at: now(), failed: false };
+            self.turn_over(if self.stopped { SessionState::Idle } else { done });
         }
     }
 

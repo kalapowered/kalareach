@@ -42,6 +42,9 @@ struct Call {
     at: u64,
 }
 
+/// The note of a turn that the person stopped.
+pub const STOPPED: &str = "Stopped.";
+
 #[derive(Default)]
 pub struct Reading {
     /// Where Claude Code writes its plans. A plan shows as one, not as a change to a file.
@@ -190,7 +193,7 @@ impl Reading {
             return out.push(entry(id, at, tools::ran(title, String::new(), RunState::Good)));
         }
         if text.starts_with("[Request interrupted") {
-            let what = What::Note { text: "Stopped.".to_owned(), bad: false };
+            let what = What::Note { text: STOPPED.to_owned(), bad: false };
             return out.push(entry(id, at, what));
         }
         let text = as_written(text);

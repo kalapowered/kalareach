@@ -10,7 +10,7 @@ use super::links::Links;
 use super::live::Live;
 use super::moved::Moved;
 use super::text::{end_of, first_words, short};
-use super::transcript::{Entry, Reading};
+use super::transcript::{Entry, Reading, STOPPED};
 use super::{Screen, past, say, screen, tools};
 use crate::agents::made;
 use crate::agents::no;
@@ -183,6 +183,9 @@ pub struct Follow {
     pub(super) connected: Option<Instant>,
     waiting: Vec<Pending>,
     pub(super) working: Option<u64>,
+    /// The person stopped this turn. A Claude Code from before the `Interrupt` hook says so only
+    /// in its transcript.
+    pub(super) stopped: bool,
     /// What the turn has written and run so far, for the files that it made.
     made: Option<made::Turn>,
     /// Whether a turn was seen to begin, or taken up. Until then what comes in may belong to one
@@ -248,6 +251,7 @@ impl Follow {
             connected: None,
             waiting: Vec::new(),
             working: None,
+            stopped: false,
             made: None,
             turned: false,
             over: UNIX_EPOCH,
@@ -557,6 +561,7 @@ impl Follow {
     }
 
     pub(super) fn work(&mut self) {
+        self.stopped = false;
         if self.working.is_none() {
             let since = now();
             self.working = Some(since);
@@ -813,6 +818,7 @@ impl Follow {
                         entry.id = id;
                     }
                 }
+                self.stopped |= matches!(&entry.what, What::Note { text, .. } if text == STOPPED);
                 self.put(entry);
             }
         }
