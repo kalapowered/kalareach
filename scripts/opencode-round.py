@@ -446,6 +446,22 @@ def queue(r):
     assert r.find("said", lambda item: "FIG" in item["text"] and not item.get("queued"))
 
 
+def queue_while_asked(r):
+    """A message that is queued behind a question waits for the answer, and comes after it."""
+    ask = r.touch("behind.txt")
+    r.say("Reply with exactly one word: MEDLAR", when="queue")
+    medlar = lambda item: "MEDLAR" in item["text"]
+    wait("the queued message", lambda: r.find("said", lambda i: medlar(i) and i.get("queued")), 20)
+    time.sleep(2)
+    assert [one["id"] for one in r.main.status()["asks"]] == [ask["id"]], "nothing answered it"
+    r.answer(ask, {"is": "allow"})
+    wait("behind.txt", lambda: r.there("behind.txt"))
+    r.wrote("MEDLAR")
+    r.idle()
+    rows = [i for i in r.items() if i["is"] == "said" and medlar(i)]
+    assert [i.get("queued") for i in rows] == [False], rows
+
+
 def stop(r):
     r.say("Run the command: sleep 40. Then reply with one word.")
     r.answer(r.asked(), {"is": "allow"})
@@ -785,7 +801,7 @@ def computer_restarts(r):
 
 STEPS = [
     talk, thinks, told, phone_allows, phone_denies, desk_allows, desk_shell, question, own_words, files, made,
-    queue, stop, held, interrupt_compact, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
+    queue, queue_while_asked, stop, held, interrupt_compact, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
     server_goes_on, left_from_phone, started_from_phone, killed, long_one, computer_restarts,
 ]
 

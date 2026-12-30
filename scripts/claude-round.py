@@ -832,6 +832,27 @@ def queue(r):
     check(len(mine) == 1 and not mine[0].get("queued"), f"my message once, not queued: {mine}")
 
 
+def queue_while_asked(r):
+    """What is queued behind a question waits for the answer, and comes after it in its order."""
+    ask = r.ask_for(f"Run exactly this with {TOOL}: {touch('behind.txt')}")
+    words = ["MEDLAR", "QUINCE"]
+    for word in words:
+        r.say(f"Reply with the word {word}.")
+
+    def mine():
+        said = [i["what"] for i in r.items() if i["what"]["is"] == "said"]
+        return [i.get("queued") for word in words for i in said if word in i["text"]]
+    r.wait("both queued", lambda: mine() == [True, True], 10)
+    time.sleep(2)
+    check([one["id"] for one in r.asks()] == [ask["id"]], "nothing answered the question")
+    mark = r.place()
+    r.answer(ask, **{"is": "allow"})
+    r.wait("both replies", lambda: all(word in r.said_by_claude(mark) for word in words), 90)
+    r.finished()
+    check(r.exists("behind.txt"), "behind.txt")
+    check(mine() == [False, False], f"my messages once, not queued: {mine()}")
+
+
 def queue_after(r):
     """A message that waits for the end of an answer without tools: Claude Code then takes it as
     a new message, with a record of its own."""
@@ -1651,7 +1672,7 @@ def quit(r):
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
-         question, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_after, held, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
+         question, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_while_asked, queue_after, held, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
          own_command, printed, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
          autocompact_notice, killed_midway, quit]
 

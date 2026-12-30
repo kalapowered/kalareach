@@ -590,6 +590,22 @@ def queue(r):
     r.offered("q.md")
 
 
+def queue_while_asked(r):
+    """A message that is queued behind a question waits for the answer, and comes after it."""
+    ask = r.touch("behind.txt")
+    r.say("Reply with exactly one word: FIG", when="queue")
+    fig = lambda i: "FIG" in i["text"]
+    wait("the queued message", lambda: r.find("said", lambda i: fig(i) and i.get("queued")), 20)
+    time.sleep(2)
+    assert [one["id"] for one in r.main.status()["asks"]] == [ask["id"]], "nothing answered it"
+    r.answer(ask, {"is": "allow"})
+    wait("behind.txt", lambda: r.there("behind.txt"))
+    r.wrote("FIG")
+    r.idle()
+    rows = [i for i in r.items() if i["is"] == "said" and fig(i)]
+    assert [i.get("queued") for i in rows] == [False], rows
+
+
 def stop(r):
     before = len(r.items())
     r.say("Run the command: sleep 60")
@@ -1393,7 +1409,7 @@ def gone(processes):
 
 
 STEPS = [
-    talk, phone_allows, quoted_command, phone_denies, desk_allows, desk_denies, question, question_in_passing, plan, queue, stop,
+    talk, phone_allows, quoted_command, phone_denies, desk_allows, desk_denies, question, question_in_passing, plan, queue, queue_while_asked, stop,
     held, send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     mid_menus,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
