@@ -12,7 +12,7 @@ use kr_wire::{Answer, Item, ScreenText, Session, TermSize, What, When};
 use machine::{Fake, SESSION, page};
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -116,7 +116,10 @@ impl PairListener for Screen {
 }
 
 fn folder(name: &str) -> Folder {
-    let folder = std::env::temp_dir().join(format!("kr-core-test-{name}-{}", std::process::id()));
+    // A number too: two tests of one name would take each other's files away.
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let (of, count) = (std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+    let folder = std::env::temp_dir().join(format!("kr-core-test-{name}-{of}-{count}"));
     let _ = std::fs::remove_dir_all(&folder);
     Folder(folder.to_string_lossy().into_owned())
 }
