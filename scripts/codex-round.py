@@ -690,7 +690,12 @@ def pickers(r):
     """Model, effort and permissions, chosen on the phone, show what holds now."""
 
     def now(command, value):
-        wait(f"{command} to be {value}", lambda: r.button(command)["does"].get("now") == value, 30)
+        def holds():
+            button = r.button(command)
+            name = next(c["name"] for c in button["does"]["choices"] if c["id"] == value)
+            return button["does"].get("now") == value and button["name"].endswith(f": {name}")
+
+        wait(f"{command} to be {value}, also by its name", holds, 30)
 
     began = wait("its permissions", lambda: r.button("codex/permissions"), 30)["does"].get("now")
     # On Windows the round's own settings are none of Codex's four choices.
