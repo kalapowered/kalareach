@@ -865,14 +865,24 @@ def quit(r):
     assert r.session()["id"] == session
 
 
+def no_sandbox(r):
+    """Windows only: Codex's sandbox isn't set up for these settings, and the phone offers that."""
+    if not WINDOWS:
+        return
+    ask = r.asked("question")
+    assert ask["what"]["questions"][0]["id"] == "sandbox", ask
+    r.answer(ask, {"is": "replies", "replies": [{"question": "sandbox", "choices": ["not-now"]}]})
+    r.no_asks()
+
+
 def leave_codex(r):
     # A screen that is still starting may not take the keys, so they go again.
     for _ in range(3):
-        keys("C-u")
-        keys("/quit")
-        time.sleep(0.5)
-        keys("Enter")
         try:
+            keys("C-u")
+            keys("/quit")
+            time.sleep(0.5)
+            keys("Enter")
             return wait("the shell", lambda: r.session()["app"] == "shell", 10)
         except AssertionError:
             pass
@@ -1266,12 +1276,7 @@ def chosen_permissions(r):
         assert r.button("codex/permissions")["does"].get("now") == "read-only"
 
     allowed()
-    if WINDOWS:
-        # Without a sandbox that is set up, Codex would ask before each command.
-        ask = r.asked("question")
-        assert ask["what"]["questions"][0]["id"] == "sandbox", ask
-        r.answer(ask, {"is": "replies", "replies": [{"question": "sandbox", "choices": ["not-now"]}]})
-        r.no_asks()
+    no_sandbox(r)
     # An earlier step wrote MANGO too.
     before = len(r.items())
     r.say("Reply with exactly one word: MANGO")
@@ -1376,6 +1381,7 @@ def near_limit(r):
     run = f"codex -c openai_base_url={url} -c model=gpt-6-astra -c check_for_update_on_startup=false"
     keys(f"cd '{work}'{THEN} clear{THEN} " + with_env("CODEX_HOME", paid, run), "Enter")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+    no_sandbox(r)
     before = len(r.items())
     r.say("Hello")
     r.wrote("CLOVE", before)
