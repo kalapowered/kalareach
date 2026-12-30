@@ -4,9 +4,9 @@
 # A newer plugin reaches an installed kr through the signed list, without a new kr, and answers for
 # its shell from then on. Lists that must change nothing: signed by another key, with a damaged
 # module, with a lower number, with a module for a newer kr, or with one that doesn't work. A module
-# that fails later gives way to the one in kr, also for a program that is open, and a program whose
-# plugin was given up gets a newer one. And the list goes on under the next kr, until one comes that
-# has newer plugins itself.
+# that fails later, or never ends, or is gone from the disk, gives way to the one in kr, also for a
+# program that is open. A program whose plugin was given up gets a newer one. And the list goes on
+# under the next kr, until one comes that has newer plugins itself.
 #
 #   release/test/plugins.sh [<commit> [<plugins folder>]]
 #
@@ -97,10 +97,12 @@ async fn start(mut started: Started) {
 """)
 PY
 }
+# Cargo builds only what is newer than what it built last.
+put_back() { mv "\$1.rs" "plugins/\$1/src/lib.rs"; touch "plugins/\$1/src/lib.rs"; }
 mkdir -p dl
 fails_in nano
 modules ours
-mv nano.rs plugins/nano/src/lib.rs
+put_back nano
 bash_answers 'let again = matches!(call, Call::ReadAgain { .. }); match answer(call) { Answer::Text { text } if again => Answer::Text { text: text + " # newer" }, other => other }'
 modules newer
 mv lib.rs plugins/bash/src/lib.rs
@@ -108,7 +110,7 @@ mv lib.rs plugins/bash/src/lib.rs
 bash_answers 'assert!(!matches!(call, Call::ReadAgain { .. }), "as this test wants"); answer(call)'
 fails_in claude
 modules failing
-mv claude.rs plugins/claude/src/lib.rs
+put_back claude
 mv lib.rs plugins/bash/src/lib.rs
 bash_answers 'while matches!(call, Call::ReadAgain { .. }) { std::hint::black_box(()); } answer(call)'
 modules hanging
@@ -207,7 +209,7 @@ opens() { # program
 logs() { # within seconds, text
     in_box "timeout \$1 sh -c 'until grep -q \"\$2\" /root/.kalareach/kr.log; do sleep 0.5; done'" || fail "the log doesn't say '\$2'"
 }
-failed() { in_box "grep -c 'the plugin \$1 ended: .*as this test wants' /root/.kalareach/kr.log"; }
+failed() { in_box "grep -c 'the plugin \$1 ended: it broke' /root/.kalareach/kr.log"; }
 given_up() { # program: it fails five times, 36 seconds in all
     for _ in \$(seq 90); do [ "\$(failed "\$1")" != 5 ] || return 0; sleep 1; done
     fail "the plugin of \$1 failed \$(failed "\$1") times"
@@ -277,7 +279,14 @@ given_up claude
 logs 5 "the plugin claude goes on as the one in this kr"
 goes_well claude
 echo "  and goes on with a program that is open"
-offer newer 25
+offer hanging 25
+in_box "\$kr update" >/dev/null
+uses hanging "after kr update"
+SECONDS=0
+says ''
+uses ours "after one that never ends"
+echo "  the same for one that never ends, after \$SECONDS s"
+offer newer 26
 in_box "\$kr update" >/dev/null
 says ' # newer'
 uses newer "after a better one came"
