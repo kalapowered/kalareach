@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -96,6 +97,14 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
             model.wantTerminal = null
         }
     }
+    var toEnd by remember { mutableIntStateOf(0) }
+    LaunchedEffect(model.wantEnd) {
+        if (model.wantEnd == ref) {
+            terminal = false
+            toEnd++
+            model.wantEnd = null
+        }
+    }
     // Only while the screen is in front: a followed session gets no push, and an answer from a
     // notification brings the connection up while the app is away.
     LifecycleStartEffect(store) {
@@ -147,7 +156,7 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
                 shown -> TerminalPane(model, ref, session, commands, fill)
                 // Not while what was started is still on its way: the conversation says that it is.
                 session.kind == SessionKind.SCREEN && model.wayIn(ref) == null -> ScreenPane(model, store, session, commands, { palette = true }, fill)
-                else -> ConversationPane(model, store, session, commands, { palette = true }, card?.machine?.home.orEmpty(), fill)
+                else -> ConversationPane(model, store, session, commands, { palette = true }, card?.machine?.home.orEmpty(), toEnd, fill)
             }
         }
         if (palette) PaletteSheet(commands) { palette = false }

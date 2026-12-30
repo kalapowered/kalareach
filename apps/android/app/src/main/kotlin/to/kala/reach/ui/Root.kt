@@ -100,7 +100,17 @@ fun Root(model: AppModel) {
         LaunchedEffect(dark) { model.core.appearance(dark) }
 
         LaunchedEffect(nav) {
-            model.gone.collect { follow(nav, it) }
+            model.gone.collect { go ->
+                val open = nav.currentBackStackEntry?.takeIf { it.destination.route == SESSION }
+                    ?.let { SessionRef(it.arg("machine"), it.arg("session")) }
+                // A tap on a notification of the session that is open: a new page of it would blink.
+                if (go is Go.Open && go.ref == open) {
+                    model.wantEnd = open
+                    model.look(open)
+                } else {
+                    follow(nav, go)
+                }
+            }
         }
         // The offer of notifications, again, if the app ended before the person answered it.
         val home = entry?.destination?.route == "home"

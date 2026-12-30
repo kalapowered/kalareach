@@ -90,6 +90,8 @@ fun ConversationPane(
     commands: Commands,
     openPalette: () -> Unit,
     home: String,
+    /** Goes up when the end is asked for. */
+    toEnd: Int,
     modifier: Modifier = Modifier,
 ) {
     val res = LocalContext.current.resources
@@ -167,6 +169,12 @@ fun ConversationPane(
             list.scrollToItem(0)
         }
         sent = saying
+    }
+    LaunchedEffect(toEnd) {
+        if (toEnd > 0) {
+            following = true
+            list.scrollToItem(0)
+        }
     }
     // Asked for before the list is measured, so that a new line is never shown a frame late.
     DisposableEffect(store.changes, saying, announced != null, since != null) {

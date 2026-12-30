@@ -210,6 +210,9 @@ class AppModel(
     /** A session to show in its terminal view when it opens. */
     var wantTerminal by mutableStateOf<SessionRef?>(null)
 
+    /** The session on the screen, asked for once more: its conversation is to come up, at its end. */
+    var wantEnd by mutableStateOf<SessionRef?>(null)
+
     private val stores = HashMap<SessionRef, ConversationStore>()
 
     /** What this phone just started, by session, until that program is in front there. */
