@@ -25,14 +25,8 @@ crates/kr/src/agents/screen.rs nano pico vim
 crates/kr/src/agents/screen/nano.rs nano pico
 crates/kr/src/agents/screen/reopen.rs nano
 
-# Which program runs or is installed, by its name. The plugins' manifests have to say it.
-crates/kr/src/agents/apps/find.rs bun cmd deno npm
-
 # Whether an alias of an agent only sets something. The agent's plugin has to say it.
 crates/kr/src/agents/aliases.rs claude codex
-
-# One file that is many programs, so its name says nothing of what runs. This one stays.
-crates/kr-hold/src/unix/procs.rs busybox
 
 # What the apps know of a program: that a session is a shell, the keys and pictures for it, and which
 # agent they offer first. The computer has to tell them.
@@ -45,28 +39,47 @@ apps/ios/Sources/App/Session/Commands.swift nano
 apps/ios/Sources/App/Session/ItemView.swift bash
 apps/ios/Sources/App/Terminal/KeyRow.swift claude codex nano
 
-# What npm puts in place of a program on Windows is a script for cmd. `kr` starts what the script would,
-# with node. It belongs in the plugins that say how a program is installed.
-crates/kr/src/hub/plugin/host.rs node
-crates/kr/src/stand_in/mod.rs npm
-crates/kr/src/stand_in/npm.rs npm
-crates/kr/src/stand_in/sys_windows.rs cmd node npm
-
-# Tools that every Windows or every Mac has, whatever shell a person uses. This one stays.
+# KalaReach runs these itself. They come with every Windows or every Mac, whatever shell a person uses.
 crates/kr/src/system/tools.rs bash caffeinate cmd osascript powershell
 
-# Where to paste the line that installs KalaReach, on a computer that hasn't got it yet.
-apps/android/app/src/main/kotlin/to/kala/reach/ui/first/WelcomeScreen.kt powershell
-apps/android/app/src/main/res/values/strings.xml powershell
-apps/ios/Sources/App/Pairing/PairView.swift powershell
-apps/ios/Sources/App/Pairing/WelcomeView.swift powershell
+# The folders in which these installers put programs, and an ending that a program has on Windows.
+crates/kr/src/agents/apps/find.rs bun cmd deno npm
 
-# Examples of what to install, where a computer has no agent.
-apps/android/app/src/main/res/values/strings.xml claude codex
-apps/ios/Sources/App/Home/NewSessionSheet.swift claude codex
+# One file that is many programs, so its name says nothing of what runs.
+crates/kr-hold/src/unix/procs.rs busybox
 
-# tmux's way to pass on what is meant for the terminal around it, which a terminal has to read.
+# What npm installs is a script, and Node is the program that runs.
+crates/kr/src/hub/plugin/host.rs node
+
+# On Windows npm puts a script for cmd in place of a program. This finds what the script starts.
+crates/kr/src/stand_in/npm.rs npm
+
+# The module that reads npm's scripts has their name.
+crates/kr/src/stand_in/mod.rs npm
+
+# What one of npm's scripts for cmd would start with Node, KalaReach starts itself.
+crates/kr/src/stand_in/sys_windows.rs cmd node npm
+
+# What a program in tmux has for the terminal around it starts with this word.
 crates/kr/src/term/scan.rs tmux
 
-# The sign & in a web page.
+# What a web page calls the sign &.
 crates/kr/src/web.rs amp
+
+# On Windows the line that installs KalaReach goes into PowerShell.
+apps/android/app/src/main/kotlin/to/kala/reach/ui/first/WelcomeScreen.kt powershell
+
+# On Windows the line that installs KalaReach goes into PowerShell.
+apps/android/app/src/main/res/values/strings.xml powershell
+
+# On Windows the line that installs KalaReach goes into PowerShell.
+apps/ios/Sources/App/Pairing/PairView.swift powershell
+
+# On Windows the line that installs KalaReach goes into PowerShell.
+apps/ios/Sources/App/Pairing/WelcomeView.swift powershell
+
+# Two agents as an example of what to install, in a sentence for a person.
+apps/android/app/src/main/res/values/strings.xml claude codex
+
+# Two agents as an example of what to install, in a sentence for a person.
+apps/ios/Sources/App/Home/NewSessionSheet.swift claude codex
