@@ -2274,7 +2274,10 @@ input()
         })
         .await;
         let known = ["Allowed", "Denied at the computer", "Answered at the computer"];
-        assert!(known.contains(&reply.as_str()), "round {n}: {reply}");
+        // Ended just as the phone's answer came to it, the hook can't say any more whether it has
+        // printed that. After a yes at the desk Claude Code tells of the call.
+        let unsure = n % 2 == 1 && reply == "Allowed, but it may not have arrived";
+        assert!(known.contains(&reply.as_str()) || unsure, "round {n}: {reply}");
         // And every phone hears who it was, the one that was too late among them. Where that one
         // was told to look again, and the desk was faster than the new card, the old card is just
         // gone.
