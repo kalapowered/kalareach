@@ -31,21 +31,12 @@ const WIDE: usize = 36;
 /// Words of screens where a key buys something or agrees to terms, as they read without spaces. A
 /// phone may only back out of one: what it costs or says is answered in the terminal. A program's
 /// own words come on top of them, from its plugin.
-const BUYS: [&str; 9] = [
-    "acceptterms",
-    "consumerterms",
-    "youagreeto",
-    "addfunds",
-    "addcredits",
-    "buycredits",
-    "upgradeyourplan",
-    "upgradetopro",
-    "upgradetoplus",
-];
+const BUYS: [&str; 6] =
+    ["acceptterms", "youagreeto", "addfunds", "addcredits", "buycredits", "upgradeyourplan"];
 
 /// Those of them that only agree to terms. winget and installers ask that as a plain question of
 /// their own, which names its answers and can be typed in the message box all the same.
-const AGREES: [&str; 3] = ["acceptterms", "consumerterms", "youagreeto"];
+const AGREES: [&str; 2] = ["acceptterms", "youagreeto"];
 
 /// `plain`: a command asks it, and no agent.
 pub fn buys(rows: &[String], plain: bool) -> bool {
@@ -447,7 +438,8 @@ mod tests {
     fn a_screen_that_sells_or_binds_is_only_backed_out_of() {
         let dialog = |screen: &str| buys(&rows(screen), false);
         assert!(dialog(" Fast mode\n Draws from usage  credits at a higher rate.\n esc to cancel"));
-        assert!(dialog(" Updates to Consumer Terms and Policies\n ❯ Accept terms"));
+        assert!(dialog(" Updates to Consumer Terms and Policies\n ❯ Continue"));
+        assert!(dialog(" ❯ Upgrade to Pro\n   Not now") && dialog(" › Upgrade to Plus\n   Later"));
         assert!(dialog("  Use this reset?\n› 1. Use reset\n  2. Cancel"));
         assert!(dialog("Data shared with this app is subject to the app's terms of\n service"));
         // OpenCode's own words, from its plugin, and a line that only speaks of its plan.
