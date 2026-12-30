@@ -351,6 +351,25 @@ class Screens: XCTestCase {
         shot("27-palette")
     }
 
+    /// The commands go down and then to the right, and the list has them in the same order.
+    func testCommandsInTwoRows() {
+        open("quiet")
+        tap("session-claude")
+        XCTAssertTrue(exists("command-claude/model"))
+        let at = { self.app.descendants(matching: .any).matching(identifier: $0).firstMatch.frame }
+        let row = ["model", "compact", "review", "plan"].map { at("command-claude/\($0)") }
+        XCTAssertEqual(row[0].minX, row[1].minX, accuracy: 1, "the second isn't under the first")
+        XCTAssertEqual(row[0].minY, row[2].minY, accuracy: 1, "the third isn't beside the first")
+        XCTAssertEqual(row[1].minY, row[3].minY, accuracy: 1, "the fourth isn't beside the second")
+        XCTAssertGreaterThan(row[1].minY, row[0].minY + 30)
+        shot("27a-two-rows")
+        tap("all-commands")
+        XCTAssertTrue(exists("palette-claude/model"))
+        let list = ["model", "compact", "review", "plan"].map { at("palette-claude/\($0)").minY }
+        XCTAssertEqual(list, list.sorted(), "the list has another order")
+        shot("27b-one-list")
+    }
+
     func testOfflineAndNoAgents() {
         open("away-ask")
         XCTAssertFalse(exists("ask-card", timeout: 3))

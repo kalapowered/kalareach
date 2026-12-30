@@ -50,6 +50,21 @@ final class Commands {
     /// What has a place in the row of buttons. Most aliases are only in the whole list.
     var row: [PaletteEntry] { shown.filter(\.row) }
 
+    /// The row of each command, upper or lower, for as long as the session is open: one that comes or
+    /// goes in front of the others would else send each of them to the other row.
+    @ObservationIgnored private var rows: [String: Int] = [:]
+
+    /// The first one is in the upper row, the second under it, the third beside the first.
+    func places(_ ids: [String]) -> [Int] {
+        var filled = [0, 0]
+        return ids.map { id in
+            let row = rows[id] ?? (filled[1] < filled[0] ? 1 : 0)
+            rows[id] = row
+            filled[row] += 1
+            return row
+        }
+    }
+
     /// The Stops that ours stands for while something works. A skill of the person's own that is
     /// called "stop" is not one of them.
     var stops: Set<String> { ["\(model.session(ref)?.app ?? "")/stop", "shell/stop", "screen/stop"] }
@@ -176,17 +191,24 @@ final class Commands {
 
     func pin(_ command: PaletteCommand, _ pinned: Bool) {
         model.core.pin(command: command.id, pinned: pinned)
-        reload()
+        arranged()
     }
 
     func hide(_ command: PaletteCommand, _ hidden: Bool) {
         model.core.hide(command: command.id, hidden: hidden)
-        reload()
+        arranged()
     }
 
     /// Moves a pinned command to a place among the pinned ones.
     func movePin(_ command: PaletteCommand, to: Int) {
         model.core.movePin(command: command.id, to: UInt32(max(0, to)))
+        arranged()
+    }
+
+    /// The person put them in order, so they are laid out anew. A move by one place would else often
+    /// change nothing that can be seen.
+    private func arranged() {
+        rows = [:]
         reload()
     }
 
@@ -205,9 +227,6 @@ extension PaletteCommand {
             && ["up", "down", "left", "right", "word-left", "word-right", "tab", "escape"]
                 .contains(parts[1])
     }
-
-    /// A skill of an app, "codex/skill/notes".
-    var isSkill: Bool { id.split(separator: "/").dropFirst().first == "skill" }
 
     /// The picture for one of the names the machine uses. No picture for a name we don't know.
     var symbol: String? {

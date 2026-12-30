@@ -24,6 +24,7 @@ struct ConversationPane: View {
     /// A program's screen has stayed empty for so long that empty is what it shows.
     @State private var stayedEmpty = false
     @Environment(\.verticalSizeClass) private var tall
+    @Environment(\.dynamicTypeSize) private var type
     /// How high the pane is, which is what limits the card above the bar.
     @State private var height: CGFloat = 0
 
@@ -110,16 +111,11 @@ struct ConversationPane: View {
     }
 
     /// Under a full-screen program the arrows are keys of their own, and while a file is being edited
-    /// a pull turns the pages, so the row of commands leaves both out. It leaves Enter out too while
-    /// that would confirm something that nobody can see.
+    /// a pull turns the pages, so the row of commands leaves both out.
     private var leftOut: Set<String> {
-        guard let commands else { return [] }
-        var keys: [String] = []
-        if store.screen != nil {
-            let editing = commands.entries.contains { $0.command.id.hasSuffix("/save") }
-            keys = ["up", "down", "left", "right"] + (editing ? ["page-up", "page-down"] : [])
-        }
-        if unseen { keys.append("enter") }
+        guard let commands, store.screen != nil else { return [] }
+        let editing = commands.entries.contains { $0.command.id.hasSuffix("/save") }
+        let keys = ["up", "down", "left", "right"] + (editing ? ["page-up", "page-down"] : [])
         let ids = commands.shown.map(\.command.id)
         return Set(ids.filter { id in keys.contains { id.hasSuffix("/\($0)") } })
     }
@@ -130,6 +126,16 @@ struct ConversationPane: View {
         acted += 1
         model.core.press(
             machine: store.ref.machine, session: store.ref.session, front: session.front, keys: [arrow.key])
+    }
+
+    /// A program has the whole screen, or is about to draw it.
+    private var full: Bool { store.screen != nil || session?.kind == .screen }
+
+    /// What is above the commands needs the height of their second row: on its side, on a small phone
+    /// with the keyboard up, with very large text, and for a full-screen program while something is typed.
+    private var low: Bool {
+        tall == .compact || full && typing
+            || height > 0 && height < (type.isAccessibilitySize ? 520 : 350)
     }
 
     private var bottom: some View {
@@ -181,7 +187,9 @@ struct ConversationPane: View {
             // Under the big buttons of an empty shell it stays only for what they don't offer.
             if let commands, starting == nil, !cramped, commands.shown.contains(where: { !offered.contains($0.command.id) }),
                typing || atEnd || store.screen != nil {
-                CommandRow(commands: commands, working: working && cards.isEmpty, offered: offered)
+                CommandRow(
+                    commands: commands, working: working && cards.isEmpty, low: low, steady: full,
+                    blind: unseen, offered: offered)
                     // Grey like the arrows while the computer can't be reached: nothing would arrive.
                     .disabled(store.link != .connected)
                     .opacity(store.link == .connected ? 1 : 0.4)
@@ -390,7 +398,7 @@ private struct ItemList: View {
             reached(new.below)
             // The commands fold away only well above the end, because folding changes this distance,
             // and only under the hand, so that they don't go by themselves.
-            if !following, hand.scrolling, new.below > 120 { atEnd = false }
+            if !following, hand.scrolling, new.below > 200 { atEnd = false }
         }
         // One handler for all three, so that no second scroll cuts a glide short.
         .onChange(of: [saying, store.items.count, store.changes]) { old, new in

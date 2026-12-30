@@ -168,10 +168,10 @@ extension Real {
         tap("message-field")
         app.typeText("y")
         XCTAssertFalse(element("send").isEnabled)
-        XCTAssertFalse(element("command-screen/enter").exists)
+        XCTAssertFalse(element("command-screen/enter").isEnabled)
         shot("s24-blind")
         XCTAssertTrue(waiting.waitForNonExistence(timeout: 20), "the bar stays shut")
-        XCTAssertTrue(element("command-screen/enter").waitForExistence(timeout: 5))
+        XCTAssertTrue(element("command-screen/enter").isEnabled)
         XCTAssertTrue(element("send").isEnabled)
         shot("s25-open")
     }
