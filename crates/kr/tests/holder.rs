@@ -602,12 +602,13 @@ fn what_a_stop_overtakes_on_its_way_here_is_not_typed() {
     desk.until("stopped\r\n");
     let mut typed = |stops, bytes: &[u8]| {
         let request = Request { program: Some(pid), stops, ..Request::default() };
-        main.ask(Request { op: "type".into(), ..request }, bytes).unwrap().0.error
+        let reply = main.ask(Request { op: "type".into(), ..request }, bytes).unwrap().0;
+        (reply.error, reply.read)
     };
     // The Enter that was asked for before the Ctrl-C, and what is said after it.
-    assert_eq!(typed(Some(before), b"\r").as_deref(), Some("gone"));
-    assert_eq!(typed(Some(before + 1), b"b"), None);
-    assert_eq!(typed(None, b"c"), None);
+    assert_eq!(typed(Some(before), b"\r"), (Some("gone".to_owned()), Some(0)));
+    assert_eq!(typed(Some(before + 1), b"b"), (None, None));
+    assert_eq!(typed(None, b"c"), (None, None));
     desk.until("done\r\n");
     let got = std::fs::read_to_string(session.folder.join("got")).unwrap();
     assert!(got == "abc", "{got:?}");

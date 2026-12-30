@@ -809,7 +809,10 @@ impl Holder {
             Some(_) if rest.len() == bytes.len() => "refused",
             Some(_) => "part",
             None if part => "part",
-            None => "gone",
+            None => {
+                read = (rest.len() == bytes.len()).then_some(0);
+                "gone"
+            }
         };
         failed.map_or(Ok(()), |failed| Err(No { error, failed, read }))
     }

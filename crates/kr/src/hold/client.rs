@@ -67,6 +67,8 @@ pub enum Typed {
     Read,
     /// It isn't the one that reads any more, and what it hadn't read is thrown away.
     Gone,
+    /// The same, and nothing had gone in.
+    Untouched,
     /// The same, and it had read some of it.
     Part,
     /// The holder is from before it could tell: nothing is typed.
@@ -222,6 +224,7 @@ impl Client {
             None => Typed::Read,
             Some("unsupported") => Typed::Unsupported,
             Some("part") => Typed::Part,
+            Some(_) if reply.read == Some(0) => Typed::Untouched,
             Some(_) => Typed::Gone,
         })
     }

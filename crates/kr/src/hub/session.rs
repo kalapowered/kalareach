@@ -656,7 +656,7 @@ impl Cx {
             let Some(stops) = self.stops_so_far().await? else { return Ok(false) };
             match self.hold.type_to(program, stops, bytes).await? {
                 hold::Typed::Read => return Ok(true),
-                hold::Typed::Gone | hold::Typed::Part => return Ok(false),
+                hold::Typed::Gone | hold::Typed::Untouched | hold::Typed::Part => return Ok(false),
                 // A session that an earlier version holds: it can't look, so we do, below.
                 hold::Typed::Unsupported => {}
             }
@@ -705,7 +705,7 @@ impl Cx {
         bytes: &[u8],
         within: Duration,
     ) -> Result<hold::Typed, hold::Closed> {
-        let Some(stops) = self.stops_so_far().await? else { return Ok(hold::Typed::Gone) };
+        let Some(stops) = self.stops_so_far().await? else { return Ok(hold::Typed::Untouched) };
         let lines = reader.shell && !reader.may_ask;
         self.hold.type_within(reader.program, stops, bytes, within, lines).await
     }
@@ -1714,6 +1714,12 @@ impl Task {
         bytes.push(b'\r');
         match self.cx.hold.type_unshown(asked, info.desk.stops, &bytes).await {
             Ok(hold::Typed::Read) => {}
+            Ok(hold::Typed::Untouched) => {
+                return agents::no(
+                    Why::NotNow,
+                    "Nothing was sent: that password isn't asked for now.",
+                );
+            }
             // It may have read it and ended at once, so this can't say that nothing was sent.
             Ok(hold::Typed::Gone | hold::Typed::Part) => {
                 self.answered_here();

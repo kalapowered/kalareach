@@ -4,8 +4,7 @@
 
 #![cfg(windows)]
 
-use kr_hold::proto::Msg;
-use kr_hold::proto::Reads;
+use kr_hold::proto::{Msg, Reads, Request};
 use kr_hold::windows::{console, spawn};
 use kr_hold::{Conn, Ended, From, If, Info, Program, Sender, Start, started};
 use kr_wire::TermSize;
@@ -274,8 +273,14 @@ fn what_a_program_leaves_unread_never_reaches_the_shell() {
 
     // A program that ends without reading: the shell behind it gets none of it.
     screen.type_in("ping -n 3 127.0.0.1 >nul\r");
-    let error = main.type_to(front("ping in front"), b"echo LEA^KED\r").unwrap_err();
-    assert_eq!(error.to_string(), "gone");
+    let mut typed = |program: u32, bytes: &[u8]| {
+        let request = Request { op: "type".into(), program: Some(program), ..Request::default() };
+        let reply = main.ask(request, bytes).unwrap().0;
+        (reply.error, reply.read)
+    };
+    // It may have read them before it ended: nobody can say here.
+    let gone = Some("gone".to_owned());
+    assert_eq!(typed(front("ping in front"), b"echo LEA^KED\r"), (gone.clone(), None));
     back("ping at its end");
     // A sum, because the line that is typed shows before anything ran.
     screen.type_in("set /a 40*1000+7\r");
@@ -288,8 +293,8 @@ fn what_a_program_leaves_unread_never_reaches_the_shell() {
     let behind = session.wait_for("ping behind", |info| info.front != info.shell).front;
     screen.type_in("findstr word\r");
     session.wait_for("findstr before it", |info| ![info.shell, behind].contains(&info.front));
-    let error = main.type_to(behind, b"a word astray\r").unwrap_err();
-    assert_eq!(error.to_string(), "gone");
+    // Nothing went in, and that is said.
+    assert_eq!(typed(behind, b"a word astray\r"), (gone, Some(0)));
     screen.type_in("\x1a\r");
     screen.type_in("set /a 50*1000+9\r");
     screen.until("50009");

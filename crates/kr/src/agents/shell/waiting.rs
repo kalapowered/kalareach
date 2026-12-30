@@ -108,6 +108,8 @@ pub enum Told {
         late: bool,
     },
     Left,
+    /// It was no longer there when the line was to go in.
+    Untouched,
     /// It has read some of it and left the rest.
     Part,
     /// The holder didn't say, so it may have read it.
@@ -272,7 +274,8 @@ impl Shell {
             let told = match read {
                 Ok(hold::Typed::Read) => Told::Read { late: since.elapsed() >= READS_LATE },
                 Ok(hold::Typed::Part) => Told::Part,
-                Ok(_) => Told::Left,
+                Ok(hold::Typed::Gone) => Told::Left,
+                Ok(hold::Typed::Untouched | hold::Typed::Unsupported) => Told::Untouched,
                 Err(hold::Closed) => Told::Unsure,
             };
             if matches!(told, Told::Read { .. }) {
@@ -306,6 +309,7 @@ impl Shell {
         let told = match told {
             Told::Left if answered => Told::Read { late: false },
             _ if offered.ran => Told::Read { late: false },
+            Told::Untouched => Told::Left,
             // It asked for one key and has it: only the Enter was left, or the rest of "yes".
             Told::Part if offered.reader.may_ask && is_one_key(&offered.typed) => {
                 Told::Read { late: false }
