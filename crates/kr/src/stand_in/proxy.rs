@@ -385,6 +385,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_stranger_gets_nowhere_near_the_server() {
         // More than the 256 that a program may open on a Mac unless it asks.
+        #[cfg(unix)]
         crate::system::room_for_files();
         let (proxy, mut heads) = Proxy::listen(SOON).await.unwrap();
         let (listener, address) = server().await;
