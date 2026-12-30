@@ -9,7 +9,7 @@ use crate::system::{Program, own_args, plain_name, program, program_meant, progr
 use kr_plugin_api::manifest::{Manifest, Role, When};
 use std::ffi::OsString;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// What may be asked of a program that runs with these arguments.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,6 +45,13 @@ pub fn called(name: &str) -> Option<String> {
     one.program.commands.first().cloned()
 }
 
+/// The names of all programs whose files came with this `kr`, whatever a person's own files make of
+/// them.
+static OURS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let commands = |one: Plugin| one.manifest.program.commands;
+    super::shipped().into_values().flat_map(commands).collect()
+});
+
 /// What KalaReach knows goes first. A file in the person's own folder, which any program of theirs
 /// can write, makes nothing else of a program that has its name in ours.
 fn by_another_name(
@@ -54,12 +61,11 @@ fn by_another_name(
 ) -> Option<Arc<Plugin>> {
     let ours = || all.iter().filter(|one| !one.own);
     let known = || {
-        ours().any(|one| {
-            let commands = one.program.commands.iter();
-            let kinds =
-                one.shell.iter().flat_map(|shell| shell.kinds.iter().map(|kind| &kind.name));
-            commands.chain(kinds).any(|known| same(known, name))
-        })
+        let names = ours().flat_map(|one| {
+            let kinds = one.shell.iter().flat_map(|shell| &shell.kinds).map(|kind| &kind.name);
+            one.program.commands.iter().chain(kinds)
+        });
+        names.chain(OURS.iter()).any(|known| same(known, name))
     };
     let theirs = || all.iter().find(|one| one.own && is(one)).filter(|_| !known());
     ours().find(|one| is(one)).or_else(theirs).cloned()

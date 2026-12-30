@@ -29,9 +29,9 @@ pub use known::is_parent;
 #[cfg(unix)]
 pub use known::is_picker;
 pub use known::{
-    Script, around, called, command_name, drawn_by, for_shell, has_panes, in_package, is_pager,
-    is_shell, leaves, led, led_to, named_after, named_after_agent, panes_of, runs_shell, script_of,
-    shows, slow, started_as, stays, stop_key, waits,
+    Script, around, called, command_name, drawn_by, for_shell, has_panes, hides_agent, in_package,
+    is_pager, is_shell, led, led_to, named_after_agent, panes_of, runs_shell, script_of, shows,
+    slow, started_as, stays, stop_key, waits,
 };
 pub use module::Module;
 
@@ -297,8 +297,8 @@ fn load(list: Option<&List>) -> Vec<Arc<Plugin>> {
         all.insert(module.id.clone(), module.plugin());
     }
     let own = own().into_iter();
-    let own = own.filter_map(|(id, read)| Some((id, own_over(&all, over(&all, read.ok()?)))));
-    let own: BTreeMap<_, _> = own.collect();
+    let own = own.filter_map(|(_, read)| Some(own_over(&all, over(&all, read.ok()?))));
+    let own: BTreeMap<_, _> = own.map(|one| (one.id.clone(), one)).collect();
     let coded = coded(&all);
     // A command that the person's own file names is that file's, whatever it is called.
     let theirs: BTreeSet<String> =
@@ -370,29 +370,37 @@ fn coded(all: &BTreeMap<String, Plugin>) -> BTreeMap<String, String> {
 /// only how that is offered. One of version 1 can't say what kind of program it is for, so that
 /// stays as the shipped file for the same program says it.
 fn over(shipped: &BTreeMap<String, Plugin>, new: Plugin) -> Plugin {
-    let shares = |one: &Plugin, command: &String| {
-        one.program.commands.iter().any(|name| same(name, command))
+    let commands = new.program.commands.clone();
+    let same_program = |one: &&Plugin| {
+        one.program.commands.iter().any(|name| commands.iter().any(|command| same(name, command)))
     };
-    let same_program = |one: &&Plugin| new.program.commands.iter().any(|name| shares(one, name));
-    let before = shipped.get(&new.id).or_else(|| shipped.values().find(same_program));
-    let Some(before) = before else { return new };
-    let same_file = before.id == new.id;
+    let of_its_id = shipped.get(&new.id);
+    let Some(before) = of_its_id.or_else(|| shipped.values().find(same_program)) else {
+        return new;
+    };
+    let same_file = of_its_id.is_some();
     let coded = before.interface.is_some();
     let Plugin { id, manifest: new, own } = new;
     if new.interface.is_some() {
         return Plugin { id, manifest: new, own };
     }
     if coded && same_file {
-        // With other commands its code would follow another program.
+        // With other commands its code would follow another program. It is found as before, so it
+        // counts as ours.
         let Manifest { name, icon, order, start, .. } = new;
         let manifest = Manifest { name, icon, order, start, ..before.manifest.clone() };
         return Plugin { id, manifest, own };
     }
+    if own && same_file && !same_program(&before) {
+        // It is for another program, which has the name of our file. Ours stays beside it.
+        return over(shipped, Plugin { id: format!("own-{id}"), manifest: new, own });
+    }
+    let careful = |program: &mut Program| {
+        let all = shipped.values().filter(same_program).filter(|_| own);
+        all.for_each(|before| stays_careful(program, &before.program));
+    };
     if new.version > 1 {
-        let mut new = new;
-        if own {
-            stays_careful(&mut new.program, &before.program);
-        }
+        careful(&mut new.program);
         return Plugin { id, manifest: new, own };
     }
     // Nothing of a program that has code is another file's.
@@ -416,6 +424,7 @@ fn over(shipped: &BTreeMap<String, Plugin>, new: Plugin) -> Plugin {
     (screen.text, screen.edits) = (new.screen.text, new.screen.edits);
     screen.cursor = new.screen.cursor;
     screen.quit = new.screen.quit.or(screen.quit.take());
+    careful(&mut merged.program);
     Plugin { id, manifest: merged, own }
 }
 
@@ -438,6 +447,7 @@ fn kind_only(program: Program) -> Program {
 fn stays_careful(new: &mut Program, before: &Program) {
     new.asks_password |= before.asks_password;
     new.as_somebody |= before.as_somebody;
+    new.panes |= before.panes;
     new.gives_terminal = new.gives_terminal.or(before.gives_terminal);
     if before.leads && !new.leads {
         new.leads = true;
@@ -474,7 +484,8 @@ fn own_over(shipped: &BTreeMap<String, Plugin>, own: Plugin) -> Plugin {
         screen: own.screen,
         ..before.manifest.clone()
     };
-    Plugin { id, manifest, own: true }
+    // The names that a program with code is known by are ours.
+    Plugin { id, manifest, own: before.interface.is_none() }
 }
 
 /// The plugins of some files, those that can be read, by id.
@@ -518,10 +529,17 @@ mod tests {
             (claude.name.as_str(), &claude.program.commands[..]),
             ("C", &["claude".into()][..])
         );
-        assert!(!claude.program.packages.is_empty());
+        assert!(!claude.program.packages.is_empty() && !claude.own);
         // What `sudo` asks for stays a password, in whatever words it is described.
         let sudo = own("s", "version = 2\nname = 'S'\n[program]\ncommands = ['sudo']\n");
         assert!(sudo.program.asks_password && sudo.program.leads && sudo.program.shows.is_some());
+        // Also where our file has that id and is to be for something else, or two of ours are one.
+        let other = own("sudo", "version = 2\nname = 'S'\n[program]\ncommands = ['x']\n");
+        assert!(other.id != "sudo" && !other.program.asks_password);
+        let both = own("d", "version = 2\nname = 'D'\n[program]\ncommands = ['doas', 'sudo']\n");
+        assert_eq!(both.program.gives_terminal, Some(Where::Here));
+        let tmux = own("tmux", "version = 2\nname = 'T'\n[program]\ncommands = ['tmux']\n");
+        assert!(tmux.program.panes);
         let top = own("t", "version = 1\nname = 'T'\ncommands = ['top']\n");
         assert_eq!(top.screen.quit.as_deref(), Some("q"));
     }
