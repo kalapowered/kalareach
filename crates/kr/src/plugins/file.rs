@@ -11,6 +11,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
+use std::path::{Component, Path};
 use toml::Value;
 
 #[derive(Clone, Debug)]
@@ -18,6 +19,8 @@ pub struct Plugin {
     /// The name of its file.
     pub id: String,
     pub manifest: Manifest,
+    /// It is in the person's own folder.
+    pub own: bool,
 }
 
 impl Deref for Plugin {
@@ -41,7 +44,7 @@ pub fn read(id: &str, text: &str) -> Result<Plugin, String> {
         Some(2) => parse(text)?,
         _ => return Err("this KalaReach reads files that say version = 1 or version = 2".into()),
     };
-    let plugin = Plugin { id: id.to_owned(), manifest };
+    let plugin = Plugin { id: id.to_owned(), manifest, own: false };
     check(&plugin)?;
     Ok(plugin)
 }
@@ -52,7 +55,7 @@ const OWN: &[&str] = &["version", "name", "icon", "order", "program", "start", "
 
 /// The same for a file in the person's own folder.
 pub fn read_own(id: &str, text: &str) -> Result<Plugin, String> {
-    let plugin = read(id, text)?;
+    let plugin = Plugin { own: true, ..read(id, text)? };
     if plugin.version > 1 {
         let table = parse::<toml::Table>(text)?;
         let program = table.get("program").and_then(Value::as_table);
@@ -186,6 +189,11 @@ fn check(plugin: &Plugin) -> Result<(), String> {
     if program.packages.iter().any(|part| !part.contains(['/', '-']) || part.contains('\\')) {
         return Err("packages needs the names of folders, as in @maker/program".into());
     }
+    let inside =
+        |dir: &String| Path::new(dir).components().all(|c| matches!(c, Component::Normal(_)));
+    if !program.folders.iter().all(inside) {
+        return Err("folders needs folders of the home folder, as in .local/tool/bin".into());
+    }
     let buttons = plugin.buttons.iter();
     let shown = [&plugin.name, &plugin.icon, &start.line]
         .into_iter()
@@ -206,6 +214,10 @@ fn check(plugin: &Plugin) -> Result<(), String> {
     }
     if screen.quit.as_ref().is_some_and(|quit| keys::bytes(quit, "", false).is_none()) {
         return Err("quit names a key that doesn't exist".into());
+    }
+    let no_key = |key: &&String| !key.is_empty() && crate::term::key_bytes(key, false).is_none();
+    if screen.stop.iter().any(|key| no_key(&key)) {
+        return Err("stop names a key that doesn't exist".into());
     }
     let mut ids = BTreeSet::new();
     for button in &plugin.buttons {

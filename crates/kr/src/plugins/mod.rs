@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! What KalaReach knows about programs, one plugin file each. The files come with `kr`, through
-//! the crate `kr-plugins`, a signed list brings newer ones between releases, and a person's own files in `~/.kalareach/plugins` win over both.
+//! the crate `kr-plugins`, a signed list brings newer ones between releases, and a person's own files
+//! in `~/.kalareach/plugins` win over both.
 //!
 //! - `file.rs`: reads and checks a plugin file. `kr_plugin_api::manifest` says what one holds.
 //! - `old.rs`: version 1 of such a file, as people have written some.
@@ -28,8 +29,8 @@ pub use known::is_parent;
 #[cfg(unix)]
 pub use known::is_picker;
 pub use known::{
-    around, called, command_name, drawn_by, for_shell, in_package, is_pager, is_shell, led,
-    named_after_agent, panes_of, runs_shell, script_of, shows, slow, stays, waits,
+    Script, around, called, command_name, drawn_by, for_shell, in_package, is_pager, is_shell, led,
+    led_to, named_after_agent, panes_of, script_of, shows, slow, stays, waits,
 };
 pub use module::Module;
 
@@ -332,29 +333,73 @@ fn coded(all: &BTreeMap<String, Plugin>) -> BTreeMap<String, String> {
 /// only how that is offered. One of version 1 can't say what kind of program it is for, so that
 /// stays as the shipped file for the same program says it.
 fn over(shipped: &BTreeMap<String, Plugin>, new: Plugin) -> Plugin {
-    let same_program = |one: &&Plugin| {
-        let commands = &new.program.commands;
-        one.program.commands.iter().any(|name| commands.iter().any(|command| same(name, command)))
+    let shares = |one: &Plugin, command: &String| {
+        one.program.commands.iter().any(|name| same(name, command))
     };
-    let before = shipped.get(&new.id);
-    let coded = before.is_some_and(|before| before.interface.is_some());
-    if new.version > 1 && (new.interface.is_some() || !coded) {
-        return new;
+    let same_program = |one: &&Plugin| new.program.commands.iter().any(|name| shares(one, name));
+    let before = shipped.get(&new.id).or_else(|| shipped.values().find(same_program));
+    let Some(before) = before else { return new };
+    let same_file = before.id == new.id;
+    let coded = before.interface.is_some();
+    let Plugin { id, manifest: mut new, own } = new;
+    if new.version > 1 && (new.interface.is_some() || !(coded && same_file)) {
+        if own {
+            stays_careful(&mut new.program, &before.program);
+        }
+        return Plugin { id, manifest: new, own };
     }
-    let Some(before) = before.or_else(|| shipped.values().find(same_program)) else { return new };
-    let mut merged = before.manifest.clone();
-    let Plugin { id, manifest: new } = new;
+    let mut merged = match (same_file, coded) {
+        (true, _) => before.manifest.clone(),
+        // Nothing of a program that has code is another file's.
+        (false, true) => return Plugin { id, manifest: new, own },
+        (false, false) => Manifest {
+            program: kind_only(before.program.clone()),
+            screen: before.screen.clone(),
+            ..new.clone()
+        },
+    };
     (merged.name, merged.icon, merged.order) = (new.name, new.icon, new.order);
     (merged.start, merged.program.commands) = (new.start, new.program.commands);
-    if !coded {
+    if coded {
+        let taken = |name: &String| shipped.values().any(|one| one.id != id && shares(one, name));
+        merged.program.commands.retain(|name| !taken(name));
+    } else {
         (merged.version, merged.interface) = (new.version, None);
         merged.buttons = new.buttons;
         (merged.program.agent, merged.program.stays) = (new.program.agent, new.program.stays);
         let screen = &mut merged.screen;
         (screen.text, screen.edits) = (new.screen.text, new.screen.edits);
-        (screen.cursor, screen.quit) = (new.screen.cursor, new.screen.quit);
+        screen.cursor = new.screen.cursor;
+        screen.quit = new.screen.quit.or(screen.quit.take());
     }
-    Plugin { id, manifest: merged }
+    Plugin { id, manifest: merged, own }
+}
+
+/// What kind of program this is, without where it is and what else it is called.
+fn kind_only(program: Program) -> Program {
+    Program {
+        packages: Vec::new(),
+        called: Vec::new(),
+        folders: Vec::new(),
+        skip: Vec::new(),
+        inside: Vec::new(),
+        checkouts: Vec::new(),
+        ..program
+    }
+}
+
+/// A person's own file for `sudo` that says nothing of passwords, or of the command behind it, leaves
+/// that as it was: what a phone sends must not become the answer to such a question.
+fn stays_careful(new: &mut Program, before: &Program) {
+    new.asks_password |= before.asks_password;
+    new.as_somebody |= before.as_somebody;
+    new.gives_terminal = new.gives_terminal.or(before.gives_terminal);
+    if before.leads && !new.leads {
+        new.leads = true;
+        new.takes_value.extend(before.takes_value.iter().cloned());
+        new.shows = new.shows.take().or_else(|| before.shows.clone());
+        new.waits = new.waits.take().or_else(|| before.waits.clone());
+    }
 }
 
 /// The plugins as they came with this `kr`, whatever the signed list and a person's own files say.
@@ -405,12 +450,23 @@ mod tests {
     }
 
     #[test]
-    fn other_buttons_of_a_persons_own_leave_the_rest_of_a_program_alone() {
+    fn a_person_s_own_file_changes_only_what_it_may() {
         let shipped = read(MANIFESTS.iter().copied());
-        let text = "version = 2\nname = 'Mine'\n[program]\ncommands = ['tmux']";
-        let own = file::read_own("tmux", text).unwrap();
-        let both = own_over(&shipped, over(&shipped, own));
-        assert_eq!((&*both.name, both.buttons.len()), ("Mine", 0));
-        assert_eq!(both.program.inside, shipped["tmux"].program.inside);
+        let own = |id: &str, text: &str| over(&shipped, file::read_own(id, text).unwrap());
+        // Nothing of Claude Code is another file's, also where it names the command.
+        let a = own("a", "version = 1\nname = 'A'\ncommands = ['claude', 'x']\n");
+        assert!(a.program.packages.is_empty() && !a.program.agent && a.stand_in.is_none());
+        assert_eq!(a.session.hide, BTreeMap::new());
+        let claude = own("claude", "version = 1\nname = 'C'\ncommands = ['claude', 'sudo']\n");
+        assert_eq!(
+            (claude.name.as_str(), &claude.program.commands[..]),
+            ("C", &["claude".into()][..])
+        );
+        assert!(!claude.program.packages.is_empty());
+        // What `sudo` asks for stays a password, in whatever words it is described.
+        let sudo = own("s", "version = 2\nname = 'S'\n[program]\ncommands = ['sudo']\n");
+        assert!(sudo.program.asks_password && sudo.program.leads && sudo.program.shows.is_some());
+        let top = own("t", "version = 1\nname = 'T'\ncommands = ['top']\n");
+        assert_eq!(top.screen.quit.as_deref(), Some("q"));
     }
 }

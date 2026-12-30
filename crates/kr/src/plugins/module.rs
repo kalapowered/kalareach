@@ -177,7 +177,7 @@ impl Module {
     pub fn plugin(&self) -> Plugin {
         // What it has to offer it says while it runs.
         let manifest = Manifest { buttons: Vec::new(), ..self.manifest.clone() };
-        Plugin { id: self.id.clone(), manifest }
+        Plugin { id: self.id.clone(), manifest, own: false }
     }
 }
 

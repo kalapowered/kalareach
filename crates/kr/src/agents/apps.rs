@@ -21,13 +21,13 @@ pub fn start_line(id: &str, value: &str, shell: &Shell) -> Option<String> {
     if app.start.ask.is_some() && !value.is_empty() {
         value = shell.quote(&value)?;
     }
-    let command = shell.to_run(&to_type(&app))?;
+    let command = shell.to_run(&to_type(&app)?)?;
     let line = app.start.line.replace("{command}", &command).replace("{value}", &value);
     Some(line.trim_end().to_owned())
 }
 
 /// The program to type: a name, or a path that the shell still needs quoted.
-fn to_type(app: &Plugin) -> String {
+fn to_type(app: &Plugin) -> Option<String> {
     // An agent that our shim stands in front of goes through it: by its name where the shell has
     // our lines, and else by the shim's own path.
     if let Some(name) =
@@ -35,14 +35,15 @@ fn to_type(app: &Plugin) -> String {
     {
         // Windows puts them first in every session, whatever its shell.
         if cfg!(windows) || Shell::login().joins() {
-            return name;
+            return Some(name);
         }
         let shim = paths::root().join("shims").join(name);
         if shim.exists() {
-            return shim.to_string_lossy().into_owned();
+            return Some(shim.to_string_lossy().into_owned());
         }
     }
-    command(&app.id).unwrap_or_else(|| app.program.commands[0].clone())
+    // A shell's own file names none: nothing starts it.
+    command(&app.id).or_else(|| app.program.commands.first().cloned())
 }
 
 /// Which of them this is. A runtime that runs a script is named after the script, so `python3`
