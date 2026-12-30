@@ -62,6 +62,10 @@ pub fn running(waits: bool) -> Vec<PaletteCommand> {
         button("shell/escape", "Esc", "Esc", ""),
     ];
     if waits {
+        // The card has the answers that the question names, and types each the way the program
+        // reads. These two send Enter behind the letter, which answers the question after this one
+        // where a single key is read.
+        all.retain(|command| !matches!(command.id.as_str(), "shell/yes" | "shell/no"));
         all.push(button("shell/stop", "Stop", "^C", "stop"));
     }
     agents::numbered(all)

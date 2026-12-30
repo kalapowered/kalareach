@@ -1378,6 +1378,13 @@ async fn a_question_in_the_line_is_put_in_front_of_the_person() {
     std::fs::write(machine.home.join("work/quiet.py"), QUIET).unwrap();
     shell.say("python3 quiet.py", Vec::new());
     let card = shell.carded("Go on? [y/N]").await;
+    // Only the card answers: the row's own y would send Enter behind it.
+    wait("no y in the row", || {
+        let row = shell.now().commands;
+        let has = |id: &str| row.iter().any(|command| command.id == id);
+        (has("shell/stop") && !has("shell/yes") && !has("shell/no")).then_some(())
+    })
+    .await;
     shell.tap(&card, "y").await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     let again = Answer::Key { key: "y".to_owned(), seen: card.seen };
