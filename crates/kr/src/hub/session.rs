@@ -2265,10 +2265,11 @@ impl Task {
             let wait = [2000, 500, 200][usize::from(self.tries)];
             self.look = Some(Instant::now() + Duration::from_millis(wait));
         }
-        // On Windows also a program that was started beside the prompt, which shares its console. It
-        // may end without a word.
-        if cfg!(windows) && self.marked && self.command.is_none() && program.is_some() {
-            self.look = Some(Instant::now() + BESIDE);
+        // Without marks only the line that was typed shows that something may start, and its program
+        // can come after this look. The next one would be when a prompt is due.
+        let soon = self.last_output + PAUSE;
+        if program.is_none() && !self.marked && soon > Instant::now() {
+            self.look.get_or_insert(soon);
         }
         // After a restart of the main process, what was in front may still be there. It keeps its
         // number, and what is known about it stays. If it has ended since, that is a change too.
