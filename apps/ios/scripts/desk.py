@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
-"""The person at the desk, for the app's test against a real Claude Code (UITests/Real.swift).
+"""The computer and the person at it, for the app's tests against a real `kr` (`Real` in UITests).
 
     scripts/desk.py path/to/kr
 
 Starts that `kr` with scratch folders, writes a pairing code to <scratch>/code and the project
-folder to <scratch>/folder, and presses Enter on any question about a file called desk.txt.
-It needs `claude` signed in. Stop it with `touch <scratch>/stop`: it ends its sessions first.
+folder, with what the tests open there, to <scratch>/folder, and serves a page at port 8765. It
+presses Enter on any question about a file called desk.txt, for the test with Claude Code, the only
+one that needs `claude` signed in. Stop it with `touch <scratch>/stop`: it ends its sessions first.
 """
+import http.server
 import json
 import os
 import pty
@@ -18,9 +20,47 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 SCRATCH = "/private/tmp/kr-desk"
+
+# A menu that the arrow keys move in.
+MENU = """import os, tty, termios
+items, at = ["one", "two", "three"], 0
+before = termios.tcgetattr(0)
+tty.setcbreak(0)
+while True:
+    print("\\r> " + items[at] + "   ", end="", flush=True)
+    key = os.read(0, 16)
+    if key.endswith(b"A"): at = max(at - 1, 0)
+    elif key.endswith(b"B"): at = min(at + 1, 2)
+    elif key == b"\\n": break
+termios.tcsetattr(0, termios.TCSADRAIN, before)
+print("\\npicked " + items[at])
+"""
+
+# What a plugin file calls an agent. It says again what it was told.
+ECHO = """#!/usr/bin/env python3
+import sys
+print("echo agent ready", flush=True)
+for line in sys.stdin:
+    print("noted: " + line.strip()[-60:], flush=True)
+"""
+ECHO_PLUGIN = "version = 1\nname = 'Echo'\ncommands = ['echoagent']\nagent = true\n"
+
+
+class Page(http.server.BaseHTTPRequestHandler):
+    """The same small page at every address."""
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<h1>A page on the computer</h1>")
+
+    def log_message(self, *_):
+        pass
 
 
 def send(home, message):
@@ -74,6 +114,20 @@ def main():
                     "\\033[34mblue \\033[36mcyan\\033[0m\\n'\n"
                     "printf '%s\\n' '⏵⏵ ⏸ ✻ ◐ ⎿ accept edits on'\n"
                     "i=0; while [ $i -lt 60 ]; do i=$((i+1)); printf '\\033[35mline %s\\033[0m\\n' $i; done\n")
+    # Many lines, some of them wider than a phone.
+    with open(os.path.join(project, "long.txt"), "w") as long:
+        for line in range(1, 121):
+            long.write(f"line {line}" + " and so on" * (20 if line % 3 == 1 else 1) + "\n")
+    with open(os.path.join(project, "menu.py"), "w") as menu:
+        menu.write(MENU)
+    with open(os.path.join(project, "echoagent"), "w") as echo:
+        echo.write(ECHO)
+    os.chmod(echo.name, 0o755)
+    os.mkdir(os.path.join(home, "plugins"))
+    with open(os.path.join(home, "plugins", "echoagent.toml"), "w") as plugin:
+        plugin.write(ECHO_PLUGIN)
+    page = http.server.ThreadingHTTPServer(("localhost", 8765), Page)
+    threading.Thread(target=page.serve_forever, daemon=True).start()
     kr = shutil.copy(sys.argv[1], os.path.join(SCRATCH, "kr"))
     user = os.path.expanduser("~")
     env = {name: os.environ[name] for name in ("HOME", "USER", "LOGNAME", "SHELL", "LANG") if name in os.environ}

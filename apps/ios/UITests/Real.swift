@@ -9,6 +9,7 @@ import XCTest
 @MainActor
 final class Real: XCTestCase {
     let app = XCUIApplication()
+    private let look = ProcessInfo.processInfo.environment["KR_LOOK"] ?? "light"
 
     func testPairStartTypeAndClose() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -68,6 +69,7 @@ final class Real: XCTestCase {
         guard let code = environment["KR_CODE"], let folder = environment["KR_FOLDER"] else {
             throw XCTSkip("no desk to try against")
         }
+        guard environment["KR_NO_AGENTS"] == nil else { throw XCTSkip("no Claude Code on this computer") }
         continueAfterFailure = false
         app.launch()
         pair(code)
@@ -211,7 +213,7 @@ final class Real: XCTestCase {
     func shot(_ name: String) {
         Thread.sleep(forTimeInterval: 1)
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = "\(name)-light"
+        attachment.name = "\(name)-\(look)"
         attachment.lifetime = .keepAlways
         add(attachment)
     }
