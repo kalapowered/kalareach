@@ -4,12 +4,12 @@
 # A newer plugin reaches an installed kr through the signed list, without a new kr, and answers for
 # its shell from then on. Lists that must change nothing: signed by another key, with a damaged
 # module, with a lower number, with a module for a newer kr, or with one that doesn't work. A module
-# that fails later gives way to the one in kr. And the list goes on under the next kr, until one comes
-# that has newer plugins itself.
+# that fails later, or never ends, or is gone from the disk, gives way to the one in kr. And the list
+# goes on under the next kr, until one comes that has newer plugins itself.
 #
 #   release/test/plugins.sh [<commit> [<plugins folder>]]
 #
-# Builds the commit (HEAD by default), three times, and four sets of plugins on $BUILD_HOST, and runs
+# Builds the commit (HEAD by default), three times, and five sets of plugins on $BUILD_HOST, and runs
 # them in a container there. The plugins are those that the commit names, or a folder with their sources. All
 # of it trusts only a key that is made for this run. It needs $KR_RELEASE_CONFIG, see release.sh.
 
@@ -85,6 +85,9 @@ mv lib.rs plugins/bash/src/lib.rs
 bash_answers 'assert!(!matches!(call, Call::ReadAgain { .. }), "as this test wants"); answer(call)'
 modules failing
 mv lib.rs plugins/bash/src/lib.rs
+bash_answers 'while matches!(call, Call::ReadAgain { .. }) { std::hint::black_box(()); } answer(call)'
+modules hanging
+mv lib.rs plugins/bash/src/lib.rs
 bash_answers 'assert!(!matches!(call, Call::Launch { .. }), "as this test wants"); answer(call)'
 modules broken
 
@@ -111,7 +114,7 @@ version 0.1.90003 100
 version 0.1.90002 5
 version 0.1.90001 5
 sign 0.1.90001.body dl/test.manifest
-for set in ours newer failing; do
+for set in ours newer failing hanging; do
     KR_HOME=\$PWD/home ./kr plugins pack "\$set" dl >"\$set.list"
 done
 # One that doesn't work can't be packed, so the list with it is made of another one.
@@ -220,11 +223,23 @@ a_window_opens
 in_box "timeout 70 sh -c 'until grep -q \"a newer plugin is left out, bash: .*as this test wants\" /root/.kalareach/kr.log; do sleep 1; done'" ||
     fail "the log doesn't say it"
 echo "  the one in kr answers in its place"
-offer newer 25
+offer hanging 25
+in_box "\$kr update" >/dev/null
+uses hanging "after kr update"
+SECONDS=0
+says ''
+uses ours "after one that never ends"
+echo "  the same for one that never ends, after \$SECONDS s"
+offer newer 26
 in_box "\$kr update" >/dev/null
 says ' # newer'
 uses newer "after a better one came"
 echo "  and the next one on the list counts again"
+in_box "rm /root/.kalareach/modules/*.wasm"
+says ''
+in_box "\$kr update" >/dev/null
+says ' # newer'
+echo "  one whose file is gone: the one in kr, until the next look brings it back"
 
 say "A newer kr"
 is_at() { [ "\$(in_box "\$kr --version")" = "kr \$1" ] || fail "it is at \$(in_box "\$kr --version")"; }
