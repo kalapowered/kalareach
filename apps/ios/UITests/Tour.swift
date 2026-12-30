@@ -46,6 +46,11 @@ class Screens: XCTestCase {
         return true
     }
 
+    /// Large text pushes rows off the screen, and a list doesn't have what isn't on it.
+    func reach(_ id: String) {
+        for _ in 0..<6 where !exists(id, timeout: 1.5) { app.swipeUp() }
+    }
+
     func button(_ label: String) {
         let button = app.buttons[label].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 6), "no button \(label)")
@@ -169,11 +174,75 @@ class Screens: XCTestCase {
         XCTAssertTrue(app.staticTexts[left].waitForExistence(timeout: 6))
         shot("49-account-not-cut-off")
         app.swipeUp()
-        XCTAssertTrue(app.staticTexts["Signing out takes no access away. To do that, remove the phone or computer above."]
+        XCTAssertTrue(app.staticTexts["The computers you added stay on this phone. To take one off, remove it above."]
             .waitForExistence(timeout: 6))
         shot("50-account-sign-out")
         tap("delete-account")
         shot("50-account-delete")
+    }
+
+    /// An account with no room left, then saying on the new phone that somebody else let it in.
+    func testAccountFull() {
+        open("empty")
+        tap("open-account")
+        tap("account-email")
+        app.typeText("full@example.com")
+        tap("send-code")
+        tap("account-code")
+        app.typeText("654321")
+        tap("sign-in")
+        XCTAssertTrue(app.staticTexts["That isn't the code. Try again."].waitForExistence(timeout: 6))
+        shot("51-account-wrong-code")
+        tap("account-code")
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6) + "123456")
+        tap("sign-in")
+        XCTAssertTrue(app.staticTexts["This account is full"].waitForExistence(timeout: 6))
+        shot("52-account-full")
+        button("Sign the others out")
+        XCTAssertTrue(app.staticTexts["You let this phone in on Riley's iPad."].waitForExistence(timeout: 20))
+        // It takes no taps for a moment after it appears.
+        Thread.sleep(forTimeInterval: 1.4)
+        tap("not-me")
+        XCTAssertTrue(app.staticTexts["Everybody is signed out"].waitForExistence(timeout: 6))
+        shot("53-account-everybody-out")
+        button("Close")
+        XCTAssertTrue(exists("account-email"))
+        shot("54-account-signed-out")
+    }
+
+    /// A computer that took this phone off has one row, which doesn't rise by itself.
+    func testAccountTookOff() {
+        open("took-off")
+        XCTAssertFalse(exists("offer-add", timeout: 4))
+        reach("add-account-Studio Mac")
+        shot("55-account-took-off")
+        XCTAssertFalse(app.buttons["Pair again"].exists)
+        tap("add-account-Studio Mac")
+        XCTAssertTrue(exists("number", timeout: 10))
+        button("Cancel")
+        tap("tab-settings")
+        tap("settings-account")
+        shot("56-account-took-off-page")
+    }
+
+    /// Turning a new phone away, and taking it off the account.
+    func testNewPhoneNotMe() {
+        open("new-phone")
+        XCTAssertTrue(exists("number", timeout: 10))
+        Thread.sleep(forTimeInterval: 1.4)
+        tap("not-me")
+        XCTAssertTrue(exists("remove-phone"))
+        shot("57-account-not-me")
+        tap("remove-phone")
+    }
+
+    /// The warning brings the page up by itself, with every line that a removal can leave.
+    func testAccountTold() {
+        open("told")
+        XCTAssertTrue(exists("hide-warning", timeout: 10))
+        shot("58-account-told")
+        app.swipeUp()
+        shot("59-account-told-below")
     }
 
     func testClaudeSession() {

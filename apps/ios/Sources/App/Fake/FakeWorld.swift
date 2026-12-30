@@ -30,6 +30,8 @@ final class FakeWorld {
         cards = FakeData.scenario(scenario)
         if scenario == "account" { account = FakeData.account }
         if scenario == "new-phone" { account = FakeData.asked }
+        if scenario == "took-off" { account = FakeData.tookOff }
+        if scenario == "told" { account = FakeData.told }
         // Another dialog takes the first one's place, perhaps under a finger.
         if scenario == "dialog-moves" {
             after(10_000) {

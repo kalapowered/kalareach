@@ -74,7 +74,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     private val pinned = mutableListOf("claude/model")
     private val hidden = mutableSetOf<String>()
     private var made = 0
-    private var account = if (scenario == "account") FakeData.account() else AccountCard(null, emptyList(), emptyList())
+    private var account = FakeData.account(scenario)
     private val accountListeners = mutableListOf<AccountListener>()
 
     private fun later(millis: Long = 0, work: () -> Unit) {
@@ -154,7 +154,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     override suspend fun signInAlone(email: String, code: String): AccountCard {
         delay(300)
         if (code != "123456") throw Trouble.BadCode("That isn't the code. Try again.")
-        val signed = FakeData.account().copy(email = email)
+        val signed = FakeData.account("account").copy(email = email)
         nowAccount(signed)
         return signed
     }
@@ -207,7 +207,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
             listener.step(JoinStep.Done("Riley’s iPad"))
         }
         return object : Joining(NoHandle) {
-            override fun notMe() = listener.step(JoinStep.Failed("Nothing was let in.", again = false))
+            override fun notMe() = listener.step(JoinStep.Failed("Nothing was let in. If you didn't just sign in on another phone, somebody can read your email: change its password.", again = false))
 
             override fun pick(number: String) {
                 listener.step(if (computer) JoinStep.Digits("47") else JoinStep.Confirming)

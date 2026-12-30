@@ -27,6 +27,26 @@ enum FakeData {
         return card
     }
 
+    /// Studio Mac took this phone off, and is still on the account.
+    static var tookOff: AccountCard {
+        var card = account
+        card.devices[0].id = "studio"
+        card.devices[0].name = "Studio Mac"
+        card.devices[1].getsInto = ["Studio Mac", "build-box"]
+        return card
+    }
+
+    /// Everything that the account page can have to say at once.
+    static var told: AccountCard {
+        var card = account
+        card.waiting = [HowCut.coming, .off, .byHand, .again].map {
+            Waiting(phone: "Riley's old phone", computer: "Riley's Mac mini", how: $0)
+        }
+        card.warning = "This phone had already been signed out of riley@example.com, so others may still be signed "
+            + "in there. Change your email password, then sign in and delete the account."
+        return card
+    }
+
     static let home = "/Users/riley"
 
     static func ago(_ seconds: Double) -> UInt64 { Date.now.addingTimeInterval(-seconds).millis }
@@ -347,6 +367,11 @@ enum FakeData {
             ]
         case "connecting":
             for i in cards.indices { cards[i].link = .connecting(since: ago(20)) }
+        case "took-off":
+            cards[0].link = .removed
+            cards[0].asks = []
+        case "told":
+            cards[0].asks = []
         case "removed":
             cards[0].link = .removed
             cards[0].asks = []

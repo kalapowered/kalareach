@@ -6,8 +6,10 @@ package to.kala.reach.fake
 
 import uniffi.kr_core.AccountCard
 import uniffi.kr_core.AccountDevice
+import uniffi.kr_core.HowCut
 import uniffi.kr_core.MachineCard
 import uniffi.kr_core.MachineLink
+import uniffi.kr_core.Waiting
 import uniffi.kr_wire.Ask
 import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Choice
@@ -184,7 +186,7 @@ object FakeData {
         ),
     )
 
-    fun account() = AccountCard(
+    private fun account() = AccountCard(
         "riley@example.com",
         listOf(
             AccountDevice(
@@ -198,6 +200,31 @@ object FakeData {
         ),
         emptyList(),
     )
+
+    fun account(scenario: String): AccountCard {
+        val card = account()
+        val (mini, ipad) = card.devices
+        return when (scenario) {
+            "account" -> card
+            // A phone that has just signed in asks to be let in.
+            "new-phone" -> card.copy(
+                devices = card.devices + ipad.copy(id = "new", name = "Riley’s Pixel", newer = true, getsInto = emptyList()))
+            // Studio Mac took this phone off, and is still on the account.
+            "took-off" -> card.copy(
+                devices = listOf(
+                    mini.copy(id = "studio", name = "Studio Mac"),
+                    ipad.copy(getsInto = listOf("Studio Mac", "build-box")),
+                ),
+            )
+            // Everything that the account page can have to say at once.
+            "told" -> card.copy(
+                waiting = HowCut.entries.map { Waiting("Riley’s old phone", mini.name, it) },
+                warning = "This phone had already been signed out of riley@example.com, so others may still be " +
+                    "signed in there. Change your email password, then sign in and delete the account.",
+            )
+            else -> AccountCard(null, emptyList(), emptyList())
+        }
+    }
 
     fun scenario(name: String): List<MachineCard> {
         val cards = demo().toMutableList()
@@ -230,6 +257,8 @@ object FakeData {
                 card.copy(sessions = listOf(nano), asks = emptyList())
             }
             "connecting" -> return cards.map { it.copy(link = MachineLink.Connecting(ago(20))) }
+            "took-off" -> first { it.copy(link = MachineLink.Removed, asks = emptyList()) }
+            "new-phone", "told" -> first { it.copy(asks = emptyList()) }
             "removed" -> {
                 first { it.copy(link = MachineLink.Removed, asks = emptyList()) }
                 cards[1] = cards[1].copy(link = MachineLink.UpdateApp)

@@ -206,7 +206,7 @@ final class FakeJoining: Joining, @unchecked Sendable {
         }
     }
     override func notMe() {
-        listener?.step(step: .failed(text: "Nothing was let in.", again: false))
+        listener?.step(step: .failed(text: "Nothing was let in. If you didn't just sign in on another phone, somebody can read your email: change its password.", again: false))
     }
     override func stop() { listener = nil }
 }
