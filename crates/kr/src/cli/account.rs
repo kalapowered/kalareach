@@ -3,7 +3,7 @@
 //! `kr sign-in` and `kr sign-out`. Signing in is never needed: the code from `kr pair` does all.
 
 use super::{out, phones, status};
-use crate::hub::client::Main;
+use crate::hub::client::{self, Main};
 use crate::hub::{FromMain, ToMain};
 use crate::link;
 use kr_wire::{Got, Why};
@@ -66,7 +66,7 @@ fn signed_in(email: Option<String>, setup: bool) -> anyhow::Result<bool> {
     match asked(&mut main, &ToMain::SignIn { email: email.clone() })? {
         Got::Done => {}
         Got::No { failure } => anyhow::bail!("{}", failure.text),
-        _ => anyhow::bail!("This version of kr can't read the answer."),
+        _ => return Err(client::too_old()),
     }
     loop {
         let code = typed(&format!("We sent a code to {email}. Type it here: "))?;
@@ -96,7 +96,7 @@ fn signed_in(email: Option<String>, setup: bool) -> anyhow::Result<bool> {
             Got::Done => break,
             Got::No { failure } if failure.why == Why::NotNow => println!("{}", failure.text),
             Got::No { failure } => anyhow::bail!("{}", failure.text),
-            _ => anyhow::bail!("This version of kr can't read the answer."),
+            _ => return Err(client::too_old()),
         }
     }
     Ok(true)
@@ -112,7 +112,7 @@ pub fn sign_out() -> ExitCode {
             }
             Got::Text { text } => println!("{text}"),
             Got::No { failure } => anyhow::bail!("{}", failure.text),
-            _ => anyhow::bail!("This version of kr can't read the answer."),
+            _ => return Err(client::too_old()),
         }
         Ok(ExitCode::SUCCESS)
     };
@@ -123,7 +123,7 @@ pub fn sign_out() -> ExitCode {
 }
 
 fn asked(main: &mut Main, to: &ToMain) -> anyhow::Result<Got> {
-    step(main, to)?.ok_or_else(|| anyhow::anyhow!("This version of kr can't read the answer."))
+    step(main, to)?.ok_or_else(client::too_old)
 }
 
 /// Nothing where the answer is that the account is full.
@@ -133,7 +133,7 @@ fn step(main: &mut Main, to: &ToMain) -> anyhow::Result<Option<Got>> {
     match main.ask(to)? {
         FromMain::Got { got } => Ok(Some(got)),
         FromMain::Full => Ok(None),
-        _ => anyhow::bail!("This version of kr can't read the answer."),
+        _ => Err(client::too_old()),
     }
 }
 

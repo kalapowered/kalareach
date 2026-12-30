@@ -20,7 +20,7 @@ const AGAIN: Duration = Duration::from_secs(10);
 
 const CHANGED: &str = "The file changed. Look again.";
 const NOT_ARRIVED: &str = "Your answer didn't arrive. Look again.";
-const PERHAPS: &str = "Nobody knows whether your answer arrived. Look again.";
+const PERHAPS: &str = "Your answer may not have arrived. Look again.";
 
 /// An ask that is open.
 pub struct Asking {

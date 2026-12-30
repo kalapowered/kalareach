@@ -260,7 +260,8 @@ async fn answer(
                         false => "",
                     };
                     text(&format!(
-                        "Signed out here. KalaReach couldn't be reached, so your phone may still \
+                        "Signed out here. KalaReach's server couldn't be reached, so your phone \
+                         may still \
                          list this computer.{still}"
                     ))
                 }

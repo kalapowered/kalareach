@@ -35,7 +35,7 @@ const LEAST: usize = KEPT / 2;
 
 /// The words of a screen that waits for a key, where no card around them says that it does.
 pub fn in_words(text: &str) -> &str {
-    if text.is_empty() { "Asks in the terminal" } else { text }
+    if text.is_empty() { "Asks in Terminal" } else { text }
 }
 
 /// Something waits for a person.
@@ -475,7 +475,9 @@ pub fn code_used(machine: &Machine, at: u64) -> Note {
         session: String::new(),
         at,
         title: machine.name.clone(),
-        body: "Somebody tried a used code. Check who can get in.".to_owned(),
+        body: "Somebody tried a pairing code that was used already. Check who can get \
+            in."
+        .to_owned(),
         what: NoteWhat::CodeUsed,
         sent: 0,
         open: None,

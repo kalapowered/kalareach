@@ -446,7 +446,7 @@ impl Cx {
         }
         self.saves_soon();
         self.took(id);
-        let text = "Nobody knows whether this message arrived. Look before you send it again.";
+        let text = "This message may not have arrived. Look before you send it again.";
         self.put(format!("unsure-{id}"), What::Note { text: text.to_owned(), bad: true });
     }
 
@@ -977,7 +977,7 @@ impl Task {
             fed = resumed.fed;
             if let Some(line) = resumed.starting {
                 let text = format!(
-                    "KalaReach was started again just as it typed \"{line}\" here. If that isn't \
+                    "KalaReach restarted while it typed \"{line}\". If that command isn't \
                      running, start it again."
                 );
                 cx.put("start-unsure", What::Note { text, bad: false });
@@ -1795,15 +1795,15 @@ impl Task {
                 self.answered_here();
                 return agents::no(
                     Why::NotNow,
-                    "It no longer asks. Look at the screen to see whether it got the password.",
+                    "It no longer asks. Look in Terminal to see whether it got the password.",
                 );
             }
             // A session that an earlier version holds: it can't make sure that nothing else reads it.
             Ok(hold::Typed::Unsupported) => {
                 return agents::no(
                     Why::Unsupported,
-                    "Nothing was sent: this session started before KalaReach was updated. Type the \
-                     password on the computer.",
+                    "Nothing was sent: this session started before KalaReach was updated. Type \
+                     the password at the computer.",
                 );
             }
             Err(hold::Closed) => return ended(),
@@ -3046,7 +3046,7 @@ impl Task {
         for key in keys {
             match key_bytes(key, self.view.app_cursor()) {
                 Some(key) => bytes.extend(key),
-                None => return agents::no(Why::Unsupported, "This key isn't known here."),
+                None => return agents::no(Why::Unsupported, "This key doesn't work here."),
             }
         }
         if bytes.contains(&b'\r') {

@@ -571,7 +571,7 @@ impl Talk {
 
 /// Stands where rows are missing that the terminal still has.
 fn older_elsewhere() -> What {
-    What::Note { text: "Older messages are only in the terminal.".to_owned(), bad: false }
+    What::Note { text: "Older messages are only in Terminal.".to_owned(), bad: false }
 }
 
 /// Cuts what is long in an item that is old, and says by how many bytes that made it smaller.

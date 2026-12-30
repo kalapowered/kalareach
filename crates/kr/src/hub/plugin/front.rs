@@ -252,7 +252,10 @@ impl InFront {
     pub fn not_followed(&self) -> Got {
         let module = self.follower.module();
         let name = module.name();
-        agents::no(Why::NotNow, &format!("KalaReach can't follow this {name}. Use the terminal."))
+        agents::no(
+            Why::NotNow,
+            &format!("Nothing was sent. This {name} shows only in Terminal: type it there."),
+        )
     }
 
     /// A button of the palette, by its whole id.

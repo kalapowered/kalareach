@@ -593,8 +593,8 @@ async fn a_shell_without_marks_shows_its_screen() {
     // Once a shell with our lines would have said something, the screen says why this one doesn't.
     wait("the note", || {
         let screen = shell.phone.screen.lock().unwrap().clone()?;
-        let says = screen.status.starts_with("This shell doesn't tell KalaReach what it does.");
-        (says && screen.status.contains("setup on the computer")).then_some(())
+        let says = screen.status.starts_with("This shell shows only in Terminal.");
+        (says && screen.status.contains("setup at the computer")).then_some(())
     })
     .await;
     // A program that draws its page once. What the shell still had to send came after it, and stayed.
@@ -2523,7 +2523,7 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
         shell.say(line, Vec::new());
         let refusal = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
         let (said, why) = wait("the refusal", refusal).await;
-        assert!(why.contains("something half-typed stands at the prompt"), "{why}");
+        assert!(why.contains("Something is typed at the prompt already"), "{why}");
         talk.cancel(said);
         let gone = || (*shell.phone.failed.lock().unwrap() == 0).then_some(());
         wait("the refusal to go", gone).await;

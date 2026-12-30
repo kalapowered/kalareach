@@ -719,7 +719,7 @@ def quit(r):
 
 def long_one(r):
     """A conversation that is longer than what is read of it says so at its start."""
-    said = "Older messages are only in the terminal."
+    said = "Older messages are only in Terminal."
     for length, first in [(199, ["Row 1", "Row 2"]), (260, [said, "Row 61"])]:
         session = f"ses_{length:026}"
         talk = lambda number: {"id": f"msg_{length:013}{number:013}", "type": "user", "files": [],

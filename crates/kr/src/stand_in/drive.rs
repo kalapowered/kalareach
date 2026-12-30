@@ -709,12 +709,16 @@ impl Drive<'_> {
         }
         let Some((later, args)) = self.later.take() else { return Over::Plain(why.into()) };
         self.end_screen().await;
+        let known = crate::plugins::for_command(name);
+        let title = known.as_ref().map_or(name, |plugin| &plugin.name);
         if args.is_some() {
-            self.line(&format!("KalaReach failed here. {name} goes on without it."));
+            self.line(&format!(
+                "KalaReach had a problem. {title} goes on, but your phone shows only its screen now."
+            ));
             return Over::Plain(Plainly { why, args });
         }
         tracing::error!("{name} ended: {why}");
-        self.line(&format!("{name}: stopped unexpectedly."));
+        self.line(&format!("KalaReach lost track of {title} and had to close it."));
         if let Some(later) = later {
             self.line(&later);
         }

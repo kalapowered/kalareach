@@ -45,13 +45,13 @@ const MAY_HAVE: &str = "Your message may have gone in as the answer to a passwor
 const CUT_OFF: &str = "Your message may have gone in already: KalaReach was stopped at that moment. Tap Send \
                        if it is still to run when this command is over.";
 const TYPED_FIRST: &str =
-    "Not run: somebody typed in this terminal first. Tap Send, and it is typed at the prompt.";
-const HALF_READ: &str = "Not run: your shell didn't take all of it. Look at the screen, then tap Send, and \
+    "Not run: something else was typed first. Tap Send, and it is typed at the prompt.";
+const HALF_READ: &str = "Not run: your shell didn't take all of it. Look in Terminal, then tap Send, and \
                          it is typed at the prompt.";
-const NOT_NOTED: &str = "Not run: KalaReach has no room to note what it types here. Tap Send, and it is \
-                         typed at the prompt.";
-const LOOK_FIRST: &str = "Not sent yet: no prompt of your shell has come so far. Look at the screen, then \
-                          tap Send, and it is typed there.";
+const NOT_NOTED: &str =
+    "Not run: the computer's disk may be full. Tap Send, and it is typed at the prompt.";
+const LOOK_FIRST: &str = "Not sent yet: your shell isn't ready. Look in Terminal, then tap Send, \
+                          and it is typed there.";
 const MORE: &str = "Not sent yet: what runs now may ask something else next. Tap Send, and it is typed at \
                     your shell's prompt.";
 const STARTED_AGAIN: &str = "Your message may have run already: KalaReach was started again at that moment. Look, \

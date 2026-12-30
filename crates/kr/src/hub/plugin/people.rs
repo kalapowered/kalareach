@@ -144,7 +144,7 @@ impl Follower {
         let follower = Arc::clone(self);
         self.runtime.spawn(async move {
             sleep_until(by).await;
-            let text = format!("{} didn't answer. Look at the terminal.", follower.module().name());
+            let text = format!("{} didn't answer. Look in Terminal.", follower.module().name());
             follower.answer(id, no(Why::Unsure, &text));
         });
     }
@@ -197,9 +197,7 @@ impl Follower {
             self.runtime.spawn(async move {
                 let got = match is_kept.await {
                     Ok(true) => talk::got(how),
-                    _ => {
-                        no(Why::Unsure, "Nobody knows whether that arrived. Look at the terminal.")
-                    }
+                    _ => no(Why::Unsure, "That may not have arrived. Look in Terminal."),
                 };
                 follower.answer(id, got);
             });
@@ -243,9 +241,7 @@ impl Follower {
             let name = module.name();
             let got = match over {
                 true => no(Why::Gone, &format!("{name} isn't there any more.")),
-                false => {
-                    no(Why::Unsure, "Nobody knows whether that arrived. Look at the terminal.")
-                }
+                false => no(Why::Unsure, "That may not have arrived. Look in Terminal."),
             };
             let _ = person.done.send(got);
         }
@@ -262,7 +258,10 @@ impl Follower {
         if self.cx.waiting(item).is_some() && !self.takes_up(item) {
             let module = self.module();
             let name = module.name();
-            let text = format!("That was for another {name} in this session, which still runs.");
+            let text = format!(
+                "That message is for the other {name} in this session. Bring that one to the \
+                 front, then tap Send."
+            );
             let _ = done.send(no(Why::NotNow, &text));
             return;
         }

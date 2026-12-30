@@ -101,10 +101,10 @@ impl Follower {
             Typed::No { why: Not::Gone } => (Why::Gone, "It isn't waiting any more.".to_owned()),
             Typed::No { why: Not::Stopped } => (Why::NotNow, format!("{name} was stopped.")),
             Typed::No { .. } => {
-                (Why::NotNow, format!("{name} takes no key at this moment. Try again."))
+                (Why::NotNow, format!("{name} can't take that now. Try again in a moment."))
             }
             Typed::Part { .. } | Typed::Unknown => {
-                (Why::Unsure, "Nobody knows whether that arrived. Look at the terminal.".to_owned())
+                (Why::Unsure, "That may not have arrived. Look in Terminal.".to_owned())
             }
         };
         agents::no(why, &text)

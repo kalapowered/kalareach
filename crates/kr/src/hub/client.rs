@@ -133,6 +133,11 @@ pub fn silent() -> anyhow::Error {
     anyhow::anyhow!("KalaReach is stuck. Try again in a minute. Log: {}", log.display())
 }
 
+/// What they read when it says something that only a newer `kr` knows.
+pub fn too_old() -> anyhow::Error {
+    anyhow::anyhow!("This version of kr is too old for that. Type kr update.")
+}
+
 /// Asks the main process to start the session that this window was opened for. True if it did.
 pub fn start_for_window(start: kr_hold::Start) -> bool {
     let to = ToMain::Window { start: Box::new(start) };

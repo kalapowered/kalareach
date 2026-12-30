@@ -2679,7 +2679,7 @@ fn the_start_of_a_long_conversation_is_said_to_be_in_the_terminal() {
         before = all[0]["place"].as_u64().unwrap();
     }
     let texts: Vec<&str> = all.iter().filter_map(|item| item["what"]["text"].as_str()).collect();
-    assert_eq!(texts[..2], ["Older messages are only in the terminal.", "Row 10"]);
+    assert_eq!(texts[..2], ["Older messages are only in Terminal.", "Row 10"]);
     assert_eq!(texts.len(), 1001);
 }
 

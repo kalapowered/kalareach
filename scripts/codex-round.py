@@ -1048,7 +1048,7 @@ def tool_approval(r):
         before = len(r.items())
         r.say(call)
         if as_question:
-            ask = card(r, "Answer in the terminal")
+            ask = card(r, "Answer in Terminal")
             rows = ask["what"]["rows"]
             assert rows[0].strip().startswith("Question 1/1"), rows
             assert any("Allow" in row for row in rows), rows

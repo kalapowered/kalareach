@@ -228,7 +228,7 @@ impl Screen {
                 && let Some(file) = system::exe(self.pid)
                 && no_tap.iter().any(|name| file.ends_with(name))
             {
-                let why = "This one can't be told where to put the cursor.";
+                let why = "A tap can't move the cursor in this program. Use the arrow keys.";
                 return agents::no(Why::NotNow, why);
             }
         }
@@ -237,7 +237,7 @@ impl Screen {
         }
         if !view.cursor_shown() {
             // Arrows would do something else there, such as go to the next pane.
-            return agents::no(Why::NotNow, "This program shows no cursor to move.");
+            return agents::no(Why::NotNow, "This program has no cursor to move.");
         }
         let (row, from) = view.cursor();
         if to.row != u32::from(row) {

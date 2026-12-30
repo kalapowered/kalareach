@@ -293,7 +293,7 @@ impl TerminalCard {
         };
         let shown = |rows: Vec<String>| {
             let text = match headline {
-                "" if back_only => "Answer this one in the terminal.",
+                "" if back_only => "Answer this one in Terminal.",
                 headline => headline,
             };
             // What only the terminal may answer is shown whole.
@@ -363,7 +363,7 @@ impl TerminalCard {
                             let _ = tap.done.send(no(Why::NotNow, text));
                         }
                         Some(_) if up.back_only && tap.key != "esc" => {
-                            let text = "Answer this one in the terminal.";
+                            let text = "Answer this one in Terminal.";
                             let _ = tap.done.send(no(Why::NotNow, text));
                         }
                         Some(_)
@@ -376,9 +376,7 @@ impl TerminalCard {
                             let text = match offer {
                                 Some(_) => "A key was just pressed. Look again.",
                                 // Until its rows change, however long that takes.
-                                None => {
-                                    "It was answered just now. If it still asks, use the terminal."
-                                }
+                                None => "It was answered just now. If it still asks, use Terminal.",
                             };
                             let _ = tap.done.send(no(Why::NotNow, text));
                         }
@@ -435,7 +433,7 @@ impl TerminalCard {
 
 /// What a phone hears where a key at the computer may have answered it.
 pub fn typed_there() -> Got {
-    no(Why::NotNow, "Somebody typed at the computer. If it still asks, use the terminal.")
+    no(Why::NotNow, "Somebody typed at the computer. If it still asks, use Terminal.")
 }
 
 /// Every drawn row. A key is pressed on what a person has read, so nothing is left out.

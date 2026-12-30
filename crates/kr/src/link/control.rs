@@ -107,7 +107,11 @@ pub async fn run(
             }
             call => {
                 let Ok(seat) = seats.clone().try_acquire_owned() else {
-                    let failure = failure(Why::NotNow, "Too much is waiting on the computer.");
+                    let failure = failure(
+                        Why::NotNow,
+                        "The computer is busy. Try again in a \
+                        moment.",
+                    );
                     let _ = out.send(reply(id, Got::No { failure })).await;
                     continue;
                 };

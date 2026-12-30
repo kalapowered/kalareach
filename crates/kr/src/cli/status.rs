@@ -49,7 +49,7 @@ pub fn fetch() -> anyhow::Result<Status> {
     let mut main = Main::start()?;
     match main.ask(&ToMain::Status).map_err(|_| client::silent())? {
         FromMain::Status { status } => Ok(*status),
-        _ => anyhow::bail!("KalaReach answered with something that this version can't read."),
+        _ => Err(client::too_old()),
     }
 }
 
@@ -129,14 +129,18 @@ fn draw(
     }
     if let Some(at) = status.tried {
         let check = if status.phones.is_empty() { "" } else { " Check the phones above." };
-        let line = format!("Somebody tried a used code, {}.{check}", ago(at, now));
+        let line = format!(
+            "Somebody tried a pairing code that was used already, {}.{check}",
+            ago(at, now)
+        );
         let _ = writeln!(text, "{}", paint(&line, Tone::Look, colours));
     }
     if let Some(after) = sleeps {
         let after = out::length(u64::try_from(after.as_millis()).unwrap_or(u64::MAX));
         let _ = writeln!(
             text,
-            "This computer sleeps after {after} at the login screen: reach.kala.to/support",
+            "At the login screen this computer goes to sleep after {after}, and your phone can't \
+             reach it then: reach.kala.to/support",
         );
     }
     if !groups.is_empty() {
@@ -425,7 +429,7 @@ Signed in as riley@example.org.
 
 Phones that can get in
   1  Riley's iPhone   connected now
-Somebody tried a used code, 5 min ago. Check the phones above.
+Somebody tried a pairing code that was used already, 5 min ago. Check the phones above.
 
 Sessions
   1  Claude Code  ~/code/shop  needs you for 40 s: npm install
@@ -438,7 +442,13 @@ Answer on your phone, or type kr open 1.
 
         let phones = std::mem::take(&mut status.phones);
         let text = draw(&status, None, &[], false, NOW, false);
-        assert!(text.contains("\nSomebody tried a used code, 5 min ago.\n"), "{text}");
+        assert!(
+            text.contains(
+                "\nSomebody tried a pairing code that was used already, 5 min \
+            ago.\n"
+            ),
+            "{text}"
+        );
         status.phones = phones;
 
         status.reach = Reach::NoNetwork { since: NOW - 180_000 };

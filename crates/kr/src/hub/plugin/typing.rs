@@ -67,14 +67,14 @@ pub async fn press(follower: &Follower, key: &str) -> Got {
     let app_cursor = follower.state().picture.now().app_cursor;
     match key_bytes(key, app_cursor) {
         Some(bytes) => agents::type_to(&follower.cx, follower.program(), &bytes).await,
-        None => agents::no(Why::Unsupported, "This key isn't known here."),
+        None => agents::no(Why::Unsupported, "This key doesn't work here."),
     }
 }
 
 /// Presses the program's own Stop, if it has one. It waits for no other typing.
 pub async fn stop(follower: &Follower) -> Got {
     match plugins::stop_key(Some(&follower.module().manifest)) {
-        None => agents::no(Why::NotNow, "It couldn't be stopped. Look at the terminal."),
+        None => agents::no(Why::NotNow, "It couldn't be stopped. Look in Terminal."),
         Some(key) => press(follower, key).await,
     }
 }

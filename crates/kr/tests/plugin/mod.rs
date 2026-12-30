@@ -323,7 +323,7 @@ async fn a_message_stays_with_the_process_that_it_is_for() {
     shell.start_program("./small").await;
     shell.kind(SessionKind::Agent).await;
     let refused = send().await.expect_err("not for this one");
-    assert!(refused.to_string().contains("another Small"), "{refused}");
+    assert!(refused.to_string().contains("the other Small"), "{refused}");
     shell.say("leave", Vec::new());
     shell.prompt().await;
 
@@ -804,7 +804,7 @@ async fn a_module_fails_with_an_answer_in_its_hands() {
     assert!(lost.is_err(), "{lost:?}");
     let second = wait("the question again", || {
         shell.questions().into_iter().find(|ask| {
-            ask.id != first && ask.changed.starts_with("Nobody knows whether your answer arrived.")
+            ask.id != first && ask.changed.starts_with("Your answer may not have arrived.")
         })
     })
     .await;
@@ -954,7 +954,7 @@ async fn a_module_that_fails_too_often_is_left_alone() {
     .await;
     // Whatever else changes, it stays like that.
     let why = breaks().await;
-    assert!(why.contains("can't follow this Small"), "{why}");
+    assert!(why.contains("This Small shows only in Terminal"), "{why}");
     let now = shell.now();
     assert_eq!((now.kind, now.state), (SessionKind::Screen, SessionState::Idle));
     assert!(!now.takes_files && !now.can_queue);

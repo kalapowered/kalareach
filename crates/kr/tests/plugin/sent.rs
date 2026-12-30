@@ -74,7 +74,7 @@ async fn a_message_that_may_have_arrived(between: impl FnOnce(&Path, &str)) {
     });
     // Has it look for sessions that it couldn't take in.
     machine.status();
-    shell.notes("Nobody knows whether this message arrived.").await;
+    shell.notes("This message may not have arrived.").await;
     let items = shell.items();
     assert_eq!(waits(&items, "for later"), None, "{items:?}");
     let said = |item: &Item| matches!(&item.what, What::Said { text, .. } if text == "for later");

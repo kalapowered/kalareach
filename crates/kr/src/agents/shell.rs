@@ -17,8 +17,8 @@ pub use waiting::{Reader, SHELL_LINES, Told, Unstarted};
 use crate::agents::aliases::{self, Alias};
 use crate::agents::{self, NAME_THE_FILE, apps, screen, unnamed};
 use crate::hub::{Cx, Done};
-use crate::paths;
 use crate::plugins;
+use crate::shell::kr_in;
 use crate::shells::{self, Marks};
 use crate::system;
 use crate::term::{Mark, Marked, Place, View, key_bytes};
@@ -467,19 +467,11 @@ impl Shell {
 
     /// What the person is told about a shell that has printed no mark at all.
     fn silent(&self) -> String {
-        let mut says = "This shell doesn't tell KalaReach what it does. Open Terminal".to_owned();
+        let mut says = "This shell shows only in Terminal.".to_owned();
         if let Some(own) = self.own.as_ref().filter(|own| own.marks() == Marks::Commands) {
-            // Without our lines a Unix shell doesn't find `kr` either.
-            let kr = paths::bin();
-            let home = std::env::home_dir().unwrap_or_default();
-            let kr = match kr.strip_prefix(&home) {
-                _ if cfg!(windows) => "kr".to_owned(),
-                Ok(rest) => format!("~/{}", rest.display()),
-                Err(_) => own.quote(&kr.to_string_lossy()).unwrap_or_else(|| "kr".to_owned()),
-            };
-            says.push_str(&format!(", or run {kr} setup on the computer"));
+            let kr = kr_in(own);
+            says.push_str(&format!(" To change that, type {kr} setup at the computer."));
         }
-        says.push('.');
         says
     }
 

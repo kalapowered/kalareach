@@ -76,7 +76,7 @@ pub fn remove(args: &[String]) -> ExitCode {
         } else {
             let first = found[0] + 1;
             eprintln!(
-                "Several phones fit {}. Say which by its number, for example kr remove {first}.",
+                "{} can be several phones. Say which by its number, for example kr remove {first}.",
                 clean(&wanted)
             );
             show = found;

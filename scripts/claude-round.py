@@ -1512,7 +1512,7 @@ def dialogs(r):
     got = tap(ask, "down", seen=ask["what"]["seen"] + 1)
     check(got["got"] == "no" and "changed" in got["failure"]["text"], got)
     got = r.try_say("Not into the dialog.")
-    check(got["got"] == "no" and "asks in the terminal" in got["failure"]["text"], got)
+    check(got["got"] == "no" and "asks something in Terminal" in got["failure"]["text"], got)
     leave()
 
     r.desk(*"/model", "enter")

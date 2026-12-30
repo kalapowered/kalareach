@@ -61,7 +61,8 @@ pub fn unnamed(text: &str, files: &[String]) -> bool {
 pub const NAME_THE_FILE: &str = "Put the file's name in [brackets] in your text, where it goes.";
 
 /// Said where the plugin of a shell gives no answer.
-pub const NOT_WRITTEN: &str = "KalaReach can't write that for this shell, so nothing was typed.";
+pub const NOT_WRITTEN: &str = "KalaReach can't write that for this shell, so nothing was typed. \
+    Type it in Terminal.";
 
 /// Puts the path of each attached file where its name stands in brackets, as `write` writes it.
 /// Other brackets stay.

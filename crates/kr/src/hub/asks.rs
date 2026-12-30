@@ -46,7 +46,7 @@ fn fit(ask: &mut Ask) {
         }
         // Half of the choices, or of a screen, would be another question.
         what => {
-            let text = "This is too long for a phone. Answer it in the terminal.".to_owned();
+            let text = "This is too long for a phone. Answer it in Terminal.".to_owned();
             *what = AskWhat::InTerminal { text, rows: Vec::new(), keys: Vec::new(), seen: 0 };
         }
     }
@@ -386,7 +386,7 @@ impl Hub {
                 return self.too_late(id, &from);
             };
             if open.to.is_some() && !suits(&open.ask.what, &answer) {
-                return no(Why::NotNow, "That is no answer to what is asked now. Look again.");
+                return no(Why::NotNow, "The question has changed. Answer the new one.");
             }
             // The apps have no Allow there. Nobody can allow what they can't read.
             if open.ask.partly_shown && matches!(answer, Answer::Allow { .. }) {
@@ -455,7 +455,7 @@ fn gone() -> Got {
 
 /// The answer to give where nobody knows: never that something didn't happen when it may have.
 fn may_have() -> Got {
-    no(Why::Gone, "Your answer isn't confirmed yet.")
+    no(Why::Gone, "Your answer may not have arrived. Look in Terminal.")
 }
 
 fn answering() -> Got {
