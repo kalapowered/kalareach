@@ -191,7 +191,8 @@ fun KeyRow(
                     "⋯", { functions = false; more = true }, label = stringResource(R.string.more_keys),
                     modifier = Modifier.wholeIn(row), enabled = live,
                 )
-                DropdownMenu(more, { more = false }) {
+                // A key from it would wait for the computer, and reach whatever runs by then.
+                DropdownMenu(more && live, { more = false }) {
                     if (functions) {
                         FUNCTION_KEYS.forEachIndexed { n, keys ->
                             DropdownMenuItem({ Text("F${n + 1}") }, { more = false; mods.used(); send(keys.toByteArray()) })
