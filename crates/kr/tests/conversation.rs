@@ -394,6 +394,16 @@ impl Shell {
         self.back().await;
         self.kind(SessionKind::Shell).await;
         self.offers("shell/clear").await;
+        // All that is there already while the shell reads its start files, and takes no line yet. It
+        // looks at rest then too, between two programs.
+        let mut since = Instant::now();
+        wait("the prompt", || {
+            if matches!(self.now().state, SessionState::Working { .. }) {
+                since = Instant::now();
+            }
+            (since.elapsed() > Duration::from_millis(500)).then_some(())
+        })
+        .await;
     }
 }
 
@@ -566,6 +576,7 @@ async fn a_command_that_no_phone_watched_is_whole_when_one_comes() {
     let mut machine = Machine::start();
     start_files(&machine.home);
     let (shell, talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
     let work = machine.home.join("work");
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     std::fs::write(work.join("served.py"), SERVED).unwrap();
@@ -604,6 +615,7 @@ async fn a_phone_follows_a_real_shell() {
     let mut machine = Machine::start();
     start_files(&machine.home);
     let (shell, talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
     let work = machine.home.join("work");
     // Buttons for what is installed: every machine that runs this has nano.
     shell.offers("start/nano").await;
@@ -1302,6 +1314,7 @@ async fn tmux_goes_to_the_next_pane_and_shows_it_alone() {
     let mut machine = Machine::start();
     start_files(&machine.home);
     let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
     let tmux = Tmux(machine.home.join("tmux").display().to_string());
     shell.start_program(&format!("tmux -S {} -f /dev/null new-session", tmux.0)).await;
     let window = || tmux.says("#{window_panes} #{pane_index} #{window_zoomed_flag}");
@@ -1332,6 +1345,7 @@ async fn pico_is_started_again_for_a_second_file() {
     let mut machine = Machine::start();
     start_files(&machine.home);
     let (shell, talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
     let work = machine.home.join("work");
     std::os::unix::fs::symlink(pico, work.join("nano")).unwrap();
     // The first one's name is no sign of changes, though nano writes "Modified" after such a name.
@@ -1612,6 +1626,7 @@ async fn a_list_that_the_shell_opens_shows_as_a_screen() {
     let mut machine = Machine::start();
     start_files(&machine.home);
     let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
     let working = || matches!(shell.now().state, SessionState::Working { .. }).then_some(());
 
     // For a command line, which waits for the person.
@@ -1664,6 +1679,7 @@ async fn a_yes_is_only_for_what_was_shown() {
     let mut machine = Machine::start();
     start_files(&machine.home);
     let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
     let price = machine.home.join("work/price");
     let costs = |money: &str| std::fs::write(&price, format!("price = 10 {money}\n")).unwrap();
     costs("euros");
@@ -1760,6 +1776,7 @@ async fn a_question_that_both_answer_is_over_once() {
     let mut machine = Machine::start();
     start_files(&machine.home);
     let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
     let price = machine.home.join("work/price");
     let costs = |money: &str| std::fs::write(&price, format!("price = 10 {money}\n")).unwrap();
     costs("euros");
