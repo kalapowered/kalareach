@@ -16,7 +16,10 @@ ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-wasmi = { version = "2.0.6", default-features = false, features = ["auto-dispatch", "stable", "std", "validate"] }
+# The portable dispatch is a loop. In the faster one each instruction calls the next, and it runs out
+# of stack where the compiler doesn't turn these calls into jumps. Nothing promises that it does, and
+# then one plugin ends all of `kr`.
+wasmi = { version = "2.0.6", default-features = false, features = ["portable-dispatch", "stable", "std", "validate"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
