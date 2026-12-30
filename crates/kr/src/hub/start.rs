@@ -52,14 +52,7 @@ pub async fn start(
         Some(app) => match apps::start_line(
             app,
             "",
-            |program| {
-                // On Windows the shell that will read it isn't known yet, so it gets the word
-                // as it is.
-                match cfg!(unix) {
-                    true => to_run(&program, &account_shell()),
-                    false => program,
-                }
-            },
+            |program| to_run(&program, &account_shell()),
             // Nothing is asked for here, so there is nothing to quote.
             quoter(&account_shell()),
         ) {
