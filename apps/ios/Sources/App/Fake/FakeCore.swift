@@ -31,6 +31,7 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
     func appearance(dark: Bool) {}
     func pushWaiting() -> [String] { [] }
     func pushBusy() -> Bool { false }
+    func unconfirmed() -> [Unconfirmed] { [] }
     func machines() -> [MachineCard] { main { $0.cards } }
 
     func watchMachines(listener: any MachinesListener) -> Watch {
