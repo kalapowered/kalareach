@@ -32,7 +32,8 @@ pub use opencode::OpenCode;
 pub use screen::Screen;
 pub use shell::{Reader, SHELL_LINES, STUCK, Shell, Told, UNRUN};
 pub use typing::{
-    NAME_THE_FILE, mention, plain, quoter, to_run, type_in, type_to, typed, unnamed, with_files,
+    NAME_THE_FILE, mention, plain, quoter, to_run, type_in, type_to, typed, unnamed, unread,
+    with_files,
 };
 
 use crate::hub::{Cx, Done, Hook};

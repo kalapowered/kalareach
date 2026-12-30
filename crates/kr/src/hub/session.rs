@@ -525,6 +525,29 @@ impl Cx {
         }
     }
 
+    /// The same, but only if nobody has typed since [`Desk::keys`] was `keys`, at the desk or in a
+    /// phone's Terminal: theirs would stand in front of this.
+    pub async fn type_alone(&self, keys: u64, bytes: &[u8]) -> Result<hold::TypedIf, hold::Closed> {
+        if self.read.is_some_and(|read| self.stopped_since(read)) {
+            return Ok(hold::TypedIf::Refused { failed: "stops".into() });
+        }
+        let mut only_if = hold::If { keys: Some(keys), ..hold::If::default() };
+        if let Some(pid) = self.to {
+            let Some(started) = hold::started(pid) else {
+                return Ok(hold::TypedIf::Refused { failed: "program".into() });
+            };
+            only_if.program = Some(hold::Program { pid, started });
+        }
+        match self.hold.type_if(&only_if, bytes, TAKES).await? {
+            // A session that an earlier version holds: remove this once none of those is open.
+            hold::TypedIf::Unsupported => Ok(match self.type_in(bytes).await? {
+                true => hold::TypedIf::Done,
+                false => hold::TypedIf::Part { failed: "program".into(), read: None },
+            }),
+            typed => Ok(typed),
+        }
+    }
+
     /// Whether a phone has stopped what runs after this was asked for.
     fn stopped_since(&self, read: Instant) -> bool {
         let stopped = self.hub.live(&self.session, |live| live.stopped).flatten();
@@ -601,6 +624,9 @@ impl Cx {
         self.hold.answer(bytes);
     }
 }
+
+/// How long a program may take to read what is typed for it.
+const TAKES: Duration = Duration::from_secs(5);
 
 /// Programs that run another one on this computer in a terminal of its own, and hand on at once
 /// what is typed.

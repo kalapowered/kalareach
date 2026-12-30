@@ -175,10 +175,11 @@ pub async fn type_to(cx: &Cx, program: u32, bytes: &[u8]) -> Got {
 pub async fn type_in(cx: &Cx, bytes: &[u8]) -> Got {
     match cx.type_in(bytes).await {
         Ok(true) => Got::Done,
-        Ok(false) => super::no(
-            Why::NotNow,
-            "The program didn't read all of that. Look before you try again.",
-        ),
+        Ok(false) => unread(),
         Err(_) => super::no(Why::Gone, "This session has ended."),
     }
+}
+
+pub fn unread() -> Got {
+    super::no(Why::NotNow, "The program didn't read all of that. Look before you try again.")
 }
