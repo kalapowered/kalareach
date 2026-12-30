@@ -87,11 +87,18 @@ pub fn permission(
         }
         "external_directory" | "doom_loop" => {
             // A folder's resources are paths; those of a step that is tried again are not.
+            let mut folders = list("resources");
             if action == "external_directory" {
-                names.extend(list("resources").into_iter().map(|resource| {
+                // OpenCode asks for "*" where it can't read which folders a line uses: that is
+                // no file to look at.
+                names.extend(folders.iter().filter(|one| **one != "*").map(|&resource| {
                     (resource.to_owned(), resource.trim_end_matches("/*").to_owned())
                 }));
+                for folder in folders.iter_mut().filter(|one| **one == "*") {
+                    *folder = "any folder";
+                }
             }
+            let folders = folders.join("\n");
             unsaid = tool.is_none();
             // What a write puts there goes with it, as on the card of an edit.
             if let Some((name @ ("write" | "edit" | "patch"), input)) = tool {
@@ -100,7 +107,7 @@ pub fn permission(
                     None => unsaid = true,
                 }
             }
-            does().map_or_else(|| resources.clone(), |does| format!("{resources}\n{does}"))
+            does().map_or_else(|| folders.clone(), |does| format!("{folders}\n{does}"))
         }
         "subagent" | "task" => does().unwrap_or_else(|| {
             unsaid = true;
@@ -522,6 +529,21 @@ mod tests {
         assert_eq!(size(&["x1", "empty2"], json!([one, gone])), "1 line added, 1 file deleted");
         let new = json!({ "file": "new", "patch": patch("new", ""), "status": "added" });
         assert_eq!(size(&["new"], json!([new])), "No lines change");
+    }
+
+    // As OpenCode 2.7.0 asks before a line that it can't read.
+    #[test]
+    fn any_folder_is_no_file_to_look_at() {
+        let asked = json!({ "action": "external_directory", "resources": ["*"] });
+        let call = json!({ "name": "shell",
+            "state": { "input": { "command": "alias ll='ls -l'; ll" } } });
+        let (AskWhat::Permission { detail, .. }, Wanted::Permission(files)) =
+            permission(&asked, "/w", "/w", Some(&call))
+        else {
+            panic!("not a permission")
+        };
+        assert_eq!(detail, "any folder\nto run: alias ll='ls -l'; ll");
+        assert!(files.names.is_empty() && !files.more && !files.unshown);
     }
 
     #[test]
