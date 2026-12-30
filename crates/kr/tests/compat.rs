@@ -311,7 +311,7 @@ async fn sign_in_list(machine: &Machine, first: &Phone, home: &Path, round: u32)
     wait("the computer in the other list", || other.computer().is_some()).await;
     let mut pair = machine.show_code().0;
     let joining = other.core.add_computer(computer, other.screen.clone());
-    let shown = news(&mut pair, &["compare", "trouble", "failed"]);
+    let shown = news(&mut pair, &["compare", "note", "trouble", "failed"]);
     if shown["news"] != "compare" {
         // A kr that asks more of a phone than this app can do says so, and the code still works.
         // Only the script knows whether this app is one of those that may be turned away.
