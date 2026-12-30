@@ -804,6 +804,56 @@ async fn a_button_that_starts_the_app_gets_through() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_page_cut_off_by_its_connection_is_told_to_the_app() {
+    let fake = Fake::start().await;
+    let phone = paired("cut-page", &fake).await;
+    // A server that begins an answer and never ends it.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = listener.local_addr().expect("bound").port();
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = [0; 2048];
+            if socket.read(&mut request).await.is_ok_and(|read| read > 0) {
+                let _ = socket.write_all(b"HTTP/1.1 200 OK\r\n\r\nhalf").await;
+            }
+            open.push(socket);
+        }
+    });
+    let web = phone.core.open_web_app(fake.id.clone(), port).await.expect("opened");
+    let url = web.url("/".into());
+    let (local, knock) = url.strip_prefix("http://localhost:").unwrap().split_once('/').unwrap();
+    let local: u16 = local.parse().unwrap();
+    let secret = knock.split('/').nth(1).unwrap();
+    let get = format!(
+        "GET / HTTP/1.1\r\nhost: localhost:{local}\r\ncookie: kalareach-{local}={secret}\r\n\r\n"
+    );
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", local)).await.expect("listens");
+    tcp.write_all(get.as_bytes()).await.expect("sent");
+    let mut got = [0; 2048];
+    let mut read = 0;
+    while !got[..read].ends_with(b"half") {
+        read += tcp.read(&mut got[read..]).await.expect("read");
+    }
+    // Nothing is said while it goes well.
+    let quiet = tokio::time::timeout(Duration::from_millis(500), web.cut());
+    assert!(quiet.await.is_err());
+
+    fake.drop_connections();
+    assert!(tokio::time::timeout(at_once(), web.cut()).await.expect("told"));
+    // The web view still waits, so its page still counts as loading.
+    let waits = tokio::time::timeout(Duration::from_millis(500), tcp.read(&mut got));
+    assert!(waits.await.is_err(), "closed at once");
+    assert!(web.back().await);
+    // Another request on it closes it at once.
+    tcp.write_all(get.as_bytes()).await.expect("sent");
+    let closed = tokio::time::timeout(Duration::from_millis(500), tcp.read(&mut got)).await;
+    assert!(matches!(closed, Ok(Ok(0) | Err(_))), "{closed:?}");
+    web.stop();
+    assert!(!tokio::time::timeout(at_once(), web.cut()).await.expect("told"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_answer_from_a_notification_gets_through_while_the_app_starts_up() {
     let fake = Fake::start().await;
     let phone = paired("answer-launch", &fake).await;

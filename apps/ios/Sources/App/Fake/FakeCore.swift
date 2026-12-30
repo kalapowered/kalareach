@@ -225,6 +225,7 @@ private final class FakeWebApp: WebApp, @unchecked Sendable {
         let encoded = page.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         return "data:text/html;charset=utf-8," + encoded
     }
+    override func cut() async -> Bool { false }
     override func stop() {}
 }
 #endif

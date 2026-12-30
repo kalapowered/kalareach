@@ -18,6 +18,7 @@ struct WebAppView: View {
     @State private var app: WebApp?
     @State private var failure: String?
     @State private var attempt = 0
+    @State private var asked = Asked()
 
     var body: some View {
         NavigationStack {
@@ -49,12 +50,16 @@ struct WebAppView: View {
                         if let previous = page?.backForwardList.backList.last { page?.load(previous) }
                     }
                     .disabled(page?.backForwardList.backList.isEmpty != false)
-                    Button("Reload", systemImage: "arrow.clockwise") { _ = page?.reload() }
-                        .disabled(page == nil)
+                    Button("Reload", systemImage: "arrow.clockwise") {
+                        asked.loadedAgain = nil
+                        _ = page?.reload()
+                    }
+                    .disabled(page == nil)
                 }
             }
         }
         .task(id: attempt) { await open() }
+        .task(id: app.map(ObjectIdentifier.init)) { await loadAgainWhenCut() }
         .onDisappear { app?.stop() }
     }
 
@@ -77,8 +82,28 @@ struct WebAppView: View {
         return path
     }
 
+    /// A page that was loading when the connection broke is loaded again, once.
+    private func loadAgainWhenCut() async {
+        guard let app else { return }
+        while await app.cut() {
+            // The screen can show another port by now.
+            guard !Task.isCancelled else { return }
+            guard let page, page.isLoading, let url = asked.url else { continue }
+            if url != asked.loadedAgain, await app.back() {
+                asked.loadedAgain = url
+                _ = page.load(URLRequest(url: url))
+            } else {
+                self.page = nil
+                failure = "The page didn’t finish loading."
+                // "Try again" opens another one, and this wait alone would keep the port open.
+                app.stop()
+            }
+        }
+    }
+
     private func open() async {
         failure = nil
+        asked = Asked()
         do {
             let app = try await model.core.openWebApp(machine: machine, port: port)
             // The screen can have gone while this waited: then nothing keeps the port open.
@@ -90,7 +115,8 @@ struct WebAppView: View {
             }
             var configuration = WebPage.Configuration()
             configuration.websiteDataStore = WebStores.store(of: machine)
-            let page = WebPage(configuration: configuration, navigationDecider: StayOnTheApp(home: local))
+            let decider = StayOnTheApp(home: local, asked: asked)
+            let page = WebPage(configuration: configuration, navigationDecider: decider)
             _ = page.load(URLRequest(url: local))
             self.page = page
         } catch {
@@ -99,17 +125,28 @@ struct WebAppView: View {
     }
 }
 
+/// What the web view last asked for as its page.
+@MainActor private final class Asked {
+    /// Nothing when it sent a form, which must not be sent twice.
+    var url: URL?
+    var loadedAgain: URL?
+}
+
 private struct StayOnTheApp: WebPage.NavigationDeciding {
     let home: URL
+    let asked: Asked
 
     func decidePolicy(
         for action: WebPage.NavigationAction, preferences: inout WebPage.NavigationPreferences
     ) async -> WKNavigationActionPolicy {
         // What a page embeds in itself is its own business.
-        guard action.target?.isMainFrame != false, let url = action.request.url,
-              !["about", "blob", "data"].contains(url.scheme),
+        guard action.target?.isMainFrame != false, let url = action.request.url else { return .allow }
+        guard !["about", "blob", "data"].contains(url.scheme),
               !["http", "https"].contains(url.scheme) || url.host() != home.host() || url.port != home.port
-        else { return .allow }
+        else {
+            if action.target?.isMainFrame == true { asked.url = action.request.httpMethod == "GET" ? url : nil }
+            return .allow
+        }
         // Only a tap leaves the app: a page must not open the browser or another app by itself.
         if action.navigationType == .linkActivated, url.opensOutside { await UIApplication.shared.open(url) }
         return .cancel

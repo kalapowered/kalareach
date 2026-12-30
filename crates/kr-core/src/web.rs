@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Mutex, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{sleep, timeout};
 
@@ -31,6 +32,11 @@ const KNOCK: &str = "/.kalareach/";
 const HEAD: usize = 64 * 1024;
 /// A web view connects ahead of time and may ask only later.
 const FIRST_WORD: Duration = Duration::from_secs(30);
+/// How long the web view is left waiting on what the machine's connection broke under: its page
+/// still counts as loading when the app hears of the break.
+const HOLD: Duration = Duration::from_secs(2);
+/// How long the app waits for the machine before it says that the page didn't finish.
+const BACK: Duration = Duration::from_secs(20);
 
 /// The name of the web view's data store for a machine, so that cookies and what pages keep don't
 /// pass from one machine to another. A UUID, the same for as long as the machine has its key.
@@ -53,6 +59,10 @@ pub struct WebApp {
     port: u16,
     secret: String,
     serving: AbortHandle,
+    shared: Arc<Shared>,
+    machine: String,
+    /// Counts the times that the connection broke under something carried here.
+    cuts: Mutex<watch::Receiver<u64>>,
 }
 
 #[uniffi::export]
@@ -62,6 +72,22 @@ impl WebApp {
     pub fn url(&self, path: String) -> String {
         let path = path.trim_start_matches('/');
         format!("http://localhost:{}{KNOCK}{}/{path}", self.port, self.secret)
+    }
+
+    /// Waits until the connection to the machine broke under something this port was carrying:
+    /// a page that was still loading is then not whole. False once the port is closed.
+    pub async fn cut(&self) -> bool {
+        self.cuts.lock().await.changed().await.is_ok()
+    }
+
+    /// Waits until the machine can be reached again. False if that takes too long.
+    pub async fn back(&self) -> bool {
+        let (shared, machine) = (self.shared.clone(), self.machine.clone());
+        let reached = self
+            .shared
+            .handle
+            .spawn(async move { shared.connection(&machine, BACK, || false).await.is_ok() });
+        reached.await.unwrap_or(false)
     }
 
     pub fn stop(&self) {
@@ -148,9 +174,12 @@ pub(crate) async fn open(
         .map_err(|_| Trouble::here("This phone couldn't open a port."))?
         .port();
     let secret = random_name();
-    let door = Arc::new(Door { machine, port, local, secret: secret.clone() });
+    let (cut, cuts) = watch::channel(0);
+    let door =
+        Arc::new(Door { machine: machine.clone(), port, local, secret: secret.clone(), cut });
     let serving = shared.handle.spawn(serve(shared.clone(), door, listeners));
-    Ok(Arc::new(WebApp { port: local, secret, serving: serving.abort_handle() }))
+    let serving = serving.abort_handle();
+    Ok(Arc::new(WebApp { port: local, secret, serving, shared, machine, cuts: Mutex::new(cuts) }))
 }
 
 /// Where a connection to the phone's port goes, and what it has to show.
@@ -160,6 +189,7 @@ struct Door {
     port: u16,
     local: u16,
     secret: String,
+    cut: watch::Sender<u64>,
 }
 
 async fn serve(shared: Arc<Shared>, door: Arc<Door>, first: Listeners) {
@@ -301,12 +331,18 @@ async fn carry(shared: Arc<Shared>, door: Arc<Door>, mut tcp: TcpStream) {
     }
     let reached = async {
         let connection = shared.connection(&door.machine, REACH, || false).await.map_err(Some)?;
-        timeout(REACH, forward(&connection, door.port)).await.map_err(|_| None)?
+        let pipe = timeout(REACH, forward(&connection, door.port)).await.map_err(|_| None)??;
+        Ok::<_, Option<Trouble>>((connection, pipe))
     };
     match reached.await {
-        Ok(mut pipe) => {
+        Ok((connection, mut pipe)) => {
             if pipe.write_all(&start).await.is_ok() {
                 let _ = tokio::io::copy_bidirectional(&mut tcp, &mut pipe).await;
+            }
+            if connection.close_reason().is_some() {
+                door.cut.send_modify(|cuts| *cuts += 1);
+                // A new request on it closes it at once: the web view asks again elsewhere.
+                let _ = timeout(HOLD, tcp.read(&mut [0])).await;
             }
         }
         Err(trouble) => {

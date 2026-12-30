@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -58,6 +59,7 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.WebStores
 import uniffi.kr_core.WebApp
+import java.util.concurrent.atomic.AtomicReference
 
 private val LOCAL = setOf("localhost", "127.0.0.1", "[::1]", "::1")
 
@@ -72,9 +74,13 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
     var address by remember { mutableStateOf("localhost:$port" + path.substringBefore('?').takeIf { it != "/" }.orEmpty()) }
     var loading by remember { mutableStateOf(true) }
     var canGoBack by remember { mutableStateOf(false) }
+    // The page that the web view last asked for, unless it sent a form. Set off the main thread.
+    val asked = remember { AtomicReference<String?>() }
+    var loadedAgain by remember { mutableStateOf<String?>(null) }
     val name = model.card(machine)?.machine?.name.orEmpty()
 
     val oldView = stringResource(R.string.update_web_view)
+    val cutShort = stringResource(R.string.page_cut_short)
     LaunchedEffect(machine, port, attempt) {
         failed = null
         if (!WebStores.separate()) {
@@ -92,12 +98,28 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
         val open = app
         onDispose { open?.stop() }
     }
+    // A page that was loading when the connection broke is loaded again, once.
+    LaunchedEffect(app) {
+        val open = app ?: return@LaunchedEffect
+        while (open.cut()) {
+            if (!loading) continue
+            val page = asked.get() ?: continue
+            if (page != loadedAgain && open.back()) {
+                loadedAgain = page
+                view?.loadUrl(page)
+            } else {
+                failed = cutShort
+                app = null
+            }
+        }
+    }
     BackHandler(canGoBack) { view?.goBack() }
     fun again() {
         app = null
         view = null
         canGoBack = false
         loading = true
+        loadedAgain = null
         attempt++
     }
 
@@ -118,6 +140,7 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                 enabled = canGoBack, tint = if (canGoBack) p.ink else p.line,
             )
             IconAction(Icons.Rounded.Refresh, stringResource(R.string.reload), {
+                loadedAgain = null
                 if (failed != null) again() else view?.reload()
             })
         }
@@ -161,6 +184,11 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                                     failed = context.getString(R.string.page_didnt_load)
                                     app = null
                                     return true
+                                }
+
+                                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                    if (request.isForMainFrame) asked.set(request.url.toString().takeIf { request.method == "GET" })
+                                    return null
                                 }
 
                                 override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
