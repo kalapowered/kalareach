@@ -665,6 +665,7 @@ impl Phones {
                     name: entry.name.clone(),
                     pass: entry.push.clone()?,
                     finished: !entry.quiet,
+                    card: entry.system.starts_with("iOS") || entry.system.starts_with("iPadOS"),
                 })
             })
             .collect()

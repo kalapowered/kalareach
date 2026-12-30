@@ -370,6 +370,9 @@ impl<O: Out> Pusher<O> {
                 return (phone, Done::Yes);
             }
             let mut out = Note::clone(&note);
+            if !to.card {
+                out.whole = None;
+            }
             let (sent, open) = self.hub.open_asks();
             out.sent = sent;
             out.open = (Instant::now() >= self.lists_from).then_some(open);

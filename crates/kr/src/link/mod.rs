@@ -49,6 +49,8 @@ pub struct Pushable {
     pub pass: PushPass,
     /// Also wants to know when an agent has finished.
     pub finished: bool,
+    /// Shows all of a long ask on a card of its own, as iPhones and iPads do.
+    pub card: bool,
 }
 
 /// The connection to the phones.

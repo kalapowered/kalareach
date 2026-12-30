@@ -50,6 +50,7 @@ impl Out for Arc<Fake> {
             name: "Riley's iPhone".into(),
             pass: pass_of(phone),
             finished: !self.quiet.lock().unwrap().contains(phone),
+            card: true,
         };
         phones.iter().map(pushable).collect()
     }

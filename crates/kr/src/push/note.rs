@@ -29,6 +29,9 @@ const KEPT: usize = 256;
 /// The card doesn't draw the title: the notification's own words above it have it, and only their start
 /// shows. A longer title than this may be cut there.
 const MOST_TITLE: usize = 110;
+/// The least of the words that the notification keeps when the card has all of them: with room for the
+/// longest title above.
+const LEAST: usize = KEPT / 2;
 /// How Codex words a yes to writing under a folder, in place of the files.
 const ANYWHERE: &str = "Write anywhere in ";
 
@@ -489,7 +492,8 @@ pub fn removed(machine: &Machine, name: &str, at: u64) -> Note {
 
 /// The ask of `shown` is over, so its notification goes.
 pub fn over(shown: &Note, ask: &str) -> Note {
-    Note { body: String::new(), what: NoteWhat::Over { ask: ask.to_owned() }, ..shown.clone() }
+    let what = NoteWhat::Over { ask: ask.to_owned() };
+    Note { body: String::new(), what, whole: None, ..shown.clone() }
 }
 
 /// The note as it is sealed, cut to what a push can carry. The list of what waits goes first: the
@@ -499,25 +503,24 @@ pub fn bytes(note: &Note) -> Vec<u8> {
     note.title = clip(&note.title, TITLE);
     note.body = clip(&note.body, BODY);
     let mut room = BODY;
+    let mut list = None;
     loop {
         let json = serde_json::to_vec(&note).expect("wire types always serialise");
         if json.len() <= MAX_NOTE || room == 0 {
             return json;
         }
-        if note.open.take().is_some() {
+        if let Some(open) = note.open.take() {
+            list = Some(open);
             continue;
         }
-        // The card has all the words, so the notification needs only its start: still all of what a
-        // phone asks to see before it offers Allow for a change.
+        // The card has all the words, so the notification needs only as much of their start as fits.
         if note.whole.is_some() {
-            let asked: usize =
-                note.body.split_inclusive('\n').take(3).map(|line| line.chars().count()).sum();
-            let short = Note { body: clip(&note.body, (KEPT / 2).max(asked + 1)), ..note.clone() };
-            let json = serde_json::to_vec(&short).expect("wire types always serialise");
-            if json.len() <= MAX_NOTE {
+            if let Some(json) = shortened(&note) {
                 return json;
             }
+            // Without them there is room for the list again.
             note.whole = None;
+            note.open = list.take();
             continue;
         }
         if let NoteWhat::Permission { ask } | NoteWhat::Question { ask, .. } = &note.what {
@@ -527,6 +530,24 @@ pub fn bytes(note: &Note) -> Vec<u8> {
         room /= 2;
         note.body = clip(&note.body, room);
     }
+}
+
+/// A note with a card, its words cut to what still fits beside that. A change that may be allowed when
+/// only its start shows keeps the lines that a phone asks to see for that.
+fn shortened(note: &Note) -> Option<Vec<u8>> {
+    let head =
+        note.body.split_inclusive('\n').take(3).map(|line| line.chars().count()).sum::<usize>();
+    let least = if note.cut_ok { head + 1 } else { LEAST };
+    let mut short = note.clone();
+    // Nobody answers a question that is cut. The card has its answers.
+    if let NoteWhat::Question { ask, .. } = &note.what {
+        short.what = NoteWhat::NeedsYou { ask: ask.clone() };
+    }
+    (least..=note.body.chars().count().max(least)).rev().find_map(|most| {
+        short.body = clip(&note.body, most);
+        let json = serde_json::to_vec(&short).expect("wire types always serialise");
+        (json.len() <= MAX_NOTE).then_some(json)
+    })
 }
 
 fn clip(text: &str, most: usize) -> String {
@@ -883,6 +904,55 @@ mod tests {
         let whole = whole_of(&note);
         assert!(whole.text.contains(&folder), "{}", whole.text);
         assert!(whole.allow);
+    }
+
+    #[test]
+    fn a_real_script_and_a_japanese_question_keep_their_card() {
+        // Words that don't come again and again, as in a script that somebody wrote.
+        let mut seed = 7_u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed >> 8
+        };
+        let mut script = String::new();
+        while script.len() < 2400 {
+            let [name, file, count] = [next() % 5000, next() % 900, next() % 100];
+            script += &format!(
+                "if [ -f build/out{file}.log ]; then grep -c step{name} build/out{file}.log | head -{count}; fi\n"
+            );
+        }
+        let sent = |mut note: Note| -> Note {
+            note.sent = u64::MAX;
+            note.open = Some(vec!["0123456789abcdef0123456789abcdef".into(); 2]);
+            let json = bytes(&note);
+            assert!(json.len() <= MAX_NOTE);
+            serde_json::from_slice(&json).unwrap()
+        };
+        let note = sent(ask(&machine(), &waiting(run(&script))));
+        assert_eq!(whole_of(&note).text, script.trim_end());
+        assert!(note.body.chars().count() >= LEAST, "{}", note.body);
+
+        let mut asked = question(3, false, true);
+        asked.text = (0..350).map(|_| char::from_u32(0x4e00 + next() % 3000).unwrap()).collect();
+        let what = AskWhat::Question { questions: vec![asked.clone()] };
+        let note = sent(ask(&machine(), &waiting(what)));
+        let whole = whole_of(&note);
+        assert_eq!((whole.text, whole.choices.len()), (asked.text.clone(), 3));
+        // A phone without the card offers no answers under words that are cut.
+        assert!(note.body == asked.text || note.what == needs_you(), "{note:?}");
+    }
+
+    #[test]
+    fn the_push_that_takes_a_question_away_is_small_and_keeps_the_list() {
+        let mut note = ask(&machine(), &waiting(run(&"echo and so on; ".repeat(60))));
+        assert!(note.whole.is_some());
+        let gone = over(&note, "ask-1");
+        assert_eq!((gone.whole, gone.body.as_str()), (None, ""));
+        // What doesn't fit even with the start of its words goes without the card, and has the list.
+        note.whole = Some("x".repeat(MAX_NOTE));
+        note.open = Some(vec!["one".into()]);
+        let sent: Note = serde_json::from_slice(&bytes(&note)).unwrap();
+        assert_eq!((sent.whole, sent.open), (None, Some(vec!["one".into()])));
     }
 
     #[cfg(unix)]
