@@ -443,7 +443,7 @@ impl Follower {
 
     /// What a program waits for is the next instance's.
     fn leaves_open(&self) {
-        self.state().hooks.values_mut().for_each(|hook| hook.heard = false);
+        self.state().hooks.values_mut().for_each(|hook| hook.heard = None);
         self.leaves_asks();
     }
 
@@ -452,6 +452,9 @@ impl Follower {
         let mut state = self.state();
         state.typing = None;
         state.wanted.clear();
+        // What ends one instance after the other isn't given to a third. Its program goes on without
+        // an answer, and asks at the computer.
+        state.hooks.retain(|_, hook| !hook.has_ended_two());
         drop(state);
         self.leaves_open();
         self.cards.send_modify(|wanted| wanted.card = None);

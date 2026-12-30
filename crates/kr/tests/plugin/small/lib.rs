@@ -294,6 +294,7 @@ fn fails(event: &Value, before: u8) {
 /// "May I?"
 async fn ask(cx: Cx, hook: Hook, before: u8) {
     let event = hook.json();
+    assert!(event["command"] != "poison", "as the test wants it");
     let field = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
     let (title, detail, files) = match event["path"].as_str() {
         None => ("Run a command", field("command"), None),

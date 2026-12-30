@@ -23,6 +23,9 @@ use tokio::time::{Instant, sleep};
 /// How long the instance has to say how an ask ended whose hook is gone, and that a hook wasn't for
 /// it.
 const LAST_WORD: Duration = Duration::from_secs(1);
+/// An instance that fails so soon after a hook may have failed over it. One that never comes to an
+/// end with it takes a while to be ended.
+const ITS_FAULT: Duration = Duration::from_secs(20);
 
 /// A hook that the instance has.
 pub struct Waiting {
@@ -32,14 +35,24 @@ pub struct Waiting {
     event: Value,
     /// The way to its process, if that waits for an answer.
     order: Option<oneshot::Sender<Order>>,
-    /// The instance that there is now has been told.
-    pub heard: bool,
+    /// When the instance that there is now was told.
+    pub heard: Option<Instant>,
+    /// So many instances in a row have failed soon after that.
+    ended: u8,
 }
 
 impl Waiting {
     /// Its process waits, and nothing was printed for it.
     pub fn is_open(&self) -> bool {
         self.order.is_some()
+    }
+
+    /// The instance that there was has failed. Whether that was the second one that this hook may
+    /// have ended: one that a person has yet to answer can wait while something else goes wrong.
+    pub fn has_ended_two(&mut self) -> bool {
+        let soon = self.heard.is_some_and(|heard| heard.elapsed() < ITS_FAULT);
+        self.ended = if soon && self.is_open() { self.ended + 1 } else { 0 };
+        self.ended > 1
     }
 }
 
@@ -147,7 +160,8 @@ impl Follower {
                 told: told.clone(),
                 event: event.clone(),
                 order,
-                heard: state.runs,
+                heard: state.runs.then(Instant::now),
+                ended: 0,
             };
             state.hooks.insert(id.clone(), waiting);
             // An instance that is about to start is told of all that wait by then.
@@ -185,11 +199,11 @@ impl Follower {
     pub(super) fn tells_hooks(&self) {
         let mut state = self.state();
         let mut hooks: Vec<&mut Waiting> = state.hooks.values_mut().collect();
-        hooks.retain(|hook| hook.order.is_some() && !hook.heard);
+        hooks.retain(|hook| hook.order.is_some() && hook.heard.is_none());
         hooks.sort_by_key(|hook| hook.number);
         let mut too_long = Vec::new();
         for hook in hooks {
-            hook.heard = true;
+            hook.heard = Some(Instant::now());
             let told = Event::Hook(hook.told.clone());
             if !self.tell_with(told, hook.event.to_string().as_bytes()) {
                 too_long.push(hook.told.id.clone());

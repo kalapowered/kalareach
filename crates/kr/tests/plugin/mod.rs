@@ -666,14 +666,45 @@ async fn a_module_that_fails_too_often_is_left_alone() {
     terminal.type_in(b"\r".to_vec());
     wait("the hook without an answer", || written().contains("nobody said").then_some(())).await;
 
-    // Its own Stop is there, and Ctrl+C isn't, which may close such a program.
-    terminal.type_in(b"wait\r".to_vec());
-    shell.shows("* working").await;
-    shell.press("ctrl+c");
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(!written().contains("stopped by"), "Ctrl+C went in");
-    shell.button("screen/stop", None).await;
-    wait("its Stop", || written().contains(r"stopped by b'\\x1b'").then_some(())).await;
+    // Nor has the card for that.
+    terminal.type_in(b"pick\r".to_vec());
+    let card = shell.carded("May I run make?").await;
+    assert_eq!(card.keys, ["esc"]);
+    let enter = Answer::Key { key: "enter".to_owned(), seen: card.seen };
+    let went = shell.core.answer(shell.machine.clone(), card.ask.clone(), enter).await;
+    assert!(went.is_err() && !written().contains("picked"), "{went:?}");
+    shell.tap(&card, "esc").await;
+    wait("the way back", || written().contains(r"picked with b'\\x1b'").then_some(())).await;
+
+    // Another one that it starts has a module of its own.
+    terminal.type_in(b"inside tea\r".to_vec());
+    let ask = shell.asked("tea").await;
+    shell.core.answer(shell.machine.clone(), ask, Answer::Allow { always: None }).await.unwrap();
+    wait("the other's answer", || written().contains("the other ran it").then_some(())).await;
+}
+
+/// One bad question costs that question, not the whole conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_that_ends_two_instances_is_let_go() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    // The module may break before it can say that this went in.
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("run poison", Vec::new());
+    shell.wrote("nobody said").await;
+    shell.say("run make", Vec::new());
+    let ask = shell.asked("make").await;
+    shell.core.answer(shell.machine.clone(), ask, Answer::Allow { always: None }).await.unwrap();
+    shell.wrote("ran it").await;
+    let starts = shell.items().into_iter().filter(|item| item.id.starts_with("start-")).count();
+    assert_eq!(starts, 3, "{:?}", shell.items());
 }
 
 /// The folder of the kit that plugins are written with, as cargo has it for this `kr`.
