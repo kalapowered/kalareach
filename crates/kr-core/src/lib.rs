@@ -40,6 +40,7 @@ pub use account::{
 };
 pub use machines::{MachineCard, MachineLink, MachinesListener, Watch};
 pub use menu::{MenuChoice, menu_choices};
+pub use outbox::Unconfirmed;
 pub use pairing::{PairListener, PairStep};
 pub use push::{OpenedNote, PushToken, answer_from_push, open_note};
 pub use session::{

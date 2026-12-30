@@ -729,6 +729,21 @@ async fn what_is_typed_offline_arrives_whole_or_not_at_all() {
     assert_eq!(fake.done(|d| d.typed.len()), typed + 2);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_said_offline_is_listed_until_the_computer_has_it() {
+    let fake = Fake::start().await;
+    let phone = paired("unconfirmed", &fake).await;
+    phone.away().await;
+    phone.say(&fake, "for later");
+    let waiting = phone.core.unconfirmed();
+    assert_eq!(waiting.len(), 1);
+    assert!(!waiting[0].sent && waiting[0].failed.is_none());
+    assert_eq!(waiting[0].session, SESSION);
+    phone.core.active(true);
+    wait("confirmed", || phone.core.unconfirmed().is_empty()).await;
+    assert_eq!(fake.done(|d| d.said.clone()), ["for later"]);
+}
+
 // Holding the lock is what makes the screen slow.
 #[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread")]

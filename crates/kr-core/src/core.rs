@@ -7,7 +7,7 @@ use crate::machines::{MachineCard, MachineLink, MachinesListener, MachinesNews, 
 use crate::mailbox::Mailbox;
 use crate::model::{button_of, now};
 use crate::net::Net;
-use crate::outbox::{LONGEST, Outgoing};
+use crate::outbox::{LONGEST, Outgoing, Unconfirmed};
 use crate::pairing::{self, PairListener};
 use crate::push::{self, PushToken};
 use crate::remote::Tell;
@@ -178,6 +178,12 @@ impl Core {
     /// Notifications are being set up: the app shouldn't close the connections just yet.
     pub fn push_busy(&self) -> bool {
         push::busy(&self.shared)
+    }
+
+    /// What the person said that no computer has confirmed. An app that is left stays awake a
+    /// while for what can still get there, and says what didn't.
+    pub fn unconfirmed(&self) -> Vec<Unconfirmed> {
+        self.shared.model().outbox.unconfirmed()
     }
 
     // The first screen.

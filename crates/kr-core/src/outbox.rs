@@ -86,6 +86,18 @@ pub(crate) fn at_prompt(session: &Session) -> bool {
     session.app.as_deref() == Some("shell") && !busy
 }
 
+/// Something the person said that no computer has confirmed.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Unconfirmed {
+    pub id: String,
+    pub machine: String,
+    pub session: String,
+    /// It went out, so it may have arrived.
+    pub sent: bool,
+    /// Nothing while it can still get there.
+    pub failed: Option<Failure>,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct Outbox(pub Vec<Outgoing>);
@@ -109,6 +121,20 @@ impl Outbox {
 
     pub(crate) fn remove(&mut self, id: &str) {
         self.0.retain(|out| out.id != id);
+    }
+
+    pub(crate) fn unconfirmed(&self) -> Vec<Unconfirmed> {
+        self.0
+            .iter()
+            .filter(|out| !out.taken && !out.shown)
+            .map(|out| Unconfirmed {
+                id: out.id.clone(),
+                machine: out.machine.clone(),
+                session: out.session.clone(),
+                sent: out.sent.is_some(),
+                failed: out.failed.clone(),
+            })
+            .collect()
     }
 
     /// What shows as "sending" in a conversation, or as failed.
