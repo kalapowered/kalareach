@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+package to.kala.reach.ui.session
+
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+
+/** How high a text is, and at what width and size of letters. */
+private data class Shape(val height: Int, val width: Int, val letters: Float)
+
+/**
+ * For a text that is being written, the item [id] in a [list] that is laid out from its end, where
+ * each new line would push up what somebody reads further up. The list hears of a new height only
+ * together with going that much further from its end, so that what they read stays where it is, also
+ * under a finger that scrolls. [following]: the end is in view and is to stay so.
+ */
+@Composable
+fun Modifier.steady(list: LazyListState, id: String, following: Boolean): Modifier {
+    // As it is, and as the list has it.
+    var shape by remember { mutableStateOf<Shape?>(null) }
+    var known by remember { mutableStateOf<Shape?>(null) }
+    val follows by rememberUpdatedState(following)
+    LaunchedEffect(list) {
+        snapshotFlow { shape }.collect { now ->
+            val was = known
+            known = now
+            if (follows || now == null || was == null || was.height == 0 || now.height == was.height) return@collect
+            val at = list.layoutInfo.visibleItemsInfo.find { it.key == id }
+            // The list keeps its first row in place itself. One below that is only measured ahead.
+            if (at == null || at.index < list.firstVisibleItemIndex) return@collect
+            // A turned phone or larger letters make all of it longer or shorter, not only its end.
+            val written = now.width == was.width && now.letters == was.letters
+            val below = (-at.offset).coerceAtLeast(0).toFloat()
+            val grown = (now.height - was.height) * if (written) 1f else below / was.height
+            if (grown > 0 && !list.canScrollForward) {
+                // The first row is in view, so there is no way on yet until the new height is known.
+                list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + grown.toInt())
+            } else {
+                // Before it scrolls, or what grew while it was out of view would lead past the text.
+                Snapshot.sendApplyNotifications()
+                list.dispatchRawDelta(grown)
+            }
+        }
+    }
+    return layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        shape = Shape(placeable.height, constraints.maxWidth, density * fontScale)
+        val height = known?.height.takeUnless { follows } ?: placeable.height
+        layout(placeable.width, height) { placeable.place(0, 0) }
+    }
+}

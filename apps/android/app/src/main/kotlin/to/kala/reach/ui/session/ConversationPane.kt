@@ -213,7 +213,9 @@ fun ConversationPane(
                             since?.let { item("line-working") { WorkingLine(Words.name(res, session), it) } }
                             items(store.sending.asReversed() - setOfNotNull(past), key = { "sending-${it.id}" }) { SendingView(store, it) }
                             items(items, key = { it.id }, contentType = { it.what::class }) { item ->
-                                ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
+                                Box(if (item.what is What.Wrote) Modifier.steady(list, item.id, following) else Modifier) {
+                                    ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
+                                }
                             }
                             if (store.older) {
                                 item("older") {
