@@ -5,7 +5,7 @@
 //! from a phone: the keys go to the dialog while it is in front.
 
 use super::Screen;
-use super::screen::{self, AUTO, YesNo};
+use super::screen::{self, AUTO, TRUST_ALL, YesNo};
 use crate::hub::{AskTicket, Cx};
 use crate::system;
 use kr_wire::{Answer, AskWhat, Choice, Question, What};
@@ -32,7 +32,8 @@ pub fn ask(
     let (title, beside) = if *asks == AUTO {
         ("Make auto mode your default permission mode?".to_owned(), screen::auto_facts(&rows))
     } else {
-        let whole = screen::repository(&rows).map(|path| format!("the repository {path}"));
+        let whole = screen::repository(&rows).filter(|_| *asks == TRUST_ALL);
+        let whole = whole.map(|path| format!("the repository {path}"));
         let place = whole.unwrap_or_else(|| named(system::folder_of(pid).as_deref()));
         (format!("Do you trust the files in {place}?"), screen::trust_facts(&rows))
     };

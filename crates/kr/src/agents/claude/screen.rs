@@ -190,29 +190,36 @@ fn packed_each(rows: &[&String]) -> String {
     chars.filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
 
-/// What the question about a folder says between the folder and its answers.
-pub fn trust_facts(rows: &[String]) -> String {
+/// The rows below the question about a folder or a repository: first those with its path, and then
+/// all others.
+fn trusted(rows: &[String]) -> Option<(Vec<&str>, Vec<&str>)> {
     let asks = |row: &String| {
         ["trustthisfolder?", "trustthisrepository?"].contains(&packed_each(&[row]).as_str())
     };
-    let below = rows.iter().rposition(asks).map_or(rows.len(), |at| at + 1);
-    let rows: Vec<&str> = rows[below..].iter().map(|row| row.trim()).collect();
-    // The folder is what comes first.
-    let parts = rows.split(|row| row.is_empty()).filter(|part| !part.is_empty()).skip(1);
+    let below = rows[rows.iter().rposition(asks)? + 1..].iter().map(|row| row.trim());
+    let below: Vec<&str> = below.skip_while(|row| row.is_empty()).collect();
+    // A long path goes on in the next row. In a worktree the row after it says which one it is.
+    let path = |row: &&&str| !row.is_empty() && !row.starts_with("Opened from ");
+    let path = below.iter().take_while(path).count();
+    Some((below[..path].to_vec(), below[path..].to_vec()))
+}
+
+/// What the question about a folder says between the folder and its answers.
+pub fn trust_facts(rows: &[String]) -> String {
+    let Some((_, rows)) = trusted(rows) else { return String::new() };
+    let parts = rows.split(|row| row.is_empty()).filter(|part| !part.is_empty());
     let parts = parts.take_while(|part| !part[0].trim_start_matches(['❯', ' ']).starts_with("No,"));
     let said = parts.map(|part| part.join(" "));
     said.fold(String::new(), |all, part| {
-        all + " " + part.split(" Learn more").next().unwrap_or_default()
+        let part = part.split(" Learn more").next().unwrap_or_default();
+        let end = if part.ends_with('.') { "" } else { "." };
+        format!("{all} {part}{end}")
     })
 }
 
 /// The repository that the question is about, which stands below it.
 pub fn repository(rows: &[String]) -> Option<String> {
-    let asks = rows.iter().rposition(|row| packed_each(&[row]) == "trustthisrepository?")?;
-    let below = rows[asks + 1..].iter().map(|row| row.trim()).skip_while(|row| row.is_empty());
-    // A long one goes on in the next row.
-    let path: String = below.take_while(|row| !row.is_empty()).collect();
-    Some(path).filter(|path| !path.is_empty())
+    trusted(rows).map(|(path, _)| path.concat()).filter(|path| !path.is_empty())
 }
 
 /// What stands between the question about auto mode and its answers.
@@ -768,6 +775,16 @@ mod tests {
         assert_eq!(dialog(&all).and_then(|dialog| dialog.asks), Some(&TRUST_ALL));
         assert_eq!(repository(&all).as_deref(), Some("/home/sam/projects/shop"));
         assert_eq!(trust_facts(&all), " Files here can run code without asking.");
+        let worktree = rows(
+            " Trust this repository?\n\n /tmp/shop\n Opened from /tmp/shop-2\n\n Files here can run \
+             code without asking.\n\n \u{276f} No, exit\n   Yes, I trust this repository\n\n \
+             enter to confirm \u{00b7} esc to cancel",
+        );
+        assert_eq!(repository(&worktree).as_deref(), Some("/tmp/shop"));
+        assert_eq!(
+            trust_facts(&worktree),
+            " Opened from /tmp/shop-2. Files here can run code without asking."
+        );
         // The screen begins below the name.
         assert!(dialog(&all[5..]).is_none());
         let home = rows(
