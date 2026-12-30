@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -297,6 +298,15 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     }
     val sending = answering?.state == Answering.State.Sending
     val done = answering?.state == Answering.State.Done
+    // A screen reader says what each answer is for: it reads a button without what stands above it.
+    // Only what can be said in full is said, so that nobody allows the start of something.
+    val said = what.detail.trim()
+        .takeIf { it.isNotEmpty() && it.length <= 120 && '\n' !in it && what.title != PLAN }
+    // The words alone don't tell an edit from a write over, or what runs outside the sandbox.
+    val subject = if (said == null) what.title else "${what.title}: $said"
+    val denyName = stringResource(R.string.deny_what, subject)
+    val allowName = stringResource(R.string.allow_what, subject)
+    fun Modifier.named(name: String) = if (sending || done) this else semantics { contentDescription = name }
     Row(
         Modifier.fillMaxWidth().watched(still),
         horizontalArrangement = Arrangement.spacedBy(Space.xs),
@@ -308,14 +318,14 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         KalaButton(
             stringResource(if (denied) R.string.denied else R.string.deny),
             { if (still.counts()) model.answer(open, Answer.Deny(null)) },
-            Modifier.weight(1f).testTag("deny"), kind = ButtonKind.Quiet, height = height,
+            Modifier.weight(1f).testTag("deny").named(denyName), kind = ButtonKind.Quiet, height = height,
             enabled = !sending && !done, icon = if (denied) Icons.Rounded.Check else null,
         )
         if (!cut) {
             KalaButton(
                 stringResource(if (allowed) R.string.allowed else if (sending && answering?.allows == true) R.string.sending else R.string.allow),
                 { if (still.counts()) allow(null) },
-                Modifier.weight(1f).testTag("allow"), height = height,
+                Modifier.weight(1f).testTag("allow").named(allowName), height = height,
                 enabled = read && !sending && !done, icon = if (allowed) Icons.Rounded.Check else null,
             )
         }

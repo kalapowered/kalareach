@@ -79,6 +79,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import org.connectbot.terminal.ComposeController
 import org.connectbot.terminal.SelectionController
 import org.connectbot.terminal.Terminal
+import org.connectbot.terminal.TerminalAccessibilityOptions
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.TerminalEmulatorFactory
 import to.kala.reach.R
@@ -422,6 +423,11 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                         backgroundColor = p.tty,
                         foregroundColor = p.ttyText,
                         keyboardEnabled = true,
+                        // A screen reader is told of each new line. An agent and a full-screen
+                        // program redraw without end, which would never stop being read out: their
+                        // lines are there to be explored, and an agent's words are in the conversation.
+                        accessibilityOptions = TerminalAccessibilityOptions(
+                            announceOutput = session.kind != SessionKind.AGENT && session.kind != SessionKind.SCREEN),
                         onSelectionControllerAvailable = { selection = it },
                         onComposeControllerAvailable = { composer = it },
                         showSoftKeyboard = keyboard,

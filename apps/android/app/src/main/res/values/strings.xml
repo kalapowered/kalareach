@@ -10,6 +10,8 @@
     <string name="paired_ago">Paired %1$s</string>
     <string name="all_commands">All commands</string>
     <string name="allow">Allow</string>
+    <string name="allow_what">Allow: %1$s</string>
+    <string name="deny_what">Deny: %1$s</string>
     <string name="allow_notifications">Turn on notifications</string>
     <string name="allow_title">Allow this?</string>
     <string name="allowed">Allowed</string>
