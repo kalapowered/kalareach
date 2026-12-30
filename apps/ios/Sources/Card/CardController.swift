@@ -12,21 +12,30 @@ import UIKit
 
 final class CardController: UIViewController, @preconcurrency UNNotificationContentExtension {
     private var host: UIHostingController<Shown>?
-    /// The notification that the card shows. Its buttons answer this one and no other.
+    /// The notification that the card shows, or showed last. Its buttons answer this one and no other.
     private var shown: String?
     private var whole: Whole?
+    /// That notification's sealed note.
+    private var sealed: String?
+    /// How wide the card was when its words were broken into lines.
+    private var wide: CGFloat = 0
     private var offered = false
+    /// The sealed note whose end has been on the screen. It stays when iOS takes the card away to ask who
+    /// is there, before a button comes here.
+    private var ended: String?
     private var fromTheStart = false
     /// What arrived while the card was open.
     private var later: [UNNotificationRequest] = []
     private var closed = false
+    /// The card was closed: should the system open this one again, it is for another notification.
+    private var over = false
     /// How much room the system's words and the first buttons leave.
     private var room: CGFloat = 0
 
     func didReceive(_ notification: UNNotification) {
         // Called again for another notification of the session that arrives while the card is open. The
         // buttons go on answering the one that was opened, so the card goes on showing that one.
-        guard !closed, shown == nil || shown == notification.request.identifier else {
+        guard !closed, over || shown == nil || shown == notification.request.identifier else {
             later.append(notification.request)
             if closed { giveBack() }
             return
@@ -41,9 +50,7 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        // Should the system open this one again, it is for another notification.
-        shown = nil
-        closed = true
+        (closed, over) = (true, true)
         giveBack()
     }
 
@@ -69,12 +76,15 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
     private func show(_ notification: UNNotification) {
         let content = notification.request.content
         shown = notification.request.identifier
+        over = false
         whole = nil
         offered = false
+        sealed = content.userInfo["kr"] as? String
+        if ended != sealed { ended = nil }
         measure(content)
         extensionContext?.notificationActions = PushCategories.start(content.categoryIdentifier)
         fromTheStart = content.categoryIdentifier == PushCategories.cardChange
-        if let sealed = content.userInfo["kr"] as? String,
+        if let sealed,
            let opened = try? openNote(sealed: sealed, keep: KeychainStore()),
            let packed = opened.note.whole {
             whole = readWhole(packed: packed)
@@ -89,7 +99,9 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
         completionHandler completion: @escaping (UNNotificationContentExtensionResponseOption) -> Void
     ) {
         let harmless = [PushCategories.deny, PushCategories.open].contains(response.actionIdentifier)
-        guard response.notification.request.identifier == shown, harmless || offered || fromTheStart else {
+        let pressed = response.notification.request.content.userInfo["kr"] as? String
+        let read = fromTheStart || ended != nil && ended == pressed
+        guard response.notification.request.identifier == shown, harmless || read else {
             // The button was meant for another one: show that, with the buttons it starts with.
             show(response.notification)
             completion(.doNotDismiss)
@@ -105,8 +117,9 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
             preferredContentSize = CGSize(width: view.bounds.width, height: 1)
             return
         }
+        wide = view.bounds.width
         let card = Shown(id: UUID(), card: CardView(
-            whole: whole, waits: !fromTheStart, wide: view.bounds.width, most: most, fits: fits,
+            whole: whole, waits: !fromTheStart, wide: wide, most: most, fits: fits,
             seen: { [weak self] in self?.offer() },
             tall: { [weak self] height in self?.fit(height) }))
         if let host {
@@ -164,7 +177,10 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
     /// start has them already.
     private func offer() {
         guard !offered, !fromTheStart, let whole else { return }
+        // The phone was turned since: words may be cut off at the side.
+        guard abs(view.bounds.width - wide) < 1 else { return draw() }
         offered = true
+        ended = sealed
         extensionContext?.notificationActions = PushCategories.shown(whole)
     }
 }
