@@ -156,6 +156,9 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     /** For a test: what the first computer asks from now on. */
     fun asks(asks: List<Ask>) = change("studio") { it.copy(asks = asks) }
 
+    /** What the program of a session takes the ground of its terminal for. */
+    fun ground(session: String, dark: Boolean?) = session("studio", session) { it.copy(dark = dark) }
+
     /** For a test, whichever scenario runs: the first computer asks again, and nothing reaches it. */
     fun outOfReach() {
         unreachable = true

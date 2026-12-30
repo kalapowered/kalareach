@@ -54,14 +54,14 @@ object FakeData {
         canQueue: Boolean = false,
     ) = Session(
         id, title, app, 1uL, folder, state, line, kind, false, TermSize(96u, 30u), ago(3600), ago(30),
-        commands(app), canQueue,
+        commands(app), canQueue, takesFiles = kind == SessionKind.AGENT,
     ).let(::stoppable)
 
     /** An agent offers its Stop while it works, and only then. */
     fun stoppable(session: Session): Session {
         val others = session.commands.filterNot { it.id.endsWith("/stop") }
         val works = session.kind == SessionKind.AGENT && session.state is SessionState.Working
-        val stop = if (works) listOf(command("${session.app}/stop", "Stop", "Esc", "")) else emptyList()
+        val stop = if (works) listOf(command("${session.app}/stop", "Stop", "Esc", "stop")) else emptyList()
         return session.copy(commands = stop + others)
     }
 
