@@ -141,10 +141,10 @@ fn same(one: &str, other: &str) -> bool {
     one == other || cfg!(windows) && one.eq_ignore_ascii_case(other)
 }
 
-/// Changes when the signed list or a person's own file has.
+/// Changes when the signed list or a person's own file has, or a newer plugin was left out.
 pub fn stamp() -> Vec<(PathBuf, Option<SystemTime>)> {
     let mut files = toml_files(&own_folder()).unwrap_or_default();
-    files.push(list::file());
+    files.extend([list::file(), list::left_out_file()]);
     let modified = |path: &PathBuf| std::fs::metadata(path).and_then(|found| found.modified()).ok();
     files.into_iter().map(|path| (path.clone(), modified(&path))).collect()
 }
@@ -237,7 +237,8 @@ fn load(list: Option<&List>) -> Vec<Arc<Plugin>> {
         let files = list.plugins.iter();
         let read =
             read(files.filter_map(|(name, text)| Some((name.strip_suffix(".toml")?, &**text))));
-        let fits = |(id, one): &(String, Plugin)| one.interface.is_none() || list.module(id).is_some();
+        let fits =
+            |(id, one): &(String, Plugin)| one.interface.is_none() || list.module(id).is_some();
         let newer = read.into_iter().filter(fits).map(|(id, one)| (id, over(&all, one)));
         let newer: Vec<_> = newer.collect();
         all.extend(newer);

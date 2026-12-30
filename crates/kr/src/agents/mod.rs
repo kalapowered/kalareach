@@ -59,7 +59,7 @@ pub fn asked() -> Option<(Launch, Vec<OsString>)> {
     let (name, args) = stand_in::asked(STAND_INS.iter().map(|(name, _)| *name))?;
     // A plugin that stands in comes first, until the code here has moved into it.
     if let Some(module) = stand_in::plugin::of(name) {
-        return Some((Box::new(|args| stand_in::plugin::launch(module, args)), args));
+        return Some((Box::new(move |args| stand_in::plugin::launch(&module, args)), args));
     }
     let (_, launch) = STAND_INS.iter().find(|(one, _)| *one == name)?;
     Some((Box::new(launch), args))
@@ -317,20 +317,11 @@ impl Front {
     }
 }
 
-/// Whether an instance of its plugin follows this program, and not the code that is still here. That
-/// also goes for a module that somebody who works on it has put into their own folder.
-// Each name goes when its code here does.
-fn is_moved(id: &str) -> bool {
-    let own = || plugins::own_folder().join(format!("{id}.wasm")).exists();
-    !["claude", "codex", "opencode"].contains(&id) || cfg!(debug_assertions) && own()
-}
-
 /// The module for a program that has just come in front, or nothing for a command that only prints.
 pub fn for_program(cx: &Cx, program: &Program, full_screen: bool, shell: u32) -> Option<Front> {
     let app = apps::known(program);
-    let module =
-        app.as_ref().filter(|app| is_moved(&app.id)).and_then(|app| module::follows(&app.id));
-    if let Some(module) = module {
+    let coded = app.as_ref().filter(|app| app.interface.is_some());
+    if let Some(module) = coded.and_then(|app| module::follows(&app.id)) {
         return Some(Front::Plugin(cx.in_front(&module, program, shell)));
     }
     if app.as_ref().is_some_and(|app| app.id == "claude") {

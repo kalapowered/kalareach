@@ -8,13 +8,16 @@
 
 use super::list::{self, List};
 use super::{Plugin, own_folder};
+use crate::link::files_folder;
+use crate::{paths, system};
 use flate2::read::ZlibDecoder;
-use kr_engine::{Code, Level, Native};
-use kr_plugin_api::INTERFACE;
+use kr_engine::{Code, Level, Local, Native};
 use kr_plugin_api::manifest::{Manifest, SECTION};
+use kr_plugin_api::{self as api, INTERFACE};
 use kr_plugins::sdk;
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub struct Module {
@@ -111,11 +114,6 @@ pub(super) fn forget(list: Option<&List>) {
     });
 }
 
-/// All that this `kr` was built with, each with its id.
-pub fn ids_inside() -> impl Iterator<Item = &'static str> {
-    kr_plugins::CODED.iter().copied()
-}
-
 /// The module that this `kr` was built with, as `plugins/build.sh` made it. None in a build that has
 /// them linked in.
 pub fn bytes_inside(id: &str) -> Option<Vec<u8>> {
@@ -125,7 +123,19 @@ pub fn bytes_inside(id: &str) -> Option<Vec<u8>> {
     Some(module)
 }
 
+/// The same one, after all of it was looked at. That takes longer than a start may.
+pub fn inside_in_full(id: &str) -> Result<Module, String> {
+    match bytes_inside(id) {
+        Some(bytes) => Module::new(id, Code::new(&bytes)?),
+        None => linked(id).ok_or_else(|| "it isn't there".to_owned()),
+    }
+}
+
 fn inside(id: &str) -> Option<Module> {
+    // `kr` does its work itself until that has moved.
+    if kr_plugins::WAITING.contains(&id) {
+        return None;
+    }
     let Some(bytes) = bytes_inside(id) else { return linked(id) };
     // It was looked at when this version was made, and a start has no time for more.
     let module = Code::quick(&bytes).and_then(|code| Module::new(id, code));
@@ -192,9 +202,18 @@ pub(super) fn all_own() -> Vec<Module> {
     modules.filter_map(|path| own(&super::name_of(&path))).collect()
 }
 
-/// The same, if an instance of it follows its program. A shell's only answers questions.
-pub fn follows(id: &str) -> Option<Arc<Module>> {
-    with_id(id).filter(|module| module.manifest.shell.is_none())
+/// What every instance hears of this computer and this `kr`.
+pub fn host() -> api::Host {
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    api::Host {
+        os: super::here(),
+        version: kr_hold::VERSION.to_owned(),
+        root: text(&paths::root()),
+        program: std::env::current_exe().map(|path| text(&path)).unwrap_or_default(),
+        home: text(&paths::home()),
+        uploads: text(&files_folder()),
+        off: false,
+    }
 }
 
 /// What a plugin's program serves on this computer: whatever this process and all below it listen

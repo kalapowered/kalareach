@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! What a new version has to manage before it takes over: a holder with a shell, a main process
-//! that finds it, and a window in a terminal of its own that types into it.
+//! What a new version has to manage before it takes over: its plugins, a holder with a shell, a main
+//! process that finds it, and a window in a terminal of its own that types into it.
 //!
 //! The installed version runs the new one as `kr selftest` with a `KR_HOME` of its own, waits a
 //! limited time, and believes only an exit code of 0 with "ok <version>" as the last line.
 
 use super::VERSION;
-use anyhow::Context;
+use crate::plugins::module;
+use anyhow::{Context, bail};
+use kr_plugin_api::call::{Answer, Call};
+use kr_plugin_api::{Process, Program, Role, Start};
 use std::process::ExitCode;
 
 pub fn run() -> ExitCode {
@@ -27,11 +30,58 @@ fn check() -> anyhow::Result<()> {
     // Everything it makes goes there, and the computer's own sessions stay out of it.
     anyhow::ensure!(std::env::var_os("KR_HOME").is_some(), "Set KR_HOME to an empty folder first.");
     crate::web::client().context("no secure connections")?;
+    for id in kr_plugins::CODED {
+        plugin(id).with_context(|| format!("the plugin {id} doesn't work"))?;
+    }
     #[cfg(unix)]
     unix::session()?;
     #[cfg(windows)]
     windows::session()?;
     Ok(())
+}
+
+/// Reads all of a plugin that came with this version, which nothing does later, and has it do
+/// something: that of a shell writes a word, and any other starts, with nobody who does what it
+/// asks for.
+fn plugin(id: &str) -> anyhow::Result<()> {
+    let module = module::inside_in_full(id).map_err(anyhow::Error::msg)?;
+    if let Some(shell) = &module.manifest.shell {
+        for kind in &shell.kinds {
+            let word = "it's in $HOME".to_owned();
+            match module.code.ask(&Call::Quote { shell: kind.name.clone(), word }, &[]) {
+                Ok(Answer::Text { .. }) => {}
+                Ok(other) => bail!("it answers {other:?}"),
+                Err(why) => bail!("{why}"),
+            }
+        }
+        return Ok(());
+    }
+    let process = Process {
+        pid: std::process::id(),
+        started: 0,
+        group: 0,
+        name: id.to_owned(),
+        path: String::new(),
+        args: Vec::new(),
+        folder: None,
+        elsewhere: false,
+        stand_in: false,
+    };
+    let program = Program {
+        session: "selftest".to_owned(),
+        process,
+        folder: String::new(),
+        front: None,
+        typed: None,
+        saved: None,
+        known: Vec::new(),
+        waits: Vec::new(),
+        drawn: false,
+        away: false,
+        parcel: None,
+    };
+    let start = Start { host: module::host(), role: Role::Program(program), can: Vec::new() };
+    module.code.starts(&start).map_err(|why| anyhow::anyhow!("{why}"))
 }
 
 #[cfg(windows)]

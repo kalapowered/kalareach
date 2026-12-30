@@ -8,9 +8,9 @@ use crate::link::files_folder;
 use crate::plugins::module;
 use crate::{paths, stand_in, system};
 use kr_engine::{Asked, Down, Instance, Level, Limits, May};
-use kr_plugin_api::{self as api, Event, On, Program, Role, Start, Want};
+use kr_plugin_api::{Event, On, Program, Role, Start, Want};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// The most memory that a manifest can ask for, in megabytes.
@@ -72,6 +72,9 @@ impl kr_engine::Host for Host {
         }
         if let Some(why) = &down.why {
             tracing::warn!("the plugin {} ended: {why}", self.0.module.id);
+            if !down.again {
+                module::went_wrong(&self.0.module);
+            }
         }
         {
             let mut state = self.0.state();
@@ -116,26 +119,13 @@ impl Follower {
             away: false,
             parcel,
         };
-        let host = api::Host {
-            os: match std::env::consts::OS {
-                "macos" => api::Os::Mac,
-                "windows" => api::Os::Windows,
-                _ => api::Os::Linux,
-            },
-            version: kr_hold::VERSION.to_owned(),
-            root: text(&paths::root()),
-            program: std::env::current_exe().map(|path| text(&path)).unwrap_or_default(),
-            home: text(&paths::home()),
-            uploads: text(&files_folder()),
-            off: false,
-        };
         self.tells_all();
         if anew {
             self.tells_hooks();
             self.expects_asks();
         }
         self.shows_another_way();
-        (Start { host, role: Role::Program(program), can: Vec::new() }, blob)
+        (Start { host: module::host(), role: Role::Program(program), can: Vec::new() }, blob)
     }
 }
 
@@ -152,10 +142,6 @@ impl Follower {
         self.tell(Event::Desk(state.desk));
         self.tell(Event::Phones(state.phones));
     }
-}
-
-fn text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
 }
 
 /// What the instance may reach, from its manifest, its process and its session.

@@ -5,13 +5,12 @@
 
 use super::drive::{Answer, Asks, Module as Driven, drive};
 use super::{Place, Proxy, Wraps};
-use crate::link::files;
-use crate::plugins::{Module, Plugin};
+use crate::plugins::{Module, Plugin, module};
 use crate::{paths, plugins, system};
 use kr_engine::{Asked, Down, Instance, Level, Limits, May};
 use kr_plugin_api::manifest::StandInRules;
 use kr_plugin_api::stand_in::StandIn;
-use kr_plugin_api::{self as api, Error, Event, On, Reply, Role, Start, Want};
+use kr_plugin_api::{Error, Event, On, Reply, Role, Start, Want};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -26,12 +25,10 @@ const ABOVE: usize = 32;
 /// The plugin that stands in for this command.
 pub fn of(command: &str) -> Option<Arc<Module>> {
     let is = |rules: &StandInRules| rules.command == command && !rules.only_env;
-    let here = |rules: &StandInRules| !rules.not_on.contains(&os());
-    let all = plugins::all();
-    let stands = |one: &&Arc<Plugin>| {
-        one.stand_in.as_ref().is_some_and(|rules| is(rules) && here(rules))
-    };
-    plugins::module::with_id(&all.iter().find(stands)?.id)
+    let here = |rules: &StandInRules| !rules.not_on.contains(&plugins::here());
+    let stands =
+        |one: &&Arc<Plugin>| one.stand_in.as_ref().is_some_and(|rules| is(rules) && here(rules));
+    module::with_id(&plugins::all().iter().find(stands)?.id)
 }
 
 pub fn launch(module: &Arc<Module>, args: Vec<OsString>) -> ExitCode {
@@ -47,7 +44,7 @@ pub fn launch(module: &Arc<Module>, args: Vec<OsString>) -> ExitCode {
 /// The reason, when the program has to run plainly.
 async fn stand_in(
     place: Place,
-    module: &Module,
+    module: &Arc<Module>,
     rules: StandInRules,
     args: Vec<OsString>,
 ) -> Result<ExitCode, String> {
@@ -59,7 +56,7 @@ async fn stand_in(
     let mut about = place.about(&args, &folder, &rules.env).ok_or("one of the words isn't text")?;
     about.proxy = proxy.as_ref().map(|(proxy, _)| proxy.url());
     let (asks, asked) = mpsc::unbounded_channel();
-    let host = Host { id: module.id.clone(), about, asks };
+    let host = Host { module: Arc::clone(module), about, asks };
     // One that went wrong knows nothing any more of what it started, so it doesn't start again.
     let mut limits = Limits { again: &[], ..Limits::default() };
     if let Some(memory) = module.manifest.allow.memory {
@@ -79,25 +76,15 @@ async fn stand_in(
 
 /// What the instance runs in. All of this is called on the instance's own thread.
 struct Host {
-    id: String,
+    module: Arc<Module>,
     about: StandIn,
     asks: mpsc::UnboundedSender<Asks>,
 }
 
 impl kr_engine::Host for Host {
     fn start(&self, _fresh: bool) -> (Start, Vec<u8>) {
-        let text = |path: &Path| path.to_string_lossy().into_owned();
-        let host = api::Host {
-            os: os(),
-            version: kr_hold::VERSION.to_owned(),
-            root: text(&paths::root()),
-            program: std::env::current_exe().map(|path| text(&path)).unwrap_or_default(),
-            home: text(&paths::home()),
-            uploads: text(&files::base()),
-            off: false,
-        };
-        let start = Start { host, role: Role::StandIn(self.about.clone()), can: Vec::new() };
-        (start, Vec::new())
+        let role = Role::StandIn(self.about.clone());
+        (Start { host: module::host(), role, can: Vec::new() }, Vec::new())
     }
 
     fn want(&self, asked: Asked, want: Want, tail: Vec<u8>) {
@@ -112,7 +99,7 @@ impl kr_engine::Host for Host {
             }
             _ => return asked.failed(Error::NotAllowed, "there is no session to a stand-in"),
         };
-        let (id, number) = (self.id.clone(), asked.id());
+        let (id, number) = (self.module.id.clone(), asked.id());
         let answer: Answer = Box::new(move |done| match done {
             Ok(()) => asked.done(),
             Err((error, words)) => {
@@ -134,7 +121,7 @@ impl kr_engine::Host for Host {
     }
 
     fn log(&self, level: Level, line: String) {
-        let id = &self.id;
+        let id = &self.module.id;
         match level {
             Level::Error => tracing::error!("{id}: {line}"),
             Level::Warn => tracing::warn!("{id}: {line}"),
@@ -143,16 +130,11 @@ impl kr_engine::Host for Host {
     }
 
     fn down(&self, down: Down) {
+        if down.why.is_some() {
+            module::went_wrong(&self.module);
+        }
         let why = down.why.map_or_else(|| "its plugin ended".to_owned(), |why| why.to_string());
         let _ = self.asks.send(Asks::Failed(why));
-    }
-}
-
-fn os() -> api::Os {
-    match std::env::consts::OS {
-        "macos" => api::Os::Mac,
-        "windows" => api::Os::Windows,
-        _ => api::Os::Linux,
     }
 }
 

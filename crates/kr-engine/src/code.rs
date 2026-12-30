@@ -3,7 +3,7 @@
 //! A plugin's code: a module, or a plugin that is linked in and speaks the same messages.
 
 use crate::api::{
-    self,
+    self, Start,
     call::{Answer, Call},
 };
 use crate::contained::contained;
@@ -66,6 +66,14 @@ impl Code {
         };
         let answer = api::unpack(&answer).ok_or_else(|| broke("its answer is none".into()))?;
         Ok(answer.0)
+    }
+
+    /// Gives an instance its first message and ends it. Nobody does what it asks for. It shows that the
+    /// plugin runs on this computer.
+    pub fn starts(&self, start: &Start) -> Result<(), Wrong> {
+        let message = api::pack(start, &[]).map_err(|why| Wrong::Broke(why.to_string()))?;
+        Machine::new(self, &Limits::default())?.start(&message, &AtomicBool::new(false))?;
+        Ok(())
     }
 
     /// It has no instances, and only answers questions.

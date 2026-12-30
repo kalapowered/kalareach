@@ -74,7 +74,9 @@ impl List {
 
 /// Whether it fits this `kr`, by what the list says of it.
 fn suits(id: &str, listed: &Listed) -> bool {
-    listed.interface <= INTERFACE && listed.files == hash_of_files(kr_plugins::files(id))
+    listed.interface <= INTERFACE
+        && listed.files == hash_of_files(kr_plugins::files(id))
+        && !kr_plugins::WAITING.contains(&id)
 }
 
 /// The list that was fetched last, if it is still ours.
@@ -260,7 +262,7 @@ pub fn bytes(hash: &str) -> std::io::Result<Vec<u8>> {
 /// Those that didn't work with this version of `kr`. Another version tries them again.
 static LEFT_OUT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-fn left_out_file() -> PathBuf {
+pub fn left_out_file() -> PathBuf {
     folder().join("left-out")
 }
 
@@ -268,7 +270,9 @@ fn left_out_file() -> PathBuf {
 pub fn leave_out(hash: &str) {
     // Also where it can't be written down.
     LEFT_OUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(hash.to_owned());
-    let mut lines = std::fs::read_to_string(left_out_file()).unwrap_or_default();
+    let before = std::fs::read_to_string(left_out_file()).unwrap_or_default();
+    let ours = before.lines().filter(|line| line.starts_with(&format!("{VERSION} ")));
+    let mut lines: String = ours.map(|line| format!("{line}\n")).collect();
     lines.push_str(&format!("{VERSION} {hash}\n"));
     let _ = std::fs::create_dir_all(folder());
     if let Err(error) = keep(&left_out_file(), lines.as_bytes()) {
