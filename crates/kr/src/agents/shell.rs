@@ -671,9 +671,12 @@ impl Shell {
             return Err(agents::no(Why::NotNow, &text));
         }
         // An alias of the person's may do more than start it.
-        let alias = |alias: &&Alias| alias.name == agent.typed && alias.only_starts(&agent.app);
+        let aliases = self.aliases_now();
+        let alias = |word: &str| {
+            aliases.iter().find(|alias| alias.name == word && alias.only_starts(&agent.app))
+        };
         let reads = self.reads();
-        let start = match self.aliases_now().iter().find(alias) {
+        let start = match agent.typed.split(' ').find_map(alias) {
             Some(alias) => Some(alias.name.clone()),
             None => {
                 let word = |program: String| to_run(&program, &reads);

@@ -162,6 +162,8 @@ struct Live {
     line: String,
     /// What its shell ran last, as it may be shown.
     ran: String,
+    /// The same as it was written, which is never shown.
+    command: String,
     /// The password question that is open, by its number: when it was asked.
     password: Option<u64>,
     talk: talk::Talk,
@@ -1135,6 +1137,7 @@ impl Hub {
             state: info.state,
             line: info.line.clone(),
             ran: String::new(),
+            command: String::new(),
             password: None,
             talk: talk::Talk::new(String::new()),
             screen: None,

@@ -207,11 +207,13 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     };
     let (mail, letters) = mpsc::channel(64);
     let wake = Arc::new(Notify::new());
+    let command = resumed.as_ref().and_then(|resumed| Some(resumed.command.as_ref()?.0.clone()));
     hub.add(Live {
         info: session,
         state,
         line,
         ran,
+        command: command.unwrap_or_default(),
         password: None,
         talk: conversation,
         screen: None,

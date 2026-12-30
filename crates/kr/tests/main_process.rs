@@ -1530,6 +1530,37 @@ fn a_conversation_goes_on_after_a_restart_of_the_computer() {
     }
 }
 
+/// Where Claude Code was started and by which words can both differ from what the shell says.
+#[test]
+fn what_opens_a_conversation_again_is_noted_as_it_was_started() {
+    let (claude, main) = StandIn::start("goes-on-where", &[]);
+    let home = &claude.home;
+    home.type_into(&claude.id, "\r");
+    until("it has left", || status(home)[0]["session"]["app"] == "shell");
+    let line = "mkdir sub; (cd sub && LONG=more-than-the-list-shows-of-a-line-on-a-phone ../claude ../script)";
+    // As a shell with our lines does.
+    let url = line.replace(' ', "%20").replace(';', "%3B");
+    let mark = format!("printf '\\033]133;C;cmdline_url=%s;aid=%s\\007' \"{url}\" {}; ", claude.id);
+    home.type_into(&claude.id, &format!("{mark}{line}\r"));
+    until("it is in front again", || status(home)[0]["session"]["app"] == "claude");
+    let sub = format!("{}/sub", home.work());
+    claude.hook(json!({ "hook_event_name": "SessionStart", "source": "startup", "cwd": sub }));
+    claude.write(&[asked("u1", "Make a file")]);
+    let noted = |home: &Home| {
+        let agent = home.list()["sessions"][0]["agent"].clone();
+        (agent["typed"].clone(), agent["folder"].clone())
+    };
+    let right = (json!("mkdir cd ../claude"), json!(sub));
+    until("both are noted", || noted(home) == right);
+    // It says more to the next main process, which has them from the one before.
+    main.stop();
+    let _main = Main::start(home);
+    claude.write(&[asked("u2", "And another")]);
+    claude.until_shown("it goes on", "And another");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(noted(home), right);
+}
+
 /// A stand-in for `kr codex`: a program in front that goes by Codex's name, and its socket, on
 /// which this answers. Codex keeps a conversation once something was said in it.
 #[test]

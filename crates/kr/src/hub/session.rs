@@ -7,7 +7,7 @@ use super::list::Agent;
 use super::password::{self, Asker, Question};
 use super::waits::{self, Waits};
 use super::{AskTicket, Hub, Queued, Times, attach, ran, stash};
-use crate::agents::aliases::Alias;
+use crate::agents::aliases::{self, Alias};
 use crate::agents::screen::reopen::{Arrival, Reopen};
 use crate::agents::{self, Front, Shell};
 use crate::change::Files;
@@ -261,15 +261,20 @@ impl Cx {
     /// words follow it. After a restart of the computer a phone offers that. It is forgotten when
     /// the agent leaves.
     pub fn goes_on(&self, app: &str, name: &str, opens: &str) {
+        self.goes_on_in(None, app, name, opens);
+    }
+
+    /// The same for one that isn't where the shell is.
+    pub fn goes_on_in(&self, folder: Option<&str>, app: &str, name: &str, opens: &str) {
         self.hub.update(&self.session, |live| {
             live.untouched = false;
-            let typed = live.ran.split_whitespace().next().unwrap_or_default().to_owned();
+            let typed = aliases::begins(&live.command).collect::<Vec<_>>().join(" ");
             live.agent = Some(Agent {
                 app: app.to_owned(),
                 name: name.to_owned(),
                 opens: opens.to_owned(),
                 typed,
-                folder: live.info.folder.clone(),
+                folder: folder.map_or_else(|| live.info.folder.clone(), str::to_owned),
                 ..Agent::default()
             });
         });
@@ -1001,6 +1006,7 @@ impl Task {
                     self.cx.hub.update(&self.cx.session, |live| {
                         live.state = SessionState::Working { since };
                         live.line.clone_from(&line);
+                        live.command.clone_from(&line);
                         if !ran::leaves(whole) {
                             live.ran = ran::shown(whole);
                         }

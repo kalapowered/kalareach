@@ -266,15 +266,18 @@ fn uses<'a>(
             },
             _ => line,
         };
-        for command in line.split([';', '|', '&']) {
-            let mut words = command.split_whitespace();
-            let first = words.find(|word| !word.contains('=') && *word != "sudo");
-            if let Some((name, _)) = first.and_then(|first| names.get_key_value(first)) {
-                *uses.entry(name.as_str()).or_insert(0) += 1;
-            }
+        for (name, _) in begins(line).filter_map(|word| names.get_key_value(word)) {
+            *uses.entry(name.as_str()).or_insert(0) += 1;
         }
     }
     uses
+}
+
+/// The words of a line that begin its commands: in `cd shop && claude` both.
+pub fn begins(line: &str) -> impl Iterator<Item = &str> {
+    line.split([';', '|', '&', '(', ')']).filter_map(|command| {
+        command.split_whitespace().find(|word| !word.contains('=') && *word != "sudo")
+    })
 }
 
 /// Whether this line starts an agent: the agent itself, a program named after it that runs it,
@@ -308,6 +311,14 @@ fn starts_agent(means: &str, all: &HashMap<String, String>, depth: u32) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_command_of_a_line_begins_with_a_word() {
+        let begins = |line| begins(line).collect::<Vec<_>>().join(" ");
+        assert_eq!(begins("clc"), "clc");
+        assert_eq!(begins("cd ~/shop && FOO=1 clc --model opus; date"), "cd clc date");
+        assert_eq!(begins("(cd ~/shop && clc)"), "cd clc");
+    }
 
     fn summary(aliases: &[Alias]) -> Vec<(&str, &str, u32, bool)> {
         aliases.iter().map(|a| (a.name.as_str(), a.means.as_str(), a.uses, a.agent)).collect()

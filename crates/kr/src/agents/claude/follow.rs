@@ -242,6 +242,7 @@ pub struct Kept {
     transcript: Option<PathBuf>,
     /// Everything in the transcript before this has its items.
     read: u64,
+    folder: Option<String>,
     /// When a message was last submitted.
     submitted: u64,
     owner: Option<u32>,
@@ -305,6 +306,8 @@ pub struct Follow {
     pub(super) owner: Option<u32>,
     pub(super) moved: Moved,
     pub(super) path: Option<PathBuf>,
+    /// Where it was started, which is where it finds the conversation again.
+    folder: Option<String>,
     pub(super) read: u64,
     pub(super) reading: Reading,
     /// Where the whole output of a run is in the transcript.
@@ -409,6 +412,7 @@ impl Follow {
             owner: None,
             moved: Moved::default(),
             path: None,
+            folder: None,
             read: 0,
             reading: Reading::default(),
             outputs: BTreeMap::new(),
@@ -640,6 +644,11 @@ impl Follow {
             self.ask_catalog(PathBuf::from(folder));
         }
         if agent.is_none() {
+            if name == "SessionStart"
+                && matches!(event["source"].as_str(), Some("startup" | "resume"))
+            {
+                self.folder = event["cwd"].as_str().map(str::to_owned);
+            }
             if let Some(path) = event["transcript_path"].as_str() {
                 self.open_transcript(Path::new(path), event["source"].as_str());
             }
@@ -1071,7 +1080,8 @@ impl Follow {
     fn goes_on(&self) {
         let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
         if let Some(conversation) = self.conversation().filter(|id| id.bytes().all(plain)) {
-            self.cx.goes_on("claude", "Claude Code", &format!("--resume {conversation}"));
+            let opens = format!("--resume {conversation}");
+            self.cx.goes_on_in(self.folder.as_deref(), "claude", "Claude Code", &opens);
         }
     }
 
@@ -1474,6 +1484,7 @@ impl Follow {
         let kept = Kept {
             transcript: self.path.clone(),
             read: self.read,
+            folder: self.folder.clone(),
             submitted: self.submitted,
             began: self.reading.began,
             owner: self.owner,
@@ -1501,6 +1512,7 @@ impl Follow {
         let Ok(kept) = serde_json::from_slice::<Kept>(blob) else { return };
         self.connected = kept.transcript.is_some().then(Instant::now);
         self.submitted = kept.submitted;
+        self.folder = kept.folder;
         self.owner = kept.owner;
         self.moved.viewer = kept.viewer;
         self.moved.config = kept.config;

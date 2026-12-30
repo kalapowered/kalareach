@@ -57,7 +57,7 @@ pub struct Agent {
     pub name: String,
     /// What follows its command, such as `--resume 40f2a499`.
     pub opens: String,
-    /// The first word of the line that started it, which may be an alias.
+    /// The words that began a command in the line that started it. One may be an alias for it.
     pub typed: String,
     /// It opens the conversation only here.
     pub folder: String,
