@@ -130,7 +130,7 @@ impl Follower {
         };
         // What was typed right before, at the computer or on a phone, may be the answer as well.
         let last = self.state().desk.last;
-        let first = || self.cx.pressed() == key.typed.pressed;
+        let first = || self.cx.typed_below() == key.typed.below;
         if last.is_some_and(|last| within(SHOWS, last)) || !first() {
             return Typed::No { why: Not::Desk };
         }

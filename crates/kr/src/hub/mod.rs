@@ -212,9 +212,9 @@ struct Live {
     phone_stopped: bool,
     /// Somebody typed in a phone's Terminal, and the session's task has not heard of it yet.
     phone_keys: bool,
-    /// How often somebody has pressed one of the keys that a phone has below a conversation. What is
-    /// typed in a Terminal is counted by the holder.
-    pressed: u64,
+    /// How often a program in front was given a key or a line from below a conversation. What is typed
+    /// in a Terminal is counted by the holder.
+    typed_below: u64,
     /// When a phone last asked for that. What it had asked before is not typed any more.
     stopped: Option<Instant>,
     desk: Desk,
@@ -1227,7 +1227,7 @@ impl Hub {
             program: None,
             phone_stopped: false,
             phone_keys: false,
-            pressed: 0,
+            typed_below: 0,
             stopped: None,
             desk: Desk { window: true, typed, opened: Some(true), ..Desk::default() },
             number: 0,

@@ -213,14 +213,14 @@ impl InFront {
     /// `reads`: how the terminal reads now, or did when that was last looked at.
     pub fn look(&mut self, view: &View, reads: Option<Reads>) {
         (self.sent, self.due, self.reads) = (Some(Instant::now()), None, reads);
-        let pressed = self.follower.cx.pressed();
+        let below = self.follower.cx.typed_below();
         let mut state = self.follower.state();
         if self.first.take_if(|first| *first <= Instant::now()).is_some()
             && std::mem::take(&mut state.quiet)
         {
             self.follower.shows_another_way();
         }
-        let typed = Keys { terminal: state.desk.keys, pressed };
+        let typed = Keys { terminal: state.desk.keys, below };
         let news = state.picture.of(view, reads, typed);
         if matches!(state.show.screen, Some(Shown::Rows { .. })) {
             let picture = state.picture.now().picture;

@@ -83,16 +83,14 @@ pub struct TerminalCard {
 pub struct Keys {
     /// In the terminal, at the computer or on a phone, as the holder counts it.
     pub terminal: u64,
-    /// With the keys that a phone has below a conversation, since this main process started.
-    pub pressed: u64,
+    /// Below a conversation, since this main process started: with the keys there, or as a line
+    /// that a program was given.
+    pub below: u64,
 }
 
 impl Keys {
     fn min(self, other: Keys) -> Keys {
-        Keys {
-            terminal: self.terminal.min(other.terminal),
-            pressed: self.pressed.min(other.pressed),
-        }
+        Keys { terminal: self.terminal.min(other.terminal), below: self.below.min(other.below) }
     }
 }
 

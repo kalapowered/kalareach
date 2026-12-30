@@ -1935,15 +1935,17 @@ async fn a_question_in_the_line_is_put_in_front_of_the_person() {
     assert!(done.output.contains("got 79."), "{}", done.output);
     shell.over("python3 quiet.py").await;
 
-    // And where it was given on a phone, in the Terminal or with the keys below the conversation:
-    // on the card that was up then, and on the one that is there while the program says nothing.
+    // And where it was given on a phone, in the Terminal, with the keys below the conversation or
+    // as a message: on the card that was up then, and on the one that is there while the program
+    // says nothing.
     let terminal = shell.terminal();
-    for in_terminal in [true, false] {
+    for way in ["terminal", "key", "message"] {
         shell.say("python3 quiet.py", Vec::new());
         let old = shell.carded("Go on? [y/N]").await;
-        match in_terminal {
-            true => terminal.type_in(b"y".to_vec()),
-            false => shell.press("y"),
+        match way {
+            "terminal" => terminal.type_in(b"y".to_vec()),
+            "key" => shell.press("y"),
+            _ => shell.say("y", Vec::new()),
         }
         for after in [300, 3000] {
             tokio::time::sleep(Duration::from_millis(after)).await;
@@ -1952,11 +1954,11 @@ async fn a_question_in_the_line_is_put_in_front_of_the_person() {
                 card.map_or((old.ask.clone(), old.seen), |card| (card.ask, card.seen));
             let again = Answer::Key { key: "y".to_owned(), seen };
             let again = shell.core.answer(shell.machine.clone(), ask, again).await;
-            assert!(again.is_err(), "a second key went in, {in_terminal}, {after}");
+            assert!(again.is_err(), "a second key went in after the {way}, {after} ms");
         }
         shell.button("shell/stop", None).await;
         let done = shell.done("python3 quiet.py").await;
-        assert!(done.output.contains("got 79."), "{}", done.output);
+        assert_eq!(done.output.matches("79").count(), 1, "{}", done.output);
         shell.over("python3 quiet.py").await;
     }
     terminal.stop();

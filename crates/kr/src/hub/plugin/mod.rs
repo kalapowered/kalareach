@@ -316,7 +316,7 @@ impl Cx {
             card: left.as_ref().and_then(|left| {
                 let (seen, id) = left.card.clone()?;
                 let (terminal, answered) = left.answers.unwrap_or((u64::MAX, false));
-                let typed = Keys { terminal, pressed: 0 };
+                let typed = Keys { terminal, below: 0 };
                 Some(Known { seen, id, typed, answered })
             }),
             saved: left.map(|left| (left.format, left.blob)).filter(|(_, blob)| !blob.is_empty()),

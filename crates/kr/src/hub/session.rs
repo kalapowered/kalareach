@@ -721,9 +721,14 @@ impl Cx {
         self.hold.type_in(bytes).await.map(|()| true)
     }
 
-    /// How often somebody has pressed one of the keys that a phone has below a conversation.
-    pub fn pressed(&self) -> u64 {
-        self.hub.live(&self.session, |live| live.pressed).unwrap_or_default()
+    /// How often a program was given a key or a line from below a conversation.
+    pub fn typed_below(&self) -> u64 {
+        self.hub.live(&self.session, |live| live.typed_below).unwrap_or_default()
+    }
+
+    /// The program in front is given another one now, which may answer what a card shows.
+    pub fn types_below(&self) {
+        self.hub.live(&self.session, |live| live.typed_below += 1);
     }
 
     /// The same for the answer to a question, but only if nothing has been printed since this offset,
@@ -746,7 +751,7 @@ impl Cx {
             let (program, printed) = (Some(program), Some(printed));
             let (keys, stops) = (Some(typed.terminal), Some(stops));
             let only_if = hold::If { program, printed, keys, stops, reads: None };
-            if self.pressed() != typed.pressed {
+            if self.typed_below() != typed.below {
                 return Ok(hold::TypedIf::Refused { failed: "keys".into() });
             }
             let typed = self.hold.type_if(&only_if, bytes, Instant::now() + TAKES).await?;
@@ -1592,7 +1597,7 @@ impl Task {
 
     /// How often somebody has typed by now, beside the cards and the messages.
     fn typed(&self) -> Keys {
-        Keys { terminal: self.desk.keys, pressed: self.cx.pressed() }
+        Keys { terminal: self.desk.keys, below: self.cx.typed_below() }
     }
 
     fn at_the_desk(&mut self, mut desk: Desk) {
@@ -2871,7 +2876,7 @@ impl Task {
             let stops = ctrl_c.then_some(times.read);
             self.cx.hub.typed_on_a_phone(&self.cx.session, stops);
             if matches!(act, Act::Press { .. }) {
-                self.cx.hub.live(&self.cx.session, |live| live.pressed += 1);
+                self.cx.types_below();
             }
         }
         self.stopped();
@@ -2946,6 +2951,11 @@ impl Task {
         }
         // An answer to a card starts nothing that a later line could be for.
         self.fed |= matches!(act, Act::Say { .. } | Act::Run { .. }) && !early && !asked;
+        // A plugin keeps the words until its program takes them, and types them itself.
+        let plugin = matches!(self.over, Some(Front::Plugin(_)));
+        if matches!(act, Act::Say { .. }) && self.program.is_some() && !plugin {
+            cx.types_below();
+        }
         let module = self.over.as_mut().unwrap_or(&mut self.shell);
         let got = match act {
             // It answers itself, because the program may not be ready to take it yet.

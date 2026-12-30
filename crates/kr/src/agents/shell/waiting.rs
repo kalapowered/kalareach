@@ -275,6 +275,7 @@ impl Shell {
         if let Some(run) = &self.run {
             run.offers(&bytes);
         }
+        cx.types_below();
         let (ran, last) = (false, None);
         self.waiting.offered = Some(Offered { line, typed, reader, taken_back, shown, ran, last });
         let cx = cx.clone();
