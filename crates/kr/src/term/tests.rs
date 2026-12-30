@@ -524,3 +524,12 @@ fn only_a_mode_that_the_command_set_says_that_it_reads_lines() {
     view.output(b"\x1b[?2004h>>> ");
     assert!(view.reads_lines());
 }
+
+#[test]
+fn a_screen_that_was_ended_leaves_the_cursor_where_the_shell_had_it() {
+    let mut view = View::new(SIZE, 0, "here");
+    view.output(b"one\r\ntwo\r\n\x1b[?1049h\x1b[12;1Hscreen");
+    view.output(super::SCREEN_UNDO.as_bytes());
+    let line = view.emulator().with_primary(|grid, _| grid.cursor.point.line.0);
+    assert_eq!(line, 2);
+}

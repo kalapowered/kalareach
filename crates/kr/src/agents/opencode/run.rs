@@ -13,6 +13,7 @@ use super::server::Server;
 use crate::agents::codex::sock::Listener;
 use crate::agents::codex::sys::{self, Stops, Terminal, Tree, Watch};
 use crate::agents::which::real_program;
+use crate::term::SCREEN_UNDO;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -35,9 +36,6 @@ const SLOW: Duration = Duration::from_secs(2);
 const SILENT: Duration = Duration::from_secs(10);
 /// However it answers, its first work doesn't take longer than this.
 const LONGEST: Duration = Duration::from_secs(90);
-/// Undoes what the OpenCode screen switches on in the terminal, for a screen that we ended.
-const UNDO: &str = "\x1b[?1049l\x1b[<u\x1b[>4;0m\x1b[?2004l\x1b[?1004l\x1b[?1000l\x1b[?1002l\
-\x1b[?1003l\x1b[?1006l\x1b[?1007l\x1b[r\x1b[0 q\x1b[?25h";
 
 /// The screen's process, so that it doesn't stay behind if this one breaks.
 static SCREEN: AtomicU32 = AtomicU32::new(0);
@@ -56,7 +54,7 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
     {
         let socket = link::socket(sys::group());
         // Before the runtime, which may start threads.
-        let watch = sys::watch(UNDO.as_bytes(), &[&socket]);
+        let watch = sys::watch(SCREEN_UNDO.as_bytes(), &[&socket]);
         crate::hub::log::start();
         if blind {
             tracing::warn!("no inotify instance is left, so OpenCode watches no files");
@@ -391,7 +389,7 @@ impl<'a> Run<'a> {
                         // left, which is no reason to start plain OpenCode.
                         if cfg!(windows) && let Some(code) = sys::killed_by(&status) {
                             self.signalled = true;
-                            saved.undo(UNDO);
+                            saved.undo(SCREEN_UNDO);
                             return Some(code);
                         }
                         let code = status.code().and_then(|code| u8::try_from(code).ok());
@@ -404,7 +402,7 @@ impl<'a> Run<'a> {
                         let Ok(server) = server else {
                             sys::stop(&mut screen, process, &mut tree, LEAVE).await;
                             running(0);
-                            saved.undo(UNDO);
+                            saved.undo(SCREEN_UNDO);
                             let _ = writeln!(std::io::stderr(), "OpenCode's server stopped and \
                                 didn't start again. Type opencode to go on.");
                             return Some(1);
@@ -419,7 +417,7 @@ impl<'a> Run<'a> {
                         Down::Quit => {
                             sys::stop(&mut screen, process, &mut tree, LEAVE).await;
                             running(0);
-                            saved.undo(UNDO);
+                            saved.undo(SCREEN_UNDO);
                             return Some(0);
                         }
                         Down::Unknown => {}
@@ -429,7 +427,7 @@ impl<'a> Run<'a> {
                         sys::stop(&mut screen, process, &mut tree, LEAVE).await;
                         running(0);
                         if how.restore {
-                            saved.undo(UNDO);
+                            saved.undo(SCREEN_UNDO);
                         }
                         return Some(how.code);
                     }
@@ -437,7 +435,7 @@ impl<'a> Run<'a> {
             };
             sys::stop(&mut screen, process, &mut tree, LEAVE).await;
             running(0);
-            saved.undo(UNDO);
+            saved.undo(SCREEN_UNDO);
             // So that going back from it to the one before counts as a change.
             self.shows.send_replace(Some(session.clone()));
             words = self.plan.again.clone();

@@ -13,6 +13,7 @@ use super::sock::Listener;
 use super::sys::{self, Stops, Terminal, Tree, Watch};
 use crate::agents::which::real_program;
 use crate::system;
+use crate::term::SCREEN_UNDO;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -32,9 +33,6 @@ const READY: Duration = Duration::from_secs(10);
 const QUIET: Duration = Duration::from_secs(2);
 /// How long the screen or the server may take to end when asked.
 const LEAVE: Duration = Duration::from_secs(2);
-/// Undoes what the Codex screen switches on in the terminal, for a screen that we ended.
-const UNDO: &str = "\x1b[?1049l\x1b[<u\x1b[>4;0m\x1b[?2004l\x1b[?1004l\x1b[?1000l\x1b[?1002l\
-\x1b[?1003l\x1b[?1006l\x1b[?1007l\x1b[r\x1b[0 q\x1b[?25h";
 
 /// The screen's process, so that it doesn't stay behind if this one breaks.
 static SCREEN: AtomicU32 = AtomicU32::new(0);
@@ -51,7 +49,7 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
     {
         let sockets = Sockets::ours();
         // Before the runtime, which may start threads.
-        let watch = sys::watch(UNDO.as_bytes(), &[&sockets.screen, &sockets.main]);
+        let watch = sys::watch(SCREEN_UNDO.as_bytes(), &[&sockets.screen, &sockets.main]);
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
             let ran = runtime.block_on(stand_in(&codex, plan, sockets, watch.as_ref()));
             // On Windows a read of a pipe that a slow server still holds would be waited for, and
@@ -301,12 +299,12 @@ async fn show(
                     let status = status.ok()?;
                     if let Some(code) = sys::killed_by(&status) {
                         // So it didn't put the terminal back itself.
-                        saved.undo(UNDO);
+                        saved.undo(SCREEN_UNDO);
                         return Some(Ended::Left(code));
                     }
                     let code = status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1);
                     if code != 0 {
-                        saved.undo(UNDO);
+                        saved.undo(SCREEN_UNDO);
                         if !opened && let Some(thread) = back.take() {
                             words = resume(&thread);
                             here = !plan.folder && current;
@@ -322,7 +320,7 @@ async fn show(
                     Told::Quit => {
                         sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
                         running(0);
-                        saved.undo(UNDO);
+                        saved.undo(SCREEN_UNDO);
                         go_on_later(conversation.as_deref());
                         return Some(Ended::Left(0));
                     }
@@ -339,7 +337,7 @@ async fn show(
                     // A screen without its server only tries to reach it again and again.
                     sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
                     running(0);
-                    saved.undo(UNDO);
+                    saved.undo(SCREEN_UNDO);
                     let id = conversation.unwrap_or_default();
                     eprintln!("codex: stopped unexpectedly. Go on with: codex resume {id}");
                     return Some(Ended::Left(1));
@@ -348,7 +346,7 @@ async fn show(
                     sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
                     running(0);
                     if how.restore {
-                        saved.undo(UNDO);
+                        saved.undo(SCREEN_UNDO);
                     }
                     return Some(Ended::Left(how.code));
                 }
@@ -358,7 +356,7 @@ async fn show(
         let Some(other) = again else { continue };
         sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
         running(0);
-        saved.undo(UNDO);
+        saved.undo(SCREEN_UNDO);
         back = conversation.clone();
         here = !plan.folder && (current || other.is_none());
         words = match other {
