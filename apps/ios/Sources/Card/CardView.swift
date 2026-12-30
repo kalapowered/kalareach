@@ -21,6 +21,18 @@ struct CardView: View {
     /// How tall all of it is.
     let tall: (CGFloat) -> Void
 
+    /// The words, broken into lines for this width. Made once.
+    private let long: LongText
+
+    init(
+        whole: Whole, waits: Bool, wide: CGFloat, most: CGFloat, fits: Bool,
+        seen: @escaping () -> Void, tall: @escaping (CGFloat) -> Void
+    ) {
+        (self.whole, self.waits, self.wide, self.most, self.fits) = (whole, waits, wide, most, fits)
+        (self.seen, self.tall) = (seen, tall)
+        long = Self.long(whole, width: wide - 2 * Space.m)
+    }
+
     @State private var atEnd = false
     @State private var moving = false
     @State private var end = false
@@ -33,6 +45,7 @@ struct CardView: View {
                 if waits, !fits, !end, answers {
                     Button(asks ? "Show the answers" : "Show Allow") { finish() }
                         .font(Type.noteStrong)
+                        .multilineTextAlignment(.center)
                         .foregroundStyle(.amberText)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(Color.fillStrong, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
@@ -86,17 +99,9 @@ struct CardView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         if !whole.question.isEmpty {
-            Text(whole.text)
-                .font(Type.body)
-                .foregroundStyle(.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("card-text")
+            long.accessibilityIdentifier("card-text")
         } else if whole.lines.isEmpty && whole.changed.isEmpty {
-            Text(whole.text)
-                .font(Type.mono)
-                .foregroundStyle(Color.blockText)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            long
                 .padding(Space.s)
                 .background(Color.block, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
                 .accessibilityIdentifier("card-text")
@@ -112,7 +117,13 @@ struct CardView: View {
                     .font(Type.noteStrong)
                     .foregroundStyle(.inkSecond)
             }
-            if !whole.lines.isEmpty { change(whole.lines) }
+            if !whole.lines.isEmpty {
+                long
+                    .padding(.vertical, 6)
+                    .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+                    .accessibilityIdentifier("card-change")
+            }
         }
         if waits && !whole.allow && whole.question.isEmpty {
             Text("Not all of it can be shown here")
@@ -122,44 +133,35 @@ struct CardView: View {
         }
     }
 
-    /// The lines of a change, as the app draws them: what comes on green, what goes on red.
-    private func change(_ lines: [String]) -> some View {
-        // Not a lazy stack: the end counts as shown only if every line above it was laid out.
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in row(line) }
+    private static func long(_ whole: Whole, width: CGFloat) -> LongText {
+        if !whole.question.isEmpty {
+            let font = UIFont.preferredFont(forTextStyle: .body)
+            let lines = LongText.broken(whole.text, font: font, width: width)
+            return LongText(rows: lines.map { .init(text: $0) }, font: font, spoken: whole.text)
         }
-        .padding(.vertical, 6)
-        .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
-        .accessibilityIdentifier("card-change")
-    }
-
-    @ViewBuilder
-    private func row(_ line: String) -> some View {
-        let added = line.hasPrefix("+")
-        let removed = line.hasPrefix("-")
-        if added || removed {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(added ? "+" : "−").foregroundStyle(added ? Color.ok : Color.danger)
-                let text = String(line.dropFirst())
-                Text(text.isEmpty ? " " : text)
-                    .foregroundStyle(.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+        guard !whole.lines.isEmpty else {
+            let font = LongText.mono(.subheadline)
+            let lines = LongText.broken(whole.text, font: font, width: width - 2 * Space.s)
+            return LongText(rows: lines.map { .init(text: $0, ink: .blockText) }, font: font, spoken: whole.text)
+        }
+        // As the app draws a change: what comes on green, what goes on red.
+        let font = LongText.mono(.caption1)
+        let edge = LongText.edge(font)
+        let rows = whole.lines.flatMap { line -> [LongText.Row] in
+            let added = line.hasPrefix("+")
+            guard added || line.hasPrefix("-") else {
+                // The file that the lines below are in.
+                return LongText.broken(line, font: font, width: width - edge - Space.xs)
+                    .map { .init(text: $0, ink: .inkSecond) }
             }
-            .font(Type.monoSmall)
-            .padding(.horizontal, Space.xs)
-            .background((added ? Color.ok : Color.danger).opacity(0.12), in: Rectangle())
-        } else {
-            // The file that the lines below are in.
-            Text(line)
-                .font(Type.monoSmall.weight(.semibold))
-                .foregroundStyle(.inkSecond)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Space.xs)
-                .padding(.top, 6)
+            let paint = (added ? Color.ok : Color.danger).opacity(0.12)
+            let text = String(line.dropFirst())
+            var rows = LongText.broken(text.isEmpty ? " " : text, font: font, width: width - edge - Space.xs)
+                .map { LongText.Row(text: $0, paint: paint) }
+            rows[0].mark = added ? "+" : "−"
+            return rows
         }
+        return LongText(rows: rows, font: font, edge: edge, spoken: whole.lines.joined(separator: "\n"))
     }
 
     private func more(_ text: String) -> some View {
