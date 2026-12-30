@@ -327,8 +327,9 @@ def keys(*words):
 def quoted(word):
     """One word for the desk's shell."""
     if args.old_powershell:
-        # It hands a `"` on as it is, and the program takes that for the end of the word.
-        word = word.replace('"', '\\"')
+        # It hands a `"` on as it is, and the program takes that for the end of the word unless it
+        # is escaped, and with it the backslashes before it.
+        word = re.sub(r'(\\*)"', r'\1\1\\"', word)
     return "'" + word.replace("'", "''") + "'" if WINDOWS else shlex.quote(word)
 
 
@@ -1265,6 +1266,12 @@ def chosen_permissions(r):
         assert r.button("codex/permissions")["does"].get("now") == "read-only"
 
     allowed()
+    if WINDOWS:
+        # Without a sandbox that is set up, Codex would ask before each command.
+        ask = r.asked("question")
+        assert ask["what"]["questions"][0]["id"] == "sandbox", ask
+        r.answer(ask, {"is": "replies", "replies": [{"question": "sandbox", "choices": ["not-now"]}]})
+        r.no_asks()
     # An earlier step wrote MANGO too.
     before = len(r.items())
     r.say("Reply with exactly one word: MANGO")
