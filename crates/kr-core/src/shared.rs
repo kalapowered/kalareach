@@ -463,7 +463,7 @@ impl Shared {
         self.handle.spawn(async move {
             // What was removed there, and what that computer still has to hear from here.
             for removal in &removals {
-                account::heed(&shared, removal).await;
+                account::heed(&shared, removal, None).await;
             }
             account::deliver(&shared).await;
         });

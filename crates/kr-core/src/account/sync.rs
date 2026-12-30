@@ -127,7 +127,7 @@ pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
     }
     // Before the list is replaced, which is what still has the name of a removed device.
     for removal in &listing.removals {
-        news |= heed(shared, removal).await;
+        news |= heed(shared, removal, Some(&listing.devices)).await;
     }
     change(shared, |written| {
         keep_list(written, &listing.account, listing.devices);
@@ -170,8 +170,13 @@ fn my_doors(shared: &Shared) -> Vec<Door> {
 }
 
 /// A removal that one of this phone's own phones signed, or this phone itself: forget what it
-/// names, and keep it for the computers. True if it was news.
-pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
+/// names, and keep it for the computers. True if it was news. `listed` is the account's list that
+/// came with it, if one did.
+pub(crate) async fn heed(
+    shared: &Arc<Shared>,
+    removal: &Removal,
+    listed: Option<&[Listed]>,
+) -> bool {
     let Some(signed) = shared.account.signed() else { return false };
     let me = shared.net.key().public().to_string();
     // One that names this phone is from before this sign-in: our server signs out a device that
@@ -190,11 +195,19 @@ pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
         });
         // The person compared digits with it since: this was about the time before. Nothing that
         // our server says can do that.
-        let back = written
+        let compared = written
             .mine
             .iter()
             .any(|phone| phone.key == removal.removed && phone.compared > removal.made + CLOCKS);
-        if done || back {
+        // A computer that signed in again since: a new phone would drop it otherwise. Only on our
+        // server's word, so only for a computer: it can as well leave the removal out.
+        let rejoined = !written.mine.iter().any(|phone| phone.key == removal.removed)
+            && listed.unwrap_or(&written.devices).iter().any(|device| {
+                device.key == removal.removed
+                    && device.kind == "machine"
+                    && device.added > removal.made
+            });
+        if done || compared || rejoined {
             return false;
         }
         if !trusted {

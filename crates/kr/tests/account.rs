@@ -1350,6 +1350,53 @@ async fn a_full_account_is_cleared_by_whoever_reads_its_mail_when_they_say_so() 
     assert_eq!(testing::book().account(OWNER).devices.len(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_is_added_again_stays_on_a_new_phone() {
+    const OWNER: &str = "ola@example.com";
+    let machine = Machine::start();
+    sign_in_machine(&machine, OWNER);
+    let old = Phone::new(&machine, "old", "Ola's iPhone", Arc::default());
+    old.sign_in_as(OWNER).await;
+    let computer = old.account().devices.iter().find(|d| d.computer).expect("it").id.clone();
+    add(&old, &machine, &computer).await;
+    // Another phone has the computer too, and isn't looking while it is removed and added again.
+    let away = Phone::new(&machine, "away", "Ola's iPad", Arc::default());
+    away.sign_in_as(OWNER).await;
+    add(&away, &machine, &computer).await;
+    wait("the computer on the iPad", || away.connected()).await;
+    let keys = away.keys.clone();
+    drop(away);
+    old.core.remove_device(computer.clone()).await.expect("removed");
+    wait("the computer to be signed out", || {
+        ask(&machine, json!({"to": "status"}))["status"]["account"].is_null()
+    })
+    .await;
+    sign_in_machine(&machine, OWNER);
+    old.core.refresh_account().await.expect("listed");
+    add(&old, &machine, &computer).await;
+    wait("the computer again", || old.connected()).await;
+
+    let new = Phone::new(&machine, "new", "Ola's Pixel", Arc::default());
+    new.sign_in_as(OWNER).await;
+    let (waiting, joining, number, numbers) = asks(&new, &old).await;
+    assert!(numbers.contains(&number), "{numbers:?} {number}");
+    joining.pick(number);
+    assert!(matches!(old.ended().await, JoinStep::Done { .. }), "{:?}", old.step());
+    drop(waiting);
+    new.core.confirm_let_in();
+    wait("the computer on the new phone", || new.connected()).await;
+
+    let away = Phone::new(&machine, "away", "Ola's iPad", keys);
+    let here = |phone: &Phone| phone.account().devices.iter().any(|d| d.id == computer && d.here);
+    for phone in [&away, &new] {
+        phone.core.refresh_account().await.expect("looked");
+        phone.core.refresh_account().await.expect("looked again");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(here(phone), "the computer was dropped: {:?}", phone.account());
+    }
+    wait("the computer on the iPad again", || away.connected()).await;
+}
+
 /// Runs `kr sign-in` in a terminal and types each answer after its question. Returns the screen up
 /// to `last`.
 #[cfg(unix)]
