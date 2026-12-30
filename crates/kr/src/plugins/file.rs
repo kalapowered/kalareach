@@ -168,7 +168,7 @@ fn check(plugin: &Plugin) -> Result<(), String> {
     if names.any(ending) {
         return Err("write the name of a Windows program without .exe".into());
     }
-    // The shells' scripts read these variables.
+    // The shells' scripts read and change these variables.
     let letter = |c: char| c.is_ascii_alphabetic() || c == '_';
     let variable = |rule: &String| {
         let name = rule.split_once('=').map_or(&**rule, |(name, _)| name);
@@ -176,6 +176,9 @@ fn check(plugin: &Plugin) -> Result<(), String> {
     };
     if !program.inside.iter().all(variable) {
         return Err("inside needs variables, as in NAME or NAME=value".into());
+    }
+    if plugin.session.hide.keys().any(|name| name.contains('=') || !variable(name)) {
+        return Err("session.hide needs the names of variables".into());
     }
     // They are looked for in the whole path of what runs, where a short word may be anywhere.
     if program.packages.iter().any(|part| !part.contains(['/', '-']) || part.contains('\\')) {
@@ -268,6 +271,11 @@ mod tests {
             (
                 "version = 2\nname = 'X'\nstand_in = { command = '../x' }\n[program]\ncommands = ['x']",
                 "plain names",
+            ),
+            ("version = 2\nname = 'X'\n[program]\ninside = ['A B=c']", "inside"),
+            (
+                "version = 2\nname = 'X'\n[program]\ncommands = ['x']\n[session.hide]\n'A;b' = 'c'",
+                "hide",
             ),
         ];
         for (text, expected) in cases {
