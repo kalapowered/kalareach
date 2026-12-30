@@ -19,11 +19,19 @@ impl Listener {
         Ok(Listener(listener))
     }
 
-    /// The next connection, and the process at its other end.
+    /// The next connection of this person's, and the process at its other end.
     pub async fn accept(&mut self) -> io::Result<(Stream, Option<u32>)> {
-        let (stream, _) = self.0.accept().await?;
-        let process = stream.peer_cred().ok().and_then(|peer| u32::try_from(peer.pid()?).ok());
-        Ok((stream, process))
+        // SAFETY: getuid has no conditions.
+        let me = unsafe { libc::getuid() };
+        loop {
+            let (stream, _) = self.0.accept().await?;
+            // The folder keeps others out already. This holds also if somebody opens it up.
+            let Ok(peer) = stream.peer_cred() else { continue };
+            if peer.uid() == me {
+                let process = peer.pid().and_then(|pid| u32::try_from(pid).ok());
+                return Ok((stream, process));
+            }
+        }
     }
 }
 
