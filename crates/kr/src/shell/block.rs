@@ -71,12 +71,6 @@ pub fn is_in(file: &Path) -> io::Result<bool> {
     }
 }
 
-/// Whether the lines are in this file.
-#[cfg(unix)]
-pub fn is_in(file: &Path) -> bool {
-    fs::read(file).is_ok_and(|content| find(&content, file).is_ok_and(|found| found.is_some()))
-}
-
 pub fn remove(file: &Path) -> io::Result<()> {
     let old = match fs::read(file) {
         Ok(old) => old,
@@ -299,7 +293,7 @@ mod tests {
     fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
         let after = ["\u{feff}", "#!", "using "].map(str::to_owned).to_vec();
         let (paths, line, ends) = (Vec::new(), String::new(), Some("\r\n".to_owned()));
-        let like = StartFile { paths, line, made: None, unless: Vec::new(), after, ends };
+        let like = StartFile { paths, line, after, ends, ..StartFile::default() };
         super::add(file, lines, &like)
     }
 
@@ -340,10 +334,7 @@ mod unix_tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
-        let (paths, line, none) = (Vec::new(), String::new(), Vec::new());
-        let like =
-            StartFile { paths, line, made: None, unless: none.clone(), after: none, ends: None };
-        super::add(file, lines, &like)
+        super::add(file, lines, &StartFile::default())
     }
 
     #[test]

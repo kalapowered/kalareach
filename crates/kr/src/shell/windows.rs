@@ -76,6 +76,11 @@ fn ask(program: &Path, args: &[String], check: &Check) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&said).into_owned())
 }
 
+/// No shell here keeps to itself where its start files are.
+pub fn tells(_program: &str, _args: &[String]) -> Option<String> {
+    None
+}
+
 pub fn folder(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)
 }

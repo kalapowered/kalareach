@@ -12,8 +12,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 /// A shell and what it reads when it starts.
 pub struct Start {
@@ -26,11 +24,17 @@ pub struct Start {
     signs: Vec<PathBuf>,
 }
 
-/// Every shell that we have lines for on this system.
-fn all() -> io::Result<Vec<Start>> {
-    let mut all: Vec<Start> = Vec::new();
+/// Every shell that we have lines for on this system, and why one is missing.
+fn all() -> (Vec<Start>, Vec<String>) {
+    let (mut all, mut failed): (Vec<Start>, Vec<String>) = (Vec::new(), Vec::new());
     for shell in Shell::all() {
-        let (files, signs) = ask(&shell)?;
+        let (files, signs) = match ask(&shell) {
+            Ok(said) => said,
+            Err(error) => {
+                failed.push(error.to_string());
+                continue;
+            }
+        };
         if files.is_empty() {
             continue;
         }
@@ -41,15 +45,19 @@ fn all() -> io::Result<Vec<Start>> {
             None => all.push(Start { kinds: vec![kind], shell, files, signs }),
         }
     }
-    Ok(all)
+    // Several names of one shell, or a folder that all of them need.
+    failed.dedup();
+    (all, failed)
 }
 
 /// The shells that this person has, and the one that they are in, however little they have set
-/// it up.
-pub fn wanted(current: Option<&Shell>) -> io::Result<Vec<Start>> {
+/// it up. Also why one can be missing.
+pub fn wanted(current: Option<&Shell>) -> (Vec<Start>, Vec<String>) {
     let current =
         |start: &Start| current.is_some_and(|shell| start.shell.joins() && start.is(shell));
-    Ok(all()?.into_iter().filter(|start| system::uses(start) || current(start)).collect())
+    let (mut all, failed) = all();
+    all.retain(|start| system::uses(start) || current(start));
+    (all, failed)
 }
 
 impl Start {
@@ -70,7 +78,9 @@ impl Start {
 
     /// Adds the lines. Doing it twice changes nothing.
     pub fn add(&self) -> io::Result<()> {
-        files::write_files()?;
+        if files::write_files()?.contains(&self.shell) {
+            return Err(no_answer(&self.shell));
+        }
         system::prepare(&self.shell)?;
         for file in &self.files {
             let Some((path, _)) = place(file)? else { continue };
@@ -84,7 +94,7 @@ impl Start {
 
     /// What a person types in a window that is open already, to get what a new one gets.
     pub fn read_again(&self) -> Option<String> {
-        // Of two with the lines the second is for a login, as a window is where there are two.
+        // Of two with the lines the last is the one for a window that is open.
         let paths = self.files.last()?.paths.iter().map(Path::new);
         let there = paths.clone().find(|path| path.exists()).or_else(|| paths.clone().next())?;
         self.shell.read_again(&typed(there, &self.shell))
@@ -94,40 +104,20 @@ impl Start {
 /// What the shell's plugin says of its start files, and of what tells that a person uses it.
 fn ask(shell: &Shell) -> io::Result<(Vec<StartFile>, Vec<String>)> {
     let mut folders = BTreeMap::new();
-    #[cfg(windows)]
-    folders.insert("documents".to_owned(), text(&system::documents()?)?);
     for (name, folder) in [("home", paths::home()), ("root", paths::root())] {
         folders.insert(name.to_owned(), text(&folder)?);
     }
     let facts = shell.facts();
+    #[cfg(windows)]
+    if facts.documents {
+        folders.insert("documents".to_owned(), text(&system::documents()?)?);
+    }
     let env = facts.env.iter().chain(facts.tells.keys()).filter_map(|name| {
         let set = std::env::var(name).ok().filter(|value| !value.is_empty());
-        let told = || tells(shell, facts.tells.get(name)?);
+        let told = || system::tells(shell.kind(), facts.tells.get(name)?);
         Some((name.clone(), set.or_else(told)?))
     });
     shell.start_files(folders, env.collect()).ok_or_else(|| no_answer(shell))
-}
-
-/// What the shell itself prints when it runs with these arguments, behind the last zero byte.
-fn tells(shell: &Shell, args: &[String]) -> Option<String> {
-    let mut asked = Command::new(shell.kind())
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let until = Instant::now() + Duration::from_secs(5);
-    while asked.try_wait().ok()?.is_none() {
-        if Instant::now() > until {
-            let _ = asked.kill();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let said = asked.wait_with_output().ok()?.stdout;
-    let value = said.rsplit(|&byte| byte == 0).next()?;
-    String::from_utf8(value.to_vec()).ok().filter(|value| !value.is_empty())
 }
 
 pub fn no_answer(shell: &Shell) -> io::Error {
@@ -142,7 +132,9 @@ pub fn text(path: &Path) -> io::Result<String> {
 /// A path as a person can type it: with `~` for the home folder, or else in quotes.
 pub fn typed(path: &Path, shell: &Shell) -> String {
     let below = path.strip_prefix(paths::home()).ok().and_then(Path::to_str);
-    match below.map(|below| below.replace('\\', "/")) {
+    let below =
+        below.map(|below| if cfg!(windows) { below.replace('\\', "/") } else { below.into() });
+    match below {
         Some(below) if plain(&below) => format!("~/{below}"),
         _ => {
             let path = path.to_string_lossy();
@@ -185,36 +177,32 @@ fn place(file: &StartFile) -> io::Result<Option<(PathBuf, &str)>> {
 
 /// After an update: the lines as this version writes them, where they are already. An installation
 /// from before 31 December 2026 has no note of where they are, and gets it here. Another `KR_HOME`
-/// shares the start files, so only the real one does this.
-pub fn refresh() -> io::Result<()> {
+/// shares the start files, so only the real one does this. Says what it couldn't do.
+pub fn refresh() -> Vec<String> {
     if std::env::var_os("KR_HOME").is_some() {
-        return Ok(());
+        return Vec::new();
     }
-    for start in all()? {
-        for file in &start.files {
-            renew(file)?;
-            for path in file.paths.iter().map(Path::new) {
-                if block::is_in(path).unwrap_or(false) {
-                    traces::note_lines(path);
-                }
+    let (all, mut failed) = all();
+    for file in all.iter().flat_map(|start| &start.files) {
+        if let Err(error) = renew(file) {
+            failed.push(format!("{}: {error}", file.paths.join(", ")));
+        }
+        for path in file.paths.iter().chain(&file.before).map(Path::new) {
+            if block::is_in(path).unwrap_or(false) {
+                traces::note_lines(path);
             }
         }
     }
-    Ok(())
+    failed
 }
 
 /// Takes the lines out again, also of files that no shell reads any more, and leaves the rest of
 /// each as it was. Says what it couldn't do.
-pub fn remove() -> Result<(), Vec<String>> {
+pub fn remove() -> Vec<String> {
     let mut paths = traces::with_lines();
-    let mut failed = Vec::new();
-    match all() {
-        Ok(all) => {
-            let files = all.into_iter().flat_map(|start| start.files);
-            paths.extend(files.flat_map(|file| file.paths).map(PathBuf::from));
-        }
-        Err(error) => failed.push(error.to_string()),
-    }
+    let (all, mut failed) = all();
+    let files = all.into_iter().flat_map(|start| start.files);
+    paths.extend(files.flat_map(|file| [file.paths, file.before].concat()).map(PathBuf::from));
     paths.sort();
     paths.dedup();
     for path in paths {
@@ -222,7 +210,7 @@ pub fn remove() -> Result<(), Vec<String>> {
             failed.push(format!("{}: {error}", path.display()));
         }
     }
-    if failed.is_empty() { Ok(()) } else { Err(failed) }
+    failed
 }
 
 #[cfg(test)]
@@ -235,8 +223,7 @@ mod tests {
             line: line.to_owned(),
             made: Some("loads the other".to_owned()),
             unless: vec!["loads the other".to_owned()],
-            after: Vec::new(),
-            ends: None,
+            ..StartFile::default()
         }
     }
 

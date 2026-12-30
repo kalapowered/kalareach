@@ -186,10 +186,10 @@ fn add_lines() -> Vec<shell::Start> {
         Err(error) => println!("Couldn't add kr to your PATH: {error}"),
     }
     // Also the one that the person is in, however little they have set it up.
-    let mut wanted = shell::wanted(next::current().shell.as_ref()).unwrap_or_else(|error| {
-        println!("Couldn't add kr to the start files of your shells: {error}");
-        Vec::new()
-    });
+    let (mut wanted, failed) = shell::wanted(next::current().shell.as_ref());
+    for why in failed {
+        println!("Couldn't add kr to the start files of one of your shells: {why}");
+    }
     wanted.retain(|start| match start.add() {
         Ok(()) => true,
         // A start file that another tool keeps read-only is no reason to give up.

@@ -162,10 +162,8 @@ fn remove_each() -> bool {
             clean = false;
         }
     }
-    if let Err(left) = shell::remove() {
-        for file in left {
-            println!("Couldn't take the lines out of {file}");
-        }
+    for left in shell::remove() {
+        println!("Couldn't take the lines out of {left}");
         clean = false;
     }
     let made = traces::read();
