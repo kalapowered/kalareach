@@ -236,19 +236,30 @@ async fn answer(
             say(write, &FromMain::Got { got }).await
         }
         ToMain::SignOut => {
+            let mut phones = false;
             // Asked here, not by `kr sign-out` first: the sign-in may still be loading.
             let signed_out = match link(hub, read).await? {
                 Ok(link) if link.signed_in().is_none() => Ok(None),
-                Ok(link) => link.sign_out().await.map(Some).map_err(|error| error.to_string()),
+                Ok(link) => {
+                    phones = !link.phones().is_empty();
+                    link.sign_out().await.map(Some).map_err(|error| error.to_string())
+                }
                 Err(why) => Err(why),
             };
             let text = |text: &str| Got::Text { text: text.to_owned() };
             let got = match signed_out {
-                Ok(Some(true)) => Got::Done,
-                Ok(Some(false)) => text(
-                    "Signed out here. KalaReach couldn't be reached, so your phone may still list \
-                     this computer.\nYour phones can still get in. Type kr remove to remove one.",
-                ),
+                Ok(Some(true)) if phones => Got::Done,
+                Ok(Some(true)) => text("Signed out."),
+                Ok(Some(false)) => {
+                    let still = match phones {
+                        true => "\nYour phones can still get in. Type kr remove to remove one.",
+                        false => "",
+                    };
+                    text(&format!(
+                        "Signed out here. KalaReach couldn't be reached, so your phone may still \
+                         list this computer.{still}"
+                    ))
+                }
                 Ok(None) => text("This computer isn't signed in."),
                 Err(why) => {
                     tracing::warn!("couldn't sign out: {why}");

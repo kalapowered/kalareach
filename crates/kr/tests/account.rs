@@ -1520,6 +1520,14 @@ async fn a_lost_phone_s_removal_passed_on_by_another_counts_for_nothing_where_it
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_with_no_phones_says_nothing_of_phones() {
+    let machine = Machine::start();
+    sign_in_machine(&machine, "sol@example.com");
+    let said = ask(&machine, json!({"to": "sign_out"}));
+    assert_eq!(said["got"]["text"], "Signed out.", "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn kr_uninstall_takes_the_computer_off_the_account() {
     const OWNER: &str = "uli@example.com";
     let machine = Machine::start();
