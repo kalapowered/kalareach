@@ -5,7 +5,7 @@
 //! sent them. Files, streams, programs and HTTP are the engine's.
 
 use super::typing::Job;
-use super::{Follower, process, talk};
+use super::{Follower, kept, process, talk};
 use crate::agents::{self, made};
 use crate::hub::Mail;
 use crate::hub::session::now;
@@ -124,6 +124,16 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
                     _ => asked.failed(Error::Failed, "the session couldn't keep that"),
                 }
             });
+        }
+
+        Want::Keep { name, value } => match kept::keep(&follower.module.id, name, value) {
+            Ok(true) => asked.done(),
+            Ok(false) => asked.failed(Error::TooLarge, "a plugin may keep 64 KiB on a computer"),
+            Err(error) => asked.failed(Error::Failed, error.to_string()),
+        },
+        Want::Kept { name } => {
+            let value = kept::all(&follower.module.id).remove(&name);
+            asked.reply(Reply::Kept { value }, Vec::new());
         }
 
         Want::Made(made) => {

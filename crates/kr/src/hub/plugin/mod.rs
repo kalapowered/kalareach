@@ -20,6 +20,7 @@ mod front;
 mod hooks;
 mod host;
 mod join;
+mod kept;
 mod messages;
 mod people;
 mod ports;
