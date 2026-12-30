@@ -71,30 +71,37 @@ impl Wraps {
     }
 }
 
-/// Which of `names` this process was started as, through our shim or as `kr <name>`, and the words
-/// after it.
-pub fn asked<'a>(names: impl Iterator<Item = &'a str>) -> Option<(&'a str, Vec<OsString>)> {
+/// Commands of `kr` itself that run often: a hook does for each step of an agent.
+const OFTEN: [&str; 6] = ["aliases", "hold", "hook", "main", "new", "window"];
+
+/// Which of the commands that `kr` stands in front of this process was started as, through our shim
+/// or as `kr <name>`, and the words after it.
+pub fn asked() -> Option<(String, Vec<OsString>)> {
     let mut args = std::env::args_os();
     let first = args.next()?;
-    asked_as(&first, args, names)
+    asked_as(&first, args, crate::plugins::stand_ins)
 }
 
-fn asked_as<'a>(
+fn asked_as(
     first: &OsStr,
-    mut args: impl Iterator<Item = OsString>,
-    mut names: impl Iterator<Item = &'a str>,
-) -> Option<(&'a str, Vec<OsString>)> {
+    args: impl Iterator<Item = OsString>,
+    names: impl FnOnce() -> Vec<String>,
+) -> Option<(String, Vec<OsString>)> {
+    let mut args = args.peekable();
     // Windows and macOS find the shim however the word is capitalised.
     let stem = Path::new(first).file_stem().unwrap_or_default();
-    // Under its own name it isn't one, and a hook or a new window needn't read the plugin files.
     let own = stem.eq_ignore_ascii_case("kr");
-    let shim =
-        !own && crate::plugins::stand_ins().iter().any(|shim| stem.eq_ignore_ascii_case(shim));
+    // The names come out of all plugin files, which would be most of the time that these take.
+    if own && args.peek().is_none_or(|word| OFTEN.iter().any(|often| word == often)) {
+        return None;
+    }
+    let names = names();
+    let shim = !own && names.iter().any(|name| stem.eq_ignore_ascii_case(name));
     // `kr codex`, but not `opencode codex`, where it is a folder.
     let word = if shim { stem.to_owned() } else { args.next()? };
-    let name = names.find(|name| match shim {
+    let name = names.into_iter().find(|name| match shim {
         true => word.eq_ignore_ascii_case(name),
-        false => word == *name,
+        false => word == **name,
     })?;
     Some((name, args.collect()))
 }
@@ -225,15 +232,16 @@ mod tests {
         let asked = |line: &str| {
             let mut words = line.split(' ').map(OsString::from);
             let first = words.next().unwrap();
-            asked_as(&first, words, ["codex", "opencode"].into_iter())
-                .map(|(name, args)| (name, args.len()))
+            let names = || vec!["codex".to_owned(), "opencode".to_owned()];
+            asked_as(&first, words, names).map(|(name, args)| (name, args.len()))
         };
-        assert_eq!(asked("codex"), Some(("codex", 0)));
-        assert_eq!(asked("/x/shims/Codex resume --last"), Some(("codex", 2)));
-        assert_eq!(asked("kr codex -m o"), Some(("codex", 2)));
-        assert_eq!(asked("kr opencode"), Some(("opencode", 0)));
+        let is = |name: &str, words: usize| Some((name.to_owned(), words));
+        assert_eq!(asked("codex"), is("codex", 0));
+        assert_eq!(asked("/x/shims/Codex resume --last"), is("codex", 2));
+        assert_eq!(asked("kr codex -m o"), is("codex", 2));
+        assert_eq!(asked("kr opencode"), is("opencode", 0));
         // The folder `codex`.
-        assert_eq!(asked("opencode codex"), Some(("opencode", 1)));
+        assert_eq!(asked("opencode codex"), is("opencode", 1));
         assert_eq!(asked("kr Codex"), None);
         assert_eq!(asked("kr status"), None);
         assert_eq!(asked("kr"), None);

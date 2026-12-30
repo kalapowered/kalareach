@@ -49,10 +49,9 @@ type Launch = Box<dyn Fn(Vec<OsString>) -> ExitCode>;
 
 /// What runs the program that this process was started as, and the words for it.
 pub fn asked() -> Option<(Launch, Vec<OsString>)> {
-    let names = plugins::stand_ins();
-    let (name, args) = stand_in::asked(names.iter().map(String::as_str))?;
+    let (name, args) = stand_in::asked()?;
     // Codex has its own until its code here has moved into its plugin.
-    if let Some(module) = stand_in::plugin::of(name) {
+    if let Some(module) = stand_in::plugin::of(&name) {
         return Some((Box::new(move |args| stand_in::plugin::launch(&module, args)), args));
     }
     (name == codex::NAME).then(|| (Box::new(codex::launch) as Launch, args))
