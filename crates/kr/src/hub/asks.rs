@@ -10,7 +10,7 @@ use super::{Hub, Who};
 use crate::agents::no;
 use crate::change::{self, Files};
 use crate::{paths, really};
-use kr_net::hides;
+use kr_net::hidden;
 use kr_wire::{Answer, Ask, AskOver, AskWhat, Event, Got, Why};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,13 +25,13 @@ const MOST: usize = 256 * 1024;
 /// all of it: it was cut, or it holds characters that don't show.
 fn bound(what: &mut AskWhat) -> bool {
     let AskWhat::Permission { detail, diff, .. } = what else { return false };
-    let unseen = |c: char| hides(c) || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'));
+    let unseen = |c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t');
     let mut partly = false;
     for text in [Some(detail), diff.as_mut()].into_iter().flatten() {
         let end = text.floor_char_boundary(MOST);
         partly |= end < text.len();
         text.truncate(end);
-        partly |= text.chars().any(unseen);
+        partly |= hidden(text) || text.chars().any(unseen);
     }
     partly
 }

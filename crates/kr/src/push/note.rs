@@ -5,7 +5,7 @@
 use crate::change::{self, Line};
 use data_encoding::BASE64;
 use flate2::{Compression, write::DeflateEncoder};
-use kr_net::hides;
+use kr_net::{hidden, hides};
 use kr_wire::push::{MAX_NOTE, Note, NoteChoice, NoteWhat, Whole};
 use kr_wire::{Ask, AskWhat, Machine, Question, Session};
 use std::io::Write as _;
@@ -59,7 +59,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     let (body, mut what) = match &ask.what {
         AskWhat::Permission { title, detail, diff, .. } => {
             // Empty lines and characters that don't show are left out of the words below.
-            partly = ask.partly_shown || detail.chars().count() > BODY || detail.chars().any(hides);
+            partly = ask.partly_shown || detail.chars().count() > BODY || hidden(detail);
             let allow = NoteWhat::Permission { ask: ask.id.clone() };
             // A change to files says what changes, as far as it fits.
             let body = match diff.as_deref().filter(|_| !ask.changed.is_empty()) {
@@ -76,7 +76,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
                     cut_ok = !ask.see_first && !partly && shows == Shows::Start;
                     if shows != Shows::All {
                         let held = ask.partly_shown
-                            || detail.chars().any(hides)
+                            || hidden(detail)
                             || ask.see_first && unseen;
                         long = Some(whole_change(machine, ask, title, detail, diff, !held));
                     }
@@ -88,7 +88,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
                     let body = permission(title, detail);
                     partly |= ask.see_first || !on_screen(&body);
                     if !on_screen(&body) {
-                        let held = ask.partly_shown || ask.see_first || detail.chars().any(hides);
+                        let held = ask.partly_shown || ask.see_first || hidden(detail);
                         long = Some(Whole {
                             folder: at_home(&ask.folder, &machine.home),
                             title: wants(title),
@@ -273,9 +273,9 @@ fn loses(diff: &str) -> bool {
         Line::Added(text) | Line::Removed(text) => Some(*text),
         Line::File(_) => None,
     });
-    let unseen = |c: char| c != '\t' && (c.is_control() || hides(c));
+    let unseen = |c: char| c != '\t' && c.is_control();
     changed.clone().next().is_none()
-        || changed.any(|text| text.trim_end() != text || text.chars().any(unseen))
+        || changed.any(|text| text.trim_end() != text || hidden(text) || text.chars().any(unseen))
 }
 
 /// How much of a change is on the screen where its notification is opened.
@@ -403,7 +403,7 @@ fn choices(question: &Question) -> Option<Vec<NoteChoice>> {
         // A name that a button would cut, or show as something else, is read in the app. So are two
         // that read the same, which a button can't tell apart.
         if wide(&name) > CHOICE
-            || choice.name.chars().any(hides)
+            || hidden(&choice.name)
             || names.iter().any(|other| other.name == name)
         {
             return None;

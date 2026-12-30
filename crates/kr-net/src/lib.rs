@@ -25,7 +25,7 @@ pub use endpoint::{
 pub use frame::{FrameError, Frames, send, send_term};
 pub use intro::{Intro, IntroError, LIVES, signed_text};
 pub use iroh;
-pub use name::{hides, plain_name};
+pub use name::{hidden, hides, plain_name};
 pub use pair::{About, NewPhone, Offer, PairError, Paired, Step, Tried, new_pairing, pair};
 pub use push::{ask_id, hidden_id};
 pub use relays::{answers, instead_of, lost_relay, move_relay, relays, works};
