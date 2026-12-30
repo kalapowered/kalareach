@@ -14,7 +14,6 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-const AUTHORIZATION: &str = "authorization";
 /// Once its event stream is back, the screen reads every conversation that it has open, not just
 /// the one in front.
 const READING_BACK: Duration = Duration::from_secs(3);
@@ -30,13 +29,11 @@ fn keys(password: &str) -> [String; 2] {
 /// whose place it gets its own: each server has another.
 pub fn target(address: SocketAddr, ours: &str, theirs: &str) -> Target {
     let change = keys(ours).into_iter().zip(keys(theirs)).collect();
-    Target { address, change, show: [AUTHORIZATION, OURS].map(str::to_owned).into() }
+    Target { address, change, show: vec![OURS.to_owned()] }
 }
 
 pub struct Requests {
     pub proxy: Proxy,
-    /// The `Authorization` header that goes with our password.
-    authorization: String,
     pub prepare: Arc<Prepare>,
     /// The conversation on the screen.
     pub screen: Arc<watch::Sender<Option<String>>>,
@@ -49,14 +46,11 @@ pub struct Requests {
 impl Requests {
     pub fn new(
         proxy: Proxy,
-        password: &str,
         prepare: Arc<Prepare>,
         screen: Arc<watch::Sender<Option<String>>>,
         seen: Arc<AtomicBool>,
     ) -> Requests {
-        let basic = data_encoding::BASE64.encode(format!("opencode:{password}").as_bytes());
-        let authorization = format!("Basic {basic}");
-        Requests { proxy, authorization, prepare, screen, seen, events: None }
+        Requests { proxy, prepare, screen, seen, events: None }
     }
 
     pub async fn run(mut self, mut heads: mpsc::UnboundedReceiver<Head>) {
@@ -75,17 +69,10 @@ impl Requests {
 
     /// Learns from a request which conversation is in front of the person. Gives the one that is
     /// about to work because of it, whether the screen or the main process asks for that.
-    ///
-    /// One without our password says nothing. It goes on, and the server turns it away: anybody on
-    /// this computer can find the port.
     fn readies(&mut self, head: &Head) -> Option<String> {
-        let header = |name| head.headers.iter().find(|(one, _)| one == name);
-        if header(AUTHORIZATION).is_none_or(|(_, value)| *value != self.authorization) {
-            return None;
-        }
         let path = head.path.split('?').next().unwrap_or_default();
         // What the main process asks about says nothing about the screen.
-        if header(OURS).is_none() {
+        if head.headers.is_empty() {
             self.seen.store(true, Ordering::Relaxed);
             self.on_screen(&head.method, path);
         }

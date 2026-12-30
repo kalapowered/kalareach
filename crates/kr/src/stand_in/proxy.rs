@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! Stands between a screen and a server on this computer that speak HTTP. It keeps one address for
-//! its whole life, whatever server is behind it. Whoever has it sees the head of each request and
-//! says whether it goes on. Everything else passes as it is and is never kept.
+//! its whole life, whatever server is behind it. Whoever has it sees the head of each request that
+//! has a word of theirs, and says whether it goes on. Everything else passes as it is and is never
+//! kept.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -28,7 +29,8 @@ pub struct Target {
     pub show: Vec<String>,
 }
 
-/// The head of a request, which waits for [`Proxy::answer`]. Only its own connection waits with it.
+/// The head of a request with one of the words of [`Target::change`], which waits for
+/// [`Proxy::answer`]. Only its own connection waits with it.
 #[derive(Debug, PartialEq)]
 pub struct Head {
     pub number: u64,
@@ -134,7 +136,10 @@ impl Proxy {
     ) -> Result<(), Refused> {
         while let Some(head) = head(&mut screen).await {
             let request = Request::read(&head).ok_or(Refused)?;
-            if !self.passes(&request, &target.show).await {
+            // Any program on this computer can find the port. The server turns away one without a word
+            // of ours, and nobody else hears of it.
+            let ours = target.change.iter().any(|(word, _)| head.contains(word));
+            if ours && !self.passes(&request, &target.show).await {
                 return Err(Refused);
             }
             let body = request.body;
@@ -311,7 +316,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn a_request_goes_on_after_a_yes_with_other_words_in_its_head_only() {
+    async fn a_request_of_ours_goes_on_after_a_yes_with_other_words_in_its_head_only() {
         let (proxy, mut heads) = Proxy::listen().await.unwrap();
         let (listener, address) = server().await;
         proxy.aim(Some(target(address, "THEIRS")));
@@ -333,10 +338,9 @@ mod tests {
         let changed = first.replace("ours", "THEIRS");
         assert_eq!(read(&mut server, changed.len() + body.len()).await, format!("{changed}{body}"));
 
-        let head = timeout(SOON, heads.recv()).await.unwrap().unwrap();
-        assert_eq!(head.path, "/b");
-        proxy.answer(head.number, true);
+        // One without our word is the server's to turn away, and nobody hears of it.
         assert_eq!(read(&mut server, second.len()).await, second);
+        assert!(heads.try_recv().is_err());
         server.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.unwrap();
         assert_eq!(read(&mut screen, 12).await, "HTTP/1.1 204");
     }
@@ -347,12 +351,12 @@ mod tests {
         let (listener, address) = server().await;
         proxy.aim(Some(target(address, "THEIRS")));
         let mut waits = TcpStream::connect(proxy.0.address).await.unwrap();
-        waits.write_all(b"GET /waits HTTP/1.1\r\n\r\n").await.unwrap();
+        waits.write_all(b"GET /waits?ours HTTP/1.1\r\n\r\n").await.unwrap();
         let held = timeout(SOON, heads.recv()).await.unwrap().unwrap();
         let mut other = TcpStream::connect(proxy.0.address).await.unwrap();
-        other.write_all(b"GET /other HTTP/1.1\r\n\r\n").await.unwrap();
+        other.write_all(b"GET /other?ours HTTP/1.1\r\n\r\n").await.unwrap();
         let head = timeout(SOON, heads.recv()).await.unwrap().unwrap();
-        assert_eq!(head.path, "/other");
+        assert_eq!(head.path, "/other?ours");
         proxy.answer(head.number, true);
         let _first = listener.accept().await.unwrap();
         let (mut server, _) = listener.accept().await.unwrap();
@@ -370,7 +374,7 @@ mod tests {
         let (old, address) = server().await;
         proxy.aim(Some(target(address, "OLD")));
         let mut open = TcpStream::connect(proxy.0.address).await.unwrap();
-        open.write_all(b"GET /old HTTP/1.1\r\n\r\n").await.unwrap();
+        open.write_all(b"GET /ours HTTP/1.1\r\n\r\n").await.unwrap();
         let head = timeout(SOON, heads.recv()).await.unwrap().unwrap();
         let (mut server, _) = old.accept().await.unwrap();
         // The server is gone while a request still waits: it goes nowhere, whatever is said to it.

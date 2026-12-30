@@ -114,8 +114,7 @@ async fn stand_in(place: Place, plan: Plan, blind: bool) -> Result<ExitCode, &'s
     let through = Api::new(&url, password.clone(), folder.clone()).ok_or("it can't listen")?;
     let prepare = Arc::new(Prepare::new(through.clone(), record.into()));
     let seen = Arc::new(AtomicBool::new(false));
-    let requests =
-        Requests::new(proxy.clone(), &password, prepare.clone(), screen.clone(), seen.clone());
+    let requests = Requests::new(proxy.clone(), prepare.clone(), screen.clone(), seen.clone());
     tokio::spawn(requests.run(heads));
 
     // The person can leave while it starts, at the desk or from a phone.
