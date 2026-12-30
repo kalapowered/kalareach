@@ -1026,17 +1026,18 @@ async fn a_module_loses_a_hook_or_what_became_of_it() {
     shell.wrote("nobody said").await;
     assert_eq!(shell.wrote_count("ran it"), 1);
 
-    // What it wants to be so before it types is nothing that this `kr` can look at.
-    shell.say("secret", Vec::new());
-    shell.wrote("the password: No { why: Reads }").await;
-
     // Nobody is ever asked about this one.
     shell.say("run lose", Vec::new());
     let began = Instant::now();
     while shell.wrote_count("nobody said") < 2 {
-        assert!(began.elapsed() < Duration::from_secs(100), "it still waits");
+        let refused = shell.phone.refused.lock().unwrap().clone();
+        assert!(began.elapsed() < Duration::from_secs(100), "it still waits: {refused:?}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+
+    // What it wants to be so before it types is nothing that this `kr` can look at.
+    shell.say("secret", Vec::new());
+    shell.wrote("the password: No { why: Reads }").await;
 }
 
 /// One bad question costs that question, not the whole conversation.
