@@ -14,8 +14,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import to.kala.reach.model.Prefs
@@ -75,5 +78,21 @@ class NoticesTest {
         until { shown("once it is left") != null }
         assertNotEquals(Notification.GROUP_ALERT_SUMMARY, shown("once it is left")!!.groupAlertBehavior)
         scenario.moveToState(Lifecycle.State.RESUMED)
+    }
+
+    @Test
+    fun whatWasPostedAboutAComputerGoesWithIt() = open { scenario ->
+        push("box", "from the computer that goes")
+        push("studio", "from one that stays")
+        until { shown("from the computer that goes") != null && shown("from one that stays") != null }
+        assertNotNull(shown("from the computer that goes"))
+
+        scenario.onActivity {
+            val model = app.model(null)
+            model.scope.launch { model.core.removeMachine("box") }
+        }
+        until { shown("from the computer that goes") == null }
+        assertNull(shown("from the computer that goes"))
+        assertNotNull(shown("from one that stays"))
     }
 }

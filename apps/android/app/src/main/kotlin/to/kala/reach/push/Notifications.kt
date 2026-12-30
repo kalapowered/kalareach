@@ -323,6 +323,23 @@ object Notifications {
         .setOnlyAlertOnce(true)
         .build()
 
+    /** The computer is off this phone: what was posted about it goes with it. */
+    @Synchronized
+    fun removed(context: Context, machine: String) {
+        val memory = memory(context)
+        val pushes = mutableSetOf("clock.$machine")
+        for ((key, value) in memory.all) {
+            if (key.startsWith("ask.") && value is String && value.startsWith(OpenAsk.key(machine, ""))) {
+                pushes += key.removePrefix("ask.")
+            }
+            if (key.startsWith("session.$machine/") && value is Set<*>) {
+                pushes += value.filterIsInstance<String>()
+                memory.edit { remove(key) }
+            }
+        }
+        for (push in pushes) cancel(context, push)
+    }
+
     /** An ask is over, answered in the app or elsewhere: its notification goes. */
     @Synchronized
     fun answered(context: Context, machine: String, id: String) {

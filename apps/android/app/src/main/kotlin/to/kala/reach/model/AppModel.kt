@@ -244,7 +244,9 @@ class AppModel(
     private val watch = core.watchMachines(
         MachinesRelay(
             list = {
+                val gone = machines.map { card -> card.machine.id } - it.map { card -> card.machine.id }.toSet()
                 machines = it
+                for (machine in gone) Notifications.removed(context, machine)
                 arrived()
                 WebStores.keepOnly(it.map { card -> card.machine.id }.toSet(), prefs)
             },
