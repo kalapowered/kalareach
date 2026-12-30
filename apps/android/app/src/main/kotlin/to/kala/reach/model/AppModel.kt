@@ -257,13 +257,16 @@ class AppModel(
     val allSessions: List<SessionRef>
         get() = machines.flatMap { card -> card.sessions.map { SessionRef(card.machine.id, it.id) } }
 
-    /** Every ask that waits, the one that has waited longest first. */
+    /**
+     * Every ask that waits: those the person has not said "Not now" to first, and among each the one
+     * that has waited longest.
+     */
     val openAsks: List<OpenAsk>
         get() = machines.flatMap { card ->
             card.asks.filter { OpenAsk.key(card.machine.id, it.id) !in withdrawn }.map { ask ->
                 OpenAsk(card.machine, card.sessions.firstOrNull { it.id == ask.session }, ask)
             }
-        }.sortedWith(compareBy({ it.ask.since }, { it.id }))
+        }.sortedWith(compareBy({ mark(it) in later }, { it.ask.since }, { it.id }))
 
     /** The session whose terminal is on screen. */
     var inTerminal by mutableStateOf<SessionRef?>(null)
@@ -277,6 +280,22 @@ class AppModel(
 
     fun putAside(ask: String) {
         putAside = putAside + ask
+    }
+
+    private var later by mutableStateOf(prefs.later)
+
+    /** An ask's id may be used again once its computer has started anew, so its time is part of it. */
+    private fun mark(open: OpenAsk) = "${open.id}@${open.ask.since}"
+
+    /** "Not now": it stays down for this visit, and from then on comes after what wasn't put off. */
+    fun notNow(ask: String) {
+        val open = openAsks
+        open.firstOrNull { it.id == ask }?.let { put ->
+            val waiting = open.mapTo(HashSet(), ::mark)
+            later = later.filterTo(HashSet()) { it in waiting } + mark(put)
+            prefs.later = later
+        }
+        putAside(ask)
     }
 
     /** A camera or a picker was asked for: coming back from it is not opening the app again. */

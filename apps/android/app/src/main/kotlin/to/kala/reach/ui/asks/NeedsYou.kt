@@ -76,7 +76,7 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
             R.string.program_needs_you, open.ask.appName)
     }
     KalaSheet(
-        onDismiss = { model.putAside(open.id) },
+        onDismiss = { model.notNow(open.id) },
         state = sheet,
         wash = sheetWash(),
         modifier = Modifier.semantics { paneTitle = title },
@@ -114,7 +114,7 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextAction(stringResource(R.string.not_now), { model.putAside(open.id) })
+                TextAction(stringResource(R.string.not_now), { model.notNow(open.id) })
                 if (open.ask.what.isOnScreen) {
                     TextAction(stringResource(R.string.open_terminal), { model.openTerminal(open) })
                 } else {
