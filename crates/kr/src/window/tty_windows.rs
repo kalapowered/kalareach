@@ -263,11 +263,77 @@ impl Events {
             let unit = unit.unwrap_or(char::REPLACEMENT_CHARACTER);
             self.typed.extend_from_slice(unit.encode_utf8(&mut bytes).as_bytes());
         }
+        spell_back(&mut self.typed);
         true
     }
+}
+
+/// What the terminal answers to a question, such as where the cursor is, can come here as keys
+/// that no keyboard has, each spelled out as `ESC [0;0;<character>;<down>;<state>;<times>_`,
+/// because the session asked for its keys in full. The session's console knows an answer only by
+/// its own bytes and would type such keys at the prompt, so they are turned back into those.
+fn spell_back(typed: &mut Vec<u8>) {
+    const NO_KEY: &[u8] = b"\x1b[0;0;";
+    if !typed.windows(NO_KEY.len()).any(|part| part == NO_KEY) {
+        return;
+    }
+    let mut spelled = Vec::with_capacity(typed.len());
+    let mut units = Vec::new();
+    let mut rest = &typed[..];
+    let characters = |units: &mut Vec<u16>, spelled: &mut Vec<u8>| {
+        spelled.extend_from_slice(String::from_utf16_lossy(units).as_bytes());
+        units.clear();
+    };
+    while let Some(&byte) = rest.first() {
+        let key = rest.strip_prefix(NO_KEY).and_then(|fields| {
+            let end = fields.iter().position(|&byte| byte == b'_')?;
+            let text = std::str::from_utf8(&fields[..end]).ok()?;
+            let mut numbers = text.split(';').map(str::parse::<u16>);
+            let (unit, down) = (numbers.next()?.ok()?, numbers.next()?.ok()?);
+            let (_state, times) = (numbers.next()?.ok()?, numbers.next()?.ok()?);
+            Some((unit, down != 0, times, NO_KEY.len() + end + 1))
+        });
+        match key {
+            Some((unit, down, times, length)) => {
+                if down {
+                    units.extend(std::iter::repeat_n(unit, usize::from(times.max(1))));
+                }
+                rest = &rest[length..];
+            }
+            None => {
+                characters(&mut units, &mut spelled);
+                spelled.push(byte);
+                rest = &rest[1..];
+            }
+        }
+    }
+    characters(&mut units, &mut spelled);
+    *typed = spelled;
 }
 
 /// Leaves at once, without running anything else.
 pub fn leave_now(code: i32) -> ! {
     std::process::exit(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spell_back;
+
+    #[test]
+    fn an_answer_spelled_out_as_keys_is_its_own_bytes_again() {
+        // As Windows Terminal answers where the cursor is, once the keys are asked for in full.
+        let keys = |text: &str| -> String {
+            text.chars()
+                .flat_map(|c| [1, 0].map(|down| format!("\x1b[0;0;{};{down};0;1_", u32::from(c))))
+                .collect()
+        };
+        let mut typed = format!("a{}\x1b[65;30;97;1;0;1_", keys("\x1b[12;1R")).into_bytes();
+        spell_back(&mut typed);
+        assert_eq!(typed, b"a\x1b[12;1R\x1b[65;30;97;1;0;1_");
+        // Half a key stays as it is.
+        let mut half = b"\x1b[0;0;91;1".to_vec();
+        spell_back(&mut half);
+        assert_eq!(half, b"\x1b[0;0;91;1");
+    }
 }
