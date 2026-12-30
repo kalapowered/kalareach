@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::time::timeout;
@@ -22,6 +22,8 @@ const LEAVE: Duration = Duration::from_secs(2);
 /// is given up on, and all of it ends.
 struct Process {
     child: Child,
+    /// It ends when this closes.
+    input: Option<ChildStdin>,
     /// The job that it and all it starts are in, so that they end together.
     #[cfg(windows)]
     tree: sys::Tree,
@@ -43,6 +45,15 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
+        // Asked first, as one that is only slow may be in the middle of moving its data. This holds
+        // the thread, which happens only when the person leaves or the start is given up.
+        if self.child.id().is_some() {
+            drop(self.input.take());
+            let asked = Instant::now();
+            while asked.elapsed() < LEAVE && matches!(self.child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         // One that ended when it was asked to leaves what it started running.
         if self.child.id().is_some() {
             self.end();
@@ -52,7 +63,6 @@ impl Drop for Process {
 
 pub struct Server {
     process: Process,
-    input: Option<ChildStdin>,
     /// "http://127.0.0.1:4096".
     pub url: String,
     pub address: SocketAddr,
@@ -88,8 +98,9 @@ impl Server {
             #[cfg(windows)]
             tree: sys::Tree::of(&child),
             child,
+            input: None,
         };
-        let input = process.child.stdin.take();
+        process.input = process.child.stdin.take();
         let mut output = BufReader::new(process.child.stdout.take()?).lines();
         let said = async {
             loop {
@@ -103,7 +114,7 @@ impl Server {
         };
         let Ok(Some(url)) = timeout(READY, said).await else {
             // Asked to end before it is made to: it may be in the middle of moving its data.
-            drop(input);
+            drop(process.input.take());
             let _ = timeout(LEAVE, process.child.wait()).await;
             return None;
         };
@@ -111,7 +122,7 @@ impl Server {
         let address = address.ok()?.find(|address| address.ip().is_loopback())?;
         // So that it never waits for somebody to read what else it says.
         tokio::spawn(async move { while let Ok(Some(_)) = output.next_line().await {} });
-        Some(Server { process, input, url, address })
+        Some(Server { process, url, address })
     }
 
     /// Ends when the server has.
@@ -125,7 +136,7 @@ impl Server {
     }
 
     pub async fn stop(mut self) {
-        drop(self.input.take());
+        drop(self.process.input.take());
         if timeout(LEAVE, self.process.child.wait()).await.is_err() {
             self.process.end();
         }

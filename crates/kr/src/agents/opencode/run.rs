@@ -87,8 +87,11 @@ fn spare_the_watcher() -> bool {
             unsafe { libc::close(instance) };
         }
         if !room {
-            // SAFETY: no other thread runs yet.
-            unsafe { std::env::set_var("OPENCODE_DISABLE_FILEWATCHER", "1") };
+            // Both names, as OpenCode goes by the first of them that is set.
+            for name in ["OPENCODE_FILEWATCHER_DISABLE", "OPENCODE_DISABLE_FILEWATCHER"] {
+                // SAFETY: no other thread runs yet.
+                unsafe { std::env::set_var(name, "1") };
+            }
         }
         !room
     }
@@ -288,7 +291,12 @@ async fn awake(
             return Err("this version of OpenCode isn't one that we know");
         }
         let began = Instant::now();
-        if wakes(&api).await {
+        // One that exits is not waited for: its port may soon be another program's.
+        let woke = tokio::select! {
+            woke = wakes(&api) => woke,
+            () = server.ended() => false,
+        };
+        if woke {
             tracing::info!("OpenCode's server was ready after {:.1?}", began.elapsed());
             return Ok(server);
         }
@@ -318,10 +326,12 @@ async fn wakes(api: &Api) -> bool {
                 heard = Instant::now();
             }
         }
+        // One that still answers other questions after all that time is slow, not stopped.
+        heard.elapsed() < SILENT
     };
     tokio::select! {
         () = models => true,
-        () = silent => false,
+        slow = silent => slow,
     }
 }
 

@@ -88,8 +88,8 @@ fn conversation(listed: &Value, time: u64) -> Option<PickChoice> {
 
 /// While the server is not up yet.
 pub fn starting() -> Vec<PaletteCommand> {
-    // Not "opencode/stop": a tap that arrives just after the start must not stop a turn.
-    numbered(vec![button("opencode/quit", "Stop", "Ctrl+C", "stop")])
+    // A button of its own: a tap that arrives just after the start must stop nothing that runs.
+    numbered(vec![button("opencode/cancel", "Stop", "Ctrl+C", "stop")])
 }
 
 pub fn commands(catalog: &Catalog, now: &Now) -> Vec<PaletteCommand> {

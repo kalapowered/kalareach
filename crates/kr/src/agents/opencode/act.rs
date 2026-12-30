@@ -220,6 +220,14 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
     if command == "opencode/quit" {
         return quit(shared).await;
     }
+    // The Stop of a start, which comes too late once OpenCode is up.
+    if command == "opencode/cancel" {
+        let starting = shared.state().starting;
+        return match starting {
+            true => quit(shared).await,
+            false => no(Why::NotNow, "OpenCode has started already."),
+        };
+    }
     let api = match api(shared) {
         Ok(api) => api,
         Err(gone) => return gone,
