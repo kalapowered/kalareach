@@ -886,7 +886,8 @@ def held(r):
         return r.call(do="run", session=r.session, front=r.info().get("front", 0),
                       command=command, **({"value": item["id"]} if item else {}))["got"]
 
-    check(run("claude/stop") == "done", "stop")
+    # A bare Esc, which an app sends for Stop that doesn't know the agent's own.
+    r.desk("esc")
 
     def waiting(count=3):
         items = mine()

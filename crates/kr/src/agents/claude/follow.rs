@@ -81,6 +81,9 @@ pub enum Msg {
         value: Option<String>,
         done: Done,
     },
+    Escape {
+        done: Done,
+    },
     Output {
         item: String,
         done: oneshot::Sender<Got>,
@@ -380,6 +383,7 @@ impl Follow {
             Msg::Run { command, value, done } => {
                 self.command(&command, value.as_deref(), done);
             }
+            Msg::Escape { done } => self.escape(done),
             Msg::Output { item, done } => {
                 let _ = done.send(self.output(&item));
             }

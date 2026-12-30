@@ -260,7 +260,7 @@ fn footer(rows: &[String]) -> String {
 }
 
 /// Whether the footer says that a turn runs.
-fn turns(rows: &[String]) -> bool {
+pub(super) fn turns(rows: &[String]) -> bool {
     footer(rows).contains("esctointerrupt")
 }
 

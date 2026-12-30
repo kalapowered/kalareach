@@ -168,6 +168,14 @@ impl Claude {
         }
     }
 
+    /// A bare Esc from a phone: the follower knows what it means now.
+    pub fn escape(&mut self, done: Done) {
+        let sent = self.follower.mail.send(Msg::Escape { done });
+        if let Err(mpsc::error::SendError(Msg::Escape { done })) = sent {
+            let _ = done.send(gone());
+        }
+    }
+
     pub async fn full_output(&mut self, _cx: &Cx, item: &str) -> Got {
         let item = item.to_owned();
         self.request(|done| Msg::Output { item, done }).await

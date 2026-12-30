@@ -1716,7 +1716,10 @@ impl Task {
             }
             Act::MoveCursor { to } => module.move_cursor(&cx, &self.view, to).await,
             Act::Scroll { rows } => module.scroll(&cx, &self.view, rows).await,
-            Act::Press { keys } => self.press(&cx, &keys).await,
+            Act::Press { keys } => match module {
+                Front::Claude(claude) if keys == ["esc"] => return claude.escape(done),
+                _ => self.press(&cx, &keys).await,
+            },
             Act::Password { .. } => return,
         };
         // Whoever asked may be gone, and that is fine.
