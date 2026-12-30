@@ -156,10 +156,15 @@ impl Act {
     pub fn stops(&self) -> bool {
         match self {
             Act::Press { keys } => keys == &["ctrl+c"],
-            Act::Run { command, .. } => command == "shell/stop" || command == "screen/stop",
+            Act::Run { command, .. } => is_ctrl_c(command),
             _ => false,
         }
     }
+}
+
+/// Whether this button is Ctrl-C.
+pub(super) fn is_ctrl_c(command: &str) -> bool {
+    command == "shell/stop" || command == "screen/stop"
 }
 
 /// An agent's hook command (`kr hook <agent>`) passed this on and waits.

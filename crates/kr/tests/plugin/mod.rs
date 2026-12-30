@@ -157,6 +157,54 @@ async fn a_module_follows_its_program() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stop_waits_for_nothing_and_a_program_that_crashes_leaves_nothing_behind() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    let works = || matches!(shell.now().state, SessionState::Working { .. }).then_some(());
+
+    // The module waits ten seconds for the prompt before it gives this message up.
+    shell.say("wait", Vec::new());
+    wait("work", works).await;
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("later", Vec::new());
+    wait("the message", || {
+        let waits = |item: Item| matches!(item.what, What::Said { queued: true, .. });
+        shell.items().into_iter().any(waits).then_some(())
+    })
+    .await;
+    // Its Stop comes from the same phone.
+    let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+    let stop = shell.core.run(id.clone(), session.clone(), front, "small/stop".to_owned(), None);
+    stop.await.expect("stopped");
+    shell.wrote("stopped by b'\\x1b'").await;
+    let why = wait("what became of the message", || {
+        let refused = shell.phone.refused.lock().unwrap();
+        Some(refused.as_ref()?.first()?.1.clone())
+    })
+    .await;
+    assert_eq!(why, "Small didn't take that.");
+
+    shell.say("crash", Vec::new());
+    wait("work", works).await;
+    shell.prompt().await;
+    // Nobody looks for what a program starts that isn't there any more.
+    #[cfg(target_os = "linux")]
+    {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let before = machine.worked();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let worked = machine.worked() - before;
+        assert!(worked < Duration::from_millis(400), "{worked:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_message_stays_with_the_process_that_it_is_for() {
     let mut machine = Machine::start();
     start_files(&machine.home);

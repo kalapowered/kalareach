@@ -61,6 +61,17 @@ impl Machine {
         self.restart_after(|_| {});
     }
 
+    /// How long its processors have worked for the main process so far.
+    #[cfg(target_os = "linux")]
+    #[allow(dead_code, reason = "only the conversation tests use it")]
+    pub fn worked(&self) -> Duration {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", self.main.id())).unwrap();
+        // Behind the name, which may have spaces in it, in hundredths of a second.
+        let fields: Vec<&str> = stat.rsplit(')').next().unwrap().split_whitespace().collect();
+        let ticks: u64 = fields[11..13].iter().map(|ticks| ticks.parse::<u64>().unwrap()).sum();
+        Duration::from_millis(ticks * 10)
+    }
+
     #[allow(dead_code, reason = "only the account tests use it")]
     pub fn turn_off(&mut self) {
         self.stop();

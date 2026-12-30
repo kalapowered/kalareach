@@ -83,6 +83,10 @@ def works(words):
                 write("stopped by " + repr(os.read(0, 100)))
                 return
         write("waited")
+    elif words == "crash":
+        time.sleep(1)
+        termios.tcsetattr(0, termios.TCSADRAIN, before)
+        os._exit(1)
     elif words == "sleep":
         # As Ctrl+Z does it.
         termios.tcsetattr(0, termios.TCSADRAIN, before)

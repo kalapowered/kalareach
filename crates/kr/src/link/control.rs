@@ -207,8 +207,8 @@ async fn leave(
 /// and its place among those that wait.
 type Typed = (u64, Option<String>, Times, Call, OwnedSemaphorePermit);
 
-/// What is typed happens in the order that the phone sent it. Only Ctrl-C doesn't wait for what is
-/// being typed: a program that reads nothing holds that up for seconds.
+/// What is typed happens in the order that the phone sent it. Only a Stop doesn't wait for what is
+/// under way: a program that reads nothing, or an agent that is busy, holds that up for seconds.
 async fn in_order(
     link: Link,
     caller: Caller,
@@ -241,19 +241,11 @@ async fn in_order(
         tokio::select! {
             Some(_) = typing.join_next() => {}
             next = typed.recv(), if open => match next {
-                Some(next) if stops(&next.3) => drop(typing.spawn(begin(next))),
+                Some(next) if link.inner.hub.stops(&next.3) => drop(typing.spawn(begin(next))),
                 Some(next) => waiting.push_back(next),
                 None => open = false,
             }
         }
-    }
-}
-
-fn stops(call: &Call) -> bool {
-    match call {
-        Call::Press { keys, .. } => keys == &["ctrl+c"],
-        Call::Run { command, .. } => command == "shell/stop" || command == "screen/stop",
-        _ => false,
     }
 }
 

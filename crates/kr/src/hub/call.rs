@@ -2,7 +2,7 @@
 
 //! What a phone or `kr` can ask for. Each call ends here in one match.
 
-use super::session::{Act, Done, Mail};
+use super::session::{Act, Done, Mail, is_ctrl_c};
 use super::{Hub, Times, Who, settings, start};
 use crate::agents::{self, no};
 use crate::really::away;
@@ -203,6 +203,17 @@ fn set(hub: &Hub, to: MachineSettings) -> Got {
 }
 
 impl Hub {
+    /// Whether this stops what runs. Then it waits for nothing that was asked for before it.
+    pub fn stops(&self, call: &Call) -> bool {
+        match call {
+            Call::Press { keys, .. } => keys == &["ctrl+c"],
+            Call::Run { session, front, command, .. } => {
+                is_ctrl_c(command) || self.plugins.stopped_by(session, *front, command).is_some()
+            }
+            _ => false,
+        }
+    }
+
     async fn act(&self, session: &str, front: u64, times: Times, act: Act) -> Got {
         if let Some(got) = self.stop(session, front, times, &act).await {
             return got;
@@ -211,10 +222,15 @@ impl Hub {
     }
 
     /// Stop goes in right here: the session's task may be typing something that a program doesn't
-    /// read, which takes seconds, and the holder gives that up for Ctrl-C. None where the task has
+    /// read, which takes seconds, and the holder gives that up for a Stop. None where the task has
     /// to look at what is in front first.
     async fn stop(&self, session: &str, front: u64, times: Times, act: &Act) -> Option<Got> {
         let in_time = times.by.is_none_or(|by| by > Instant::now());
+        // Its plugin knows how its program is stopped.
+        let plugin = match act {
+            Act::Run { command, .. } => self.plugins.stopped_by(session, front, command),
+            _ => None,
+        };
         let (hold, program) = self.live(session, |live| {
             // The apps have a Stop of their own for these, which the list leaves out.
             let works = live.info.kind == SessionKind::Shell && live.program.is_some();
@@ -227,7 +243,8 @@ impl Hub {
             };
             // An agent reads, so nothing is held up there, and some quit at the second Ctrl-C.
             let agent = live.info.kind == SessionKind::Agent;
-            let there = stops && !agent && in_time && live.info.front == front;
+            let stops = plugin.is_some() || stops && !agent;
+            let there = stops && in_time && live.info.front == front;
             Some((live.hold.clone().filter(|_| there)?, live.program))
         })??;
         // Another program may have come to the front since the task looked.
@@ -242,6 +259,12 @@ impl Hub {
             return None;
         }
         self.update(session, |live| live.restored = false);
+        if let Some(plugin) = plugin {
+            self.typed_on_a_phone(session, None);
+            let (done, got) = oneshot::channel();
+            plugin.stops(times.read, done).await;
+            return Some(got.await.unwrap_or_else(|_| gone()));
+        }
         // Said first, so that nothing that was asked before is typed behind it.
         self.typed_on_a_phone(session, Some(times.read));
         Some(hold.type_in(&[0x03]).await.map_or_else(|_| gone(), |()| Got::Done))

@@ -3,7 +3,7 @@
 //! What persons want from a program, and what became of it. Each wish has one answer, whatever the
 //! module does.
 
-use super::{Follower, lock, talk, typing};
+use super::{Follower, Plugins, lock, talk, typing};
 use crate::agents::{self, no};
 use crate::hub::session::now;
 use crate::hub::{Done, Mail};
@@ -36,6 +36,16 @@ pub struct Person {
     wish: Wish,
     /// It is a Stop, and the instance is at it. A second key could mean something else.
     has: bool,
+}
+
+impl Plugins {
+    /// The instance whose program this button stops, while that is in front.
+    pub fn stopped_by(&self, session: &str, front: u64, button: &str) -> Option<Arc<Follower>> {
+        let plugin = button.strip_suffix("/stop")?;
+        let is_it =
+            |one: &Arc<Follower>| one.module.id == plugin && one.state().front == Some(front);
+        self.of(session).into_iter().find(is_it)
+    }
 }
 
 impl Follower {
