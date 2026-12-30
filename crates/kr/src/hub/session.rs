@@ -1063,13 +1063,17 @@ impl Task {
         }
     }
 
+    /// What is in front has a module that says itself what it does and asks.
     fn is_agent(&self) -> bool {
-        self.over.is_some()
-            && self
-                .program
-                .as_ref()
-                .and_then(agents::apps::known)
-                .is_some_and(|app| app.program.agent)
+        let agent = || {
+            let known = self.program.as_ref().and_then(agents::apps::known);
+            known.is_some_and(|app| app.program.agent)
+        };
+        match &self.over {
+            None => false,
+            Some(Front::Plugin(plugin)) => !plugin.is_plain(),
+            Some(_) => agent(),
+        }
     }
 
     /// `kr open` is in front.

@@ -112,7 +112,11 @@ impl Front {
     /// No module follows what runs here, though it is an agent: the general look at the screen
     /// says when it waits for the person.
     pub fn unfollowed(&self) -> bool {
-        matches!(self, Front::Screen(screen) if screen.is_codex() || screen.is_opencode())
+        match self {
+            Front::Screen(screen) => screen.is_codex() || screen.is_opencode(),
+            Front::Plugin(plugin) => plugin.unfollowed(),
+            _ => false,
+        }
     }
 
     /// Tells the shell whether an agent is in front of it, before the output that says.

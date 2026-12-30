@@ -62,8 +62,13 @@ impl InFront {
         &self.follower
     }
 
+    /// An agent whose module leaves everything to the host.
+    pub fn unfollowed(&self) -> bool {
+        self.follower.module.is_agent() && self.is_plain()
+    }
+
     /// The host shows the screen, as it does for any program.
-    fn is_plain(&self) -> bool {
+    pub fn is_plain(&self) -> bool {
         let state = self.follower.state();
         match &state.show.screen {
             _ if state.down => true,
@@ -164,8 +169,8 @@ impl InFront {
             let state = self.follower.state();
             state.down && state.hears
         };
-        if self.is_plain() && self.follower.module.is_agent() && !comes_back() {
-            let _ = done.send(self.unfollowed());
+        if self.unfollowed() && !comes_back() {
+            let _ = done.send(self.not_followed());
             return;
         }
         let files = files.iter().map(|path| talk::file_ref(crate::link::file_ref(path))).collect();
@@ -173,7 +178,7 @@ impl InFront {
         self.follower.wish(wish, read(cx), done);
     }
 
-    fn unfollowed(&self) -> Got {
+    fn not_followed(&self) -> Got {
         let name = self.follower.module.name();
         agents::no(Why::NotNow, &format!("KalaReach can't follow this {name}. Use the terminal."))
     }
@@ -243,7 +248,7 @@ impl InFront {
             Wish::Run { button, value } => {
                 return self.plain.run(cx, &own(&button), value.as_deref(), done).await;
             }
-            Wish::Say { .. } if agent => self.unfollowed(),
+            Wish::Say { .. } if agent => self.not_followed(),
             Wish::Say { text, files, now } => {
                 let files: Vec<String> = files.into_iter().map(|file| file.path).collect();
                 let when = if now { When::Now } else { When::Queue };
