@@ -752,6 +752,28 @@ def early_words(r):
     quit(r)
 
 
+def picks_first(r):
+    """A model and plan mode that a phone picks before the first message are what that gets."""
+    run("opencode")
+    now = lambda name: r.button(f"opencode/{name}")["does"].get("now")
+    wait("the models", lambda: r.session()["app"] == "opencode" and r.button("opencode/model"), 60)
+    assert (now("model"), now("agent")) == (None, None)
+    choices = r.button("opencode/model")["does"]["choices"]
+    # Of the same provider, which is the one that can answer here.
+    ours = lambda known: known.startswith(args.model.split("/")[0] + "/") and known != args.model
+    other = next(c["id"] for c in choices if ours(c["id"]) and c["id"].endswith("free"))
+    for name, value in [("model", other), ("agent", "plan")]:
+        r.press(f"opencode/{name}", value)
+        wait(f"{value} to be picked", lambda: now(name) == value, 5)
+    before = len(r.items())
+    r.say("Reply with exactly one word: DAMSON")
+    r.wrote("DAMSON", before)
+    r.idle()
+    # By now these are OpenCode's own words.
+    assert (now("model"), now("agent")) == (other, "plan")
+    quit(r)
+
+
 def plain(r):
     """A command that doesn't open the screen runs as it is."""
     run("opencode --version")
@@ -898,7 +920,8 @@ def computer_restarts(r):
 STEPS = [
     talk, thinks, told, phone_allows, phone_denies, desk_allows, desk_shell, question, own_words, files, made,
     queue, queue_while_asked, stop, held, interrupt_compact, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
-    server_goes_on, left_from_phone, started_from_phone, killed, long_one, early_words, computer_restarts,
+    server_goes_on, left_from_phone, started_from_phone, killed, long_one, early_words, picks_first,
+    computer_restarts,
 ]
 
 
