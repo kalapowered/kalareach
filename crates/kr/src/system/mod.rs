@@ -138,7 +138,11 @@ pub fn elsewhere(path: &std::path::Path) -> bool {
             Some(Component::Prefix(start)) => {
                 !matches!(start.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
             }
-            _ => path.as_os_str().to_string_lossy().starts_with(r"\??\"),
+            // Windows takes `\\server\\share` for the same as `\\server\share`, Rust for no share.
+            _ => {
+                let name = path.as_os_str().to_string_lossy().replace('/', r"\");
+                name.starts_with(r"\\") || name.starts_with(r"\??\")
+            }
         }
     }
     #[cfg(not(windows))]

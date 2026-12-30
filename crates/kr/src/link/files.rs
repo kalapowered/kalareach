@@ -5,6 +5,7 @@
 use super::Link;
 use super::phones::Caller;
 use super::stream::failure;
+use crate::really::away;
 use crate::{paths, system};
 use kr_net::iroh::endpoint::{RecvStream, SendStream};
 use kr_net::send;
@@ -358,7 +359,7 @@ fn open(path: &str) -> Result<(File, FileRef), Failure> {
 /// How a phone sees a file of this computer. A file that is gone has no size.
 pub fn file_ref(path: &str) -> FileRef {
     let name = Path::new(path).file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let found = (!system::elsewhere(Path::new(path))).then(|| std::fs::metadata(path));
+    let found = (!away(Path::new(path))).then(|| std::fs::metadata(path));
     let size = found.and_then(Result::ok).map_or(0, |found| found.len());
     FileRef { mime: mime(&name).into(), path: path.to_owned(), name, size }
 }

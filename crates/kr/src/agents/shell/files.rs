@@ -3,6 +3,7 @@
 //! Files that a program points at or prints: a picture in the terminal, a link to a document.
 
 use crate::hub::Cx;
+use crate::really::away;
 use crate::term::Gift;
 use crate::{link, system};
 use kr_wire::What;
@@ -47,8 +48,10 @@ impl Files {
         let (cx, shown) = (cx.clone(), self.shown.clone());
         tokio::spawn(async move {
             // A disk on a server may not answer, and macOS may ask the person first.
-            let look =
-                move || path.is_file().then(|| (link::file_ref(&path.to_string_lossy()), path));
+            let look = move || {
+                (!away(&path) && path.is_file())
+                    .then(|| (link::file_ref(&path.to_string_lossy()), path))
+            };
             let Some(Some((file, path))) = system::aside(look).await else { return };
             {
                 let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);

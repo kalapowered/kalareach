@@ -3,7 +3,7 @@
 //! Changes to files that an agent asks about: what they add and remove, and whether a person has to
 //! have seen all of one before they allow it.
 
-use crate::really::{UNCHECKED, leads, really};
+use crate::really::{UNCHECKED, away, leads, really};
 use crate::system;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -172,10 +172,14 @@ fn soon<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<
     made.recv_timeout(LOOK).ok()
 }
 
-/// How long a file is and when it was written last, or nothing where none is.
+/// How long a file is and when it was written last, or nothing where none is and for one on
+/// another computer, which isn't asked.
 pub fn stands(path: &str) -> Option<(u64, SystemTime)> {
     let path = PathBuf::from(path);
     soon(move || {
+        if away(&path) {
+            return None;
+        }
         let about = std::fs::metadata(path).ok()?;
         Some((about.len(), about.modified().ok()?))
     })?

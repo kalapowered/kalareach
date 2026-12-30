@@ -75,6 +75,12 @@ pub fn really(path: &str, folder: &str, home: &Path) -> Option<String> {
     Some(said).filter(|said| !said.is_empty())
 }
 
+/// Whether a look at a file asks another computer, by its name or by a link on its way, which a
+/// project can bring with it. Only Windows says who the person is to whoever it asks.
+pub fn away(path: &Path) -> bool {
+    cfg!(windows) && (system::elsewhere(path) || leads(path).is_none())
+}
+
 fn text(path: &Path) -> String {
     path.display().to_string()
 }
@@ -112,7 +118,11 @@ pub(crate) fn leads(path: &Path) -> Option<PathBuf> {
                 if links > MOST {
                     return None;
                 }
-                for part in parts(&std::fs::read_link(&next).ok()?).into_iter().rev() {
+                let to = std::fs::read_link(&next).ok()?;
+                if system::elsewhere(&to) {
+                    return None;
+                }
+                for part in parts(&to).into_iter().rev() {
                     rest.push_front(part);
                 }
             }
@@ -278,5 +288,47 @@ mod windows_tests {
         // Said from the name alone: no such computer is ever asked for.
         let said = really(r"\\kr-nothing\s\a", "", Path::new(r"C:\Users\x"));
         assert_eq!(said.unwrap(), ", which is on another computer");
+    }
+
+    /// Windows opens the same file by each of these, where this computer shares its own disk.
+    #[test]
+    fn every_way_to_name_another_computer_is_known() {
+        let path = std::env::temp_dir().join(format!("kr-away-{}", std::process::id()));
+        std::fs::write(&path, "abc").unwrap();
+        assert!(!away(&path) && !away(&path.canonicalize().unwrap()));
+        let shared = path.display().to_string().replacen(':', "$", 1);
+        let shares = std::fs::metadata(format!(r"\\localhost\{shared}")).is_ok();
+        for start in [
+            r"\\localhost\",
+            r"\\localhost\\",
+            r"\\localhost\\\",
+            "//localhost/",
+            "//localhost//",
+            r"/\localhost\",
+            r"\\localhost/",
+            r"\\?\UNC\localhost\",
+            "//?/UNC/localhost/",
+            r"\\.\UNC\localhost\",
+            r"\\.\GLOBALROOT\??\UNC\localhost\",
+            r"\??\UNC\localhost\",
+            r"\??\\UNC\localhost\",
+        ] {
+            let name = format!("{start}{shared}");
+            assert_eq!(std::fs::metadata(&name).is_ok(), shares, "{name}");
+            assert!(away(Path::new(&name)), "{name}");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A link in a project can lead there too.
+    #[test]
+    fn a_link_to_another_computer_is_not_followed() {
+        let link = std::env::temp_dir().join(format!("kr-away-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        // Not everybody may make one.
+        if std::os::windows::fs::symlink_file(r"\\localhost\C$\Windows\win.ini", &link).is_ok() {
+            assert!(away(&link));
+            let _ = std::fs::remove_file(&link);
+        }
     }
 }

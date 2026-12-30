@@ -2,6 +2,7 @@
 
 //! Codex's items as items of a conversation.
 
+use crate::really::away;
 use kr_wire::{FileRef, RunState, What};
 use serde_json::Value;
 use std::path::Path;
@@ -349,7 +350,8 @@ pub fn file(path: &str) -> FileRef {
         "txt" | "rs" | "ts" | "tsx" | "js" | "py" | "go" | "json" | "toml" => "text/plain",
         _ => "",
     };
-    let size = local.metadata().map_or(0, |found| found.len());
+    let found = (!away(local)).then(|| local.metadata());
+    let size = found.and_then(Result::ok).map_or(0, |found| found.len());
     FileRef { path: path.to_owned(), name: name.into_owned(), size, mime: mime.into() }
 }
 

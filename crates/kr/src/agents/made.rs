@@ -5,6 +5,7 @@
 //! computer.
 
 use crate::hub::Cx;
+use crate::really::away;
 use crate::system;
 use crate::{link, paths};
 use kr_wire::What;
@@ -181,9 +182,10 @@ fn extension(path: &Path) -> Option<&'static str> {
     WANTED.iter().find(|wanted| **wanted == ending).copied()
 }
 
-/// The same file has one name here, however it was written.
+/// The same file has one name here, however it was written. One on another computer isn't asked.
 fn real(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+    let real = (!away(path)).then(|| std::fs::canonicalize(path));
+    real.and_then(Result::ok).unwrap_or_else(|| path.to_owned())
 }
 
 /// Whether the file holds a key, going by its name or by what it begins with.
@@ -203,7 +205,7 @@ fn secret(path: &Path) -> bool {
 fn fresh(path: &Path, turn: &Turn, said: bool) -> bool {
     let hidden = |part: &std::ffi::OsStr| part.to_string_lossy().starts_with('.');
     let wanted = extension(path).is_some();
-    if !(wanted || said) || path.file_name().is_none_or(hidden) || system::elsewhere(path) {
+    if !(wanted || said) || path.file_name().is_none_or(hidden) || away(path) {
         return false;
     }
     // Only what lies below the folder: the folder itself may be in one of these.

@@ -3,6 +3,7 @@
 //! Which models and commands this Claude Code has: what it answers a program that drives it, with
 //! no call to a model. The person's own commands and skills are in it.
 
+use crate::really::away;
 use crate::system::Program;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -85,11 +86,12 @@ pub async fn fetch(program: Program, folder: &Path, config: &Path) -> Option<Cat
 }
 
 /// Whether this is a command that somebody wrote: it is a file in a `commands` folder. Claude
-/// Code's list doesn't say which of them are skills.
+/// Code's list doesn't say which of them are skills. A project names its own, and so may name one
+/// as if it were on another computer.
 fn written(name: &str, folder: &Path, config: &Path) -> bool {
     let file = format!("{}.md", name.replace(':', "/"));
-    let mut places = folder.ancestors().map(|above| above.join(".claude")).chain([config.into()]);
-    places.any(|place| place.join("commands").join(&file).is_file())
+    let places = folder.ancestors().map(|above| above.join(".claude")).chain([config.into()]);
+    places.map(|place| place.join("commands").join(&file)).any(|at| !away(&at) && at.is_file())
 }
 
 /// Takes the lists out of the answer. The rest of it is about the account, and stays there.
