@@ -45,12 +45,18 @@ fn read(path: &Path, args: &[String]) -> (String, usize) {
     // An interpreter's name says nothing about the program that it runs. A shell keeps its own.
     let rest = args.get(1..).unwrap_or_default();
     let script = |name| plugins::script_of(name, rest).filter(|_| !plugins::is_shell(name));
+    let named = script(first);
+    let says = named.is_none().then_some(first);
     if let Some(plugins::Script { plugin, at: Some(at), goes_on: false }) =
-        script(first).or_else(|| script(exe))
+        named.or_else(|| script(exe))
     {
         let script = base(&rest[at]);
         if let Some(known) = package(&rest[at], script) {
             return (known, at + 2);
+        }
+        // `exec -a "$0" python3.14 .../main.py`: the one that started it says what it is.
+        if let Some(name) = says.filter(|name| plugins::for_command(name).is_some()) {
+            return (name.to_owned(), at + 2);
         }
         let endings = plugin.program.scripts.iter().flat_map(|scripts| &scripts.endings);
         let stem = endings.into_iter().find_map(|end| script.strip_suffix(end.as_str()));
@@ -103,6 +109,8 @@ mod tests {
             ("/u/.local/share/claude/versions/2.1.0", &["claude"], "claude"),
             ("/u/.local/share/claude/versions/2.1.0", &["/u/.local/bin/sr-claude"], "claude"),
             ("/usr/bin/python3", &["python3", "-m", "aider"], "aider"),
+            ("/usr/bin/python3.14", &["/x/bin/aider", "/x/main.py"], "aider"),
+            ("/usr/bin/python3.12", &["/usr/bin/python3.12", "/x/bin/aider"], "aider"),
             ("/u/.kalareach/bin/kr", &["kr", "opencode", "mini"], "opencode"),
             ("/u/.kalareach/bin/kr", &["opencode"], "opencode"),
             ("/usr/bin/python3", &["python3", "-c", "import time"], "python3"),
