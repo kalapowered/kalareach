@@ -779,7 +779,7 @@ impl Follow {
         // A conversation that is opened anew is read back until there is enough to scroll
         // through: pictures and large results make a few entries of many bytes.
         let mut back = TAIL;
-        let (entries, end) = loop {
+        let (mut entries, end) = loop {
             let start = lines::start_of(&path, length.saturating_sub(back));
             let (entries, end) = self.read_from(&path, start, shown);
             if shown > 0 || start == 0 || back >= FURTHEST || entries.len() >= HISTORY {
