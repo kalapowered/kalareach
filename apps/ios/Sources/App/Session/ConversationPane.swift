@@ -328,7 +328,6 @@ private struct ItemList: View {
                 if all.count > drawn || store.older {
                     QuietLine(text: "Earlier messages", busy: loadingOlder)
                         .frame(maxWidth: .infinity)
-                        .onScrollVisibilityChange { seen in if seen { loadOlder() } }
                 }
                 ForEach(rows, id: \.item.id) { row in
                     ItemView(item: row.item, store: store, session: session, asked: row.asked)
@@ -384,6 +383,9 @@ private struct ItemList: View {
             if !hand.scrolling, new.below < -1 && new.contentOffset.y > 1 || following && resized && new.below > 1 {
                 toEnd(animated: false)
             }
+            // Within a screen of the first row that is drawn, what came before it comes in. This is
+            // asked on every move: that the line about it came into view is only told once.
+            if new.visibleRect.minY < new.containerSize.height, rows.count > drawn || store.older { loadOlder() }
             reached(new.below)
             // The commands fold away only well above the end, because folding changes this distance,
             // and only under the hand, so that they don't go by themselves.
@@ -512,7 +514,7 @@ private struct ItemList: View {
 
     /// Draws more of what is here, and asks the computer for more once all of it is drawn.
     private func loadOlder() {
-        guard !loadingOlder else { return }
+        guard !loadingOlder, !revealing else { return }
         loadingOlder = true
         revealing = true
         let ask = rows.count <= drawn
