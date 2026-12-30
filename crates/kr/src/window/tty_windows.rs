@@ -7,6 +7,7 @@ use kr_hold::windows::sys;
 use kr_wire::TermSize;
 use std::io;
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{
     CONSOLE_SCREEN_BUFFER_INFO, CTRL_BREAK_EVENT, CTRL_C_EVENT, DISABLE_NEWLINE_AUTO_RETURN,
@@ -22,6 +23,8 @@ use windows_sys::Win32::System::Threading::WaitForSingleObject;
 const UTF8: u32 = 65001;
 /// A window can change size without the console saying so, so the size is looked at this often.
 const LOOK: u32 = 250;
+/// How long the rest of an answer is waited for.
+const REST: Duration = Duration::from_millis(30);
 const ALT: u16 = 0x12;
 
 fn handle(which: STD_HANDLE) -> HANDLE {
@@ -223,17 +226,33 @@ impl Events {
                 self.typed.drain(..length);
                 return Event::Typed(length);
             }
-            // SAFETY: the handle of this process's console.
-            if unsafe { WaitForSingleObject(handle(STD_INPUT_HANDLE), LOOK) } == WAIT_OBJECT_0
-                && !self.read()
-            {
+            if more(LOOK) && !self.read() {
                 return Event::Gone;
             }
         }
     }
 
-    /// Takes what the console has. False if there is no console any more.
+    /// Takes what the console has, with all of an answer of the terminal's. False if there is no
+    /// console any more.
     fn read(&mut self) -> bool {
+        if !self.take() {
+            return false;
+        }
+        // Counted from the first piece: each report of a moving mouse is spelled out like an
+        // answer, and would be waited for as long as the mouse moves.
+        let until = Instant::now() + REST;
+        while unfinished(&self.typed)
+            && more(until.saturating_duration_since(Instant::now()).as_millis() as u32)
+        {
+            if !self.take() {
+                return false;
+            }
+        }
+        spell_back(&mut self.typed);
+        true
+    }
+
+    fn take(&mut self) -> bool {
         // SAFETY: plain data, and all zeroes is a record of nothing.
         let mut records: Vec<INPUT_RECORD> = vec![unsafe { std::mem::zeroed() }; 4096];
         let mut count = 0;
@@ -276,9 +295,27 @@ impl Events {
             let unit = unit.unwrap_or(char::REPLACEMENT_CHARACTER);
             self.typed.extend_from_slice(unit.encode_utf8(&mut bytes).as_bytes());
         }
-        spell_back(&mut self.typed);
         true
     }
+}
+
+/// Whether the console has something to read, waited for this long.
+fn more(milliseconds: u32) -> bool {
+    // SAFETY: the handle of this process's console.
+    unsafe { WaitForSingleObject(handle(STD_INPUT_HANDLE), milliseconds) == WAIT_OBJECT_0 }
+}
+
+/// How a key that no keyboard has begins, spelled out.
+const NO_KEY: &[u8] = b"\x1b[0;0;";
+
+/// The keys of one answer of the terminal's can arrive in more than one piece, and half of it
+/// would be typed at the prompt. So while what came ends in such a key, or in part of one, the
+/// rest is waited for.
+fn unfinished(typed: &[u8]) -> bool {
+    let Some(last) = typed.iter().rposition(|&byte| byte == 0x1b) else { return false };
+    let tail = &typed[last..];
+    NO_KEY.starts_with(tail)
+        || tail.starts_with(NO_KEY) && (tail.ends_with(b"_") || !tail.contains(&b'_'))
 }
 
 /// What the terminal answers to a question, such as where the cursor is, can come here as keys
@@ -286,7 +323,6 @@ impl Events {
 /// because the session asked for its keys in full. The session's console knows an answer only by
 /// its own bytes and would type such keys at the prompt, so they are turned back into those.
 fn spell_back(typed: &mut Vec<u8>) {
-    const NO_KEY: &[u8] = b"\x1b[0;0;";
     if !typed.windows(NO_KEY.len()).any(|part| part == NO_KEY) {
         return;
     }
@@ -331,7 +367,7 @@ pub fn leave_now(code: i32) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::spell_back;
+    use super::{spell_back, unfinished};
 
     #[test]
     fn an_answer_spelled_out_as_keys_is_its_own_bytes_again() {
@@ -341,6 +377,10 @@ mod tests {
                 .flat_map(|c| [1, 0].map(|down| format!("\x1b[0;0;{};{down};0;1_", u32::from(c))))
                 .collect()
         };
+        // More is waited for after a part of the answer, and not after a key that a keyboard has.
+        assert!(unfinished(keys("\x1b[12;").as_bytes()));
+        assert!(unfinished(b"a\x1b[0;") && unfinished(b"\x1b[0;0;91;1"));
+        assert!(!unfinished(b"\x1b[65;30;97;1;0;1_") && !unfinished(b"a"));
         let mut typed = format!("a{}\x1b[65;30;97;1;0;1_", keys("\x1b[12;1R")).into_bytes();
         spell_back(&mut typed);
         assert_eq!(typed, b"a\x1b[12;1R\x1b[65;30;97;1;0;1_");
