@@ -806,7 +806,7 @@ def update(r):
     shutil.copy2(args.kr, new)
     os.replace(new, kr)
     r.main.start()
-    wait("Codex again", lambda: r.session() and r.button("codex/new"), 60)
+    wait("Codex again", lambda: r.session() and r.button("codex/model"), 60)
     r.press("codex/stop")
     held = wait("it to be held", lambda: r.find("said", lambda i: waits(i) and i.get("held")), 20)
     r.idle()

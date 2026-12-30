@@ -101,11 +101,14 @@ pub async fn attach(hub: &Arc<Hub>, id: &str) -> bool {
     hub.session(id).is_some() || take_in(hub, id).await
 }
 
-/// The process whose module a version from before plugins kept.
+/// The process that a version from before plugins had in front. A module that had nothing to keep
+/// left no name either, and then the process says which program it is.
 fn was_in_front(left: &stash::Resumed) -> Option<Owner> {
-    let (name, _) = left.over.as_ref()?;
+    let running = system::process(left.program);
+    let kept = left.over.as_ref().map(|(name, _)| name);
+    let name = kept.or(running.as_ref().map(|program| &program.name))?;
     let plugin = plugins::for_command(name)?.id.clone();
-    let still = system::process(left.program).is_some_and(|program| program.name == *name);
+    let still = running.as_ref().is_some_and(|program| program.name == *name);
     let started = kr_hold::started(left.program).filter(|_| still).unwrap_or_default();
     Some(Owner { plugin, pid: left.program, started })
 }
