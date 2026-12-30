@@ -47,7 +47,7 @@ impl Output {
         Output { raw: Vec::new(), trimmed: false, cols, drawing: false }
     }
 
-    fn add(&mut self, bytes: &[u8]) {
+    pub fn add(&mut self, bytes: &[u8]) {
         self.raw.extend_from_slice(bytes);
         // Dropped in larger pieces, so that a flood doesn't move it all every time.
         if self.raw.len() > KEEP + KEEP / 4 {

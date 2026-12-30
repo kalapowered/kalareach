@@ -7,7 +7,7 @@ use crate::agents::codex::menus;
 use crate::agents::terminal_card::{Offer, TerminalCard};
 use crate::hub::Cx;
 use crate::system;
-use crate::term::{Seen, View, asked};
+use crate::term::{Asked, Seen, View, asked};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -15,6 +15,9 @@ use tokio::time::Instant;
 const STILL: Duration = Duration::from_millis(1200);
 /// Longer where only a ":" says so: a line of a log or a script stops like that for a moment too.
 const UNSURE: Duration = Duration::from_secs(5);
+/// A line that a shell has taken neither as a command nor back to its prompt for this long waits for
+/// more of it.
+const UNRUN: Duration = Duration::from_millis(2500);
 /// While the card is up, how soon the screen is looked at after new output.
 const AGAIN: Duration = Duration::from_millis(300);
 
@@ -57,6 +60,8 @@ pub struct Front<'a> {
     /// A Codex that nothing of ours follows: only its menus are cards, as its screen holds lines
     /// that read like questions while it asks nothing.
     pub codex: bool,
+    /// Since when a line typed at the shell's prompt hasn't run.
+    pub unrun: Option<Instant>,
 }
 
 impl Waits {
@@ -126,7 +131,14 @@ impl Waits {
             return;
         }
         let (row, column) = view.cursor();
-        let found = front.as_ref().and_then(|front| {
+        let unrun = front.as_ref().and_then(|front| front.unrun);
+        if let Some(since) = unrun
+            && since.elapsed() < UNRUN
+        {
+            self.look = Some(since + UNRUN);
+            return;
+        }
+        let found = front.as_ref().filter(|_| unrun.is_none()).and_then(|front| {
             asked(&Seen {
                 rows: &rows,
                 wraps: &view.wraps(),
@@ -138,6 +150,7 @@ impl Waits {
                 modes: system::modes(front.tty),
             })
         });
+        let found = unrun.map(|_| waits_for_more(row.into())).or(found);
         // A line above the cursor that a key was typed at, with nothing printed since, is a line
         // that somebody has answered.
         let found = found
@@ -177,4 +190,11 @@ impl Waits {
         self.card.look(cx, &rows, (view.app_cursor(), pid), name, text.as_deref(), false);
         self.carded |= self.card.up();
     }
+}
+
+/// The card for a line that the shell hasn't run.
+fn waits_for_more(from: usize) -> Asked {
+    let text = "Not run yet: the shell waits for more".to_owned();
+    let keys = vec!["enter".to_owned(), "ctrl+c".to_owned()];
+    Asked { text, keys, from, ..Asked::default() }
 }

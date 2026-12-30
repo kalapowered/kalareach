@@ -688,7 +688,10 @@ impl Task {
                     Some(News::Size(size)) => self.resized(size),
                     Some(News::Desk(desk)) => self.at_the_desk(desk),
                     // What a phone typed by its keyboard.
-                    Some(News::Typed(_)) => self.waits.overtaken(),
+                    Some(News::Typed(_)) => {
+                        self.shell.taken_over();
+                        self.waits.overtaken();
+                    }
                     Some(News::Ended) => break self.cx.hub.ended(&self.cx.session),
                     // The holder is gone without a word, for example because the computer stops.
                     None => break self.cx.hub.lost(&self.cx.session),
@@ -991,6 +994,7 @@ impl Task {
         self.desk = desk;
         if typed {
             self.answered_here();
+            self.shell.taken_over();
             self.waits.overtaken();
         }
         // A window that was asked for and came after the session had started is that window all
@@ -1100,7 +1104,11 @@ impl Task {
     fn look_for_ask(&mut self, answer: bool) {
         // Without marks, a program in front is all that we know of work going on. An agent's own
         // module says what it asks, and the password line what is not to be shown.
-        let runs = if self.marked { self.command.is_some() } else { self.program.is_some() };
+        let unrun = self.shell.unrun().filter(|_| self.command.is_none() && self.over.is_none());
+        let runs = match self.marked {
+            true => self.command.is_some() || unrun.is_some(),
+            false => self.program.is_some(),
+        };
         let unfollowed = self.over.as_ref().is_some_and(Front::unfollowed);
         let codex = matches!(&self.over, Some(Front::Screen(screen)) if screen.is_codex());
         let may = runs
@@ -1111,7 +1119,7 @@ impl Task {
             Some(program) => (program.pid, program.name.as_str()),
             None => (self.shell_pid, shell.as_str()),
         };
-        let front = may.then(|| waits::Front { pid, name, tty: &self.tty, codex });
+        let front = may.then(|| waits::Front { pid, name, tty: &self.tty, codex, unrun });
         self.waits.look(&self.cx, &self.view, front, answer);
         self.shell.waits(&self.cx, self.waits.up(), self.over.is_none());
     }

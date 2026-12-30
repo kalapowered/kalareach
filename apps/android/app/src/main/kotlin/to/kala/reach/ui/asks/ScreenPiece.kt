@@ -77,7 +77,7 @@ private val ARROWS = listOf(
     Triple("left", Icons.AutoMirrored.Rounded.ArrowBack, R.string.left),
     Triple("right", Icons.AutoMirrored.Rounded.ArrowForward, R.string.right),
 )
-private val ENDS = mapOf("tab" to "Tab", "space" to "Space", "esc" to "Esc", "enter" to "Enter")
+private val ENDS = mapOf("tab" to "Tab", "space" to "Space", "esc" to "Esc", "ctrl+c" to "Stop", "enter" to "Enter")
 
 /** What the headline says for a numbered menu with words of its own, or null. */
 internal fun menuHeadline(what: AskWhat): String? = (what as? AskWhat.InTerminal)

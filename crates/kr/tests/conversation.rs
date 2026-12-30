@@ -1507,6 +1507,34 @@ async fn a_question_in_the_line_is_put_in_front_of_the_person() {
     let done = shell.done("python3 quiet.py").await;
     assert!(done.output.contains("got 79."), "{}", done.output);
     shell.over("python3 quiet.py").await;
+
+    // A line that the shell doesn't run, as with a quote left open: the card says so, and what is
+    // said next is the rest of it.
+    shell.say("echo \"on", Vec::new());
+    let card = shell.carded("Not run yet: the shell waits for more").await;
+    assert_eq!(card.keys, ["enter", "ctrl+c"]);
+    shell.say("ce\"", Vec::new());
+    let done = shell.done("echo \"on\nce\"").await;
+    let printed: Vec<&str> = done.output.split_whitespace().collect();
+    assert_eq!(printed, ["on", "ce"], "{}", done.output);
+    shell.over("echo \"on").await;
+    // Or the line is given up, and the next one stands alone.
+    shell.say("echo 'half", Vec::new());
+    let card = shell.carded("Not run yet: the shell waits for more").await;
+    shell.tap(&card, "ctrl+c").await;
+    wait("no card", || shell.card().is_none().then_some(())).await;
+    shell.say("echo whole", Vec::new());
+    let done = shell.done("echo whole").await;
+    assert_eq!(done.output.trim(), "whole");
+    // A line that the shell can't read runs nothing, and what the shell said is shown.
+    shell.say("echo )(", Vec::new());
+    wait("why it wasn't run", || {
+        let told = shell.items().into_iter().any(|item| {
+            matches!(item.what, What::Note { text, bad: true } if text.starts_with("Not run: "))
+        });
+        told.then_some(())
+    })
+    .await;
 }
 
 /// A list that the shell's line opens, as fzf on Ctrl+R, runs in the shell's own group. The phone

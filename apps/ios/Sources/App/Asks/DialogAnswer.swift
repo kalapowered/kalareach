@@ -308,7 +308,7 @@ struct DialogAnswer: View {
 
     /// Digits, then y and n, the arrows, and the keys that answer last.
     private static func place(_ key: String) -> Int {
-        let order = ["y", "n", "up", "down", "left", "right", "tab", "space", "esc", "enter"]
+        let order = ["y", "n", "up", "down", "left", "right", "tab", "space", "esc", "ctrl+c", "enter"]
         if let number = Int(key) { return number }
         return order.firstIndex(of: key).map { 100 + $0 } ?? 99
     }
@@ -323,6 +323,7 @@ struct DialogAnswer: View {
         case "esc": ("Esc", "Escape")
         case "tab": ("Tab", "Tab")
         case "space": ("Space", "Space")
+        case "ctrl+c": ("Stop", "Stop")
         default: (key, key)
         }
     }

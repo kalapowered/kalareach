@@ -38,6 +38,7 @@ use crate::hub::{Cx, Done, Hook};
 use crate::system::{self, Program};
 use crate::term::{Marked, View};
 use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
+use tokio::time::Instant;
 
 /// The module for the program in front of one session.
 ///
@@ -109,6 +110,19 @@ impl Front {
     }
 
     /// The running command has asked something in the line, or no longer does.
+    pub fn unrun(&self) -> Option<Instant> {
+        match self {
+            Front::Shell(shell) => shell.unrun(),
+            _ => None,
+        }
+    }
+
+    pub fn taken_over(&mut self) {
+        if let Front::Shell(shell) = self {
+            shell.taken_over();
+        }
+    }
+
     pub fn waits(&mut self, cx: &Cx, waits: bool, alone: bool) {
         if let Front::Shell(shell) = self {
             shell.waits(cx, waits, alone);

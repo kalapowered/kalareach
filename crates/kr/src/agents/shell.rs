@@ -18,7 +18,7 @@ use crate::shell::SET_ASIDE;
 use crate::system;
 use crate::term::{Mark, Marked, View, key_bytes};
 use data_encoding::BASE64;
-use kr_wire::{Got, PaletteCommand, SessionKind, When, Why};
+use kr_wire::{Got, PaletteCommand, SessionKind, What, When, Why};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -53,6 +53,9 @@ pub struct Shell {
     /// From the last output: what typing has to look like.
     paste: bool,
     app_cursor: bool,
+    unrun: Option<Unrun>,
+    /// The shell has drawn a prompt since the last command.
+    at_prompt: bool,
     /// The program reads what the person types by itself, or the shell has no marks, so the screen
     /// shows.
     live: Option<screen::text::Sender>,
@@ -98,6 +101,23 @@ struct Saved {
     #[serde(default)]
     interactive: bool,
     raw: String,
+}
+
+/// What zsh or bash said about a line that it didn't run, as in "bash: syntax error near unexpected
+/// token `)'". A login shell signs with a "-" before its name.
+fn refusal(said: &str, shell: &str) -> Option<String> {
+    let says = format!("{shell}: ");
+    let why = said.lines().rev().find_map(|row| row.trim_start_matches('-').strip_prefix(&says))?;
+    Some(why.trim().to_owned()).filter(|why| !why.is_empty())
+}
+
+/// A line that a phone typed at the prompt and that hasn't run.
+struct Unrun {
+    since: Instant,
+    /// It was typed before the prompt was drawn, which is then no answer to it.
+    early: bool,
+    /// What the shell has printed since.
+    said: run::Output,
 }
 
 /// What says which start files a shell reads, and so which aliases it knows.
@@ -160,6 +180,7 @@ impl Shell {
             let before = &bytes[next..place(marked.from).max(next)];
             match &marked.mark {
                 Mark::Started { line } => {
+                    (self.unrun, self.at_prompt) = (None, false);
                     self.add(cx, before, cols);
                     self.end(cx, None);
                     self.begin(cx, marked.at, line.as_deref(), cols);
@@ -171,6 +192,7 @@ impl Shell {
                     }
                 }
                 Mark::Ended { exit } => {
+                    (self.unrun, self.at_prompt) = (None, false);
                     self.add(cx, before, cols);
                     self.marked = true;
                     self.end(cx, *exit);
@@ -179,6 +201,27 @@ impl Shell {
                 }
                 Mark::Prompt => {
                     self.add(cx, before, cols);
+                    self.at_prompt = true;
+                    match &mut self.unrun {
+                        // The shell reads that line only now, at the prompt it has just drawn.
+                        Some(line) if line.early => {
+                            (line.early, line.since) = (false, Instant::now());
+                            line.said.raw.clear();
+                        }
+                        // A line that the shell couldn't read runs nothing, so there is no item of
+                        // it. What the shell said about it is all there is to show.
+                        _ => {
+                            if let Some(line) = self.unrun.take()
+                                && let Some(why) = refusal(&line.said.text(), &self.name)
+                            {
+                                let text = format!("Not run: {why}");
+                                cx.put(
+                                    format!("refused-{}", marked.from),
+                                    What::Note { text, bad: true },
+                                );
+                            }
+                        }
+                    }
                     self.marked = true;
                     self.end(cx, None);
                     cx.commands(self.palette(cx));
@@ -301,6 +344,18 @@ impl Shell {
         }
     }
 
+    /// Since when a line that a phone typed at the prompt has neither started a command nor brought
+    /// a new prompt: the shell waits for the rest of it, as after an open quote or a "\" at its end,
+    /// or shows what it made of a "!!" before it runs that.
+    pub fn unrun(&self) -> Option<Instant> {
+        self.unrun.as_ref().filter(|line| !line.early).map(|line| line.since)
+    }
+
+    /// Somebody else types at the prompt now, and what stands there is theirs.
+    pub fn taken_over(&mut self) {
+        self.unrun = None;
+    }
+
     /// From here on a shell without a mark says so on its screen.
     pub fn overdue(&mut self) {
         self.overdue = true;
@@ -334,7 +389,10 @@ impl Shell {
         says
     }
 
-    fn add(&self, cx: &Cx, bytes: &[u8], cols: u16) {
+    fn add(&mut self, cx: &Cx, bytes: &[u8], cols: u16) {
+        if let Some(line) = &mut self.unrun {
+            line.said.add(bytes);
+        }
         if let Some(run) = &self.run
             && !bytes.is_empty()
         {
@@ -448,7 +506,14 @@ impl Shell {
         }
         let mut bytes = Vec::new();
         if self.run.is_none() && self.marked {
-            bytes.extend_from_slice(SET_ASIDE);
+            // What is said after a line that waits for more is the rest of it.
+            if self.unrun.is_none() {
+                bytes.extend_from_slice(SET_ASIDE);
+            }
+            let early = !self.at_prompt;
+            // Wide enough that nothing the shell says about a line is broken in two.
+            let said = || run::Output::new(200);
+            self.unrun.get_or_insert_with(|| Unrun { since: Instant::now(), early, said: said() });
         }
         let write = quoter(&self.reads());
         bytes.extend(agents::typed(&agents::with_files(text, files, write), self.paste));
@@ -461,6 +526,8 @@ impl Shell {
         if self.run.is_some() {
             return agents::no(Why::NotNow, "A command is still running.");
         }
+        // A button's command is a line of its own.
+        self.unrun = None;
         self.say(cx, line, &[], When::Queue).await
     }
 
