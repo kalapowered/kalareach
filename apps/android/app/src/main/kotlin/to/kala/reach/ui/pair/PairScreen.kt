@@ -87,6 +87,7 @@ import to.kala.reach.brand.Brand
 import to.kala.reach.design.ButtonKind
 import to.kala.reach.design.IconAction
 import to.kala.reach.design.KalaButton
+import to.kala.reach.design.KalaTheme
 import to.kala.reach.design.Signal
 import to.kala.reach.design.SignalMark
 import to.kala.reach.design.Space
@@ -96,6 +97,7 @@ import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.PairRelay
+import to.kala.reach.ui.first.InstallStep
 import uniffi.kr_core.PairStep
 import uniffi.kr_core.Trouble
 
@@ -136,6 +138,8 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
     var code by rememberSaveable { mutableStateOf("") }
     var progress by remember { mutableStateOf(Progress()) }
     var confirm by rememberSaveable(link) { mutableStateOf(link) }
+    // Another computer, which may have nothing on it yet. The first one's steps stood before this.
+    val another = rememberSaveable { model.machines.isNotEmpty() }
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
     val context = LocalContext.current
@@ -194,6 +198,7 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
             }
             if (camera) {
                 CameraSide(
+                    another = another,
                     progress = progress,
                     onCode = { text ->
                         // While it says why it stopped, the picture that stays in front isn't tried again.
@@ -251,7 +256,7 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
 }
 
 @Composable
-private fun CameraSide(progress: Progress, onCode: (String) -> Unit, typeInstead: () -> Unit, again: () -> Unit) {
+private fun CameraSide(another: Boolean, progress: Progress, onCode: (String) -> Unit, typeInstead: () -> Unit, again: () -> Unit) {
     val context = LocalContext.current
     var allowed by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
@@ -310,6 +315,18 @@ private fun CameraSide(progress: Progress, onCode: (String) -> Unit, typeInstead
                 Corners(Modifier.fillMaxSize())
             }
             Status(progress, light = true, again)
+            // The camera's side is dark in either theme.
+            if (another) KalaTheme(dark = true) {
+                Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(top = Space.l, bottom = Space.s)) {
+                    InstallStep(inset = 0.dp) { windows ->
+                        Text(
+                            stringResource(if (windows) R.string.new_computer_windows else R.string.new_computer),
+                            Modifier.padding(bottom = Space.xxs).semantics { heading() },
+                            style = Type.bodyStrong, color = kala.ink,
+                        )
+                    }
+                }
+            }
         }
         KalaButton(
             stringResource(R.string.type_instead), typeInstead,

@@ -211,6 +211,8 @@
     <string name="right">Right</string>
     <string name="run_on_computer">Run this in a terminal on your computer</string>
     <string name="run_in_powershell">Run this in PowerShell on your computer</string>
+    <string name="new_computer">New computer? Run this there first</string>
+    <string name="new_computer_windows">New computer? Run this there first, in PowerShell</string>
     <string name="running">Running</string>
     <string name="running_now">Running</string>
     <string name="save">Save</string>

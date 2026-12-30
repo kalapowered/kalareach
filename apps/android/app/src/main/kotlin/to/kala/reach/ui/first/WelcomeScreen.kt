@@ -5,6 +5,7 @@
 package to.kala.reach.ui.first
 
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import to.kala.reach.design.TouchTarget
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.FlowRow
@@ -95,7 +96,9 @@ fun WelcomeScreen(model: AppModel) {
                     style = Type.secondary, color = p.inkSecond, textAlign = TextAlign.Center,
                 )
                 Column(Modifier.widthIn(max = 520.dp)) {
-                    InstallStep()
+                    InstallStep { windows ->
+                        Step(1, stringResource(if (windows) R.string.run_in_powershell else R.string.run_on_computer))
+                    }
                     Spacer(Modifier.height(Space.l))
                     Step(2, stringResource(R.string.scan_shown_code))
                     Text(
@@ -137,10 +140,13 @@ private fun Step(number: Int, text: String) {
     }
 }
 
-/** Step one: the line that installs KalaReach, for either kind of computer, with copy and share. */
+/**
+ * The line that installs KalaReach, for either kind of computer, with copy and share, under
+ * [heading], which is told whether the line for Windows is shown; [inset] is how far in it stands.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun InstallStep() {
+internal fun InstallStep(inset: Dp = 30.dp, heading: @Composable (windows: Boolean) -> Unit) {
     val p = kala
     var windows by rememberSaveable { mutableIntStateOf(0) }
     // Some Linux computers come without curl.
@@ -156,8 +162,8 @@ private fun InstallStep() {
     var copied by remember { mutableStateOf(false) }
 
     // The Windows line runs in PowerShell alone: the older command window can't read it.
-    Step(1, stringResource(if (windows == 1) R.string.run_in_powershell else R.string.run_on_computer))
-    Column(Modifier.padding(start = 30.dp)) {
+    heading(windows == 1)
+    Column(Modifier.padding(start = inset)) {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
             listOf(R.string.mac_or_linux, R.string.windows).forEachIndexed { i, name ->
                 val on = windows == i
