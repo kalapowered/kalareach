@@ -2038,6 +2038,36 @@ async fn a_line_runs_as_written_however_the_desk_left_the_keys() {
     assert_eq!(ran.collect::<Vec<_>>(), expected);
 }
 
+/// zsh asks about a misspelled word before it tells of a command. A line from the phone isn't asked
+/// about, as the next one would be the answer, and what is asked at the desk is said on the phone.
+#[tokio::test(flavor = "multi_thread")]
+async fn zsh_asks_about_spelling_only_at_the_desk() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    if shell.name != "zsh" {
+        return;
+    }
+    shell.run("setopt correct").await;
+    assert_eq!(shell.run("ecoh one").await.exit, Some(127));
+    assert_eq!(shell.run("echo two").await.output.trim(), "two");
+    let kept = shell.run("setopt | grep correct; unsetopt correct").await;
+    assert_eq!(kept.output.trim(), "correct");
+    // What the line itself sets stays.
+    assert_eq!(shell.run("setopt | grep -c correct").await.output.trim(), "0");
+    shell.run("setopt correct_all").await;
+
+    let size = TermSize { cols: 80, rows: 24 };
+    let (machine_id, session) = (shell.machine.clone(), shell.session.clone());
+    let terminal = shell.core.terminal(machine_id, session, size, shell.phone.clone());
+    terminal.type_in(b"ecoh three\r".to_vec());
+    let card = shell.carded("zsh: correct 'ecoh' to 'echo' [nyae]?").await;
+    assert_eq!(card.keys, ["y", "n", "enter"]);
+    shell.tap(&card, "y").await;
+    assert_eq!(shell.done("echo three").await.output.trim(), "three");
+}
+
 /// A prompt without our lines that reads like a question gets the program all the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prompt_with_a_choice_in_it_is_no_question() {

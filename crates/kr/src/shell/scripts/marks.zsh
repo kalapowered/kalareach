@@ -6,7 +6,7 @@
 typeset -g __kr_marks=1 __kr_ran=0 __kr_pwd= __kr_esc_was=
 # A shell started inside this one finds it set, and hands nothing over as the session's own.
 [[ ${KR_SHELL-} == $KR_SESSION:* ]] || export KR_SHELL=$KR_SESSION:$$
-typeset -ga __kr_kept=()
+typeset -ga __kr_kept=() __kr_spelling=()
 
 # The bytes of $1 as they go into a URL, in REPLY.
 __kr_encode() {
@@ -16,11 +16,15 @@ __kr_encode() {
   REPLY=${text//(#m)[^a-zA-Z0-9._~\/-]/%${(l:2::0:)$(( [##16] #MATCH ))}}
 }
 
-# Says where a command's output ends: zsh draws this mark before the hooks that tell the status,
-# and shows it when the output didn't end with a new line.
-__kr_eol() {
-  [[ -o promptpercent && ${PROMPT_EOL_MARK-} != *'133;E'* ]] || return 0
-  typeset -g PROMPT_EOL_MARK=$'%{\e]133;E;aid='$KR_SESSION$'\a%}'${PROMPT_EOL_MARK-'%B%S%#%s%b'}
+# Marks in what zsh draws by itself, outside every hook. Where a command's output ends: this comes
+# before the hooks that tell the status, and shows when the output didn't end with a new line. And
+# where zsh asks whether a word was misspelled, which it does before it tells of a command.
+__kr_drawn() {
+  [[ -o promptpercent ]] || return 0
+  [[ ${PROMPT_EOL_MARK-} == *'133;E'* ]] ||
+    typeset -g PROMPT_EOL_MARK=$'%{\e]133;E;aid='$KR_SESSION$'\a%}'${PROMPT_EOL_MARK-'%B%S%#%s%b'}
+  [[ -z ${SPROMPT-} || $SPROMPT == *'133;C'* || ${(t)SPROMPT} == *readonly* ]] ||
+    SPROMPT=$'%{\e]133;C;aid='$KR_SESSION$'\a%}'$SPROMPT
 }
 
 # A coding agent gets no Pushary, which would ask on the phone what KalaReach asks already. Our
@@ -50,6 +54,7 @@ __kr_restore() {
 __kr_precmd() {
   local -i code=$?
   __kr_restore
+  __kr_spells
   if (( __kr_ran )); then
     print -n "\e]133;D;$code;aid=$KR_SESSION\a"
     __kr_ran=0
@@ -61,12 +66,13 @@ __kr_precmd() {
     print -n "\e]7;file://$HOST$REPLY\a"
   fi
   __kr_path
-  __kr_eol
+  __kr_drawn
   print -n "\e]133;A;aid=$KR_SESSION\a"
 }
 
 __kr_preexec() {
   local REPLY
+  __kr_spells
   __kr_quiet "$3"
   __kr_encode "${1:-$3}"
   print -n "\e]133;C;cmdline_url=$REPLY;aid=$KR_SESSION\a"
@@ -86,10 +92,23 @@ __kr_path() {
 }
 
 # Puts the half-typed line aside until the next prompt, for a command that comes from the phone. That
-# one is typed letter by letter, so vi keys must not be left where letters are commands.
+# one is typed letter by letter, so vi keys must not be left where letters are commands. And zsh asks
+# nothing about its spelling: the next line from the phone would be the answer.
 __kr_aside() {
   zle -K main
   zle push-input
+  local name
+  for name in correct correct_all; do
+    [[ ! -o $name ]] || __kr_spelling+=($name)
+  done
+  unsetopt correct correct_all
+}
+
+# Before what was typed runs, which may set these itself.
+__kr_spells() {
+  [[ -n ${__kr_spelling[@]} ]] || return 0
+  setopt "${__kr_spelling[@]}"
+  typeset -ga __kr_spelling=()
 }
 
 # With the usual keys, a lone Esc waits for the key after it. When that is the phone's, its first byte
