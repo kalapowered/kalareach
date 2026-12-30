@@ -17,10 +17,13 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, sleep, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
-/// How long the plugin may take to say that it works on it. The person waits for their program.
-const GO: Duration = Duration::from_secs(10);
+/// How many seconds the plugin may take to say that it works on it. The person waits for their
+/// program.
+const GO: u32 = 10;
+/// And from then on, until it asks for something. It may have to read a file first.
+const WORKS: u32 = 30;
 /// How long it may take to leave when we are asked to go.
 const LAST: Duration = Duration::from_secs(3);
 /// A side that has ended may have said something just before. If nothing more has come for this long,
@@ -55,6 +58,8 @@ pub struct Module {
     pub tell: Box<Tell>,
     /// It can be told more. If not, the server and the screen wait.
     pub keeps_up: Box<dyn Fn() -> bool>,
+    /// Hears why it was given up when it was silent for too long.
+    pub stalled: Box<dyn Fn(&str)>,
     pub asks: mpsc::UnboundedReceiver<Asks>,
 }
 
@@ -111,6 +116,10 @@ struct Drive<'a> {
     came: mpsc::Sender<Came>,
     /// "I am working on it."
     goes: bool,
+    /// It has asked for something else.
+    works: bool,
+    /// How many seconds it has been silent for since the start, or since it said that it goes.
+    quiet: u32,
     /// How to go on by hand. Something here says that the person's words may have been said, so the
     /// plain program can't have them any more.
     later: Option<Option<String>>,
@@ -150,13 +159,18 @@ pub async fn drive(
         kept: Kept::default(),
         came,
         goes: false,
+        works: false,
+        quiet: 0,
         later: None,
         proxy,
         drawn: None,
         since: 0,
         waits: 0,
     };
-    let until = Instant::now() + GO;
+    // Counted one by one: a process that was suspended meanwhile has lost one of them and not all.
+    let mut seconds = interval(Duration::from_secs(1));
+    seconds.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    seconds.tick().await;
     let over = loop {
         let keeps_up = (drive.module.keeps_up)();
         let (looked, rest) = (Instant::now(), drive.rests.iter().map(|rest| rest.until).min());
@@ -175,8 +189,13 @@ pub async fn drive(
             () = at(drive.going.map(|(_, until)| until)) => {
                 break Over::Left(drive.going.map_or(1, |(code, _)| code));
             }
-            () = sleep_until(until), if !drive.goes && drive.going.is_none() => {
-                break drive.failed(format!("its plugin said nothing in {GO:.0?}")).await;
+            _ = seconds.tick(), if drive.patience().is_some() && drive.going.is_none() => {
+                drive.quiet += 1;
+                if let Some(limit) = drive.patience().filter(|limit| drive.quiet >= *limit) {
+                    let why = format!("its plugin said nothing for {limit} seconds");
+                    (drive.module.stalled)(&why);
+                    break drive.failed(why).await;
+                }
             }
             ended = drive.screen.ended() => {
                 let code = match ended {
@@ -275,6 +294,15 @@ async fn at(when: Option<Instant>) {
 }
 
 impl Drive<'_> {
+    /// How many seconds it may be silent for now. One that works may be for ever.
+    fn patience(&self) -> Option<u32> {
+        match (self.goes, self.works) {
+            (false, _) => Some(GO),
+            (true, false) => Some(WORKS),
+            (true, true) => None,
+        }
+    }
+
     fn tell(&self, happened: Happened) {
         (self.module.tell)(happened, &[]);
     }
@@ -394,6 +422,7 @@ impl Drive<'_> {
     /// Does one thing, and gives the end if that is it.
     async fn act(&mut self, id: u64, act: Act, tail: Vec<u8>, answer: Answer) -> Option<Over> {
         let refused = |error: Error, words: &str| Err((error, words.to_owned()));
+        self.works |= !matches!(act, Act::Go);
         let done = match act {
             Act::Plain | Act::Serve { .. } | Act::Draw { .. } if self.going.is_some() => {
                 answer(refused(Error::NotAllowed, "we were asked to go"));
@@ -417,7 +446,7 @@ impl Drive<'_> {
                 return Some(Over::Left(u8::try_from(code).unwrap_or(1)));
             }
             Act::Go => {
-                self.goes = true;
+                (self.goes, self.quiet) = (true, 0);
                 Ok(())
             }
             Act::Say { .. } if self.screen.runs() => {

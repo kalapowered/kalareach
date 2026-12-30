@@ -32,6 +32,7 @@ struct Test {
     ran: Option<tokio::task::JoinHandle<Result<u8, String>>>,
     count: std::cell::Cell<u64>,
     keeps_up: std::rc::Rc<std::cell::Cell<bool>>,
+    stalled: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 type Line = (Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf);
@@ -59,6 +60,8 @@ impl Test {
         let at = folder.clone();
         let keeps_up = std::rc::Rc::new(std::cell::Cell::new(true));
         let does = keeps_up.clone();
+        let stalled = std::rc::Rc::new(std::cell::Cell::new(false));
+        let gives_up = stalled.clone();
         let ran = tokio::task::spawn_local(async move {
             let place = Place {
                 wraps: Wraps::new("p", &[]),
@@ -71,9 +74,11 @@ impl Test {
                 let _ = tell.send((happened, tail.to_vec()));
             };
             let keeps_up = Box::new(move || does.get());
-            drive(&place, &at, proxy, Module { tell: Box::new(tell), keeps_up, asks: asked }).await
+            let stalled = Box::new(move |_: &str| gives_up.set(true));
+            let module = Module { tell: Box::new(tell), keeps_up, stalled, asks: asked };
+            drive(&place, &at, proxy, module).await
         });
-        Test { folder, told, asks, ran: Some(ran), count: Default::default(), keeps_up }
+        Test { folder, told, asks, ran: Some(ran), count: Default::default(), keeps_up, stalled }
     }
 
     async fn act_with(&self, act: Act, tail: &str) -> Result<(), Error> {
@@ -509,10 +514,29 @@ fn a_plugin_that_fails_leaves_the_person_with_a_terminal() {
 #[test]
 fn a_plugin_that_says_nothing_gives_way_to_the_plain_program() {
     local(async {
-        let test = Test::new("silent");
+        for (says, limit) in [(false, "10 seconds"), (true, "30 seconds")] {
+            let test = Test::new("silent");
+            if says {
+                test.act(Act::Go).await.unwrap();
+            }
+            let stalled = test.stalled.clone();
+            tokio::time::pause();
+            let over = test.over().await;
+            assert!(over.is_err_and(|why| why.contains(limit)));
+            assert!(stalled.get());
+            tokio::time::resume();
+        }
+        // Once it works, it may be as quiet as the person.
+        let test = Test::new("quiet");
+        test.act(Act::Go).await.unwrap();
+        test.act(Act::Listen { frames: Frames::Lines }).await.unwrap();
         tokio::time::pause();
-        let over = test.over().await;
-        assert!(over.is_err_and(|why| why.contains("10s")));
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        tokio::time::resume();
+        test.act(Act::Leave { code: 0, text: None }).await.unwrap();
+        let stalled = test.stalled.clone();
+        assert_eq!(test.over().await, Ok(0));
+        assert!(!stalled.get());
     });
 }
 
