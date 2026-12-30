@@ -732,6 +732,11 @@ def pickers(r):
         leave_codex(r)
         keys("codex", "Enter")
         wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+        # Later steps ask what this conversation began with.
+        before = len(r.items())
+        r.say("Reply with exactly one word: PINEAPPLE")
+        r.wrote("PINEAPPLE", before)
+        r.idle()
 
 
 def skill(r):
