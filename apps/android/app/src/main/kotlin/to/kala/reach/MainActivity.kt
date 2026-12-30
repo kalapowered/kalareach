@@ -37,16 +37,30 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handle(asked)
     }
 
+    /** The activity has made way for what it asked. */
+    private var madeWay = false
+
     // The camera and the pickers are asked for a result; what else leaves the app is not.
     @Deprecated("Deprecated in Java")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
-        model?.picking = true
+        if (requestCode >= 0) {
+            model?.picking = true
+            madeWay = false
+        }
         super.startActivityForResult(intent, requestCode, options)
+    }
+
+    override fun onPause() {
+        madeWay = model?.picking == true
+        super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
-        model?.picking = false
+        // Back from the camera or the picker. A permission's answer, which opens the camera, resumes
+        // the activity before the camera is up.
+        if (madeWay) model?.picking = false
+        madeWay = false
     }
 
     override fun onNewIntent(intent: Intent) {
