@@ -5,7 +5,7 @@
 //! two could run as one.
 
 use super::block::Block;
-use super::waiting::{SHELL_LINES, keep_rest};
+use super::waiting::{SHELL_LINES, keep, keep_rest};
 use super::{Shell, Unrun, asks_for_more, run};
 use crate::agents::{self, quoter};
 use crate::hub::{Cx, Done};
@@ -218,6 +218,8 @@ impl Shell {
                     && let Some(message) = message
                 {
                     cx.queue(&id, message);
+                    // By itself, as its row says that it was sent and not that it waits.
+                    keep(cx, &id);
                     keep_rest(cx, &id);
                 }
             }
