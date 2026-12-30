@@ -490,7 +490,15 @@ impl Follow {
         match method.as_str() {
             "turn/started" if !self.reviewing => self.started(&params["turn"]["id"]),
             "turn/completed" => {
-                if params["turn"]["status"] == "interrupted" {
+                let replaced = {
+                    let mut state = self.shared.state();
+                    let same = state.replacing.as_deref() == params["turn"]["id"].as_str();
+                    if same {
+                        state.replacing = None;
+                    }
+                    same
+                };
+                if params["turn"]["status"] == "interrupted" && !replaced {
                     self.stopped();
                 }
                 self.offer_files(&params["turn"]);
@@ -627,6 +635,11 @@ impl Follow {
         let ours = item["clientId"].as_str().filter(|id| id.starts_with("kr-"));
         if let Some(id) = ours {
             self.shared.took(id);
+            // Its row keeps what the person wrote: Codex gives a queued picture back as bytes,
+            // without its name.
+            if item["type"] == "userMessage" && self.cx.took(id) {
+                return;
+            }
         }
         for (id, what) in items::shown(item, done, &self.folder) {
             let id = ours.map_or(id, str::to_owned);
@@ -755,13 +768,15 @@ impl Follow {
         });
     }
 
-    /// A turn was stopped. Unless something was said in its place, what waits is held back.
+    /// A turn was stopped, and nothing was said in its place: what waits is held back.
     fn stopped(&mut self) {
-        let replacing = std::mem::take(&mut self.shared.state().replacing);
-        if let Some(thread) = self.thread.clone()
-            && !replacing
-        {
-            tokio::spawn(held::hold(self.cx.clone(), self.shared.clone(), thread));
+        // An app from before shows a held message as one that waits, with no way to send it.
+        if !self.cx.shows_held() {
+            return;
+        }
+        if let Some(thread) = self.thread.clone() {
+            let ids = self.cx.queued(&thread);
+            tokio::spawn(held::hold(self.cx.clone(), self.shared.clone(), thread, ids));
         }
     }
 

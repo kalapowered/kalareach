@@ -148,7 +148,7 @@ impl Front {
             Front::Claude(claude) => return claude.run(command, value, done),
             Front::Shell(shell) => shell.run(cx, command, value).await,
             Front::Screen(screen) => return screen.run(cx, command, value, done).await,
-            Front::Codex(codex) => codex.run(cx, command, value).await,
+            Front::Codex(codex) => return codex.run(cx, command, value, done).await,
             Front::OpenCode(opencode) => opencode.run(cx, command, value).await,
         };
         // Whoever asked may be gone, and that is fine.

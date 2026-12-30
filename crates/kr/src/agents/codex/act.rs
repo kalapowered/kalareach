@@ -2,13 +2,12 @@
 
 //! What a person does from a phone: says something, or taps a button.
 
-use super::held;
 use super::link::{Down, Thread};
 use super::shared::Shared;
 use super::{items, palette};
 use crate::agents::{no, with_files};
-use crate::hub::Cx;
-use kr_wire::{Got, What, When, Why};
+use crate::hub::{Cx, Queued};
+use kr_wire::{Got, When, Why};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -64,44 +63,58 @@ pub async fn say(cx: &Cx, shared: &Shared, text: &str, files: &[String], when: W
         return no(Why::Other, "There is nothing to say.");
     }
     let files = shown.iter().map(|path| items::file(path)).collect();
-    let waiting = What::Said { text: text.to_owned(), files, queued: true, held: false };
-    send(cx, shared, shared.message_id(), thread, input, waiting, when).await
+    let message = Queued {
+        conversation: thread.id.clone(),
+        text: text.to_owned(),
+        files,
+        send: input.into(),
+    };
+    send_new(cx, shared, thread, &message, when).await
+}
+
+/// Sends something new. If it didn't get there, nothing is kept of it.
+async fn send_new(cx: &Cx, shared: &Shared, thread: Thread, message: &Queued, when: When) -> Got {
+    let id = shared.message_id();
+    let sent = send(cx, shared, id.clone(), thread, message, when).await;
+    if sent.is_err() {
+        cx.forget(&id);
+    }
+    got(sent.map(|()| Value::Null))
 }
 
 /// Starts a turn with this, or queues it behind the one that runs, or interrupts that one.
-/// `id` is what Codex calls the message, and `waiting` is what the conversation shows while it is
-/// queued.
+/// `id` is what Codex calls the message.
 pub async fn send(
     cx: &Cx,
     shared: &Shared,
     id: String,
     thread: Thread,
-    input: Vec<Value>,
-    waiting: What,
+    message: &Queued,
     when: When,
-) -> Got {
+) -> Result<(), String> {
+    let params = json!({
+        "threadId": thread.id,
+        "clientUserMessageId": id,
+        "input": message.send,
+    });
     if thread.turn.is_some() && when == When::Queue {
-        let params = json!({ "threadId": thread.id, "clientUserMessageId": id, "input": input });
-        shared.state().queued.insert(id.clone(), waiting.clone());
-        let sent = shared.call("thread/queue/add", params).await;
-        if sent.is_err() {
-            shared.state().queued.remove(&id);
-        } else if !shared.has_taken(&id) {
-            // Codex may have taken it up before it replied.
-            cx.put(id, waiting);
+        // Before Codex has it, as Codex may take it up before it replies.
+        cx.queue(&id, message.clone());
+        shared.call("thread/queue/add", params).await?;
+        if !shared.has_taken(&id) {
+            cx.put(id, message.row(true, false));
         }
-        return got(sent);
+        return Ok(());
     }
     if let Some(turn) = thread.turn {
-        let params = json!({ "threadId": thread.id, "turnId": turn });
-        shared.state().replacing = true;
+        let interrupt = json!({ "threadId": thread.id, "turnId": turn });
+        shared.state().replacing = Some(turn);
         // It may have finished in the meantime, and then there is nothing to interrupt.
-        if shared.call("turn/interrupt", params).await.is_err() {
-            shared.state().replacing = false;
+        if shared.call("turn/interrupt", interrupt).await.is_err() {
+            shared.state().replacing = None;
         }
     }
-    let params = json!({ "threadId": thread.id, "clientUserMessageId": id, "input": input });
-    got(shared.call("turn/start", params).await)
+    shared.call("turn/start", params).await.map(|_| ())
 }
 
 /// The words and pictures for Codex, and the pictures' paths. A phone names each file in brackets
@@ -141,12 +154,6 @@ it is and say so.";
 
 /// A button of the palette.
 pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -> Got {
-    // The buttons of a message that a stop held back.
-    match command {
-        "held/send" => return held::send(cx, shared, value.unwrap_or_default()).await,
-        "held/delete" => return held::delete(cx, shared, value.unwrap_or_default()),
-        _ => {}
-    }
     // Also before there is a conversation, as at the trust question.
     if command == "codex/quit" {
         if !shared.state().quits {
@@ -173,10 +180,13 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
         },
         "new" | "resume" | "compact" | "review" | "init" if thread.turn.is_some() => busy(),
         "init" => {
-            let input = vec![json!({ "type": "text", "text": INIT })];
-            let waiting =
-                What::Said { text: INIT.to_owned(), files: Vec::new(), queued: true, held: false };
-            send(cx, shared, shared.message_id(), thread, input, waiting, When::Queue).await
+            let message = Queued {
+                conversation: id,
+                text: INIT.to_owned(),
+                files: Vec::new(),
+                send: json!([{ "type": "text", "text": INIT }]),
+            };
+            send_new(cx, shared, thread, &message, When::Queue).await
         }
         "new" => restart(shared, None).await,
         "resume" => match value {
@@ -240,13 +250,13 @@ async fn use_skill(cx: &Cx, shared: &Shared, thread: &Thread, name: &str, text: 
     if !text.trim().is_empty() {
         input.push(json!({ "type": "text", "text": text }));
     }
-    let waiting = What::Said {
+    let message = Queued {
+        conversation: thread.id.clone(),
         text: format!("${name} {text}"),
         files: Vec::new(),
-        queued: true,
-        held: false,
+        send: input.into(),
     };
-    send(cx, shared, shared.message_id(), thread.clone(), input, waiting, When::Queue).await
+    send_new(cx, shared, thread.clone(), &message, When::Queue).await
 }
 
 #[cfg(test)]

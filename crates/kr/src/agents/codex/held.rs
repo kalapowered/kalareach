@@ -4,49 +4,31 @@
 //! then, so here too nothing sends them until the person says so.
 
 use super::act;
-use super::shared::Shared;
+use super::shared::{Shared, UNHEARD};
 use crate::agents::no;
 use crate::hub::Cx;
-use kr_wire::{Got, What, When, Why};
-use serde_json::{Value, json};
+use kr_wire::{Got, When, Why};
+use serde_json::json;
 use std::sync::Arc;
 
-pub struct Held {
-    /// As a phone showed it while it waited.
-    what: What,
-    /// As Codex takes it.
-    input: Vec<Value>,
-}
-
 /// Takes what waits out of Codex's queue. Left there, Codex would run it after whatever turn came
-/// next.
-pub async fn hold(cx: Cx, shared: Arc<Shared>, thread: String) {
+/// next. `ids` are those that waited when the stop came.
+pub async fn hold(cx: Cx, shared: Arc<Shared>, thread: String, ids: Vec<String>) {
     let params = json!({ "threadId": thread, "limit": 100 });
-    let Ok(mut listed) = shared.call("thread/queue/list", params).await else { return };
-    let Some(queued) = listed["data"].as_array_mut() else { return };
-    for queued in queued {
-        let id = queued["clientUserMessageId"].as_str().unwrap_or_default().to_owned();
-        if !shared.state().queued.contains_key(&id) {
-            continue;
+    let Ok(listed) = shared.call("thread/queue/list", params).await else { return };
+    for id in ids {
+        let mut queued = listed["data"].as_array().into_iter().flatten();
+        if let Some(queued) = queued.find(|queued| queued["clientUserMessageId"] == id.as_str()) {
+            let params = json!({ "threadId": thread, "queuedSubmissionId": queued["id"] });
+            // If it can't be taken out, Codex has started on it.
+            let deleted = shared.call("thread/queue/delete", params).await;
+            if !deleted.is_ok_and(|reply| reply["deleted"] == true) {
+                continue;
+            }
         }
-        let params = json!({ "threadId": thread, "queuedSubmissionId": queued["id"] });
-        // If it can't be taken out, Codex has started on it.
-        if shared.call("thread/queue/delete", params).await.is_err() {
-            continue;
-        }
-        let Some(what) = shared.state().queued.remove(&id) else { continue };
-        let input = queued["input"].as_array_mut().map(std::mem::take).unwrap_or_default();
-        keep(&cx, &shared, id, Held { what, input });
+        // One that isn't there never got there: it too is the person's to send again.
+        cx.hold(&id);
     }
-}
-
-fn keep(cx: &Cx, shared: &Shared, id: String, held: Held) {
-    let mut what = held.what.clone();
-    if let What::Said { held, .. } = &mut what {
-        *held = true;
-    }
-    cx.put(id.clone(), what);
-    shared.state().held.insert(id, held);
 }
 
 /// "Send": it starts at once, or waits its turn if Codex works again by now.
@@ -55,23 +37,17 @@ pub async fn send(cx: &Cx, shared: &Shared, id: &str) -> Got {
         Ok(thread) => thread,
         Err(not_yet) => return not_yet,
     };
-    let Some(held) = shared.state().held.remove(id) else {
-        return no(Why::NothingThere, "That message isn't waiting any more.");
+    let message = match cx.claim(id, &thread.id) {
+        Ok(message) => message,
+        Err(not_now) => return not_now,
     };
-    cx.put(id.to_owned(), held.what.clone());
-    let (input, what) = (held.input.clone(), held.what.clone());
-    let got = act::send(cx, shared, id.to_owned(), thread, input, what, When::Queue).await;
-    if got != Got::Done {
-        keep(cx, shared, id.to_owned(), held);
+    match act::send(cx, shared, id.to_owned(), thread, &message, When::Queue).await {
+        Ok(()) => Got::Done,
+        // Codex may have it all the same, so it stays as one that waits.
+        Err(why) if why == UNHEARD => no(Why::Other, &why),
+        Err(why) => {
+            cx.hold(id);
+            no(Why::Other, &why)
+        }
     }
-    got
-}
-
-/// "Delete".
-pub fn delete(cx: &Cx, shared: &Shared, id: &str) -> Got {
-    if shared.state().held.remove(id).is_some() {
-        let text = "A queued message was deleted.".to_owned();
-        cx.put(id.to_owned(), What::Note { text, bad: false });
-    }
-    Got::Done
 }

@@ -4,7 +4,7 @@
 //! the modules that turn that program into a conversation and a palette.
 
 use super::password::{self, Asker, Question};
-use super::{AskTicket, Hub, attach, ran, stash};
+use super::{AskTicket, Hub, Queued, attach, ran, stash};
 use crate::agents::aliases::Alias;
 use crate::agents::screen::reopen::{Arrival, Reopen};
 use crate::agents::{self, Front, Shell};
@@ -240,6 +240,63 @@ impl Cx {
     /// Whether the conversation holds an item of this id.
     pub fn has(&self, id: &str) -> bool {
         self.hub.has_item(&self.session, id)
+    }
+
+    /// Remembers a message of a phone's that waits its turn, for as long as its row says so.
+    pub fn queue(&self, id: &str, message: Queued) {
+        self.hub.talk(&self.session, |talk| (talk.queue(id, message), None));
+    }
+
+    /// It didn't get to the agent after all.
+    pub fn forget(&self, id: &str) {
+        self.hub.talk(&self.session, |talk| (talk.forget(id), None));
+    }
+
+    /// The messages whose rows say that they wait their turn in this conversation.
+    pub fn queued(&self, conversation: &str) -> Vec<String> {
+        let queued = self.hub.talk(&self.session, |talk| (talk.queued(conversation), None));
+        queued.unwrap_or_default()
+    }
+
+    /// Whether a stop may hold messages back: the phones can show them.
+    pub fn shows_held(&self) -> bool {
+        self.hub.shows_held()
+    }
+
+    /// A stop holds this message back, and only a person sends it now.
+    pub fn hold(&self, id: &str) {
+        let session = &self.session;
+        self.hub.talk(session, |talk| ((), talk.hold(session, id)));
+    }
+
+    /// "Send" on a held message: what to send, if nobody has been first and it was written for
+    /// this conversation.
+    pub fn claim(&self, id: &str, conversation: &str) -> Result<Queued, Got> {
+        let session = &self.session;
+        let claimed = self.hub.talk(session, |talk| match talk.claim(session, id, conversation) {
+            Ok((message, event)) => (Ok(message), Some(event)),
+            Err(why) => (Err(why), None),
+        });
+        claimed
+            .unwrap_or(Err("That message isn't waiting any more."))
+            .map_err(|why| agents::no(Why::NothingThere, why))
+    }
+
+    /// The agent has taken this message. False if it isn't one that a phone's row holds, and then
+    /// the agent's own words go in.
+    pub fn took(&self, id: &str) -> bool {
+        let session = &self.session;
+        self.hub.talk(session, |talk| talk.took(session, id, now())) == Some(true)
+    }
+
+    /// "Delete" on a held message, which needs no agent.
+    fn delete_held(&self, id: &str) -> bool {
+        let session = &self.session;
+        let deleted = self.hub.talk(session, |talk| {
+            let event = talk.delete_held(session, id);
+            (event.is_some(), event)
+        });
+        deleted == Some(true)
     }
 
     pub fn written(&self, id_start: &str) -> Vec<(String, String)> {
@@ -1457,6 +1514,17 @@ impl Task {
             let _ = done.send(crate::link::too_late());
             return;
         }
+        // Deleting a held message reaches no program, whatever is in front by now.
+        if let Act::Run { command, value } = &act
+            && command == "held/delete"
+        {
+            let got = match self.cx.delete_held(value.as_deref().unwrap_or_default()) {
+                true => Got::Done,
+                false => agents::no(Why::NothingThere, "That message isn't waiting any more."),
+            };
+            let _ = done.send(got);
+            return;
+        }
         // The question's own number says whom it is for, more exactly than the program's does.
         if let Act::Password { prompt, text } = &act {
             let _ = done.send(self.password(*prompt, &text.0).await);
@@ -1526,6 +1594,14 @@ impl Task {
             return;
         }
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);
+        // Only an agent takes a held message, and it may have quit since.
+        if matches!(&act, Act::Run { command, .. } if command == "held/send")
+            && !matches!(self.over, Some(Front::Claude(_) | Front::Codex(_) | Front::OpenCode(_)))
+        {
+            let text = "The agent has quit. Start it again to send this.";
+            let _ = done.send(agents::no(Why::NothingThere, text));
+            return;
+        }
         let mut cx = self.cx.clone();
         cx.to = self.program.as_ref().filter(|_| !stops_line).map(|program| program.pid);
         let module = self.over.as_mut().unwrap_or(&mut self.shell);

@@ -51,6 +51,10 @@ struct Entry {
     seen: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     push: Option<PushPass>,
+    /// What its app spoke when it was last here. Nothing for an app that hasn't been since this
+    /// was kept.
+    #[serde(default)]
+    wire: u32,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -477,11 +481,23 @@ impl Phones {
         };
         let name = plain_name(&hello.name, &entry.name);
         let system = plain_name(&hello.system, &entry.system);
-        if name != entry.name || system != entry.system {
+        if name != entry.name || system != entry.system || hello.wire != entry.wire {
             entry.name = name;
             entry.system = system;
+            entry.wire = hello.wire;
             self.write_or_log(&state.saved);
         }
+        self.saw(&mut state, &caller.pairing);
+    }
+
+    /// Whether every phone that was here lately can show a held message. One that hasn't been for
+    /// a month says nothing about what is looked at now.
+    pub fn shows_held(&self) -> bool {
+        let lately = now().saturating_sub(30 * 24 * 60 * 60 * 1000);
+        let state = self.state();
+        let looks =
+            state.saved.phones.iter().filter(|entry| entry.seen.is_some_and(|at| at > lately));
+        looks.into_iter().all(|entry| entry.wire >= kr_wire::HELD)
     }
 
     pub fn leave(&self, conn: u64) {
@@ -638,6 +654,7 @@ fn entry(phone: &NewPhone) -> Entry {
         granted: false,
         seen: None,
         push: None,
+        wire: 0,
     }
 }
 

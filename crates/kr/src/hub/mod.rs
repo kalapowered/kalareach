@@ -35,6 +35,7 @@ pub use asks::{AskTicket, Reply, Tap};
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
 pub use run::main;
 pub use session::{Cx, Done, Hook, HookReply, Mail, now};
+pub use talk::Queued;
 
 use crate::agents::aliases::{self, Alias};
 use crate::hold::Desk;
@@ -51,6 +52,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::Duration;
+use talk::Talk;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::time::{Instant, timeout};
 
@@ -924,6 +926,30 @@ impl Hub {
             *title = name;
             self.put(session, item);
         }
+    }
+
+    /// Reads or changes a conversation, and tells the phones what became of it.
+    fn talk<T>(
+        &self,
+        session: &str,
+        change: impl FnOnce(&mut Talk) -> (T, Option<Event>),
+    ) -> Option<T> {
+        let mut state = self.state();
+        let live = state.sessions.get_mut(session)?;
+        let (given, event) = change(&mut live.talk);
+        live.dirty = true;
+        live.wake.notify_one();
+        if let Some(event) = event {
+            self.send(event);
+        }
+        Some(given)
+    }
+
+    /// Whether every phone that looks can show a held message. An app from before shows one as
+    /// waiting, with no way to send it, so for it a stop holds nothing back.
+    // Until the oldest app that kr lets in has `HELD`.
+    fn shows_held(&self) -> bool {
+        self.link().is_none_or(Link::shows_held)
     }
 
     fn has_item(&self, session: &str, id: &str) -> bool {

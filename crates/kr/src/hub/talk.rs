@@ -2,8 +2,10 @@
 
 //! The conversation of one session: items by id, in order, each with a revision.
 
-use kr_wire::{Event, Item, What};
+use kr_wire::{Event, FileRef, Item, What};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Older items are dropped. An agent's transcript still has them.
 const KEEP: usize = 2000;
@@ -27,13 +29,41 @@ pub struct Talk {
     /// The highest revision of the items that are gone, or 0 when none is.
     #[serde(default)]
     gone: u64,
+    /// What it takes to send each message that waits, by the id of its row.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    queued: BTreeMap<String, Queued>,
+}
+
+/// A message from a phone that waits its turn, or that a stop held back. It is kept with the
+/// conversation, so that it lasts as long as its row, over restarts of the main process too.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Queued {
+    /// The conversation that it was written for, in the agent's own terms. It goes to no other.
+    pub conversation: String,
+    /// What its row shows.
+    pub text: String,
+    pub files: Vec<FileRef>,
+    /// What the agent's module gives the agent to send it.
+    #[serde(default)]
+    pub send: Value,
+}
+
+impl Queued {
+    pub fn row(&self, queued: bool, held: bool) -> What {
+        What::Said { text: self.text.clone(), files: self.files.clone(), queued, held }
+    }
+}
+
+fn is_held(item: &Item) -> bool {
+    matches!(item.what, What::Said { held: true, .. })
 }
 
 impl Talk {
     /// `epoch` is new whenever revisions start again, for example after the main process restarted
     /// and couldn't read the old ones back.
     pub fn new(epoch: String) -> Talk {
-        Talk { epoch, rev: 0, place: 0, items: Vec::new(), gone: 0 }
+        let (items, queued) = (Vec::new(), BTreeMap::new());
+        Talk { epoch, rev: 0, place: 0, items, gone: 0, queued }
     }
 
     /// Goes on after the main process restarted. A phone may have revisions that were not saved, so
@@ -65,9 +95,17 @@ impl Talk {
             if self.items.is_empty() {
                 return None;
             }
-            let half = self.items.len().div_ceil(2);
-            let dropped = self.items.drain(..half);
-            self.gone = dropped.map(|item| item.rev).fold(self.gone, u64::max);
+            let oldest = self.items.len().div_ceil(2);
+            // A message that a stop held back can be sent or deleted only at its row, so it
+            // stays, unless nothing else is left to drop.
+            let (held, mut dropped): (Vec<Item>, Vec<Item>) =
+                self.items.drain(..oldest).partition(is_held);
+            if dropped.is_empty() {
+                dropped = held;
+            } else {
+                self.items.splice(0..0, held);
+            }
+            self.gone = dropped.iter().map(|item| item.rev).fold(self.gone, u64::max);
         }
         Some(self)
     }
@@ -77,6 +115,10 @@ impl Talk {
     pub fn put(&mut self, session: &str, mut item: Item) -> Event {
         self.rev += 1;
         item.rev = self.rev;
+        // Taken by the agent, or turned into something else: there is nothing left to send.
+        if !matches!(item.what, What::Said { queued: true, .. }) {
+            self.queued.remove(&item.id);
+        }
         if matches!(item.what, What::Said { queued: false, .. }) {
             self.items.retain(|old| {
                 old.id != item.id || !matches!(old.what, What::Said { queued: true, .. })
@@ -92,7 +134,9 @@ impl Talk {
                 item.place = self.place;
                 self.items.push(item.clone());
                 if self.items.len() > KEEP {
-                    self.gone = self.gone.max(self.items.remove(0).rev);
+                    let oldest = self.items.iter().position(|item| !is_held(item));
+                    let dropped = self.items.remove(oldest.unwrap_or(0));
+                    self.gone = self.gone.max(dropped.rev);
                 }
             }
         }
@@ -103,6 +147,79 @@ impl Talk {
             older: false,
             items: vec![item],
         }
+    }
+
+    pub fn queue(&mut self, id: &str, message: Queued) {
+        self.queued.insert(id.to_owned(), message);
+    }
+
+    pub fn forget(&mut self, id: &str) {
+        self.queued.remove(id);
+    }
+
+    /// The messages whose rows say that they wait their turn in this conversation.
+    pub fn queued(&self, conversation: &str) -> Vec<String> {
+        let waits = |id| {
+            let what = self.item(id).map(|item| &item.what);
+            matches!(what, Some(What::Said { queued: true, held: false, .. }))
+        };
+        let queued = self.queued.iter();
+        let here = queued.filter(|(id, message)| message.conversation == conversation && waits(id));
+        here.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// `at` is for a row that moves. Any other keeps its time.
+    fn set_row(&mut self, session: &str, id: &str, what: What, at: Option<u64>) -> Event {
+        let at = at.or_else(|| self.item(id).map(|item| item.at)).unwrap_or_default();
+        self.put(session, Item { id: id.to_owned(), rev: 0, place: 0, at, what })
+    }
+
+    /// A stop holds the message back: its row says so.
+    pub fn hold(&mut self, session: &str, id: &str) -> Option<Event> {
+        let what = self.queued.get(id)?.row(true, true);
+        Some(self.set_row(session, id, what, None))
+    }
+
+    /// "Send" on a held message. Its row waits again, so a second tap finds nothing to claim.
+    pub fn claim(
+        &mut self,
+        session: &str,
+        id: &str,
+        conversation: &str,
+    ) -> Result<(Queued, Event), &'static str> {
+        let held = self.item(id).is_some_and(is_held);
+        let Some(message) = self.queued.get(id).filter(|_| held).cloned() else {
+            return Err("That message isn't waiting any more.");
+        };
+        if message.conversation != conversation {
+            return Err("That message was written in another conversation, so it wasn't sent.");
+        }
+        let what = message.row(true, false);
+        Ok((message, self.set_row(session, id, what, None)))
+    }
+
+    /// The agent has taken this message: its row says what was written, also where the agent gives
+    /// it back otherwise. False if nothing is known of it, and then the agent's own words go in.
+    pub fn took(&mut self, session: &str, id: &str, at: u64) -> (bool, Option<Event>) {
+        match self.queued.get(id) {
+            Some(message) => {
+                let what = message.row(false, false);
+                (true, Some(self.set_row(session, id, what, Some(at))))
+            }
+            None => {
+                let what = self.item(id).map(|item| &item.what);
+                (matches!(what, Some(What::Said { queued: false, .. })), None)
+            }
+        }
+    }
+
+    /// "Delete" on a held message.
+    pub fn delete_held(&mut self, session: &str, id: &str) -> Option<Event> {
+        if !self.item(id).is_some_and(is_held) {
+            return None;
+        }
+        let text = "A queued message was deleted.".to_owned();
+        Some(self.set_row(session, id, What::Note { text, bad: false }, None))
     }
 
     /// What somebody misses who has everything up to `after`, or a fresh start.
@@ -252,6 +369,70 @@ mod tests {
         talk.put("s", item("later", note("more")));
         talk.put("s", item("mine", said(false)));
         assert_eq!(ids(&talk), ["reply", "mine", "later"]);
+    }
+
+    fn message(talk: &mut Talk, id: &str) {
+        let conversation = "a".to_owned();
+        let message =
+            Queued { conversation, text: id.to_owned(), files: Vec::new(), send: Value::Null };
+        let what = message.row(true, false);
+        talk.queue(id, message);
+        talk.put("s", Item { id: id.to_owned(), rev: 0, place: 0, at: 0, what });
+    }
+
+    fn row(talk: &Talk, id: &str) -> Option<(bool, bool)> {
+        match talk.item(id)?.what {
+            What::Said { queued, held, .. } => Some((queued, held)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_held_message_is_sent_or_deleted_once() {
+        let mut talk = Talk::new("e".into());
+        message(&mut talk, "kr-1");
+        message(&mut talk, "kr-2");
+        assert_eq!(talk.queued("a"), ["kr-1", "kr-2"]);
+        assert!(talk.queued("b").is_empty());
+        assert!(talk.claim("s", "kr-1", "a").is_err(), "nothing holds it yet");
+        talk.hold("s", "kr-1");
+        talk.hold("s", "kr-2");
+        assert_eq!(row(&talk, "kr-1"), Some((true, true)));
+        // It is kept with the conversation, so a new main process has it too.
+        let mut talk: Talk = serde_json::from_slice(&serde_json::to_vec(&talk).unwrap()).unwrap();
+        assert!(talk.claim("s", "kr-1", "b").is_err(), "another conversation");
+        assert!(talk.claim("s", "kr-1", "a").is_ok());
+        assert!(talk.claim("s", "kr-1", "a").is_err(), "a second tap");
+        assert!(talk.delete_held("s", "kr-1").is_none(), "Delete after Send");
+        assert!(talk.delete_held("s", "kr-2").is_some());
+        assert!(talk.claim("s", "kr-2", "a").is_err(), "Send after Delete");
+        // The agent takes the first one, and may say so twice: nothing is left to send.
+        assert!(talk.took("s", "kr-1", 5).0);
+        assert!(talk.took("s", "kr-1", 6).0);
+        assert_eq!(row(&talk, "kr-1"), Some((false, false)));
+        assert!(talk.queued("a").is_empty());
+        assert!(!talk.took("s", "kr-3", 7).0);
+    }
+
+    #[test]
+    fn halving_keeps_what_is_held() {
+        let mut talk = Talk::new("e".into());
+        message(&mut talk, "kr-1");
+        talk.hold("s", "kr-1");
+        for n in 0..10 {
+            let what = What::Note { text: n.to_string(), bad: false };
+            talk.put("s", Item { id: n.to_string(), rev: 0, place: 0, at: 0, what });
+        }
+        let mut talk = talk.smaller(1).unwrap();
+        assert_eq!(row(&talk, "kr-1"), Some((true, true)));
+        // Every round gets smaller, down to nothing.
+        for _ in 0..10 {
+            match talk.smaller(1) {
+                Some(smaller) => talk = smaller,
+                None => return,
+            }
+        }
+        panic!("never empty");
     }
 
     #[test]

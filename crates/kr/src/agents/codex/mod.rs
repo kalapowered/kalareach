@@ -95,12 +95,19 @@ async fn open(
     sock::connect(socket).await.ok().map(tokio::io::split)
 }
 
-/// What a person wrote, on its way to Codex.
-struct Say {
-    text: String,
-    files: Vec<String>,
-    when: When,
-    done: Done,
+/// What a person sends, on its way to Codex.
+enum Say {
+    Words {
+        text: String,
+        files: Vec<String>,
+        when: When,
+        done: Done,
+    },
+    /// "Send" on a message that a stop held back.
+    Held {
+        id: String,
+        done: Done,
+    },
 }
 
 /// Whether a command line starts Codex's screen: "codex", "codex resume", the shim by its path.
@@ -139,12 +146,18 @@ impl Codex {
         let (say, mut said) = mpsc::unbounded_channel::<Say>();
         let (cx, with) = (cx.clone(), shared.clone());
         let talk = tokio::spawn(async move {
-            while let Some(Say { text, files, when, done }) = said.recv().await {
-                let got = if with.settled().await {
-                    act::say(&cx, &with, &text, &files, when).await
-                } else {
+            while let Some(say) = said.recv().await {
+                let settled = with.settled().await;
+                let not_opened = || {
                     let why = "Codex didn't open the conversation. Look at the terminal.";
                     crate::agents::no(Why::NotNow, why)
+                };
+                let (got, done) = match say {
+                    Say::Words { text, files, when, done } if settled => {
+                        (act::say(&cx, &with, &text, &files, when).await, done)
+                    }
+                    Say::Held { id, done } if settled => (held::send(&cx, &with, &id).await, done),
+                    Say::Words { done, .. } | Say::Held { done, .. } => (not_opened(), done),
                 };
                 // Whoever asked may be gone, and that is fine.
                 let _ = done.send(got);
@@ -167,14 +180,21 @@ impl Codex {
 
     pub fn say(&self, text: &str, files: &[String], when: When, done: Done) {
         let (text, files) = (text.to_owned(), files.to_vec());
-        let _ = self.say.send(Say { text, files, when, done });
+        let _ = self.say.send(Say::Words { text, files, when, done });
     }
 
-    pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
-        let done = timeout(PATIENCE, act::run(cx, &self.shared, command, value)).await;
-        done.unwrap_or_else(|_| {
+    pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
+        // A message goes in its turn, and is never given up on half way.
+        if command == "held/send" {
+            let id = value.unwrap_or_default().to_owned();
+            let _ = self.say.send(Say::Held { id, done });
+            return;
+        }
+        let got = timeout(PATIENCE, act::run(cx, &self.shared, command, value)).await;
+        // Whoever asked may be gone, and that is fine.
+        let _ = done.send(got.unwrap_or_else(|_| {
             crate::agents::no(Why::Other, "Codex is slow to answer. Look at the terminal.")
-        })
+        }));
     }
 
     pub async fn full_output(&mut self, _cx: &Cx, item: &str) -> Got {

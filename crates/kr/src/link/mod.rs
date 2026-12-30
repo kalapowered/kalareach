@@ -114,6 +114,10 @@ impl Link {
         self.inner.net.stop().await;
     }
 
+    pub fn shows_held(&self) -> bool {
+        self.inner.phones.shows_held()
+    }
+
     pub fn phones(&self) -> Vec<Phone> {
         self.inner.phones.list("")
     }
