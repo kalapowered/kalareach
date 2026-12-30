@@ -966,6 +966,10 @@ impl Hub {
             self.list.notify_one();
         }
         if live.info != before {
+            // A phone drops the screen with this, so the same one is news to it again.
+            if live.info.kind != SessionKind::Screen {
+                live.screen = None;
+            }
             live.dirty = true;
             live.wake.notify_one();
             if live.info.folder != before.folder {
@@ -1048,12 +1052,7 @@ impl Hub {
     }
 
     fn kind(&self, session: &str, kind: SessionKind) {
-        self.update(session, |live| {
-            live.info.kind = kind;
-            if kind != SessionKind::Screen {
-                live.screen = None;
-            }
-        });
+        self.update(session, |live| live.info.kind = kind);
     }
 
     fn put_screen(&self, session: &str, screen: ScreenText) {
@@ -1175,7 +1174,65 @@ impl Hub {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::wanted;
+    use super::*;
+    use kr_wire::Os;
+
+    /// What a phone shows of a full-screen program after these events, as its core does it.
+    fn shown(events: &mut broadcast::Receiver<Event>) -> Option<ScreenText> {
+        let mut shown = None;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                Event::Session { session } if session.kind != SessionKind::Screen => shown = None,
+                Event::Screen { screen, .. } => shown = Some(screen),
+                _ => {}
+            }
+        }
+        shown
+    }
+
+    #[test]
+    fn a_screen_that_the_phones_dropped_is_sent_again() {
+        let hub = Hub::new(Machine {
+            id: "m".into(),
+            name: "Studio Mac".into(),
+            os: Os::Mac,
+            system: "macOS 27.2".into(),
+            version: "0.1.0".into(),
+            home: "/Users/riley".into(),
+            can_show_windows: true,
+            updating: false,
+            settings: Default::default(),
+        });
+        let info = Session {
+            id: "s".into(),
+            title: "nano".into(),
+            app: Some("nano".into()),
+            front: 1,
+            folder: "/tmp".into(),
+            state: SessionState::Idle,
+            line: String::new(),
+            kind: SessionKind::Screen,
+            window: false,
+            size: TermSize { cols: 80, rows: 24 },
+            started: 0,
+            active: 0,
+            commands: Vec::new(),
+            can_queue: false,
+            detail: String::new(),
+            password: None,
+            takes_files: false,
+        };
+        let (_, mut events) = hub.watch();
+        hub.typed_at_desk(info, 0);
+        let screen = ScreenText { rows: vec!["third".into()], ..ScreenText::default() };
+        // nano draws just as its command starts, before the session counts as its screen again.
+        hub.kind("s", SessionKind::Shell);
+        hub.put_screen("s", screen.clone());
+        hub.update("s", |live| live.info.takes_files = true);
+        hub.kind("s", SessionKind::Screen);
+        hub.put_screen("s", screen.clone());
+        assert_eq!(shown(&mut events), Some(screen));
+    }
 
     #[test]
     fn what_it_wants_in_few_words() {
