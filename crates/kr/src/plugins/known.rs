@@ -262,7 +262,10 @@ pub fn led_to(program: &Program) -> Option<String> {
 /// so that Node isn't started in its place.
 pub fn started_as<'a>(path: &str, args: &'a [String]) -> Option<&'a [String]> {
     let rest = args.get(1..).unwrap_or_default();
-    match script_of(command_name(path), rest) {
+    let name = command_name(path);
+    // Its file can have another name than its command, as Python's on a Mac.
+    let called = called(name);
+    match script_of(called.as_deref().unwrap_or(name), rest) {
         Some(script) => rest.get(..=script.at?),
         None => Some(&[]),
     }
@@ -381,6 +384,7 @@ mod tests {
             ("/usr/bin/node", "node -r ./hook.js codex.js", Some("-r ./hook.js codex.js")),
             ("/x/codex-aarch64-apple-darwin", "codex -m x", Some("")),
             ("/usr/bin/node", "node", None),
+            ("/x/Python.app/Contents/MacOS/Python", "python3 -u ./small now", Some("-u ./small")),
         ] {
             assert_eq!(before(path, args).as_deref(), expected, "{args}");
         }
