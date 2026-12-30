@@ -715,6 +715,18 @@ fn a_slow_answer(home: &Home, shell: &str) {
     let late = format!("{wait}; exec {} \"$@\"", real.display());
     script(&home.kr(), &late);
 
+    // A terminal that can't draw waits for nothing and hears nothing of it.
+    for term in ["dumb", ""] {
+        let mut command = home.command(shell, shell);
+        command.env("TERM", term).arg("-i");
+        let mut window = Window::spawn(command);
+        window.expect("PS>");
+        let said = String::from_utf8_lossy(&window.seen).into_owned();
+        assert!(!said.contains("KalaReach"), "{shell} with TERM={term:?}: {said}");
+        window.line("exit");
+        window.closed();
+    }
+
     let mut window = Window::open(home, shell);
     window.expect("Starting KalaReach ...");
     window.expect("PS>");
