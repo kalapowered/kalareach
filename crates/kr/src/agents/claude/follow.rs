@@ -188,6 +188,8 @@ pub struct Waiting {
     pub works: bool,
     /// Nothing at all says that it works. Neither is so while that isn't sure.
     pub rests: bool,
+    /// A Stop has left it at rest just now.
+    pub just: bool,
     /// The person stopped Claude Code and has said nothing since.
     pub halted: bool,
 }
@@ -1027,13 +1029,13 @@ impl Follow {
         };
         let silent = !self.summarising && !say::turns(&rows);
         let idle = self.status() == Some(false) && screen::input(&rows);
-        // Twice in a row, such as from two phones, a key that isn't sure to end anything is too much.
+        let rests = silent && (idle || in_view && !works && !half_typed(&rows));
         let just = self.rested.is_some_and(|at| at.elapsed() < AGAIN);
-        let rests = silent && (idle || in_view && !works && (just || !half_typed(&rows)));
         let unasked = self.reading.unasked;
         let left = self.taking.as_ref().map_or(0, |taking| taking.left);
         let queued = self.reading.waiting();
-        Waiting { queued, coming, keeps, begun, left, unasked, works, rests, halted: self.halted }
+        let halted = self.halted;
+        Waiting { queued, coming, keeps, begun, left, unasked, works, rests, just, halted }
     }
 
     /// Whether Claude Code writes down that it is busy. It does that too while only a subagent

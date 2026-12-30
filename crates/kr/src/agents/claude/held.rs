@@ -183,7 +183,8 @@ async fn has_work(screen: &Screen, me: &Follower, by: By, first: bool) -> bool {
         if by == By::Itself && !now.halted {
             return false;
         }
-        let unsure = first && (!now.rests || !screen::input(&screen.rows()));
+        // Twice in a row, such as from two phones, is too much where it isn't sure.
+        let unsure = first && !now.just && (!now.rests || !screen::input(&screen.rows()));
         if now.works || now.begun.is_some() || unsure {
             return true;
         }
@@ -234,7 +235,7 @@ async fn after_esc(
         // Not before the key has done something: the next one would come too late, and be one of
         // two at rest.
         let closed = screen::input(&screen.rows());
-        if over && since > if closed { CLOSES } else { SLOW } {
+        if over && since > if closed { calm } else { SLOW } {
             return After::Again;
         }
         if since > ENDS {
