@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+"""Fails when KalaReach itself names an agent, a shell or another program that people run in a
+session. What depends on one of them belongs in its plugin.
+
+    scripts/check-names.py
+
+It reads the code and the texts in crates/, brand/ and apps/, and the names of the files there, but
+no comments and no tests. It takes the names from the plugins, and those that no plugin has from the
+list below.
+
+scripts/names.txt says where a name may stand, and why. A line there that isn't needed fails as well,
+so the list only ever gets shorter.
+"""
+
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+LIST = "scripts/names.txt"
+
+# The apps that a window opens in aren't here: they don't run in a session, a session runs in them.
+OTHERS = """
+    anthropic openai gpt sonnet haiku fable ultracode ultrathink
+    zsh bash fish powershell pwsh sh cmd dash ash ksh mksh csh tcsh nu ion elvish xonsh busybox
+    pico fzf sk peco hstr atuin mcfly
+    ssh mosh su sudo doas run0 podman kubectl gdb irb mysql
+    npm npx bun deno tsx nodejs starship
+""".split()
+# These are ordinary words too, so they count only as a whole string: "less", "/usr/bin/less".
+ORDINARY = """
+    amp ash cmd dash git hx ion less man mc micro node nu sh sk ssh su sudo tig vi
+""".split()
+# Two pagers, whose names are strings of ours.
+OURS = ["more", "most"]
+# How the names of a shell's scripts end.
+SCRIPTS = {".sh": "sh", ".ps1": "powershell"}
+
+TESTS = re.compile(r"/(tests?|testdata|androidTest|debug|Fake|UITests)/|/tests\.rs$")
+# Of Rust, Swift, Kotlin and Java.
+CODE = re.compile(
+    r"""
+      (?P<comment> //[^\n]* | /\*.*?\*/ )
+    | (?P<string> b?r?(?P<hashes>\#+)".*?"(?P=hashes) | b?r".*?" | \"{3}.*?\"{3} | b?"(?:\\.|[^"\\])*" )
+    | '(?:\\(?:u\{[^}]*\}|u[0-9a-fA-F]{4}|x..|.)|[^\\'])'
+    | (?P<word> [A-Za-z_]\w* )
+    | .
+    """,
+    re.X | re.S,
+)
+XML = re.compile(r"(?P<comment><!--.*?-->)|(?P<string>[^<>]+)|.", re.S)
+
+
+def tracked(*where):
+    files = subprocess.run(
+        ["git", "-C", ROOT, "ls-files", "-z", "--", *where], capture_output=True, check=True
+    )
+    return [name for name in files.stdout.decode().split("\0") if name and (ROOT / name).is_file()]
+
+
+def names():
+    known = set(OTHERS)
+    for file in tracked("plugins", "crates/kr/plugins"):
+        # `plugins/codex/codex.toml` is one with code, and `crates/kr/plugins/htop.toml` one without.
+        if re.fullmatch(r"plugins/([^/]+)/\1\.toml|crates/kr/plugins/[^/]+\.toml", file):
+            manifest = tomllib.loads((ROOT / file).read_text())
+            program = manifest.get("program", manifest)
+            shells = [kind["name"] for kind in manifest.get("shell", {}).get("kinds", [])]
+            for name in program.get("commands", []) + program.get("called", []) + shells:
+                # `python3` is found as `python`.
+                known.add(name.rstrip("0123456789"))
+    return known - set(OURS)
+
+
+class Finder:
+    def __init__(self, known):
+        sure = known - set(ORDINARY)
+        # Also inside a longer word: `codexes`. A short one only as a word, or in the name of a file
+        # such as `.bashrc`: `nanos` isn't about nano.
+        long = sorted((name for name in sure if len(name) > 4), key=len, reverse=True)
+        short = sorted(name for name in sure if len(name) <= 4)
+        self.long = re.compile("|".join(long))
+        self.short = re.compile(r"(?<![a-z])(%s)(?:rc|env)?(?![a-z])" % "|".join(short))
+        # Not `/bin/sh`, which every Unix has for its own use, whatever anybody's shell is.
+        whole = "|".join(sorted(known & set(ORDINARY)))
+        self.whole = re.compile(r'b?r?#*"(?!/bin/sh")(?:[^"]*[/\\])?(%s)(?:\.exe)?"#*' % whole)
+
+    def words(self, text):
+        """In an identifier, a text or a path: `isZshPrompt`, `CLAUDE_CONFIG_DIR`."""
+        apart = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text).lower()
+        return self.long.findall(text.lower()) + self.short.findall(apart)
+
+    def file(self, file):
+        """Each name in a file, with its line, or 0 for the name of the file itself."""
+        for name in self.words(file):
+            yield 0, name
+        ending = Path(file).suffix
+        if file.startswith("crates/") and ending in SCRIPTS:
+            yield 0, SCRIPTS[ending]
+        if ending in (".rs", ".swift", ".kt", ".java"):
+            tokens = CODE
+        elif ending == ".xml" and "/res/values" in file:
+            tokens = XML
+        else:
+            return
+        text = (ROOT / file).read_text()
+        tokens = list(tokens.finditer(text))
+        for token in without_tests(tokens) if ending == ".rs" else tokens:
+            if token.lastgroup in ("word", "string"):
+                whole = self.whole.fullmatch(token[0])
+                for name in self.words(token[0]) + ([whole[1]] if whole else []):
+                    yield text.count("\n", 0, token.start()) + 1, name
+
+
+def without_tests(tokens):
+    """Leaves out what `#[cfg(test)]` or `#[test]` stands in front of."""
+    kept, at = [], 0
+    while at < len(tokens):
+        ahead = "".join(token[0] for token in tokens[at : at + 12] if not token[0].isspace())
+        if re.match(r"#\[(cfg\((test|all\(test\b)|(\w+::)*test\b)", ahead):
+            at = after_item(tokens, at)
+        else:
+            kept.append(tokens[at])
+            at += 1
+    return kept
+
+
+def after_item(tokens, at):
+    """Where the item ends whose attributes start here."""
+    depth, attribute = 0, False
+    while at < len(tokens):
+        text = tokens[at][0]
+        at += 1
+        if text == "#" and depth == 0:
+            attribute = True
+        elif text in ("(", "[", "{"):
+            depth += 1
+        elif text in (")", "]", "}"):
+            depth -= 1
+            if depth < 0:
+                return at - 1
+            if depth == 0 and text == "}":
+                return at
+            if depth == 0 and text == "]":
+                attribute = False
+        elif text in (";", ",") and depth == 0 and not attribute:
+            return at
+    return at
+
+
+class Line:
+    """One of the list: a file or a folder, and the names that may stand there."""
+
+    def __init__(self, number, place, names):
+        self.number, self.place, self.names, self.found = number, place, set(names), set()
+
+    def allows(self, file, name):
+        inside = file.startswith(self.place) if self.place.endswith("/") else file == self.place
+        if inside and self.names & {name, "*"}:
+            self.found.add(name)
+            return True
+        return False
+
+    def unneeded(self):
+        if "*" in self.names:
+            return [] if self.found else ["*"]
+        return sorted(self.names - self.found)
+
+
+def lines():
+    reason, found = False, []
+    for number, line in enumerate((ROOT / LIST).read_text().splitlines(), 1):
+        if not line.strip():
+            reason = False
+        elif line.startswith("#"):
+            reason = True
+        elif reason:
+            place, *names = line.split()
+            found.append(Line(number, place, names))
+        else:
+            sys.exit(f"{LIST}:{number}: needs a reason in the lines above it")
+    return found
+
+
+def main():
+    finder, listed, bad = Finder(names()), lines(), False
+    for file in tracked("crates", "brand", "apps"):
+        if TESTS.search(file) or file.startswith("crates/kr/plugins/"):
+            continue
+        for number, name in finder.file(file):
+            # Every line is asked, or a second one that allows it too would look unneeded.
+            if not any([line.allows(file, name) for line in listed]):
+                print(f"{file}:{number}: names {name}" if number else f"{file}: is named after {name}")
+                bad = True
+    if bad:
+        print("What depends on one of these belongs in its plugin.")
+    for line in listed:
+        for name in line.unneeded():
+            what = "names nothing" if name == "*" else f"doesn't name {name}"
+            print(f"{LIST}:{line.number}: {line.place} {what}, so take that out of the list")
+            bad = True
+    sys.exit(bad)
+
+
+main()

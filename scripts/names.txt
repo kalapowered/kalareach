@@ -1,0 +1,115 @@
+# Where KalaReach itself may name an agent, a shell or another program, for scripts/check-names.py.
+# A paragraph starts with the reason. Then comes a file or a folder in each line, with the names that
+# may stand there, or "*" for any.
+
+# Claude Code's own code, which belongs in its plugin.
+crates/kr/src/agents/claude/ *
+crates/kr/src/agents/mod.rs claude
+crates/kr/src/cli/hook.rs claude
+crates/kr/src/cli/mod.rs claude
+crates/kr/src/hold/mod.rs claude
+crates/kr/src/hub/run.rs claude
+crates/kr/src/hub/session.rs claude
+crates/kr/src/main.rs claude
+crates/kr/src/shell/mod.rs claude
+
+# Codex's own code, which belongs in its plugin.
+crates/kr/src/agents/codex/ *
+crates/kr/src/agents/mod.rs codex
+crates/kr/src/agents/screen.rs codex
+crates/kr/src/hub/session.rs codex
+crates/kr/src/hub/waits.rs codex
+crates/kr/src/main.rs codex
+crates/kr/src/shell/mod.rs codex
+
+# OpenCode's own code, which belongs in its plugin.
+crates/kr/src/agents/opencode/ *
+crates/kr/src/agents/mod.rs opencode
+crates/kr/src/agents/screen.rs opencode
+crates/kr/src/agents/terminal_card.rs opencode
+crates/kr/src/hub/session.rs opencode
+crates/kr/src/hub/waits.rs opencode
+crates/kr/src/main.rs opencode
+crates/kr/src/shell/mod.rs opencode
+
+# How nano and pico are read and typed into, which belongs in their plugin.
+crates/kr/src/agents/screen.rs nano pico
+crates/kr/src/agents/screen/nano.rs nano pico
+crates/kr/src/agents/screen/reopen.rs nano
+
+# "Save and open" in nano comes first and takes a waiting message with it. The button has to say so.
+crates/kr-core/src/core.rs nano
+crates/kr-core/src/palette.rs nano
+crates/kr-core/src/session.rs nano
+
+# Which program runs or is installed, by its name. The plugins' manifests have to say it.
+crates/kr/src/agents/apps.rs claude codex node opencode python
+crates/kr/src/agents/apps/find.rs bun claude cmd deno git npm opencode python tig
+crates/kr/src/agents/mod.rs ash bash dash doas docker fish gdb irb kubectl mosh mysql podman sh ssh su sudo zsh
+crates/kr/src/agents/runs.rs bash bun dash deno fish ksh node nodejs npx powershell pwsh python sh sudo tsx zsh
+crates/kr/src/agents/screen.rs atuin fzf hstr mcfly peco sk
+crates/kr/src/change.rs claude codex opencode
+crates/kr/src/hub/session.rs run0 su sudo tmux
+crates/kr/src/hub/waits.rs docker podman run0 ssh su sudo
+crates/kr/src/plugins/mod.rs claude codex nano opencode
+crates/kr/src/system/names.rs *
+crates/kr/src/system/unix.rs doas su sudo
+
+# What a shell reads and does: its scripts, start files, quoting and aliases. It belongs in the plugin
+# of each shell.
+crates/kr/src/agents/aliases.rs aider bash claude codex fish gemini man npx opencode sudo zsh
+crates/kr/src/agents/shell.rs bash cmd fish powershell pwsh zsh
+crates/kr/src/agents/typing.rs ash bash busybox cmd dash fish ksh mksh powershell pwsh sh zsh
+crates/kr/src/hub/session.rs bash fish powershell pwsh zsh
+crates/kr/src/setup/next.rs *
+crates/kr/src/setup/traces.rs fish
+crates/kr/src/shell/block.rs powershell
+crates/kr/src/shell/files.rs bash fish zsh
+crates/kr/src/shell/mod.rs bash fish powershell sh zsh
+crates/kr/src/shell/scripts/ *
+crates/kr/src/shell/unix.rs ash bash dash fish sh zsh
+crates/kr/src/shell/windows.rs bash git powershell pwsh
+crates/kr/src/system/terminal.rs powershell
+crates/kr/src/system/windows.rs bash cmd nu powershell pwsh
+crates/kr/src/update/guard.rs powershell
+
+# How a shell is started and what its window is called. The record that a session starts with has to
+# say it.
+crates/kr-hold/src/unix/procs.rs busybox
+crates/kr-hold/src/unix/run.rs ash bash csh dash elvish fish ksh mksh nu pwsh sh tcsh zsh
+crates/kr-hold/src/windows/mod.rs powershell pwsh
+crates/kr-hold/src/windows/run.rs bash cmd powershell pwsh
+
+# What the apps know of a program: that a session is a shell, the keys and pictures for it, and which
+# agent they offer first. The computer has to tell them.
+apps/android/app/src/main/kotlin/to/kala/reach/model/Words.kt bash csh dash fish ksh nu powershell pwsh sh tcsh zsh
+apps/android/app/src/main/kotlin/to/kala/reach/ui/home/MachinesList.kt claude
+apps/android/app/src/main/kotlin/to/kala/reach/ui/session/Commands.kt nano
+apps/android/app/src/main/kotlin/to/kala/reach/ui/session/Items.kt bash
+apps/ios/Sources/App/Model/Format.swift bash csh dash fish ksh nu powershell pwsh sh tcsh zsh
+apps/ios/Sources/App/Session/Commands.swift nano
+apps/ios/Sources/App/Session/ItemView.swift bash
+apps/ios/Sources/App/Terminal/KeyRow.swift claude codex nano
+
+# Tools that Windows always has, whatever shell a person uses.
+crates/kr/src/system/wsl.rs powershell
+crates/kr/src/update/selftest_windows.rs cmd
+
+# Every Mac has this bash. It runs the file with which Terminal opens a window.
+crates/kr/src/system/terminal.rs bash
+
+# Where to paste the line that installs KalaReach, on a computer that hasn't got it yet.
+apps/android/app/src/main/kotlin/to/kala/reach/ui/first/WelcomeScreen.kt powershell
+apps/android/app/src/main/res/values/strings.xml powershell
+apps/ios/Sources/App/Pairing/PairView.swift powershell
+apps/ios/Sources/App/Pairing/WelcomeView.swift powershell
+
+# Examples of what to install, where a computer has no agent.
+apps/android/app/src/main/res/values/strings.xml claude codex
+apps/ios/Sources/App/Home/NewSessionSheet.swift claude codex
+
+# tmux's way to pass on what is meant for the terminal around it, which a terminal has to read.
+crates/kr/src/term/scan.rs tmux
+
+# The sign & in a web page.
+crates/kr/src/web.rs amp

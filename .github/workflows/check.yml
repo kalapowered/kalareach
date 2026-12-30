@@ -181,6 +181,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0 }
       - run: scripts/check-headers.sh
+      - run: scripts/check-names.py
       # On main that is everything since the last run that wasn't dropped, which may be several
       # pushes ago. Without one, or after a rewrite, it is the whole history.
       - name: Find the new commits
