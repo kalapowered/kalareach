@@ -97,7 +97,11 @@ impl Follower {
             Want::Hold { item } => {
                 let was_sent = self.cx.waiting(&item).is_some_and(|message| message.sent);
                 self.cx.hold(&item);
-                self.state().sending.remove(&item);
+                {
+                    let mut state = self.state();
+                    state.sending.remove(&item);
+                    state.changes += 1;
+                }
                 yes(asked, self.cx.is_held(&item));
                 if was_sent {
                     let cx = self.cx.clone();
@@ -204,6 +208,7 @@ impl Follower {
             let stopped = since.is_some_and(|since| self.cx.stopped_since(since));
             if stopped && self.cx.shows_held() {
                 self.cx.hold(item);
+                self.state().changes += 1;
             } else {
                 self.cx.hub.live(&self.cx.session, |live| live.talk.sending(item, false));
             }
