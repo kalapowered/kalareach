@@ -182,6 +182,9 @@ struct ConversationPane: View {
             if let commands, starting == nil, !cramped, commands.shown.contains(where: { !offered.contains($0.command.id) }),
                typing || atEnd || store.screen != nil {
                 CommandRow(commands: commands, working: working && cards.isEmpty, offered: offered)
+                    // Grey like the arrows while the computer can't be reached: nothing would arrive.
+                    .disabled(store.link != .connected)
+                    .opacity(store.link == .connected ? 1 : 0.4)
                     .transition(.opacity)
             }
             if store.screen != nil {
