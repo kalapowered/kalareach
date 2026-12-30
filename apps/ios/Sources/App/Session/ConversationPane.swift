@@ -25,7 +25,7 @@ struct ConversationPane: View {
     /// then: what comes in its place would else be drawn over it.
     @State private var last: OpenAsk?
     @State private var cardHeight: CGFloat = 0
-    /// The commands were there before the card began to go.
+    /// The commands were there before the card was answered.
     @State private var hadCommands = false
     /// A program's screen has stayed empty for so long that empty is what it shows.
     @State private var stayedEmpty = false
@@ -38,9 +38,7 @@ struct ConversationPane: View {
         Group {
             if let commands {
                 if let screen = store.screen {
-                    // Also a hidden Save says that a file is open: a tap then places the cursor.
-                    let editing = commands.entries.contains { $0.command.id.hasSuffix("/save") }
-                    ScreenPane(store: store, screen: screen, session: session, editing: editing, acted: acted)
+                    ScreenPane(store: store, screen: screen, session: session, acted: acted)
                         .barSize()
                 } else {
                     ItemList(
@@ -152,13 +150,15 @@ struct ConversationPane: View {
         let cramped = typing && (store.screen != nil && tall == .compact || large && height < 320 && !store.draft.isEmpty)
             || large && !typing && !cards.isEmpty
         let closing = fading != nil
+        // Answered, or gone from the computer, and still seen. Commands that come back then would push it away.
+        let leaving = closing || cards.first.map { first in !model.openAsks.contains { $0.id == first.id } } == true
         let rises = reduce ? AnyTransition.opacity : .move(edge: .bottom).combined(with: .opacity)
         // The commands make room while the person reads back.
         // Under the big buttons of an empty shell they stay only for what those don't offer.
         let offers = model.startingName(store.ref) == nil && !cramped
             && commands?.shown.contains { !offered.contains($0.command.id) } == true
             && (typing || atEnd || store.screen != nil)
-        let shown = offers && (!closing || hadCommands)
+        let shown = offers && (!leaving || hadCommands)
         return VStack(spacing: Space.xxs) {
             ProblemLine()
             // With the keyboard up only the commands and the bar stay. A half-written message keeps the
@@ -185,27 +185,31 @@ struct ConversationPane: View {
                 .accessibilityIdentifier("show-ask")
             }
             // Kept while something is typed, out of sight, so that what is written in it stays.
-            if let open = cards.first {
-                // A long card scrolls, and leaves room for the commands, where they show, the bar and a
-                // line above.
-                SessionCard(
-                    open: open, others: cards.count - 1, openTerminal: openTerminal,
-                    limit: height == 0 ? .infinity : max(height - (large ? 150 : 200), height * 0.55))
-                    .padding(.horizontal, Space.xs)
-                    .padding(.bottom, Space.xxs)
-                    .frame(height: typing ? 0 : nil)
-                    .clipped()
-                    .opacity(typing ? 0 : 1)
-                    .allowsHitTesting(!typing)
-                    .accessibilityHidden(typing)
-                    .id(open.id)
-                    .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            if closing || !cards.isEmpty {
+                ZStack(alignment: .top) {
+                    Color.clear.frame(height: closing ? cardHeight : 0)
+                    if !closing, let open = cards.first {
+                        // A long card scrolls, and leaves room for the commands, where they show, the bar and a
+                        // line above.
+                        SessionCard(
+                            open: open, others: cards.count - 1, openTerminal: openTerminal,
+                            limit: height == 0 ? .infinity : max(height - (large ? 150 : 200), height * 0.55))
+                            .padding(.horizontal, Space.xs)
+                            .padding(.bottom, Space.xxs)
+                            .frame(height: typing ? 0 : nil)
+                            .clipped()
+                            .opacity(typing ? 0 : 1)
+                            .allowsHitTesting(!typing)
+                            .accessibilityHidden(typing)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+                            .id(open.id)
+                            .transition(.asymmetric(insertion: rises, removal: .opacity.animation(Motion.fade)))
+                    }
+                }
+                .transition(.asymmetric(insertion: rises, removal: .identity))
             }
             if store.screen != nil { Unsent(store: store).barSize() }
-            // The commands make room while the person reads back.
-            // Under the big buttons of an empty shell it stays only for what they don't offer.
-            if let commands, starting == nil, !cramped, commands.shown.contains(where: { !offered.contains($0.command.id) }),
-               typing || atEnd || store.screen != nil {
+            if let commands, shown {
                 CommandRow(
                     commands: commands, working: working && cards.isEmpty && commands.toStop != nil, low: low,
                     steady: full, blind: unseen, offered: offered)
