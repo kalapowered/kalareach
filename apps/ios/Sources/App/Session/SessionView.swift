@@ -58,7 +58,7 @@ struct SessionView: View {
         .background(Color.ground.ignoresSafeArea())
         .opensLinks(of: ref.machine, web: $web) { url in
             // Here a file that a reply names opens as its card would. Any other address opens nothing.
-            if url.isWebPage { return .systemAction }
+            if url.opensOutside { return .systemAction }
             guard let path = url.computerFile(in: session?.folder ?? "") else { return .discarded }
             linked = path
             return .handled

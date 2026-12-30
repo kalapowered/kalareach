@@ -17,8 +17,6 @@ extension URL {
     /// Web pages and mail open outside the app. Nothing else does: the text may be the agent's.
     var opensOutside: Bool { ["http", "https", "mailto"].contains(scheme?.lowercased() ?? "") }
 
-    var isWebPage: Bool { ["http", "https"].contains(scheme?.lowercased() ?? "") }
-
     /// The file of the computer that a link in a reply names, without the line it points at: a whole
     /// path, one from the session's folder, or "file://". Nil for any other address.
     func computerFile(in folder: String) -> String? {
