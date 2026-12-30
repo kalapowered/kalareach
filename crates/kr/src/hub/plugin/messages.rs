@@ -94,9 +94,14 @@ impl Follower {
                 yes(asked, took);
             }
             Want::Hold { item } => {
+                let was_sent = self.cx.waiting(&item).is_some_and(|message| message.sent);
                 self.cx.hold(&item);
                 self.state().sending.remove(&item);
                 yes(asked, self.cx.is_held(&item));
+                if was_sent {
+                    let cx = self.cx.clone();
+                    self.runtime.spawn(async move { stash::keep_sent(&cx).await });
+                }
             }
             Want::Forget { item, text, bad } => {
                 self.cx.forget(&item);
