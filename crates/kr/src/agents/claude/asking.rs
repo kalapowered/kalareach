@@ -8,6 +8,7 @@
 
 use super::behind::PLACE;
 use super::follow::{Follow, Msg};
+use super::plugin;
 use super::text::short;
 use super::{Screen, ask};
 use crate::hub::{AskTicket, Cx, HookReply, Reply, now};
@@ -389,6 +390,12 @@ struct Asking {
     back: String,
 }
 
+fn waited_out(event: &Value) -> bool {
+    // A little early: Claude Code counts from before the hook has started to run.
+    let limit = u64::from(plugin::PERSON).saturating_sub(5) * 1000;
+    event["kr_asked"].as_u64().is_some_and(|asked| now().saturating_sub(asked) >= limit)
+}
+
 /// Waits for whoever decides first: a phone, or somebody at the desk.
 async fn wait(
     mut ticket: AskTicket,
@@ -463,6 +470,9 @@ async fn wait(
             }
             return;
         }
+        // Claude Code also ends a hook that has waited as long as it may. Its dialog is still
+        // open then, and nobody has decided.
+        End::HookGone if waited_out(&asking.event) => None,
         // Claude Code ends the hook when the person says no, or presses Esc.
         End::HookGone => {
             ticket.answered_here("Denied");

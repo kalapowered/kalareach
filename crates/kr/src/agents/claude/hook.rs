@@ -2,6 +2,7 @@
 
 //! What `kr hook claude` does before it asks the main process. It runs in the hook's own process.
 
+use crate::hub::now;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -73,7 +74,13 @@ pub fn before(event: &mut Value) -> Step {
             } });
             Step::Pass { wait: false, then: Some(context) }
         }
-        Some("PermissionRequest") => Step::Pass { wait: true, then: None },
+        Some("PermissionRequest") => {
+            // From when it waits, for what it means that it ends. It stays when it asks again.
+            if event["kr_asked"].is_null() {
+                event["kr_asked"] = now().into();
+            }
+            Step::Pass { wait: true, then: None }
+        }
         Some("MessageDisplay") => Step::Tell,
         _ => Step::Pass { wait: false, then: None },
     }

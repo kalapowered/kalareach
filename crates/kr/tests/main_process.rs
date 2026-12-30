@@ -1334,6 +1334,33 @@ fn a_question_about_a_rewritten_command_is_over_once_it_runs() {
     assert!(hook.wait().unwrap().success());
 }
 
+/// Claude Code ends a hook that has waited as long as it may, and leaves its dialog open. That
+/// is no answer from anybody.
+#[test]
+fn a_question_that_waited_a_day_was_not_denied() {
+    let (claude, _main) = StandIn::start("day", &[asked("u1", "Make a file")]);
+    let request = json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+        "tool_input": { "command": "touch one" }, "kr_asked": 0, "session_id": "s",
+        "transcript_path": claude.transcript });
+    let mut hook = claude.home.kr(&["hook", "claude"]);
+    hook.env("KR_SESSION", &claude.id);
+    hook.env_remove("CLAUDE_PID").env_remove("CLAUDE_CODE_ENTRYPOINT");
+    let mut hook = hook.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    hook.stdin.take().unwrap().write_all(request.to_string().as_bytes()).unwrap();
+    until("the phone is asked", || {
+        status(&claude.home)[0]["session"]["state"]["is"] == "needs_you"
+    });
+
+    hook.kill().unwrap();
+    hook.wait().unwrap();
+    let reply = || {
+        let asked = claude.shown().into_iter().find(|item| item["what"]["is"] == "asked");
+        asked.and_then(|item| item["what"]["reply"].as_str().map(str::to_owned))
+    };
+    until("the question is over", || reply().is_some());
+    assert_eq!(reply().unwrap(), "Not answered");
+}
+
 /// In a pane of tmux, Claude Code isn't what the session's terminal shows, and there may be two of
 /// them. What they ask reaches the phone all the same, and their hooks take its answers.
 #[test]

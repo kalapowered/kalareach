@@ -26,7 +26,7 @@ const EVENTS: [&str; 13] = [
 ];
 /// Seconds that Claude Code waits for a hook. A permission waits for a person.
 const QUICK: u32 = 5;
-const PERSON: u32 = 86_400;
+pub(super) const PERSON: u32 = 86_400;
 
 /// Writes the plugin, if it isn't there as it should be.
 pub fn prepare() -> io::Result<()> {
