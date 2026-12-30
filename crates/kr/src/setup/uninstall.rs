@@ -174,7 +174,12 @@ fn remove_each() -> bool {
 fn remove_ours(root: &Path) -> std::io::Result<()> {
     // Where a link stands for our folder, the link goes and what it points at is left as it is.
     if std::fs::symlink_metadata(root)?.is_symlink() {
-        return remove_tree(root);
+        // Except the mark of being off, which nothing could take away once the link is gone, and
+        // an install there again would stay off.
+        let _ = crate::system::switch(true);
+        remove_tree(root)?;
+        println!("{} was a link. The folder that it led to stays.", root.display());
+        return Ok(());
     }
     let own = plugins::own_folder();
     if !std::fs::read_dir(&own).is_ok_and(|mut files| files.next().is_some()) {

@@ -211,8 +211,12 @@ pub fn keep_window() {
 }
 
 /// Removes a folder and what is in it. A program that runs can't be deleted, only moved, so what
-/// open terminals still run goes to the temporary folder.
+/// open terminals still run goes to the temporary folder. Where a link stands for the folder, only
+/// the link goes: reading through it would take what it points at.
 pub fn remove_tree(root: &Path) -> io::Result<()> {
+    if std::fs::symlink_metadata(root)?.is_symlink() {
+        return std::fs::remove_dir(root);
+    }
     let aside = std::env::temp_dir().join(format!("kalareach-removed-{}", std::process::id()));
     remove_into(root, &aside)
 }
