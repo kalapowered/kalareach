@@ -12,8 +12,8 @@ mod machine;
 
 use kr_core::*;
 use kr_wire::{
-    Answer, AskWhat, Item, RunState, ScreenText, Session, SessionKind, SessionState, TermSize,
-    What, When,
+    Answer, AskOver, AskWhat, Item, RunState, ScreenText, Session, SessionKind, SessionState,
+    TermSize, What, When,
 };
 use machine::{Machine, SOON};
 use std::collections::{BTreeMap, HashMap};
@@ -48,13 +48,17 @@ struct Phone {
     refused: Mutex<Option<Vec<(String, String)>>>,
     /// How many messages show as failed now.
     failed: Mutex<usize>,
+    /// How the last question ended.
+    over: Mutex<Option<AskOver>>,
 }
 
 impl MachinesListener for Phone {
     fn machines(&self, machines: Vec<MachineCard>) {
         *self.cards.lock().unwrap() = machines;
     }
-    fn ask_over(&self, _machine: String, _ask: String, _over: kr_wire::AskOver) {}
+    fn ask_over(&self, _machine: String, _ask: String, over: AskOver) {
+        *self.over.lock().unwrap() = Some(over);
+    }
 }
 
 impl ConversationListener for Phone {
@@ -1733,6 +1737,10 @@ input()
         .await;
         let known = ["Allowed", "Denied at the computer", "Answered at the computer"];
         assert!(known.contains(&reply.as_str()), "round {n}: {reply}");
+        // And every phone hears who it was, the one that was too late among them.
+        let over = shell.phone.over.lock().unwrap().take();
+        let Some(AskOver::Answered { by, .. }) = &over else { panic!("round {n}: {over:?}") };
+        assert_eq!(by.is_some(), answered.is_ok(), "round {n}: {reply}, {over:?}, {answered:?}");
         // It must not come back.
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(asks(), Some(Vec::new()), "round {n}");

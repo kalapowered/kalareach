@@ -338,7 +338,9 @@ impl Hub {
                 Got::Done
             }
             Ok(Ok(Told::Refused(why))) => no(Why::NotNow, why),
-            Ok(Err(_)) => gone(),
+            // Somebody else may have been faster by a moment, and that is written down by now.
+            Ok(Err(_)) if self.state().asks.open.contains_key(id) => gone(),
+            Ok(Err(_)) => self.too_late(id, &from),
             // Not to be known, or not yet: the agent is still at it.
             Ok(Ok(Told::Unsure)) | Err(_) => {
                 ending.unsure = true;

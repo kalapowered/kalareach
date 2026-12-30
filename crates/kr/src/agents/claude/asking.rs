@@ -440,12 +440,15 @@ async fn wait(
             let _ = me.send(Msg::AskAgain { old, card, from, event, hook });
         }
     };
+    // A phone's answer comes first: what else has come by then is looked at with it, below.
     let end = tokio::select! {
         biased;
-        news = heard.recv() => news.into(),
         reply = ticket.reply() => End::Phone(reply),
+        news = heard.recv() => news.into(),
         () = hook.gone() => End::HookGone,
     };
+    // The phone that was too late hears of it only once it is written down who was faster.
+    let mut late = None;
     let end = match end {
         End::Phone(Some(reply)) => {
             // A yes is for what was on the screen: a file may have changed under it since.
@@ -461,7 +464,10 @@ async fn wait(
             let tool = event["tool_name"].as_str().unwrap_or_default();
             let (input, suggestions) = (&event["tool_input"], &event["permission_suggestions"]);
             match news {
-                Some(end @ (End::Over(_) | End::HookGone)) => end,
+                Some(end @ (End::Over(_) | End::HookGone)) => {
+                    late = Some(reply);
+                    end
+                }
                 Some(End::Why(why)) if yes => {
                     reply.refused(MORE);
                     return again(event, hook, Some(why), MORE);
@@ -476,11 +482,13 @@ async fn wait(
                         if hook.send(output).await {
                             reply.taken();
                             End::Taken(words)
-                        } else if let Ok(News::Over(how)) = heard.try_recv() {
-                            // Too late by a moment: it was the desk.
-                            End::Over(how)
                         } else {
-                            End::HookGone
+                            late = Some(reply);
+                            match heard.try_recv() {
+                                // Too late by a moment: it was the desk.
+                                Ok(News::Over(how)) => End::Over(how),
+                                _ => End::HookGone,
+                            }
                         }
                     }
                     None => End::Phone(None),
@@ -506,6 +514,7 @@ async fn wait(
             Some(how)
         }
     };
+    drop(late);
     if let Some(me) = me.upgrade() {
         let _ = me.send(Msg::AskOver { ask: id, reply });
     }
