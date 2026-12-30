@@ -19,7 +19,9 @@ cp "$target/debug/claude" "$work/home/.local/bin/"
 # The round then copies no account. The agent doesn't read what stands here.
 echo 'model_provider = "none"' >"$work/provider.toml"
 
-# One round beside the others: they wait more than they work.
+# One round beside the others: they wait more than they work. Two steps can't be played this way:
+# Claude Code's `killed_midway`, which ends any `claude`, and Codex's `stopped_early`, which waits
+# until no other Codex runs.
 rounds=
 play() { # name, command
     name=$1
@@ -27,6 +29,20 @@ play() { # name, command
     "$@" >"$work/$name.txt" 2>&1 &
     rounds="$rounds $name:$!"
 }
+
+if [ -x "$opencode" ]; then
+    "$target/debug/model" >"$work/providers.json" &
+    model=$!
+    trap 'kill "$model" || true; rm -rf "${work:?}"' EXIT
+    until [ -s "$work/providers.json" ]; do
+        kill -0 "$model"
+        sleep 0.1
+    done
+    play opencode env PATH="$(dirname "$(realpath "$opencode")"):$PATH" \
+        KR_ROUND_OPENCODE_PROVIDERS="$work/providers.json" \
+        python3 scripts/opencode-round.py "$kr" --model test/asks --only \
+        talk,thinks,told,phone_allows,phone_denies,desk_allows,desk_shell,question,own_words,files,made,queue,queue_while_asked,stop,held,interrupt_compact,model,dialog,restart_while_asked,new_and_resume,server_dies,quit,plain,left_from_phone,started_from_phone,killed,long_one,computer_restarts
+fi
 
 play codex env PATH="$work/bin:$PATH" KR_ROUND_CODEX_PROVIDER="$work/provider.toml" \
     python3 scripts/codex-round.py "$kr" --only \
@@ -37,17 +53,6 @@ play claude env HOME="$work/home" KR_ROUND_DISPOSABLE=1 python3 scripts/claude-r
     talk allow deny deny_say desk_yes desk_no question edits no_main interrupt queue \
     queue_while_asked queue_after no_pushary attach restart plan resume stream pickers compact \
     own_command printed init new_and_back suspend print_mode quit
-
-if [ -x "$opencode" ]; then
-    "$target/debug/model" >"$work/providers.json" &
-    model=$!
-    trap 'kill "$model"; rm -rf "${work:?}"' EXIT
-    until [ -s "$work/providers.json" ]; do sleep 0.1; done
-    play opencode env PATH="$(dirname "$(realpath "$opencode")"):$PATH" \
-        KR_ROUND_OPENCODE_PROVIDERS="$work/providers.json" \
-        python3 scripts/opencode-round.py "$kr" --model test/asks --only \
-        talk,thinks,told,phone_allows,phone_denies,desk_allows,desk_shell,question,own_words,files,made,queue,queue_while_asked,stop,held,interrupt_compact,model,dialog,restart_while_asked,new_and_resume,server_dies,quit,plain,left_from_phone,started_from_phone,killed,long_one,computer_restarts
-fi
 
 bad=0
 for round in $rounds; do
