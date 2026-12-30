@@ -3952,16 +3952,23 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
     wait("the next command", || work.join("after").exists().then_some(())).await;
     shell.back().await;
 
-    // Of two that come at once, as from two phones, it reads one and ends. The other was an answer too.
-    let asks = r#"bash -c 'read -p "Name: " x; sleep 0.2; echo "hello $x"'"#;
-    shell.begin(asks).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    shell.say("Riley", Vec::new());
-    shell.say("touch both", Vec::new());
-    let done = shell.done(asks).await;
-    assert!(done.output.contains("hello Riley"), "{}", done.output);
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(!work.join("both").exists());
+    // Of two that come at once, as from two phones, it reads one and ends, at once or a moment later.
+    // The other was an answer too.
+    for more in ["0.2", "0.8"] {
+        let asks = format!(r#"bash -c 'read -p "Name: " x; sleep {more}; echo "hello $x"'"#);
+        shell.begin(&asks).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.say("Riley", Vec::new());
+        shell.say("touch both", Vec::new());
+        let done = shell.done(&asks).await;
+        assert!(done.output.contains("hello Riley"), "{}", done.output);
+        let both = held("touch both").await;
+        shell.back().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!work.join("both").exists(), "{more}");
+        shell.row("held/delete", &both).await;
+        wait("it is gone", || shell.waits("touch both").is_none().then_some(())).await;
+    }
 }
 
 /// sudo and its like take a line at once, whether something behind them reads or not. A shell there

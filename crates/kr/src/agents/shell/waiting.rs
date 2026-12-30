@@ -73,6 +73,8 @@ pub struct Reader {
     pub asks: bool,
     /// Its last row reads like a question, though no card is up.
     pub may_ask: bool,
+    /// It has read an answer, and the line was sent right behind that one.
+    pub answered: bool,
     /// It hands on what it gets to a terminal of its own, where a line lies until something reads
     /// it, and nothing asks for one now.
     pub blind: bool,
@@ -87,6 +89,11 @@ impl Reader {
     /// it asks something.
     fn takes(self, text: &str, behind: bool) -> bool {
         self.may_ask || !self.rests && (!self.shell || !behind && !text.contains('\n'))
+    }
+
+    /// What it is offered is no command for the shell, and neither is what was sent behind that.
+    fn for_it(self) -> bool {
+        self.asks || self.may_ask || self.answered
     }
 }
 
@@ -305,8 +312,8 @@ impl Shell {
             && !secret
             && let Some(now) = now.filter(|now| !now.shell && !now.blind && !now.rests)
         {
-            let Reader { asks, may_ask, .. } = offered.reader;
-            let reader = Reader { asks, may_ask, ..now };
+            let Reader { asks, may_ask, answered, .. } = offered.reader;
+            let reader = Reader { asks, may_ask, answered, ..now };
             return self.offer(cx, offered.line, reader, offered.shown);
         }
         if let Told::Read { late } = told {
@@ -349,16 +356,16 @@ impl Shell {
                 && let Some(next) = next
                 && let Some(message) = cx.waiting(&next)
             {
-                // What was sent after an answer is no command for the shell either.
-                let reader = Reader { asks: offered.reader.asks, ..now };
+                let answered = offered.reader.for_it();
+                let reader = Reader { asks: false, answered, ..now };
                 if reader.blind {
                     keep_from(cx, &next, MAY_ASK);
                 } else if reader.takes(&message.text, self.marked && waits.first() != Some(&next)) {
                     self.offer(cx, line(next, &message), reader, true);
-                } else if reader.asks {
+                } else if answered {
                     keep(cx, &next);
                 }
-            } else if offered.reader.asks || offered.reader.may_ask {
+            } else if offered.reader.for_it() {
                 // The one that asked has gone.
                 let meant = |next: &&String| offered.last.as_ref().is_none_or(|last| *next <= last);
                 for next in waits.iter().filter(|next| next.as_str() > id).filter(meant) {
@@ -375,7 +382,7 @@ impl Shell {
         // Windows throws away what a program that ends has not read, so there nobody knows whether
         // such a one had read it.
         let gone = cfg!(windows) && !same;
-        if offered.reader.asks {
+        if offered.reader.asks || offered.reader.answered {
             self.hold_waiting(cx);
         } else if matches!(told, Told::Part) {
             // Typed again as it is, its first line would run twice.

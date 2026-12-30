@@ -2819,7 +2819,8 @@ impl Task {
         let (front, shell) = (self.number, program == self.shell_pid);
         // A program that takes the keys one by one may look for them between two sleeps.
         let rests = !may_ask && system::line_mode(&self.tty) && system::front_rests(program);
-        let reader = agents::Reader { program, front, shell, asks, may_ask, blind, rests };
+        let reader =
+            agents::Reader { program, front, shell, asks, may_ask, answered: false, blind, rests };
         (program != 0).then_some(reader)
     }
 
