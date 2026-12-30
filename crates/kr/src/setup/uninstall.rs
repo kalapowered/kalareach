@@ -7,9 +7,10 @@ use super::next::list;
 use super::traces;
 use crate::hub::client::Main;
 use crate::hub::{FromMain, ToMain};
+use crate::paths::{self, reason, shown};
 use crate::shell;
 use crate::update::versions;
-use crate::{hub, link, paths, plugins};
+use crate::{hub, link, plugins};
 use kr_wire::Got;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
@@ -162,7 +163,7 @@ fn remove_each() -> bool {
     }
     let (left, silent) = shell::remove();
     for (file, why) in &left {
-        println!("Couldn't take KalaReach's lines out of {}: {why}.", file.display());
+        println!("Couldn't take KalaReach's lines out of {}: {}.", shown(file), reason(why));
     }
     if !silent.is_empty() {
         println!("Couldn't look for KalaReach's lines in the start files of {}.", list(&silent));
@@ -177,7 +178,7 @@ fn remove_each() -> bool {
     if is_ours(&root) {
         match remove_ours(&root) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                println!("Couldn't remove {}: {error}", root.display());
+                println!("Couldn't remove {}: {}.", shown(&root), reason(&error));
                 clean = false;
             }
             _ => say_what_stays(),
@@ -188,7 +189,7 @@ fn remove_each() -> bool {
         && let Err(error) = remove_tree(&program)
         && error.kind() != std::io::ErrorKind::NotFound
     {
-        println!("Couldn't remove {}: {error}", program.display());
+        println!("Couldn't remove {}: {}.", shown(&program), reason(&error));
         clean = false;
     }
     #[cfg(windows)]

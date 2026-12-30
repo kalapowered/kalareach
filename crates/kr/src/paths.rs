@@ -2,7 +2,7 @@
 
 //! Everything `kr` keeps is in one folder that only this person can read.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// `~/.kalareach`. Tests set `KR_HOME` to a folder of their own.
 pub fn root() -> PathBuf {
@@ -124,4 +124,21 @@ pub fn log() -> PathBuf {
 /// There while the person has KalaReach switched off.
 pub fn off() -> PathBuf {
     root().join("off")
+}
+
+/// A path as people write it, with `~` for the home folder.
+pub fn shown(path: &Path) -> String {
+    // In parts, because a plugin names its files with `/` on Windows too.
+    let path: PathBuf = path.components().collect();
+    let home = std::env::home_dir().unwrap_or_default();
+    match path.strip_prefix(&home) {
+        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// Why the system refused something, for the middle of a sentence and without its number.
+pub fn reason(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    text.split(" (os error").next().unwrap_or_default().trim_end_matches('.').to_owned()
 }

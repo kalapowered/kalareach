@@ -121,8 +121,10 @@ impl Start {
         system::prepare(&self.shell)?;
         for file in &self.files {
             self.add_to(file).map_err(|error| {
-                let which = file.paths.first().map_or("its start file", String::as_str);
-                without(&self.shell, &format!("KalaReach couldn't change {which}: {error}"))
+                let path = file.paths.first().map(|path| paths::shown(Path::new(path)));
+                let which = path.unwrap_or_else(|| "its start file".to_owned());
+                let why = paths::reason(&error);
+                without(&self.shell, &format!("KalaReach couldn't change {which}: {why}"))
             })?;
         }
         Ok(())

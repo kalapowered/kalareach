@@ -6,7 +6,7 @@
 use super::{interrupt, next, traces, uninstall};
 use crate::agents::apps;
 use crate::hub;
-use crate::paths;
+use crate::paths::{self, reason, shown};
 use crate::plugins;
 use crate::shell;
 use crate::shells::Shell;
@@ -51,7 +51,7 @@ pub fn run(args: &[String]) -> ExitCode {
         // Whoever has the lock is at work in the folder, so nothing is removed.
         Ok(None) => return failed("KalaReach is updating. Try again in a minute."),
         Err(error) => {
-            return failed(&format!("Couldn't write to {}: {error}.", shown(&root)));
+            return failed(&format!("Couldn't write to {}: {}.", shown(&root), reason(&error)));
         }
     };
     // Looked at with the lock: two installs at once must not both think they are the first.
@@ -66,7 +66,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     if let Err(error) = traces::mark() {
-        return failed(&format!("Couldn't write to {}: {error}.", shown(&root)));
+        return failed(&format!("Couldn't write to {}: {}.", shown(&root), reason(&error)));
     }
     // The installer says so when it took a test version only because there is no stable one yet.
     let chosen = test && std::env::var_os("KR_TEST_FOR_NOW").is_none();
@@ -311,15 +311,6 @@ fn pair() {
         if !crate::cli::status::fetch().is_ok_and(|status| !status.phones.is_empty()) {
             println!("{}", crate::link::get_the_app());
         }
-    }
-}
-
-/// With `~` for the home folder, as people write it.
-fn shown(path: &std::path::Path) -> String {
-    let home = std::env::home_dir().unwrap_or_default();
-    match path.strip_prefix(&home) {
-        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-        Err(_) => path.display().to_string(),
     }
 }
 
