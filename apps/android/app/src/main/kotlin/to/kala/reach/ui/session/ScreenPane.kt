@@ -46,8 +46,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -66,6 +70,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
@@ -403,7 +408,8 @@ private fun Rows(
                 Text(
                     text,
                     Modifier.fillMaxWidth().background(if (cursor != null) p.sageTint else p.ground).then(place)
-                        .padding(horizontal = Space.s).heightIn(min = 20.dp).onPlaced { lines.places[row] = it }
+                        .padding(horizontal = Space.s).heightIn(min = 20.dp).drawBehind { ground(text, lines.layouts[row]) }
+                        .onPlaced { lines.places[row] = it }
                         .semantics {
                             customActions = links.map { (_, address) ->
                                 CustomAccessibilityAction("$open $address") { openLink(model, store.ref, address); true }
@@ -425,6 +431,19 @@ private class Hand {
     /** When a hand last scrolled, by the uptime clock. */
     var scrolled = 0L
     val busy get() = holds || SystemClock.uptimeMillis() - scrolled < 2_000
+}
+
+/**
+ * The ground that the program sets, over the whole height of the row: under the letters alone it would
+ * leave a line of ours between two rows.
+ */
+private fun DrawScope.ground(text: AnnotatedString, layout: TextLayoutResult?) {
+    if (layout == null || layout.layoutInput.text != text) return
+    text.spanStyles.filter { it.item.background.isSpecified }.forEach { span ->
+        val from = layout.getHorizontalPosition(span.start, usePrimaryDirection = true)
+        val to = layout.getHorizontalPosition(span.end, usePrimaryDirection = true)
+        drawRect(span.item.background, Offset(from, 0f), Size(to - from, size.height))
+    }
 }
 
 /** Where each line was drawn, to tell which row and column a finger is on. */
