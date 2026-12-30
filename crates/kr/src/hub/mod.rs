@@ -687,9 +687,20 @@ impl Hub {
         sessions.sort_by_key(|listed| listed.number);
         // The last phone may have been removed a moment ago.
         let awake = if phones.is_empty() { Staying::NoPhone } else { state.awake };
-        let (machine, asks, apps) =
-            (state.machine.clone(), state.asks.open(), state.apps.clone());
-        Status { awake, machine, sessions, asks, phones, reach, tried, account, apps, left, unsaved }
+        let (machine, asks, apps) = (state.machine.clone(), state.asks.open(), state.apps.clone());
+        Status {
+            awake,
+            machine,
+            sessions,
+            asks,
+            phones,
+            reach,
+            tried,
+            account,
+            apps,
+            left,
+            unsaved,
+        }
     }
 
     /// The numbers of the sessions, other than `own`, that run something or wait for an answer.

@@ -82,7 +82,7 @@ fn draw(all: &[&Plugin], on: &BTreeSet<String>, details: bool, colours: bool) ->
         let _ = writeln!(text, "  {name:width$}  {}", paint(what, Tone::Faint, colours));
     };
     if details {
-        for (title, plugins) in [("On, for what is on this computer", &here), ("Ready", &others)] {
+        for (title, plugins) in [("In use on this computer", &here), ("Ready", &others)] {
             if plugins.is_empty() {
                 continue;
             }
@@ -90,8 +90,9 @@ fn draw(all: &[&Plugin], on: &BTreeSet<String>, details: bool, colours: bool) ->
             let width = plugins.iter().map(|plugin| plugin.id.chars().count()).max().unwrap_or(0);
             for plugin in plugins {
                 let mut what = clean(&plugin.name);
-                if !plugin.program.commands.is_empty() {
-                    let _ = write!(what, " ({})", plugin.program.commands.join(", "));
+                let commands = plugin.program.commands.join(", ");
+                if !commands.is_empty() && commands != plugin.name {
+                    let _ = write!(what, " ({commands})");
                 }
                 let _ = write!(what, ": {}", brings(plugin));
                 if module::with_id(&plugin.id).is_some_and(|module| module.is_newer()) {
@@ -101,18 +102,18 @@ fn draw(all: &[&Plugin], on: &BTreeSet<String>, details: bool, colours: bool) ->
             }
             text.push('\n');
         }
-        text.push_str("New ones and newer ones come by themselves.\n");
+        text.push_str("KalaReach keeps them up to date by itself.\n");
         return text;
     }
     let names = |plugins: &[&Plugin]| {
         plugins.iter().map(|plugin| clean(&plugin.name)).collect::<Vec<_>>().join(", ")
     };
     if here.is_empty() {
-        let _ = writeln!(text, "Plugins for these programs switch on when you install one:");
+        let _ = writeln!(text, "There are plugins for these programs:");
         let _ = writeln!(text, "{}.", names(&others));
         return text;
     }
-    let _ = writeln!(text, "Plugins that are on, for what is on this computer\n");
+    let _ = writeln!(text, "Plugins in use on this computer\n");
     // Those with code of their own bring more, and stand first.
     let (coded, plain): (Vec<&Plugin>, Vec<&Plugin>) =
         here.into_iter().partition(|plugin| module::with_id(&plugin.id).is_some());
@@ -126,8 +127,8 @@ fn draw(all: &[&Plugin], on: &BTreeSet<String>, details: bool, colours: bool) ->
     let more = others.len();
     let _ = writeln!(
         text,
-        "\n{more} more switch on when you install their program: kr plugins --details\n\
-         New ones and newer ones come by themselves."
+        "\n{more} more switch on when you install their program. kr plugins --details names them.\n\
+         KalaReach keeps them up to date by itself."
     );
     text
 }
@@ -181,7 +182,8 @@ mod tests {
 
     fn drawn(on: &[&str], details: bool) -> String {
         let all = plugins::all();
-        let all: Vec<&Plugin> = all.iter().map(|plugin| &**plugin).filter(|one| offers(one)).collect();
+        let all: Vec<&Plugin> =
+            all.iter().map(|plugin| &**plugin).filter(|one| offers(one)).collect();
         let on = on.iter().map(|id| (*id).to_owned()).collect();
         draw(&all, &on, details, false)
     }
@@ -190,8 +192,11 @@ mod tests {
     fn what_is_on_says_what_it_brings() {
         let text = drawn(&["claude", "zsh", "git", "docker"], false);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[0], "Plugins that are on, for what is on this computer");
-        assert!(text.contains("\n  Claude Code  the conversation, its questions and buttons\n"), "{text}");
+        assert_eq!(lines[0], "Plugins in use on this computer");
+        assert!(
+            text.contains("\n  Claude Code  the conversation, its questions and buttons\n"),
+            "{text}"
+        );
         assert!(text.contains("\n  zsh          your commands, aliases and buttons\n"), "{text}");
         assert!(text.contains("\n  Buttons for git, Docker.\n"), "{text}");
         assert!(text.contains(" more switch on when you install their program"), "{text}");
@@ -206,7 +211,7 @@ mod tests {
     #[test]
     fn with_nothing_here_it_says_what_there_is() {
         let text = drawn(&[], false);
-        assert!(text.starts_with("Plugins for these programs switch on when you install one:\n"));
+        assert!(text.starts_with("There are plugins for these programs:\n"));
         assert!(text.contains("Claude Code"), "{text}");
     }
 }
