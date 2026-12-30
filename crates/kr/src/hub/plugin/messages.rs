@@ -8,7 +8,7 @@ use super::{Follower, lock, talk};
 use crate::hub::session::now;
 use crate::hub::{Owner, Queued, stash};
 use kr_engine::Asked;
-use kr_plugin_api::{Error, Event, Message, Stands, Waits, Want};
+use kr_plugin_api::{Error, Event, Message, Stands, Waits, Want, Wish};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{Instant, sleep};
@@ -81,12 +81,18 @@ impl Follower {
         }
         match want {
             Want::Wait { item, message, at } => {
-                self.wait(&item, message, at);
+                let held = self.wait(&item, message, at);
                 asked.done();
+                if held {
+                    self.tell(Event::Waits { waits: self.waits() });
+                }
             }
             Want::Sending { item } => {
                 let follower = Arc::clone(self);
-                self.runtime.spawn(async move { yes(asked, follower.sends(&item).await) });
+                self.runtime.spawn(async move {
+                    yes(asked, follower.sends(&item).await);
+                    follower.tell_if_held(&item);
+                });
             }
             Want::Took { item } => {
                 let took = self.cx.took(&item);
@@ -115,8 +121,32 @@ impl Follower {
         }
     }
 
-    fn wait(&self, item: &str, message: Message, at: Option<u64>) {
+    /// True: a Stop came after the person had said this, so it is held at once.
+    fn wait(&self, item: &str, message: Message, at: Option<u64>) -> bool {
         self.state().unkept = true;
+        let stopped = self.was_stopped(item, &message.said.text);
+        self.waits_its_turn(item, message, at);
+        if stopped {
+            self.cx.hold(item);
+        }
+        stopped
+    }
+
+    /// The wish that a message comes from is open until the module says what became of it.
+    fn was_stopped(&self, item: &str, words: &str) -> bool {
+        let is_it = |wish: &Wish| match wish {
+            Wish::Say { text, .. } => text == words,
+            Wish::SendHeld { item: of, .. } => of == item,
+            _ => false,
+        };
+        let state = self.state();
+        let people = state.people.values().filter(|person| is_it(&person.wish));
+        let since: Vec<Instant> = people.map(|person| person.read).collect();
+        drop(state);
+        self.cx.shows_held() && since.iter().any(|read| self.cx.stopped_since(*read))
+    }
+
+    fn waits_its_turn(&self, item: &str, message: Message, at: Option<u64>) {
         let message = Queued { of: Some(self.me()), ..talk::queued(message) };
         if self.cx.has(item) {
             let known =
@@ -139,28 +169,45 @@ impl Follower {
     /// The program may have it from now on. True once that is kept where it outlives the main
     /// process, which is before anything of it goes out.
     pub(super) async fn sends(&self, item: &str) -> bool {
-        let (cx, me) = (&self.cx, self.me());
-        if !self.takes_up(item)
-            || cx.hub.live(&cx.session, |live| live.talk.begins(item, &me)) != Some(true)
         {
-            return false;
+            // A Stop comes before all of this or after it.
+            let _order = lock(&self.messages);
+            let (cx, me) = (&self.cx, self.me());
+            if !self.takes_up(item)
+                || cx.hub.live(&cx.session, |live| live.talk.begins(item, &me)) != Some(true)
+            {
+                return false;
+            }
+            self.state().sending.insert(item.to_owned(), Instant::now());
         }
-        self.state().sending.insert(item.to_owned(), Instant::now());
-        let kept = stash::keep_sent(&self.cx).await;
-        if !kept {
+        let goes = stash::keep_sent(&self.cx).await && self.may_go(item);
+        if !goes {
             self.waits_again(item).await;
         }
-        kept
+        goes
     }
 
     /// It surely didn't go out.
     pub(super) async fn waits_again(&self, item: &str) {
-        let since = self.state().sending.remove(item);
-        self.cx.hub.live(&self.cx.session, |live| live.talk.sending(item, false));
+        {
+            let _order = lock(&self.messages);
+            let since = self.state().sending.remove(item);
+            // A Stop in the meantime would have held it.
+            let stopped = since.is_some_and(|since| self.cx.stopped_since(since));
+            if stopped && self.cx.shows_held() {
+                self.cx.hold(item);
+            } else {
+                self.cx.hub.live(&self.cx.session, |live| live.talk.sending(item, false));
+            }
+        }
         stash::keep_sent(&self.cx).await;
-        // A Stop in the meantime would have held it.
-        if since.is_some_and(|since| self.cx.stopped_since(since)) {
-            self.holds_waiting();
+    }
+
+    /// A Stop has held what the instance was about to send. It hears so after the reply to its
+    /// request, by which it takes the message for one that waits.
+    pub(super) fn tell_if_held(&self, item: &str) {
+        if self.cx.is_held(item) {
+            self.tell_waits();
         }
     }
 
@@ -187,13 +234,18 @@ impl Follower {
         }
     }
 
-    /// A Stop: what waits and isn't with the program yet doesn't go out by itself.
-    pub(super) fn holds_waiting(&self) {
+    /// A Stop, pressed at that time: what waits and isn't with the program yet doesn't go out by
+    /// itself.
+    pub(super) fn stops_waiting(&self, read: Instant) {
+        let order = lock(&self.messages);
+        self.cx.hub.live(&self.cx.session, |live| live.stopped = live.stopped.max(Some(read)));
+        // What has begun to go out since then hasn't heard of it.
+        let before = read.checked_sub(Duration::from_nanos(1)).unwrap_or(read);
+        self.state().sending.values_mut().for_each(|since| *since = before.min(*since));
         // An app from before shows a held message as one that waits, with no way to send it.
         if !self.cx.shows_held() {
             return;
         }
-        let order = lock(&self.messages);
         let waits = self.waits();
         let waits: Vec<_> = waits.iter().filter(|waits| waits.stands == Stands::Waits).collect();
         if !waits.is_empty() {

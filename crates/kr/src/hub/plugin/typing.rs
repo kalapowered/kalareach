@@ -54,7 +54,11 @@ pub async fn type_all(follower: Weak<Follower>, mut jobs: mpsc::UnboundedReceive
         if wanted() {
             follower.state().wanted.remove(&id);
         }
+        let refused = matches!(typed, Typed::No { .. });
         asked.reply(Reply::Typed(typed), Vec::new());
+        if let (On::Message { item }, true, true) = (&what.on, what.words, refused) {
+            follower.tell_if_held(item);
+        }
     }
 }
 

@@ -153,6 +153,8 @@ try:
         words += os.read(0, 1000)
         if words in (b"\x04", b"leave\r"):
             break
+        # Nothing runs that it could stop.
+        words = words.replace(b"\x1b", b"")
         if words.startswith(b"long"):
             # A dialog opens while somebody types.
             turn()

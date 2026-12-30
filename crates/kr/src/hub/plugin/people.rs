@@ -34,7 +34,7 @@ pub struct Person {
     pub read: Instant,
     /// Until then the phone waits.
     pub by: Instant,
-    wish: Wish,
+    pub wish: Wish,
     /// It is a Stop, and the instance is at it. A second key could mean something else.
     has: bool,
 }
@@ -151,11 +151,11 @@ impl Follower {
 
     /// A Stop: what was asked for before it isn't typed any more, and what waits is held.
     pub async fn stops(self: &Arc<Self>, read: Instant, done: Done) {
-        self.cx.hub.live(&self.cx.session, |live| live.stopped = live.stopped.max(Some(read)));
+        // First, because the module goes on while the holder is asked.
+        self.stops_waiting(read);
         // A holder that is gone types nothing either.
         let _ = self.cx.hold.stop().await;
         self.cx.forget_reopen();
-        self.holds_waiting();
         self.wish(Wish::Stop, read, done);
         let mut state = self.state();
         state.stopped = Some((state.wished, state.desk.keys));

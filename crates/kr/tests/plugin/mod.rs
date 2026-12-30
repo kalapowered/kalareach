@@ -302,6 +302,81 @@ async fn what_a_stop_held_is_held_after_a_crash_while_the_program_draws() {
     wait("the next instance", || (starts() == 2).then_some(())).await;
     shell.wrote("drawn").await;
     assert!(is(true), "{:?}", shell.items());
+
+    // What a person deleted doesn't come back either.
+    let said = |item: &Item| matches!(&item.what, What::Said { text, .. } if text == "for later");
+    let item = shell.items().iter().find(|item| said(item)).expect("a message").id.clone();
+    let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+    let delete = "held/delete".to_owned();
+    let deleted = shell.core.run(id.clone(), session.clone(), front, delete, Some(item));
+    deleted.await.expect("deleted");
+    machine.kill();
+    wait("the next instance", || (starts() == 3).then_some(())).await;
+    assert!(!shell.items().iter().any(said), "{:?}", shell.items());
+}
+
+/// The module has the words and hasn't done anything with them yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_holds_words_that_a_module_takes_up_only_after_it() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.say("good morning", Vec::new());
+    shell.wrote("you said good morning").await;
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("late tea", Vec::new());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+    let stop = shell.core.run(id.clone(), session.clone(), front, "small/stop".to_owned(), None);
+    stop.await.expect("stopped");
+    let held = wait("the message", || {
+        shell.items().into_iter().find(|item| {
+            matches!(&item.what, What::Said { text, queued: true, held: true, .. }
+                if text == "late tea")
+        })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(shell.wrote_count("you said late tea"), 0);
+    // It is the person's to send.
+    let send = "held/send".to_owned();
+    let sent = shell.core.run(id.clone(), session.clone(), front, send, Some(held.id));
+    sent.await.expect("sent");
+    shell.wrote("you said late tea").await;
+}
+
+/// A module waits for the keyboard and gives up before it has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_for_the_keyboard_that_is_given_up_leaves_it_free() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.say("busy", Vec::new());
+    wait("work", || matches!(shell.now().state, SessionState::Working { .. }).then_some(())).await;
+    shell.say("grab", Vec::new());
+    shell.wrote("read b'x'").await;
+    // The key of a card is typed by the host.
+    shell.say("choose", Vec::new());
+    let (card, seen) = wait("the dialog", || {
+        shell.questions().into_iter().find_map(|ask| match ask.what {
+            AskWhat::InTerminal { seen, .. } => Some((ask.id, seen)),
+            _ => None,
+        })
+    })
+    .await;
+    let key = Answer::Key { key: "1".to_owned(), seen };
+    shell.core.answer(shell.machine.clone(), card, key).await.expect("typed");
+    shell.wrote("chose with b'\\r'").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

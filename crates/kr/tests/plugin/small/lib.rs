@@ -179,13 +179,7 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
         }
         Wish::Say { text, .. } => match text.strip_prefix("open ") {
             Some(rest) => drop(spawn(open(cx.clone(), id, rest.to_owned(), done))),
-            None => {
-                let item = format!("said-{id}");
-                let said = Said { text: text.clone(), files: Vec::new() };
-                let conversation = "one".to_owned();
-                cx.queue(&item, Message { conversation, said, send: String::new() });
-                spawn(say(cx.clone(), item, text, done));
-            }
+            None => waits(cx, id, text, done),
         },
         Wish::SendHeld { item, message } => {
             spawn(say(cx.clone(), item, message.said.text, done));
@@ -238,6 +232,14 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
         // The host knows best what to do without us.
         _ => done.send(Did::Plain),
     }
+}
+
+fn waits(cx: &Cx, id: u64, text: String, done: Done) {
+    let item = format!("said-{id}");
+    let said = Said { text: text.clone(), files: Vec::new() };
+    let conversation = "one".to_owned();
+    cx.queue(&item, Message { conversation, said, send: String::new() });
+    spawn(say(cx.clone(), item, text, done));
 }
 
 /// Leaves the program, so that the shell starts it again with this file. The next instance says the
