@@ -297,6 +297,11 @@ class Walk:
         start = time.time()
         self.pair(code)
         self.said("the phone is paired", time.time() - start)
+        if local:
+            # A terminal on a desktop that is logged in already doesn't know the walk's downloads,
+            # and gets the update from the real ones unless somebody has just looked for it.
+            self.guest("sed -i \"s/\\\"checked\\\": [0-9]*/\\\"checked\\\": $(date +%s)/\" "
+                       "~/.kalareach/update.json; grep -q '\"checked\": [1-9]' ~/.kalareach/update.json")
         if not self.desktop:
             # What the install says to do next.
             terminal.until(rb"all commands|help\.", 30)
@@ -569,13 +574,9 @@ class Walk:
         with open(program, "rb") as data:
             vmk.run(*vmk.ssh_args(self.vm, "riley"), "gzip -dc > kr-first && chmod 755 kr-first",
                     stdin=data)
-        # So that the first version doesn't update itself before the walk does it: also from a
-        # window of a later login, which looks for itself and takes nothing from the service.
+        # So that the first version doesn't update itself before the walk does it.
         downloads = f"KR_DOWNLOADS=http://10.0.2.2:{self.port}"
-        # A login over ssh reads the first file; a terminal of a desktop that is logged in already
-        # reads the second, before the lines of KalaReach.
-        vmk.run(*vmk.ssh_args(self.vm, "root"),
-                f"echo {downloads} >>/etc/environment; echo export {downloads} >>/etc/bash.bashrc")
+        vmk.run(*vmk.ssh_args(self.vm, "root"), f"echo {downloads} >>/etc/environment")
         return (f"systemctl --user set-environment {downloads}; {downloads} ./kr-first setup --test; "
                 "rm kr-first")
 
