@@ -141,7 +141,8 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
             val fill = Modifier.fillMaxSize()
             when {
                 shown -> TerminalPane(model, ref, session, commands, fill)
-                session.kind == SessionKind.SCREEN -> ScreenPane(model, store, session, commands, { palette = true }, fill)
+                // Not while what was started is still on its way: the conversation says that it is.
+                session.kind == SessionKind.SCREEN && model.wayIn(ref) == null -> ScreenPane(model, store, session, commands, { palette = true }, fill)
                 else -> ConversationPane(model, store, session, commands, { palette = true }, card?.machine?.home.orEmpty(), fill)
             }
         }
@@ -167,7 +168,7 @@ private fun TopBar(
     val home = model.card(ref.machine)?.machine?.home.orEmpty()
     val name = session?.let { Words.name(res, it) } ?: stringResource(R.string.session)
     // A full-screen program is known by its file.
-    val isScreen = session?.kind == SessionKind.SCREEN
+    val isScreen = session?.kind == SessionKind.SCREEN && model.wayIn(ref) == null
     val title = if (isScreen && !screen?.title.isNullOrBlank()) screen!!.title else name
     val note = if (isScreen) stringResource(R.string.program_on, name, machine)
     else listOfNotNull(
