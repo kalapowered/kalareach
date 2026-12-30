@@ -4,7 +4,8 @@
 //! servers, and needs extra setup on phones.
 //!
 //! A system that gets no answer asks again after as much as five seconds, so one lost packet would
-//! cost that much. We ask it a second time sooner.
+//! cost that much. We ask it a second time sooner. Android's holds a second question for the same
+//! name back until it has an answer to the first, so there a lost packet still costs its own wait.
 
 use iroh::dns::{BoxIter, DnsError, Resolver, TxtRecordData};
 use std::future::Future;
