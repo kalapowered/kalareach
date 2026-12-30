@@ -341,7 +341,9 @@ __kr_boot() {
 # no PS0, the start of each command.
 __kr_debug() {
   local code=$?
-  ((${#FUNCNAME[@]} == 1)) || return 0
+  # starship calls this from a function of its own.
+  ((${#FUNCNAME[@]} == 1)) ||
+    [[ -z $__kr_new && ${#FUNCNAME[@]} == 2 && ${FUNCNAME[1]} == starship_preexec_all ]] || return 0
   if [[ -z $__kr_installed ]]; then
     local replaced=
     [[ "${PROMPT_COMMAND[*]-}" == *__kr_boot* ]] || replaced=1
