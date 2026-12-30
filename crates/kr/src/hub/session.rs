@@ -1281,7 +1281,8 @@ impl Task {
 
     /// `kr open` is in front, or was when the last main process ended and nobody has looked since.
     fn shows_another(&self) -> bool {
-        let kept = self.kept.and_then(system::process);
+        let kept =
+            self.kept.and_then(|kept| system::process(kept.pid).filter(|now| now.id() == kept));
         let program = self.program.as_ref().or(kept.as_ref());
         program.is_some_and(|program| system::shows_another(&program.name, &program.args))
     }
