@@ -697,10 +697,10 @@ private fun Edited(model: AppModel, ref: SessionRef, edited: What.Edited, asked:
         },
         content = {
             Column {
-                if (edited.diff.isNotBlank()) DiffView(edited.diff, edited.file.path, Modifier.fillMaxWidth().heightIn(max = 360.dp))
                 TextAction(stringResource(R.string.open_file), {
                     model.go(Go.File(ref.machine, edited.file.path, edited.file.name, edited.file.mime))
                 })
+                if (edited.diff.isNotBlank()) DiffView(edited.diff, edited.file.path, Modifier.fillMaxWidth().heightIn(max = 360.dp))
             }
         },
     )
