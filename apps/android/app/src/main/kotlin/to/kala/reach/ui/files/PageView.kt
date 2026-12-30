@@ -36,12 +36,42 @@ private const val SHUT = """<meta http-equiv="x-dns-prefetch-control" content="o
  */
 private val REACHING = Regex("<(/?)(?=(?:link|i?frame|object|embed|portal|fencedframe)(?![a-z-]))", RegexOption.IGNORE_CASE)
 
-/** Before the doctype the policy would make the page an old-fashioned one, so it goes after it. */
-private val DOCTYPE = Regex("""^\uFEFF?\s*(?:<!--[\s\S]*?-->\s*)*<!doctype[^>]*>""", RegexOption.IGNORE_CASE)
+/**
+ * The two of them that have no end. They are taken out whole: under another name each would hold
+ * what follows it, and the page would look different.
+ */
+private val ALONE = Regex("""<(?:link|embed)(?![a-z-])(?:"[^"]*"|'[^']*'|[^>"'])*+>""", RegexOption.IGNORE_CASE)
+
+/**
+ * Where the policy goes: after the doctype, as before it the page would be an old-fashioned one.
+ * What may stand before a doctype is read here as a browser reads it, comment by comment.
+ */
+private fun afterDoctype(html: String): Int {
+    val start = if (html.startsWith('\uFEFF')) 1 else 0
+    var at = start
+    while (true) {
+        while (at < html.length && html[at].isWhitespace()) at++
+        if (html.startsWith("<!doctype", at, ignoreCase = true)) {
+            val end = html.indexOf('>', at)
+            return if (end < 0) start else end + 1
+        }
+        val end = when {
+            html.startsWith("<!--", at) ->
+                // "<!-->" and "<!--->" are whole comments.
+                listOf("-->" to at + 2, "--!>" to at + 4).mapNotNull { (mark, from) ->
+                    html.indexOf(mark, from).takeIf { it >= 0 }?.plus(mark.length)
+                }.minOrNull()
+            html.startsWith("<!", at) || html.startsWith("<?", at) -> html.indexOf('>', at).takeIf { it >= 0 }?.plus(1)
+            else -> null
+        } ?: return start
+        at = end
+    }
+}
 
 internal fun shut(html: String): String {
-    val page = REACHING.replace(html, "<$1x-")
-    val after = DOCTYPE.find(page)?.range?.last?.plus(1) ?: 0
+    // What is left of them after the first pass, such as one tag written inside another, is renamed.
+    val page = REACHING.replace(ALONE.replace(html, ""), "<$1x-")
+    val after = afterDoctype(page)
     return page.substring(0, after) + SHUT + page.substring(after)
 }
 
