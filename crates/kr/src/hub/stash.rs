@@ -61,10 +61,11 @@ pub async fn kept(hold: &Client) -> Result<Option<Unpacked>, Closed> {
     Ok(hold.stashed(NAME).await?.and_then(|blob| unpack(&blob)))
 }
 
-/// The messages that were on their way when the last main process ended.
-pub async fn sent(hold: &Client) -> Option<Vec<String>> {
-    let kept = hold.stashed(SENT).await.ok().flatten()?;
-    serde_json::from_slice(&kept).ok()
+/// The messages that were on their way when the last main process ended. Nothing from a version that
+/// kept no such list. No answer is not the same: what was sent could be sent again.
+pub async fn sent(hold: &Client) -> Result<Option<Vec<String>>, Closed> {
+    let kept = hold.stashed(SENT).await?;
+    Ok(kept.and_then(|kept| serde_json::from_slice(&kept).ok()))
 }
 
 /// What the session's task knows.

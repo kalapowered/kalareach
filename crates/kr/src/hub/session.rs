@@ -437,6 +437,19 @@ impl Cx {
         self.hub.talk(session, |talk| ((), talk.hold(session, id)));
     }
 
+    /// Nobody brings this message to its program any more, nor says that the program has it. If it
+    /// surely didn't go out, it is the person's to send. Else they have to look first, so its row
+    /// keeps the words and offers nothing.
+    pub fn gives_back(&self, id: &str) {
+        if !self.waiting(id).is_some_and(|message| message.sent) {
+            return self.hold(id);
+        }
+        self.saves_soon();
+        self.took(id);
+        let text = "Nobody knows whether this message arrived. Look before you send it again.";
+        self.put(format!("unsure-{id}"), What::Note { text: text.to_owned(), bad: true });
+    }
+
     /// "Send" on a held message: what to send, if nobody has been first and it was written for
     /// this conversation.
     pub fn claim(&self, id: &str, conversation: &str) -> Result<Queued, Got> {
@@ -2301,7 +2314,7 @@ impl Task {
                 .live(&self.cx.session, |live| live.talk.left_behind())
                 .unwrap_or_default()
             {
-                self.cx.hold(&id);
+                self.cx.gives_back(&id);
             }
         }
         self.describe();

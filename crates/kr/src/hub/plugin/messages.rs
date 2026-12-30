@@ -6,11 +6,12 @@
 use super::wants::yes;
 use super::{Follower, lock, talk};
 use crate::hub::session::now;
-use crate::hub::{Owner, Queued, stash};
+use crate::hub::{Mail, Owner, Queued, stash};
 use kr_engine::Asked;
 use kr_plugin_api::{Error, Event, Message, Stands, Waits, Want, Wish};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep};
 
 /// How long a message waits before phones see that it does.
@@ -180,11 +181,23 @@ impl Follower {
             }
             self.state().sending.insert(item.to_owned(), Instant::now());
         }
-        let goes = stash::keep_sent(&self.cx).await && self.may_go(item);
+        let claimed = self.cx.waiting(item).is_some_and(|message| message.claimed);
+        let goes = stash::keep_sent(&self.cx).await
+            && (!claimed || self.saved().await)
+            && self.may_go(item);
         if !goes {
             self.waits_again(item).await;
         }
         goes
+    }
+
+    /// Has the whole session kept. A version from before that list may take over again, and would
+    /// offer a message that was held once more.
+    // Remove this once no version from before plugins is updated any more.
+    async fn saved(&self) -> bool {
+        let (kept, is_kept) = oneshot::channel();
+        self.cx.mail_later(&self.runtime, Mail::Saves(kept));
+        is_kept.await.unwrap_or(false)
     }
 
     /// It surely didn't go out.
@@ -225,12 +238,11 @@ impl Follower {
         waits && since.is_none_or(|since| !self.cx.stopped_since(since))
     }
 
-    /// Nobody brings these to the program any more, nor says that it has them. So they are a
-    /// person's to send again.
+    /// Nobody brings these to the program any more, nor says that it has them.
     pub(super) fn holds_all(&self) {
         let _order = lock(&self.messages);
         for waits in self.waits().iter().filter(|waits| waits.stands != Stands::Held) {
-            self.cx.hold(&waits.item);
+            self.cx.gives_back(&waits.item);
         }
     }
 

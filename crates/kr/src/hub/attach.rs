@@ -119,7 +119,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     }
     let screen = || Screen { id: "main".to_owned(), size: None };
     // Once to ask where to go on, and then from there.
-    let (info, left) = {
+    let (info, left, sent) = {
         let Ok((client, _)) = Client::attach(id, screen(), From::Now).await else {
             // It waits for locks, which on a network drive can take a while.
             let id = id.to_owned();
@@ -129,7 +129,8 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         let Ok(info) = client.info().await else { return false };
         // No answer is not the same as nothing kept: what is kept is not to be written over.
         let Ok(left) = stash::kept(&client).await else { return false };
-        (info, left)
+        let Ok(sent) = stash::sent(&client).await else { return false };
+        (info, left, sent)
     };
     let from = left.as_ref().map_or(From::Start, |left| From::Offset(left.offset));
     let Ok((client, news)) = Client::attach(id, screen(), from).await else { return false };
@@ -162,8 +163,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
                 left.kept.talk.all_owned(&owner);
             }
             hub.plugins.restore(id, &mut left.resumed);
-            // A session from before plugins has no such list.
-            if let Some(sent) = stash::sent(&client).await {
+            if let Some(sent) = sent {
                 left.kept.talk.were_sending(&sent);
             }
             let lost = info.first > left.offset;

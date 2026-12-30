@@ -124,6 +124,13 @@ def works(words):
                 write("stopped by " + repr(os.read(0, 100)))
                 return
         write("waited")
+    elif words == "nap":
+        # It reads what comes next, and nothing on its screen says so.
+        while not os.path.exists("wake"):
+            time.sleep(0.01)
+        show(">")
+        write("heard " + os.read(0, 1000).decode())
+        time.sleep(60)
     elif words == "draw":
         # As one that never rests, and that no key stops.
         until = time.time() + 15

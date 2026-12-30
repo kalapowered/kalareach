@@ -2,6 +2,8 @@
 
 //! A program whose plugin is a WebAssembly module, in a real session.
 
+mod sent;
+
 use super::*;
 use std::process::Command;
 use std::sync::OnceLock;

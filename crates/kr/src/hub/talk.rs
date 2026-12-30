@@ -56,6 +56,10 @@ pub struct Queued {
     /// The agent may have it already: a stop doesn't hold it by itself, and nobody sends it again.
     #[serde(default)]
     pub sent: bool,
+    /// A person sent it from its row, which said that it was held. What the holder has of the
+    /// session may still say so.
+    #[serde(skip)]
+    pub claimed: bool,
     /// It has no row yet, because the agent may take it at once. This is the time that its row says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shows: Option<u64>,
@@ -262,7 +266,8 @@ impl Talk {
     }
 
     pub fn queue(&mut self, id: &str, message: Queued) {
-        self.queued.insert(id.to_owned(), message);
+        let claimed = self.queued.get(id).is_some_and(|before| before.claimed);
+        self.queued.insert(id.to_owned(), Queued { claimed, ..message });
     }
 
     /// Its row, once it has waited for a moment.
@@ -446,7 +451,7 @@ impl Talk {
         let Some(message) = self.queued.get_mut(id).filter(|_| held) else {
             return Err("That message isn't waiting any more.");
         };
-        message.sent = false;
+        (message.sent, message.claimed) = (false, true);
         let message = message.clone();
         let what = message.row(true, false);
         Ok((message, self.set_row(session, id, what, None)))
