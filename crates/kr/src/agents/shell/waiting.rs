@@ -44,10 +44,8 @@ const MAY_HAVE: &str = "Your message may have gone in as the answer to a passwor
                         if it is still to run when this command is over.";
 const CUT_OFF: &str = "Your message may have gone in already: KalaReach was stopped at that moment. Tap Send \
                        if it is still to run when this command is over.";
-const LOOK_FIRST: &str = "Not sent yet: no prompt of your shell has come so far. Look at the screen, then \
-                          tap Send, and it is typed there.";
-const MORE: &str = "Not sent yet: what runs now may ask something else next. Tap Send, and it is typed at \
-                    your shell's prompt.";
+const TYPED_FIRST: &str =
+    "Not run: somebody typed in this terminal first. Tap Send, and it is typed at the prompt.";
 const STARTED_AGAIN: &str = "Your message may have run already: KalaReach was started again at that moment. Look, \
                              then tap Send if it is still to run.";
 /// A prompt whose editor never says that it reads, as where a start file writes over the mark, is
@@ -191,12 +189,7 @@ impl Shell {
             let _ = done.send(agents::no(Why::Unsupported, NAME_THE_FILE));
             return;
         }
-        self.waiting.count += 1;
-        let line = Line {
-            id: format!("line-{}-{:05}", now(), self.waiting.count % 100_000),
-            text: text.to_owned(),
-            files: files.to_vec(),
-        };
+        let line = self.new_line(text, files);
         // Whoever sent it need not wait for the program: Stop must not queue up behind this.
         self.waiting.unsaved.get_or_insert_default().push(done);
         let free = self.waiting.offered.is_none();
@@ -229,6 +222,20 @@ impl Shell {
                 }
             }
         }
+    }
+
+    fn new_line(&mut self, text: &str, files: &[String]) -> Line {
+        self.waiting.count += 1;
+        let id = format!("line-{}-{:05}", now(), self.waiting.count % 100_000);
+        Line { id, text: text.to_owned(), files: files.to_vec() }
+    }
+
+    /// The line that this session was started for, once somebody has typed there first.
+    pub fn hold_first(&mut self, cx: &Cx, text: &str) {
+        let line = self.new_line(text, &[]);
+        show(cx, &line);
+        keep_from(cx, &line.id, TYPED_FIRST);
+        self.must_save();
     }
 
     /// Types a line for `reader` and nobody else, and says what came of it.

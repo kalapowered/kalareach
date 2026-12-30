@@ -4147,6 +4147,27 @@ async fn lines_go_on_waiting_when_the_main_process_starts_again() {
     }
 }
 
+/// Somebody types at the computer while the shell of a session that is to start a program still
+/// starts. The program's line doesn't join theirs, and the person sends it later.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_line_does_not_join_what_somebody_types() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    for file in [".zshrc", ".bashrc", ".config/fish/config.fish"] {
+        let lines = std::fs::read_to_string(machine.home.join(file)).unwrap();
+        std::fs::write(machine.home.join(file), lines + "\nsleep 6\n").unwrap();
+    }
+    let (shell, _talk, _watch) = start_app(&mut machine, Some("nano")).await;
+    let terminal = shell.terminal();
+    terminal.type_in(b"echo half".to_vec());
+    let (id, ..) = wait("held", || shell.waits("nano").filter(|row| row.2)).await;
+    terminal.type_in(b"-line\r".to_vec());
+    assert_eq!(shell.done("echo half-line").await.output.trim(), "half-line");
+    shell.back().await;
+    shell.row("held/send", &id).await;
+    wait("it runs", || (shell.now().app.as_deref() == Some("nano")).then_some(())).await;
+}
+
 /// The command that lines wait for ends while no main process runs. The last one may have typed the
 /// first of them, so only the person sends them.
 #[tokio::test(flavor = "multi_thread")]

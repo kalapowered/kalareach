@@ -813,16 +813,9 @@ pub(super) struct Task {
     waited: Option<String>,
     /// The line of the question that the start file asks.
     asks_first: Option<String>,
-    /// Something was typed into the terminal since the session began, so a program that runs before
-    /// the shell's first mark may be what that started.
-    fed: bool,
-    /// The person has seen what is there in place of the shell's first prompt, and sent a line for it.
-    looked: bool,
-    /// The shell whose start file was looked at for our lines, and whether they are there, so that
-    /// it says when it is at its prompt. A start file can end in another shell.
-    our_lines: Option<(Shell, bool)>,
-    /// When lines that wait for the first prompt wait for the person instead, unless it has come.
-    asks_to_look: Option<Instant>,
+    /// How many keys had gone in when that was answered. What came after them may stand at the
+    /// prompt.
+    keys_before: u64,
     /// A program that takes seconds to start, was typed here and hasn't come to the front yet, and
     /// until when that is waited for.
     due: Option<(Arc<Plugin>, Instant)>,
@@ -968,10 +961,7 @@ impl Task {
             starting: None,
             waited: None,
             asks_first: None,
-            fed,
-            looked: false,
-            our_lines: None,
-            asks_to_look: None,
+            keys_before: 0,
             due: None,
             last_output: now,
             look: Some(now),
@@ -1919,6 +1909,9 @@ impl Task {
     /// Whether the shell still runs its start file and that asks something, as oh-my-zsh does
     /// before it updates and `ssh-add` for a passphrase. What is typed then is the answer.
     async fn start_file_asks(&mut self) -> bool {
+        if self.asks_first.is_some() {
+            self.keys_before = self.desk.keys;
+        }
         if self.marked {
             self.asks_first = None;
             return false;
@@ -1980,12 +1973,15 @@ impl Task {
         // as on its way first, and is never typed twice.
         self.starting = Some(line.clone());
         self.save().await;
-        let typed = self.cx.type_alone(&self.desk, format!("{line}\r").as_bytes()).await;
+        let since = Desk { keys: self.keys_before, ..self.desk };
+        let typed = self.cx.type_alone(&since, format!("{line}\r").as_bytes()).await;
         self.starting = None;
-        if matches!(typed, Ok(hold::TypedIf::Refused { .. })) {
-            // Somebody has just typed something else.
-            self.startup = Some(line);
-            self.startup_at = Some(Instant::now() + PROMPT);
+        // What somebody has typed may stand at the prompt, or run.
+        if matches!(typed, Ok(hold::TypedIf::Refused { .. }))
+            && let Front::Shell(shell) = &mut self.shell
+        {
+            self.due = None;
+            shell.hold_first(&self.cx, &line);
         }
         self.save().await;
     }
