@@ -48,7 +48,7 @@ struct Phone {
     refused: Mutex<Option<Vec<(String, String)>>>,
     /// How many messages show as failed now.
     failed: Mutex<usize>,
-    /// How the last question ended.
+    /// How the last question ended that somebody answered.
     over: Mutex<Option<AskOver>>,
 }
 
@@ -57,7 +57,10 @@ impl MachinesListener for Phone {
         *self.cards.lock().unwrap() = machines;
     }
     fn ask_over(&self, _machine: String, _ask: String, over: AskOver) {
-        *self.over.lock().unwrap() = Some(over);
+        // One whose place another took is gone, and may be so only after that one was answered.
+        if matches!(over, AskOver::Answered { .. }) {
+            *self.over.lock().unwrap() = Some(over);
+        }
     }
 }
 
@@ -1809,15 +1812,9 @@ input()
         let known = ["Allowed", "Denied at the computer", "Answered at the computer"];
         assert!(known.contains(&reply.as_str()), "round {n}: {reply}");
         // And every phone hears who it was, the one that was too late among them.
-        let over = shell.phone.over.lock().unwrap().take();
-        match &over {
-            Some(AskOver::Answered { by, .. }) => {
-                assert_eq!(by.is_some(), answered.is_ok(), "round {n}: {reply}, {answered:?}");
-            }
-            // It was told to look again, and the desk was faster than the new card.
-            Some(AskOver::Gone) if changes => {}
-            _ => panic!("round {n}: {over:?}"),
-        }
+        let over = wait("who it was", || shell.phone.over.lock().unwrap().take()).await;
+        let by = matches!(&over, AskOver::Answered { by: Some(_), .. });
+        assert_eq!(by, answered.is_ok(), "round {n}: {reply}, {over:?}, {answered:?}");
         // It must not come back.
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(asks(), Some(Vec::new()), "round {n}");
