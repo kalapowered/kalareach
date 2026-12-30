@@ -1013,6 +1013,8 @@ sleep 600
     main.stop();
     let _main = Main::start(&home);
     until("the session is found", || status(&home).len() == 1);
+    // What came after the last save is read from the holder once more.
+    until("it has read on", done);
     let after = ran(&all());
     let titles = |ran: &[Value]| ran.iter().map(|ran| ran["title"].clone()).collect::<Vec<_>>();
     assert_eq!(titles(&after), titles(&before), "every command, in order");
