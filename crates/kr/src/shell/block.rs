@@ -53,7 +53,7 @@ pub fn add(file: &Path, lines: &[u8], like: &StartFile) -> io::Result<()> {
         let units = String::from_utf8_lossy(&block).encode_utf16().collect::<Vec<_>>();
         block = units.into_iter().flat_map(u16::to_le_bytes).collect();
     }
-    let top = top(&old, &like.after);
+    let top = top(&old, like);
     let (from, to) = found.map_or((top, top), |found| (found.from, found.to));
     let new = [&old[..from], &block, &old[to..]].concat();
     if new == old {
@@ -151,30 +151,38 @@ fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
 /// Where the lines go: after what has to stay first. PowerShell reads a byte order mark, and needs
 /// it to know the encoding. A Unix shell reads it as part of the first word, which would turn our
 /// comment into an error that stops the whole file, so there the lines go in front of it.
-fn top(content: &[u8], after: &[String]) -> usize {
+fn top(content: &[u8], like: &StartFile) -> usize {
     let (seen, place) = narrow(content);
-    let marked = after.iter().any(|first| first.as_bytes() == BOM) && content.starts_with(BOM);
+    let marked = like.after.iter().any(|first| first.as_bytes() == BOM) && content.starts_with(BOM);
     let mut top = if marked { BOM.len() } else { 0 };
     if seen[top..].starts_with(b"#!")
         && let Some(end) = seen.iter().position(|&byte| byte == b'\n')
     {
         top = end + 1;
     }
-    for word in after.iter().filter(|first| first.ends_with(' ')) {
-        top = after_statements(&seen, top, word.as_bytes());
+    let comment = like.comment.as_ref().map(|(start, end)| (start.as_bytes(), end.as_bytes()));
+    for word in like.after.iter().filter(|first| first.ends_with(' ')) {
+        top = after_statements(&seen, top, word.as_bytes(), comment);
     }
     place(top)
 }
 
-/// PowerShell takes `using` statements only before everything else, and refuses a whole profile in
-/// which one comes later. The end of the last statement that begins with this word, or else `from`.
-fn after_statements(content: &[u8], from: usize, word: &[u8]) -> usize {
-    let (mut at, mut after, mut comment) = (from, from, false);
+/// Some statements are taken only before everything else, and a file in which one comes later is
+/// refused whole. The end of the last that begins with this word, or else `from`.
+fn after_statements(
+    content: &[u8],
+    from: usize,
+    word: &[u8],
+    comment: Option<(&[u8], &[u8])>,
+) -> usize {
+    let (mut at, mut after, mut inside) = (from, from, false);
     for line in content[from..].split_inclusive(|&byte| byte == b'\n') {
         at += line.len();
         let line = line.trim_ascii();
-        if comment || line.starts_with(b"<#") {
-            comment = !line.windows(2).any(|pair| pair == b"#>");
+        if let Some((start, end)) = comment
+            && (inside || line.starts_with(start))
+        {
+            inside = !line.windows(end.len().max(1)).any(|part| part == end);
         } else if line.get(..word.len()).is_some_and(|start| start.eq_ignore_ascii_case(word)) {
             after = at;
         } else if !line.is_empty() && !line.starts_with(b"#") {
@@ -305,9 +313,10 @@ mod tests {
     use super::*;
 
     fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
-        let after = ["\u{feff}", "#!", "using "].map(str::to_owned).to_vec();
-        let (paths, line, ends) = (Vec::new(), String::new(), Some("\r\n".to_owned()));
-        let like = StartFile { paths, line, after, ends, ..StartFile::default() };
+        let after = ["\u{feff}", "using "].map(str::to_owned).to_vec();
+        let comment = Some(("<#".to_owned(), "#>".to_owned()));
+        let ends = Some("\r\n".to_owned());
+        let like = StartFile { after, comment, ends, ..StartFile::default() };
         super::add(file, lines, &like)
     }
 
@@ -338,6 +347,11 @@ mod tests {
         add(&profile, b". x").unwrap();
         let with = fs::read_to_string(&profile).unwrap();
         assert!(with.starts_with(&format!("{head}# >>> KalaReach:")), "{with}");
+        // Another shell may have other signs, or none, and then this is no comment.
+        let like = StartFile { after: vec!["using ".to_owned()], ..StartFile::default() };
+        assert_eq!(top(head.as_bytes(), &like), head.find("<#").unwrap());
+        let like = StartFile { comment: Some(("(*".to_owned(), "*)".to_owned())), ..like };
+        assert_eq!(top(b"(* a\nb *)\nusing x\ny\n", &like), "(* a\nb *)\nusing x\n".len());
         fs::remove_dir_all(&folder).unwrap();
     }
 }
