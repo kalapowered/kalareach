@@ -109,7 +109,7 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
                 }
                 let (on, only) = (On::Person { person: id }, cx.screen().only([0]));
                 let typed = cx.type_if(b"\x1b", Type { on, only, ..Type::default() }).await;
-                let _ = done.send(match typed {
+                done.send(match typed {
                     Typed::Read => Did::Done,
                     // Its screen has changed. Esc stops it all the same.
                     Typed::No { .. } => Did::Plain,
@@ -118,7 +118,7 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
             });
         }
         // The host knows best what to do without us.
-        _ => drop(done.send(Did::Plain)),
+        _ => done.send(Did::Plain),
     }
 }
 
@@ -181,14 +181,14 @@ fn dialog(cx: &Cx) {
 async fn say(cx: Cx, item: String, text: String, done: Done) {
     if !shows(&cx, ">", 10).await {
         cx.hold(&item);
-        let _ = done.send(no(Why::NotNow, "Small is busy."));
+        done.send(no(Why::NotNow, "Small is busy."));
         return;
     }
     let on = On::Message { item: item.clone() };
     let how = Type { on: on.clone(), words: true, only: row(">".to_owned()), ..Type::default() };
     if let Typed::No { .. } = cx.type_if(text.as_bytes(), how).await {
         cx.hold(&item);
-        let _ = done.send(no(Why::NotNow, "Small didn't take that."));
+        done.send(no(Why::NotNow, "Small didn't take that."));
         return;
     }
     // An Enter has a look of its own: it sends these words and nothing else.
@@ -202,7 +202,7 @@ async fn say(cx: Cx, item: String, text: String, done: Done) {
     } else {
         Did::Unsure { text: "Look at Small: that may still be in its box.".to_owned() }
     };
-    let _ = done.send(did);
+    done.send(did);
 }
 
 /// Waits until the first row reads like this.
