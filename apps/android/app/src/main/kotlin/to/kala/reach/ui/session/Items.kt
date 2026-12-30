@@ -246,7 +246,7 @@ fun openLink(model: AppModel, ref: SessionRef, link: String) {
 
 private fun openPage(model: AppModel, ref: SessionRef, url: String) {
     val uri = android.net.Uri.parse(url)
-    val local = uri.host in setOf("localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]")
+    val local = uri.host in setOf("localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]", "::", "[::]")
     if (local) {
         val path = uri.encodedPath.orEmpty() + (uri.encodedQuery?.let { "?$it" } ?: "") + (uri.encodedFragment?.let { "#$it" } ?: "")
         model.go(Go.Web(ref.machine, if (uri.port > 0) uri.port else if (uri.scheme == "https") 443 else 80, path))
