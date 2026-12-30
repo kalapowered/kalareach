@@ -327,8 +327,9 @@ def computer():
     # A job that goes on until the person lets it end, and says that it is there.
     write("job.sh", 'i=0\nwhile [ ! -e ~/go ]; do echo "T$i"; i=$((i + 1)); sleep 1; done\necho over\n')
     # OpenCode moves a command that runs for two minutes into the background, so one ends sooner, and
-    # the agent then runs the next.
-    write("until-go.sh", "for n in $(seq 100); do [ -e ~/go ] && exit; sleep 1; done\n")
+    # the agent then runs the next. Claude Code hands on what waits whenever one ends: there it is one
+    # that lasts.
+    write("until-go.sh", "for n in $(seq ${1:-100}); do [ -e ~/go ] && exit; sleep 1; done\n")
     write("code/long.txt", "".join(f"line {n} of a long file\n" for n in range(1, 2001)))
     for name in ("opencode", "codex"):
         os.symlink(f"{GIVEN}/agents/{name}", f"{HOME}/bin/{name}")

@@ -106,7 +106,8 @@ def begin():
         # One that a Stop holds before the update, and one that a Stop is to hold after it.
         for part in ("held", "stopped"):
             one = Open.every[f"{agent}-{part}"]
-            phone(first, "say", one.id, "\n".join(["do run sh ~/until-go.sh"] * 9), "3")
+            works = ["do run sh ~/until-go.sh 900"] if agent == "claude" else ["do run sh ~/until-go.sh"] * 9
+            phone(first, "say", one.id, "\n".join(works), "3")
             wait(lambda one=one: one.now()["state"]["is"] == "working", 30)
             phone(second, "say", one.id, f"do run echo {part} >> ~/{part}-{agent}", "3")
         phone(first, "run", Open.every[f"{agent}-held"].id, f"{agent}/stop")
@@ -312,10 +313,13 @@ def finish(waited):
     write("go", "")
     for name in ("zsh", "bash", "fish", *AGENTS):
         file, one = (f"queued-{name}", f"{name}-busy") if name in AGENTS else (f"waited-{name}", f"{name}-job")
+        ran, wanted = lambda file=file: lines(file), waited[name]
         if WAY == "stay" and name not in AGENTS:
+            # The held line runs once the person sends it, and the ones after it don't wait for that.
             send_held(Open.every[one])
-        wait(lambda file=file, name=name: len(lines(file)) >= len(waited[name]), 60)
-        expect(f"{one}: what waited has run, once, in its order", lines(file) == waited[name],
+            ran, wanted = lambda file=file: sorted(lines(file)), sorted(wanted)
+        wait(lambda ran=ran, wanted=wanted: len(ran()) >= len(wanted), 60)
+        expect(f"{one}: what waited has run, once, in its order", ran() == wanted,
                [lines(file), Open.every[one].rows()[-3:], screen(one)])
     for one in Open.every.values():
         def waits(one=one):
