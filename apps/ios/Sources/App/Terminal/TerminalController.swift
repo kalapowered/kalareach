@@ -143,6 +143,10 @@ final class TerminalController {
         // none: keys that were dropped here would leave half a line for a later Enter.
         guard !feeding else { return }
         var bytes = [UInt8](data)
+        // A program may ask to be told when the keyboard comes and goes. While the computer can't be
+        // reached that report is nothing typed, and held it would warn of typing that got lost.
+        let focusReport = bytes == [0x1B, 0x5B, 0x49] || bytes == [0x1B, 0x5B, 0x4F]
+        if focusReport, !reachable() { return }
         // Text that a keyboard puts in as one piece, as dictation does, goes as a paste does: typed as
         // it stands, each of its lines would run. Option with Return is the one key of this shape.
         if bytes.count > 1, bytes != [0x1B, 0x0D], bytes.contains(where: { $0 == 0x0A || $0 == 0x0D }) {
