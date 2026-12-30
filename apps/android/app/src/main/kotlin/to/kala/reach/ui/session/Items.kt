@@ -439,6 +439,12 @@ private fun Folded(title: String, content: @Composable () -> Unit) {
     }
 }
 
+/** What a step was done with, as much of it as one line holds. */
+@Composable
+private fun Detail(detail: String, modifier: Modifier, color: Color, laid: (TextLayoutResult) -> Unit) = Text(
+    detail, modifier, style = Type.monoSmall, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis, onTextLayout = laid,
+)
+
 /** One thing an agent did, in one row. It opens where there is more of it, also if only its words are cut. */
 @Composable
 private fun ToolRow(
@@ -486,40 +492,33 @@ private fun ToolRow(
                 }
             }
             val alone = detail.isNullOrBlank()
-            if (under && !alone) {
-                Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
-                    Text(
-                        title, style = Type.secondaryStrong, maxLines = if (open) Int.MAX_VALUE else 2,
-                        overflow = TextOverflow.Ellipsis, onTextLayout = ::laid,
-                    )
-                    Text(
-                        detail.orEmpty(), style = Type.monoSmall, color = p.inkThird,
-                        maxLines = if (open) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis, onTextLayout = ::laid,
-                    )
-                }
-                Spacer(Modifier.width(Space.xs))
-                end()
-            } else {
-                Beside(
-                    Modifier.weight(1f),
-                    first = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                title, Modifier.widthIn(max = if (alone) Dp.Unspecified else 200.dp), style = Type.secondaryStrong,
-                                maxLines = if (open) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis, onTextLayout = ::laid,
-                            )
-                            if (!alone) {
-                                Text(
-                                    detail.orEmpty(), Modifier.padding(start = 6.dp).weight(1f, fill = false), style = Type.monoSmall,
-                                    color = p.inkSecond, maxLines = if (open) Int.MAX_VALUE else 1,
-                                    overflow = TextOverflow.Ellipsis, onTextLayout = ::laid,
-                                )
-                            }
-                        }
-                    },
-                    second = end,
-                )
-            }
+            Beside(
+                Modifier.weight(1f),
+                // The words break into two lines before the time goes below them: so it stands at the same
+                // place in every row. Open they may be many, and then they have the whole width.
+                firstNeeds = widthOf(title.take(16), Type.secondaryStrong).takeIf { (alone || under) && !(open && cut) },
+                first = {
+                    val name = @Composable { most: Modifier ->
+                        Text(
+                            title, most, style = Type.secondaryStrong, maxLines = if (open) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis, onTextLayout = ::laid,
+                        )
+                    }
+                    if (alone || under) Column(Modifier.padding(vertical = 2.dp)) {
+                        name(Modifier)
+                        if (!alone && !open) Detail(detail, Modifier, p.inkThird, ::laid)
+                    } else Row(verticalAlignment = Alignment.CenterVertically) {
+                        name(Modifier.widthIn(max = 200.dp))
+                        Detail(detail, Modifier.padding(start = 6.dp).weight(1f, fill = false), p.inkSecond, ::laid)
+                    }
+                },
+                second = end,
+            )
+        }
+        if (open && under && !detail.isNullOrBlank()) {
+            Text(
+                detail, Modifier.padding(start = 18.dp + Space.s, bottom = Space.xxs), style = Type.monoSmall, color = p.inkSecond,
+            )
         }
         if (open) content?.invoke()
     }
