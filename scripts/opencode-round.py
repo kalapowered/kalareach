@@ -919,6 +919,8 @@ def main():
         wait("the shell", lambda: "ready>" in screen(), 30)
         r = Round(main_process)
         only = args.only.split(",") if args.only else None
+        unknown = set(only or []) - {step.__name__ for step in STEPS}
+        assert not unknown, f"no such step: {', '.join(sorted(unknown))}"
         for step in [start, *STEPS]:
             if only and step is not start and step.__name__ not in only:
                 continue
