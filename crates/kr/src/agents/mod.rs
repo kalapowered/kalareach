@@ -23,7 +23,7 @@ mod typing;
 pub use screen::Screen;
 use shell::Shell;
 pub use shell::links::look as look_for_web_apps;
-pub use shell::{Reader, SHELL_LINES, STUCK, Told, UNRUN, is_line};
+pub use shell::{Reader, SHELL_LINES, STUCK, Told, UNRUN, Unstarted, is_line};
 pub use typing::{
     NAME_THE_FILE, NOT_WRITTEN, type_in, type_to, typed, unnamed, unread, with_files,
 };

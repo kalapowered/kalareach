@@ -568,17 +568,19 @@ impl Cx {
     }
 
     /// The same, but only if nobody has typed since the desk was so, there or in a phone's Terminal:
-    /// theirs would stand in front of this, or Ctrl-C be meant for it.
+    /// theirs would stand in front of this, or Ctrl-C be meant for it. `reads`: and only while the
+    /// terminal reads like this.
     pub async fn type_alone(
         &self,
         since: &Desk,
+        reads: Option<hold::Reads>,
         bytes: &[u8],
     ) -> Result<hold::TypedIf, hold::Closed> {
         if self.stopped() {
             return Ok(hold::TypedIf::Refused { failed: "stops".into() });
         }
         let (keys, stops) = (Some(since.keys), Some(since.stops));
-        let mut only_if = hold::If { keys, stops, ..hold::If::default() };
+        let mut only_if = hold::If { keys, stops, reads, ..hold::If::default() };
         if let Some(pid) = self.to {
             let Some(started) = hold::started(pid) else {
                 return Ok(hold::TypedIf::Refused { failed: "program".into() });
@@ -728,6 +730,16 @@ impl Cx {
 /// How long a program may take to read what is typed for it.
 const TAKES: Duration = Duration::from_secs(5);
 
+/// How often it is tried to note that a session's first line is typed now, and how long after the
+/// last time.
+const NOTES: u8 = 5;
+const NOTE_AGAIN: Duration = Duration::from_secs(1);
+
+/// A shell that has read for so long without its line editor does without it.
+const UNEDITED: Duration = Duration::from_secs(5);
+/// And one that has told of no prompt for so long never does.
+const NO_PROMPT: Duration = Duration::from_secs(30);
+
 /// The emulator's answer to a program that asks what terminal this is.
 const WHAT_WE_ARE: &[u8] = b"\x1b[?6c";
 
@@ -815,6 +827,10 @@ pub(super) struct Task {
     resume: Option<(String, Vec<u8>)>,
     startup: Option<String>,
     startup_at: Option<Instant>,
+    /// How often it couldn't be noted that `startup` is typed now.
+    unnoted: u8,
+    /// Since when the shell, which has `startup` to come, reads without its line editor.
+    unedited: Option<Instant>,
     /// It is on its way into the terminal.
     starting: Option<String>,
     /// The command that ran when the last main process stopped, if lines waited for its end. Empty
@@ -978,6 +994,8 @@ impl Task {
             resume,
             startup,
             startup_at,
+            unnoted: 0,
+            unedited: None,
             starting: None,
             waited: None,
             asks_first: None,
@@ -1113,7 +1131,9 @@ impl Task {
                 () = at(self.waits.look) => self.look_for_ask(false),
                 () = self.waits.tapped() => self.answer_ask().await,
                 () = at(self.recheck) => self.recheck().await,
-                () = at(self.save) => self.save().await,
+                () = at(self.save) => {
+                    self.save().await;
+                }
                 () = at(self.leave) => self.leave().await,
                 () = at(self.late) => self.window_is_late(),
                 () = at(self.startup_at) => self.start_program().await,
@@ -2021,24 +2041,85 @@ impl Task {
             return;
         }
         self.startup_at = None;
+        if self.startup.is_none() {
+            return;
+        }
+        let Some((program, reads)) = self.reads_first().await else {
+            self.startup_at = Some(Instant::now() + if self.marked { LOOK } else { SEEN });
+            return;
+        };
         let Some(line) = self.startup.take() else { return };
-        self.await_slow(&self.reads().split(&line));
-        self.fed = true;
         // A main process that takes over in this moment can't tell whether it went in. So it is kept
         // as on its way first, and is never typed twice.
+        let was_fed = std::mem::replace(&mut self.fed, true);
         self.starting = Some(line.clone());
-        self.save().await;
-        let since = Desk { keys: self.keys_before, ..self.desk };
-        let typed = self.cx.type_alone(&since, format!("{line}\r").as_bytes()).await;
-        self.starting = None;
-        // What somebody has typed may stand at the prompt, or run.
-        if matches!(typed, Ok(hold::TypedIf::Refused { .. }))
-            && let Front::Shell(shell) = &mut self.shell
-        {
-            self.due = None;
-            shell.hold_first(&self.cx, &line);
+        let why = if self.save().await {
+            self.await_slow(&self.reads().split(&line));
+            let cx = Cx { to: Some(program), ..self.cx.for_nobody() };
+            let since = Desk { keys: self.keys_before, ..self.desk };
+            match cx.type_alone(&since, reads, format!("{line}\r").as_bytes()).await {
+                Ok(hold::TypedIf::Refused { failed }) => match failed.as_str() {
+                    // What somebody has typed may stand at the prompt, or run.
+                    "keys" | "stops" | "half" => Some(agents::Unstarted::TypedFirst),
+                    _ => None,
+                },
+                // All of it was taken back.
+                Ok(hold::TypedIf::Part { read: Some(0), .. }) => None,
+                Ok(hold::TypedIf::Part { .. }) => Some(agents::Unstarted::HalfRead),
+                Ok(_) | Err(_) => {
+                    self.starting = None;
+                    self.save().await;
+                    return;
+                }
+            }
+        } else {
+            // What was saved before still has it as to be typed, also after a crash.
+            self.unnoted += 1;
+            (self.unnoted >= NOTES).then_some(agents::Unstarted::NotNoted)
+        };
+        (self.starting, self.due) = (None, None);
+        match (why, &mut self.shell) {
+            (Some(why), Front::Shell(shell)) => shell.hold_first(&self.cx, &line, why),
+            // Nothing of it went in.
+            _ => {
+                (self.startup, self.fed) = (Some(line), was_fed);
+                self.startup_at = Some(Instant::now() + NOTE_AGAIN);
+            }
         }
         self.save().await;
+    }
+
+    /// Whom the line is for that a session starts with, and how that reads: the shell at its prompt,
+    /// or what its start file ended in. None while something else reads.
+    async fn reads_first(&mut self) -> Option<(u32, Option<hold::Reads>)> {
+        self.look_in_front().await;
+        let edits = system::edits(&self.tty);
+        let reader = match self.program.as_ref().filter(|_| !self.marked) {
+            None => self.shell_pid,
+            // Such as another shell, tmux, or an ssh, which has the prompt of another computer.
+            Some(program)
+                if plugins::is_shell(&program.name)
+                    || plugins::has_panes(&program.name)
+                    || edits == Some(true) && !self.view.full_screen() =>
+            {
+                program.pid
+            }
+            Some(_) => return None,
+        };
+        if edits == Some(true) {
+            self.unedited = None;
+            return Some((reader, Some(hold::Reads::Keys)));
+        }
+        let since = *self.unedited.get_or_insert_with(Instant::now);
+        let comes = !self.marked && self.look_for_our_lines().await;
+        let ready = match edits {
+            // Windows doesn't say who reads how, but our lines tell of the prompt.
+            None => !comes || since.elapsed() > NO_PROMPT,
+            // A program that the start file runs in the shell's own group, or the line editor has yet
+            // to begin. A shell that was told to do without one never has it.
+            _ => !self.own_shell().facts().edits || !comes && since.elapsed() > UNEDITED,
+        };
+        ready.then_some((reader, None))
     }
 
     async fn look_in_front(&mut self) {
@@ -2341,8 +2422,9 @@ impl Task {
         }
     }
 
-    /// Leaves what the next main process needs with the session.
-    async fn save(&mut self) {
+    /// Leaves what the next main process needs with the session. False if that didn't work, and then
+    /// what was left before is still there.
+    async fn save(&mut self) -> bool {
         self.save = None;
         self.save_soon = false;
         self.unsaved = None;
@@ -2392,6 +2474,7 @@ impl Task {
         for asked in std::mem::take(&mut self.asked_to_save) {
             let _ = asked.send(kept);
         }
+        kept
     }
 
     async fn mail(&mut self, mail: Mail) {

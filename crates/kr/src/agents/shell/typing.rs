@@ -233,7 +233,7 @@ impl Shell {
         }
         let got = match alone {
             None => agents::type_in(cx, &bytes).await,
-            Some(since) => match cx.type_alone(&since, &bytes).await {
+            Some(since) => match cx.type_alone(&since, None, &bytes).await {
                 Ok(TypedIf::Done) => Got::Done,
                 Ok(TypedIf::Refused { .. }) => agents::no(Why::NotNow, TYPED),
                 Ok(_) => agents::unread(),

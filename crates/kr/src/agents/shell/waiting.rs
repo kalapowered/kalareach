@@ -46,6 +46,10 @@ const CUT_OFF: &str = "Your message may have gone in already: KalaReach was stop
                        if it is still to run when this command is over.";
 const TYPED_FIRST: &str =
     "Not run: somebody typed in this terminal first. Tap Send, and it is typed at the prompt.";
+const HALF_READ: &str = "Not run: your shell didn't take all of it. Look at the screen, then tap Send, and \
+                         it is typed at the prompt.";
+const NOT_NOTED: &str = "Not run: KalaReach has no room to note what it types here. Tap Send, and it is \
+                         typed at the prompt.";
 const LOOK_FIRST: &str = "Not sent yet: no prompt of your shell has come so far. Look at the screen, then \
                           tap Send, and it is typed there.";
 const MORE: &str = "Not sent yet: what runs now may ask something else next. Tap Send, and it is typed at \
@@ -61,6 +65,16 @@ pub struct Line {
     id: String,
     text: String,
     files: Vec<String>,
+}
+
+/// Why a session's first line isn't typed by itself.
+pub enum Unstarted {
+    /// Somebody has typed there.
+    TypedFirst,
+    /// The shell read the start of it.
+    HalfRead,
+    /// It couldn't be noted that it is typed, so after a crash it would be typed again.
+    NotNoted,
 }
 
 /// The program in front that a line can be offered to.
@@ -236,11 +250,16 @@ impl Shell {
         Line { id, text: text.to_owned(), files: files.to_vec() }
     }
 
-    /// The line that this session was started for, once somebody has typed there first.
-    pub fn hold_first(&mut self, cx: &Cx, text: &str) {
+    /// The line that this session was started for, once only the person sends it.
+    pub fn hold_first(&mut self, cx: &Cx, text: &str, why: Unstarted) {
         let line = self.new_line(text, &[]);
         show(cx, &line);
-        keep_from(cx, &line.id, TYPED_FIRST);
+        let why = match why {
+            Unstarted::TypedFirst => TYPED_FIRST,
+            Unstarted::HalfRead => HALF_READ,
+            Unstarted::NotNoted => NOT_NOTED,
+        };
+        keep_from(cx, &line.id, why);
         self.must_save();
     }
 

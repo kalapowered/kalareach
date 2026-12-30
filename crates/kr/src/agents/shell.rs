@@ -12,7 +12,7 @@ mod typing;
 mod waiting;
 mod wipe;
 use typing::{Of, Typing, answer};
-pub use waiting::{Reader, SHELL_LINES, Told};
+pub use waiting::{Reader, SHELL_LINES, Told, Unstarted};
 
 use crate::agents::aliases::{self, Alias};
 use crate::agents::{self, NAME_THE_FILE, apps, screen, unnamed};
