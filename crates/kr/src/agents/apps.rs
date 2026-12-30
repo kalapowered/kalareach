@@ -57,6 +57,7 @@ pub fn known(program: &Program) -> Option<Arc<Plugin>> {
     let leaves = match app.id.as_str() {
         "claude" => super::claude::prints_only(program),
         "codex" => has(&["exec"]),
+        "opencode" => super::opencode::args::is_command(&program.args),
         "python" => has(&["-c"]),
         "node" => has(&["-e", "--eval", "-p", "--print"]),
         _ => false,

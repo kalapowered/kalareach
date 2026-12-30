@@ -2327,6 +2327,41 @@ async fn a_prompt_with_a_choice_in_it_is_no_question() {
     assert!(shell.card().is_none());
 }
 
+/// `opencode run` and `opencode auth login` don't open OpenCode's screen: what they print is in the
+/// conversation, and they take a line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_of_opencode_is_used_like_any_other() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let program = machine.home.join("work/opencode");
+    std::fs::create_dir_all(machine.home.join("work")).unwrap();
+    let script = r#"#!/usr/bin/env python3
+import sys, time
+if sys.argv[1] == "run":
+    print("Mostly blue", flush=True)
+    time.sleep(2)
+else:
+    print("Connected with", input("API key: "))
+"#;
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .unwrap();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let done = shell.run("./opencode run 'Which colour is it?'").await;
+    assert!(done.output.contains("Mostly blue"), "{}", done.output);
+    let line = "./opencode auth login";
+    shell.start_program(line).await;
+    wait("the question", || {
+        let asks = |what| matches!(what, What::Ran { output, .. } if output.contains("API key:"));
+        shell.items().into_iter().any(|item| asks(item.what)).then_some(())
+    })
+    .await;
+    shell.say("key-42", Vec::new());
+    let done = shell.done(line).await;
+    assert!(done.output.contains("Connected with key-42"), "{}", done.output);
+}
+
 /// oh-my-zsh asks every 13 days whether to update, and `ssh-add` in a start file asks for a
 /// passphrase. What the phone starts is typed at the prompt, and answers neither.
 #[tokio::test(flavor = "multi_thread")]

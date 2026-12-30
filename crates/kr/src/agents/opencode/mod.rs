@@ -65,7 +65,7 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
 /// What the main process finds the `kr opencode` of the program in front by, if it is one: its
 /// process group, or on Windows the number of `kr opencode` itself.
 pub fn ours(program: &Program) -> Option<u32> {
-    if !program.name.eq_ignore_ascii_case("opencode") {
+    if !program.name.eq_ignore_ascii_case("opencode") || args::is_command(&program.args) {
         return None;
     }
     #[cfg(unix)]
