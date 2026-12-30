@@ -2079,13 +2079,31 @@ async fn bash_with_settings_of_its_own() {
     start_files(&machine.home);
     let start_file = machine.home.join(".bashrc");
     let mut lines = std::fs::read_to_string(&start_file).unwrap();
-    lines.push_str("PROMPT_COMMAND='history -a'\n");
+    lines.push_str("HISTCONTROL=ignoreboth\nPROMPT_COMMAND='history -a'\n");
     std::fs::write(&start_file, lines).unwrap();
     let (shell, _talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
     if shell.name != "bash" {
         return;
     }
+
+    // A line that is kept out of the history doesn't get the name of the one before it, and one
+    // that runs again keeps its own.
+    shell.run("echo same").await;
+    shell.say(" echo hidden", Vec::new());
+    assert_eq!(shell.done("Command").await.output.trim(), "hidden");
+    shell.back().await;
+    let count = |name: &str| {
+        let named = |item: &Item| matches!(&item.what, What::Ran { title, .. } if title == name);
+        shell.items().iter().filter(|item| named(item)).count()
+    };
+    for times in 2..4 {
+        shell.say("echo same", Vec::new());
+        wait("the same line again", || (count("echo same") == times).then_some(())).await;
+        shell.done("echo same").await;
+        shell.back().await;
+    }
+    assert_eq!(count("Command"), 1);
 
     // Read again, the start file sets PROMPT_COMMAND without what kr had added.
     shell.run("source ~/.bashrc").await;

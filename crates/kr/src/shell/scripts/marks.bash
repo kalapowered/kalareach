@@ -45,16 +45,20 @@ __kr_read_history() {
 
 # The mark for a command that starts.
 __kr_output() {
+  local REPLY again=
   __kr_read_history
-  # A repeated command doesn't get a new number. A hidden one (ignorespace) has no line at all.
-  case "$__kr_number/${HISTCONTROL-}" in
-    "$__kr_history/"*ignoredups* | "$__kr_history/"*ignoreboth* | "$__kr_history/"*erasedups*) ;;
-    "$__kr_history/"*) __kr_line= ;;
-  esac
+  if [[ $__kr_number == "$__kr_history" ]]; then
+    # The history didn't take it: it is the last one again (ignoredups), or one that is hidden
+    # (ignorespace, HISTIGNORE). Where it may be either, kr sees on the screen which it is.
+    case ${HISTCONTROL-}/${HISTIGNORE:+some} in
+      *ignoreboth* | *dups*ignorespace* | *ignorespace*dups* | *dups*/some) again='again=1;' ;;
+      *dups*) ;;
+      *) __kr_line= ;;
+    esac
+  fi
   if [[ -n $__kr_line ]]; then
-    local REPLY
     __kr_encode "$__kr_line" 2>/dev/null
-    printf '\033]133;C;cmdline_url=%s;aid=%s\007' "$REPLY" "$KR_SESSION"
+    printf '\033]133;C;cmdline_url=%s;%said=%s\007' "$REPLY" "$again" "$KR_SESSION"
   else
     printf '\033]133;C;aid=%s\007' "$KR_SESSION"
   fi

@@ -56,6 +56,11 @@ pub struct Marked {
 pub struct ShellMark<'a> {
     pub mark: Mark,
     pub aid: Option<&'a str>,
+    /// The line of a command that starts is the last one in the shell's history, and the shell can't
+    /// tell whether it ran again or another line did that the person keeps out of the history.
+    pub again: bool,
+    /// This shell marks its prompts and nothing of its commands, as cmd.
+    pub silent: bool,
 }
 
 /// `133;A`, `133;C;cmdline_url=ls%20-l;aid=ab12`, `133;D;0;aid=ab12`.
@@ -63,11 +68,15 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
     let mut parts = osc.strip_prefix("133;")?.split(';');
     let letter = parts.next()?;
     let mut aid = None;
+    let mut again = false;
+    let mut silent = false;
     let mut line = None;
     let mut exit = None;
     for (i, part) in parts.enumerate() {
         match part.split_once('=') {
             Some(("aid", value)) => aid = Some(value),
+            Some(("again", _)) => again = true,
+            Some(("said", _)) => silent = true,
             // What a shell ran may be typed again from a phone, so no key may hide in it.
             Some(("cmdline_url", value)) => {
                 line = Some(percent(value)).filter(|line| !hides_keys(line, &['\n', '\t']));
@@ -85,7 +94,7 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
         "E" => Mark::OutputOver,
         _ => return None,
     };
-    Some(ShellMark { mark, aid })
+    Some(ShellMark { mark, aid, again, silent })
 }
 
 /// `7;file://host/Users/me/My%20Things`

@@ -158,6 +158,15 @@ pub fn row(grid: &Grid<Cell>, line: i32) -> &[Cell] {
     &grid[Line(line)][..]
 }
 
+/// The first of the rows that are one line with this one.
+pub fn first(grid: &Grid<Cell>, mut line: i32) -> i32 {
+    let top = -(grid.history_size() as i32);
+    while line > top && wrapped(row(grid, line - 1)) {
+        line -= 1;
+    }
+    line
+}
+
 /// Prints the cells of a row before `end`, changing the pen where their looks change.
 pub fn cells(out: &mut String, row: &[Cell], end: usize, pen: &mut Pen, links: bool) {
     let mut at = 0;

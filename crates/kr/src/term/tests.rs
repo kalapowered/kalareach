@@ -3,7 +3,7 @@
 //! A terminal that gets a snapshot and the output after it must end up like one that got all of the
 //! output, on recordings of real programs and on random output.
 
-use super::{Mark, Settler, View, settle};
+use super::{Mark, Marked, Settler, View, settle};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
@@ -374,6 +374,38 @@ fn marks_split_over_reads_and_from_elsewhere() {
             marks.into_iter().map(|m| m.mark).filter(|m| *m != Mark::Bell).collect();
         assert_eq!(marks, expected, "pieces of {step}");
     }
+}
+
+/// The line that a command starts with, where bash says the last one of its history again and can't
+/// tell whether this is that line.
+fn told(screen: TermSize, typed: &str, last: &str) -> Option<String> {
+    let mut view = View::new(screen, 0, "here");
+    view.output(
+        format!("above\r\n\x1b]133;A;aid=here\x07$ \x1b]133;B;aid=here\x07{typed}").as_bytes(),
+    );
+    let marks = view.output(
+        format!("\r\n\x1b]133;C;cmdline_url={last};again=1;aid=here\x07output\r\n").as_bytes(),
+    );
+    match marks.as_slice() {
+        [Marked { mark: Mark::Started { line }, .. }] => line.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_hidden_line_has_no_name() {
+    let wide = TermSize { cols: 40, rows: 5 };
+    let narrow = TermSize { cols: 5, rows: 2 };
+    for screen in [wide, narrow] {
+        let told = |typed, last| told(screen, typed, last);
+        assert_eq!(told("make test", "make%20test").as_deref(), Some("make test"));
+        assert_eq!(told(" rm -rf build", "make%20test"), None);
+        assert_eq!(told(" cd x && make test", "make%20test"), None);
+        assert_eq!(told("echo 名前", "echo%20名前").as_deref(), Some("echo 名前"));
+    }
+    // Typed as `!!`, which bash writes out.
+    let written = told(wide, "!!\r\nmake test", "make%20test");
+    assert_eq!(written.as_deref(), Some("make test"));
 }
 
 #[test]

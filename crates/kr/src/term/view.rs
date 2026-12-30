@@ -71,10 +71,9 @@ pub struct View {
     session: String,
     /// Reading a snapshot of its own.
     restoring: bool,
-    /// Where the cursor stood at the end of the last prompt of a shell that says nothing of its
-    /// commands, line (from the top of the scrollback) and column, and what was on that line
-    /// before it.
-    pub prompt_end: Option<(usize, u16, String)>,
+    /// Where the cursor stood at the end of the prompt that is on the screen: its row, from the top
+    /// of the scrollback, how many cells of its line are before it, and what they show.
+    pub prompt_end: Option<(usize, usize, String)>,
 }
 
 impl View {
@@ -193,11 +192,13 @@ impl View {
                         mark(Mark::Gave(gift));
                     }
                 }
-                Sequence::Osc(osc) if self.ends_prompt(&osc) => {
-                    self.feed(bytes, &mut fed, end);
-                    self.prompt_end = Some(self.before_cursor());
+                Sequence::Osc(osc) => {
+                    if osc.starts_with(b"133;") {
+                        // Some of these are about what is on the screen now.
+                        self.feed(bytes, &mut fed, end);
+                    }
+                    self.osc(&osc, &mut mark);
                 }
-                Sequence::Osc(osc) => self.osc(&osc, &mut mark),
                 Sequence::Csi { params, last } => {
                     let paste = |params: &[u8]| params.split(|&b| b == b';').any(|n| n == b"2004");
                     if matches!(last, b'h' | b'l') && params.strip_prefix(b"?").is_some_and(paste) {
@@ -230,38 +231,31 @@ impl View {
         marked
     }
 
-    /// The end of a prompt of a shell that says nothing of its commands, as cmd's is (OSC 133 B
-    /// with `said=no`). It is not the `Ready` of a shell that does.
-    fn ends_prompt(&self, osc: &[u8]) -> bool {
-        std::str::from_utf8(osc).is_ok_and(|text| {
-            text.ends_with(";said=no")
-                && marks::shell(text).is_some_and(|shell| {
-                    shell.mark == Mark::Ready && shell.aid == Some(self.session.as_str())
-                })
-        })
+    /// The cursor's row, how many cells of its line are before it, and what they show.
+    fn before_cursor(&self) -> (usize, usize, String) {
+        let grid = self.emulator.term.grid();
+        let at = grid.cursor.point;
+        let first = draw::first(grid, at.line.0);
+        let cells = (at.line.0 - first) as usize * self.cols() + at.column.0;
+        let rows = (first..=at.line.0).flat_map(|row| draw::row(grid, row));
+        let row = grid.history_size() as i32 + at.line.0;
+        (row as usize, cells, text(rows.take(cells)))
     }
 
-    /// The cursor, and what stands on its line before it.
-    fn before_cursor(&self) -> (usize, u16, String) {
-        let (row, column) = self.cursor();
-        let cells = self.row(row);
-        let text = cells[..usize::from(column).min(cells.len())]
-            .iter()
-            .filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
-            .map(|cell| cell.c)
-            .collect();
-        (self.emulator.term.grid().history_size() + usize::from(row), column, text)
-    }
-
-    /// Something has been shown since the last such prompt: cmd shows each line of a batch file
-    /// behind its prompt, and then works or asks there.
-    pub fn left_prompt(&self) -> bool {
-        self.prompt_end.as_ref().is_some_and(|(line, column, text)| {
+    /// Whether the cursor stands right behind the prompt, so that nothing is typed or shown there.
+    fn at_prompt(&self) -> bool {
+        self.prompt_end.as_ref().is_some_and(|(row, cells, before)| {
             let now = self.before_cursor();
-            // A change of size may move the line of a prompt at rest, so that only counts where
+            // A change of size may move the row of a prompt at rest, so that only counts where
             // the line says nothing, as behind a prompt that ends with a new line.
-            (*column, text) != (now.1, &now.2) || (text.trim().is_empty() && *line != now.0)
+            (cells, before) == (&now.1, &now.2) && (*row == now.0 || !before.is_empty())
         })
+    }
+
+    /// Something has been shown since the prompt: cmd shows each line of a batch file behind its
+    /// prompt, and then works or asks there.
+    pub fn left_prompt(&self) -> bool {
+        self.prompt_end.is_some() && !self.at_prompt()
     }
 
     /// Gives the emulator the bytes up to `end` that it doesn't have yet.
@@ -277,14 +271,29 @@ impl View {
         let short = osc.len() < 16 * 1024 || osc.starts_with(b"133;");
         let text = if short { std::str::from_utf8(osc).ok() } else { None };
         if let Some(text) = text {
-            if let Some(shell) = marks::shell(text) {
+            if let Some(mut shell) = marks::shell(text) {
                 if shell.aid == Some(self.session.as_str()) {
-                    match shell.mark {
-                        Mark::Started { .. } => {
+                    match &mut shell.mark {
+                        Mark::Started { line } => {
                             self.extra.running = true;
                             self.extra.paste_before = true;
+                            if shell.again {
+                                *line = line.take().filter(|line| self.typed(line));
+                            }
                         }
-                        Mark::Ended { .. } | Mark::Prompt => self.extra.running = false,
+                        Mark::Ended { .. } => self.extra.running = false,
+                        Mark::Prompt => {
+                            self.extra.running = false;
+                            self.prompt_end = None;
+                        }
+                        Mark::Ready => {
+                            self.prompt_end = Some(self.before_cursor());
+                            // cmd says nothing of its commands, so it is not followed as a shell
+                            // that does.
+                            if shell.silent {
+                                return;
+                            }
+                        }
                         _ => {}
                     }
                     mark(shell.mark);
@@ -316,6 +325,26 @@ impl View {
         }
         if let Some(gift) = marks::gift(osc) {
             mark(Mark::Gave(gift));
+        }
+    }
+
+    /// Whether this is the line that was just typed at the prompt. It ends in the row above the
+    /// cursor.
+    fn typed(&self, line: &str) -> bool {
+        let grid = self.emulator.term.grid();
+        let last = grid.cursor.point.line.0 - 1;
+        if last < -(grid.history_size() as i32) {
+            return false;
+        }
+        let shown = |skip: usize| {
+            let rows = (draw::first(grid, last)..=last).flat_map(|row| draw::row(grid, row));
+            text(rows.skip(skip))
+        };
+        let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        match &self.prompt_end {
+            // For `!!`, bash shows the line that it stands for in a row of its own.
+            Some((_, prompt, _)) => shown(*prompt) == line || shown(0) == line,
+            None => shown(0).ends_with(&line),
         }
     }
 
@@ -595,4 +624,14 @@ fn numbers(params: &[u8]) -> impl Iterator<Item = u16> {
             .filter(|b| b.is_ascii_digit())
             .fold(0u16, |n, &b| n.saturating_mul(10).saturating_add(u16::from(b - b'0')))
     })
+}
+
+/// What the cells show, without the spaces.
+fn text<'a>(cells: impl Iterator<Item = &'a Cell>) -> String {
+    let mut text = String::new();
+    for cell in cells {
+        draw::glyph(&mut text, cell);
+    }
+    text.retain(|c| !c.is_whitespace());
+    text
 }
