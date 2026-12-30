@@ -36,8 +36,8 @@ pub struct Asking {
     reply: Option<(Reply, Instant)>,
     /// An instance has that answer, and may have done something with it.
     given: bool,
-    /// The instance that asked it has ended, and the next one hasn't asked it again.
-    left: bool,
+    /// The instance that asked it ended then, and the next one hasn't asked it again.
+    left: Option<Instant>,
     /// It reads differently by now, and a card for that is on its way in its place.
     changing: bool,
     /// How it ended meanwhile.
@@ -147,7 +147,7 @@ impl Follower {
             return Asked::New;
         };
         open.of = of;
-        if !std::mem::take(&mut open.left) {
+        if open.left.take().is_none() {
             return Asked::Same;
         }
         let Some((reply, since)) = open.reply.take() else { return Asked::Same };
@@ -207,7 +207,7 @@ impl Follower {
             ticket,
             reply: None,
             given: false,
-            left: false,
+            left: None,
             changing: false,
             ended: None,
         };
@@ -271,13 +271,13 @@ impl Follower {
         }
         let (left, of) = match self.state().asks.get_mut(&id).filter(|open| open.phones == phones) {
             Some(open) => {
-                (open.reply, open.given) = (Some((reply, since)), !open.left);
+                (open.reply, open.given) = (Some((reply, since)), open.left.is_none());
                 (open.left, open.of)
             }
             None => return,
         };
         // The next instance gets it once it has asked the same.
-        if !left {
+        if left.is_none() {
             self.tell(Event::Answer { ask: id, of, answer });
         }
     }
@@ -316,20 +316,23 @@ impl Follower {
     /// The instance has ended. What it asked stays on the phones for the next one, which gets the
     /// same hooks again.
     pub(super) fn leaves_asks(&self) {
-        self.state().asks.values_mut().for_each(|ask| ask.left = true);
+        let now = Some(Instant::now());
+        self.state().asks.values_mut().for_each(|ask| ask.left = now);
     }
 
     /// A new instance is there. What it hasn't asked again after a while is over.
     pub(super) fn expects_asks(self: &Arc<Self>) {
-        if !self.state().asks.values().any(|ask| ask.left) {
+        if !self.state().asks.values().any(|ask| ask.left.is_some()) {
             return;
         }
-        let follower = Arc::clone(self);
+        let (follower, came) = (Arc::clone(self), Instant::now());
         self.runtime.spawn(async move {
             sleep(AGAIN).await;
             let mut state = follower.state();
+            // Those that this one left itself meanwhile wait for the one after it.
+            let before = |ask: &Asking| ask.left.is_some_and(|left| left <= came);
             let left: Vec<Asking> =
-                state.asks.extract_if(|_, ask| ask.left).map(|(_, ask)| ask).collect();
+                state.asks.extract_if(|_, ask| before(ask)).map(|(_, ask)| ask).collect();
             drop(state);
             drop(left);
         });
