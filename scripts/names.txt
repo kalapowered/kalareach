@@ -1,12 +1,16 @@
 # Where KalaReach itself may name an agent, a shell or another program, for scripts/check-names.py.
-# A paragraph starts with the reason. Then comes a file or a folder in each line, with the names that
-# may stand there, or "*" for any.
+# Each line has a file and the names that may stand there, and right above it a reason of its own.
 
-# What the apps know of a program: that a session is a shell, the keys and pictures for it, and which
-# agent they offer first. The computer has to tell them.
+# Titles that say only that a session is a shell. The computer has to tell the app.
 apps/ios/Sources/App/Model/Format.swift bash csh dash fish ksh nu powershell pwsh sh tcsh zsh
+
+# Which of nano's buttons stand for a key of the keyboard. The computer has to tell the app.
 apps/ios/Sources/App/Session/Commands.swift nano
+
+# The picture beside a command that an agent ran. The computer has to tell the app.
 apps/ios/Sources/App/Session/ItemView.swift bash
+
+# The keys above the keyboard for these programs. The computer has to tell the app.
 apps/ios/Sources/App/Terminal/KeyRow.swift claude codex nano
 
 # KalaReach runs these itself. They come with every Windows or every Mac, whatever shell a person uses.

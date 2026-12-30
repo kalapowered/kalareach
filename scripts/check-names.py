@@ -10,8 +10,8 @@ It reads the code and the texts in crates/*/src and in the apps, and the names o
 no comments and no tests. It takes the names from the plugins, which cargo knows where to find, and
 those that no plugin has from the list below.
 
-scripts/names.txt says where a name may stand, and why. A line there that isn't needed fails as well,
-so the list only ever gets shorter.
+scripts/names.txt says where a name may stand, and why: each line has a reason of its own. One that
+isn't needed fails as well, so the list only ever gets shorter.
 """
 
 import json
@@ -170,32 +170,27 @@ def after_item(tokens, at):
 
 
 class Line:
-    """One of the list: a file or a folder, and the names that may stand there."""
+    """One of the list: a file, and the names that may stand there."""
 
     def __init__(self, number, place, names):
         self.number, self.place, self.names, self.found = number, place, names, set()
 
     def allows(self, file, name):
-        inside = file.startswith(self.place) if self.place.endswith("/") else file == self.place
-        for allowed in self.names:
-            if inside and allowed in (name, "*"):
-                self.found.add(allowed)
-                return True
-        return False
+        if file != self.place or name not in self.names:
+            return False
+        self.found.add(name)
+        return True
 
 
 def lines():
     reason, found = False, []
     for number, line in enumerate((ROOT / LIST).read_text().splitlines(), 1):
-        if not line.strip():
-            reason = False
-        elif line.startswith("#"):
-            reason = True
-        elif reason:
+        if line.strip() and not line.startswith("#"):
+            if not reason:
+                sys.exit(f"{LIST}:{number}: needs a reason of its own, right above it")
             place, *names = line.split()
             found.append(Line(number, place, names))
-        else:
-            sys.exit(f"{LIST}:{number}: needs a reason in the lines above it")
+        reason = line.startswith("#") and bool(line.strip("# "))
     return found
 
 
