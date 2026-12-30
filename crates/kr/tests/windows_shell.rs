@@ -140,6 +140,10 @@ fn check(shell: &Path) {
     phone.until(&format!("\x1b]133;D;3;aid={session}\x07"));
     phone.until(&format!("\x1b]133;A;aid={session}\x07"));
     phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
+    // The same as elsewhere for a program that Ctrl+C ended.
+    phone.type_in(b"cmd /c exit -1073741510\r");
+    phone.until(&format!("\x1b]133;D;130;aid={session}\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
     phone.type_in(b"cd C:\\Windows\r");
     phone.until("/C%3A/Windows\x07");
 
