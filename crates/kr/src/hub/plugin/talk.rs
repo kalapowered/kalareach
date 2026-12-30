@@ -4,7 +4,8 @@
 //! depends on nothing of KalaReach and neither side has to change with the other.
 
 use crate::hub::Queued;
-use crate::{change, link};
+use crate::change;
+use crate::link::files;
 use kr_plugin_api::talk as api;
 use kr_plugin_api::{Did, Message};
 use kr_wire::{
@@ -16,7 +17,7 @@ use serde_json::Value;
 pub fn what(what: api::What) -> What {
     match what {
         api::What::Said(api::Said { text, files }) => {
-            What::Said { text, files: self::files(files), queued: false, held: false }
+            What::Said { text, files: all(files), queued: false, held: false }
         }
         api::What::Wrote { text, writing } => What::Wrote { text, writing },
         api::What::Thought { text } => What::Thought { text },
@@ -60,7 +61,7 @@ pub fn what(what: api::What) -> What {
     }
 }
 
-fn files(files: Vec<api::FileRef>) -> Vec<FileRef> {
+fn all(files: Vec<api::FileRef>) -> Vec<FileRef> {
     files.into_iter().map(file).collect()
 }
 
@@ -70,7 +71,7 @@ fn file(api::FileRef { path, name, size, mime }: api::FileRef) -> FileRef {
     match path.is_empty() || size > 0 {
         true => FileRef { path, name, size, mime },
         false => {
-            let known = link::file_ref(&path);
+            let known = files::file_ref(&path);
             FileRef { name: if name.is_empty() { known.name } else { name }, ..known }
         }
     }
@@ -180,6 +181,7 @@ pub fn got(did: Did) -> Got {
             match why {
                 api::Why::Gone => Why::Gone,
                 api::Why::NotNow => Why::NotNow,
+                api::Why::Held => Why::Held,
                 api::Why::Unsupported => Why::Unsupported,
                 api::Why::NothingThere => Why::NothingThere,
                 api::Why::TooBig => Why::TooBig,
@@ -194,7 +196,7 @@ pub fn got(did: Did) -> Got {
 /// What it sends its program is the plugin's own business. It is JSON where it can be, as it was
 /// before plugins, so that a message that waited then still goes out.
 pub fn queued(Message { conversation, said, send }: Message) -> Queued {
-    let files = self::files(said.files);
+    let files = all(said.files);
     let send = match serde_json::from_str(&send) {
         Ok(json @ (Value::Object(_) | Value::Array(_))) => json,
         _ => Value::String(send),

@@ -243,10 +243,10 @@ impl Client {
         self.send(proto::fits(size, (0, 0))).await
     }
 
-    /// Keeps a blob with the session, for the next main process.
-    pub async fn stash(&self, name: &str, blob: Vec<u8>) -> Result<(), Closed> {
-        // One that doesn't fit is not kept. The session is still there.
-        self.call(Request::named(0, "stash", name), blob).await.map(drop)
+    /// Keeps a blob with the session, for the next main process. False if it has no room for that.
+    pub async fn stash(&self, name: &str, blob: Vec<u8>) -> Result<bool, Closed> {
+        let (reply, _) = self.call(Request::named(0, "stash", name), blob).await?;
+        Ok(reply.error.is_none())
     }
 
     pub async fn stashed(&self, name: &str) -> Result<Option<Vec<u8>>, Closed> {

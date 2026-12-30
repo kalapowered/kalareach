@@ -4,7 +4,7 @@
 //! changed. What a plugin says about a picture is looked up here, also when others came after it.
 
 use crate::term::View;
-use kr_plugin_api::{Only, Reads, Row, Screen};
+use kr_plugin_api::{Not, Only, Reads, Row, Screen};
 use std::collections::{BTreeMap, VecDeque};
 
 /// So many pictures back a plugin can still name the rows of one.
@@ -93,21 +93,27 @@ impl Picture {
         Some((then.collect::<Option<_>>()?, now))
     }
 
-    /// Whether the screen is as somebody took it to be.
-    pub fn is(&self, only: &Only) -> bool {
+    /// What isn't as somebody took it to be, if anything isn't.
+    pub fn isnt(&self, only: &Only) -> Option<Not> {
         let now = &self.now;
-        let reads = |line: &u16| now.rows.get(line).map_or("", |row| row.text.as_str());
-        only.rows.iter().all(|(line, text)| reads(line) == text)
+        let says = |line: &u16| now.rows.get(line).map_or("", |row| row.text.as_str());
+        let same = only.rows.iter().all(|(line, text)| says(line) == text)
             && only.cursor.is_none_or(|cursor| cursor == now.cursor)
             && only.picture.is_none_or(|picture| picture == now.picture)
-            && only.printed.is_none_or(|printed| printed == now.printed)
-            && only.reads.is_none_or(|reads| Some(reads) == now.reads)
+            && only.printed.is_none_or(|printed| printed == now.printed);
+        if !same {
+            return Some(Not::Screen);
+        }
+        only.reads.is_some_and(|reads| Some(reads) != now.reads).then_some(Not::Reads)
     }
 
     /// The text of all rows without spaces and in small letters, as words on it are looked for: a
     /// narrow terminal breaks them anywhere.
     pub fn packed(&self) -> String {
-        let letters = self.now.rows.values().flat_map(|row| row.text.chars());
-        letters.filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+        self.now.rows.values().map(|row| pack(&row.text)).collect()
     }
+}
+
+pub fn pack(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }

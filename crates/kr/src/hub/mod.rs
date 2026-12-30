@@ -19,6 +19,7 @@ mod listen;
 mod lock;
 pub mod log;
 mod password;
+mod plugin;
 mod proto;
 mod ran;
 mod run;

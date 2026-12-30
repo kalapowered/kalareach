@@ -16,11 +16,10 @@ use tokio::time::sleep;
 /// How often it is looked while something waits that has no card yet.
 const AGAIN: Duration = Duration::from_millis(200);
 
-/// What the plugin wants to be shown, and how often the screen has changed since.
+/// What the plugin wants to be shown. It is said again whenever the screen has changed.
 #[derive(Clone, Default)]
 pub struct Wanted {
     pub card: Option<Card>,
-    pub looks: u64,
 }
 
 pub async fn show(follower: Weak<Follower>, mut wanted: watch::Receiver<Wanted>) {
@@ -63,7 +62,7 @@ impl Follower {
         let shown = if asks.says.is_empty() { &rows } else { &asks.says };
         card.given = Some(Given { keys: asks.keys, types: asks.types });
         let program = (app_cursor, self.process.pid);
-        card.look(&self.cx, shown, program, self.plugin.name, Some(&asks.text), only_back);
+        card.look(&self.cx, shown, program, self.module.name(), Some(&asks.text), only_back);
         self.state().card = card.kept();
     }
 }

@@ -4,10 +4,14 @@
 //! process gets it. One that no instance follows may still be about the program in front, as when a
 //! conversation goes on in a service in the background, so the instance there gets it first.
 
-use super::{Asked, Follower, Plugin, process};
+use super::wants::yes;
+use super::front::in_another_terminal;
+use super::{Follower, process};
 use crate::hub::session::{Hook, HookReply, now};
 use crate::hub::Cx;
+use crate::plugins::Module;
 use crate::system;
+use kr_engine::Asked;
 use kr_plugin_api::{self as api, Error, Event};
 use serde_json::Value;
 use std::sync::Arc;
@@ -40,12 +44,12 @@ fn of(hook: &Hook) -> Option<u32> {
 /// which it is told whether a process has another terminal.
 pub fn arrives(
     cx: &Cx,
-    plugin: &'static Plugin,
+    module: &Arc<Module>,
     front: Option<&Arc<Follower>>,
     shell: u32,
     hook: Hook,
 ) {
-    let front = front.filter(|front| front.plugin.id == plugin.id);
+    let front = front.filter(|front| front.module.id == module.id);
     let Some(pid) = of(&hook) else {
         // Dropping it lets the program go on without us.
         if let Some(front) = front {
@@ -55,7 +59,7 @@ pub fn arrives(
     };
     let all = cx.hub.plugins.of(&cx.session);
     let whose = all.iter().find(|one| {
-        one.plugin.id == plugin.id && (one.process.pid == pid || one.state().also.contains(&pid))
+        one.module.id == module.id && (one.process.pid == pid || one.state().also.contains(&pid))
     });
     match whose.or(front) {
         Some(one) => {
@@ -64,16 +68,16 @@ pub fn arrives(
             }
             one.hook(pid, shell, hook);
         }
-        None => to_its_own(cx, plugin, pid, shell, hook),
+        None => to_its_own(cx, module, pid, shell, hook),
     }
 }
 
 /// Starts an instance for the process that this hook is of.
-fn to_its_own(cx: &Cx, plugin: &'static Plugin, pid: u32, shell: u32, hook: Hook) {
+fn to_its_own(cx: &Cx, module: &Arc<Module>, pid: u32, shell: u32, hook: Hook) {
     let Some(program) = system::process(pid) else { return };
     let mut process = process(&program);
-    process.elsewhere = shell != 0 && !system::same_terminal(pid, shell);
-    cx.follower(plugin, process, None).hook(pid, shell, hook);
+    process.elsewhere = in_another_terminal(pid, shell);
+    cx.follower(module, process, None).hook(pid, shell, hook);
 }
 
 impl Follower {
@@ -89,7 +93,7 @@ impl Follower {
             since: event["kr_asked"].as_u64().unwrap_or_else(now),
             waits: true,
         };
-        self.tell_with(Event::Hook(told), event.to_string().into_bytes());
+        self.tell_with(Event::Hook(told), event.to_string().as_bytes());
         let follower = Arc::clone(self);
         self.runtime.spawn(follower.waits_for(id, event, reply, orders, (pid, shell)));
     }
@@ -109,20 +113,23 @@ impl Follower {
         };
         let printed = match order {
             Some(Order::Print(value, asked)) => {
-                let printed = reply.send(value).await;
-                asked.yes(printed);
+                let printed = reply.print(value).await;
+                match printed {
+                    Some(printed) => yes(asked, printed),
+                    None => asked.failed(Error::Unsure, "it is gone, and may have printed that"),
+                }
                 printed
             }
             Some(Order::Let(asked)) => {
                 drop(reply);
-                asked.yes(true);
-                true
+                yes(asked, true);
+                Some(true)
             }
             Some(Order::PassOn) => {
                 let hook = Hook { id, event, reply };
-                return to_its_own(&self.cx, self.plugin, pid, shell, hook);
+                return to_its_own(&self.cx, &self.module, pid, shell, hook);
             }
-            None => false,
+            None => Some(false),
         };
         self.state().hooks.remove(&id);
         self.tell(Event::HookOver { hook: id.clone(), printed });
@@ -139,7 +146,17 @@ impl Follower {
                 Err(error) => return asked.failed(Error::Failed, error.to_string()),
             },
         };
-        let Some(waiting) = self.state().hooks.remove(hook) else { return asked.yes(false) };
+        let mut state = self.state();
+        // What needs nobody stands in the manifest.
+        if value.is_some() && !state.asks.values().any(|ask| ask.is_answer_to(hook)) {
+            drop(state);
+            return asked.failed(Error::NotAllowed, "nobody has answered this hook's question");
+        }
+        let Some(waiting) = state.hooks.remove(hook) else {
+            drop(state);
+            return yes(asked, false);
+        };
+        drop(state);
         let order = match value {
             Some(value) => Order::Print(value, asked),
             None => Order::Let(asked),

@@ -7,13 +7,16 @@
 //! - `file.rs`: what a plugin file says.
 //! - `keys.rs`: how it writes keys.
 //! - `list.rs`: the signed list.
+//! - `module.rs`: the plugins that are code.
 
 mod file;
 mod keys;
 pub mod list;
+pub mod module;
 
 pub use file::{Plugin, Submit};
 pub use keys::bytes as key_bytes;
+pub use module::Module;
 
 use crate::{paths, update};
 use std::collections::{BTreeMap, BTreeSet};

@@ -228,9 +228,15 @@ impl Talk {
         self.queued.insert(id.to_owned(), message);
     }
 
-    /// It is on its way to the agent.
-    pub fn sending(&mut self, id: &str) -> bool {
-        self.queued.get_mut(id).map(|message| message.sent = true).is_some()
+    /// It is on its way to the agent, or isn't after all.
+    pub fn sending(&mut self, id: &str, sent: bool) -> bool {
+        self.queued.get_mut(id).map(|message| message.sent = sent).is_some()
+    }
+
+    /// The messages that are on their way.
+    pub fn sent(&self) -> Vec<String> {
+        let sent = self.queued.iter().filter(|(_, message)| message.sent);
+        sent.map(|(id, _)| id.clone()).collect()
     }
 
     /// Every message that waits, with whether a stop held it back.

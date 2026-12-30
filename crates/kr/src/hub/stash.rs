@@ -4,13 +4,43 @@
 //! was. It is one blob, so that its parts always fit each other.
 
 use super::talk::Talk;
+use crate::hold::Client;
 use kr_wire::{SessionState, TermSize};
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "kr";
+/// The messages that were on their way to an agent. By itself, because it is kept before each one
+/// is sent, and because it is never left out for want of room.
+const SENT: &str = "sent";
 const MAGIC: &[u8; 4] = b"KRS1";
 /// The holder keeps at most 16 MB.
 const MOST: usize = 12 * 1024 * 1024;
+
+/// What an instance of a plugin leaves for the next one for its process.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Left {
+    pub plugin: String,
+    pub pid: u32,
+    /// Numbers of processes are used again. Zero from a version that didn't keep this.
+    pub started: u64,
+    /// The card for a dialog on its screen, by its picture and its id.
+    pub card: Option<(u64, String)>,
+    /// The plugin's own number for what it saved.
+    pub format: u32,
+    #[serde(skip)]
+    pub blob: Vec<u8>,
+}
+
+/// Has the holder keep which messages are on their way. True once it does.
+pub async fn keep_sent(hold: &Client, sent: &[String]) -> bool {
+    let Ok(json) = serde_json::to_vec(sent) else { return false };
+    hold.stash(SENT, json).await.is_ok_and(|kept| kept)
+}
+
+pub async fn sent(hold: &Client) -> Vec<String> {
+    let kept = hold.stashed(SENT).await.ok().flatten();
+    kept.and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default()
+}
 
 /// What the session's task knows.
 pub struct Parts {
@@ -38,6 +68,7 @@ pub struct Parts {
     pub prompt_in: Option<String>,
     /// The prompt is on a full screen that a command left on.
     pub left_full: bool,
+    pub plugins: Vec<Left>,
 }
 
 /// What the hub knows about it.
@@ -72,6 +103,7 @@ pub struct Resumed {
     pub fed: bool,
     pub prompt_in: Option<String>,
     pub left_full: bool,
+    pub plugins: Vec<Left>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -116,6 +148,9 @@ struct Head {
     snapshot: usize,
     shell: Option<usize>,
     over: Option<(String, usize)>,
+    /// With the length of what each of them saved.
+    #[serde(default)]
+    plugins: Vec<(Left, usize)>,
 }
 
 fn yes() -> bool {
@@ -151,12 +186,14 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         snapshot: parts.snapshot.len(),
         shell: parts.shell.as_ref().map(Vec::len),
         over: parts.over.as_ref().map(|(name, blob)| (name.clone(), blob.len())),
+        plugins: parts.plugins.iter().map(|left| (left.clone(), left.blob.len())).collect(),
     };
-    let rest = [
+    let mut rest = vec![
         parts.snapshot.as_slice(),
         parts.shell.as_deref().unwrap_or_default(),
         parts.over.as_ref().map(|(_, blob)| blob.as_slice()).unwrap_or_default(),
     ];
+    rest.extend(parts.plugins.iter().map(|left| left.blob.as_slice()));
     let rest_len: usize = rest.iter().map(|part| part.len()).sum();
     loop {
         let json = serde_json::to_vec(&head).ok()?;
@@ -202,6 +239,10 @@ pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
         Some((name, len)) => Some((name, take(len)?)),
         None => None,
     };
+    let mut plugins = Vec::new();
+    for (left, len) in head.plugins {
+        plugins.push(Left { blob: take(len)?, ..left });
+    }
     Some(Unpacked {
         offset: head.offset,
         size: TermSize { cols: head.cols, rows: head.rows },
@@ -232,6 +273,7 @@ pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
             fed: head.fed,
             prompt_in: head.prompt_in,
             left_full: head.left_full,
+            plugins,
         },
     })
 }

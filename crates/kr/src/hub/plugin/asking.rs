@@ -10,6 +10,7 @@ use data_encoding::HEXLOWER;
 use kr_plugin_api::{Event, Over, Taken};
 use kr_wire::{Ask, AskWhat};
 use std::sync::Arc;
+use tokio::time::Instant;
 
 /// An ask that is open.
 pub struct Asking {
@@ -18,8 +19,19 @@ pub struct Asking {
     shown: Vec<u8>,
     hook: Option<String>,
     ticket: AskTicket,
-    /// A phone's answer, on its way to the program.
-    reply: Option<Reply>,
+    /// A phone's answer, on its way to the program since then.
+    reply: Option<(Reply, Instant)>,
+}
+
+impl Asking {
+    pub fn answered_at(&self) -> Option<Instant> {
+        self.reply.as_ref().map(|(_, since)| *since)
+    }
+
+    /// Whether a person has answered what this hook asks.
+    pub fn is_answer_to(&self, hook: &str) -> bool {
+        self.reply.is_some() && self.hook.as_deref() == Some(hook)
+    }
 }
 
 /// The name of an ask for phones: 32 hex digits, so that it goes into a push as it is.
@@ -44,7 +56,7 @@ impl Follower {
             && ask.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
         match ready {
             true => ask.to_owned(),
-            false => name(&[self.plugin.id.as_bytes(), ask.as_bytes()]),
+            false => name(&[self.module.id.as_bytes(), ask.as_bytes()]),
         }
     }
 
@@ -88,7 +100,7 @@ impl Follower {
             // A key, which nobody offered. Dropping it tells the phone that it didn't work.
             let Some(answer) = talk::answer(&reply.answer) else { return };
             match follower.state().asks.get_mut(&ask.id) {
-                Some(open) => open.reply = Some(reply),
+                Some(open) => open.reply = Some((reply, Instant::now())),
                 None => return,
             }
             follower.tell(Event::Answer { ask: ask.id, answer });
@@ -96,8 +108,8 @@ impl Follower {
     }
 
     fn card_of(&self, name: Option<&str>, what: AskWhat, files: &Files) -> Ask {
-        let mut card = self.cx.change_ask(name.unwrap_or(self.plugin.name), what, files);
-        self.plugin.id.clone_into(&mut card.app);
+        let mut card = self.cx.change_ask(name.unwrap_or(self.module.name()), what, files);
+        self.module.id.clone_into(&mut card.app);
         card
     }
 
@@ -116,7 +128,7 @@ impl Follower {
     /// What became of the answer of a phone.
     pub(super) fn answered(&self, ask: &str, how: Taken) {
         let Some(open) = self.state().asks.remove(ask) else { return };
-        let Some(reply) = open.reply else { return };
+        let Some((reply, _)) = open.reply else { return };
         match how {
             Taken::Taken => reply.taken(),
             Taken::Unsure => reply.unsure(),
