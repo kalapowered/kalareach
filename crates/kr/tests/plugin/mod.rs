@@ -89,7 +89,9 @@ async fn a_module_follows_its_program() {
     // Stop is Esc here, and the program goes on.
     shell.say("wait", Vec::new());
     wait("work", || matches!(shell.now().state, SessionState::Working { .. }).then_some(())).await;
-    shell.button("small/stop", None).await;
+    let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+    let stop = shell.core.run(id.clone(), session.clone(), front, "small/stop".to_owned(), None);
+    stop.await.expect("stopped");
     shell.wrote("stopped by b'\\x1b'").await;
 
     // The main process is started again, and so is the module.
