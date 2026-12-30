@@ -55,7 +55,7 @@ for app in "$@"; do
         ssh "$BUILD_HOST" "[ -x '$remote/phones/$app' ] || { mkdir '$remote/src/$app' && tar -xm -C '$remote/src/$app'; }; cat >/dev/null"
 done
 # shellcheck disable=SC2029
-tar -C "$repo/release/test" -cf - person.py open_work.py handover.py |
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$repo/release/test" -cf - person.py open_work.py handover.py |
     ssh "$BUILD_HOST" "tar -xm -C '$remote/given'"
 
 # shellcheck disable=SC2087
@@ -80,12 +80,13 @@ plugins=src/new/plugins
 CARGO_TARGET_DIR=\$PWD/target/modules sh "\$plugins/build.sh" "\$PWD/modules" >modules.log 2>&1 || { tail -30 modules.log; exit 1; }
 cp "\$plugins"/programs/*.toml modules/
 echo 1 >modules/SERIAL
-# A target folder for each tree: cargo gives a crate one file name in all of them.
+# Built as for a release, however long that takes: what runs the plugins depends on how it is
+# optimised. A target folder for each tree: cargo gives a crate one file name in all of them.
 build() { # tree version
     (
         cd "src/\$1"
         export KR_VERSION=\$2 KR_PLUGINS='$remote/modules' CARGO_TARGET_DIR='$remote/target/'\$1
-        export CARGO_ZIGBUILD_ZIG_PATH='$ZIG' RUSTFLAGS='$LINUX_RUSTFLAGS' $QUICK_BUILD
+        export CARGO_ZIGBUILD_ZIG_PATH='$ZIG' RUSTFLAGS='$LINUX_RUSTFLAGS'
         cargo zigbuild --quiet --release --locked -p kr --target x86_64-unknown-linux-musl
     )
     gzip -n -c "target/\$1/x86_64-unknown-linux-musl/release/kr" >"given/\$1.gz"
@@ -132,7 +133,7 @@ who='RUN setcap cap_sys_ptrace+ep /usr/bin/strace && useradd -m -s /usr/bin/zsh 
     printf "\$who"
 } >fedora
 engine=\$(command -v podman || command -v docker)
-rm -f ./*.log
+rm -f ./*-*.log
 trap 'for box in \$boxes; do "\$engine" rm -f -t 0 "\$box" >/dev/null 2>&1 || :; done' EXIT
 boxes=''
 run() { # system name program words...
@@ -148,7 +149,7 @@ run() { # system name program words...
     { timeout 14000 "\$engine" exec "\$box" python3 -u "/given/\$@" || echo "FAILED: it ended with \$?"; } >"\$log" 2>&1 &
 }
 for system in $systems; do
-    "\$engine" build -q -t "kr-open-work-\$system" -f "\$system" . >/dev/null
+    "\$engine" build -q -t "kr-open-work-\$system" -f "\$system" . >images.txt 2>&1 || { tail images.txt; exit 1; }
 done
 for test in $tests; do
     # Three share the writes, and they are enough at once.
