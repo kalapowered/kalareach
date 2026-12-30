@@ -145,6 +145,7 @@ fn fitting(catalog: &Catalog, now: &Now) -> Vec<PaletteCommand> {
         all.push(match name {
             "review" => button(&id, "Review changes", &hint, "review"),
             "init" => button(&id, "Set up AGENTS.md", &hint, "file"),
+            "goal" => fill(&id, "Set a goal", &hint, "run", "The goal, or pause, resume or clear"),
             name => fill(&id, &hint, "", "run", command["description"].as_str().unwrap_or(name)),
         });
     }
@@ -175,7 +176,7 @@ mod tests {
                 json!({ "id": "plan", "mode": "primary" }),
                 json!({ "id": "title", "mode": "primary", "hidden": true }),
             ],
-            commands: vec![json!({ "name": "review" }), json!({ "name": "ship" })],
+            commands: ["review", "goal", "ship"].map(|name| json!({ "name": name })).into(),
             skills: vec![json!({ "id": "opencode", "name": "OpenCode", "path": "/builtin/x.md" })],
             sessions: vec![json!({ "id": "ses_2", "title": "Old", "time": { "updated": 0 } })],
         };
@@ -200,11 +201,18 @@ mod tests {
                 "agent",
                 "compact",
                 "command/review",
+                "command/goal",
                 "command/ship",
                 "quit"
             ]
             .map(|id| format!("opencode/{id}"))
         );
+        // What OpenCode comes with has a name in words; a person's own command has theirs.
+        let all = commands(&catalog, &now);
+        let called: Vec<&str> = all.iter().map(|command| command.name.as_str()).collect();
+        for name in ["Review changes", "Set a goal", "/ship"] {
+            assert!(called.contains(&name), "{name}");
+        }
         now.working = true;
         assert_eq!(
             ids(&now),
