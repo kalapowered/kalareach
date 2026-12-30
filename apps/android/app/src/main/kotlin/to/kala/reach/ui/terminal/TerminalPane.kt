@@ -287,11 +287,13 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                     Modifier
                         .fillMaxSize()
                         .clipToBounds()
-                        .pointerInput(theirs, wide, tall, cellHeight, session.front) {
+                        .pointerInput(theirs, wide, tall, cellHeight, session.front, remote.live) {
                             dragAndPinch(
                                 pan = if (wide) across else null,
                                 lift = if (tall) down else null,
-                                program = if (theirs) { lines -> model.core.scroll(ref.machine, ref.session, session.front, lines) } else null,
+                                program = if (theirs && remote.live) {
+                                    { lines -> model.core.scroll(ref.machine, ref.session, session.front, lines) }
+                                } else null,
                                 line = cellHeight,
                                 zoom = {
                                     textSize = (textSize * it).coerceIn(SMALLEST, LARGEST)
