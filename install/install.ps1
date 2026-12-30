@@ -57,7 +57,11 @@ function Install-KalaReach {
         else { $home_of_kr }
     $installed = Join-Path $folder 'bin\kr.exe'
     $version = $null
-    try { $version = & $installed --version 2>$null } catch { }
+    # Asked only where it is: PowerShell 7 remembers a command that it didn't find, and once the
+    # install has put it there ends with a long note saying that it wasn't found.
+    if (Test-Path -LiteralPath $installed) {
+        try { $version = & $installed --version 2>$null } catch { }
+    }
     if ($version -like 'kr *' -and $version -notlike '*source*') {
         if ($env:KR_CHANNEL -eq 'test') { & $installed update --test }
         elseif ($env:KR_CHANNEL -eq 'stable') { & $installed update --stable }
