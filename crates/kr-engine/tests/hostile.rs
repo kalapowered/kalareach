@@ -289,7 +289,8 @@ fn more_than_it_can_take_before_its_start_is_told_to_the_host() {
 #[test]
 fn what_it_is_told_while_it_is_down_comes_to_its_next_life() {
     let plugin = Plugin::start("down", limits());
-    plugin.fault("panic", &[]);
+    // This breaks it only after a while, so that what comes next comes before its end.
+    plugin.fault("loop", &[]);
     plugin.fault("saved", b"forgotten");
     plugin.down();
     plugin.fault("saved", b"kept");
