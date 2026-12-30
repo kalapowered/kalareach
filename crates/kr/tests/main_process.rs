@@ -2156,6 +2156,24 @@ fn what_waited_for_a_claude_code_that_has_ended_is_held() {
     });
 }
 
+/// Somebody kills the session's holder, and Claude Code with it. The list still says what the
+/// conversation was about, for the row that offers to continue it.
+#[test]
+fn the_last_message_stays_in_the_list_when_the_holder_is_killed() {
+    let (claude, _main) = StandIn::start("killed", &[asked("u1", "Make a file")]);
+    let agent = || claude.home.list()["sessions"][0]["agent"].clone();
+    until("it is written down", || agent()["said"] == "Make a file");
+    let holder = claude.home.holder(&claude.id).info().unwrap().holder.to_string();
+    assert!(Command::new("kill").args(["-9", &holder]).status().unwrap().success());
+    let looks = Instant::now();
+    while looks.elapsed() < Duration::from_secs(5) {
+        let agent = agent();
+        assert!(agent.is_null() || agent["said"] == "Make a file", "{agent}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(agent()["said"], "Make a file");
+}
+
 /// A command in the background has ended while Claude Code worked. The Esc of Stop makes it begin a
 /// turn for that, which Stop ends too. At rest no Esc follows: two open a list there, in which the
 /// next key can take back what Claude Code has done.

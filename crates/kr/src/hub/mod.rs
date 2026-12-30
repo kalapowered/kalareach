@@ -227,6 +227,15 @@ struct Live {
 }
 
 impl Live {
+    /// The agent as the list of sessions keeps it, with the last message to it.
+    fn noted_agent(&self) -> Option<list::Agent> {
+        let mut agent = self.agent.clone()?;
+        if !agent.stopped {
+            agent.said = self.talk.last_said().unwrap_or_default().to_owned();
+        }
+        Some(agent)
+    }
+
     /// What the phones see follows from what the session does and what it waits for.
     fn refresh(&mut self, asks: &asks::Asks) {
         match asks.waiting(&self.info.id) {
@@ -726,12 +735,7 @@ impl Hub {
                 restored: live.restored,
                 unused: live.unused,
                 start: false,
-                agent: live.agent.clone().map(|mut agent| {
-                    if !agent.stopped {
-                        agent.said = live.talk.last_said().unwrap_or_default().to_owned();
-                    }
-                    agent
-                }),
+                agent: live.noted_agent(),
             })
             .collect();
         for entry in &open {
@@ -956,6 +960,7 @@ impl Hub {
     fn lost(self: &Arc<Self>, session: &str) {
         let mut state = self.state();
         let Some(live) = state.sessions.remove(session) else { return };
+        let agent = live.noted_agent();
         // In the list from the start, so that no write leaves it out meanwhile. `add` takes it out
         // again when it is found.
         state.lost.push(list::Entry {
@@ -967,7 +972,7 @@ impl Hub {
             restored: live.restored,
             unused: live.unused,
             start: false,
-            agent: live.agent,
+            agent,
         });
         self.tell_later(&mut state, session);
         drop(state);

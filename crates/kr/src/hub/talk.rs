@@ -352,10 +352,13 @@ impl Talk {
         self.items.iter().rev().filter(|item| matches!(item.what, What::Link { .. }))
     }
 
-    /// The first words of the last message that was sent.
+    /// The first words of the last message that was sent. A command such as /usage says nothing of
+    /// what the conversation is about.
     pub fn last_said(&self) -> Option<&str> {
         self.items.iter().rev().find_map(|item| match &item.what {
-            What::Said { text, queued: false, held: false, .. } => {
+            What::Said { text, queued: false, held: false, .. }
+                if !text.starts_with('/') || text.trim().contains(char::is_whitespace) =>
+            {
                 let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
                 Some(&line[..line.floor_char_boundary(200)])
             }
@@ -552,6 +555,11 @@ mod tests {
         assert!(talk.took("s", "kr-1", 5).0);
         assert!(talk.took("s", "kr-1", 6).0);
         assert_eq!(talk.last_said(), Some("kr-1"));
+        for (text, says) in [("/usage", "kr-1"), ("/review the tests", "/review the tests")] {
+            let what = What::Said { text: text.into(), files: vec![], queued: false, held: false };
+            talk.put("s", Item { id: text.into(), rev: 0, place: 0, at: 0, what, from: None });
+            assert_eq!(talk.last_said(), Some(says));
+        }
         assert_eq!(row(&talk, "kr-1"), Some((false, false)));
         assert!(talk.queued("a").is_empty());
         assert!(!talk.took("s", "kr-3", 7).0);
