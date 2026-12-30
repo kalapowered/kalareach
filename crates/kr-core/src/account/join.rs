@@ -177,19 +177,36 @@ async fn run(
         With::Computer(id) => computer(shared, &signed, &endpoint, &id, tapped, steps).await,
         With::NewPhone(id) => new_phone(shared, &signed, &endpoint, &id, tapped, steps).await,
         With::Waiting => {
-            endpoint.set_alpns(vec![JOIN_ALPN.to_vec()]);
-            let _closed = Closed(&endpoint);
+            let _open = Open::new(&shared.account.waiting, &endpoint);
             wait(shared, &signed, &endpoint, steps).await
         }
     }
 }
 
-/// Takes connections only while this phone waits.
-struct Closed<'a>(&'a Endpoint);
+/// Takes connections only while this phone waits. Counted, because a comparison that was stopped
+/// can end after the next one has begun, and must not shut the door on it.
+struct Open<'a> {
+    waiting: &'a Mutex<u32>,
+    endpoint: &'a Endpoint,
+}
 
-impl Drop for Closed<'_> {
+impl<'a> Open<'a> {
+    fn new(waiting: &'a Mutex<u32>, endpoint: &'a Endpoint) -> Open<'a> {
+        let mut count = super::lock(waiting);
+        *count += 1;
+        endpoint.set_alpns(vec![JOIN_ALPN.to_vec()]);
+        drop(count);
+        Open { waiting, endpoint }
+    }
+}
+
+impl Drop for Open<'_> {
     fn drop(&mut self) {
-        self.0.set_alpns(Vec::new());
+        let mut count = super::lock(self.waiting);
+        *count -= 1;
+        if *count == 0 {
+            self.endpoint.set_alpns(Vec::new());
+        }
     }
 }
 

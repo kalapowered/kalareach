@@ -159,6 +159,8 @@ pub(crate) struct Account {
     again: Mutex<BTreeSet<Waiting>>,
     /// The disk didn't take the last write of the file.
     unkept: AtomicBool,
+    /// How many comparisons wait for another phone to dial this one.
+    waiting: Mutex<u32>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -175,6 +177,7 @@ impl Account {
             off: Mutex::default(),
             again: Mutex::default(),
             unkept: AtomicBool::new(false),
+            waiting: Mutex::default(),
         }
     }
 
