@@ -9,8 +9,9 @@ struct CardView: View {
     let whole: Whole
     /// The buttons that answer come once the end has been on the screen.
     let waits: Bool
-    /// The most that the card is given. While iOS opens it, it can be as large as the whole screen for a
-    /// moment, and what fits in there nobody has seen.
+    /// How wide the card is, and the most height that it takes. While iOS opens it, it has other sizes for a
+    /// moment, and what fits in those nobody has seen.
+    let wide: CGFloat
     let most: CGFloat
     /// The system's words, the card and the buttons are all on the screen at once. With large text they are
     /// not: the system scrolls them, and the card can't know what of it shows. Then a tap at its end says so.
@@ -44,7 +45,8 @@ struct CardView: View {
         .scrollBounceBehavior(.basedOnSize)
         .onScrollGeometryChange(for: Bool.self) { scroll in
             // Not before the words are laid out.
-            scroll.contentSize.height > 2 * Space.m && scroll.containerSize.height <= most + 1
+            scroll.contentSize.height > 2 * Space.m && abs(scroll.containerSize.width - wide) < 1
+                && scroll.containerSize.height > 2 * Space.m && scroll.containerSize.height <= most + 1
                 && scroll.visibleRect.maxY >= scroll.contentSize.height - Space.m
         } action: { _, now in atEnd = now }
         .onScrollPhaseChange { _, phase in moving = phase != .idle }

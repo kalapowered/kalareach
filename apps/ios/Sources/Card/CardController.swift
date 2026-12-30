@@ -112,7 +112,7 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
             return
         }
         let card = Shown(id: UUID(), card: CardView(
-            whole: whole, waits: !fromTheStart, most: most, fits: room >= most,
+            whole: whole, waits: !fromTheStart, wide: view.bounds.width, most: most, fits: room >= most,
             seen: { [weak self] in self?.offer() },
             tall: { [weak self] height in self?.fit(height) }))
         if let host {
