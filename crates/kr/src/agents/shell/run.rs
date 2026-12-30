@@ -88,6 +88,9 @@ pub struct Command {
     pub since: Instant,
     /// An agent's command.
     pub agent: bool,
+    /// A restart found the conversation too long to keep whole, and this row not in it any more.
+    /// Putting it while it runs would show it below all that came since.
+    pub dropped: bool,
     /// The program took the terminal to talk with the person itself.
     pub interactive: bool,
     /// A password is asked for now.
@@ -112,6 +115,7 @@ impl Command {
             folder: None,
             since: Instant::now(),
             agent: false,
+            dropped: false,
             interactive: false,
             asks: false,
             output,
@@ -149,6 +153,9 @@ impl Command {
                 (output, above || self.output.trimmed || end.len() < self.output.raw.len())
             }
         };
+        if self.dropped && self.state == RunState::Running {
+            return;
+        }
         // A program that took the keyboard runs, but nobody waits for it: it waits.
         let state = match self.state {
             RunState::Running if self.interactive || self.asks => RunState::Open,

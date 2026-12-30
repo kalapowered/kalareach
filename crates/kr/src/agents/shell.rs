@@ -545,7 +545,9 @@ impl Shell {
         let mut output = run::Output::new(saved.cols);
         output.raw = BASE64.decode(saved.raw.as_bytes()).unwrap_or_default();
         output.trimmed = saved.trimmed;
+        let dropped = !cx.has(&saved.id);
         let mut command = run::Command::new(saved.id, saved.title, output);
+        command.dropped = dropped;
         command.agent = saved.agent;
         command.interactive = saved.interactive;
         command.folder = saved.folder;

@@ -21,7 +21,7 @@ use crate::system::{self, Program};
 use kr_wire::{Got, PickChoice, SessionState, What, When, Why};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -769,19 +769,28 @@ impl Follow {
                 }
             }
         }
-        // Messages that were shown while they were written keep the id that they got then.
-        let mut streamed: BTreeMap<String, VecDeque<String>> = BTreeMap::new();
+        let mut entries = entries.split_off(entries.len().saturating_sub(HISTORY));
+        // Messages that were shown while they were written keep the id that they got then. The
+        // newest first: of two with the same words, the older one may be gone.
+        let mut streamed: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (text, id) in self.cx.written("live:") {
-            streamed.entry(text).or_default().push_back(id);
+            streamed.entry(text).or_default().push(id);
         }
-        let old = entries.len().saturating_sub(HISTORY);
-        for mut entry in entries.into_iter().skip(old) {
+        for entry in entries.iter_mut().rev() {
             if let What::Wrote { text, .. } = &entry.what
-                && let Some(id) = streamed.get_mut(text).and_then(VecDeque::pop_front)
+                && let Some(id) = streamed.get_mut(text).and_then(Vec::pop)
             {
                 entry.id = id;
             }
-            self.put(entry);
+        }
+        // The conversation may be there already, or its newest part: from before a restart or an
+        // update. What is older than that and isn't there would be added after the newest.
+        let held: Vec<bool> = entries.iter().map(|entry| self.cx.has(&entry.id)).collect();
+        let newest = held.iter().rposition(|held| *held);
+        for (at, entry) in entries.into_iter().enumerate() {
+            if held[at] || newest.is_none_or(|newest| at > newest) {
+                self.put(entry);
+            }
         }
         self.reading.started.clear();
         self.path = Some(path);
