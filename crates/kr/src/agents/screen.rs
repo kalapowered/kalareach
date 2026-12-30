@@ -9,7 +9,7 @@ mod way;
 use crate::agents::{self, NAME_THE_FILE, button, fill, pick, typed, unnamed};
 use crate::hub::{Cx, Done};
 use crate::plugins::{self, Module, Plugin, module};
-use crate::shells::{Shell, plain};
+use crate::shells::{Button, Shell, plain};
 use crate::system;
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_wire::{Got, PaletteCommand, PickChoice, SessionKind, Spot, When, Why};
@@ -72,20 +72,8 @@ impl Screen {
     fn look(&mut self, cx: &Cx, view: &View) {
         self.app_cursor = view.app_cursor();
         self.paste = view.bracketed_paste();
-        if self.is_codex() {
-            self.codex_up |= codex::menus::is_up(&view.text_rows(), cursor_row(view));
-            self.codex = match self.codex_at(view) {
-                CodexNow::Rests if !box_is_empty(view) => CodexNow::Holds,
-                now => now,
-            };
-            self.take_back_leftover(cx, view);
-        }
-        // A phone shows a screen in place of the conversation, where what we say about an
-        // OpenCode that we can't follow would be lost.
-        if !self.is_opencode() {
-            let pager = plugins::is_pager(&self.program);
-            cx.show_screen(self.pid, if pager { text::paged(view) } else { text::of(view) });
-        }
+        let pager = plugins::is_pager(&self.program);
+        cx.show_screen(self.pid, if pager { text::paged(view) } else { text::of(view) });
     }
 
     /// Looked up each time, so that a newer plugin counts at once.
@@ -125,21 +113,16 @@ impl Screen {
 
     fn palette(&self) -> Vec<PaletteCommand> {
         let plugin = self.plugin();
-        let mut all: Vec<PaletteCommand> = plugin.iter().flat_map(own).collect();
+        let mut all: Vec<PaletteCommand> =
+            plugin.iter().flat_map(|plugin| own(&plugin.id, &plugin.buttons)).collect();
         all.extend(keys_palette());
         if let Some(plugin) = &plugin {
             leave_first(plugin, &mut all);
-        }
-        if self.is_opencode() {
-            all.retain(|button| takes_nothing(&button.id));
         }
         agents::numbered(all)
     }
 
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
-        if self.is_opencode() {
-            return only_in_the_terminal();
-        }
         let plugin = self.plugin();
         let agent = plugin.as_ref().is_some_and(|plugin| plugin.program.agent);
         if !agent && unnamed(text, files) {
@@ -155,7 +138,7 @@ impl Screen {
         if got != Got::Done || plugin.is_some_and(|plugin| plugin.screen.text) {
             return got;
         }
-        // Enter goes by itself a moment later, as from a person: Codex and others take one that
+        // Enter goes by itself a moment later, as from a person: some programs take one that
         // comes with the words for a line of a paste.
         sleep(BEFORE_ENTER).await;
         let got = agents::type_in(cx, b"\r").await;
@@ -186,139 +169,12 @@ impl Screen {
         Some(words)
     }
 
-    /// Words for a Codex that runs without us. They are typed only while it rests, so that no
-    /// approval can come before their Enter, and Enter follows once its box still holds just them.
-    pub async fn say_to_codex(&mut self, cx: &Cx, text: &str, files: &[String], done: Done) {
-        let why = if matches!(self.ours.as_deref(), Some(Ours::Entering { .. })) {
-            Some("Your last message is on its way. Send this in a moment.")
-        } else {
-            self.codex.why_not()
-        };
-        if let Some(why) = why {
-            cx.say_on_screen(why);
-            let _ = done.send(agents::no(Why::NotNow, why));
-            return;
-        }
-        // An empty line at the end would be typed for nothing, and its Enter sends without it.
-        let Some(words) = self.words(text, files, true) else {
-            let _ = done.send(agents::no(Why::Other, agents::NOT_WRITTEN));
-            return;
-        };
-        let mut words = words.trim_end().to_owned();
-        if let Some(why) = codex::menus::cant_type(&words) {
-            cx.say_on_screen(why);
-            let _ = done.send(agents::no(Why::Unsupported, why));
-            return;
-        }
-        // Over a last word that names a file or a skill, Codex opens a list, and Enter picks
-        // from it. A space closes the list.
-        if words.split_whitespace().next_back().is_some_and(|last| last.starts_with(['@', '$'])) {
-            words.push(' ');
-        }
-        let desk = cx.desk().typed;
-        let got = agents::type_in(cx, &typed(&words, self.paste)).await;
-        if got != Got::Done {
-            let _ = done.send(got);
-            return;
-        }
-        self.ours = Some(Box::new(Ours::Entering { desk, looks: LOOKS, seen: false }));
-        cx.enter_later(BEFORE_ENTER, self.pid, words, done);
-    }
-
-    /// The Enter after `say_to_codex`, if Codex still rests and shows just those words. None while
-    /// it is still to show them: look again. Words that aren't sent are taken out of its box, as
-    /// the next message would be typed behind them.
-    pub async fn enter(&mut self, cx: &Cx, view: &View, words: &str) -> Option<Got> {
-        let now = self.codex_at(view);
-        let holds = |at| codex::menus::box_holds(&view.text_rows(), at, words);
-        let there = now == CodexNow::Rests && cursor_row(view).is_some_and(holds);
-        let Some(&mut Ours::Entering { desk, ref mut looks, ref mut seen }) =
-            self.ours.as_deref_mut()
-        else {
-            return Some(agents::not_now());
-        };
-        // A box that shows only the end of the words can't say what stands above it.
-        let untouched = desk == cx.desk().typed;
-        // Codex takes an Enter that comes right after what it was given for a line of it, so the
-        // words have to have stood there a moment.
-        let stood = std::mem::replace(seen, there);
-        *looks -= 1;
-        if untouched && !(there && stood) && *looks > 0 {
-            return None;
-        }
-        let there = there && untouched;
-        self.ours = None;
-        if there {
-            return Some(agents::type_in(cx, b"\r").await);
-        }
-        // What somebody typed meanwhile can't be told from ours.
-        if !untouched {
-            let why = "Not sent: something was typed at the computer just then. Your words may be \
-                       in Codex's box there.";
-            return Some(agents::no(Why::NotNow, why));
-        }
-        match now {
-            // A key now would answer whatever stands in the box's place.
-            CodexNow::Asks => {
-                self.ours = Some(Box::new(Ours::Left { words: words.to_owned(), desk }));
-            }
-            CodexNow::Updates => {}
-            _ => {
-                let got = agents::type_in(cx, &erase(words)).await;
-                if got != Got::Done {
-                    return Some(got);
-                }
-            }
-        }
-        let why = "Not sent: Codex showed something else before Enter. Send it again.";
-        Some(agents::no(Why::NotNow, why))
-    }
-
-    fn take_back_leftover(&mut self, cx: &Cx, view: &View) {
-        let Some(&Ours::Left { ref words, desk }) = self.ours.as_deref() else { return };
-        if desk != cx.desk().typed {
-            self.ours = None;
-            return;
-        }
-        let rows = view.text_rows();
-        let holds = |at| {
-            codex::menus::takes_words(&rows, Some(at)) && codex::menus::box_holds(&rows, at, words)
-        };
-        if !cursor_row(view).is_some_and(holds) {
-            return;
-        }
-        let (cx, pid, keys) = (cx.clone(), self.pid, erase(words));
-        self.ours = None;
-        tokio::spawn(async move {
-            if let Got::No { failure } = agents::type_to(&cx, pid, &keys).await {
-                tracing::warn!("codex box: {}", failure.text);
-            }
-        });
-    }
-
-    /// Before its box is there, or while it works, Enter may answer what a person has to.
-    fn codex_at(&self, view: &View) -> CodexNow {
-        let rows = view.text_rows();
-        if codex::menus::updating(&rows) {
-            CodexNow::Updates
-        } else if !self.codex_up || !codex::menus::takes_words(&rows, cursor_row(view)) {
-            CodexNow::Asks
-        } else if codex::menus::works(&rows, cursor_row(view), view.title()) {
-            CodexNow::Works
-        } else {
-            CodexNow::Rests
-        }
-    }
-
     pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
         // Whoever asked may be gone, and that is fine.
         let _ = done.send(self.press(cx, command, value).await);
     }
 
     async fn press(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
-        if self.is_opencode() && !takes_nothing(command) {
-            return only_in_the_terminal();
-        }
         let value = value.unwrap_or_default();
         let parts = match self.own_keys(command) {
             Some(keys) => plugins::key_bytes(&keys, value, self.app_cursor),
@@ -344,14 +200,18 @@ impl Screen {
         if plugins::is_pager(&self.program) {
             return Got::Done;
         }
-        if self.plugin().is_some_and(|plugin| !plugin.screen.cursor) {
-            return agents::no(Why::NotNow, "This program has no cursor to move.");
-        }
-        // The small vi of a plain Debian takes an arrow for Escape and two letters while text is
-        // typed into it, and would open a line with a "B" for each.
-        #[cfg(target_os = "linux")]
-        if system::exe(self.pid).is_some_and(|exe| exe.ends_with("vim.tiny")) {
-            return agents::no(Why::NotNow, "This vi can't be told where to put the cursor.");
+        if let Some(plugin) = self.plugin() {
+            if !plugin.screen.cursor {
+                return agents::no(Why::NotNow, "This program has no cursor to move.");
+            }
+            let no_tap = &plugin.screen.no_tap;
+            if !no_tap.is_empty()
+                && let Some(file) = system::exe(self.pid)
+                && no_tap.iter().any(|name| file.ends_with(name))
+            {
+                let why = "This one can't be told where to put the cursor.";
+                return agents::no(Why::NotNow, why);
+            }
         }
         if self.edits(view) && (view.mouse() || view.cursor_shown()) {
             return self.edit_at(cx, view, to).await;
@@ -505,36 +365,6 @@ fn leave_first(plugin: &Plugin, all: &mut [PaletteCommand]) {
     if let Some(at) = all.iter().position(|command| command.id == id) {
         all[..=at].rotate_right(1);
     }
-}
-
-/// The row of the cursor, where it shows.
-fn cursor_row(view: &View) -> Option<usize> {
-    view.cursor_shown().then(|| view.cursor().0.into())
-}
-
-fn box_is_empty(view: &View) -> bool {
-    let (row, column) = view.cursor();
-    let at = (row.into(), column.into());
-    view.cursor_shown()
-        && codex::menus::box_is_empty(&view.text_rows(), at, view.faint_from(row, column))
-}
-
-/// Ctrl+U, Codex's key to delete back to the start of a line, for each line that was typed and each
-/// break between them. It takes only what stands before the cursor, and nothing where nothing does.
-fn erase(words: &str) -> Vec<u8> {
-    vec![0x15; 2 * words.split(['\n', '\r']).count()]
-}
-
-/// A dialog of an OpenCode that we can't follow can open at any moment, and Enter takes what
-/// stands ready there, which for a permission is to allow it. Nothing says in time that one did.
-/// So these alone are offered for one, which dismiss or leave.
-fn takes_nothing(command: &str) -> bool {
-    matches!(command, "screen/escape" | "screen/stop" | "screen/quit")
-}
-
-fn only_in_the_terminal() -> Got {
-    let why = "Nothing was sent: KalaReach can't follow this OpenCode. Type it in the terminal.";
-    agents::no(Why::Unsupported, why)
 }
 
 /// The buttons for any program that is shown as its screen.

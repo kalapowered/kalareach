@@ -2,9 +2,6 @@
 # A paragraph starts with the reason. Then comes a file or a folder in each line, with the names that
 # may stand there, or "*" for any.
 
-# How editors are read and typed into, which belongs in their plugins.
-crates/kr/src/agents/screen.rs vim
-
 # What the apps know of a program: that a session is a shell, the keys and pictures for it, and which
 # agent they offer first. The computer has to tell them.
 apps/ios/Sources/App/Model/Format.swift bash csh dash fish ksh nu powershell pwsh sh tcsh zsh

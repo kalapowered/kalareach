@@ -106,7 +106,7 @@ pub fn end(program: &Program) -> bool {
     there
 }
 
-fn exe(pid: u32) -> Option<PathBuf> {
+pub fn exe(pid: u32) -> Option<PathBuf> {
     // SAFETY: no pointers.
     let process = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })?;
     let mut path = vec![0u16; 1024];
