@@ -23,16 +23,15 @@ if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${N
       # and then it gets up to ten, with a word about it. A line that stops half way counts as no
       # answer.
       if ! read -t 1 -r session; then
-        local head=$session up= boot= rest=1 waiting=
+        local head=$session up= other= age= rest=1 waiting=
         if [[ -r /proc/uptime ]]; then
-          read -r up boot </proc/uptime
+          read -r up other </proc/uptime
           up=${up%.*}
         else
-          # A Mac: "{ sec = 1798582976, usec = 95217 } ..."
-          boot=$(/usr/sbin/sysctl -n kern.boottime 2>/dev/null)
-          boot=${boot#*sec = }
-          boot=${boot%%,*}
-          [[ -n $boot && $boot != *[!0-9]* ]] && up=$(($(command date +%s) - boot))
+          # A Mac: the Dock starts when somebody logs in, which after a restart can be long after
+          # the computer did. An age of "02:41" is less than three minutes.
+          age=$(/bin/ps -o etime= -p "$(/usr/bin/pgrep -x -U "$UID" Dock)" 2>/dev/null)
+          [[ ${age// /} == 0[0-2]:[0-5][0-9] ]] && up=0
         fi
         if [[ -n $up && $up != *[!0-9]* ]] && ((up < 180)); then
           rest=9 waiting=1

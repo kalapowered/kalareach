@@ -7,6 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The processes of a process group.
 pub fn members(group: u32) -> Vec<u32> {
@@ -220,19 +221,38 @@ pub fn boot_id() -> String {
     sysctl_text("kern.bootsessionuuid")
 }
 
-/// In the first minutes after a start macOS opens the windows from before again, where "Reopen
-/// windows when logging back in" is ticked, as it is unless somebody unticked it.
+/// In the first minutes after somebody logs in macOS opens the windows from before again, where
+/// "Reopen windows when logging back in" is ticked, as it is unless somebody unticked it.
 pub fn windows_coming_back() -> bool {
-    let mut up = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: fills in the time since the computer started.
-    unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut up) };
-    if up.tv_sec >= 180 {
+    // A login that the clock puts in the future counts as one just now.
+    let long_ago = |at: SystemTime| at.elapsed().is_ok_and(|since| since.as_secs() >= 180);
+    if logged_in().is_none_or(long_ago) {
         return false;
     }
     let said = std::process::Command::new("/usr/bin/defaults")
         .args(["read", "com.apple.loginwindow", "TALLogoutSavesState"])
         .output();
     said.map_or(true, |said| said.stdout.trim_ascii() != b"0")
+}
+
+/// When somebody logged in at the screen: what `who` says for "console". After a restart that can
+/// be long after the computer started.
+fn logged_in() -> Option<SystemTime> {
+    let mut at = None;
+    // SAFETY: the library gives one record after another, each good until the next is asked for,
+    // and nothing else here reads them.
+    unsafe {
+        libc::setutxent();
+        while let Some(record) = libc::getutxent().as_ref() {
+            let line = record.ut_line.iter().map(|byte| *byte as u8).take_while(|byte| *byte != 0);
+            if record.ut_type == libc::USER_PROCESS && line.eq(*b"console") {
+                let since = u64::try_from(record.ut_tv.tv_sec).ok().map(Duration::from_secs);
+                at = since.map(|since| UNIX_EPOCH + since);
+            }
+        }
+        libc::endutxent();
+    }
+    at
 }
 
 pub fn system_version() -> String {

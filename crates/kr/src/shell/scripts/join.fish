@@ -14,16 +14,19 @@ function __kr_elsewhere
     string match -q 'com.jetbrains.*' -- "$__CFBundleIdentifier"
 end
 
-# Up for less than three minutes.
+# Up for less than three minutes, or on a Mac: logged in for less than that.
 function __kr_just_started
     set -l up
     if test -r /proc/uptime
         read -l line </proc/uptime
         set up (string replace -r '[. ].*' '' -- $line)
     else
-        # A Mac: "{ sec = 1798582976, usec = 95217 } ..."
-        set -l boot (string match -r 'sec = ([0-9]+)' -- (command /usr/sbin/sysctl -n kern.boottime 2>/dev/null))
-        set -q boot[2]; and set up (math (command date +%s) - $boot[2])
+        # A Mac: the Dock starts when somebody logs in, which after a restart can be long after
+        # the computer did. An age of "02:41" is less than three minutes.
+        set -l dock (command /usr/bin/pgrep -x -U (command id -u) Dock)
+        set -l age (command /bin/ps -o etime= -p "$dock" 2>/dev/null)
+        string match -qr '^ *0[0-2]:[0-5][0-9]$' -- "$age"; and return 0
+        return 1
     end
     test -n "$up"; and test $up -lt 180
 end
