@@ -29,6 +29,8 @@ struct ScreenPane: View {
     @State private var scrolling = false
     /// When a hand last scrolled the text.
     @State private var scrolled = Date.distantPast
+    /// When the view last moved sideways for the cursor. A hand that moves it later keeps it.
+    @State private var followed = Date.distantPast
 
     private var font: UIFont { .monospacedSystemFont(ofSize: textSize * scale, weight: .regular) }
     private var cell: CGSize {
@@ -173,9 +175,14 @@ struct ScreenPane: View {
 
     /// Brings the cursor's cell into view, with the start of its line where that still shows it.
     private func follow(cell: CGSize) {
-        guard let cursor = screen.cursor, held == nil, !scrolling, Date.now.timeIntervalSince(scrolled) > 2,
-              shown.width > 0, shown.height > 0
+        guard held == nil, !scrolling, Date.now.timeIntervalSince(scrolled) > 2, shown.width > 0, shown.height > 0
         else { return }
+        guard let cursor = screen.cursor else {
+            // What the program shows without one, such as a menu, starts at the left.
+            if followed > scrolled { position.scrollTo(point: CGPoint(x: 0, y: shown.minY)) }
+            followed = .distantPast
+            return
+        }
         let at = CGRect(
             x: Space.s + CGFloat(cursor.col) * cell.width, y: Space.s + CGFloat(cursor.row) * cell.height,
             width: cell.width, height: cell.height)
@@ -190,12 +197,15 @@ struct ScreenPane: View {
         } else if at.maxX > shown.maxX {
             x = at.maxX + beside - shown.width
         }
+        // A line stays beside it, where there is room for one.
+        let margin = min(cell.height, max(0, shown.height - cell.height))
         var y = shown.minY
         if at.minY < shown.minY {
-            y = at.minY - cell.height
+            y = at.minY - margin
         } else if at.maxY > shown.maxY {
-            y = at.maxY + cell.height - shown.height
+            y = at.maxY + margin - shown.height
         }
+        if x != shown.minX { followed = .now }
         position.scrollTo(point: CGPoint(x: max(0, x), y: max(0, y)))
     }
 

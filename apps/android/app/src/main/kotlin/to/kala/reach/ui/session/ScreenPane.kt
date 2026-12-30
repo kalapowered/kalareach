@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -277,16 +278,26 @@ private fun Rows(
     val sideways = rememberScrollState()
     // The cursor comes into view when it moves or the room changes.
     var cursorTop by remember { mutableIntStateOf(0) }
+    // When the view last moved sideways for the cursor. A hand that moves it later keeps it.
+    var followed by remember(front) { mutableLongStateOf(0L) }
     LaunchedEffect(screen.cursor, height, width, acted, cursorTop) {
         // Once the lines are laid out.
         withFrameNanos {}
-        val cursor = screen.cursor ?: return@LaunchedEffect
         if (vertical.isScrollInProgress || sideways.isScrollInProgress || hand.busy) return@LaunchedEffect
+        val cursor = screen.cursor
+        if (cursor == null) {
+            // What the program shows without one, such as a menu, starts at the left.
+            if (followed > hand.scrolled) sideways.scrollTo(0)
+            followed = 0
+            return@LaunchedEffect
+        }
         val at = lines.letter(cursor.row.toInt(), cursor.col.toInt()) ?: return@LaunchedEffect
+        // A line stays beside it, where there is room for one.
+        val margin = at.height.coerceAtMost((height - at.height).coerceAtLeast(0f))
         if (at.top < vertical.value) {
-            vertical.scrollTo((at.top - at.height).toInt())
+            vertical.scrollTo((at.top - margin).toInt())
         } else if (at.bottom > vertical.value + height) {
-            vertical.scrollTo((at.bottom + at.height).toInt() - height)
+            vertical.scrollTo((at.bottom + margin).toInt() - height)
         }
         if (at.left >= sideways.value && at.right <= sideways.value + width) return@LaunchedEffect
         // A few letters stay beside it, and a line shows from its start while it can.
@@ -298,6 +309,7 @@ private fun Rows(
                 else -> (at.right + beside).toInt() - width
             },
         )
+        followed = SystemClock.uptimeMillis()
     }
 
     // A terminal's columns run from the left in every language.

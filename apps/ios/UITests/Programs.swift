@@ -139,20 +139,23 @@ extension Real {
         shot("s21-page")
     }
 
-    /// A menu that takes over from a screen whose cursor stood at the bottom, and that hides its own,
-    /// is in sight: the view doesn't stay down where the cursor was.
+    /// A menu that takes over from a screen whose cursor stood far off at the bottom right, and that
+    /// hides its own, is in sight: the view doesn't stay where the cursor was.
     func testMenuShowsAfterACursorAtTheBottom() throws {
         _ = try desk()
-        say("printf '\\033[?1049h'; seq 1 30; printf '> '; sleep 6; "
+        say("printf '\\033[?1049h'; seq 1 30; printf '> %080d' 0; sleep 6; "
             + "printf '\\033[?25l\\033[2J\\033[HUpdate now?\\r\\n1. Yes\\r\\n2. No\\033[32;1H'; sleep 30; "
             + "printf '\\033[?25h\\033[?1049l'")
         XCTAssertTrue(text(beginning: "30").waitForExistence(timeout: 20), "no first screen")
+        Thread.sleep(forTimeInterval: 1)
         shot("s22-bottom")
+        XCTAssertLessThan(text(beginning: "> 000").frame.minX, 0, "the view didn't follow the cursor")
         let menu = text(beginning: "Update now?")
         XCTAssertTrue(menu.waitForExistence(timeout: 20), "no menu")
         Thread.sleep(forTimeInterval: 1)
         shot("s23-menu")
         XCTAssertTrue(menu.isHittable, "the menu is out of sight")
+        XCTAssertGreaterThanOrEqual(menu.frame.minX, 0, "the menu starts off the left")
     }
 
     /// While a program has drawn nothing there is nothing to confirm, and the bar says that it waits.
