@@ -43,8 +43,8 @@ impl Listener {
                 // SAFETY: a listening socket. Closing it, on drop, ends this call with an error.
                 let next = unsafe { accept(socket, std::ptr::null_mut(), std::ptr::null_mut()) };
                 let next = if next == INVALID_SOCKET { Err(last()) } else { Ok(adopt(next)) };
-                let failed = next.is_err();
-                if sent.blocking_send(next).is_err() || failed {
+                // An error may be of one connection only. When it is the end, nobody takes it.
+                if sent.blocking_send(next).is_err() {
                     break;
                 }
             }
@@ -66,6 +66,8 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
+        // First, so that the thread asks this socket's number for nothing more.
+        self.accepted.close();
         close(self.socket);
     }
 }
