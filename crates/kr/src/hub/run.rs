@@ -82,13 +82,19 @@ pub(super) fn renumber(socket: &std::path::Path) -> std::io::Result<()> {
     kr_hold::windows::pipe::renumber(socket, &number)
 }
 
-/// The folders, and the lock that says who the main process is. Nothing if another one has it.
-fn prepare() -> anyhow::Result<Option<File>> {
+/// The folders and the file of the lock, which the main process needs before anything else. Where
+/// they can't be had, as on a disk that has turned read-only, none can start.
+pub fn folders() -> std::io::Result<File> {
     for folder in [paths::root(), paths::run(), paths::sockets()] {
         system::private_folder(&folder)?;
         system::make_private(&folder)?;
     }
-    let lock = File::options().create(true).truncate(false).write(true).open(paths::main_lock())?;
+    File::options().create(true).truncate(false).write(true).open(paths::main_lock())
+}
+
+/// The folders, and the lock that says who the main process is. Nothing if another one has it.
+fn prepare() -> anyhow::Result<Option<File>> {
+    let lock = folders()?;
     // One that takes over waits for the lock. Windows can't turn one main process into its
     // successor, and elsewhere a child that was just being started may still hold it.
     if std::env::args().any(|arg| arg == "--replace") {

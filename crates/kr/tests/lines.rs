@@ -515,6 +515,46 @@ fn a_closed_window_keeps_what_the_shell_itself_runs(shell: &str) {
     let _ = main.wait();
 }
 
+/// Where `kr` can't write, as on a disk that has turned read-only, it says so at once instead of
+/// waiting for a main process that can't start.
+#[test]
+fn a_home_that_cannot_be_written_is_said_at_once() {
+    // SAFETY: geteuid has no conditions. Root writes anywhere.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let home = Home::new("/bin/bash");
+    // A service manager that takes the order and starts nothing that stays, as systemd does.
+    script(&home.0.join("stubs/systemctl"), "exit 0");
+    let unit = home.0.join(".config/systemd/user/kalareach.service");
+    fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    fs::write(&unit, "").unwrap();
+    // The main process answers a moment before it has written its number.
+    let file = home.0.join(".kalareach/run/update.pid");
+    let until = Instant::now() + SOON;
+    while fs::read_to_string(&file).unwrap_or_default().is_empty() {
+        assert!(Instant::now() < until, "no main process");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let pid = fs::read_to_string(&file).unwrap();
+    assert!(Command::new("kill").arg(&pid).status().unwrap().success());
+    let main = home.0.join(".kalareach/run/main");
+    let until = Instant::now() + SOON;
+    while std::os::unix::net::UnixStream::connect(&main).is_ok() {
+        assert!(Instant::now() < until, "the main process stayed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let lock = home.0.join(".kalareach/run/main.lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o400)).unwrap();
+    let asked = Instant::now();
+    let status =
+        home.command(env!("CARGO_BIN_EXE_kr"), "/bin/bash").arg("status").output().unwrap();
+    let said = String::from_utf8_lossy(&status.stderr);
+    assert!(said.contains("It can't write in "), "{said}");
+    assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 #[test]
 fn a_closed_window_keeps_what_bash_runs_itself() {
     a_closed_window_keeps_what_the_shell_itself_runs("/bin/bash");

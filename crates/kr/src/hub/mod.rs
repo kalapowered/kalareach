@@ -34,7 +34,7 @@ mod watch;
 
 pub use asks::{AskTicket, Reply, Tap};
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
-pub use run::main;
+pub use run::{folders, main};
 pub use session::{Cx, Done, Hook, HookReply, Mail, now};
 pub use talk::Queued;
 

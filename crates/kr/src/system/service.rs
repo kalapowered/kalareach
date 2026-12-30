@@ -73,6 +73,11 @@ pub fn ensure_main() -> anyhow::Result<()> {
     if answers() || switched_off() {
         return Ok(());
     }
+    // Where the main process can't have its folders, it never answers, and waiting for it only
+    // delays saying why.
+    crate::hub::folders().map(drop).with_context(|| {
+        format!("KalaReach didn't start. It can't write in {}", paths::root().display())
+    })?;
     // A test has a home of its own, which the installed service doesn't serve.
     let service = std::env::var_os("KR_HOME").is_none();
     let started = service
