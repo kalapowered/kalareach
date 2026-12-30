@@ -1405,6 +1405,10 @@ impl Task {
         self.size = size;
         self.view.size(size);
         self.cx.hub.update(&self.cx.session, |live| live.info.size = size);
+        // Its program may print nothing about it.
+        if let Some(Front::Plugin(plugin)) = &mut self.over {
+            plugin.resized(&self.view);
+        }
         self.changed();
     }
 
@@ -2678,6 +2682,10 @@ impl Task {
             Act::Press { keys } => match module {
                 Front::Plugin(plugin) if plugin.takes(&keys) => {
                     return plugin.press(&cx, &keys, done);
+                }
+                // Another key could allow what its screen asks.
+                Front::Plugin(plugin) if plugin.unfollowed() && !plugin.leaves(&keys) => {
+                    plugin.not_followed()
                 }
                 // An app without Claude Code's own Stop sends a bare Esc for it, which would
                 // start at once what waits.

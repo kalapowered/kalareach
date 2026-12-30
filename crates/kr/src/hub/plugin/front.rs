@@ -146,6 +146,11 @@ impl InFront {
         }
     }
 
+    /// The terminal has another size.
+    pub fn resized(&mut self, view: &View) {
+        self.look(view, self.reads);
+    }
+
     /// When it is to look at the screen once more.
     pub fn due(&self) -> Option<Instant> {
         self.due
@@ -181,7 +186,12 @@ impl InFront {
         self.follower.wish(wish, read(cx), done);
     }
 
-    fn not_followed(&self) -> Got {
+    /// Whether these keys only dismiss something or stop it.
+    pub fn leaves(&self, keys: &[String]) -> bool {
+        matches!(keys, [key] if key == "esc" || key == "ctrl+c")
+    }
+
+    pub fn not_followed(&self) -> Got {
         let name = self.follower.module.name();
         agents::no(Why::NotNow, &format!("KalaReach can't follow this {name}. Use the terminal."))
     }
