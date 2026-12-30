@@ -2051,6 +2051,11 @@ impl Task {
             // Stop comes too late for its command, but it means what waits for that to end too.
             let waits =
                 matches!(&self.shell, Front::Shell(shell) if shell.waits_for_prompt(&self.cx));
+            if ctrl_c {
+                // Also for what was sent before it and is only looked at after it.
+                let read = Some(times.read);
+                self.cx.hub.live(&self.cx.session, |live| live.stopped = live.stopped.max(read));
+            }
             if ctrl_c && waits {
                 self.shell.hold_waiting(&self.cx);
                 why = "That command had already ended. The lines that still waited are not sent. \
