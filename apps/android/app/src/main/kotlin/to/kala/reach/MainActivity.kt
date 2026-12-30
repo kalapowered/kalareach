@@ -2,6 +2,7 @@
 
 package to.kala.reach
 
+import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -102,11 +103,33 @@ class MainActivity : ComponentActivity() {
         // What the keys are sealed with can be out of reach for a moment, right after the phone was
         // switched on for one.
         begin()
+        if (stoppedSince) follow()
     }
 
     override fun onStop() {
         start = null
+        stoppedSince = true
         super.onStop()
+    }
+
+    /**
+     * What came while the phone was still locked. Android 17 then starts the app behind the lock
+     * screen, stops it, and starts it again as the lock screen goes. A new page in the first of these
+     * starts keeps the app from stopping in time: its window goes when the person already sees it, and
+     * is black until the page is there. So the page waits for the second start, or for the focus.
+     */
+    private var behindLock: Intent? = null
+    private var stoppedSince = false
+
+    private fun follow() {
+        val intent = behindLock ?: return
+        behindLock = null
+        if (model == null) asked = intent else handle(intent)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) follow()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -142,7 +165,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (model == null) asked = intent else handle(intent)
+        behindLock = intent
+        stoppedSince = false
+        val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        if (!locked || !resources.getBoolean(R.bool.no_start_picture)) follow()
     }
 
     private fun handle(intent: Intent) {
