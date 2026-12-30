@@ -1193,8 +1193,9 @@ impl Task {
         }
         if !same {
             self.early = self.marked && self.command.is_none() && program.is_some();
+            let moved = !one_program(&self.program, &program);
             self.program = program;
-            if !as_before {
+            if moved && !as_before {
                 self.number += 1;
             }
             // The shell's palette stays while the shell runs a command, but not under a program that
@@ -1431,7 +1432,7 @@ impl Task {
         }
         let (number, program, over) = (self.number, self.program.clone(), self.over.is_some());
         self.look_in_front().await;
-        let gone = program.is_some() && program != self.program;
+        let gone = program.is_some() && !one_program(&program, &self.program);
         let taken = !over && self.over.is_some();
         // Stop is for the command line, not for one program of it: a loop brings another one in
         // front all the time, and Ctrl-C ends the line whichever of them it finds.
@@ -1511,6 +1512,14 @@ impl Task {
         }
         agents::type_in(cx, &bytes).await
     }
+}
+
+/// Whether two looks found one program, as a person sees it. A runtime that hands over to another
+/// copy of itself keeps its number and its name and changes only where it runs from, as Python on
+/// a Mac does a moment after it starts. What a phone sends meanwhile is for the same program.
+fn one_program(one: &Option<Program>, other: &Option<Program>) -> bool {
+    let known = |program: &Option<Program>| program.as_ref().map(|it| (it.pid, it.name.clone()));
+    known(one) == known(other)
 }
 
 /// The start of a command line, short enough for a list.
