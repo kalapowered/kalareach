@@ -142,6 +142,8 @@ fun KeyRow(
     keyboard: Boolean,
     send: (ByteArray) -> Unit,
     key: (Int, Int) -> Unit,
+    // Ctrl and Alt are for a key, so they take hold only once a word still being built has gone.
+    hold: (() -> Unit) -> Unit,
     toggleKeyboard: () -> Unit,
 ) {
     val p = kala
@@ -170,11 +172,11 @@ fun KeyRow(
             // Shift+Tab changes Claude Code's mode and Enter answers a dialog, with no keyboard up.
             Key("⇧tab", { special(VTermKey.TAB, 1) }, label = stringResource(R.string.shift_tab), modifier = Modifier.wholeIn(row))
             val now = { System.currentTimeMillis() }
-            Key("ctrl", { mods.tapCtrl(now()) }, held = mods.ctrl, modifier = Modifier.wholeIn(row))
+            Key("ctrl", { hold { mods.tapCtrl(now()) } }, held = mods.ctrl, modifier = Modifier.wholeIn(row))
             // Up to Enter fits an ordinary phone; the rest are a swipe away.
             Arrows(row) { code -> special(code) }
             Key("⏎", { special(VTermKey.ENTER) }, label = stringResource(R.string.enter_key), modifier = Modifier.wholeIn(row))
-            Key("alt", { mods.tapAlt(now()) }, held = mods.alt, modifier = Modifier.wholeIn(row))
+            Key("alt", { hold { mods.tapAlt(now()) } }, held = mods.alt, modifier = Modifier.wholeIn(row))
             Key("|", { text("|") }, modifier = Modifier.wholeIn(row))
             Key("/", { text("/") }, modifier = Modifier.wholeIn(row))
             Key("~", { text("~") }, modifier = Modifier.wholeIn(row))

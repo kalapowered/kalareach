@@ -263,12 +263,26 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
             window?.first = { typing && composer?.getComposedText().isNullOrEmpty() && chord(it) }
             onDispose { window?.first = null }
         }
+        val keyboards = remember(context) { context.getSystemService(InputMethodManager::class.java) }
+        // A word still being built is all that the keyboard holds back. What a key of the row does,
+        // and a paste, come after it.
+        fun afterWord(action: () -> Unit) {
+            val composing = composer
+            if (composing == null || composing.getComposedText().isEmpty()) return action()
+            composing.stopComposeMode()
+            composing.startComposeMode()
+            // The keyboard holds the word too, and would send it a second time.
+            keyboards.restartInput(window?.findFocus())
+            // The library hands the word over on a queue of its own. Key 0 is no key: the call
+            // returns once the word is through, so that what is posted here runs after it.
+            emulator.dispatchKey(0, 0)
+            view.post { action() }
+        }
         val lifecycle = LocalLifecycleOwner.current
         // The program in front reads without showing what is typed, as a password is read.
         val hidden by rememberUpdatedState(session.password != null)
         LaunchedEffect(composer) {
             val composer = composer ?: return@LaunchedEffect
-            val keyboards = context.getSystemService(InputMethodManager::class.java)
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 // The keyboard's language changes without a word to the app, so it is asked.
                 val words = flow {
@@ -279,12 +293,9 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                 }
                 // Ctrl or Alt held in the key row is for one letter, typed as it is. A password is
                 // never composed: the word would stand on the screen, and the keyboard may keep it.
-                combine(words, snapshotFlow { (mods.bits != 0) to hidden }) { builds, now -> builds to now }
-                    .collect { (builds, now) ->
-                        val (held, secret) = now
-                        val wanted = builds && !secret && !(held && composer.getComposedText().isEmpty())
-                        if (wanted != composer.isComposeModeActive) composer.toggleComposeMode()
-                    }
+                combine(words, snapshotFlow { (mods.bits != 0) to hidden }) { builds, (held, unshown) ->
+                    builds && !unshown && !(held && composer.getComposedText().isEmpty())
+                }.collect { wanted -> if (wanted != composer.isComposeModeActive) composer.toggleComposeMode() }
             }
         }
         // Only while the screen is in front: a shown session gets no push, and an answer from a
@@ -403,9 +414,11 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                         onImeVisibilityChanged = { keyboard = it },
                         onHyperlinkClick = { url -> to.kala.reach.ui.session.openLink(model, ref, url) },
                         onPasteRequest = {
-                            // Held Ctrl or Alt is for the next key, not for a pasted letter.
-                            mods.off()
-                            paste(context, remote)
+                            afterWord {
+                                // Held Ctrl or Alt is for the next key, not for a pasted letter.
+                                mods.off()
+                                paste(context, remote)
+                            }
                         },
                         // These would otherwise go out as escape codes that not every program asked for.
                         onInterceptKey = { event ->
@@ -414,12 +427,14 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                             } else when {
                                 // As in a terminal on a desktop; Ctrl+V alone is for the program.
                                 event.isCtrlPressed && event.isShiftPressed && event.key == Key.V -> {
-                                    mods.off()
-                                    paste(context, remote)
+                                    afterWord {
+                                        mods.off()
+                                        paste(context, remote)
+                                    }
                                     true
                                 }
                                 event.isShiftPressed && event.key == Key.Enter -> {
-                                    remote.type((if (session.isAgent) "\u001b\r" else "\r").toByteArray())
+                                    afterWord { remote.type((if (session.isAgent) "\u001b\r" else "\r").toByteArray()) }
                                     true
                                 }
                                 else -> false
@@ -442,11 +457,14 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                 KeyRow(
                     mods,
                     keyboard = keyboard,
-                    send = remote::type,
-                    key = { bits, code -> emulator.dispatchKey(bits, code) },
+                    send = { bytes -> afterWord { remote.type(bytes) } },
+                    key = { bits, code -> afterWord { emulator.dispatchKey(bits, code) } },
+                    hold = { take -> afterWord(take) },
                     toggleKeyboard = {
-                        keyboard = !keyboard
-                        if (keyboard) focus.requestFocus()
+                        afterWord {
+                            keyboard = !keyboard
+                            if (keyboard) focus.requestFocus()
+                        }
                     },
                 )
             }
