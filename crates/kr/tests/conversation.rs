@@ -44,6 +44,8 @@ struct Phone {
     items: Mutex<BTreeMap<u64, Item>>,
     session: Mutex<Option<Session>>,
     screen: Mutex<Option<ScreenText>>,
+    /// What its terminal was given to draw.
+    drawn: Mutex<Vec<u8>>,
     /// What wasn't sent, by its id and why, while a test expects that.
     refused: Mutex<Option<Vec<(String, String)>>>,
     /// How many messages show as failed now.
@@ -105,7 +107,9 @@ impl PairListener for Phone {
 
 impl TerminalScreen for Phone {
     fn clear(&self) {}
-    fn draw(&self, _bytes: Vec<u8>) {}
+    fn draw(&self, bytes: Vec<u8>) {
+        self.drawn.lock().unwrap().extend(bytes);
+    }
     fn size(&self, _size: TermSize) {}
     fn link(&self, _link: MachineLink) {}
     fn problem(&self, text: String) {
@@ -2088,6 +2092,30 @@ async fn bash_with_settings_of_its_own() {
     let done = shell.run("sh -c 'exit 3'").await;
     assert_eq!((done.state, done.exit), (RunState::Failed, Some(3)));
     shell.prompt().await;
+
+    // A language that the computer doesn't have: bash says so once, and not for each mark.
+    let size = TermSize { cols: 80, rows: 24 };
+    let (machine_id, session) = (shell.machine.clone(), shell.session.clone());
+    let _terminal = shell.core.terminal(machine_id, session, size, shell.phone.clone());
+    // Everything up to what this line prints.
+    let drawn = async |line: &str, prints: &'static str| {
+        shell.run(line).await;
+        let phone = &shell.phone;
+        wait(prints, || {
+            let mut drawn = phone.drawn.lock().unwrap();
+            let text = String::from_utf8_lossy(&drawn).into_owned();
+            text.contains(prints).then(|| drawn.clear())?;
+            Some(text)
+        })
+        .await
+    };
+    shell.run("export LC_ALL=xx_XX.UTF-8").await;
+    // The terminal may be drawn anew at any time, with all that was said before.
+    shell.run("clear").await;
+    drawn(r#"echo lo""ud"#, "loud").await;
+    shell.run("cd /").await;
+    let marked = drawn(r#"echo qui""et"#, "quiet").await;
+    assert!(!marked.contains("setlocale"), "{marked}");
 }
 
 /// A prompt without our lines that reads like a question gets the program all the same.

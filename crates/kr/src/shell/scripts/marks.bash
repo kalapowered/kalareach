@@ -13,7 +13,8 @@ __kr_new= __kr_booted= __kr_hooked=
 __kr_kept=()
 ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) && __kr_new=1
 
-# The bytes of $1 as they go into a URL, in REPLY.
+# The bytes of $1 as they go into a URL, in REPLY. When it returns, bash warns on the error output if
+# the computer doesn't have the person's LC_ALL, so that goes nowhere.
 __kr_encode() {
   local LC_ALL=C text=${1:0:4000} i char code
   REPLY=
@@ -52,7 +53,7 @@ __kr_output() {
   esac
   if [[ -n $__kr_line ]]; then
     local REPLY
-    __kr_encode "$__kr_line"
+    __kr_encode "$__kr_line" 2>/dev/null
     printf '\033]133;C;cmdline_url=%s;aid=%s\007' "$REPLY" "$KR_SESSION"
   else
     printf '\033]133;C;aid=%s\007' "$KR_SESSION"
@@ -110,7 +111,7 @@ __kr_last() {
     local REPLY folder=$PWD
     # Git Bash: kr is a program of Windows and knows folders as Windows writes them.
     [[ $OSTYPE != msys && $OSTYPE != cygwin ]] || folder=/$(builtin pwd -W)
-    __kr_encode "$folder"
+    __kr_encode "$folder" 2>/dev/null
     printf '\033]7;file://%s%s\007' "${HOSTNAME-}" "$REPLY"
   fi
   __kr_path
