@@ -16,39 +16,28 @@ mod console;
 
 use console::{Terminal, sessions};
 use kr_hold::{Conn, From, proto::Msg};
-use machine::{Machine, SOON, script};
+use machine::{Machine, SOON};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// The files as `kr setup` writes them, in the folder of this test.
+/// Waits for the files that the lines load, which `kr main` writes as it starts, and puts a `kr`
+/// where they look for it.
 fn set_up(root: &Path) -> PathBuf {
-    let folder = root.join("shell");
-    fs::create_dir_all(&folder).unwrap();
-    fs::create_dir_all(root.join("bin")).unwrap();
-    let scripts = [
-        ("start.ps1", script("powershell", "start.ps1")),
-        ("window.ps1", script("powershell", "window.ps1")),
-        ("join.ps1", script("powershell", "join.ps1")),
-        ("marks.ps1", script("powershell", "marks.ps1")),
-    ];
-    let quote = |path: &str| format!("'{}'", path.replace('\'', "''"));
-    for (name, script) in scripts {
-        let text = filled(script, root, quote).replace("{hides}", "'agent' 'A_KEY=' 'A_FILE=none'");
-        fs::write(folder.join(name), format!("\u{feff}{text}")).unwrap();
+    let start = Instant::now();
+    while fs::read_dir(root.join("shims")).map_or(0, Iterator::count) == 0 {
+        assert!(start.elapsed() < SOON, "no scripts");
+        std::thread::sleep(Duration::from_millis(100));
     }
-    fs::copy(env!("CARGO_BIN_EXE_kr"), root.join(r"bin\kr.exe")).unwrap();
-    folder.join("start.ps1")
-}
-
-/// The placeholders, as `kr` writes them into its scripts.
-fn filled(script: &str, root: &Path, quote: impl Fn(&str) -> String) -> String {
-    let bin = root.join("bin");
-    let places = [("{root}", root.to_owned()), ("{kr}", bin.join("kr.exe")), ("{bin}", bin)];
-    places.iter().fold(script.to_owned(), |text, (name, path)| {
-        text.replace(name, &quote(path.to_str().unwrap()))
-    })
+    fs::create_dir_all(root.join("bin")).unwrap();
+    let kr = root.join(r"bin\kr.exe");
+    fs::copy(env!("CARGO_BIN_EXE_kr"), &kr).unwrap();
+    // Windows looks for viruses in a new program before its first start, which takes seconds. At a
+    // person's computer `kr setup` was that start.
+    assert!(Command::new(&kr).arg("--version").output().unwrap().status.success());
+    root.join(r"shell\start.ps1")
 }
 
 /// What a phone gets of a session: its output, byte for byte.
@@ -181,14 +170,16 @@ fn check(shell: &Path) {
 
     // A program that its plugin hides a variable from doesn't get it, and the next prompt has it again.
     let ready = format!("\x1b]133;B;aid={session};aside=1\x07");
-    phone.type_in(b"$env:A_KEY = 'k' + 'ey'\r");
+    phone.type_in(b"$env:PUSHARY_API_KEY = 'k' + 'ey'\r");
     phone.until(&ready);
-    phone.type_in(b"function agent { \"gets=$env:A_KEY,$env:A_FILE.\" }\r");
+    phone.type_in(
+        b"function claude { \"gets=$env:PUSHARY_API_KEY,$([bool]$env:PUSHARY_CONFIG_FILE).\" }\r",
+    );
     phone.until(&ready);
-    phone.type_in(b"agent\r");
-    phone.until("gets=,none.");
+    phone.type_in(b"claude\r");
+    phone.until("gets=,True.");
     phone.until(&ready);
-    phone.type_in(b"\"then=$env:A_KEY,$([bool]$env:A_FILE).\"\r");
+    phone.type_in(b"\"then=$env:PUSHARY_API_KEY,$([bool]$env:PUSHARY_CONFIG_FILE).\"\r");
     phone.until("then=key,False.");
     phone.until(&ready);
 
@@ -319,18 +310,8 @@ fn a_git_bash_window_is_at_rest_from_its_first_prompt_on() {
     let machine = Machine::start();
     let root = machine.home.join(".kalareach");
     set_up(&root);
-    // As the plugin quotes a word: a backslash stands outside the quotes.
-    let quote = |path: &str| format!("'{}'", path.replace('\\', r"'\\'"));
-    let scripts = [
-        ("start.bash", script("bash", "start.bash")),
-        ("join.bash", script("bash", "join.bash")),
-        ("marks.bash", script("bash", "marks.bash")),
-    ];
-    for (name, script) in scripts {
-        fs::write(root.join("shell").join(name), filled(script, &root, quote)).unwrap();
-    }
-    let start = quote(root.join(r"shell\start.bash").to_str().unwrap());
-    let profile = format!(". {start}\nPS1='$(sleep 1)in-$KR_SESSION\\$ '\n");
+    let start = root.join(r"shell\start.bash").display().to_string().replace('\\', "/");
+    let profile = format!(". '{start}'\nPS1='$(sleep 1)in-$KR_SESSION\\$ '\n");
     fs::write(machine.home.join(".bash_profile"), profile).unwrap();
 
     let mut window = Terminal::open(&machine.home, &bash, &["--login", "-i"]);
