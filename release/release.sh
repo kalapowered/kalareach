@@ -59,6 +59,8 @@ case $channel in test | stable) ;; *) die "the channel is test or stable" ;; esa
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=release/linux.sh
 . "$repo/release/linux.sh"
+# shellcheck source=release/github.sh
+. "$repo/release/github.sh"
 config=${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}
 [ -r "$config" ] || die "no settings at $config"
 # shellcheck source=/dev/null
@@ -193,8 +195,7 @@ on_main() {
 # A fix that was picked for this release alone has no check there.
 if [ -z "$dry_run$unchecked" ] && git -C "$repo" merge-base --is-ancestor "$commit" origin/main; then
     github=$(git -C "$repo" remote get-url origin | sed 's/\.git$//; s/.*github\.com[:/]//')
-    green=$(gh run list -R "$github" --commit "$commit" --workflow check.yml --event push --branch main --status success \
-        --json databaseId --jq '.[0].databaseId // empty')
+    green=$(checked_on_github "$github" "$commit")
     [ -n "$green" ] || die "GitHub's check of ${commit:0:12} isn't green"
 fi
 series=$(git -C "$repo" show "$commit:Cargo.toml" | sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"$/\1/p' | head -1)

@@ -32,6 +32,8 @@ case $channel in test | stable) ;; *) die "the channel is test or stable" ;; esa
 from=$(cd "$from" && pwd)
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=release/github.sh
+. "$repo/release/github.sh"
 config=${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}
 [ -r "$config" ] || die "no settings at $config"
 # shellcheck source=/dev/null
@@ -71,8 +73,7 @@ rm -rf "${out:?}"
 mkdir -p "$out/files"
 "$repo/release/plugin-modules.sh" "$from" "$commit" "$out/files"
 # Two computers that got the same from the same sources.
-run=$(gh run list -R "$on_github" --commit "$commit" --workflow check.yml --event push --branch main --status success \
-    --json databaseId --jq '.[0].databaseId // empty')
+run=$(checked_on_github "$on_github" "$commit")
 if [ -n "$run" ]; then
     gh run download "$run" -R "$on_github" -n plugins -D "$out/github"
     diff -r "$out/github" "$out/files" || die "GitHub got other modules from this commit"
