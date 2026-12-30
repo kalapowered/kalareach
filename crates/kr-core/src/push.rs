@@ -185,7 +185,7 @@ pub(crate) async fn set_token(
 /// front keeps none, because another process of this phone with the same key would take its place.
 pub(crate) async fn settle(shared: &Shared) {
     if !*shared.active.borrow() {
-        shared.net.close_if(|| !*shared.active.borrow()).await;
+        shared.net.close_unused(|| !*shared.active.borrow()).await;
     }
 }
 

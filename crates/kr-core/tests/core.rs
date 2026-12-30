@@ -838,6 +838,36 @@ async fn an_answer_from_a_notification_gets_through_while_the_app_starts_up() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_answer_does_not_wait_for_another_that_cannot_get_through() {
+    let fake = Fake::start().await;
+    let phone = paired("answer-two", &fake).await;
+    fake.ask("a4");
+    wait("the ask", || phone.screen.cards.lock().unwrap()[0].asks.len() == 1).await;
+    let phone = restart(phone).await;
+    let note = |machine: &str| Note {
+        machine: machine.to_owned(),
+        session: SESSION.into(),
+        at: 1,
+        title: "Claude Code".into(),
+        body: "Run: npm install".into(),
+        what: NoteWhat::Permission { ask: "a4".into() },
+        sent: 0,
+        open: None,
+        cut_ok: false,
+    };
+    // A button for a computer that is off, and then one for this computer.
+    let off = kr_net::iroh::SecretKey::generate().public().to_string();
+    let (keys, other) = (phone.keep.clone(), note(&off));
+    let waiting = tokio::spawn(answer_from_push(other, Answer::Deny { say: None }, 8, keys));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    let allow = Answer::Allow { always: None };
+    answer_from_push(note(&fake.id), allow, 15, phone.keep.clone()).await.expect("answered");
+    assert!(started.elapsed() < Duration::from_secs(4), "took {:?}", started.elapsed());
+    assert!(waiting.await.expect("ran").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_whose_reply_got_lost_is_saved_once() {
     let fake = Fake::start().await;
     let phone = paired("upload-once", &fake).await;

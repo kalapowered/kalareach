@@ -151,6 +151,17 @@ impl Net {
         let _ = self.renewals.subscribe().wait_for(|now| *now != number).await;
     }
 
+    /// Lets go of the endpoint now, if nothing holds it and `still` says so. For who has a result
+    /// to report: whoever holds it lets go of it when done.
+    pub(crate) async fn close_unused(&self, still: impl FnOnce() -> bool) {
+        if let Ok(_free) = self.held.try_write() {
+            let mut held = self.endpoint.lock().await;
+            if still() {
+                *held = None;
+            }
+        }
+    }
+
     /// Lets go of the endpoint, if `still` says so once nothing holds it.
     pub(crate) async fn close_if(&self, still: impl FnOnce() -> bool) {
         let _free = self.held.write().await;
