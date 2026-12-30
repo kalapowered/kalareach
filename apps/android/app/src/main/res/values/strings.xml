@@ -110,6 +110,7 @@
     <string name="hold_to_change">Hold one to pin, move or hide it.</string>
     <string name="idle">Idle</string>
     <string name="image_size">Image, %1$s</string>
+    <string name="in_folder">In %1$s</string>
     <string name="in_folder_on">In %1$s on %2$s</string>
     <string name="asked_in">%1$s in %2$s on %3$s</string>
     <string name="interrupt_and_send">Interrupt and send</string>

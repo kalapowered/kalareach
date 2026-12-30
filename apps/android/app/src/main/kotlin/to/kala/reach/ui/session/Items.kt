@@ -65,6 +65,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -205,8 +206,9 @@ fun ItemView(
             is What.Ran -> {
                 val folder = what.folder
                 Column {
-                    if (folder != null && before != null && folder != before) FolderDivider(Words.folder(folder, home))
-                    if (shell) Command(model, store, item, what, asked) else Tool(store, item, what, asked)
+                    if (shell && folder != null && before != null && folder != before) FolderDivider(Words.folder(folder, home))
+                    if (shell) Command(model, store, item, what, asked)
+                    else Tool(store, item, what, folder?.let { Words.folder(it, home) }, asked)
                     Instead(asked)
                 }
             }
@@ -437,7 +439,7 @@ private fun Folded(title: String, content: @Composable () -> Unit) {
     }
 }
 
-/** One thing an agent did, in one row that opens. */
+/** One thing an agent did, in one row. It opens where there is more of it, also if only its words are cut. */
 @Composable
 private fun ToolRow(
     icon: ImageVector,
@@ -452,11 +454,14 @@ private fun ToolRow(
 ) {
     val p = kala
     var open by rememberSaveable { mutableStateOf(false) }
+    var cut by remember(title, detail) { mutableStateOf(false) }
+    val opens = content != null || cut || open
+    fun laid(words: TextLayoutResult) { if (words.hasVisualOverflow) cut = true }
     Column(Modifier.animateContentSize()) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .then(if (content != null) Modifier.clickable(role = Role.Button) { open = !open } else Modifier)
+                .then(if (opens) Modifier.clickable(role = Role.Button) { open = !open } else Modifier)
                 // Lower than a finger: what is tapped reaches past the row, and the rows of one turn
                 // stand as close as its text does.
                 .heightIn(min = 32.dp),
@@ -471,7 +476,7 @@ private fun ToolRow(
             val end = @Composable {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     trailing()
-                    if (content != null) {
+                    if (opens) {
                         Icon(
                             if (open) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             null, Modifier.size(18.dp), tint = p.inkThird,
@@ -482,10 +487,13 @@ private fun ToolRow(
             val alone = detail.isNullOrBlank()
             if (under && !alone) {
                 Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
-                    Text(title, style = Type.secondaryStrong, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        title, style = Type.secondaryStrong, maxLines = if (open) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis, onTextLayout = ::laid,
+                    )
                     Text(
                         detail.orEmpty(), style = Type.monoSmall, color = p.inkThird,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        maxLines = if (open) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis, onTextLayout = ::laid,
                     )
                 }
                 Spacer(Modifier.width(Space.xs))
@@ -497,12 +505,13 @@ private fun ToolRow(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 title, Modifier.widthIn(max = if (alone) Dp.Unspecified else 200.dp), style = Type.secondaryStrong,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                maxLines = if (open) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis, onTextLayout = ::laid,
                             )
                             if (!alone) {
                                 Text(
                                     detail.orEmpty(), Modifier.padding(start = 6.dp).weight(1f, fill = false), style = Type.monoSmall,
-                                    color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = p.inkSecond, maxLines = if (open) Int.MAX_VALUE else 1,
+                                    overflow = TextOverflow.Ellipsis, onTextLayout = ::laid,
                                 )
                             }
                         }
@@ -549,15 +558,22 @@ private fun RunMark(state: RunState, exit: Int?, took: ULong?) {
 }
 
 @Composable
-private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, asked: RunAsk?) {
+private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, folder: String?, asked: RunAsk?) {
+    val prints = ran.output.isNotBlank() || ran.more
     val running = ran.state == RunState.RUNNING && asked == null
     ToolRow(
         // "Ran npm test" has said "npm test": the title gets the room.
         sign(ran.icon) ?: Icons.Outlined.CheckCircle, ran.title, ran.detail.takeIf { !" ${ran.title} ".contains(" $it ") },
         running = running,
         trailing = { if (asked != null) AskMark(asked) else if (!running) RunMark(ran.state, ran.exit, ran.took) },
-        content = if (ran.output.isBlank() && !ran.more) null else {
-            { Output(store, item.id, item.rev, ran.output, ran.more) }
+        content = if (!prints && folder == null) null else {
+            {
+                Column {
+                    // Only a command that ran elsewhere than the agent says where.
+                    folder?.let { Text(stringResource(R.string.in_folder, it), style = Type.footnote, color = kala.inkThird) }
+                    if (prints) Output(store, item.id, item.rev, ran.output, ran.more)
+                }
+            }
         },
         under = true,
     )
