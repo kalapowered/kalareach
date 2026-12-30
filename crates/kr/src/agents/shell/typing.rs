@@ -4,7 +4,7 @@
 //! shell put that aside, and only once the shell says that it has, the line follows. Otherwise the
 //! two could run as one.
 
-use super::waiting::{SHELL_LINES, keep, keep_rest};
+use super::waiting::{SHELL_LINES, keep, keep_from, keep_rest};
 use super::{Shell, Unrun, run};
 use crate::agents;
 use crate::hold::{Closed, Desk, TypedIf};
@@ -66,10 +66,10 @@ pub(super) struct Asking {
 
 impl Shell {
     /// Types a line at the prompt, or behind the one that is about to be typed there.
-    pub(super) async fn type_at_prompt(&mut self, cx: &Cx, mut line: Typing) {
+    pub(super) async fn type_at_prompt(&mut self, cx: &Cx, line: Typing) {
         // Asked for first, so that nothing half-typed is put aside for a line that can't be typed.
         let reads = self.reads();
-        if !write_out(&mut line, &reads) || reads.open(&line.text).is_none() {
+        if written_out(&line, &reads).and_then(|text| reads.open(&text)).is_none() {
             return give_back(cx, line, agents::no(Why::Other, agents::NOT_WRITTEN));
         }
         if let Some(asking) = &mut self.asking {
@@ -200,10 +200,12 @@ impl Shell {
         let reads = self.reads();
         let at_prompt = self.run.is_none() && self.marked;
         let before = self.unrun.as_ref().map_or("", |unrun| &unrun.typed);
-        let written = write_out(&mut line, &reads);
+        let written = written_out(&line, &reads);
+        let can_be = written.is_some();
+        line.text = written.unwrap_or(line.text);
         let typed = format!("{before}{}\n", line.text);
         let more = if at_prompt { reads.open(&typed) } else { Some(false) };
-        let Some(more) = more.filter(|_| written) else {
+        let Some(more) = more.filter(|_| can_be) else {
             return give_back(cx, line, agents::no(Why::Other, agents::NOT_WRITTEN));
         };
         if self.run.is_some() {
@@ -258,12 +260,9 @@ impl Shell {
     }
 }
 
-/// Puts the paths of its files into a line. False if this shell's plugin can't write one.
-fn write_out(line: &mut Typing, reads: &shells::Shell) -> bool {
-    let text = agents::with_files(&line.text, &line.files, |file| reads.quote(file));
-    let Some(text) = text else { return false };
-    (line.text, line.files) = (text, Vec::new());
-    true
+/// A line with the paths of its files in it. None if this shell's plugin can't write one.
+fn written_out(line: &Typing, reads: &shells::Shell) -> Option<String> {
+    agents::with_files(&line.text, &line.files, |file| reads.quote(file))
 }
 
 /// Says why a line wasn't typed.
@@ -273,7 +272,10 @@ pub(super) fn give_back(cx: &Cx, line: Typing, why: Got) {
         // The second line of a message before it, in a shell that takes no paste as one: so this one
         // goes on waiting for the prompt after that. What the desk starts holds it by itself.
         Of::Row(_) if why == agents::no(Why::NotNow, STARTED) => {}
-        Of::Row(id) => keep_rest(cx, &id),
+        Of::Row(id) => match why {
+            Got::No { failure } => keep_from(cx, &id, &failure.text),
+            _ => keep_rest(cx, &id),
+        },
     }
 }
 

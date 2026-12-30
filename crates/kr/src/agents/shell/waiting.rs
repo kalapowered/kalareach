@@ -578,7 +578,7 @@ pub(super) fn keep_rest(cx: &Cx, id: &str) {
 }
 
 /// The same, and the person is told why.
-fn keep_from(cx: &Cx, id: &str, why: &str) {
+pub(super) fn keep_from(cx: &Cx, id: &str, why: &str) {
     keep_rest(cx, id);
     cx.put(format!("why-{id}"), What::Note { text: why.to_owned(), bad: false });
 }
