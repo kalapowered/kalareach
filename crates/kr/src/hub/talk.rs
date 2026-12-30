@@ -113,9 +113,13 @@ pub const ELSEWHERE: &str = "That message was written in another conversation, s
 /// What a row says of a message whose files a save had to give up.
 const TOO_LARGE: &str = "A queued message was too large to keep. Send it again.";
 
-/// A row that says something which is nowhere else.
+/// A row that says something which is nowhere else, or may be: what waits can be with the agent.
 fn only_here(item: &Item) -> bool {
-    is_held(item) || matches!(&item.what, What::Note { text, .. } if text == TOO_LARGE)
+    match &item.what {
+        What::Said { queued, .. } => *queued,
+        What::Note { text, .. } => text == TOO_LARGE,
+        _ => false,
+    }
 }
 
 impl Talk {
@@ -147,7 +151,7 @@ impl Talk {
     /// For when it is `over` bytes too big to keep with the session. A message that waits with
     /// large files goes first. Then long outputs and diffs, from the oldest item on and only as far
     /// as needed, but never of the items that a phone gets at once: every message stays. When that
-    /// isn't enough, the oldest half of all but what a stop held back goes, and last of all that.
+    /// isn't enough, the oldest half of all but what waits or is held goes, and last of all that.
     /// Nothing when there is nothing left to give up.
     pub fn smaller(mut self, over: usize) -> Option<Talk> {
         if self.let_go(LARGE, over) {
@@ -164,7 +168,7 @@ impl Talk {
         if saved > 0 {
             return Some(self);
         }
-        // What a stop held back can be sent or deleted only at its row, and is the only copy: the
+        // What waits or is held can be sent or deleted only at its row, and may be the only copy: the
         // rest of the conversation goes first, which an agent's transcript still has.
         let rest = self.items.iter().filter(|item| !only_here(item)).count();
         if rest == 0 {
@@ -193,21 +197,21 @@ impl Talk {
     }
 
     /// Gives up what is kept to send of the messages that take more than `over`, until `wanted`
-    /// bytes are free: no save is ever to be stopped by them. One that still waits is in the
+    /// bytes are free: no save is ever to be stopped by them. One that was sent may be in the
     /// agent's queue too, so it goes before one that is only here, and then the largest first.
     fn let_go(&mut self, over: usize, wanted: usize) -> bool {
         let long = |value: &Value| serde_json::to_string(value).map_or(0, |json| json.len());
         let mut freed = 0;
         while freed < wanted {
-            let held = |id: &str| self.items.iter().position(|item| item.id == id && is_held(item));
+            let row = |id: &str| self.items.iter().position(|item| item.id == id);
             let kept = self.queued.iter().filter(|(_, message)| !message.send.is_null());
-            let sizes = kept.map(|(id, message)| (held(id).is_none(), long(&message.send), id));
+            let sizes = kept.map(|(id, message)| (message.sent, long(&message.send), id));
             let next = sizes.filter(|(_, size, _)| *size > over).max();
-            let Some((_, size, id)) = next else { break };
-            let (id, at) = (id.clone(), held(id));
+            let Some((sent, size, id)) = next else { break };
+            let (id, at) = (id.clone(), row(id).filter(|_| !sent));
             freed += size;
             match at {
-                // What was held back is nowhere else, so its row says that it is gone. Its number
+                // What wasn't sent is nowhere else, so its row says that it is gone. Its number
                 // is past all that a phone can have seen before the next start. Its words and
                 // those of its row go with it.
                 Some(at) => {
@@ -779,6 +783,7 @@ mod tests {
                 text: id.into(),
                 files: Vec::new(),
                 send,
+                sent: id == "kr-3",
                 ..Queued::default()
             };
             talk.queue(id, large.clone());
@@ -787,6 +792,7 @@ mod tests {
         };
         large(&mut talk, "kr-2", 13 << 20);
         large(&mut talk, "kr-3", 3 << 20);
+        large(&mut talk, "kr-4", 2 << 20);
         talk.hold("s", "kr-1");
         talk.hold("s", "kr-2");
         // As the save does, which holds 12 MiB.
@@ -798,12 +804,14 @@ mod tests {
         assert_eq!(row(&talk, "kr-1"), Some((true, true)));
         let note = talk.item("kr-2").unwrap();
         assert!(matches!(note.what, What::Note { bad: true, .. }) && note.rev > 1 << 32);
-        // The one that still waits stays known, for a stop to find, which then says what was lost.
+        // One that waits here and nowhere else goes in the same way.
+        assert!(matches!(talk.item("kr-4").unwrap().what, What::Note { bad: true, .. }));
+        // The one that was sent stays known, for a stop to find, which then says what was lost.
         assert_eq!(talk.queued("a"), ["kr-3"]);
         talk.hold("s", "kr-3");
         assert!(matches!(talk.item("kr-3").unwrap().what, What::Note { bad: true, .. }));
         // Nor does what waits without a row stop a save: it goes down to nothing.
-        large(&mut talk, "kr-4", 10);
+        large(&mut talk, "kr-5", 10);
         talk.items.clear();
         while let Some(less) = talk.clone().smaller(usize::MAX) {
             talk = less;
@@ -812,9 +820,10 @@ mod tests {
     }
 
     #[test]
-    fn halving_keeps_what_is_held() {
+    fn halving_keeps_what_waits() {
         let mut talk = Talk::new("e".into());
         message(&mut talk, "kr-1");
+        message(&mut talk, "kr-2");
         talk.hold("s", "kr-1");
         for n in 0..10 {
             let what = What::Note { text: n.to_string(), bad: false };
@@ -822,6 +831,7 @@ mod tests {
         }
         let mut talk = talk.smaller(1).unwrap();
         assert_eq!(row(&talk, "kr-1"), Some((true, true)));
+        assert_eq!(row(&talk, "kr-2"), Some((true, false)));
         // Every round gets smaller, down to nothing.
         for _ in 0..10 {
             match talk.smaller(1) {
