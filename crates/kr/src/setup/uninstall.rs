@@ -113,10 +113,12 @@ fn confirmed(hidden: usize) -> bool {
     }
     let ends = match hidden {
         0 => String::new(),
-        1 => "\nOne session without a window ends.".to_owned(),
-        _ => format!("\n{hidden} sessions without a window end."),
+        1 => " One session without a window will end.".to_owned(),
+        _ => format!(" {hidden} sessions without a window will end."),
     };
-    print!("Remove KalaReach from this computer? Your phones can't connect any more.{ends} [y/N] ");
+    // The question comes last, as a phone shows the line that asks.
+    println!("Your phones won't connect any more.{ends}");
+    print!("Remove KalaReach from this computer? [y/N] ");
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
     let _ = std::io::stdin().read_line(&mut answer);
