@@ -82,6 +82,11 @@ impl tracing::Subscriber for Log {
     fn event(&self, event: &Event<'_>) {
         let mut line = Line(format!("{} {}", stamp(), event.metadata().level()));
         event.record(&mut line);
+        // iroh calls this an error. kr does it on purpose, to stop at once an endpoint that reaches
+        // nobody (link/net.rs).
+        if line.0.contains("Endpoint dropped without calling") {
+            return;
+        }
         line.0.push('\n');
         if let Ok(mut log) = self.0.lock() {
             log.write(line.0.as_bytes());
