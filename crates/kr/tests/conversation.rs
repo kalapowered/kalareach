@@ -1884,6 +1884,20 @@ async fn a_line_waits_for_the_command_that_runs() {
     assert_eq!(titles[2..], ["sleep 7", "echo fi''rst-2", "echo second"]);
     shell.over("echo second").await;
 
+    // The shell's own wait, with no program in front: the shell takes the line at its next prompt,
+    // and the command stands in the place of the row, not beside it.
+    if shell.name != "fish" {
+        let own = "t=$((SECONDS+3)); while [ $SECONDS -lt $t ]; do :; done";
+        shell.say(own, Vec::new());
+        wait("it runs", || working(own)).await;
+        shell.say("echo tak''en", Vec::new());
+        let done = shell.done("echo tak''en").await;
+        assert_eq!(done.output.trim(), "taken");
+        assert!(done.id.starts_with("line-"), "{}", done.id);
+        shell.over("echo tak''en").await;
+        assert!(said("echo tak''en").is_none(), "the line stands twice");
+    }
+
     // A program that reads, also a little later, gets the line itself.
     let line = r#"bash -c 'sleep 1; read -p "Name: " x; echo got-$x'"#;
     shell.say(line, Vec::new());

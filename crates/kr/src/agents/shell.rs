@@ -467,8 +467,9 @@ impl Shell {
         let title = line.unwrap_or("Command").to_owned();
         let agent = is_agent(&title);
         // A line that waited stood in the conversation already, and its command takes that place.
-        let waited = self.waiting.typed.take_if(|(_, typed)| *typed == title);
-        let id = waited.map_or_else(|| format!("run-{at}"), |(row, _)| row);
+        let waited = self.waiting.typed.take_if(|(_, typed)| *typed == title).map(|(row, _)| row);
+        let waited = waited.or_else(|| self.waiting.started(&title));
+        let id = waited.unwrap_or_else(|| format!("run-{at}"));
         let mut command = run::Command::new(id, title, run::Output::new(cols));
         command.agent = agent;
         if !self.folder.is_empty() && self.folder != self.told {

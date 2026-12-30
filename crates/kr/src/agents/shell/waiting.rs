@@ -55,9 +55,13 @@ pub enum Told {
 
 struct Offered {
     line: Line,
+    /// The line as the shell would name its command.
+    typed: String,
     reader: Reader,
     taken_back: u64,
     shown: bool,
+    /// The shell has started it as a command already.
+    ran: bool,
 }
 
 #[derive(Default)]
@@ -79,6 +83,15 @@ pub struct Waiting {
 
 impl Waiting {
     /// Something was printed, so a program that was busy may read by now.
+    /// The shell has started a command. Its row, if it is the line that the shell itself is being
+    /// offered, which it reads at its next prompt: then the command takes that row's place.
+    pub fn started(&mut self, title: &str) -> Option<String> {
+        let offered = self.offered.as_mut();
+        let offered = offered.filter(|offered| !offered.ran && offered.typed == title)?;
+        (offered.ran, offered.shown) = (true, true);
+        Some(offered.line.id.clone())
+    }
+
     pub fn printed(&mut self) {
         if let Some((_, printed)) = &mut self.deaf {
             *printed = true;
@@ -131,8 +144,10 @@ impl Shell {
     /// Types a line for `reader` and nobody else, and says what came of it.
     fn offer(&mut self, cx: &Cx, line: Line, reader: Reader, shown: bool) {
         let bytes = self.bytes(&line);
+        let typed = agents::with_files(&line.text, &line.files, quoter(&self.reads()));
+        let typed = typed.trim().to_owned();
         let (id, taken_back) = (line.id.clone(), self.waiting.taken_back);
-        self.waiting.offered = Some(Offered { line, reader, taken_back, shown });
+        self.waiting.offered = Some(Offered { line, typed, reader, taken_back, shown, ran: false });
         let cx = cx.clone();
         tokio::spawn(async move {
             let tried = |told| Mail::Tried { id: id.clone(), told };
@@ -178,6 +193,7 @@ impl Shell {
         }
         let Some(offered) = self.waiting.offered.take() else { return };
         let same = now.is_some_and(|now| now.front == offered.reader.front);
+        let told = if offered.ran { Told::Read } else { told };
         let taken_back = offered.taken_back != self.waiting.taken_back;
         // It was offered to the shell itself as the command began, and a program has taken the
         // shell's place since: that one may read it.
@@ -192,10 +208,16 @@ impl Shell {
         }
         if matches!(told, Told::Read) {
             self.waiting.deaf = None;
-            if offered.shown
-                && let Some(message) = cx.waiting(id)
-            {
-                cx.put(id.to_owned(), message.row(false, false));
+            if !offered.ran {
+                if offered.shown
+                    && let Some(message) = cx.waiting(id)
+                {
+                    cx.put(id.to_owned(), message.row(false, false));
+                }
+                // The shell's line editor may have taken it: its command takes the row.
+                if offered.reader.program == shell {
+                    self.waiting.typed = Some((id.to_owned(), offered.typed.clone()));
+                }
             }
             // What was sent while this one was offered is for the same reader. What waited before
             // it was left by a program already, and is for the shell.
