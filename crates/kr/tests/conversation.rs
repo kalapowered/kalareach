@@ -2517,6 +2517,39 @@ async fn bash_with_settings_of_its_own() {
     assert!(!marked.contains("setlocale"), "{marked}");
 }
 
+/// What a start file sets behind our lines: a text of its own in front of each command's output, which
+/// ends in a backslash, and one at each prompt, as on Fedora. Or both in the place of ours, as in
+/// GNOME's terminal on Red Hat's systems.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_file_that_marks_commands_itself() {
+    let beside = r"
+PROMPT_COMMAND+=('')
+at_prompt() { printf '\033]3008;end=1\033\\'; }
+PROMPT_COMMAND+=(at_prompt)
+PS0='\033]3008;start=1;cwd=$PWD\033\\'${PS0:-}";
+    let instead = r#"
+at_prompt() { printf '\033]0;a title\033\\\033]7;file://%s%s\033\\' "$HOSTNAME" "$PWD"; }
+PROMPT_COMMAND="at_prompt"
+PS0=$(printf '\033]777;preexec\033\\')"#;
+    for marks in [beside, instead] {
+        let mut machine = Machine::start();
+        start_with(&machine.home, marks, "", "");
+        // This computer may have such a file itself.
+        let start_file = machine.home.join(".bashrc");
+        let lines = std::fs::read_to_string(&start_file).unwrap();
+        std::fs::write(&start_file, format!("PS0=\n{lines}")).unwrap();
+        let (shell, _talk, _watch) = start(&mut machine).await;
+        shell.prompt().await;
+        assert_eq!(shell.run("echo one").await.output.trim(), "one");
+        shell.prompt().await;
+        shell.run("cd /usr/lib").await;
+        wait("the new folder", || shell.now().folder.ends_with("/usr/lib").then_some(())).await;
+        shell.prompt().await;
+        let failed = shell.run("sh -c 'exit 3'").await;
+        assert_eq!((failed.state, failed.exit), (RunState::Failed, Some(3)));
+    }
+}
+
 /// A prompt without our lines that reads like a question gets the program all the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prompt_with_a_choice_in_it_is_no_question() {

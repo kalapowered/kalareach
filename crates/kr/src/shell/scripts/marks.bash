@@ -347,12 +347,15 @@ __kr_boot() {
 }
 
 # The DEBUG trap: it finds the first command outside every start file, and on bash 3.2, which has
-# no PS0, the start of each command. $2: the function or file that the command is in. That can't be
-# told in here: once a Ctrl+C has ended a function, bash 3.2 goes on counting it.
+# no PS0, the start of each command. $2: the function that the command is in.
 __kr_debug() {
-  local code=$?
+  local code=$? inside=$2
+  # The rest of a start file counts here too, this script's as well: what is set there would come
+  # in front of ours. Later the count can be wrong. Once a Ctrl+C has ended a function, bash 3.2
+  # goes on counting it, and naming its file.
+  [[ -n $__kr_installed || ${#FUNCNAME[@]} == 1 ]] || inside=${FUNCNAME[*]:1}
   # starship calls this from a function of its own.
-  [[ -z $2 || -z $__kr_new && $2 == starship_preexec_all ]] || return 0
+  [[ -z $inside || -z $__kr_new && $inside == starship_preexec_all ]] || return 0
   if [[ -z $__kr_installed ]]; then
     local replaced=
     [[ "${PROMPT_COMMAND[*]-}" == *__kr_boot* ]] || replaced=1
@@ -360,7 +363,7 @@ __kr_debug() {
     if [[ -n $__kr_new && -n $__kr_prior ]]; then
       eval "$__kr_prior"
     elif [[ -n $__kr_new ]]; then
-      trap '__kr_each "$BASH_COMMAND" "$_" "${FUNCNAME-}"; : "$_"' DEBUG
+      trap '__kr_each "$BASH_COMMAND" "$_" "${FUNCNAME-${BASH_SOURCE-}}"; : "$_"' DEBUG
     fi
     # A start file that set PROMPT_COMMAND anew took __kr_boot out of it, and what runs now is the
     # first of what it set: the last moment for the marks of the first prompt.
