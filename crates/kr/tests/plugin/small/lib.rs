@@ -19,7 +19,7 @@ kr_plugin::plugin!(manifest: "small.toml", start: start, call: call);
 const BOOK: &str = "book.jsonl";
 
 async fn start(started: Started) {
-    let Started { cx, mut events, start, parcel, .. } = started;
+    let Started { cx, mut events, start, saved, parcel } = started;
     if let Some(parcel) = parcel {
         spawn(arrives(cx.clone(), parcel));
     }
