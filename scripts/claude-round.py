@@ -439,9 +439,12 @@ def red_square(path):
 # The steps, in order. Each leaves Claude Code waiting for the next message.
 
 def start(r):
-    if WINDOWS and disposable():
+    if disposable():
         # Claude Code's background service outlives a round, and holds the environment of the old one.
-        subprocess.run(["taskkill", "/F", "/IM", "claude.exe"], capture_output=True)
+        end = ["taskkill", "/F", "/IM", "claude.exe"]
+        if not WINDOWS:
+            end = ["pkill", "-f", "^[^ ]*claude (daemon|bg)"]
+        subprocess.run(end, capture_output=True)
     r.start_main()
     got = r.call(do="start", folder=r.folder, window=False)
     check(got["got"] == "started", f"start: {got}")
@@ -983,9 +986,9 @@ def no_pushary(r):
     """Claude Code in a session can't ask through Pushary, and its hooks get no key for it. Claude's
     own shell may have the key, because it reads the person's start files again."""
     mark = r.place()
-    r.say("Call the tool mcp__pushary__list_questions once. Then reply with the word TESTED and "
+    r.say("Call the tool mcp__pushary__list_questions once. Then reply with the word PAPAYA and "
           "ask nothing, whatever the tool said.")
-    r.wait("reply", lambda: "TESTED" in r.said_by_claude(mark), 90)
+    r.wait("reply", lambda: "PAPAYA" in r.said_by_claude(mark), 90)
     r.finished()
     check(not os.path.exists(os.path.join(r.scratch, "pushary-called")), "the call reached Pushary")
     tried = [i["what"] for i in r.items() if i["place"] > mark and "pushary" in json.dumps(i["what"])
@@ -1311,6 +1314,7 @@ def left_arrow(r):
 
     start = r.place()
     r.say("Reply with exactly the word BEFORE.")
+    r.wait("reply", lambda: "BEFORE" in r.said_by_claude(start), 60)
     r.finished()
     r.desk("left")
     r.wait("the list", shows("describeataskforanewsession"), 30)
