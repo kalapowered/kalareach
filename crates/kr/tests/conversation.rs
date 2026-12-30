@@ -449,7 +449,9 @@ fn start_files(home: &Path) {
         ("marks.fish", include_str!("../../../plugins/fish/scripts/marks.fish")),
     ];
     for (name, script) in marks {
-        let script = script.replace("{root}", &quoted).replace("{kr}", &kr);
+        let hides = "'claude' 'codex' 'opencode' 'PUSHARY_API_KEY='";
+        let script =
+            script.replace("{root}", &quoted).replace("{kr}", &kr).replace("{hides}", hides);
         std::fs::write(home.join(name), script).unwrap();
     }
     let at = home.display();

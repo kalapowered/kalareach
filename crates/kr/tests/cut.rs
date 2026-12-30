@@ -239,7 +239,8 @@ fn shell_marks(machine: &Machine) {
     let root = home.join(".kalareach");
     let marks = include_str!("../../../plugins/bash/scripts/marks.bash")
         .replace("{root}", &format!("'{}'", root.display()))
-        .replace("{kr}", &format!("'{}/bin/kr'", root.display()));
+        .replace("{kr}", &format!("'{}/bin/kr'", root.display()))
+        .replace("{hides}", "'claude' 'PUSHARY_API_KEY='");
     let write = |file: &str, text: String| std::fs::write(home.join(file), text).expect("written");
     write("marks.bash", marks);
     write(".bashrc", format!("PS1='$ '\nsource '{}/marks.bash'\n", home.display()));

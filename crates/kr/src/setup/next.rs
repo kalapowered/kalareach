@@ -5,7 +5,7 @@
 
 use crate::paths;
 use crate::shell::{Start, typed};
-use crate::shells::Shell;
+use crate::shells::{Marks, Shell};
 
 /// The shell that the person is in.
 pub struct Current {
@@ -39,23 +39,10 @@ pub fn say(fresh: bool, added: &[Start]) {
     match (start, again) {
         (Some(start), Some(again)) if start.shell.joins() => {
             if fresh {
-                // Not cmd, on Windows: it has no start file that is safe to change.
-                #[cfg(windows)]
-                let windows = if added.iter().any(|start| start.shell.id() == "bash") {
-                    "PowerShell and Git Bash"
-                } else {
-                    "PowerShell"
-                };
-                #[cfg(unix)]
-                let windows = "terminal";
+                let (windows, others) = windows(added);
                 println!("New {windows} windows show up on your phone by themselves.");
                 // Said below in full where this window is one of those.
                 if !left_alone() {
-                    let others = if cfg!(windows) {
-                        "Command Prompt and terminals in editors"
-                    } else {
-                        "Terminals in editors and tmux"
-                    };
                     println!("{others} don't: type kr there.");
                 }
             }
@@ -89,6 +76,31 @@ pub fn say(fresh: bool, added: &[Start]) {
             type_this(&full_path(&current.name));
             println!("It takes status, pair, remove and help too.");
         }
+    }
+}
+
+/// Which windows join by themselves, and which don't. On Windows each shell has its own.
+fn windows(added: &[Start]) -> (String, String) {
+    if cfg!(unix) {
+        return ("terminal".to_owned(), "Terminals in editors and tmux".to_owned());
+    }
+    let names: Vec<&str> = added.iter().map(|start| start.shell.name()).collect();
+    // "PowerShell" says "Windows PowerShell" too.
+    let covered = |name: &str| names.iter().any(|one| *one != name && name.ends_with(one));
+    let join: Vec<&str> = names.iter().copied().filter(|name| !covered(name)).collect();
+    // Without a start file that is safe to change.
+    let mut others = Shell::one_of_each();
+    others.retain(|shell| shell.marks() != Marks::None && !shell.joins());
+    let mut others: Vec<&str> = others.iter().map(Shell::name).collect();
+    others.push("terminals in editors");
+    (list(&join), list(&others))
+}
+
+/// `a, b and c`.
+fn list(names: &[&str]) -> String {
+    match names {
+        [before @ .., last] if !before.is_empty() => format!("{} and {last}", before.join(", ")),
+        _ => names.concat(),
     }
 }
 

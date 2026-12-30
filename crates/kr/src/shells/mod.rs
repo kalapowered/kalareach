@@ -121,9 +121,10 @@ impl Shell {
         &self.kind
     }
 
-    /// What a person calls it.
+    /// What a person calls it. Windows has names for its windows, elsewhere it is the program's.
     pub fn name(&self) -> &str {
-        let kind = self.facts().kinds.iter().find(|kind| kind.name == self.kind);
+        let mut kinds = self.facts().kinds.iter().filter(|_| cfg!(windows));
+        let kind = kinds.find(|kind| kind.name == self.kind);
         kind.map(|kind| &*kind.title).filter(|title| !title.is_empty()).unwrap_or(&self.kind)
     }
 
@@ -229,6 +230,8 @@ impl Shell {
         let (shell, os) = (self.kind.clone(), plugins::here());
         match self.ask(Call::StartFiles { shell, os, folders, env })? {
             Answer::StartFiles { files, signs } => Some((files, signs)),
+            // It has none.
+            Answer::Unknown => Some((vec![], vec![])),
             _ => None,
         }
     }
