@@ -46,6 +46,10 @@ const CUT_OFF: &str = "Your message may have gone in already: KalaReach was stop
                        if it is still to run when this command is over.";
 const TYPED_FIRST: &str =
     "Not run: somebody typed in this terminal first. Tap Send, and it is typed at the prompt.";
+const LOOK_FIRST: &str = "Not sent yet: no prompt of your shell has come so far. Look at the screen, then \
+                          tap Send, and it is typed there.";
+const MORE: &str = "Not sent yet: what runs now may ask something else next. Tap Send, and it is typed at \
+                    your shell's prompt.";
 const STARTED_AGAIN: &str = "Your message may have run already: KalaReach was started again at that moment. Look, \
                              then tap Send if it is still to run.";
 /// A prompt whose editor never says that it reads, as where a start file writes over the mark, is
@@ -312,12 +316,17 @@ impl Shell {
             run.offered(matches!(told, Told::Left));
         }
         // It was offered to the shell itself as the command began, and a program has taken the
-        // shell's place since: that one may read it.
+        // shell's place since: that one may read it, unless it was the answer to a question that is
+        // over.
+        let is_for = |now: &Reader| {
+            let open = now.may_ask || !offered.reader.for_it();
+            open && !now.shell && !now.blind && !now.rests
+        };
         if matches!(told, Told::Left)
             && offered.reader.shell
             && !taken_back
             && !secret
-            && let Some(now) = now.filter(|now| !now.shell && !now.blind && !now.rests)
+            && let Some(now) = now.filter(is_for)
         {
             let Reader { asks, may_ask, answered, .. } = offered.reader;
             let reader = Reader { asks, may_ask, answered, ..now };
