@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! The hooks of a program. Each comes from a process, which says whose it is: the instance for that
-//! process gets it. One that no instance follows may still be about the program in front, as when a
-//! conversation goes on in a service in the background, so the instance there gets it first.
+//! process gets it. One from a process without this terminal may still be about the program in front,
+//! as when a conversation goes on in a service in the background, so the instance there gets it first.
 
 use super::front::in_another_terminal;
 use super::wants::yes;
-use super::{Follower, lock, people, process};
+use super::{Follower, State, lock, people, process};
 use crate::hub::Cx;
 use crate::hub::session::{Hook, HookReply, now};
 use crate::plugins::{Module, module};
@@ -25,9 +25,9 @@ const LAST_WORD: Duration = Duration::from_secs(1);
 /// An instance that fails so soon after a hook may have failed over it. One that never comes to an
 /// end with it takes a while to be ended.
 const ITS_FAULT: Duration = Duration::from_secs(20);
-/// An instance that has a hook for so long and asks nobody because of it has lost it. Reading a long
-/// conversation first takes a slow computer a part of this.
-const LOST: Duration = Duration::from_secs(60);
+/// An instance that has passed on a process's hooks is asked again after this: the program in front
+/// may show by then what that process does.
+const AGAIN: Duration = Duration::from_secs(2);
 
 /// A hook that the instance has.
 pub struct Waiting {
@@ -108,16 +108,23 @@ pub fn arrives(
         }
         return;
     }
-    let all = cx.hub.plugins.of(&cx.session);
+    let mut all = cx.hub.plugins.of(&cx.session);
+    all.retain(|one| one.module().id == module.id);
     // One that says goodbye may be gone by now.
     let (pid, started) = (told.pid, kr_hold::started(told.pid));
     let is_it = |of: u32, since: u64| of == pid && started.is_none_or(|started| started == since);
-    let whose = all.iter().find(|one| {
-        one.module().id == module.id
-            && (is_it(one.process.pid, one.process.started)
-                || hears(one) && one.state().also.get(&pid).is_some_and(|since| is_it(pid, *since)))
-    });
-    match whose.or(front) {
+    let own = all.iter().find(|one| is_it(one.process.pid, one.process.started));
+    // What settles a question comes to where that is asked.
+    let asks = all.iter().find(|one| hears(one) && one.state().asks_for(pid));
+    let whose = asks
+        .or(own.filter(|own| !own.process.elsewhere))
+        .or(front.filter(|front| !front.state().has_passed_on(pid)))
+        .or_else(|| {
+            let also = |one: &State| one.also.get(&pid).is_some_and(|since| is_it(pid, *since));
+            all.iter().find(|one| hears(one) && also(&one.state()))
+        })
+        .or(own);
+    match whose {
         Some(one) => {
             if one.process.pid != pid {
                 one.state().also.insert(pid, started.unwrap_or_default());
@@ -142,6 +149,17 @@ fn to_its_own(
     let follower = cx.follower(module, process, None, shell, false);
     for (told, event, reply) in hooks {
         follower.hook(told, event, reply);
+    }
+}
+
+impl State {
+    /// Whether a hook of this process waits here for an answer.
+    fn asks_for(&self, pid: u32) -> bool {
+        self.hooks.values().any(|hook| hook.told.pid == pid && hook.is_open())
+    }
+
+    fn has_passed_on(&self, pid: u32) -> bool {
+        self.strangers.get(&pid).is_some_and(|since| since.elapsed() < AGAIN)
     }
 }
 
@@ -313,8 +331,9 @@ impl Follower {
         let _ = waiting.send(order);
     }
 
-    /// This hook is another process's, and so are all others that came from there. Those of its own
-    /// process are nobody else's, so that goes on without us.
+    /// This hook is another process's, and so are all others that came from there: another instance
+    /// that takes that one's gets them, or its own. Those of our own process are nobody else's, so
+    /// that goes on without us.
     pub(super) fn pass_on(self: &Arc<Self>, hook: &str, asked: Asked) {
         let mut hooks: Vec<Waiting> = {
             let mut state = self.state();
@@ -346,7 +365,22 @@ impl Follower {
                 };
                 all.push((told, event, reply));
             }
-            to_its_own(&follower.cx, &follower.module(), follower.shell, all);
+            let Some(pid) = all.first().map(|(told, ..)| told.pid) else { return };
+            let module = follower.module();
+            let mut others = follower.cx.hub.plugins.of(&follower.cx.session);
+            others.retain(|one| one.module().id == module.id && one.state().hears);
+            let takes = others.iter().find(|one| one.state().also.contains_key(&pid));
+            // Its process may have ended by now, as after a goodbye.
+            match takes.or_else(|| others.iter().find(|one| one.process.pid == pid)) {
+                Some(one) => {
+                    all.into_iter().for_each(|(told, event, reply)| one.hook(told, event, reply));
+                }
+                None => to_its_own(&follower.cx, &module, follower.shell, all),
+            }
+            // Only now, so that what comes meanwhile doesn't get there before these.
+            let mut state = follower.state();
+            state.strangers.retain(|_, since| since.elapsed() < AGAIN);
+            state.strangers.insert(pid, Instant::now());
         });
     }
 }

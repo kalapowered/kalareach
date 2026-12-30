@@ -1451,6 +1451,59 @@ def left_arrow(r):
     r.claude()
 
 
+def left_behind(r):
+    """What a conversation asks in the background reaches a phone while a Claude Code shows it, once
+    that is closed, and when another one opens it."""
+    if not disposable():
+        print("      skipped: only in a container")
+        return
+
+    listed = lambda: "describeataskforanewsession" in "".join(r.screen().split()).lower()
+    asks = lambda: [a for a in r.asks() if a["what"]["is"] == "permission"]
+    itself = f"Claude Code in {os.path.basename(r.folder)}"
+
+    def asked(by_itself):
+        found = lambda: [a for a in asks() if (a.get("app_name") == itself) == by_itself]
+        return r.wait(f"a question, by itself: {by_itself}", found, 90)[0]
+
+    def allowed(name, ask):
+        r.answer(ask, **{"is": "allow"})
+        r.wait(f"{name}.txt", lambda: r.exists(f"{name}.txt"), 30)
+        r.wait("no question", lambda: not asks(), 10)
+
+    r.say(f"Do three things, one after the other, each with a {TOOL} call of its own: "
+          f"{touch('shown.txt')} . Then: {touch('closed.txt')} . Then: {touch('alone.txt')} . "
+          "Then reply with exactly the word ALONE.")
+    r.desk("left")
+    allowed("shown", asked(False))
+    r.wait("the list", listed, 30)
+    asked(False)
+    r.desk("ctrl+c")
+    r.desk("ctrl+c")
+    r.wait("shell", lambda: r.info().get("app") == "shell", 20)
+    allowed("closed", asked(True))
+    allowed("alone", asked(True))
+
+    r.desk(*"claude agents", "enter")
+    r.wait("the list", listed, 30)
+    time.sleep(2)
+    r.desk("enter")
+    r.wait("the conversation", lambda: not listed(), 30)
+    time.sleep(3)
+    mark = r.place()
+    r.say(f"Run exactly this with {TOOL}: {touch('opened.txt')} . Then reply with the word OPENED.")
+    allowed("opened", asked(False))
+    r.wait("reply", lambda: "OPENED" in r.said_by_claude(mark), 90)
+    r.finished()
+    r.desk("left")
+    r.wait("the list", listed, 30)
+    r.desk("ctrl+c")
+    r.desk("ctrl+c")
+    r.wait("shell", lambda: r.info().get("app") == "shell", 20)
+    time.sleep(1)
+    r.claude()
+
+
 def dialogs(r):
     """Whatever waits for a key and no hook tells reaches the phone as it stands on the screen, takes
     the phone's keys, and goes once it is answered, at either end."""
@@ -1748,7 +1801,7 @@ def quit(r):
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, rest, allow, deny, deny_say, desk_yes, desk_no,
          question, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_while_asked, queue_after, held, no_pushary, attach, restart, plan, resume, stream, pickers, long_message, ultracode, compact,
-         own_command, printed, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
+         own_command, printed, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, left_behind, dialogs,
          autocompact_notice, killed_midway, quit]
 
 

@@ -2887,20 +2887,6 @@ fn what_claude_code_asks_from_a_pane_is_answered_on_a_phone() {
     }
     assert!(allowed.wait().unwrap().success());
 
-    // One that runs a conversation in the background, which nobody shows, asks at the computer
-    // alone, and at once.
-    let sessions = home.0.join(".claude/sessions");
-    std::fs::create_dir_all(&sessions).unwrap();
-    let mut hidden = std::process::Command::new("sleep").arg("60").spawn().unwrap();
-    let about = sessions.join(format!("{}.json", hidden.id()));
-    std::fs::write(about, json!({ "jobId": "job" }).to_string()).unwrap();
-    let asked = Instant::now();
-    assert_eq!(printed(hook(hidden.id(), "/w/shop", run("PermissionRequest", "make docs"))), "");
-    assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
-    assert!(asks().is_empty());
-    hidden.kill().unwrap();
-    hidden.wait().unwrap();
-
     // It is killed while it waits.
     let mut fourth = hook(other.id(), "/w/blog", run("PermissionRequest", "make clean"));
     until("it asks", || asks().len() == 1);
@@ -2909,6 +2895,67 @@ fn what_claude_code_asks_from_a_pane_is_answered_on_a_phone() {
     until("its question is gone with it", || asks().is_empty());
     fourth.kill().unwrap();
     fourth.wait().unwrap();
+}
+
+/// One left arrow moves a conversation into Claude Code's background service. What it asks there
+/// reaches a phone while a Claude Code shows it, when that is closed, and when another one opens it.
+#[test]
+fn what_the_background_asks_is_answered_on_a_phone_whoever_shows_it() {
+    let shows = "printf '\\e[H\\e[2J──── Tests ─'; read -r line; :";
+    let (claude, _main) = StandIn::run("background", shows, &[asked("u1", "Make a file")]);
+    let home = &claude.home;
+    let mut behind = std::process::Command::new("sleep").arg("120").spawn().unwrap();
+    let writes_down = |pid: u32, about: Value| {
+        std::fs::create_dir_all(home.0.join("sessions")).unwrap();
+        std::fs::write(home.0.join(format!("sessions/{pid}.json")), about.to_string()).unwrap();
+    };
+    writes_down(claude.pid, json!({ "name": "Tests", "parkedJobId": "job" }));
+    writes_down(behind.id(), json!({ "name": "Tests", "jobId": "job", "cwd": "/w/shop" }));
+    let asks_for = |command: &str| {
+        let mut hook = home.kr(&["hook", "claude"]);
+        hook.env("KR_SESSION", &claude.id).env("CLAUDE_PID", behind.id().to_string());
+        hook.env("CLAUDE_CONFIG_DIR", &home.0).env_remove("CLAUDE_CODE_ENTRYPOINT");
+        let mut hook = hook.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let event = json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+            "tool_input": { "command": command }, "session_id": "s", "cwd": "/w/shop",
+            "transcript_path": claude.transcript });
+        hook.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+        hook
+    };
+    // Whose question the phone has, once it has the only one.
+    let asked = |by_itself: bool| {
+        let mut found = Value::Null;
+        until("one question", || {
+            let answer = Socket::open(home).ask(json!({ "to": "status" }));
+            let asks = answer["status"]["asks"].as_array().unwrap().clone();
+            found = asks.first().cloned().unwrap_or_default();
+            asks.len() == 1 && (found["app_name"] == "Claude Code in shop") == by_itself
+        });
+        found
+    };
+    let allow = |ask: Value, hook: std::process::Child| {
+        let answer = json!({ "do": "answer", "ask": ask["id"], "answer": { "is": "allow" } });
+        assert_eq!(call(home, answer, None)["got"], "done");
+        let printed = String::from_utf8(hook.wait_with_output().unwrap().stdout).unwrap();
+        assert!(printed.contains(r#""behavior":"allow""#), "{printed}");
+    };
+
+    // The Claude Code that shows it is closed while the question is open.
+    let hook = asks_for("make");
+    asked(false);
+    home.type_into(&claude.id, "\r");
+    until("the shell is back", || status(home)[0]["session"]["app"] != "claude");
+    allow(asked(true), hook);
+    // Nobody shows it.
+    let hook = asks_for("make docs");
+    allow(asked(true), hook);
+    // Another one opens it, and writes nothing down about that.
+    home.type_into(&claude.id, "./claude script\r");
+    until("it is in front", || status(home)[0]["session"]["app"] == "claude");
+    let hook = asks_for("make install");
+    allow(asked(false), hook);
+    behind.kill().unwrap();
+    behind.wait().unwrap();
 }
 
 /// What Claude Code asks before its first hook waits under one id: under a new one after a

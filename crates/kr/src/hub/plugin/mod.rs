@@ -125,6 +125,8 @@ struct State {
     hooked: u64,
     /// Other processes whose hooks this instance takes, and when each started.
     also: HashMap<u32, u64>,
+    /// Those whose hooks it has passed on, and when.
+    strangers: HashMap<u32, Instant>,
     /// By the hook: why a phone's answer to its question didn't count. The question that takes its
     /// place says so.
     refused: HashMap<String, String>,
