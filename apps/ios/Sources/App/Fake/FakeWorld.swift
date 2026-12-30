@@ -193,8 +193,31 @@ final class FakeWorld {
         conversations[key]?.items(items: [item], fresh: false, older: false)
     }
 
+    /// A long answer that grows as one item, as an agent's does, also while nobody looks.
+    private func count(_ machine: String, _ session: String, _ asked: String) {
+        let key = "\(machine)/\(session)"
+        add(machine, session, .said(text: asked, files: [], queued: false))
+        let place = (items[key]?.map(\.place).max() ?? 0) + 1
+        Task {
+            for n in 1...100 {
+                let item = Item(
+                    id: "count", rev: UInt64(n), place: place, at: Date.now.millis,
+                    what: .wrote(text: FakeData.count(n).replacingOccurrences(of: "number", with: "new number"), writing: n < 100))
+                items[key]?.removeAll { $0.id == item.id }
+                items[key, default: []].append(item)
+                conversations[key]?.items(items: [item], fresh: false, older: false)
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
     func say(_ machine: String, _ session: String, _ text: String, _ files: [Attachment], _ when: When) {
         let key = "\(machine)/\(session)"
+        if scenario == "long-talk" {
+            if text.hasPrefix("Count") { return count(machine, session, text) }
+            add(machine, session, .said(text: text, files: [], queued: false))
+            return after(700) { [self] in add(machine, session, .wrote(text: "Done: \(text).", writing: false)) }
+        }
         let failed: Failure? = scenario == "errors"
             ? Failure(why: .other, text: "Studio Mac didn't answer. It is kept here.") : nil
         conversations[key]?.sending(sending: [Sending(id: "sending", text: text, files: files, failed: failed, waiting: false)])

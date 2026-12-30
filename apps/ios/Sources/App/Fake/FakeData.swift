@@ -270,6 +270,8 @@ enum FakeData {
                     .map { command("alias/\($0.0)", $0.0, $0.1, "") }
                 cards[0].sessions[i].commands += [work, status] + plain
             }
+        case "long-talk":
+            cards[0].asks = []
         case "stream", "stream-long", "stream-pause":
             cards[0].asks = []
             if let i = cards[0].sessions.firstIndex(where: { $0.id == "claude" }) { cards[0].sessions[i].state = .idle }
@@ -372,6 +374,30 @@ enum FakeData {
         Item(id: "item-\(n)", rev: 1, place: UInt64(n), at: ago(seconds), what: what)
     }
 
+    static func count(_ to: Int) -> String {
+        (1...to).map { "\($0). The number \($0), and a short remark about it." }.joined(separator: "\n")
+    }
+
+    static var long: [Item] {
+        var list: [Item] = []
+        for n in 0..<50 {
+            list.append(item(2 * n + 1, .said(text: "Question \(n + 1)", files: [], queued: false)))
+            let text = switch n % 5 {
+            case 0: "Short answer \(n + 1)."
+            case 1: "## Plan \(n + 1)\n\nRead the callers, then change **send**.\n\n- one\n- two\n- three"
+            case 2: "Here is the code:\n\n```swift\nfunc send(_ text: String) throws {\n    guard !text.isEmpty else { return }\n    try queue.add(text)\n    flush()\n}\n```\n\nIt keeps the order."
+            case 3: "| File | Lines | State |\n|---|---|---|\n| Checkout.tsx | 48 | done |\n| Cart.tsx | 12 | open |\n| total.ts | 7 | done |"
+            default: (1...6).map { "Paragraph \($0) of answer \(n + 1): the discount applies before tax and after the gift card." }.joined(separator: "\n\n")
+            }
+            list.append(item(2 * n + 2, .wrote(text: text, writing: false)))
+        }
+        list.append(item(101, .said(text: "Count to 100", files: [], queued: false)))
+        list.append(item(102, .wrote(text: count(100), writing: false)))
+        list.append(item(103, .said(text: "Count again", files: [], queued: false)))
+        list.append(item(104, .wrote(text: count(100), writing: false)))
+        return list
+    }
+
     static func file(_ name: String, _ size: UInt64, _ mime: String) -> FileRef {
         FileRef(path: home + "/work/shop/" + name, name: name, size: size, mime: mime)
     }
@@ -388,6 +414,10 @@ enum FakeData {
         }
         // An empty shell, where the big buttons are.
         if scenario == "aliases", session == "shell" { return [] }
+        // A long conversation: a hundred things, with code, tables and two very long answers.
+        if scenario == "long-talk", session == "claude" {
+            return long
+        }
         return switch session {
         case "claude", "site":
             [

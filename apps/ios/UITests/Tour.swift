@@ -342,6 +342,22 @@ class Screens: XCTestCase {
         shot("58-dialog-esc")
     }
 
+    /// A long conversation with long answers, the keyboard up: what is sent is on the screen at once.
+    func testSendInALongConversation() {
+        open("long-talk")
+        notNow()
+        tap("session-claude")
+        tap("message-field")
+        for n in 1...10 {
+            app.typeText("Say ok \(n)x")
+            tap("send")
+            let said = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Say ok \(n)x")).firstMatch
+            XCTAssertTrue(said.waitForExistence(timeout: 2) && said.isHittable, "sent \(n) is not on screen")
+            if n == 10 { shot("65-sent-long") }
+            Thread.sleep(forTimeInterval: 1)
+        }
+    }
+
     func testChangeToAFile() {
         open("edit")
         XCTAssertTrue(exists("ask-changed"))

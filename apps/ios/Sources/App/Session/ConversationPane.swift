@@ -284,6 +284,7 @@ private struct ItemList: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.scenePhase) private var phase
     @State private var position = ScrollPosition(edge: .bottom)
     /// What arrives brings the view along. A scroll up ends that, however small, until the person is
     /// at the end again.
@@ -292,16 +293,23 @@ private struct ItemList: View {
     @State private var unread = false
     @State private var loadingOlder = false
     @State private var hand = ScrollHand()
+    /// How many of the last rows are drawn. They are all drawn at once: a lazy stack guesses at the
+    /// heights of the rows it hasn't drawn, and with long answers its guesses moved the page to where
+    /// nothing was drawn.
+    @State private var drawn = 60
+    /// Earlier rows are coming in above what is read, which stays where it is.
+    @State private var revealing = false
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                if store.older {
+            VStack(alignment: .leading, spacing: 14) {
+                let all = rows
+                let rows = all.suffix(drawn)
+                if all.count > drawn || store.older {
                     QuietLine(text: "Earlier messages", busy: loadingOlder)
                         .frame(maxWidth: .infinity)
-                        .onAppear(perform: loadOlder)
+                        .onScrollVisibilityChange { seen in if seen { loadOlder() } }
                 }
-                let rows = rows
                 ForEach(rows, id: \.item.id) { row in
                     ItemView(item: row.item, store: store, session: session, asked: row.asked)
                         // Tool lines belong together.
@@ -336,7 +344,7 @@ private struct ItemList: View {
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         // The end stays in view as things grow, but only for somebody who follows it.
-        .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
+        .defaultScrollAnchor(following || revealing ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         // The phase and the geometry arrive after the fact: they start the following again, at the end
         // with no finger on the conversation. A finger ends it at once, through its own gesture.
@@ -350,6 +358,12 @@ private struct ItemList: View {
                new.contentInsets == old.contentInsets, new.containerSize == old.containerSize, new.below >= 1 {
                 stop()
             }
+            // Past the end, where nothing is, or short of it for somebody who follows: as after the
+            // keyboard or the lock screen changed the room while the page stood still.
+            let resized = new.contentInsets != old.contentInsets || new.containerSize != old.containerSize
+            if !hand.scrolling, new.below < -1 && new.contentOffset.y > 1 || following && resized && new.below > 1 {
+                toEnd(animated: false)
+            }
             reached(new.below)
             // The commands fold away only well above the end, because folding changes this distance,
             // and only under the hand, so that they don't go by themselves.
@@ -357,6 +371,8 @@ private struct ItemList: View {
         }
         // One handler for all three, so that no second scroll cuts a glide short.
         .onChange(of: [store.sending.count, store.items.count, store.changes]) { old, new in
+            // Somebody who reads further up keeps what is above them.
+            if !following, new[1] > old[1] { drawn += new[1] - old[1] }
             if new[0] > old[0] {
                 // What the person just sent is always brought into view.
                 follow()
@@ -376,6 +392,7 @@ private struct ItemList: View {
             follow()
             store.seen()
         }
+        .onChange(of: phase) { _, phase in if phase == .active, following { toEnd(animated: false) } }
         .overlay(alignment: .bottomTrailing) {
             // Only the button fades: what arrives in the conversation must not move with it.
             ZStack {
@@ -473,17 +490,24 @@ private struct ItemList: View {
         return since
     }
 
+    /// Draws more of what is here, and asks the computer for more once all of it is drawn.
     private func loadOlder() {
         guard !loadingOlder else { return }
         loadingOlder = true
+        revealing = true
+        let ask = rows.count <= drawn
+        drawn += 60
         Task {
-            await store.loadOlder()
+            if ask { await store.loadOlder() }
             loadingOlder = false
+            try? await Task.sleep(for: .milliseconds(300))
+            revealing = false
         }
     }
 
     private func toEnd(animated: Bool) {
-        withAnimation(animated && !reduce ? Motion.quick : nil) {
+        // With no screen to draw on, a glide ends somewhere on the way.
+        withAnimation(animated && !reduce && phase == .active ? Motion.quick : nil) {
             position.scrollTo(edge: .bottom)
         }
     }
