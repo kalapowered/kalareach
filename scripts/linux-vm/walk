@@ -541,8 +541,13 @@ class Walk:
         with open(program, "rb") as data:
             vmk.run(*vmk.ssh_args(self.vm, "riley"), "gzip -dc > kr-first && chmod 755 kr-first",
                     stdin=data)
-        # So that the first version doesn't update itself before the walk does it.
+        # So that the first version doesn't update itself before the walk does it: also from a
+        # window of a later login, which looks for itself and takes nothing from the service.
         downloads = f"KR_DOWNLOADS=http://10.0.2.2:{self.port}"
+        # A login over ssh reads the first file; a terminal of a desktop that is logged in already
+        # reads the second, before the lines of KalaReach.
+        vmk.run(*vmk.ssh_args(self.vm, "root"),
+                f"echo {downloads} >>/etc/environment; echo export {downloads} >>/etc/bash.bashrc")
         return (f"systemctl --user set-environment {downloads}; {downloads} ./kr-first setup --test; "
                 "rm kr-first")
 
