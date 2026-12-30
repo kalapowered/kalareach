@@ -896,11 +896,13 @@ impl Follow {
     fn note_for_files(&mut self, tool: &str, event: &Value, worked: bool) {
         let began = event["tool_use_id"].as_str().and_then(|call| self.began.remove(call));
         let Some(made) = &mut self.made else { return };
+        // One that ran while we were away for an update began at some time in the turn.
+        let began = began.unwrap_or(made.since);
         let input = &event["tool_input"];
         let folder = event["cwd"].as_str().map_or_else(|| made.folder.clone(), PathBuf::from);
         let text = match tool {
             "Bash" | "PowerShell" => {
-                if let (Some(command), Some(began)) = (input["command"].as_str(), began) {
+                if let Some(command) = input["command"].as_str() {
                     made.named.extend(made::in_command(command, &folder, began, &made.shown));
                 }
                 return;
@@ -913,7 +915,7 @@ impl Follow {
         };
         let path = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str());
         let Some(path) = path.map(PathBuf::from) else { return };
-        if let (Some(text), Some(began)) = (text.as_str(), began) {
+        if let Some(text) = text.as_str() {
             made.named.extend(made::in_text(&path, text, &folder, began));
         }
         made.shown.push(path);

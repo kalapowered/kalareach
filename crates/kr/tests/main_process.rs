@@ -1942,7 +1942,7 @@ fn claude_code_has_not_finished_while_a_stop_hook_sends_it_on() {
 /// folder meanwhile stays off the phone, also when Claude looks at it.
 #[test]
 fn what_a_script_of_claudes_made_is_shown_and_nothing_of_others() {
-    let (claude, _main) = StandIn::start("made", &[asked("u1", "Draw me a chart")]);
+    let (claude, main) = StandIn::start("made", &[asked("u1", "Draw me a chart")]);
     let folder = claude.home.0.join("project");
     std::fs::create_dir(&folder).unwrap();
     let write = |name: &str| std::fs::write(folder.join(name), "x").unwrap();
@@ -1994,6 +1994,26 @@ fn what_a_script_of_claudes_made_is_shown_and_nothing_of_others() {
     hook("Stop", "", Value::Null);
     until("the new chart is shown", || files().len() >= 3);
     assert_eq!(files(), ["chart.png", "data.csv", "chart.png"]);
+
+    // An update comes while a command runs.
+    let now = Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]).output().unwrap().stdout;
+    let mut third = asked("u3", "Make it a report");
+    third["timestamp"] = json!(String::from_utf8(now).unwrap().trim());
+    claude.write(&[third]);
+    hook("UserPromptSubmit", "", Value::Null);
+    let make = json!({ "command": "pandoc notes.txt -o report.pdf" });
+    hook("PreToolUse", "Bash", make.clone());
+    main.stop();
+    let _main = Main::start(&claude.home);
+    until("it is followed again", || status(&claude.home)[0]["session"]["app"] == "claude");
+    write("report.pdf");
+    write("holiday.7z");
+    hook("PostToolUse", "Bash", make);
+    claude.write(&[wrote("a3", "Done.")]);
+    claude.until_shown("the third reply is shown", "Done.");
+    hook("Stop", "", Value::Null);
+    until("the report is shown", || files().len() >= 4);
+    assert_eq!(files()[3], "report.pdf");
 }
 
 /// A reply with the same words as one that was shown while it was written is another reply.
