@@ -34,7 +34,13 @@ pub fn what(tool: &str, input: &Value, suggestions: &Value) -> AskWhat {
     let (title, detail) = match tool {
         "Bash" | "PowerShell" => {
             why = input["description"].as_str().map(str::to_owned);
-            ("Run a command".to_owned(), field("command"))
+            // In the title, which every view shows and none cuts: a yes gives this command the
+            // whole computer.
+            let title = match input["dangerouslyDisableSandbox"] == true {
+                true => "Run a command outside the sandbox",
+                false => "Run a command",
+            };
+            (title.to_owned(), field("command"))
         }
         "Edit" => {
             diff = Some(tools::change(&field("old_string"), &field("new_string")));
@@ -305,6 +311,16 @@ mod tests {
         assert_eq!(mode(None, ""), "default");
         assert_eq!(mode(None, "default"), "default");
         assert_eq!(mode(Some("edits"), "default"), "acceptEdits");
+    }
+
+    #[test]
+    fn says_when_a_command_would_run_outside_the_sandbox() {
+        let title = |input: Value| headline(&what("Bash", &input, &Value::Null)).0;
+        assert_eq!(title(json!({ "command": "make" })), "Run a command");
+        let input = json!({ "command": "make", "dangerouslyDisableSandbox": true });
+        assert_eq!(title(input), "Run a command outside the sandbox");
+        let input = json!({ "command": "make", "dangerouslyDisableSandbox": false });
+        assert_eq!(title(input), "Run a command");
     }
 
     #[test]
