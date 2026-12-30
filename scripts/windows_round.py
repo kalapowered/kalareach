@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
-"""What the rounds need on Windows in place of Unix sockets and signals. A round there runs on the
-Windows computer itself, with Python and, for the Codex round, psutil."""
+"""What the rounds need on Windows in place of Unix sockets, signals and tmux. A round there runs on
+the Windows computer itself, with Python and, for the rounds of Codex and OpenCode, psutil."""
 
+import contextlib
 import ctypes
 import os
+import re
 import subprocess
 import time
 
@@ -62,3 +64,72 @@ def stop(process, main_socket):
         raise OSError("no way to ask the main process to stop")
     kernel.SetEvent(ctypes.c_void_p(event))
     kernel.CloseHandle(ctypes.c_void_p(event))
+
+
+def running():
+    """Every process: its number, its parent's and its command line."""
+    # Windows lets a plain user ask about their own processes this way, and not through WMI.
+    import psutil
+
+    rows = psutil.process_iter(["pid", "ppid", "cmdline"])
+    return [(row.info["pid"], row.info["ppid"], " ".join(row.info["cmdline"] or [])) for row in rows]
+
+
+class Desk:
+    """A session of its own that is typed into and read through `kr`, in PowerShell."""
+
+    NAMED = {"Enter": "enter", "Escape": "esc", "C-u": "ctrl+u", "C-c": "ctrl+c"}
+
+    def __init__(self, main, folder):
+        got = main.call(do="start", folder=folder, window=False)
+        assert got["got"] == "started", got
+        self.main, self.id = main, got["session"]
+
+    def session(self):
+        listed = self.main.status()["sessions"]
+        return next(s["session"] for s in listed if s["session"]["id"] == self.id)
+
+    def screen(self):
+        reply = self.main.ask({"to": "snapshot", "session": self.id}, extra=True)
+        text = reply.get("bytes", b"").decode("utf-8", "replace")
+        height = self.session()["size"]["rows"]
+        if "\x1b[?1049h" in text:
+            # A full screen is drawn after its history.
+            text = text.split("\x1b[?1049h", 1)[1]
+        else:
+            # The history and then the screen, up to where the cursor is put.
+            cursor = list(re.finditer(r"\x1b\[[0-9]+;[0-9]+H", text))
+            text = text[:cursor[-1].start()] if cursor else text
+        # A row may say where it goes rather than follow the one before it.
+        text = re.sub(r"\x1b\[[0-9;]*H", "\r\n", text)
+        text = re.sub(r"\x1b(\[[0-9;:?<>=]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|.)", "", text)
+        rows = [row.rstrip() for row in text.split("\r\n")][-height:]
+        return "\n".join(rows)
+
+    def keys(self, *words):
+        """As `tmux send-keys` takes them: the name of a key, or what is typed. Behind "-l" nothing is
+        a name."""
+        literal = words[0] == "-l"
+        pressed = []
+        for word in words[literal:]:
+            named = None if literal else self.NAMED.get(word)
+            pressed += [named] if named else list(word)
+        front = self.session()["front"]
+        got = self.main.call(do="press", session=self.id, front=front, keys=pressed)
+        assert got["got"] == "done", got
+
+    def ready(self, version, line):
+        """Waits until PowerShell of this version reads what is typed, and then types this line."""
+        end = time.time() + 90
+        # Ctrl+C while it starts would end it.
+        while "PS " not in self.screen():
+            assert time.time() < end, "PowerShell doesn't start"
+            time.sleep(0.2)
+        while f"\nversion {version}" not in self.screen():
+            assert time.time() < end, f"no answer from PowerShell {version}"
+            # On a busy computer it shows its prompt long before it reads a key.
+            with contextlib.suppress(AssertionError):
+                self.keys("C-c")
+                self.keys("'version ' + $PSVersionTable.PSVersion.Major", "Enter")
+            time.sleep(2)
+        self.keys(line, "Enter")

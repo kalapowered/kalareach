@@ -279,49 +279,22 @@ def wait(what, check, seconds=90):
     raise AssertionError(f"waited {seconds} s for {what}")
 
 
-# Windows has no tmux: the desk is a session of its own, typed into and read through `kr`.
-desk = {}
+# On Windows the desk is a `windows_round.Desk`.
+desk = None
 
 
 def screen():
-    if not WINDOWS:
-        return subprocess.run(
-            [*tmux, "capture-pane", "-p", "-t", "desk"], capture_output=True, text=True
-        ).stdout
-    main = desk["main"]
-    reply = main.ask({"to": "snapshot", "session": desk["id"]}, extra=True)
-    text = reply.get("bytes", b"").decode("utf-8", "replace")
-    height = desk_session()["size"]["rows"]
-    if "\x1b[?1049h" in text:
-        # A full screen is drawn after its history.
-        text = text.split("\x1b[?1049h", 1)[1]
-    else:
-        # The history and then the screen, up to where the cursor is put.
-        cursor = list(re.finditer(r"\x1b\[[0-9]+;[0-9]+H", text))
-        text = text[:cursor[-1].start()] if cursor else text
-    # A row may say where it goes rather than follow the one before it.
-    text = re.sub(r"\x1b\[[0-9;]*H", "\r\n", text)
-    text = re.sub(r"\x1b(\[[0-9;:?<>=]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|.)", "", text)
-    rows = [row.rstrip() for row in text.split("\r\n")][-height:]
-    return "\n".join(rows)
-
-
-def desk_session():
-    listed = desk["main"].status()["sessions"]
-    return next(s["session"] for s in listed if s["session"]["id"] == desk["id"])
+    if WINDOWS:
+        return desk.screen()
+    return subprocess.run(
+        [*tmux, "capture-pane", "-p", "-t", "desk"], capture_output=True, text=True
+    ).stdout
 
 
 def keys(*words):
-    """As `tmux send-keys` takes them: the name of a key, or what is typed."""
-    if not WINDOWS:
-        subprocess.run([*tmux, "send-keys", "-t", "desk", *words], check=True)
-        return
-    named = {"Enter": "enter", "Escape": "esc", "C-u": "ctrl+u", "C-c": "ctrl+c"}
-    pressed = []
-    for word in words:
-        pressed += [named[word]] if word in named else list(word)
-    got = desk["main"].call(do="press", session=desk["id"], front=desk_session()["front"], keys=pressed)
-    assert got["got"] == "done", got
+    if WINDOWS:
+        return desk.keys(*words)
+    subprocess.run([*tmux, "send-keys", "-t", "desk", *words], check=True)
 
 
 def quoted(word):
@@ -1426,12 +1399,7 @@ def other_asking_tools(r):
 def running():
     """Every process: its number, its parent's and its command line."""
     if WINDOWS:
-        # Windows lets a plain user ask about their own processes this way, and not through WMI.
-        import psutil
-
-        rows = psutil.process_iter(["pid", "ppid", "cmdline"])
-        return [(row.info["pid"], row.info["ppid"], " ".join(row.info["cmdline"] or []))
-                for row in rows]
+        return windows_round.running()
     command = ["ps", "-ax", "-o", "pid=,ppid=,command="]
     listed = subprocess.run(command, capture_output=True, text=True, errors="replace")
     rows = (line.split(None, 2) for line in listed.stdout.splitlines())
@@ -1492,27 +1460,15 @@ def stop_what_is_left():
         time.sleep(0.1)
 
 
-def open_desk(main_process, env):
+def open_desk(main_process):
     """A session in `work`, set up as the shell files set up the desk elsewhere."""
-    got = main_process.call(do="start", folder=work, window=False)
-    assert got["got"] == "started", got
-    desk.update(main=main_process, id=got["session"])
-    wait("PowerShell", lambda: "PS " in screen(), 30)
-    version = 5 if args.old_powershell else 7
-
-    def answers():
-        # On a busy computer it shows its prompt long before it reads a key.
-        with contextlib.suppress(AssertionError):
-            keys("C-c")
-            keys("'version ' + $PSVersionTable.PSVersion.Major", "Enter")
-        time.sleep(2)
-        return f"\nversion {version}" in screen()
-
-    wait(f"PowerShell {version}", answers, 60)
+    global desk
+    desk = windows_round.Desk(main_process, work)
     refuse = os.path.join(base, "no-updates")
-    keys(f"function prompt {{ 'ready> ' }}; $env:CODEX_HOME='{codex_home}'; "
-         f"$env:PATH='{refuse};' + $env:PATH; . '{os.path.join(kr_home, 'shell', 'start.ps1')}'; clear",
-         "Enter")
+    desk.ready(5 if args.old_powershell else 7,
+               f"function prompt {{ 'ready> ' }}; $env:CODEX_HOME='{codex_home}'; "
+               f"$env:PATH='{refuse};' + $env:PATH; "
+               f". '{os.path.join(kr_home, 'shell', 'start.ps1')}'; clear")
 
 
 def main():
@@ -1526,7 +1482,7 @@ def main():
     try:
         main_process = Main(env)
         if WINDOWS:
-            open_desk(main_process, env)
+            open_desk(main_process)
         else:
             clear = ["env", "-i", *[f"{name}={value}" for name, value in env.items()], kr]
             subprocess.run(
