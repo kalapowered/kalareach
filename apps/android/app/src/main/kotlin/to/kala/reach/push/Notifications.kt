@@ -199,8 +199,7 @@ object Notifications {
      */
     fun joined(context: Context, kind: String, push: String) {
         channels(context)
-        val intent = Intent(context, MainActivity::class.java)
-            .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val intent = Door.intent(context)
             .setData(Uri.Builder().scheme("kr").authority("account").appendPath(kind).build())
             .putExtra(MainActivity.OPEN_ACCOUNT, true)
             .putExtra(MainActivity.OPEN_NEW_PHONE, kind == "phone")
@@ -425,8 +424,7 @@ object Notifications {
         .setAutoCancel(true)
 
     fun open(context: Context, machine: String?, session: String?, ask: String? = null): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java)
-            .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val intent = Door.intent(context)
             .setData(
                 Uri.Builder().scheme("kr").authority("open")
                     .appendPath(machine.orEmpty()).appendPath(session.orEmpty()).appendPath(ask.orEmpty()).build())
