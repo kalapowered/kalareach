@@ -14,6 +14,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const SOON: Duration = Duration::from_secs(20);
@@ -25,7 +26,10 @@ struct Home(PathBuf);
 impl Home {
     fn new(shell: &str) -> Home {
         let name = Path::new(shell).file_name().unwrap().to_string_lossy().into_owned();
-        let home = Home(PathBuf::from(format!("/tmp/kr-lines-{}-{name}", std::process::id())));
+        static HOMES: AtomicU32 = AtomicU32::new(0);
+        let number = HOMES.fetch_add(1, Ordering::Relaxed);
+        let path = format!("/tmp/kr-lines-{}-{number}-{name}", std::process::id());
+        let home = Home(PathBuf::from(path));
         fs::create_dir_all(home.0.join("stubs")).unwrap();
         for manager in ["systemctl", "loginctl"] {
             script(&home.0.join("stubs").join(manager), "exit 1");
@@ -411,6 +415,118 @@ fn a_login_says_what_still_runs(home: &Home, shell: &str) {
         std::thread::sleep(Duration::from_millis(200));
     }
     first.hang_up();
+}
+
+/// A window with a session of its own, at its first prompt: the window and the session's id.
+fn joined(home: &Home, shell: &str) -> (Window, String) {
+    let before = home.sessions();
+    let mut window = Window::open(home, shell);
+    window.expect("PS> ");
+    let id = home.sessions().into_iter().find(|id| !before.contains(id)).unwrap();
+    (window, id)
+}
+
+/// The main process of a home, as an update leaves it: the old one is asked to end, and another
+/// takes its place.
+fn replace_main(home: &Home, shell: &str) -> Child {
+    let pid = home.0.join(".kalareach/run/update.pid");
+    let old = fs::read_to_string(&pid).unwrap();
+    let mut new = home.command(env!("CARGO_BIN_EXE_kr"), shell);
+    let new = new.args(["main", "--replace"]).stdout(Stdio::null()).stderr(Stdio::null());
+    let new = new.spawn().unwrap();
+    assert!(Command::new("kill").arg(&old).status().unwrap().success());
+    let until = Instant::now() + SOON;
+    while fs::read_to_string(&pid).ok().is_none_or(|now| now != new.id().to_string()) {
+        assert!(Instant::now() < until, "{shell}: no new main process");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    new
+}
+
+/// A command that runs need not have a program of its own, as a loop of the shell's and `read`
+/// have not: its session stays when the window goes. A window that goes at its prompt takes its
+/// session along, also after a command ended or was stopped, and after the main process was
+/// replaced in the middle of a loop.
+fn a_closed_window_keeps_what_the_shell_itself_runs(shell: &str) {
+    let home = Home::new(shell);
+    let forever = match shell.ends_with("fish") {
+        true => "echo go''ing; while true; end",
+        false => "echo go''ing; while :; do :; done",
+    };
+    // Stops the loop and waits for the prompt, which says that it is over.
+    let stop = |window: &mut Window| {
+        window.master.write_all(b"\x03").unwrap();
+        window.line("echo sto''pped");
+        window.expect("stopped");
+    };
+
+    let (mut looping, loops) = joined(&home, shell);
+    looping.line(forever);
+    looping.expect("going");
+    let (mut reading, reads) = joined(&home, shell);
+    reading.line("echo ask''ing; read answer");
+    reading.expect("asking");
+    let (mut resting, rests) = joined(&home, shell);
+    resting.line("echo res''ting");
+    resting.expect("resting");
+    let (mut after, ended) = joined(&home, shell);
+    after.line("sleep 6; echo do''ne");
+    after.expect("done");
+    let (mut broken, stopped) = joined(&home, shell);
+    broken.line(forever);
+    broken.expect("going");
+    stop(&mut broken);
+    let (mut across, crosses) = joined(&home, shell);
+    across.line(forever);
+    across.expect("going");
+    let (mut over, finishes) = joined(&home, shell);
+    over.line(forever);
+    over.expect("going");
+
+    let mut main = replace_main(&home, shell);
+    // Ends under the new main process what began under the old one.
+    stop(&mut over);
+    std::thread::sleep(Duration::from_secs(2));
+    for window in [looping, reading, resting, after, broken, across, over] {
+        window.hang_up();
+    }
+    std::thread::sleep(Duration::from_secs(45));
+
+    let left: BTreeSet<String> = home.sessions().into_iter().collect();
+    let gone = [
+        ("at the prompt", rests),
+        ("after a command", ended),
+        ("after Ctrl+C", stopped),
+        ("after a loop that the new main process saw end", finishes),
+    ];
+    for (what, id) in gone {
+        assert!(!left.contains(&id), "{shell}: the session stayed, {what}");
+    }
+    let kept = [("a loop", loops), ("read", reads), ("a loop across a new main process", crosses)];
+    for (what, id) in kept {
+        assert!(left.contains(&id), "{shell}: the session ended in the middle of {what}");
+    }
+    let _ = main.kill();
+    let _ = main.wait();
+}
+
+#[test]
+fn a_closed_window_keeps_what_bash_runs_itself() {
+    a_closed_window_keeps_what_the_shell_itself_runs("/bin/bash");
+}
+
+#[test]
+fn a_closed_window_keeps_what_zsh_runs_itself() {
+    if Path::new("/usr/bin/zsh").exists() {
+        a_closed_window_keeps_what_the_shell_itself_runs("/usr/bin/zsh");
+    }
+}
+
+#[test]
+fn a_closed_window_keeps_what_fish_runs_itself() {
+    if Path::new("/usr/bin/fish").exists() {
+        a_closed_window_keeps_what_the_shell_itself_runs("/usr/bin/fish");
+    }
 }
 
 /// How long the lines take the computer to have been up. A machine that runs tests has often

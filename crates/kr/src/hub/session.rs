@@ -1113,8 +1113,9 @@ impl Task {
             return;
         }
         // In doubt it stays, and it is looked at again: what runs in it may end, and what is unseen
-        // may be seen, without a word to us.
-        if !alone || unseen || self.cx.hold.close().await.is_err() {
+        // may be seen, without a word to us. A command need not have a program of its own, as
+        // `read` and a loop of the shell's haven't: its marks say that it runs.
+        if !alone || unseen || self.command.is_some() || self.cx.hold.close().await.is_err() {
             self.leave = Some(Instant::now() + LEAVE_AGAIN);
         }
     }
