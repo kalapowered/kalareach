@@ -432,11 +432,11 @@ impl Follower {
         if let Some(Shown::Rows { picture, .. }) = &show.screen {
             let drawn = self.state().drawn.clone().filter(|(drawn, _)| drawn == picture);
             // None: the next picture is on its way to the module, or the first of them is to come.
-            if let Some((_, whole)) = drawn {
-                if let Some(mut rows) = show.screen.as_ref().and_then(|shown| rows(shown, whole)) {
-                    rows.edits = self.module.manifest.screen.edits;
-                    cx.show_screen(self.process.pid, rows);
-                }
+            if let Some((_, whole)) = drawn
+                && let Some(mut rows) = show.screen.as_ref().and_then(|shown| rows(shown, whole))
+            {
+                rows.edits = self.module.manifest.screen.edits;
+                cx.show_screen(self.process.pid, rows);
             }
         }
     }
