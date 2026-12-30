@@ -29,9 +29,9 @@ pub use known::is_parent;
 #[cfg(unix)]
 pub use known::is_picker;
 pub use known::{
-    Script, around, called, command_name, drawn_by, for_shell, in_package, is_pager, is_shell, led,
-    led_to, named_after_agent, panes_of, runs_shell, script_of, shows, slow, started_as, stays,
-    waits,
+    Script, around, called, command_name, drawn_by, for_shell, has_panes, in_package, is_pager,
+    is_shell, led, led_to, named_after_agent, panes_of, runs_shell, script_of, shows, slow,
+    started_as, stays, waits,
 };
 pub use module::Module;
 
@@ -342,18 +342,30 @@ fn over(shipped: &BTreeMap<String, Plugin>, new: Plugin) -> Plugin {
     let Some(before) = before else { return new };
     let same_file = before.id == new.id;
     let coded = before.interface.is_some();
-    let Plugin { id, manifest: mut new, own } = new;
-    if new.version > 1 && (new.interface.is_some() || !(coded && same_file)) {
+    let Plugin { id, manifest: new, own } = new;
+    if new.interface.is_some() {
+        return Plugin { id, manifest: new, own };
+    }
+    if coded && same_file {
+        // With other commands its code would follow another program.
+        let Manifest { name, icon, order, start, .. } = new;
+        let manifest = Manifest { name, icon, order, start, ..before.manifest.clone() };
+        return Plugin { id, manifest, own };
+    }
+    if new.version > 1 {
+        let mut new = new;
         if own {
             stays_careful(&mut new.program, &before.program);
         }
         return Plugin { id, manifest: new, own };
     }
-    let mut merged = match (same_file, coded) {
-        (true, _) => before.manifest.clone(),
-        // Nothing of a program that has code is another file's.
-        (false, true) => return Plugin { id, manifest: new, own },
-        (false, false) => Manifest {
+    // Nothing of a program that has code is another file's.
+    if coded {
+        return Plugin { id, manifest: new, own };
+    }
+    let mut merged = match same_file {
+        true => before.manifest.clone(),
+        false => Manifest {
             program: kind_only(before.program.clone()),
             screen: before.screen.clone(),
             ..new.clone()
@@ -361,18 +373,13 @@ fn over(shipped: &BTreeMap<String, Plugin>, new: Plugin) -> Plugin {
     };
     (merged.name, merged.icon, merged.order) = (new.name, new.icon, new.order);
     (merged.start, merged.program.commands) = (new.start, new.program.commands);
-    if coded {
-        let taken = |name: &String| shipped.values().any(|one| one.id != id && shares(one, name));
-        merged.program.commands.retain(|name| !taken(name));
-    } else {
-        (merged.version, merged.interface) = (new.version, None);
-        merged.buttons = new.buttons;
-        (merged.program.agent, merged.program.stays) = (new.program.agent, new.program.stays);
-        let screen = &mut merged.screen;
-        (screen.text, screen.edits) = (new.screen.text, new.screen.edits);
-        screen.cursor = new.screen.cursor;
-        screen.quit = new.screen.quit.or(screen.quit.take());
-    }
+    (merged.version, merged.interface) = (new.version, None);
+    merged.buttons = new.buttons;
+    (merged.program.agent, merged.program.stays) = (new.program.agent, new.program.stays);
+    let screen = &mut merged.screen;
+    (screen.text, screen.edits) = (new.screen.text, new.screen.edits);
+    screen.cursor = new.screen.cursor;
+    screen.quit = new.screen.quit.or(screen.quit.take());
     Plugin { id, manifest: merged, own }
 }
 
@@ -384,6 +391,7 @@ fn kind_only(program: Program) -> Program {
         folders: Vec::new(),
         skip: Vec::new(),
         inside: Vec::new(),
+        parents: Vec::new(),
         checkouts: Vec::new(),
         ..program
     }
@@ -412,7 +420,7 @@ fn shipped() -> BTreeMap<String, Plugin> {
 /// it.
 fn own_over(shipped: &BTreeMap<String, Plugin>, own: Plugin) -> Plugin {
     let Some(before) = shipped.get(&own.id) else { return own };
-    let Plugin { id, manifest: own } = own;
+    let Plugin { id, manifest: own, .. } = own;
     let program = Program {
         checkouts: before.program.checkouts.clone(),
         inside: before.program.inside.clone(),
@@ -430,7 +438,7 @@ fn own_over(shipped: &BTreeMap<String, Plugin>, own: Plugin) -> Plugin {
         screen: own.screen,
         ..before.manifest.clone()
     };
-    Plugin { id, manifest }
+    Plugin { id, manifest, own: true }
 }
 
 /// The plugins of some files, those that can be read, by id.
@@ -448,6 +456,16 @@ mod tests {
         assert!(!MANIFESTS.is_empty());
         let texts = MANIFESTS.iter().map(|(id, text)| ((*id).to_owned(), Ok((*text).to_owned())));
         assert_eq!(slips(texts, file::read), Vec::new());
+    }
+
+    // The shells' scripts know one list of variables for all programs. One that hides others needs a
+    // list of its own in those scripts first.
+    #[test]
+    fn programs_that_hide_variables_hide_the_same_ones() {
+        let shipped = read(MANIFESTS.iter().copied());
+        let hides = shipped.values().map(|one| &one.session.hide).filter(|hide| !hide.is_empty());
+        let hides: Vec<_> = hides.collect();
+        assert!(hides.len() > 1 && hides.windows(2).all(|two| two[0] == two[1]));
     }
 
     #[test]
@@ -469,5 +487,15 @@ mod tests {
         assert!(sudo.program.asks_password && sudo.program.leads && sudo.program.shows.is_some());
         let top = own("t", "version = 1\nname = 'T'\ncommands = ['top']\n");
         assert_eq!(top.screen.quit.as_deref(), Some("q"));
+    }
+
+    #[test]
+    fn other_buttons_of_a_persons_own_leave_the_rest_of_a_program_alone() {
+        let shipped = read(MANIFESTS.iter().copied());
+        let text = "version = 2\nname = 'Mine'\n[program]\ncommands = ['tmux']";
+        let own = file::read_own("tmux", text).unwrap();
+        let both = own_over(&shipped, over(&shipped, own));
+        assert_eq!((&*both.name, both.buttons.len()), ("Mine", 0));
+        assert_eq!(both.program.inside, shipped["tmux"].program.inside);
     }
 }
