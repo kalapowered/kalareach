@@ -80,6 +80,18 @@ class Screens: XCTestCase {
         XCTAssertTrue(exists("allow-notifications", timeout: 10), "the corrected code was not tried")
     }
 
+    func testNewCodeAfterAFailedOne() {
+        open("empty")
+        tap("scan")
+        tap("code-field")
+        app.typeText("abcdZZZZ")
+        XCTAssertTrue(exists("pair-error", timeout: 10))
+        // The first one from the row of digits, the rest from the keyboard, and nothing deleted.
+        tap("digit-2")
+        app.typeText("bcdefgh")
+        XCTAssertTrue(exists("allow-notifications", timeout: 10), "the new code was not tried")
+    }
+
     func testFirstOpenAndPairing() {
         open("empty")
         XCTAssertTrue(exists("scan"))

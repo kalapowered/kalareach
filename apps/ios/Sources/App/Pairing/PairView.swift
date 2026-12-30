@@ -18,6 +18,8 @@ struct PairView: View {
     @State private var failure: String?
     @State private var camera = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var odd = false
+    /// How much of the field belongs to a code that failed, once a new one is typed behind it.
+    @State private var spent = 0
     /// The code was typed, so the screen stays as it was while it connects.
     @State private var byHand = false
     /// Closed while it was still pairing: the computer is listed, and nothing else moves.
@@ -35,7 +37,7 @@ struct PairView: View {
     /// The code in what the field holds, without the dash or the link that it was copied with. The
     /// field itself is left alone: putting text into it while someone types loses keys.
     private var letters: String {
-        var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = typed.dropFirst(spent).trimmingCharacters(in: .whitespacesAndNewlines)
         if text.lowercased().hasPrefix(Brand.pairScheme + ":") {
             text = String(text.drop { $0 != ":" }.dropFirst())
         }
@@ -202,7 +204,17 @@ struct PairView: View {
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             // A code that failed is corrected where it stands: an edit takes the failure away, and the
-            // eighth letter tries again.
+            // eighth letter tries again. Characters typed behind it begin a new code, and the old one
+            // is passed over, not taken out: putting text into the field loses keys.
+            .onChange(of: typed) { old, new in
+                if failure != nil, new.count > old.count, new.hasPrefix(old) {
+                    spent = old.count
+                } else if old.hasPrefix(new) {
+                    spent = min(spent, new.count)
+                } else if !new.hasPrefix(old) {
+                    spent = 0
+                }
+            }
             .onChange(of: letters) { _, new in
                 if failure != nil { (failure, step) = (nil, nil) }
                 if new.count == 8, step == nil { pairTyped() }
@@ -216,7 +228,7 @@ struct PairView: View {
         HStack(spacing: 6) {
             ForEach(1..<10, id: \.self) { digit in
                 Button {
-                    if letters.count < 8 { typed.append("\(digit)") }
+                    if letters.count < 8 || failure != nil { typed.append("\(digit)") }
                 } label: {
                     Text("\(digit)")
                         .font(.title3)
