@@ -20,6 +20,8 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
     /// What arrived while the card was open.
     private var later: [UNNotificationRequest] = []
     private var closed = false
+    /// How much room the system's words and the first buttons leave.
+    private var room: CGFloat = 0
 
     func didReceive(_ notification: UNNotification) {
         // Called again for another notification of the session that arrives while the card is open. The
@@ -75,6 +77,7 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
         shown = notification.request.identifier
         whole = nil
         offered = false
+        measure(content)
         extensionContext?.notificationActions = PushCategories.start(content.categoryIdentifier)
         fromTheStart = content.categoryIdentifier == PushCategories.cardChange
         if let sealed = content.userInfo["kr"] as? String,
@@ -109,7 +112,7 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
             return
         }
         let card = Shown(id: UUID(), card: CardView(
-            whole: whole, waits: !fromTheStart, most: most,
+            whole: whole, waits: !fromTheStart, most: most, fits: room >= most,
             seen: { [weak self] in self?.offer() },
             tall: { [weak self] height in self?.fit(height) }))
         if let host {
@@ -132,8 +135,24 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
         self.host = host
     }
 
-    /// What leaves room for the system's words and the buttons.
-    private var most: CGFloat { ((view.window?.screen.bounds.height ?? 800) * 0.4).rounded() }
+    private var screen: CGFloat { view.window?.screen.bounds.height ?? 800 }
+
+    /// The most that the card takes: what is left, but enough to read in and not nearly all.
+    private var most: CGFloat { min(max(room, screen * 0.25), screen * 0.4).rounded(.down) }
+
+    /// What the system's words and buttons take, by the sizes of the system's own text. A little too much
+    /// rather than too little.
+    private func measure(_ content: UNNotificationContent) {
+        let font = UIFont.preferredFont(forTextStyle: .subheadline)
+        let words = (content.body as NSString).boundingRect(
+            with: CGSize(width: view.bounds.width - 104, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil).height
+        let above = words + 3 * font.lineHeight + 24
+        let buttons = CGFloat(PushCategories.start(content.categoryIdentifier).count)
+            * UIFontMetrics(forTextStyle: .body).scaledValue(for: 44) + 40
+        // The clock's line above and the edge below.
+        room = screen - 110 - above - buttons
+    }
 
     /// As tall as its words, as far as there is room. What is longer scrolls.
     private func fit(_ height: CGFloat) {

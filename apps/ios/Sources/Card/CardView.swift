@@ -12,6 +12,9 @@ struct CardView: View {
     /// The most that the card is given. While iOS opens it, it can be as large as the whole screen for a
     /// moment, and what fits in there nobody has seen.
     let most: CGFloat
+    /// The system's words, the card and the buttons are all on the screen at once. With large text they are
+    /// not: the system scrolls them, and the card can't know what of it shows. Then a tap at its end says so.
+    let fits: Bool
     /// The end has been on the screen.
     let seen: () -> Void
     /// How tall all of it is.
@@ -26,6 +29,14 @@ struct CardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s) {
                 words
+                if waits, !fits, !end, answers {
+                    Button(asks ? "Show the answers" : "Show Allow") { finish() }
+                        .font(Type.noteStrong)
+                        .foregroundStyle(.amberText)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Color.fillStrong, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
+                        .buttonStyle(.plain)
+                }
             }
             .padding(Space.m)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall($0) }
@@ -40,21 +51,28 @@ struct CardView: View {
         // The end stands there for a moment, and no finger moves it: another button makes the card jump
         // up, which under a finger would pull the end out of sight again.
         .task(id: atEnd && !moving) {
-            guard atEnd, !moving, !end else { return }
+            guard fits, atEnd, !moving, !end else { return }
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
-            end = true
-            seen()
+            finish()
         }
         .fadingEdges()
         .overlay(alignment: .bottom) {
-            if waits, !end, whole.allow || !whole.question.isEmpty {
-                more(whole.question.isEmpty ? "Scroll to the end to allow" : "Scroll to the end to answer")
+            if waits, !end, !atEnd, answers {
+                more(asks ? "Scroll to the end to answer" : "Scroll to the end to allow")
                     .transition(.opacity)
             }
         }
-        .animation(Motion.either(Motion.fade, reduce: reduceMotion), value: end)
+        .animation(Motion.either(Motion.fade, reduce: reduceMotion), value: end || atEnd)
         .background(Color.ground)
+    }
+
+    private var asks: Bool { !whole.question.isEmpty }
+    private var answers: Bool { whole.allow || asks }
+
+    private func finish() {
+        end = true
+        seen()
     }
 
     @ViewBuilder
