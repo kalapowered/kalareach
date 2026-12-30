@@ -106,8 +106,8 @@ pub fn past(aliases: &[Alias], name: &str, app: &str, shell: &Shell) -> String {
 }
 
 /// What the shell's start script printed, and the end of its history.
-pub fn read(shell: &Shell, printed: String, history: String) -> Vec<Alias> {
-    let defined = shell.aliases(printed, history);
+pub fn read(shell: &Shell, printed: String, history: String) -> Option<Vec<Alias>> {
+    let defined = shell.aliases(printed, history)?;
     let usable: Vec<_> = defined
         .into_iter()
         .filter(|alias| usable(&alias.name) && !alias.means.trim().is_empty())
@@ -125,7 +125,7 @@ pub fn read(shell: &Shell, printed: String, history: String) -> Vec<Alias> {
         .collect();
     all.sort_by(|a, b| b.uses.cmp(&a.uses).then_with(|| a.name.cmp(&b.name)));
     all.truncate(MOST);
-    all
+    Some(all)
 }
 
 /// The buttons at a shell prompt, the most used first. Those that start an agent or are used most
@@ -193,7 +193,8 @@ mod tests {
     use super::*;
 
     fn read(shell: &str, printed: &str, history: &str) -> Vec<Alias> {
-        super::read(&Shell::called(shell).unwrap(), printed.to_owned(), history.to_owned())
+        let shell = Shell::called(shell).unwrap();
+        super::read(&shell, printed.to_owned(), history.to_owned()).unwrap()
     }
 
     fn summary(aliases: &[Alias]) -> Vec<(&str, &str, u32, bool)> {

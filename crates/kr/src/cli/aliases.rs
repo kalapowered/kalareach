@@ -28,8 +28,9 @@ fn hand_over(args: &[String]) -> Option<()> {
     let mut printed = Vec::new();
     std::io::stdin().take(PRINTED).read_to_end(&mut printed).ok()?;
     let history = args.get(1).and_then(|file| end_of(file)).unwrap_or_default();
-    let aliases =
-        aliases::read(&Shell::reading(&shell), String::from_utf8_lossy(&printed).into(), history);
+    // Those from before stand if these can't be read.
+    let printed = String::from_utf8_lossy(&printed).into();
+    let aliases = aliases::read(&Shell::reading(&shell), printed, history)?;
     let mut main = Main::connect().ok()?;
     // A shell that was started inside the session's own says so.
     let inner = args.get(2).is_some_and(|word| word == "inner");

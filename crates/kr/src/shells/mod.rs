@@ -241,14 +241,15 @@ impl Shell {
         }
     }
 
-    /// The person's aliases, from what its start script printed and the end of its history.
-    pub fn aliases(&self, printed: String, history: String) -> Vec<Alias> {
+    /// The person's aliases, from what its start script printed and the end of its history. None:
+    /// they couldn't be read.
+    pub fn aliases(&self, printed: String, history: String) -> Option<Vec<Alias>> {
         if self.with_code().is_none() {
-            return Vec::new();
+            return Some(Vec::new());
         }
-        match self.ask(Call::Aliases { shell: self.kind.clone(), printed, history }) {
-            Some(Answer::Aliases { aliases }) => aliases,
-            _ => Vec::new(),
+        match self.ask(Call::Aliases { shell: self.kind.clone(), printed, history })? {
+            Answer::Aliases { aliases } => Some(aliases),
+            _ => None,
         }
     }
 

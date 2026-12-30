@@ -314,7 +314,10 @@ impl Shell {
     pub fn aliases(&mut self, cx: &Cx, from: &str, inner: bool, aliases: Vec<Alias>) {
         let from = shells::Shell::reading(from);
         if !inner {
-            cx.offer_aliases(aliases.clone());
+            // A new session is one with the person's own shell, and another one's mean nothing there.
+            if from == shells::Shell::login() {
+                cx.offer_aliases(aliases.clone());
+            }
         } else if Some(&from) == self.own.as_ref() {
             // It has read the same start files, so those of the outer one stand.
             return;
@@ -329,7 +332,9 @@ impl Shell {
     }
 
     pub fn at_shell(&mut self, inner: Option<shells::Shell>) -> bool {
-        let inner = inner.filter(|inner| Some(inner) != self.own.as_ref());
+        // Two versions of one shell can read a line differently.
+        let own = self.own.as_ref().map(shells::Shell::kind);
+        let inner = inner.filter(|inner| Some(inner.kind()) != own);
         let changed = inner != self.inner;
         self.inner = inner;
         changed
@@ -338,8 +343,8 @@ impl Shell {
     /// Those of the shell that a line would be typed into now.
     fn aliases_now(&self) -> &[Alias] {
         let list = match &self.inner {
-            Some(inner) => self.aliases.get(inner.id()),
-            None => self.own_aliases(),
+            Some(inner) if Some(inner) != self.own.as_ref() => self.aliases.get(inner.id()),
+            _ => self.own_aliases(),
         };
         list.map_or(&[], Vec::as_slice)
     }
