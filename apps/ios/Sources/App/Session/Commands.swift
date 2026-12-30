@@ -235,14 +235,17 @@ extension PaletteCommand {
     /// One of the person's own shell aliases.
     var isAlias: Bool { id.hasPrefix("alias/") }
 
-    /// One of the buttons of `kr` itself that stands for a key of the keyboard. A plugin's "up" may
-    /// start something, so it is no key.
+    /// It stands for a key of the keyboard and does no more than that key. An "up" that starts something
+    /// has another hint.
     var isKey: Bool {
-        let parts = id.split(separator: "/").map(String.init)
-        return parts.count == 2 && ["screen", "shell", "nano"].contains(parts[0])
-            && ["up", "down", "left", "right", "word-left", "word-right", "tab", "escape"]
-                .contains(parts[1])
+        let parts = id.split(separator: "/")
+        return parts.count == 2 && Self.keys[String(parts[1])] == hint
     }
+
+    private static let keys = [
+        "up": "↑", "down": "↓", "left": "←", "right": "→", "word-left": "^←", "word-right": "^→",
+        "tab": "⇥", "escape": "Esc",
+    ]
 
     /// The picture for one of the names the machine uses. No picture for a name we don't know.
     var symbol: String? {

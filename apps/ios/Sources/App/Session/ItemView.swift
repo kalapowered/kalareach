@@ -491,7 +491,7 @@ private struct ToolLine: View {
         case "edited", "edit", "wrote", "write", "created", "update", "updated": "pencil"
         case "searched", "search", "grep", "glob", "found", "look": "magnifyingglass"
         case "fetched", "fetch", "browsed": "globe"
-        case "ran", "run", "bash": "terminal"
+        case "ran", "run": "terminal"
         case "asked": "questionmark.circle"
         default: nil
         }
