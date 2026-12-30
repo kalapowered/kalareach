@@ -150,6 +150,9 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     /** For a test: a message that begins with "refuse" is under way until this is complete. */
     var refuses = CompletableDeferred(Unit)
 
+    /** For a test: a message waits for the connection before it is under way. */
+    var waits = false
+
     /** For a test: what the first computer asks from now on. */
     fun asks(asks: List<Ask>) = change("studio") { it.copy(asks = asks) }
 
@@ -346,12 +349,12 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
             return
         }
         val listeners = { conversations["$machine/$session"].orEmpty() }
-        val sending = Sending("s-${++made}", text, files, null, false)
+        val sending = Sending("s-${++made}", text, files, null, waits)
         later { for (l in listeners()) l.sending(listOf(sending)) }
         if (text.startsWith("refuse")) {
             val no = uniffi.kr_wire.Failure(Why.NOT_NOW, "Nothing was sent, because the shell still has the line before this one.")
             refuses.invokeOnCompletion {
-                later(500) { for (l in listeners()) l.sending(listOf(sending.copy(failed = no))) }
+                later(500) { for (l in listeners()) l.sending(listOf(sending.copy(failed = no, waiting = false))) }
             }
             return
         }

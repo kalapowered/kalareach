@@ -68,6 +68,7 @@ class RefusedTest {
             } finally {
                 it.onActivity {
                     core.refuses.complete(Unit)
+                    core.waits = false
                     core.asks(emptyList())
                     app.model(null).go(Go.Home)
                 }
@@ -102,7 +103,13 @@ class RefusedTest {
     }
 
     @Test
-    fun aMessageUnderWayWhenTheCardComesIsInViewOnceItIsRefused() = typing(emptyList()) { it, core ->
+    fun aMessageUnderWayWhenTheCardComesIsInViewOnceItIsRefused() = refusedAfterTheCard(waits = false)
+
+    @Test
+    fun aMessageThatWaitsWhenTheCardComesIsInViewOnceItIsRefused() = refusedAfterTheCard(waits = true)
+
+    private fun refusedAfterTheCard(waits: Boolean) = typing(emptyList()) { it, core ->
+        core.waits = waits
         core.refuses = CompletableDeferred()
         send("refuse this too")
         screen.waitUntilAtLeastOneExists(hasText("refuse this too"), 10_000)

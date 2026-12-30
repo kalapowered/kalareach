@@ -104,10 +104,8 @@ fun ConversationPane(
     val inCard = cards.firstOrNull()?.id
     // What failed or waits since a card is up: it stands under the card, for with the keyboard up there
     // is no room above it, and the words would be gone from the field without a trace. Also what was under
-    // way when the card came, and also once the next question has taken the card's place.
-    val before = remember(inCard != null) {
-        store.sending.filter { it.failed != null || it.waiting }.mapTo(HashSet()) { it.id }
-    }
+    // way or waited when the card came, and also once the next question has taken the card's place.
+    val before = remember(inCard != null) { store.sending.filter { it.failed != null }.mapTo(HashSet()) { it.id } }
     val past = store.sending.lastOrNull { it.id !in before && (it.failed != null || it.waiting) }.takeIf { inCard != null }
     val carded = cards.mapTo(HashSet()) { it.ask.id }
     val (rows, asks) = remember(store.items, carded, session.isAgent) { oneRowEach(store.items, carded, session.isAgent) }
