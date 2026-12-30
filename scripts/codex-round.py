@@ -590,6 +590,39 @@ def stop(r):
     assert time.time() - started < 10
 
 
+def held(r):
+    """What waited when the person stopped Codex stays with them: nothing sends it until they
+    say so, and then it goes once."""
+    before = len(r.items())
+    r.say("Run the command: sleep 60")
+    wait("the command", lambda: r.find("ran", lambda i: i["state"] == "running", before), 60)
+    for word in ("MANGO", "PAPAYA"):
+        r.say(f"Reply with exactly one word: {word}")
+
+    def both(held):
+        here = [
+            i for i in r.items()[before:]
+            if i["is"] == "said" and i.get("queued") and i.get("held", False) == held
+        ]
+        return here if len(here) == 2 else None
+
+    wait("both to wait", lambda: both(False), 20)
+    r.press("codex/stop")
+    mango, papaya = wait("both to be held", lambda: both(True), 20)
+    r.idle()
+    r.press("held/delete", papaya["id"])
+    r.press("held/send", mango["id"])
+    r.wrote("MANGO", before)
+    r.idle()
+    session = r.session()
+    again = r.main.call(
+        do="run", session=session["id"], front=session["front"],
+        command="held/send", value=mango["id"],
+    )
+    assert again["got"] == "no", again
+    assert not r.find("wrote", lambda i: "PAPAYA" in i["text"], before)
+
+
 def send_now(r):
     before = len(r.items())
     r.say("Run the command: sleep 45")
@@ -1308,7 +1341,7 @@ def gone(processes):
 
 STEPS = [
     talk, phone_allows, quoted_command, phone_denies, desk_allows, desk_denies, question, question_in_passing, plan, queue, stop,
-    send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
+    held, send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     mid_menus,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
     made_files, phone_quits, own_reviewer, tool_approval, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, script,
