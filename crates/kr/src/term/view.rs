@@ -456,6 +456,15 @@ impl View {
         self.each_row(draw::styled)
     }
 
+    /// The rows on the screen whose line goes on in the next one.
+    pub fn wraps(&self) -> Vec<u32> {
+        let grid = self.emulator.term.grid();
+        (0..self.size.rows)
+            .filter(|&line| draw::wrapped(draw::row(grid, line.into())))
+            .map(u32::from)
+            .collect()
+    }
+
     /// The rows on the screen as plain text.
     pub fn text_rows(&self) -> Vec<String> {
         self.each_row(draw::plain)

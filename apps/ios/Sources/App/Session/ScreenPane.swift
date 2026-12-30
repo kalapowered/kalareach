@@ -41,8 +41,9 @@ struct ScreenPane: View {
             ScrollView([.vertical, .horizontal]) {
                 ZStack(alignment: .topLeading) {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(screen.rows.enumerated()), id: \.offset) { _, row in
-                            line(row)
+                        let found = links
+                        ForEach(Array(screen.rows.enumerated()), id: \.offset) { index, row in
+                            line(row, links: found[index])
                                 .font(Font(font))
                                 .lineLimit(1)
                                 .fixedSize()
@@ -119,15 +120,19 @@ struct ScreenPane: View {
         .background(Color.tty)
     }
 
+    /// The web addresses of each row. A tap in a file being edited puts the cursor there instead.
+    private var links: [[(range: Range<Int>, url: URL)]] {
+        let rows = screen.rows.map { Ansi.plain($0) }
+        return editing
+            ? rows.map { _ in [] } : Links.addresses(inRows: rows, wraps: Set(screen.wraps.map { Int($0) }))
+    }
+
     /// A row of the screen, its web addresses underlined.
-    private func line(_ row: String) -> some View {
+    private func line(_ row: String, links found: [(range: Range<Int>, url: URL)]) -> some View {
         var text = Ansi.attributed(row.isEmpty ? " " : row)
-        let plain = String(text.characters)
-        let found = editing ? [] : Links.addresses(in: plain)
         for (range, _) in found {
-            let start = text.characters.index(
-                text.startIndex, offsetBy: plain.distance(from: plain.startIndex, to: range.lowerBound))
-            let end = text.characters.index(start, offsetBy: plain.distance(from: range.lowerBound, to: range.upperBound))
+            let start = text.characters.index(text.startIndex, offsetBy: range.lowerBound)
+            let end = text.characters.index(start, offsetBy: range.count)
             text[start..<end].underlineStyle = .single
         }
         return Text(text).accessibilityActions {
@@ -143,8 +148,8 @@ struct ScreenPane: View {
         guard !editing, screen.rows.indices.contains(row) else { return nil }
         let line = Ansi.plain(screen.rows[row])
         // Measured as drawn: a wide character takes more than a column.
-        func x(_ end: String.Index) -> CGFloat { (String(line[..<end]) as NSString).size(withAttributes: [.font: font]).width }
-        return Links.addresses(in: line).first { (x($0.range.lowerBound)...x($0.range.upperBound)).contains(point.x) }?.url
+        func x(_ end: Int) -> CGFloat { (String(line.prefix(end)) as NSString).size(withAttributes: [.font: font]).width }
+        return links[row].first { (x($0.range.lowerBound)...x($0.range.upperBound)).contains(point.x) }?.url
     }
 
     private func spot(_ point: CGPoint, cell: CGSize) -> Spot? {

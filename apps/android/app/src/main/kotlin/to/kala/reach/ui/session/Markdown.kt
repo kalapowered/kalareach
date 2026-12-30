@@ -202,6 +202,31 @@ fun addresses(line: String): List<Pair<IntRange, String>> = ADDRESS.findAll(line
     (it.range.first until it.range.first + shown.length) to url(shown)
 }.toList()
 
+/**
+ * The web addresses of a screen row by row. A row whose line goes on is read with the next ones, so
+ * that an address opens whole.
+ */
+fun addresses(rows: List<String>, wraps: Set<Int>): List<List<Pair<IntRange, String>>> {
+    val found = List(rows.size) { mutableListOf<Pair<IntRange, String>>() }
+    var first = 0
+    while (first < rows.size) {
+        var last = first
+        while (last in wraps && last + 1 < rows.size) last++
+        for ((at, url) in addresses(rows.subList(first, last + 1).joinToString(""))) {
+            var start = 0
+            for (row in first..last) {
+                val end = start + rows[row].length
+                if (at.first < end && at.last >= start) {
+                    found[row] += (maxOf(at.first - start, 0) until minOf(at.last + 1, end) - start) to url
+                }
+                start = end
+            }
+        }
+        first = last + 1
+    }
+    return found
+}
+
 private fun AnnotatedString.Builder.linked(shown: String, link: TextLinkStyles, onLink: (String) -> Unit) {
     val url = url(shown)
     withLink(LinkAnnotation.Clickable(url, link) { onLink(url) }) { append(shown) }

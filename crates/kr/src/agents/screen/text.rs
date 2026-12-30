@@ -18,7 +18,8 @@ pub fn of(view: &View) -> ScreenText {
     let mut rows = view.rows();
     let used = (0..rows.len()).rev().find(|&row| view.row_end(row as u16) > 0).unwrap_or(0);
     rows.truncate(used.max(usize::from(row)) + 1);
-    ScreenText { title: String::new(), rows, cursor, status: String::new() }
+    let wraps = goes_on(view, rows.len());
+    ScreenText { title: String::new(), rows, cursor, status: String::new(), wraps }
 }
 
 /// A pager talks on its last line. That goes under the page, and the page, which has no cursor to
@@ -29,6 +30,7 @@ pub fn paged(view: &View) -> ScreenText {
     let row = usize::from(view.cursor().0);
     if row + 1 == screen.rows.len() {
         screen.rows.pop();
+        screen.wraps = goes_on(view, screen.rows.len());
         let line = view.text_rows().swap_remove(row);
         // A lone colon only says that less waits.
         if line.trim() != ":" {
@@ -36,6 +38,11 @@ pub fn paged(view: &View) -> ScreenText {
         }
     }
     screen
+}
+
+/// The rows among the first `shown` whose line goes on in another of them.
+fn goes_on(view: &View, shown: usize) -> Vec<u32> {
+    view.wraps().into_iter().filter(|&row| (row as usize) + 1 < shown).collect()
 }
 
 /// Sends screens, and always the last one. Once it is dropped, nothing more goes out.

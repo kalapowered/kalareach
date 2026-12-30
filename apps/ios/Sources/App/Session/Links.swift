@@ -48,6 +48,30 @@ enum Links {
         }
     }
 
+    /// The web addresses of a screen row by row: where each is, counted in characters of that row, and
+    /// what it opens. A row whose line goes on is read with the next ones, so that an address opens whole.
+    static func addresses(inRows rows: [String], wraps: Set<Int>) -> [[(range: Range<Int>, url: URL)]] {
+        var found = [[(range: Range<Int>, url: URL)]](repeating: [], count: rows.count)
+        var first = 0
+        while first < rows.count {
+            var last = first
+            while wraps.contains(last), last + 1 < rows.count { last += 1 }
+            let line = rows[first...last].joined()
+            for (range, url) in addresses(in: line) {
+                let from = line.distance(from: line.startIndex, to: range.lowerBound)
+                let to = from + line.distance(from: range.lowerBound, to: range.upperBound)
+                var start = 0
+                for row in first...last {
+                    let end = start + rows[row].count
+                    if from < end, to > start { found[row].append((max(from - start, 0)..<(min(to, end) - start), url)) }
+                    start = end
+                }
+            }
+            first = last + 1
+        }
+        return found
+    }
+
     /// Makes those addresses in agent text tappable, also in code within a line. Code blocks stay as
     /// they are.
     static func link(_ text: inout AttributedString) {

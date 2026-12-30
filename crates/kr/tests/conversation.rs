@@ -562,6 +562,23 @@ async fn a_phone_follows_a_real_shell() {
     shell.button("screen/quit", None).await;
     shell.back().await;
 
+    // A row that goes on in the next says so, and a word that ends the pager counts as sent.
+    let address = format!("http://localhost:1234/{}end", "a".repeat(200));
+    std::fs::write(work.join("far"), format!("{address}\n")).unwrap();
+    shell.start_program("less far").await;
+    let screen = shell.shows("end").await;
+    let joined: String =
+        screen.rows.iter().enumerate().fold(String::new(), |mut all, (row, text)| {
+            all.push_str(&plain(text));
+            if !screen.wraps.contains(&(row as u32)) {
+                all.push('\n');
+            }
+            all
+        });
+    assert!(joined.contains(&address), "{screen:?}");
+    shell.say("q", Vec::new());
+    shell.back().await;
+
     // Progress bars end as their last line.
     let done = shell.run("printf '10%%\\r50%%\\r100%%\\n'").await;
     assert_eq!(done.output.trim(), "100%");

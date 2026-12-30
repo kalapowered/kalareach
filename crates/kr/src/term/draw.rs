@@ -195,7 +195,9 @@ pub fn glyph(out: &mut String, cell: &Cell) {
 pub fn styled(row: &[Cell]) -> String {
     let mut out = String::new();
     let mut pen = Pen::default();
-    cells(&mut out, row, used(row, false), &mut pen, false);
+    // A row that goes on keeps its blanks, so that its words don't run into the next row's.
+    let end = if wrapped(row) { row.len() } else { used(row, false) };
+    cells(&mut out, row, end, &mut pen, false);
     pen.end(&mut out, false);
     out
 }

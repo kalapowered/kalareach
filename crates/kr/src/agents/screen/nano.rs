@@ -99,7 +99,8 @@ pub fn read(view: &View) -> Option<Read> {
     rows.truncate(used.max(cursor.map_or(0, |cursor| cursor.row as usize + 1)));
     // The file's own name: a path, as of a file sent from a phone, is too long for a title.
     let file = name.rsplit('/').find(|part| !part.is_empty()).unwrap_or_default();
-    let screen = ScreenText { title: file.to_owned(), rows, cursor, status };
+    // nano marks its own long lines, and none of its rows runs on.
+    let screen = ScreenText { title: file.to_owned(), rows, cursor, status, wraps: Vec::new() };
     let menu = !old;
     let state = State { pico, menu, prompt, named: !name.is_empty(), modified };
     Some(Read { screen, state, top: top as u16 })
@@ -121,7 +122,8 @@ fn help_of(view: &View, plain: &[String]) -> Option<Read> {
     let mut rows = view.rows();
     rows.truncate(last + 1);
     rows.drain(..first);
-    let screen = ScreenText { title: "Help".into(), rows, cursor: None, status: String::new() };
+    let title = "Help".into();
+    let screen = ScreenText { title, rows, cursor: None, status: String::new(), wraps: Vec::new() };
     let state = State { pico, menu: false, prompt: Prompt::Help, named: false, modified: false };
     Some(Read { screen, state, top: first as u16 })
 }

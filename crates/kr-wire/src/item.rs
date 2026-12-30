@@ -173,6 +173,8 @@ pub struct ScreenText {
     pub cursor: Option<Spot>,
     /// A message or a prompt from the program: "Save modified buffer?".
     pub status: String,
+    /// The rows, counted in `rows`, whose line goes on in the next one.
+    pub wraps: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

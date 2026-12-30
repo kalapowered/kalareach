@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -312,6 +313,11 @@ private fun Rows(
             }
             .padding(vertical = Space.xs),
     ) {
+        // A tap in a file being edited puts the cursor there instead.
+        val found = remember(screen.rows, screen.wraps, editing) {
+            val plain = screen.rows.map { ansi(it, false, Color.Black, Color.White).text }
+            if (editing) plain.map { emptyList() } else addresses(plain, screen.wraps.map { it.toInt() }.toSet())
+        }
         screen.rows.take(last + 1).forEachIndexed { row, raw ->
             val cursor = screen.cursor?.takeIf { it.row.toInt() == row }
             val place = Modifier.onPlaced { if (cursor != null) cursorTop = it.positionInParent().y.toInt() }
@@ -321,7 +327,7 @@ private fun Rows(
                     color = p.inkSecond, textAlign = TextAlign.End,
                 )
                 val styled = ansi(raw, p.dark, p.ink, p.ground)
-                val links = remember(styled.text, editing) { if (editing) emptyList() else addresses(styled.text) }
+                val links = found[row]
                 lines.links[row] = links
                 val open = stringResource(R.string.open)
                 val text = buildAnnotatedString {

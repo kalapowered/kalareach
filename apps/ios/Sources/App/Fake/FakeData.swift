@@ -458,7 +458,7 @@ enum FakeData {
             "- check the install line on a clean machine", "- \u{1B}[1mtell support\u{1B}[0m before it goes out",
             "", "Friday, not before.", "", "",
         ],
-        cursor: Spot(row: 7, col: 19), status: "[ Read 10 lines ]")
+        cursor: Spot(row: 7, col: 19), status: "[ Read 10 lines ]", wraps: [])
 
     /// A terminal's picture of the demo, with colours.
     static let terminal = """
