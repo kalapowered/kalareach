@@ -20,10 +20,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import to.kala.reach.R
 import to.kala.reach.push.Notifications
@@ -147,7 +147,7 @@ class AppModel(
         private set
 
     private val going = Channel<Go>(Channel.BUFFERED)
-    val gone = going.receiveAsFlow()
+    val gone: ReceiveChannel<Go> = going
     fun go(to: Go) {
         going.trySend(to)
     }

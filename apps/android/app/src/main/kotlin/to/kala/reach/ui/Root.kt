@@ -31,6 +31,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -48,6 +50,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.createGraph
 import androidx.navigation.navArgument
 import to.kala.reach.R
 import to.kala.reach.design.KalaButton
@@ -99,19 +102,7 @@ fun Root(model: AppModel) {
         val dark = kala.dark
         LaunchedEffect(dark) { model.core.appearance(dark) }
 
-        LaunchedEffect(nav) {
-            model.gone.collect { go ->
-                val open = nav.currentBackStackEntry?.takeIf { it.destination.route == SESSION }
-                    ?.let { SessionRef(it.arg("machine"), it.arg("session")) }
-                // A tap on a notification of the session that is open: a new page of it would blink.
-                if (go is Go.Open && go.ref == open) {
-                    model.wantEnd = open
-                    model.look(open)
-                } else {
-                    follow(nav, go)
-                }
-            }
-        }
+        LaunchedEffect(nav) { for (go in model.gone) follow(model, nav, go) }
         // The offer of notifications, again, if the app ended before the person answered it.
         val home = entry?.destination?.route == "home"
         LaunchedEffect(home, model.hasMachines) {
@@ -172,47 +163,64 @@ private fun Screens(model: AppModel, nav: NavHostController, wide: Boolean) {
     val away: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition =
         { if (reduced) fadeOut(fade) else slideOutHorizontally(slide) { it } }
 
+    val viewModels = checkNotNull(LocalViewModelStoreOwner.current).viewModelStore
+    val graph = remember(nav) {
+        nav.createGraph("home") {
+            composable("home") { if (beside) Nothing() else HomeScreen(model) }
+            composable("machine/{machine}") { MachineScreen(model, it.arg("machine")) }
+            composable(SESSION) { SessionScreen(model, SessionRef(it.arg("machine"), it.arg("session"))) }
+            composable(
+                "pair?scan={scan}&link={link}",
+                arguments = listOf(
+                    navArgument("scan") { type = NavType.BoolType; defaultValue = true },
+                    navArgument("link") { type = NavType.StringType; nullable = true; defaultValue = null },
+                ),
+            ) {
+                PairScreen(model, it.arguments?.getBoolean("scan") ?: true, it.arguments?.getString("link"))
+            }
+            composable(
+                "web/{machine}/{port}?path={path}",
+                arguments = listOf(navArgument("path") { type = NavType.StringType; defaultValue = "" }),
+            ) {
+                WebAppScreen(model, it.arg("machine"), it.arg("port").toIntOrNull() ?: 0, it.arg("path"))
+            }
+            composable(
+                "file?machine={machine}&path={path}&name={name}&mime={mime}",
+            ) {
+                FileScreen(model, it.arg("machine"), it.arg("path"), it.arg("name"), it.arg("mime"))
+            }
+            composable("licences") { LicencesScreen(model) }
+            composable("account") { AccountScreen(model) }
+        }.also {
+            // What the app was opened for is the first page to be drawn, not the one after Machines.
+            nav.setViewModelStore(viewModels)
+            nav.graph = it
+            while (true) follow(model, nav, model.gone.tryReceive().getOrNull() ?: break)
+        }
+    }
     NavHost(
         nav,
-        startDestination = "home",
+        graph,
         modifier = Modifier.fillMaxSize().background(kala.ground),
         enterTransition = forward,
         exitTransition = under,
         popEnterTransition = uncovered,
         popExitTransition = away,
-    ) {
-        composable("home") { if (beside) Nothing() else HomeScreen(model) }
-        composable("machine/{machine}") { MachineScreen(model, it.arg("machine")) }
-        composable(SESSION) { SessionScreen(model, SessionRef(it.arg("machine"), it.arg("session"))) }
-        composable(
-            "pair?scan={scan}&link={link}",
-            arguments = listOf(
-                navArgument("scan") { type = NavType.BoolType; defaultValue = true },
-                navArgument("link") { type = NavType.StringType; nullable = true; defaultValue = null },
-            ),
-        ) {
-            PairScreen(model, it.arguments?.getBoolean("scan") ?: true, it.arguments?.getString("link"))
-        }
-        composable(
-            "web/{machine}/{port}?path={path}",
-            arguments = listOf(navArgument("path") { type = NavType.StringType; defaultValue = "" }),
-        ) {
-            WebAppScreen(model, it.arg("machine"), it.arg("port").toIntOrNull() ?: 0, it.arg("path"))
-        }
-        composable(
-            "file?machine={machine}&path={path}&name={name}&mime={mime}",
-        ) {
-            FileScreen(model, it.arg("machine"), it.arg("path"), it.arg("name"), it.arg("mime"))
-        }
-        composable("licences") { LicencesScreen(model) }
-        composable("account") { AccountScreen(model) }
-    }
+    )
 }
 
-private fun follow(nav: NavHostController, go: Go) {
+private fun follow(model: AppModel, nav: NavHostController, go: Go) {
     val current = nav.currentBackStackEntry?.destination?.route
     when (go) {
         is Go.Open -> {
+            val open = nav.currentBackStackEntry?.takeIf { current == SESSION }
+                ?.let { SessionRef(it.arg("machine"), it.arg("session")) }
+            // A tap on a notification of the session that is open: a new page of it would blink.
+            if (go.ref == open) {
+                model.wantEnd = open
+                model.look(open)
+                return
+            }
             val route = "session/${enc(go.ref.machine)}/${enc(go.ref.session)}"
             // Moving from one session to another keeps the way back as it was.
             nav.navigate(route) {
