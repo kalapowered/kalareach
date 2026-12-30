@@ -9,7 +9,7 @@
 __kr_marks=1 __kr_installed= __kr_ran=0 __kr_waiting= __kr_saved= __kr_point=0 __kr_pwd=
 __kr_number= __kr_line= __kr_history=
 __kr_c=('' '')
-__kr_new= __kr_booted= __kr_hooked= __kr_fixed=
+__kr_new= __kr_booted= __kr_hooked= __kr_fixed= __kr_more=0 __kr_later=
 __kr_kept=()
 ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) && __kr_new=1
 
@@ -124,11 +124,17 @@ __kr_last() {
     *'133;B'*) ;;
     *) PS1="${PS1-}"'\[\033]133;B;aid='"$KR_SESSION"';aside=1\007\]' ;;
   esac
+  # And what bash shows where a line goes on, which says so to __kr_empty.
+  __kr_more=0 __kr_later=
+  case ${PS2-} in
+    *__kr_more*) ;;
+    *) ! shopt -q promptvars || PS2='${__kr_c[__kr_more=1]}'"${PS2-}" ;;
+  esac
   __kr_read_history
   __kr_history=$__kr_number
   # The terminal answers this with a key that brings back the line that was put aside.
   if [[ -n $__kr_saved ]]; then
-    [[ -n $__kr_new ]] || { __kr_saved= && bind -m emacs '"\e[0n": "\C-y\C-h\C-x\C-]"'; }
+    [[ -n $__kr_new ]] || { __kr_saved= && bind -m emacs '"\e[0n": "\e[57994u\e[57993u\C-x\C-]"'; }
     printf '\033[5n'
   fi
   __kr_waiting=1
@@ -147,19 +153,24 @@ __kr_path() {
 # Puts the half-typed line aside until the next prompt, for a command that comes from the phone. kr
 # types that only once this has said that nothing else stands there.
 __kr_aside() {
-  if [[ -n $READLINE_LINE ]]; then
+  if ((!__kr_more)) && [[ -n $READLINE_LINE ]]; then
     __kr_saved=$READLINE_LINE __kr_point=$READLINE_POINT
     READLINE_LINE= READLINE_POINT=0
+  elif [[ -n $__kr_saved ]]; then
+    # The terminal's answer may still be on its way, and would put that line in front of the phone's.
+    __kr_later=1
   fi
   __kr_empty
 }
 
+# Not where a line goes on: its start can't be put aside.
 __kr_empty() {
+  ((!__kr_more)) || return 0
   printf '\033]133;S;aid=%s\007' "$KR_SESSION"
 }
 
 __kr_back() {
-  [[ -n $__kr_saved ]] || return 0
+  [[ -n $__kr_saved && -z $__kr_later ]] || return 0
   READLINE_LINE=$__kr_saved$READLINE_LINE READLINE_POINT=$__kr_point __kr_saved=
 }
 
@@ -184,26 +195,33 @@ __kr_bind() {
     # What comes behind it is typed letter by letter, so vi keys must not be left where letters are
     # commands. And with the usual keys, a lone Esc still waits for the key after it.
     bind -m emacs '"\e\e[57999u": "\e[57998u"'
-    bind -m vi-command '"\e[57999u": "i\e[57998u"'
+    bind -m vi-command '"\e[57999u": "\e[57997u\e[57998u"'
+    bind -m vi-command '"\e[57997u": vi-insertion-mode'
     # Behind a vi command that waits for a movement, which takes the Esc.
-    bind -m vi-command '"[57999u": "i\e[57998u"'
+    bind -m vi-command '"[57999u": "\e[57997u\e[57998u"'
   else
     # bash 3.2 can't change the line from a function: it goes through the kill ring, with a letter
-    # behind it so that an empty line kills something too. It runs functions only for keys of two
-    # characters. In vi mode the line is only cleared: Ctrl-Y brings it back.
+    # behind it so that an empty line kills something too. In vi mode the line is only cleared:
+    # Ctrl-Y brings it back. The keys in between are ours, as the person's may do something else.
+    # With vi keys they must not begin with Esc, which counts as pressed alone there.
+    bind -m emacs '"\e[57996u": end-of-line'
+    bind -m emacs '"\e[57995u": kill-whole-line'
+    bind -m emacs '"\e[57994u": yank'
+    bind -m emacs '"\e[57993u": backward-delete-char'
+    bind -m vi-insert '"\C-x\C-_": kill-whole-line'
+    bind -m vi-command '"\C-x\C-_": kill-whole-line'
+    bind -m vi-command '"\C-x\C-o": vi-insertion-mode'
+    # It runs functions only for keys of two characters, and the same one in every map.
     bind -m emacs -x '"\C-x\C-^": __kr_flag'
-    # A key of its own: what a key runs is the same in every map.
     bind -m vi-insert -x '"\C-x\C-b": __kr_empty'
     bind -x '"\C-x\C-]": __kr_unbind'
-    bind -m emacs '"\e[57999u": "\C-e#\C-u\C-x\C-^"'
+    bind -m emacs '"\e[57999u": "\e[57996u#\e[57995u\C-x\C-^"'
     bind -m vi-insert '"\e[57999u": "\C-x\C-_\C-x\C-b"'
-    bind -m vi-insert '"\C-x\C-_": kill-whole-line'
-    # Not "D", which takes the letter after it here for where to delete to.
-    bind -m vi-command '"\e[57999u": "0d$i\C-x\C-b"'
+    bind -m vi-command '"\e[57999u": "\C-x\C-_\C-x\C-o\C-x\C-b"'
     # The same behind a lone Esc, which still waits for the key after it.
-    bind -m emacs '"\e\e[57999u": "\C-e#\C-u\C-x\C-^"'
-    bind -m vi-command '"\e\e[57999u": "0d$i\C-x\C-b"'
-    bind -m vi-command '"[57999u": "0d$i\C-x\C-b"'
+    bind -m emacs '"\e\e[57999u": "\e[57996u#\e[57995u\C-x\C-^"'
+    bind -m vi-command '"\e\e[57999u": "\C-x\C-_\C-x\C-o\C-x\C-b"'
+    bind -m vi-command '"[57999u": "\C-x\C-_\C-x\C-o\C-x\C-b"'
   fi
 } 2>/dev/null
 

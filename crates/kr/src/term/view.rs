@@ -72,7 +72,8 @@ pub struct View {
     /// Reading a snapshot of its own.
     restoring: bool,
     /// Where the cursor stood at the end of the prompt that is on the screen: its row, from the top
-    /// of the scrollback, how many cells of its line are before it, and what they show.
+    /// of the scrollback, how many cells of its line are before it, and what that line and all
+    /// below it showed.
     pub prompt_end: Option<(usize, usize, String)>,
 }
 
@@ -231,24 +232,25 @@ impl View {
         marked
     }
 
-    /// The cursor's row, how many cells of its line are before it, and what they show.
-    fn before_cursor(&self) -> (usize, usize, String) {
+    /// The cursor's row, how many cells of its line are before it, and what that line and all below
+    /// it show.
+    fn around_cursor(&self) -> (usize, usize, String) {
         let grid = self.emulator.term.grid();
         let at = grid.cursor.point;
         let first = draw::first(grid, at.line.0);
         let cells = (at.line.0 - first) as usize * self.cols() + at.column.0;
-        let rows = (first..=at.line.0).flat_map(|row| draw::row(grid, row));
+        let rows = (first..grid.screen_lines() as i32).flat_map(|row| draw::row(grid, row));
         let row = grid.history_size() as i32 + at.line.0;
-        (row as usize, cells, text(rows.take(cells)))
+        (row as usize, cells, text(rows))
     }
 
     /// Whether the cursor stands right behind the prompt, so that nothing is typed or shown there.
     pub fn at_prompt(&self) -> bool {
-        self.prompt_end.as_ref().is_some_and(|(row, cells, before)| {
-            let now = self.before_cursor();
+        self.prompt_end.as_ref().is_some_and(|(row, cells, shown)| {
+            let now = self.around_cursor();
             // A change of size may move the row of a prompt at rest, so that only counts where
             // the line says nothing, as behind a prompt that ends with a new line.
-            (cells, before) == (&now.1, &now.2) && (*row == now.0 || !before.is_empty())
+            (cells, shown) == (&now.1, &now.2) && (*row == now.0 || !shown.is_empty())
         })
     }
 
@@ -287,7 +289,11 @@ impl View {
                             self.prompt_end = None;
                         }
                         Mark::Ready { .. } => {
-                            self.prompt_end = (!shell.typed).then(|| self.before_cursor());
+                            let (row, cells, shown) = self.around_cursor();
+                            // Without a new prompt, bash draws the same one again, also in front of
+                            // what is typed there.
+                            let shown = self.prompt_end.take().map_or(shown, |first| first.2);
+                            self.prompt_end = (!shell.typed).then_some((row, cells, shown));
                             // cmd says nothing of its commands, so it is not followed as a shell
                             // that does.
                             if shell.silent {

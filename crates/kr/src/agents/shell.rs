@@ -404,7 +404,10 @@ impl Shell {
 
     /// Somebody else types at the prompt now, and what stands there is theirs.
     pub fn taken_over(&mut self) {
-        self.unrun = None;
+        if self.unrun.take().is_some() {
+            // The shell reads on, and needn't draw a new prompt.
+            self.ready = true;
+        }
         self.not_typed(typing::TYPED);
     }
 
@@ -568,14 +571,28 @@ impl Shell {
         if unnamed(text, files) {
             return answer(cx, done, agents::no(Why::Unsupported, NAME_THE_FILE));
         }
-        if self.between && self.marked {
-            return self.say_later(cx, None, text, files, done);
+        let of = Of::Phone(done);
+        self.say_line(cx, Typing { text: text.to_owned(), files: files.to_vec(), of }).await;
+    }
+
+    /// Types it at the prompt, or has it wait for the next one.
+    async fn say_line(&mut self, cx: &Cx, line: Typing) {
+        if self.run.is_some() || !self.marked {
+            return self.type_line(cx, line, b"").await;
         }
-        let line = Typing { text: text.to_owned(), files: files.to_vec(), of: Of::Phone(done) };
-        if self.run.is_none() && self.marked {
-            self.type_at_prompt(cx, line).await;
-        } else {
-            self.type_lines(cx, vec![line], b"").await;
+        let early = match &self.unrun {
+            // The shell still has the line before this one, which this isn't the rest of. Where
+            // something was put aside, it comes back in between.
+            Some(before) => !before.more,
+            // It draws the prompt. One that an earlier version set up may not have told of that:
+            // see `asides`.
+            None => self.between || self.asides && !self.ready,
+        };
+        match line {
+            Typing { text, files, of: Of::Phone(done) } if early => {
+                self.say_later(cx, None, &text, &files, done);
+            }
+            line => self.type_at_prompt(cx, line).await,
         }
     }
 
@@ -584,11 +601,13 @@ impl Shell {
         if self.run.is_some() {
             return answer(cx, done, agents::no(Why::NotNow, "A command is still running."));
         }
-        // A button's command is a line of its own.
         if self.stuck() {
             return answer(cx, done, agents::no(Why::NotNow, STUCK));
         }
-        self.unrun = None;
+        // A button's command is a line of its own, and no rest of one that goes on.
+        if self.unrun.take_if(|line| line.more).is_some() {
+            self.ready = true;
+        }
         self.say(cx, line, &[], done).await;
     }
 

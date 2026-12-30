@@ -3,7 +3,7 @@
 # shell is in (OSC 7), so that the phone can follow. Nothing that you see changes.
 
 (( ${+__kr_marks} )) && return 0
-typeset -g __kr_marks=1 __kr_ran=0 __kr_pwd= __kr_esc_was= __kr_spelt=
+typeset -g __kr_marks=1 __kr_ran=0 __kr_pwd= __kr_esc_was= __kr_going= __kr_spelt=
 # A shell started inside this one finds it set, and hands nothing over as the session's own.
 [[ ${KR_SHELL-} == $KR_SESSION:* ]] || export KR_SHELL=$KR_SESSION:$$
 typeset -ga __kr_kept=()
@@ -83,6 +83,7 @@ __kr_line_ready() {
   # zsh has drawn by now what stands there already, such as a line that was put aside.
   local typed=$PREBUFFER$BUFFER
   print -n "\e]133;B;aid=$KR_SESSION;aside=1${typed:+;typed=1}\a" >$TTY
+  [[ -z $__kr_going ]] || __kr_gone
 }
 
 # kr's own claude and codex come first, so that they are connected however they are started.
@@ -94,12 +95,23 @@ __kr_path() {
 }
 
 # Puts the half-typed line aside until the next prompt, for a command that comes from the phone. That
-# one is typed letter by letter, so vi keys must not be left where letters are commands. And zsh asks
-# nothing about its spelling: the next line from the phone would be the answer. kr types the line only
-# once this has said that nothing else stands there.
+# one is typed letter by letter, so vi keys must not be left where letters are commands. kr types it
+# only once this has said that nothing else stands there.
 __kr_aside() {
   zle -K main
-  [[ -z $PREBUFFER$BUFFER ]] || zle push-input
+  typeset -g __kr_going=1
+  if [[ -n $PREBUFFER$BUFFER ]]; then
+    # zsh crashes on this with lines selected, and a number typed before it would count.
+    REGION_ACTIVE=0
+    # Where a line goes on, this ends here, and the line is aside at the prompt that zsh draws then.
+    zle .push-input -n 1 || { __kr_going=; return 1 }
+  fi
+  __kr_gone
+}
+
+# zsh asks nothing about the spelling of the phone's line: the next one would be the answer.
+__kr_gone() {
+  typeset -g __kr_going=
   if [[ -z $__kr_spelt && ( -o correct || -o correct_all ) ]]; then
     typeset -g __kr_spelt=1 __kr_words=${CORRECT_IGNORE-} __kr_files=${CORRECT_IGNORE_FILE-}
     typeset -g CORRECT_IGNORE='*' CORRECT_IGNORE_FILE='*'
@@ -139,6 +151,8 @@ __kr_first_prompt() {
   add-zsh-hook -d precmd __kr_first_prompt
   add-zsh-hook precmd __kr_precmd
   add-zsh-hook preexec __kr_preexec
+  # zsh loads this by itself only once a key is bound, which add-zle-hook-widget doesn't do.
+  zmodload zsh/zle
   autoload -Uz add-zle-hook-widget && add-zle-hook-widget line-init __kr_line_ready
   zle -N __kr_aside
   zle -N __kr_esc_esc

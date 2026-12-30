@@ -124,6 +124,8 @@ function global:__kr_hook {
             $global:__kr.Cursor = $cursor
             [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
         }
+        # One that hasn't come back yet waits for the prompt after this.
+        $global:__kr.Back = $false
         # What comes behind it is typed letter by letter, so vi keys must not be left where letters
         # are commands.
         if ((Get-PSReadLineOption).EditMode -eq 'Vi') {

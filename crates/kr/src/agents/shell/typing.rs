@@ -42,38 +42,40 @@ pub(super) struct Typing {
     pub of: Of,
 }
 
-/// Lines that wait for the shell's word that nothing else stands at its prompt.
+/// A line that waits for the shell's word that nothing else stands at its prompt.
 pub(super) struct Asking {
     cx: Cx,
-    lines: Vec<Typing>,
+    line: Typing,
+    /// What the person has sent since.
+    behind: Vec<Typing>,
     since: Instant,
     twice: bool,
-    /// The shell's word, or why the lines don't go to it any more.
+    /// The shell's word, or why the line doesn't go to it any more.
     said: Option<Got>,
 }
 
 impl Shell {
-    /// Types a line at the prompt, or behind the lines that are about to be typed there.
+    /// Types a line at the prompt, or behind the one that is about to be typed there.
     pub(super) async fn type_at_prompt(&mut self, cx: &Cx, line: Typing) {
         if let Some(asking) = &mut self.asking {
-            asking.lines.push(line);
+            asking.behind.push(line);
             return;
         }
         // What is said after a line that waits for more is the rest of it.
         if self.unrun.is_some() {
-            return self.type_lines(cx, vec![line], b"").await;
+            return self.type_line(cx, line, b"").await;
         }
         let key = set_aside(&self.reads());
         // A program that the shell runs to pick something has no such key. And a shell that an
         // earlier version set up doesn't answer it: remove `asides` once none of those is open.
         let shell = |pid| system::program(pid).is_some_and(|it| system::is_shell(&it.name));
         if !self.asides || !cx.program().is_none_or(shell) {
-            return self.type_lines(cx, vec![line], &key).await;
+            return self.type_line(cx, line, &key).await;
         }
         let since = Instant::now();
         let refused = Some(agents::type_in(cx, &key).await).filter(|got| *got != Got::Done);
-        let (cx, lines) = (cx.clone(), vec![line]);
-        self.asking = Some(Asking { cx, lines, since, twice: false, said: refused });
+        let (cx, behind) = (cx.clone(), Vec::new());
+        self.asking = Some(Asking { cx, line, behind, since, twice: false, said: refused });
     }
 
     /// The shell says that nothing stands at its prompt.
@@ -90,7 +92,7 @@ impl Shell {
         }
     }
 
-    /// The main process ends, and the next one knows nothing of these lines.
+    /// The main process ends, and the next one knows nothing of this line.
     pub fn restarts(&mut self) {
         self.not_typed(RESTARTS);
     }
@@ -117,11 +119,15 @@ impl Shell {
             }
             None => agents::no(Why::NotNow, IN_THE_WAY),
         };
-        let Some(Asking { cx, lines, .. }) = self.asking.take() else { return };
+        let Some(Asking { cx, line, behind, .. }) = self.asking.take() else { return };
         if said == Got::Done {
-            return self.type_lines(&cx, lines, b"").await;
+            self.type_line(&cx, line, b"").await;
+            for line in behind {
+                self.say_line(&cx, line).await;
+            }
+            return;
         }
-        for line in lines {
+        for line in [line].into_iter().chain(behind) {
             match line.of {
                 Of::Phone(done) => answer(&cx, done, said.clone()),
                 Of::Row(id) => keep(&cx, &id),
@@ -129,47 +135,42 @@ impl Shell {
         }
     }
 
-    /// Types the lines behind `keys`, each with the Enter that submits it.
-    pub(super) async fn type_lines(&mut self, cx: &Cx, mut lines: Vec<Typing>, keys: &[u8]) {
-        // Somebody may have deleted or held one that waited.
-        let queued = cx.queued(SHELL_LINES);
-        lines.retain(|line| !matches!(&line.of, Of::Row(id) if !queued.contains(id)));
-        let Some(last) = lines.last() else { return };
+    /// Types the line behind `keys`, with the Enter that submits it.
+    pub(super) async fn type_line(&mut self, cx: &Cx, line: Typing, keys: &[u8]) {
+        let message = match &line.of {
+            Of::Phone(_) => None,
+            // Somebody may have deleted or held it.
+            Of::Row(id) if !cx.queued(SHELL_LINES).contains(id) => return,
+            Of::Row(id) => cx.waiting(id),
+        };
         if self.run.is_none() && self.marked {
             // Wide enough that nothing the shell says about a line is broken in two.
             let said = || run::Output::new(200);
             let since = Instant::now();
             let unrun =
                 self.unrun.get_or_insert_with(|| Unrun { since, more: false, said: said() });
-            (unrun.since, unrun.more) = (since, asks_for_more(&last.text));
+            (unrun.since, unrun.more) = (since, asks_for_more(&line.text));
             (self.ready, self.waiting.prompted) = (false, None);
         }
-        let write = quoter(&self.reads());
+        let text = agents::with_files(&line.text, &line.files, quoter(&self.reads()));
         let mut bytes = keys.to_vec();
-        let mut waited = Vec::new();
-        for line in &lines {
-            let text = agents::with_files(&line.text, &line.files, write);
-            bytes.extend(agents::typed(&text, self.paste));
-            bytes.push(b'\r');
-            if let Of::Row(id) = &line.of
-                && let Some(message) = cx.waiting(id)
-            {
-                // Sent from here on, so it is never typed twice.
-                cx.put(id.clone(), message.row(false, false));
-                self.waiting.typed = Some((id.clone(), text.trim().to_owned()));
-                waited.push((id.clone(), message));
-            }
+        bytes.extend(agents::typed(&text, self.paste));
+        bytes.push(b'\r');
+        if let (Of::Row(id), Some(message)) = (&line.of, &message) {
+            // Sent from here on, so it is never typed twice.
+            cx.put(id.clone(), message.row(false, false));
+            self.waiting.typed = Some((id.clone(), text.trim().to_owned()));
         }
         let got = agents::type_in(cx, &bytes).await;
-        if !matches!(got, Got::Done) {
-            for (id, message) in waited {
-                cx.queue(&id, message);
-                keep(cx, &id);
-            }
-        }
-        for line in lines {
-            if let Of::Phone(done) = line.of {
-                answer(cx, done, got.clone());
+        match line.of {
+            Of::Phone(done) => answer(cx, done, got),
+            Of::Row(id) => {
+                if !matches!(got, Got::Done)
+                    && let Some(message) = message
+                {
+                    cx.queue(&id, message);
+                    keep(cx, &id);
+                }
             }
         }
     }

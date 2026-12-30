@@ -426,6 +426,15 @@ fn knows_whether_something_stands_at_the_prompt() {
         view.output(b"\x08\x08\x08\x08\x08\x08\x08\x1b[J");
         assert_eq!(view.at_prompt(), screen.cols == 40);
         assert_eq!(view.output(b"\x1b]133;S;aid=here\x07")[0].mark, Mark::Aside);
+        // The person went back to its start.
+        view.output(b"half\x08\x08\x08\x08");
+        assert!(!view.at_prompt());
+        if screen.cols == 40 {
+            // bash draws the prompt for that, with its mark.
+            view.output(b"\r~/work $ \x1b]133;B;aid=here;aside=1\x07");
+            assert!(!view.at_prompt());
+        }
+        view.output(b"\x1b[J");
         // A search has a line of its own that is as long as the prompt.
         view.output(b"\r(search)`");
         assert!(!view.at_prompt());

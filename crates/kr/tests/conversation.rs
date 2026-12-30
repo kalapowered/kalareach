@@ -2058,11 +2058,43 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
     shell.run("echo zero").await;
     terminal.type_in(b"echo half-a".to_vec());
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(shell.run("echo between").await.output.trim(), "between");
+    // The second one is on its way before the first one runs, and waits for the next prompt.
+    shell.say("echo between", Vec::new());
+    shell.say("echo behind", Vec::new());
+    assert_eq!(shell.done("echo between").await.output.trim(), "between");
+    assert_eq!(shell.done("echo behind").await.output.trim(), "behind");
+    shell.back().await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     terminal.type_in(b"-line\r".to_vec());
     assert_eq!(shell.done("echo half-a-line").await.output.trim(), "half-a-line");
     shell.back().await;
+
+    let refuses = async |line: &str| {
+        *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+        shell.say(line, Vec::new());
+        let refusal = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
+        let (said, why) = wait("the refusal", refusal).await;
+        assert!(why.contains("something half-typed stands at the prompt"), "{why}");
+        talk.cancel(said);
+        let gone = || (*shell.phone.failed.lock().unwrap() == 0).then_some(());
+        wait("the refusal to go", gone).await;
+        *shell.phone.refused.lock().unwrap() = None;
+    };
+    if shell.name == "bash" {
+        // Where a line goes on, bash can't put its start aside.
+        terminal.type_in(b"echo goes \\\r".to_vec());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        refuses("echo second").await;
+        terminal.type_in(b"on\r".to_vec());
+        assert_eq!(shell.done("echo goes on").await.output.trim(), "goes on");
+        shell.back().await;
+    }
+    if shell.name != "fish" {
+        // A line that comes before a slow prompt is there waits for it.
+        shell.run(r#"[ -z "$ZSH_VERSION" ] || setopt promptsubst; PS1='$(sleep 3)$ '"#).await;
+        assert_eq!(shell.run("echo early").await.output.trim(), "early");
+        shell.run("PS1='$ '").await;
+    }
 
     let nothing = match shell.name.as_str() {
         "zsh" => r"nothing() { :; }; zle -N nothing; bindkey -M emacs '\e[57999u' nothing",
@@ -2072,18 +2104,12 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
     shell.run(nothing).await;
     assert_eq!(shell.run("echo first").await.output.trim(), "first");
 
-    terminal.type_in(b"echo rest-of".to_vec());
+    // Also with the cursor back at its start.
+    terminal.type_in(b"echo rest-of\x01".to_vec());
     tokio::time::sleep(Duration::from_secs(1)).await;
-    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
-    shell.say("echo second", Vec::new());
-    let refusal = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
-    let (said, why) = wait("the refusal", refusal).await;
-    assert!(why.contains("something half-typed stands at the prompt"), "{why}");
-    talk.cancel(said);
-    wait("the refusal to go", || (*shell.phone.failed.lock().unwrap() == 0).then_some(())).await;
-    *shell.phone.refused.lock().unwrap() = None;
+    refuses("echo second").await;
     // What stands there is as it was, for the desk to go on with.
-    terminal.type_in(b"-the-desk\r".to_vec());
+    terminal.type_in(b"\x05-the-desk\r".to_vec());
     assert_eq!(shell.done("echo rest-of-the-desk").await.output.trim(), "rest-of-the-desk");
     shell.back().await;
     assert_eq!(shell.run("echo third").await.output.trim(), "third");
