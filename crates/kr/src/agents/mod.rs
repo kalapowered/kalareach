@@ -63,7 +63,9 @@ pub async fn wheel(cx: &Cx, view: &View, rows: i32) -> Got {
     let size = view.dimensions();
     let button = if rows < 0 { 64 } else { 65 };
     let step = format!("\x1b[<{button};{};{}M", size.cols / 2 + 1, size.rows / 2 + 1);
-    typing::type_in(cx, step.repeat(rows.unsigned_abs().min(200) as usize).as_bytes()).await
+    // One is about three rows.
+    let count = rows.unsigned_abs().min(200).div_ceil(3) as usize;
+    typing::type_in(cx, step.repeat(count).as_bytes()).await
 }
 
 macro_rules! each {
