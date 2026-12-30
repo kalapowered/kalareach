@@ -3,7 +3,7 @@
 //! The window's own terminal: raw mode, size, writing to it, and the signals that concern it.
 
 use kr_wire::TermSize;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem::ManuallyDrop;
@@ -25,7 +25,10 @@ pub fn name() -> Option<OsString> {
 /// The terminal is `/dev/tty1` or the like. The install script gives us no input, so that it is
 /// found by our output.
 pub fn on_the_console() -> bool {
-    let name = [0, 1, 2].into_iter().find_map(name_of).unwrap_or_default();
+    [0, 1, 2].into_iter().find_map(name_of).is_some_and(|name| is_console(&name))
+}
+
+fn is_console(name: &OsStr) -> bool {
     let number = name.to_str().and_then(|name| name.strip_prefix("/dev/tty"));
     number.is_some_and(|number| number.starts_with(|c: char| c.is_ascii_digit()))
 }
@@ -235,4 +238,14 @@ impl Signals {
 pub fn leave_now(code: i32) -> ! {
     // SAFETY: takes no pointer.
     unsafe { libc::_exit(code) }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_mac_s_terminals_and_a_serial_line_are_no_console() {
+        let is = |name: &str| super::is_console(name.as_ref());
+        assert!(is("/dev/tty1") && is("/dev/tty12"));
+        assert!(!is("/dev/ttys004") && !is("/dev/ttyS0") && !is("/dev/pts/1") && !is("/dev/tty"));
+    }
 }

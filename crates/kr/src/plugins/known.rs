@@ -45,12 +45,24 @@ pub fn for_shell(name: &str) -> Option<Arc<Plugin>> {
     all().iter().find(named).cloned()
 }
 
+/// The programs in whose terminals this process runs.
+pub fn around() -> Vec<Arc<Plugin>> {
+    let is_set = |rule: &String| {
+        let (name, value) = rule.split_once('=').map_or((&**rule, None), |(n, v)| (n, Some(v)));
+        let is = std::env::var(name).unwrap_or_default();
+        match value.map(|value| value.strip_suffix('*').ok_or(value)) {
+            Some(Ok(start)) => is.starts_with(start),
+            Some(Err(value)) => is == value,
+            None => !is.is_empty(),
+        }
+    };
+    let around = |plugin: &&Arc<Plugin>| plugin.program.inside.iter().any(is_set);
+    all().iter().filter(around).cloned().collect()
+}
+
 /// What this process runs in a pane of, whose panes can outlive the session that they name.
 pub fn panes_of() -> Option<String> {
-    let is_set = |variable: &String| std::env::var_os(variable).is_some();
-    let all = all();
-    let one = all.iter().find(|one| one.program.panes.as_ref().is_some_and(is_set))?;
-    one.program.commands.first().cloned()
+    around().iter().find(|one| one.program.panes)?.program.commands.first().cloned()
 }
 
 /// Shows a page of something and waits for the person to leaf on or leave.

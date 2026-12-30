@@ -398,27 +398,28 @@ fn check(shell: &str) {
     a_login_says_what_still_runs(&home, shell);
 }
 
-/// The shell that Midnight Commander works with stops itself to say that it is ready, and many start
-/// their desktop where a login on Linux's own console is on `/dev/tty1`. Both keep their shell. Over
-/// SSH from such a console the terminal is another one.
+/// A terminal in an editor or in a pane of tmux keeps its shell, and so does the one that Midnight
+/// Commander works with, which stops itself to say that it is ready. Over SSH from Linux's own
+/// console the terminal is one like any other.
 fn some_windows_are_left_alone(home: &Home, shell: &str) {
-    let tty = home.0.join("stubs/tty");
-    for (name, value, on, alone) in [
-        ("MC_SID", "7", "/dev/pts/7", true),
-        ("TERM", "linux", "/dev/tty1", true),
-        ("TERM", "linux", "/dev/pts/7", false),
+    for (name, value, alone) in [
+        ("MC_SID", "7", true),
+        ("TMUX", "/tmp/tmux-1000/default,1,0", true),
+        ("TERM_PROGRAM", "vscode", true),
+        ("TERM_PROGRAM", "vscodium", false),
+        ("TERMINAL_EMULATOR", "JetBrains-JediTerm", true),
+        ("TERM", "dumb", true),
+        ("TERM", "linux", false),
     ] {
-        script(&tty, &format!("echo {on}"));
         let mut command = home.command(shell, shell);
         command.env(name, value).arg("-i");
         let mut window = Window::spawn(command);
         window.expect("PS> ");
-        assert_eq!(home.sessions().is_empty(), alone, "{shell}: {name}={value} on {on}");
+        assert_eq!(home.sessions().is_empty(), alone, "{shell}: {name}={value}");
         window.line("exit");
         window.closed();
         no_session_stays(home, shell);
     }
-    fs::remove_file(tty).unwrap();
 
     // Dolphin tells by the process that it started whether something runs in its panel.
     let mut panel = home.command("/bin/sh", shell);

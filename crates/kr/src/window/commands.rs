@@ -4,7 +4,7 @@ use super::record::{Wanted, record};
 use super::show::{Over, show};
 use super::tty;
 use crate::hold::{self, Start};
-use crate::paths;
+use crate::{paths, plugins};
 use kr_hold::Ended;
 use std::io::Write;
 use std::path::PathBuf;
@@ -285,7 +285,7 @@ pub fn left_alone() -> bool {
     cant_draw
         || std::env::var_os("KR_OFF").is_some()
         || !plugins::around().is_empty()
-        || system::in_a_panel()
+        || crate::system::in_a_panel()
 }
 
 /// Git's own window can come without a console for the programs of Windows

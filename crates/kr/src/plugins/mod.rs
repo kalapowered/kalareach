@@ -25,8 +25,8 @@ pub use keys::bytes as key_bytes;
 #[cfg(unix)]
 pub use known::is_picker;
 pub use known::{
-    called, command_name, for_shell, in_package, is_pager, is_shell, led, named_after_agent,
-    panes_of, script_of, shows, slow, stays, waits,
+    around, called, command_name, for_shell, in_package, is_pager, is_shell, led,
+    named_after_agent, panes_of, script_of, shows, slow, stays, waits,
 };
 pub use module::Module;
 
@@ -91,21 +91,6 @@ pub fn hides() -> Vec<String> {
         }
     }
     commands.into_iter().chain(sets).collect()
-}
-
-/// The programs in whose terminals this process runs.
-pub fn around() -> Vec<Arc<Plugin>> {
-    let is_set = |rule: &String| {
-        let (name, value) = rule.split_once('=').map_or((&**rule, None), |(n, v)| (n, Some(v)));
-        let is = std::env::var(name).unwrap_or_default();
-        match value.map(|value| value.strip_suffix('*').ok_or(value)) {
-            Some(Ok(start)) => is.starts_with(start),
-            Some(Err(value)) => is == value,
-            None => !is.is_empty(),
-        }
-    };
-    let around = |plugin: &&Arc<Plugin>| plugin.program.inside.iter().any(is_set);
-    all().iter().filter(around).cloned().collect()
 }
 
 /// `kr <word>` runs this program with `kr` in its place.

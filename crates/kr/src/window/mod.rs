@@ -22,7 +22,7 @@ mod show;
 #[cfg_attr(windows, path = "tty_windows.rs")]
 mod tty;
 
-pub use commands::{here, inside, new, open, run, running};
+pub use commands::{here, inside, left_alone, new, open, run, running};
 
 /// What the lines in a start file left in the environment, as arguments of `kr window`. They run
 /// `kr` under the shell's own name and without arguments.

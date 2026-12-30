@@ -307,7 +307,6 @@ fn a_git_bash_window_is_at_rest_from_its_first_prompt_on() {
     // As the plugin quotes a word: a backslash stands outside the quotes.
     let quote = |path: &str| format!("'{}'", path.replace('\\', r"'\\'"));
     let scripts = [
-        ("alone.sh", include_str!("../src/shell/scripts/alone.sh")),
         ("start.bash", script("bash", "start.bash")),
         ("join.bash", script("bash", "join.bash")),
         ("marks.bash", script("bash", "marks.bash")),
