@@ -378,15 +378,17 @@ private struct ItemList: View {
         }
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, new in
             hand.length = new.contentSize.height
+            let resized = new.contentInsets != old.contentInsets || new.containerSize != old.containerSize
+            if resized { hand.resized = .now }
             // The page went up, no finger or glide moves it and nothing else changed: VoiceOver, the status
-            // bar or a key did. A bounce at the end is a glide, so it never counts.
+            // bar or a key did. A bounce at the end is a glide, so it never counts. Nor does what comes right
+            // after the room changed: the commands that appear move the page to and fro in several steps.
             if !hand.scrolling, new.contentOffset.y < old.contentOffset.y, new.contentSize == old.contentSize,
-               new.contentInsets == old.contentInsets, new.containerSize == old.containerSize, new.below >= 1 {
+               !resized, new.below >= 1, hand.resized.duration(to: .now) > .milliseconds(500) {
                 stop()
             }
             // Past the end, where nothing is, or short of it for somebody who follows: as after the
             // keyboard or the lock screen changed the room while the page stood still.
-            let resized = new.contentInsets != old.contentInsets || new.containerSize != old.containerSize
             if !hand.scrolling, new.below < -1 && new.contentOffset.y > 1 || following && resized && new.below > 1 {
                 if new.contentSize.height < old.contentSize.height { hand.toEnd() } else { toEnd(animated: false) }
             }

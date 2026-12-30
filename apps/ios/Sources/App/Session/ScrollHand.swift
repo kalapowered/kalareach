@@ -16,6 +16,9 @@ final class ScrollHand {
     /// How long the page is, as SwiftUI has it. UIKit still has the old length when a row has just opened.
     var length: CGFloat = 0
 
+    /// When the room for the page last changed.
+    var resized = ContinuousClock.now
+
     /// A row is about to open. Said before it grows: what follows the end would take it from under the finger.
     func opens() { probe?.up() }
 
