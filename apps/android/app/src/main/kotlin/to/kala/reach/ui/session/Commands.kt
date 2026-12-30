@@ -64,7 +64,6 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.SessionRef
-import to.kala.reach.model.isAgent
 import uniffi.kr_core.Trouble
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -177,8 +176,15 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     var stopping by mutableStateOf(false)
         private set
 
+    /** The Stop of what runs. None where the computer offers none. */
+    val stop: String? get() =
+        // A shell takes it all the time, and leaves it out of its list for the sake of this button.
+        if (model.session(ref)?.kind == SessionKind.SHELL) "shell/stop"
+        else entries.firstOrNull { it.command.stops }?.command?.id
+
     fun stop() {
         val session = model.session(ref) ?: return
+        val stop = stop ?: return
         if (stopping) return
         stopping = true
         model.scope.launch {
@@ -186,23 +192,10 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
             stopping = false
         }
         model.interrupt(ref)
-        // The Stop of what runs, where it has one: the computer says what became of it, and an
-        // agent's also holds back a message that waits, which a bare Esc would let run at once.
-        // A skill may be called "stop" too, so it goes by the whole name.
-        val own = when {
-            // A shell takes it all the time, and leaves it out of its list for the sake of this button.
-            session.kind == SessionKind.SHELL -> "shell/stop"
-            else -> (if (session.isAgent) "${session.app}/stop" else "screen/stop")
-                .takeIf { id -> model.core.palette(ref.machine, ref.session).any { it.command.id == id } }
-        }
-        if (own == null) {
-            model.core.press(ref.machine, ref.session, session.front, listOf(if (session.isAgent) "esc" else "ctrl+c"))
-            return
-        }
         pressed++
         model.scope.launch {
             try {
-                model.saysIfSlow(ref) { model.core.run(ref.machine, ref.session, session.front, own, null) }
+                model.saysIfSlow(ref) { model.core.run(ref.machine, ref.session, session.front, stop, null) }
             } catch (e: Trouble) {
                 model.problem = model.words(e)
             }
@@ -247,6 +240,9 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
 internal val PaletteCommand.starting get() = start || id.startsWith("start/")
 
 internal val PaletteCommand.alias get() = id.startsWith("alias/")
+
+/** A skill or an alias may be called "stop" too, and does something else. */
+internal val PaletteCommand.stops get() = id.substringAfter('/') == "stop" && !alias && !starting
 
 /**
  * It stands for a key of the keyboard and does no more than that key. An "up" that starts something

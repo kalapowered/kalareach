@@ -68,14 +68,15 @@ fun CommandRow(
     // While something works our own Stop comes first, so the machine's is not shown twice.
     // What is on its way shows in the row, also when it was tapped in the list and doesn't live here.
     val sent = commands.sending
+    val stops = working && commands.stop != null
     val chips = commands.shown.filter { it.command.id == sent || it.row && !elsewhere(it.command.id) }
         .map { it.command }
-        .filter { !(bigStarts && it.starting) && !(working && it.id.endsWith("/stop")) }
+        .filter { !(bigStarts && it.starting) && !(stops && it.stops) }
     val stop = stringResource(R.string.stop)
     // Around the word: the button's own room, its sign and what it keeps clear.
     val stopWidth = widthOf(stop, Type.footnoteStrong) + with(LocalDensity.current) { 56.dp.roundToPx() }
     Row(Modifier.fillMaxWidth().padding(start = Space.xs), verticalAlignment = Alignment.CenterVertically) {
-        if (working) {
+        if (stops) {
             val haptics = LocalHapticFeedback.current
             Chip(
                 stop,
@@ -87,7 +88,7 @@ fun CommandRow(
                 enabled = !commands.stopping && commands.live, busy = commands.stopping,
             )
         }
-        Chips(commands, chips, sent, Modifier.weight(1f), if (working) 0 else stopWidth, under, most, grey)
+        Chips(commands, chips, sent, Modifier.weight(1f), if (stops) 0 else stopWidth, under, most, grey)
         IconAction(
             Icons.Rounded.Apps, stringResource(R.string.all_commands), openAll,
             Modifier.padding(horizontal = 4.dp).testTag("all-commands"), ground = kala.fill, size = 40.dp,

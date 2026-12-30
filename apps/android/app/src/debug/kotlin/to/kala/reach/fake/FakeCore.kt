@@ -93,7 +93,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     }
 
     private fun session(machine: String, id: String, edit: (Session) -> Session) {
-        change(machine) { card -> card.copy(sessions = card.sessions.map { if (it.id == id) edit(it) else it }) }
+        change(machine) { card -> card.copy(sessions = card.sessions.map { if (it.id == id) FakeData.stoppable(edit(it)) else it }) }
         later {
             val now = cards.firstOrNull { it.machine.id == machine }?.sessions?.firstOrNull { it.id == id } ?: return@later
             for (listener in conversations["$machine/$id"].orEmpty()) listener.session(now)
@@ -416,6 +416,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         delay(300)
         val app = command.substringBefore('/')
         if (app == "held") return held(machine, session, command, value)
+        if (command.endsWith("/stop")) return press(machine, session, front, listOf("ctrl+c"))
         if (app == "start") {
             val started = command.substringAfter('/')
             val name = mapOf("claude" to "Claude Code", "codex" to "Codex", "nano" to "nano", "docker" to "")[started] ?: started
