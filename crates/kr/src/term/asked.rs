@@ -267,7 +267,8 @@ fn presses(text: &str, previous: Option<&str>) -> bool {
 /// its Enter also where the terminal can't tell: on Windows, and where sudo and its like give what
 /// they run a terminal of its own.
 pub fn read_as_line(text: &str) -> bool {
-    let forms = ["[Y/n]", "[y/N]", "(Y/n)", "(y/N)", "yes/no", "[default="];
+    // cmd asks "(Y/N)" after Ctrl+C in a batch file.
+    let forms = ["[Y/n]", "[y/N]", "(Y/n)", "(y/N)", "(Y/N)", "yes/no", "[default="];
     forms.iter().any(|form| text.contains(form))
 }
 
