@@ -113,15 +113,10 @@ pub fn is_parent(name: &str) -> bool {
     all().iter().any(|one| one.program.parents.iter().any(|parent| parent == name))
 }
 
-/// The program that this process runs in a pane of, whose panes can outlive the session that they
-/// name, by its id.
+/// The plugin of what this process runs in a pane of, whose panes can outlive the session that they
+/// name.
 pub fn panes_of() -> Option<String> {
-    Some(around().iter().find(|one| one.program.panes)?.id.clone())
-}
-
-/// Has shells of its own inside, so what is typed into it goes to a prompt.
-pub fn has_panes(name: &str) -> bool {
-    for_command(name).is_some_and(|one| one.program.panes)
+    around().iter().find(|one| one.program.panes).map(|one| one.id.clone())
 }
 
 /// Shows a page of something and waits for the person to leaf on or leave.

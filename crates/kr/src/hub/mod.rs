@@ -802,14 +802,17 @@ impl Hub {
         Some(self.state().sessions.get(session)?.mail.clone())
     }
 
-    /// The session that shows this program, such as tmux. None where there are several, as nothing
-    /// says which of them has the pane that is asked for.
-    pub(super) fn that_shows(&self, program: &str) -> Option<String> {
+    /// The session that shows the program of this plugin, such as tmux. None where there are
+    /// several, as nothing says which of them has the pane that is asked for.
+    pub(super) fn that_shows(&self, plugin: &str) -> Option<String> {
         let state = self.state();
-        // Its name, or the command that started it.
-        let named = |title: &str| title.split_whitespace().next() == Some(program);
+        // The command that started it, or its name.
+        let named = |title: &str| {
+            let found = title.split_whitespace().next().and_then(plugins::for_command);
+            found.is_some_and(|found| found.id == plugin)
+        };
         let mut shows = state.sessions.values().map(|live| &live.info).filter(|info| {
-            info.app.as_deref() == Some(program) || info.app.is_none() && named(&info.title)
+            info.app.as_deref() == Some(plugin) || info.app.is_none() && named(&info.title)
         });
         shows.next().filter(|_| shows.next().is_none()).map(|info| info.id.clone())
     }
@@ -1394,6 +1397,22 @@ mod tests {
         hub.kind("s", SessionKind::Screen);
         hub.put_screen("s", screen.clone());
         assert_eq!(shown(&mut events), Some(screen));
+    }
+
+    #[test]
+    fn the_session_with_the_panes_is_found_by_the_plugin_of_what_has_them() {
+        let hub = Hub::new(machine());
+        hub.typed_at_desk(nano(), 0);
+        assert_eq!(hub.that_shows("gnu-screen"), None);
+        hub.update("s", |live| live.info.app = Some("gnu-screen".into()));
+        assert_eq!(hub.that_shows("gnu-screen").as_deref(), Some("s"));
+        // Nothing says yet what runs there, but how it was started.
+        hub.update("s", |live| {
+            live.info.app = None;
+            live.info.title = "screen -S work".into();
+        });
+        assert_eq!(hub.that_shows("gnu-screen").as_deref(), Some("s"));
+        assert_eq!(hub.that_shows("tmux"), None);
     }
 
     #[test]
