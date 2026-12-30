@@ -1452,7 +1452,7 @@ async fn a_question_in_the_line_is_put_in_front_of_the_person() {
     shell.say(line, Vec::new());
     let card = shell.carded("Delete it? [y/N]").await;
     assert_eq!(card.keys, ["y", "n", "enter"]);
-    assert_eq!(card.rows, 8);
+    assert_eq!(card.rows, 7);
     wait("needs you", || {
         let needs = matches!(shell.now().state, SessionState::NeedsYou { .. });
         (needs && shell.now().line == "Delete it? [y/N]").then_some(())

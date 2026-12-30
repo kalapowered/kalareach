@@ -18,9 +18,10 @@ const WAITS: Duration = Duration::from_millis(1200);
 /// How long a key may take to show. Until then, or until the screen changes, no other key goes in:
 /// two phones would answer two dialogs with what one of them saw.
 const SHOWS: Duration = Duration::from_secs(2);
-/// The rows of a command's screen that fit on a phone's card. One with more holds its buttons back
-/// until the person has scrolled to the top.
-const ROOM: usize = 8;
+/// The lines that fit on a phone's card, and how much of a row goes on one of them. A card with more
+/// holds its buttons back until the person has scrolled to the top.
+const LINES: usize = 7;
+const WIDE: usize = 44;
 
 /// Words of screens where a key buys something or agrees to terms, as they read without spaces. A
 /// phone may only back out of one: what it costs or says is answered in the terminal.
@@ -326,10 +327,17 @@ fn piece(rows: &[String]) -> Vec<String> {
     rows.skip_while(String::is_empty).collect()
 }
 
-/// The end of the screen, from where what asks begins.
+/// The end of the screen: all of what asks, and what stands above it while that fits.
 fn near(rows: &[String], from: usize) -> Vec<String> {
     let end = rows.iter().rposition(|row| !row.trim().is_empty()).map_or(0, |at| at + 1);
-    piece(&rows[from.min(end.saturating_sub(ROOM))..])
+    let tall = |row: &String| row.trim_end().chars().count().div_ceil(WIDE).max(1);
+    let mut from = from.min(end);
+    let mut lines: usize = rows[from..end].iter().map(tall).sum();
+    while from > 0 && lines + tall(&rows[from - 1]) <= LINES {
+        from -= 1;
+        lines += tall(&rows[from]);
+    }
+    piece(&rows[from..end])
 }
 
 /// Which picture of a command's screen this is. Two of its questions may differ by a number
