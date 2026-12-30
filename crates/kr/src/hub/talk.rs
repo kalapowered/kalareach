@@ -361,6 +361,16 @@ impl Talk {
         self.put(session, Item { id: id.to_owned(), rev: 0, place: 0, at, what, from: None })
     }
 
+    /// Phones find the card of a question by its name in the row, and show the two as one.
+    pub fn names_ask(&mut self, session: &str, before: &str, now: &str) -> Option<Event> {
+        let of = |item: &&Item| matches!(&item.what, What::Asked { ask, reply: None, .. } if ask == before);
+        let Item { id, mut what, .. } = self.items.iter().rev().find(of)?.clone();
+        if let What::Asked { ask, .. } = &mut what {
+            now.clone_into(ask);
+        }
+        Some(self.set_row(session, &id, what, None))
+    }
+
     /// A stop holds the message back: its row says so.
     pub fn hold(&mut self, session: &str, id: &str) -> Option<Event> {
         let message = self.queued.get_mut(id)?;

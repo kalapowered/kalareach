@@ -375,7 +375,12 @@ impl Cx {
         self.hub.put(&self.session, item);
     }
 
-    /// The text and id of each message of the conversation whose id starts so.
+    /// The row of an ask, which phones call something else from now on.
+    pub fn names_ask(&self, before: &str, now: &str) {
+        let session = &self.session;
+        self.hub.talk(session, |talk| ((), talk.names_ask(session, before, now)));
+    }
+
     /// Whether the conversation holds an item of this id.
     pub fn has(&self, id: &str) -> bool {
         self.hub.has_item(&self.session, id)
@@ -2531,7 +2536,7 @@ impl Task {
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);
         // Only an agent takes a held message, and it may have quit since.
         if matches!(&act, Act::Run { command, .. } if command == "held/send")
-            && !matches!(self.over, Some(Front::Codex(_) | Front::Plugin(_)))
+            && !matches!(self.over, Some(Front::Plugin(_)))
         {
             let text = "The agent has quit. Start it again to send this.";
             let _ = done.send(agents::no(Why::NothingThere, text));
@@ -2600,6 +2605,10 @@ impl Task {
             Act::Press { keys } => match module {
                 Front::Plugin(plugin) if plugin.takes(&keys) => {
                     return plugin.press(&cx, &keys, done);
+                }
+                // Another key could allow what its screen asks.
+                Front::Plugin(plugin) if plugin.unfollowed() && !plugin.leaves(&keys) => {
+                    plugin.not_followed()
                 }
                 _ => self.press(&cx, &keys).await,
             },

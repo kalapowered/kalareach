@@ -33,6 +33,10 @@ pub struct Asking {
     reply: Option<(Reply, Instant)>,
     /// The instance that asked it has ended, and the next one hasn't asked it again.
     left: bool,
+    /// It reads differently by now, and a card for that is on its way in its place.
+    changing: bool,
+    /// How it ended meanwhile.
+    ended: Option<Over>,
 }
 
 impl Asking {
@@ -89,7 +93,8 @@ fn edited(edits: &[api::Edit], folder: &str, files: &mut Files) -> String {
 }
 
 impl Follower {
-    /// What phones call this ask of the plugin's.
+    /// What phones call this ask of the plugin's. Before it is asked, a name that only its row in the
+    /// conversation has until then.
     pub(super) fn phones_ask(&self, ask: &str) -> String {
         if let Some(open) = self.state().asks.get(ask) {
             return open.phones.clone();
@@ -145,22 +150,35 @@ impl Follower {
             // Where the size of the change stands, which every view shows.
             card.changed = format!("{why} {}", card.changed).trim().to_owned();
         }
-        let mut phones = self.phones_ask(&ask.id);
-        let before = self.state().asks.remove(&ask.id);
-        if let Some(before) = before {
-            // It was given to what was asked before, and the module lets it go too.
-            if let Some((reply, _)) = before.reply {
-                reply.refused("The question changed. Look again.".to_owned());
-            }
-            // Nobody allows what they haven't seen: a question that reads differently is another.
-            phones = name(&[before.phones.as_bytes(), &shown]);
+        // Nobody allows what they haven't seen: a question that reads differently is another, also
+        // when a file changed while no `kr` was there to see it. One that reads the same has the
+        // same name after a restart, so that a notification from before that still answers it.
+        let mut phones = name(&[self.module.id.as_bytes(), ask.id.as_bytes(), &shown]);
+        let row = self.phones_ask(&ask.id);
+        // It is asked once more because its answer didn't arrive, and that answer is over.
+        if self.state().asks.get(&ask.id).is_some_and(|before| before.shown == shown) {
+            phones = name(&[row.as_bytes(), &shown]);
         }
         card.id.clone_from(&phones);
         let mut ticket = self.cx.put_ask(card);
         let answers = ticket.answers();
         let id = ask.id.clone();
-        let open = Asking { ask, of, phones, shown, ticket, reply: None, left: false };
-        self.state().asks.insert(id.clone(), open);
+        let (reply, left, changing, ended) = (None, false, false, None);
+        let new = phones.clone();
+        let open = Asking { ask, phones, shown, ticket, reply, left, changing, ended };
+        let before = {
+            let mut state = self.state();
+            // The module has asked something else in its place meanwhile.
+            if say.is_some() && state.asks.get(&id).is_none_or(|before| !before.changing) {
+                return;
+            }
+            state.asks.insert(id.clone(), open)
+        };
+        self.cx.names_ask(&row, &new);
+        // The desk was faster than the new card.
+        if let Some(how) = before.and_then(|before| before.ended) {
+            return self.unask(&id, how);
+        }
         let follower = Arc::clone(self);
         self.runtime.spawn(async move {
             let Some(answers) = answers else { return };
@@ -185,10 +203,13 @@ impl Follower {
             };
             // Reading files takes a moment.
             let Ok((ask, card, now)) = self.runtime.spawn_blocking(look).await else { return };
-            // The module may have changed or ended it meanwhile, and then this was for the last one.
-            let same = self.state().asks.get(&id).is_some_and(|open| open.shown == shown);
-            if !same {
-                return;
+            {
+                // The module may have changed or ended it meanwhile, and then this was for the last
+                // one.
+                let mut state = self.state();
+                let open = state.asks.get_mut(&id).filter(|open| open.shown == shown);
+                let Some(open) = open else { return };
+                open.changing = now != shown;
             }
             if now != shown {
                 reply.refused(CHANGED.to_owned());
@@ -260,8 +281,15 @@ impl Follower {
 
     /// It is over without an answer of a phone.
     pub(super) fn unask(&self, ask: &str, how: Over) {
-        let Some(open) = self.state().asks.remove(ask) else { return };
-        let Asking { ticket, reply, .. } = open;
+        let open = {
+            let mut state = self.state();
+            if let Some(open) = state.asks.get_mut(ask).filter(|open| open.changing) {
+                open.ended.get_or_insert(how);
+                return;
+            }
+            state.asks.remove(ask)
+        };
+        let Some(Asking { ticket, reply, .. }) = open else { return };
         match how {
             Over::Here { reply } => ticket.answered_here(reply),
             Over::Gone => drop(ticket),
@@ -287,7 +315,8 @@ impl Follower {
             Taken::Refused { text, over: false } => {
                 reply.refused(text.clone());
                 let (card, shown) = self.card_of(&open.ask);
-                let again = (open.ask.clone(), open.of);
+                let again = open.ask.clone();
+                open.changing = true;
                 self.state().asks.insert(ask.to_owned(), open);
                 self.puts(again, card, shown, Some(&text));
             }
