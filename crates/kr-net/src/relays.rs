@@ -141,6 +141,7 @@ pub async fn answers(endpoint: &Endpoint, relay: &RelayUrl) -> bool {
     let http = reqwest::Client::builder()
         .tls_backend_preconfigured(endpoint.tls_config().clone())
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(ANSWER);
     let Ok(http) = http.build() else { return false };
     http.get(url).send().await.is_ok_and(|reply| reply.status().is_success())

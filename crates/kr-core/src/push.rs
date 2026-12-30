@@ -344,6 +344,7 @@ async fn request(
     let parsed = reqwest::Url::parse(&url).map_err(|_| server_trouble())?;
     let mut http = reqwest::Client::builder()
         .tls_backend_preconfigured(endpoint.tls_config().clone())
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10));
     if parsed.host_str() == Some("127.0.0.1") {
         http = http.no_proxy();
