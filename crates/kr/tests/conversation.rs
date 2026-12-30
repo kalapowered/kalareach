@@ -54,18 +54,18 @@ struct Phone {
     refused: Mutex<Option<Vec<(String, String)>>>,
     /// How many messages show as failed now.
     failed: Mutex<usize>,
-    /// How the last question ended that somebody answered.
-    over: Mutex<Option<AskOver>>,
+    /// How the questions ended that somebody answered, by their ids.
+    over: Mutex<Vec<(String, AskOver)>>,
 }
 
 impl MachinesListener for Phone {
     fn machines(&self, machines: Vec<MachineCard>) {
         *self.cards.lock().unwrap() = machines;
     }
-    fn ask_over(&self, _machine: String, _ask: String, over: AskOver) {
+    fn ask_over(&self, _machine: String, ask: String, over: AskOver) {
         // One whose place another took is gone, and may be so only after that one was answered.
         if matches!(over, AskOver::Answered { .. }) {
-            *self.over.lock().unwrap() = Some(over);
+            self.over.lock().unwrap().push((ask, over));
         }
     }
 }
@@ -2238,6 +2238,7 @@ input()
         )
     };
     for n in 0..ROUNDS {
+        shell.phone.over.lock().unwrap().clear();
         std::fs::write(machine.home.join(format!("round-{n}")), "").unwrap();
         let new = format!("2{n:02}");
         let ask = wait("the question", || {
@@ -2250,9 +2251,10 @@ input()
         let desk = Duration::from_micros(1_000 * (n as u64 / 2));
         let answers = {
             let (core, machine) = (shell.core.clone(), shell.machine.clone());
+            let id = ask.id.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(4)).await;
-                core.answer(machine, ask.id, Answer::Allow { always: None }).await
+                core.answer(machine, id, Answer::Allow { always: None }).await
             })
         };
         tokio::time::sleep(desk).await;
@@ -2280,9 +2282,21 @@ input()
         assert!(known.contains(&reply.as_str()) || unsure, "round {n}: {reply}");
         // And every phone hears who it was, the one that was too late among them. Where that one
         // was told to look again, and the desk was faster than the new card, the old card is just
-        // gone.
-        if !(changes && reply == "Answered at the computer") {
-            let over = wait("who it was", || shell.phone.over.lock().unwrap().take()).await;
+        // gone. It is too where nobody can say who it was, and the one that answered hears that.
+        if unsure {
+            assert!(answered.is_err(), "round {n}: {answered:?}");
+        } else if !(changes && reply == "Answered at the computer") {
+            // One that was told to look again has a new card, with another id. The card for what is
+            // on the screen is over too, and says no more than that it closed.
+            let ours = |(id, over): &(String, AskOver)| match over {
+                AskOver::Answered { reply, .. } => *id == ask.id || changes && reply != "Closed",
+                _ => false,
+            };
+            let over = wait("who it was", || {
+                let all = shell.phone.over.lock().unwrap();
+                all.iter().find(|over| ours(over)).map(|(_, over)| over.clone())
+            })
+            .await;
             let by = matches!(&over, AskOver::Answered { by: Some(_), .. });
             assert_eq!(by, answered.is_ok(), "round {n}: {reply}, {over:?}, {answered:?}");
         }
